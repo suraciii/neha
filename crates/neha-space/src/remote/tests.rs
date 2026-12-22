@@ -3270,8 +3270,8 @@ async fn a_process_call_forwards_cwd_wait_for_exit_and_extends_read_timeout() {
                     Id::new(),
                     neha_computer::ProcessCall::Read {
                         session: "p1".to_owned(),
-                        stdout_cursor: 0,
-                        stderr_cursor: 0,
+                        stdout_cursor: Some(0),
+                        stderr_cursor: Some(0),
                         wait_ms: 300_000,
                         wait_for_exit: true,
                         view: neha_computer::channel::ProcessReadView::Stream,

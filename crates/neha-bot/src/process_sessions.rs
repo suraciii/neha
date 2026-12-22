@@ -213,6 +213,11 @@ pub struct ProcessSessions {
     /// Computer's late exit notice. A failed attempt shares that rollback with
     /// the other attempts for the same session.
     user_stopped: Mutex<HashMap<(Id, String), UserStop>>,
+    /// Background sessions whose terminal exit was already delivered to a
+    /// foreground Run (via `process_read` at stream end or `process_stop`), so
+    /// a trailing `ProcessEnded` or reconciled end does not append a duplicate
+    /// `ProcessEvent` wake.
+    exit_wake_consumed: Mutex<HashMap<(Id, String), Instant>>,
     /// The current connection generation of each Computer.
     generations: Mutex<HashMap<Id, String>>,
     /// The weak Run dependencies whose consumer owns in-process sessions.
@@ -795,6 +800,60 @@ impl ProcessSessions {
         }
     }
 
+    /// Marks that a foreground Run already collected this background session's
+    /// terminal exit (streams at end) or explicitly stopped it, so trailing
+    /// exit notices do not append a redundant `ProcessEvent` wake.
+    pub fn mark_exit_wake_consumed(&self, computer: Id, session: &str) {
+        let mut consumed = self
+            .exit_wake_consumed
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let now = Instant::now();
+        let ttl = neha::computer::EXITED_BACKGROUND_RETENTION;
+        consumed.retain(|_, marked| now.saturating_duration_since(*marked) < ttl);
+        let key = (computer, session.to_owned());
+        if consumed.len() >= MAX_USER_STOPPED && !consumed.contains_key(&key) {
+            let oldest = consumed
+                .iter()
+                .min_by_key(|(_, marked)| **marked)
+                .map(|(key, _)| key.clone());
+            if let Some(oldest) = oldest {
+                consumed.remove(&oldest);
+            }
+        }
+        consumed.insert(key, now);
+    }
+
+    /// Whether a foreground Run already collected this background session's
+    /// terminal exit or explicitly stopped it.
+    pub fn is_exit_wake_consumed(&self, computer: Id, session: &str) -> bool {
+        let mut consumed = self
+            .exit_wake_consumed
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let now = Instant::now();
+        let ttl = neha::computer::EXITED_BACKGROUND_RETENTION;
+        consumed.retain(|_, marked| now.saturating_duration_since(*marked) < ttl);
+        consumed.contains_key(&(computer, session.to_owned()))
+    }
+
+    /// Whether any Computer recorded this session id as having its terminal
+    /// exit already collected by a foreground Run.
+    ///
+    /// Computer-scoped session IDs (`{computer}-{boot_id|generation}-{seq}`)
+    /// are globally unique across Computers, so matching by session id cannot
+    /// collide with another Computer's session.
+    pub fn is_exit_wake_consumed_for_session(&self, session: &str) -> bool {
+        let mut consumed = self
+            .exit_wake_consumed
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let now = Instant::now();
+        let ttl = neha::computer::EXITED_BACKGROUND_RETENTION;
+        consumed.retain(|_, marked| now.saturating_duration_since(*marked) < ttl);
+        consumed.keys().any(|(_, id)| id == session)
+    }
+
     /// Whether a live user-stop mark has already had its cause reported in a
     /// terminal wake. An absent or expired mark is false.
     pub fn user_stop_reported(&self, computer: Id, session: &str) -> bool {
@@ -1211,10 +1270,11 @@ impl ProcessSessions {
 
     /// Answers one Computer reply through the withheld tail.
     ///
-    /// The reply's chunks become the scrubbed output the Model reads. Every
-    /// stream must continue from the cursor the Model was last told: a Model
-    /// that names another cursor, as one from before a Space restart does, is
-    /// refused instead of answered with unrelated bytes.
+    /// The reply's chunks become the scrubbed output the Model reads. When the
+    /// Model passes an explicit stream cursor, that stream must continue from
+    /// the cursor the Model was last told (preserving Vault anti-probing
+    /// defense); omitting a cursor (`None`) continues from the Space's current
+    /// model cursor automatically.
     ///
     /// Both streams are validated before either window changes, so a stale
     /// stderr cursor cannot leave stdout already advanced. The answer as a
@@ -1223,7 +1283,7 @@ impl ProcessSessions {
     pub fn windowed(
         &self,
         computer: Id,
-        expected: Option<(u64, u64)>,
+        expected: (Option<u64>, Option<u64>),
         reply: ProcessReply,
         scrubber: &crate::run::redaction::Scrubbed,
     ) -> Result<ProcessReply, String> {
@@ -1255,6 +1315,7 @@ impl ProcessSessions {
         // wake Run whose context predates the restart) is answered with those
         // bytes counted as lost instead of an error it could never satisfy.
         let mut model_gaps = [0_u64; 2];
+        let (expected_stdout, expected_stderr) = expected;
         for (index, (stream, key)) in keys.iter().enumerate() {
             let (chunk, window) = match stream {
                 Stream::Stdout => (&reply.stdout, windows.get(key)),
@@ -1267,19 +1328,19 @@ impl ProcessSessions {
                     chunk.cursor
                 ));
             }
-            if let Some((stdout, stderr)) = expected {
+            let asked = if *stream == Stream::Stdout {
+                expected_stdout
+            } else {
+                expected_stderr
+            };
+            if let Some(asked) = asked {
                 let model_cursor = window.map_or(0, |window| window.model);
-                let asked = if *stream == Stream::Stdout {
-                    stdout
-                } else {
-                    stderr
-                };
                 if asked != model_cursor {
                     if asked < model_cursor && window.is_some_and(|window| window.after_gap) {
                         model_gaps[index] = model_cursor - asked;
                     } else {
                         return Err(format!(
-                            "this session's read cursor is out of date: the Model asked for byte {asked} but the Space is at byte {model_cursor}. Read the session again from its start"
+                            "this session's read cursor is out of date: the Model asked for byte {asked} but the Space is at byte {model_cursor}. Omit the cursor or pass byte {model_cursor}."
                         ));
                     }
                 }
@@ -2109,7 +2170,7 @@ mod tests {
             note: None,
         };
         let windowed = sessions
-            .windowed(computer, Some((0, 0)), reply, &scrubber)
+            .windowed(computer, (Some(0), Some(0)), reply, &scrubber)
             .expect("windowed answers");
         assert!(
             !windowed.stdout.text.contains(suffix)
@@ -2154,7 +2215,7 @@ mod tests {
             note: None,
         };
         let first = sessions
-            .windowed(second_computer, Some((0, 0)), gap_empty, &scrubber)
+            .windowed(second_computer, (Some(0), Some(0)), gap_empty, &scrubber)
             .expect("empty gap chunk answers");
         assert_eq!(first.stdout.next_cursor, 1);
         let follow = ProcessReply {
@@ -2179,7 +2240,7 @@ mod tests {
         let second = sessions
             .windowed(
                 second_computer,
-                Some((first.stdout.next_cursor, 0)),
+                (Some(first.stdout.next_cursor), Some(0)),
                 follow,
                 &scrubber,
             )
@@ -2215,7 +2276,7 @@ mod tests {
             note: None,
         };
         let first_short = sessions
-            .windowed(third_computer, Some((0, 0)), short_gap, &scrubber)
+            .windowed(third_computer, (Some(0), Some(0)), short_gap, &scrubber)
             .expect("short post-gap chunk answers");
         assert!(
             first_short.stdout.text.is_empty(),
@@ -2246,7 +2307,7 @@ mod tests {
         let second_short = sessions
             .windowed(
                 third_computer,
-                Some((first_short.stdout.next_cursor, 0)),
+                (Some(first_short.stdout.next_cursor), Some(0)),
                 rest_gap,
                 &scrubber,
             )
@@ -2289,7 +2350,7 @@ mod tests {
         let overlap_first = sessions
             .windowed(
                 fourth_computer,
-                Some((0, 0)),
+                (Some(0), Some(0)),
                 overlap_chunk_1,
                 &overlap_scrubber,
             )
@@ -2321,7 +2382,7 @@ mod tests {
         let overlap_second = sessions
             .windowed(
                 fourth_computer,
-                Some((overlap_first.stdout.next_cursor, 0)),
+                (Some(overlap_first.stdout.next_cursor), Some(0)),
                 overlap_chunk_2,
                 &overlap_scrubber,
             )
@@ -2434,7 +2495,7 @@ mod tests {
             note: None,
         };
         let reply = sessions
-            .windowed(computer, Some((100, 7)), reply, &scrubber)
+            .windowed(computer, (Some(100), Some(7)), reply, &scrubber)
             .expect("a read from the synced cursors answers");
         assert_eq!(reply.stdout.text, "hello");
         assert_eq!(reply.stdout.cursor, 100);
@@ -2463,7 +2524,7 @@ mod tests {
             note: None,
         };
         let screen = sessions
-            .windowed(computer, Some((0, 0)), screen, &scrubber)
+            .windowed(computer, (Some(0), Some(0)), screen, &scrubber)
             .expect("a screen read after a sync answers");
         assert_eq!(
             screen.screen.as_ref().map(|screen| screen.content.as_str()),
@@ -2504,7 +2565,7 @@ mod tests {
             note: None,
         };
         let stopped = sessions
-            .windowed(computer, None, stopped, &scrubber)
+            .windowed(computer, (None, None), stopped, &scrubber)
             .expect("a stop after a sync answers");
         assert!(stopped.exited);
     }
@@ -2713,7 +2774,7 @@ mod tests {
             note: None,
         };
         let reply = sessions
-            .windowed(computer, Some((0, 0)), reply, &scrubber)
+            .windowed(computer, (Some(0), Some(0)), reply, &scrubber)
             .expect("a read from before the synced boundary answers the gap");
         assert_eq!(reply.stdout.text, "hello");
         assert_eq!(reply.stdout.cursor, 100);
@@ -2741,7 +2802,7 @@ mod tests {
         let first = sessions
             .windowed(
                 computer,
-                None,
+                (None, None),
                 ProcessReply {
                     watch_id: None,
                     session: "bg-1".to_owned(),
@@ -2793,7 +2854,7 @@ mod tests {
         let second = sessions
             .windowed(
                 computer,
-                Some((0, 0)),
+                (Some(0), Some(0)),
                 ProcessReply {
                     watch_id: None,
                     session: "bg-1".to_owned(),
@@ -2831,7 +2892,7 @@ mod tests {
         advanced
             .windowed(
                 computer,
-                None,
+                (None, None),
                 ProcessReply {
                     watch_id: None,
                     session: "bg-2".to_owned(),
@@ -2876,7 +2937,7 @@ mod tests {
         let after_gap = advanced
             .windowed(
                 computer,
-                Some((half as u64 + 5, 0)),
+                (Some(half as u64 + 5), Some(0)),
                 ProcessReply {
                     watch_id: None,
                     session: "bg-2".to_owned(),

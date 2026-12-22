@@ -5521,6 +5521,7 @@ fn a_standing_work_run_may_end_silently_after_shell_actions_but_not_after_a_stee
     .unwrap();
     for (origin, expected) in [
         (neha::record::RunOrigin::StandingWork, true),
+        (neha::record::RunOrigin::ProcessEvent, true),
         (neha::record::RunOrigin::User, false),
     ] {
         let mut run_view = view();
@@ -5534,16 +5535,22 @@ fn a_standing_work_run_may_end_silently_after_shell_actions_but_not_after_a_stee
         assert_eq!(
             state.run_may_end_silently(run),
             expected,
-            "only a StandingWork check ignores the tool side effect"
+            "StandingWork and ProcessEvent checks ignore the tool side effect"
         );
     }
-    // An explicit steer still makes a StandingWork check audible.
-    let mut run_view = view();
-    run_view.origin = neha::record::RunOrigin::StandingWork;
-    run_view.actions.push(action);
-    state.runs.insert(run, run_view);
-    state.addressed_by_steer_runs.insert(run);
-    assert!(!state.run_may_end_silently(run));
+    // An explicit steer still makes a StandingWork or ProcessEvent check audible.
+    for origin in [
+        neha::record::RunOrigin::StandingWork,
+        neha::record::RunOrigin::ProcessEvent,
+    ] {
+        let mut run_view = view();
+        run_view.origin = origin;
+        run_view.actions.push(action.clone());
+        state.runs.insert(run, run_view);
+        state.addressed_by_steer_runs.insert(run);
+        assert!(!state.run_may_end_silently(run));
+        state.addressed_by_steer_runs.remove(&run);
+    }
 }
 
 #[test]

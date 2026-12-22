@@ -266,10 +266,11 @@ pub async fn enqueue(
         if kind.is_soft() && thread_is_waiting(&state, &row) {
             return WakeOutcome::Refused;
         }
-        if kind.is_soft() && watch_wake_already_queued(&state, &row) {
-            // A slow lane can leave the previous silence wake queued while a
-            // second watch fires. The queued wake will read the same session,
-            // so a second Run would only spend another provider call.
+        if kind.is_soft() && watch_wake_already_active(&state, &row) {
+            // A slow lane or active wake can leave a previous ProcessEvent
+            // queued, running, or waiting for this session while another watch
+            // fires. That wake already reads the same session, so a second Run
+            // would only spend another provider call.
             return WakeOutcome::Refused;
         }
         let origin_locale = state
@@ -637,29 +638,66 @@ fn wake_text(
     text
 }
 
-/// Whether one queued ProcessEvent Run already waits to read this session.
+/// Extracts the session id from a `ProcessEvent` wake input's system header.
 ///
-/// The wake text's first line is the machine-readable marker every wake
-/// carries, so a queued Run for the same `(Conversation, Thread, Bot)` naming
-/// the same session is this wake's own Row still waiting for the lane.
-fn watch_wake_already_queued(
+/// Only the first two lines (the optional `[neha-wake] thread=...` routing
+/// marker and the `[background process <id>]` header) are inspected so
+/// untrusted program output under `Last output:` can never forge a session id.
+#[must_use]
+pub(crate) fn wake_session_id(input: Option<&str>) -> Option<&str> {
+    input?.lines().take(2).find_map(|line| {
+        line.trim()
+            .strip_prefix("[background process ")?
+            .strip_suffix(']')
+    })
+}
+
+/// Whether one `ProcessEvent` wake input is a soft silence-watch notice.
+#[must_use]
+pub(crate) fn is_watch_wake_input(input: Option<&str>) -> bool {
+    let Some(input) = input else {
+        return false;
+    };
+    let mut lines = input.lines().skip_while(|line| {
+        let trimmed = line.trim();
+        trimmed.starts_with("[neha-wake] ") || trimmed.starts_with("[background process ")
+    });
+    lines
+        .next()
+        .is_some_and(|line| line.trim() == "A background process you started has gone quiet.")
+}
+
+/// Whether one `ProcessEvent` wake input reports a direct user stop.
+#[must_use]
+pub(crate) fn is_user_stop_wake_input(input: Option<&str>) -> bool {
+    let Some(input) = input else {
+        return false;
+    };
+    input
+        .lines()
+        .take_while(|line| line.trim() != "Last output:")
+        .take(10)
+        .any(|line| line.trim() == "End: stopped directly by a user.")
+}
+
+/// Whether one active `ProcessEvent` Run already handles this session.
+///
+/// The wake text's header carries the machine-readable session marker, so an
+/// active (`Queued`, `Running`, or `Waiting`) `ProcessEvent` Run for the same
+/// `(Conversation, Thread, Bot, Acting)` naming the same session absorbs a
+/// redundant silence watch.
+fn watch_wake_already_active(
     state: &neha_record::state::State,
     row: &BackgroundProcessRow,
 ) -> bool {
-    let marker = format!("[background process {}]", row.session_id);
     state.runs.values().any(|run| {
         run.chat == row.chat_id
             && run.thread_id == row.thread_id
             && run.bot == row.bot_id
             && run.acting == row.acting_user_id
             && run.origin == RunOrigin::ProcessEvent
-            && run.status == RunStatus::Queued
-            && run.input.as_deref().is_some_and(|input| {
-                // Only the system header lines count. `Last output:` later in
-                // the input is untrusted program text and must never suppress
-                // another session's watch.
-                input.lines().take(2).any(|line| line.trim() == marker)
-            })
+            && run.status.is_active()
+            && wake_session_id(run.input.as_deref()) == Some(row.session_id.as_str())
     })
 }
 

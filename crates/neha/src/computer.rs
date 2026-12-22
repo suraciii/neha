@@ -1204,10 +1204,12 @@ pub enum ProcessCall {
     Read {
         /// The session to read.
         session: String,
-        /// The first stdout byte the caller has not seen.
-        stdout_cursor: u64,
-        /// The first stderr byte the caller has not seen.
-        stderr_cursor: u64,
+        /// The first stdout byte the caller has not seen, or `None` to
+        /// continue from the Space's current model cursor.
+        stdout_cursor: Option<u64>,
+        /// The first stderr byte the caller has not seen, or `None` to
+        /// continue from the Space's current model cursor.
+        stderr_cursor: Option<u64>,
         /// How long the answer may wait for output or exit, in milliseconds.
         wait_ms: u64,
         /// Whether to wait until the process exits (or `wait_ms` expires).

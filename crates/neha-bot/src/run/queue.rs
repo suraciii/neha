@@ -3179,6 +3179,19 @@ impl PumpTurn<'_> {
         let deps = self.deps;
         let bot = self.bot;
         let lane = self.lane;
+        if run.origin == RunOrigin::ProcessEvent
+            && process_event_run_is_superseded(&deps.plane, &run)
+        {
+            drop(admit);
+            if !settle_superseded_process_event_retrying(deps, &run, self.stop, self.wake).await {
+                return PumpFlow::Return;
+            }
+            self.retry_backoff.reset();
+            if lane.is_main() {
+                settle_main_lane(deps, bot, run.chat).await;
+            }
+            return PumpFlow::Continue;
+        }
         let active = match deps.plane.host.delegated_member_active(run.acting).await {
             Ok(active) => active,
             Err(error) => {
@@ -4084,12 +4097,179 @@ fn next_queued(
     if run.bot != bot || run.status != RunStatus::Queued || !lane.holds(run) {
         return None;
     }
+    if run.origin == RunOrigin::ProcessEvent && waiting_process_event_in_container(state, run) {
+        // A ProcessEvent Run in this container is already waiting (for example
+        // on an unattended approval card). Defer newer ProcessEvent wakes until
+        // it settles so two wakes do not race or post duplicate replies, while
+        // still letting non-ProcessEvent Runs (such as User messages) proceed.
+        return state
+            .runs
+            .values()
+            .filter(|other| {
+                other.bot == bot
+                    && other.status == RunStatus::Queued
+                    && lane.holds(other)
+                    && !(other.origin == RunOrigin::ProcessEvent
+                        && waiting_process_event_in_container(state, other))
+                    && queued_run_can_start(state, links, other, bot)
+            })
+            .min_by_key(|other| other.seq)
+            .cloned();
+    }
     let run = run.clone();
     if !queued_run_can_start(state, links, &run, bot) {
         return None;
     }
 
     Some(run)
+}
+
+/// Whether another `ProcessEvent` Run in the same `(bot, chat, thread, acting)`
+/// container is currently `Waiting`.
+fn waiting_process_event_in_container(
+    state: &neha_record::state::State,
+    candidate: &RunView,
+) -> bool {
+    state.runs.values().any(|other| {
+        other.id != candidate.id
+            && other.bot == candidate.bot
+            && other.chat == candidate.chat
+            && other.thread_id == candidate.thread_id
+            && other.acting == candidate.acting
+            && other.origin == RunOrigin::ProcessEvent
+            && other.status == RunStatus::Waiting
+    })
+}
+
+/// Whether a queued `ProcessEvent` Run has been superseded before starting.
+///
+/// Two cases supersede a queued wake without spending a Model turn:
+/// 1. A soft silence-watch wake for a session that already has a newer queued
+///    `ProcessEvent` Run (for example its terminal exit wake) in the same
+///    `(bot, chat, thread, acting)` container.
+/// 2. A non-user-stopped wake for a session whose terminal exit was already
+///    collected (streams at end) or explicitly stopped by a foreground Run.
+fn process_event_run_is_superseded(plane: &PlaneHolder, run: &RunView) -> bool {
+    let Some(session_id) = crate::run::process_wake::wake_session_id(run.input.as_deref()) else {
+        return false;
+    };
+    if !crate::run::process_wake::is_user_stop_wake_input(run.input.as_deref())
+        && plane
+            .process_sessions()
+            .is_exit_wake_consumed_for_session(session_id)
+    {
+        return true;
+    }
+    if !crate::run::process_wake::is_watch_wake_input(run.input.as_deref()) {
+        return false;
+    }
+    plane
+        .state
+        .read()
+        .is_ok_and(|state| watch_superseded_in_state(&state, run, session_id))
+}
+
+/// Whether a queued silence-watch wake for `session_id` has a newer queued
+/// `ProcessEvent` Run for the same session in the same container.
+fn watch_superseded_in_state(
+    state: &neha_record::state::State,
+    run: &RunView,
+    session_id: &str,
+) -> bool {
+    if !crate::run::process_wake::is_watch_wake_input(run.input.as_deref()) {
+        return false;
+    }
+    state.runs.values().any(|other| {
+        other.id != run.id
+            && other.seq > run.seq
+            && other.bot == run.bot
+            && other.chat == run.chat
+            && other.thread_id == run.thread_id
+            && other.acting == run.acting
+            && other.origin == RunOrigin::ProcessEvent
+            && other.status == RunStatus::Queued
+            && crate::run::process_wake::wake_session_id(other.input.as_deref()) == Some(session_id)
+    })
+}
+
+/// Finishes a superseded queued `ProcessEvent` Run silently without calling
+/// the Model, retrying recoverable record failures while the Space stays open.
+async fn settle_superseded_process_event_retrying(
+    deps: &RunDeps,
+    run: &RunView,
+    stop: &mut watch::Receiver<bool>,
+    wake: &Notify,
+) -> bool {
+    let mut backoff = RetryBackoff::new();
+    loop {
+        match settle_superseded_process_event(deps, run).await {
+            Ok(()) => return true,
+            Err(error) => {
+                deps.plane
+                    .host
+                    .store_error("settle_superseded_process_event");
+                tracing::warn!(
+                    target: "neha::store",
+                    event = "store.fail",
+                    operation = "settle_superseded_process_event",
+                    run_id = %run.id,
+                    error_message = scrub_error(&error.to_string()).as_str(),
+                    "cannot settle superseded ProcessEvent run"
+                );
+                if !recoverable_record_failure(&error) || pumping_stopped(deps, stop) {
+                    return false;
+                }
+                if !backoff.wait(stop, wake).await {
+                    return false;
+                }
+                if pumping_stopped(deps, stop) {
+                    return false;
+                }
+            }
+        }
+    }
+}
+
+/// Appends a silent `RunFinished(Succeeded)` for a still-queued `ProcessEvent`
+/// Run that was superseded before starting.
+async fn settle_superseded_process_event(deps: &RunDeps, run: &RunView) -> Result<(), BotError> {
+    let _gate = deps.plane.runs.gate(run.bot).await;
+    let still_queued = {
+        let state = deps
+            .plane
+            .state
+            .read()
+            .map_err(|_| BotError::internal("state lock"))?;
+        state
+            .runs
+            .get(&run.id)
+            .is_some_and(|view| view.status == RunStatus::Queued)
+    };
+    if !still_queued {
+        return Ok(());
+    }
+    let finished = crate::run::finish_run(
+        run.bot,
+        run.acting,
+        run.id,
+        RunStatus::Succeeded,
+        None,
+        neha::usage::Usage::default(),
+        None,
+        run.tainted,
+        run.external_taint,
+        false,
+    )
+    .acting(run.acting);
+    BotError::append(
+        &deps.plane.store,
+        Id::new(),
+        format!("run.supersede:{}", run.id),
+        vec![finished],
+        None,
+    )
+    .await?;
+    Ok(())
 }
 
 /// Decides once whether one ending Run must leave its active claim open for
@@ -4664,13 +4844,13 @@ mod tests {
     use neha_record::state::RunStatus;
 
     /// A Bot boundary whose live Computers a test connects explicitly.
-    struct FakeLinks {
+    pub(super) struct FakeLinks {
         online: std::sync::Mutex<std::collections::HashSet<neha::id::Id>>,
         resetting: std::sync::Mutex<std::collections::HashSet<neha::id::Id>>,
     }
 
     impl FakeLinks {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             Self {
                 online: std::sync::Mutex::new(std::collections::HashSet::new()),
                 resetting: std::sync::Mutex::new(std::collections::HashSet::new()),
@@ -6212,5 +6392,130 @@ mod delivery_guard_tests {
             ),
             "a non-excluded ordinary working Run in the same Thread still suppresses duplicate delivery"
         );
+    }
+
+    #[test]
+    fn queued_process_event_defers_behind_waiting_process_event_without_blocking_user_runs() {
+        let bot = Id::new();
+        let chat = Id::new();
+        let acting = Id::new();
+        let computer = Id::new();
+
+        let mut waiting = view(Id::new(), None, RunStatus::Waiting);
+        waiting.bot = bot;
+        waiting.chat = chat;
+        waiting.acting = acting;
+        waiting.computer = Some(computer);
+        waiting.origin = RunOrigin::ProcessEvent;
+        waiting.seq = neha::seq::Seq::from_i64(1).unwrap();
+
+        let mut queued_wake = view(Id::new(), None, RunStatus::Queued);
+        queued_wake.bot = bot;
+        queued_wake.chat = chat;
+        queued_wake.acting = acting;
+        queued_wake.computer = Some(computer);
+        queued_wake.origin = RunOrigin::ProcessEvent;
+        queued_wake.seq = neha::seq::Seq::from_i64(2).unwrap();
+
+        let mut state = neha_record::state::State::default();
+        state.runs.insert(waiting.id, waiting.clone());
+        state.runs.insert(queued_wake.id, queued_wake.clone());
+
+        let lane_runs = neha_record::store::read::LaneRuns {
+            queued: Some(queued_wake.id),
+            active_run: Some(waiting.id),
+        };
+        let links = super::tests::FakeLinks::new();
+
+        // While a ProcessEvent Run is Waiting in the same container, a queued
+        // ProcessEvent wake stays deferred so two wakes do not race.
+        assert!(
+            super::next_queued(&state, bot, &links, Lane::Main(chat), &lane_runs).is_none(),
+            "queued ProcessEvent must wait for Waiting ProcessEvent in the same container"
+        );
+
+        // A User Run queued behind it is NOT blocked by the Waiting ProcessEvent.
+        let mut user_run = view(Id::new(), None, RunStatus::Queued);
+        user_run.bot = bot;
+        user_run.chat = chat;
+        user_run.acting = acting;
+        user_run.computer = Some(computer);
+        user_run.origin = RunOrigin::User;
+        user_run.seq = neha::seq::Seq::from_i64(3).unwrap();
+        state.runs.insert(user_run.id, user_run.clone());
+
+        let chosen = super::next_queued(&state, bot, &links, Lane::Main(chat), &lane_runs)
+            .expect("User Run must still start ahead of deferred ProcessEvent");
+        assert_eq!(chosen.id, user_run.id);
+
+        // Once the waiting ProcessEvent finishes, the deferred wake can start.
+        state.runs.get_mut(&waiting.id).unwrap().status = RunStatus::Succeeded;
+        let unblocked = super::next_queued(&state, bot, &links, Lane::Main(chat), &lane_runs)
+            .expect("deferred ProcessEvent starts once waiting ProcessEvent settles");
+        assert_eq!(unblocked.id, queued_wake.id);
+    }
+
+    #[test]
+    fn watch_wake_is_superseded_by_newer_ended_wake_for_same_session() {
+        let bot = Id::new();
+        let chat = Id::new();
+        let acting = Id::new();
+
+        let mut watch = view(Id::new(), None, RunStatus::Queued);
+        watch.bot = bot;
+        watch.chat = chat;
+        watch.acting = acting;
+        watch.origin = RunOrigin::ProcessEvent;
+        watch.seq = neha::seq::Seq::from_i64(10).unwrap();
+        watch.input = Some(
+            "[background process bg-1]\nA background process you started has gone quiet.\n"
+                .to_owned(),
+        );
+
+        let mut ended = view(Id::new(), None, RunStatus::Queued);
+        ended.bot = bot;
+        ended.chat = chat;
+        ended.acting = acting;
+        ended.origin = RunOrigin::ProcessEvent;
+        ended.seq = neha::seq::Seq::from_i64(11).unwrap();
+        ended.input = Some(
+            "[background process bg-1]\nA background process you started has ended.\n".to_owned(),
+        );
+
+        let mut other_session = view(Id::new(), None, RunStatus::Queued);
+        other_session.bot = bot;
+        other_session.chat = chat;
+        other_session.acting = acting;
+        other_session.origin = RunOrigin::ProcessEvent;
+        other_session.seq = neha::seq::Seq::from_i64(12).unwrap();
+        other_session.input = Some(
+            "[background process bg-2]\nA background process you started has gone quiet.\n"
+                .to_owned(),
+        );
+
+        let mut state = neha_record::state::State::default();
+        state.runs.insert(watch.id, watch.clone());
+        state.runs.insert(ended.id, ended.clone());
+        state.runs.insert(other_session.id, other_session.clone());
+
+        // Check header parsing and matching invariants directly.
+        assert_eq!(
+            crate::run::process_wake::wake_session_id(watch.input.as_deref()),
+            Some("bg-1")
+        );
+        assert!(crate::run::process_wake::is_watch_wake_input(
+            watch.input.as_deref()
+        ));
+        assert!(!crate::run::process_wake::is_watch_wake_input(
+            ended.input.as_deref()
+        ));
+        assert!(!super::waiting_process_event_in_container(&state, &watch));
+        assert!(super::watch_superseded_in_state(&state, &watch, "bg-1"));
+        assert!(!super::watch_superseded_in_state(&state, &ended, "bg-1"));
+        assert!(!super::watch_superseded_in_state(
+            &state,
+            &other_session,
+            "bg-2"
+        ));
     }
 }

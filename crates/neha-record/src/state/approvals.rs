@@ -218,7 +218,7 @@ where
     // records the call as skipped, so no replay can execute it later.
     let skip = neha::record::SkippedCall {
         call: approval.call.clone(),
-        text: "expired".to_owned(),
+        text: EXPIRED_TOOL_RESULT.to_owned(),
         index: Some(approval.index),
     };
     state.wait_skip_entry(data.run).push(skip);
@@ -488,6 +488,11 @@ where
 /// The result a denied action's call carries into the resumed step.
 pub const DENIED_TOOL_RESULT: &str = "The user denied this action. Do not retry the exact same action; continue without it or \
      explain to the user.";
+
+/// The result an expired unattended Approval's call carries into the resumed step.
+pub const EXPIRED_TOOL_RESULT: &str = "The approval request expired before the user answered \
+     (unattended). Summarize the current status and what still needs their confirmation rather \
+     than retrying the same gated action.";
 
 /// Adds a lasting Rule made by its User.
 pub(super) fn apply_rule_added<S>(

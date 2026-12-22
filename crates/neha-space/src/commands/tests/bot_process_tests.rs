@@ -4375,6 +4375,92 @@ mod process_events {
         assert_eq!(row.status, BackgroundProcessStatus::Exited);
     }
 
+    /// When a foreground `process_read` already collected a background
+    /// process's terminal exit and drained both streams, a trailing `on_ended`
+    /// notice records the exit code without appending a duplicate ProcessEvent
+    /// wake.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn foreground_collected_exit_suppresses_redundant_exit_wake() {
+        let fixture = WakeFixture::open(true).await;
+        let plane = fixture.space.deps().plane.clone();
+        plane.process_sessions().opened_background(
+            fixture.computer,
+            fixture.bot,
+            &fixture.owner_key,
+            "bg-1",
+            Some(Arc::new(LaunchSecrets::default())),
+        );
+        neha_bot::process_events::mark_foreground_exit_collected(
+            &plane,
+            fixture.computer,
+            "bg-1",
+            Some(fixture.owner_key.as_str()),
+            Some(0),
+        )
+        .await;
+        on_ended(
+            fixture.space.deps(),
+            fixture.computer,
+            neha::computer::SessionEnded {
+                bot: fixture.bot.to_string(),
+                run: Id::new().to_string(),
+                session: "bg-1".to_owned(),
+                owner_key: Some(fixture.owner_key.clone()),
+                exit_code: Some(0),
+                signal: None,
+                stop_reason: None,
+                snapshot: Some("done\n".to_owned()),
+            },
+        )
+        .await;
+        assert!(
+            fixture.wake_inputs("bg-1").is_empty(),
+            "foreground-collected exit must not append a duplicate ProcessEvent wake"
+        );
+        let row = plane
+            .store
+            .background_process(fixture.computer, "bg-1".to_owned())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.status, BackgroundProcessStatus::Exited);
+        assert_eq!(row.exit_code, Some(0));
+    }
+
+    /// A second silence watch is refused while a ProcessEvent Run for the same
+    /// session is already Running (not only while Queued).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_silence_watch_is_refused_while_same_session_wake_is_running() {
+        let fixture = WakeFixture::open(true).await;
+        let plane = fixture.space.deps().plane.clone();
+        let watch = |watch_id| process_wake::WakeKind::WatchFired {
+            watch_id,
+            reason: neha::computer::WatchReason::Idle,
+            snapshot: "still working\n",
+        };
+        assert_eq!(
+            process_wake::enqueue(&plane, fixture.computer, "bg-1", watch(1))
+                .await
+                .queued_bot(),
+            Some(fixture.bot),
+            "first watch queues"
+        );
+        {
+            let mut state = plane.state.write().unwrap();
+            let run = state
+                .runs
+                .values_mut()
+                .find(|run| run.origin == RunOrigin::ProcessEvent)
+                .expect("queued wake");
+            run.status = neha_record::state::RunStatus::Running;
+        }
+        assert_eq!(
+            process_wake::enqueue(&plane, fixture.computer, "bg-1", watch(2)).await,
+            WakeOutcome::Refused,
+            "second watch is refused while the first ProcessEvent is Running"
+        );
+    }
+
     /// A running sync that arrives during the reconcile grace cancels the
     /// pending deferred end: after the grace the row stays Running, no wake
     /// is queued, and the session remains counted as active work.
