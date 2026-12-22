@@ -143,7 +143,7 @@ function field(root: ParentNode, name: string): HTMLInputElement | HTMLTextAreaE
 
 function button(root: ParentNode, text: string): HTMLButtonElement {
   const found = [...root.querySelectorAll<HTMLButtonElement>("button")].find(
-    (known) => known.textContent?.trim() === text,
+    (known) => (known.textContent?.trim() || known.getAttribute("aria-label")) === text,
   );
   if (!found) throw new Error(`no ${text} button`);
   return found;

@@ -74,14 +74,8 @@
     border-color: var(--line-strong);
   }
 
-  /* Bot settings is a named action, not a bare gear: the identity head keeps
-     its absolute corner placement while the shared button carries the text. */
-  .computer__head--identity .computer__settings {
-    position: absolute;
-    top: var(--sp-3);
+  .computer__settings {
     inset-inline-start: 0;
-    border-radius: var(--r-pill);
-    background: var(--raised);
   }
 
   .computer__close {

@@ -155,28 +155,6 @@
     font-size: var(--text-sm);
   }
 
-  .file-card-row__download {
-    display: inline-flex;
-    flex: none;
-    align-items: center;
-    gap: var(--sp-1);
-    min-height: var(--h-ctl-sm);
-    padding-inline: var(--sp-2);
-    border-radius: var(--r-sm);
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    text-decoration: none;
-    white-space: nowrap;
-    transition:
-      background-color var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft);
-  }
-
-  .file-card-row__download:hover {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
   /* A Message's document row: the group owns the one sheet of paper, so the
      row itself has no elevation. The name wraps, the type and size sit on a
      quiet second line, and the File's own actions stay on the right. */

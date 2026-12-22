@@ -1,17 +1,30 @@
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { resetTooltipModality } from "@/shared/ui/Tooltip";
 import IconButton from "./IconButton";
 
-afterEach(cleanup);
+afterEach(() => {
+  vi.useRealTimers();
+  resetTooltipModality();
+  cleanup();
+  document.body.replaceChildren();
+});
 
 describe("IconButton", () => {
-  it("renders the primary and soft variants beside the shared danger tone", () => {
+  it("renders variants and tones without extra wrapper DOM", () => {
     const primary = render(() => <IconButton icon="plus" label="Add" variant="primary" />);
     expect((primary.container.firstElementChild as HTMLElement).className).toContain(
       "icon-btn--primary",
     );
     primary.unmount();
+
+    const quiet = render(() => <IconButton icon="plus" label="Add" variant="quiet" />);
+    expect((quiet.container.firstElementChild as HTMLElement).className).toContain(
+      "icon-btn--outline",
+    );
+    quiet.unmount();
 
     const soft = render(() => <IconButton icon="plus" label="Add" variant="soft" />);
     expect((soft.container.firstElementChild as HTMLElement).className).toContain("icon-btn--soft");
@@ -21,6 +34,58 @@ describe("IconButton", () => {
     expect((danger.container.firstElementChild as HTMLElement).className).toContain(
       "icon-btn--danger",
     );
+    danger.unmount();
+
+    const dangerHover = render(() => (
+      <IconButton icon="trash" label="Remove" tone="danger-hover" />
+    ));
+    expect((dangerHover.container.firstElementChild as HTMLElement).className).toContain(
+      "icon-btn--danger-hover",
+    );
+  });
+
+  it("shows a custom tooltip on hover/focus without native title or duplicate aria-describedby", () => {
+    vi.useFakeTimers();
+    const [expanded, setExpanded] = createSignal(false);
+    const view = render(() => (
+      <IconButton icon="gear" label="Bot settings" ariaExpanded={expanded()} />
+    ));
+    const button = view.container.firstElementChild as HTMLButtonElement;
+    expect(button.tagName).toBe("BUTTON");
+    expect(button.getAttribute("aria-label")).toBe("Bot settings");
+    expect(button.getAttribute("title")).toBeNull();
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
+
+    fireEvent.mouseEnter(button);
+    vi.advanceTimersByTime(350);
+    flush();
+    const panel = document.querySelector<HTMLElement>('[role="tooltip"]');
+    expect(panel?.textContent).toBe("Bot settings");
+    expect(button.getAttribute("aria-describedby")).toBeNull();
+
+    // Expanding a menu attached to this trigger dismisses the tooltip.
+    setExpanded(true);
+    flush();
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
+
+    setExpanded(false);
+    flush();
+    // Programmatic focus without keyboard navigation stays quiet.
+    button.focus();
+    flush();
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
+    button.blur();
+    flush();
+
+    // Tab navigation opens the tooltip immediately on focus.
+    fireEvent.keyDown(document, { key: "Tab" });
+    button.focus();
+    flush();
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe("Bot settings");
+
+    fireEvent.pointerDown(button);
+    flush();
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
   });
 
   it("shows a spinner while loading, exposes aria-busy, and blocks the press", () => {
@@ -66,7 +131,7 @@ describe("IconButton", () => {
     expect(anchor).toBe(link);
     expect(link.getAttribute("href")).toBe("/docs");
     expect(link.getAttribute("aria-label")).toBe("Open docs");
-    expect(link.getAttribute("title")).toBe("Open docs");
+    expect(link.getAttribute("title")).toBeNull();
     expect(link.id).toBe("docs-link");
     expect(link.getAttribute("aria-busy")).toBe("true");
     expect(link.className).toContain("icon-btn--circle");

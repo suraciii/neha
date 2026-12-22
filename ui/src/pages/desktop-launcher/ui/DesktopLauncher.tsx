@@ -382,25 +382,14 @@ export default function DesktopLauncher() {
                     {t("common.cancel")}
                   </Button>
                 </Show>
-                <Button
-                  variant="primary"
-                  type="submit"
-                  disabled={busy() || !remoteUrl().trim()}
-                  iconEnd={props.welcome ? "arrow-right" : undefined}
-                >
-                  {connecting() ? t("spaces.add.connecting") : t("spaces.add.connect")}
-                </Button>
                 <Show when={canGoBack}>
-                  <Button
-                    variant="ghost"
-                    icon="chevron-left"
-                    type="button"
-                    disabled={busy()}
-                    onClick={cancelAdd}
-                  >
+                  <Button variant="quiet" type="button" disabled={busy()} onClick={cancelAdd}>
                     {t("common.back")}
                   </Button>
                 </Show>
+                <Button variant="primary" type="submit" disabled={busy() || !remoteUrl().trim()}>
+                  {connecting() ? t("spaces.add.connecting") : t("spaces.add.connect")}
+                </Button>
               </>
             }
           >

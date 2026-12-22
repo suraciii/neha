@@ -168,7 +168,7 @@ describe("FileCard", () => {
     const download = element<HTMLAnchorElement>(dialog, "a[download]");
     expect(download.getAttribute("href")).toBe("/api/files/f1");
     expect(download.download).toBe("photo.png");
-    expect(download.textContent).toContain("Download photo.png");
+    expect(download.getAttribute("aria-label")).toBe("Download photo.png");
 
     fireEvent.pointerDown(dialog);
     expect(view.baseElement.querySelector('[role="dialog"]')).not.toBeNull();

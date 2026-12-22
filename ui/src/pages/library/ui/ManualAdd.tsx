@@ -4,6 +4,7 @@ import { t } from "@/shared/i18n";
 import { botDisplayName } from "@/shared/lib/computers";
 import Button from "@/shared/ui/Button";
 import { Field, Input, Select, Textarea } from "@/shared/ui/Field";
+import IconButton from "@/shared/ui/IconButton";
 import PasswordInput from "@/shared/ui/PasswordInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 
@@ -179,7 +180,7 @@ function CustomMcp(props: {
               <Button variant="quiet" disabled={props.busy || !ready()} onClick={signIn}>
                 {t("integrations.signInWithServer")}
               </Button>
-              <Button variant="primary" type="submit" icon="plus" disabled={props.busy || !ready()}>
+              <Button variant="primary" type="submit" disabled={props.busy || !ready()}>
                 {t("integrations.add")}
               </Button>
             </div>
@@ -209,12 +210,7 @@ function CustomMcp(props: {
             </Field>
           </div>
           <div class="plugin-manual__actions">
-            <Button
-              variant="primary"
-              type="submit"
-              icon="search"
-              disabled={props.busy || !urlReady()}
-            >
+            <Button variant="primary" type="submit" disabled={props.busy || !urlReady()}>
               {t("plugins.manual.url.preview")}
             </Button>
           </div>
@@ -352,10 +348,10 @@ function CustomSkill(props: {
                     }
                   />
                 </Field>
-                <Button
-                  variant="quiet"
+                <IconButton
                   icon="minus"
-                  ariaLabel={t("skills.script.remove")}
+                  tone="danger-hover"
+                  label={t("skills.script.remove")}
                   onClick={() =>
                     setScripts((current) =>
                       current.filter((candidate) => candidate.id !== script.id),
@@ -376,7 +372,7 @@ function CustomSkill(props: {
         </div>
         <div class="plugin-manual__actions">
           <span class="panel__note">{t("skills.add.scriptsNote")}</span>
-          <Button variant="primary" type="submit" icon="plus" disabled={props.busy || !ready()}>
+          <Button variant="primary" type="submit" disabled={props.busy || !ready()}>
             {t("skills.add")}
           </Button>
         </div>

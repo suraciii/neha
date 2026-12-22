@@ -37,6 +37,7 @@ import Avatar from "@/shared/ui/Avatar";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import { canPostGroup } from "../../model/groupAuthority";
 import type { ModelPickerHandle } from "../BotModelPicker";
 import ChatModelValue from "../ChatModelValue";
@@ -851,14 +852,14 @@ export default function Composer(props: ComposerProps) {
         {(message) => (
           <div class="composer__reply">
             <span>{t("group.reply.to", { name: identity.authorName(message()) })}</span>
-            <button
+            <IconButton
               class="attachment__remove"
-              type="button"
-              aria-label={t("group.reply.cancel")}
+              icon="x"
+              size="sm"
+              shape="circle"
+              label={t("group.reply.cancel")}
               onClick={() => composer.setReply(null)}
-            >
-              <Icon name="x" size="sm" />
-            </button>
+            />
           </div>
         )}
       </Show>
@@ -883,14 +884,14 @@ export default function Composer(props: ComposerProps) {
                     <img class="attachment__image" src={url()} alt={attachment.file.name} />
                   )}
                 </Show>
-                <button
+                <IconButton
                   class="attachment__remove"
-                  type="button"
-                  aria-label={t("chat.attachment.remove", { name: attachment.file.name })}
+                  icon="x"
+                  size="sm"
+                  shape="circle"
+                  label={t("chat.attachment.remove", { name: attachment.file.name })}
                   onClick={() => composer.removeAttachment(attachment.id)}
-                >
-                  <Icon name="x" size="sm" />
-                </button>
+                />
               </li>
             )}
           </For>

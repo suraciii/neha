@@ -339,15 +339,13 @@ describe("AllTasksView", () => {
       expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(1),
     );
     const filter = view.container.querySelector<HTMLButtonElement>("[data-all-filter]");
-    expect(filter?.textContent).toContain("Filtered");
-    expect(filter?.textContent).toContain("1");
+    expect(filter?.getAttribute("aria-pressed")).toBe("true");
+    expect(filter?.textContent?.trim()).toBe("1");
     expect(filter?.getAttribute("aria-label")).toBe("Filtered");
-    expect(
-      view.container.querySelector(".board-new-task__compact")?.getAttribute("aria-label"),
-    ).toBe("New Task");
-    expect(view.container.querySelector(".board-new-task__full")?.textContent).toContain(
-      "New Task",
-    );
+    const newTask = view.container.querySelectorAll<HTMLButtonElement>("[data-all-new-task]");
+    expect(newTask).toHaveLength(1);
+    expect(newTask[0]?.getAttribute("aria-label")).toBe("New Task");
+    expect(newTask[0]?.classList.contains("icon-btn--primary")).toBe(true);
     expect(view.container.querySelector('[data-task="t1"]')).toBeTruthy();
     expect(view.container.querySelector('[data-task="t2"]')).toBeNull();
 

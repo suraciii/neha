@@ -41,10 +41,8 @@ export default function FaultBoundary(props: {
           <div class="select-chat" role="alert">
             <p class="select-chat__text">{t("fault.text")}</p>
             <div class="select-chat__actions">
-              <Button variant="primary" onClick={reset}>
-                {t("fault.retry")}
-              </Button>
               <Button
+                variant="quiet"
                 onClick={() => {
                   // Clear the failed surface first: resetting the boundary rerenders
                   // its children, and a surface still selected would throw again.
@@ -53,6 +51,9 @@ export default function FaultBoundary(props: {
                 }}
               >
                 {t("fault.close")}
+              </Button>
+              <Button variant="primary" onClick={reset}>
+                {t("fault.retry")}
               </Button>
             </div>
           </div>

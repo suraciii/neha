@@ -29,11 +29,12 @@ export function element<T extends Element>(view: View, selector: string): T {
   return found;
 }
 
-// The button the test names, found by what it says.
+// The button the test names, found by what it says or its accessible label.
 export function button(view: View, text: string): HTMLButtonElement {
   const match = (root: ParentNode) =>
     Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find(
-      (known) => known.textContent?.trim() === text,
+      (known) =>
+        known.textContent?.trim() === text || known.getAttribute("aria-label")?.trim() === text,
     );
   const found = match(view.container) ?? match(view.baseElement);
   if (!found) throw new Error(`no ${text} button in the view`);
@@ -358,12 +359,13 @@ export function rosterRow(view: View, name: string): HTMLElement {
   return found;
 }
 
-// The button the test names, found by what it says, or none when the view holds
-// none.
+// The button the test names, found by what it says or its accessible label, or
+// none when the view holds none.
 export function maybeButton(view: View, text: string): HTMLButtonElement | null {
   const match = (root: ParentNode) =>
     Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find(
-      (known) => known.textContent?.trim() === text,
+      (known) =>
+        known.textContent?.trim() === text || known.getAttribute("aria-label")?.trim() === text,
     );
   return match(view.container) ?? match(view.baseElement) ?? null;
 }

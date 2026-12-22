@@ -4,8 +4,8 @@ import { ApiError, api } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { dateTimeLabel } from "@/shared/lib/format";
 import { createCopyFeedback } from "@/shared/lib/interaction";
-import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { CardPlaceholder } from "@/shared/ui/PageViewer";
 import { invitationCardReference } from "./invitationCardReference";
@@ -276,16 +276,22 @@ export default function InvitationCard(props: InvitationCardProps) {
             </div>
             <Show when={pending() && canManage()}>
               <div class="invitation-card__actions">
-                <Button
+                <IconButton
                   variant="quiet"
-                  size="sm"
-                  icon={copyFeedback.state() === "copied" ? "check" : "copy"}
+                  class="invitation-card__copy"
+                  icon={
+                    copyFeedback.state() === "copied"
+                      ? "check"
+                      : copyFeedback.state() === "failed"
+                        ? "alert"
+                        : "copy"
+                  }
+                  label={copyLabel()}
                   loading={copying()}
                   disabled={copying() || revoking()}
+                  data-state={copyFeedback.state()}
                   onClick={() => void copyLink()}
-                >
-                  {copyLabel()}
-                </Button>
+                />
                 <InlineConfirm
                   armed={armed()}
                   label={t("chat.invitation.revoke")}

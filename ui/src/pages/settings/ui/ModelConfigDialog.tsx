@@ -34,6 +34,7 @@ import Checkbox from "@/shared/ui/Checkbox";
 import Combobox, { type ComboboxOption } from "@/shared/ui/Combobox";
 import { Input } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { shortTokens } from "@/shared/ui/ModelCaps";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
@@ -414,25 +415,22 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
     </Show>
   );
 
-  // The visible word stays the action; the accessible name says which field
-  // and Model it resets, so several rows never share one name.
+  // The accessible name says which field and Model it resets, so several rows
+  // never share one name.
   const resetButton = (name: ModelOverrideField, label: string) => (
     <Show when={customized(name)}>
-      <Button
-        variant="ghost"
+      <IconButton
+        icon="repeat"
         size="sm"
         class="model-config__reset"
         ariaPressed={reset(name)}
-        ariaLabel={t("model.field.resetFor", {
+        label={t("model.field.resetFor", {
           field: label,
           name: model().display_name ?? model().name,
         })}
         disabled={props.busy}
         onClick={() => toggleReset(name)}
-      >
-        <Icon name="repeat" size="sm" />
-        {t("settings.models.config.resetField")}
-      </Button>
+      />
     </Show>
   );
 

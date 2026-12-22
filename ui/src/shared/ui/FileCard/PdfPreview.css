@@ -49,15 +49,4 @@
     font-size: var(--text-sm);
     line-height: 1.4;
   }
-
-  .pdf-preview__download {
-    min-width: 0;
-    max-width: 100%;
-  }
-
-  .pdf-preview__download-name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
 }

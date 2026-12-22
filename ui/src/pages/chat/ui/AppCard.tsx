@@ -10,8 +10,7 @@ import type {
 import { locale, t } from "@/shared/i18n";
 import type { ResolvedTheme } from "@/shared/lib/interaction";
 import { openShortcutLayer } from "@/shared/lib/interaction";
-import Button from "@/shared/ui/Button";
-import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { clearAppContext, setAppContext } from "../model/appContext";
 import {
@@ -959,30 +958,26 @@ export default function AppCard(props: AppCardProps) {
           <Show
             when={displayMode() === "fullscreen"}
             fallback={
-              <Button
+              <IconButton
                 ref={(element) => {
                   expandButton = element;
                 }}
-                size="sm"
+                icon="expand"
+                label={t("chat.card.fullscreen.enter")}
                 class="app-card__expand"
                 onClick={enterFullscreen}
-              >
-                <Icon name="expand" size="sm" />
-                {t("chat.card.fullscreen.enter")}
-              </Button>
+              />
             }
           >
-            <Button
+            <IconButton
               ref={(element) => {
                 exitButton = element;
               }}
-              size="sm"
+              icon="collapse"
+              label={t("chat.card.fullscreen.exit")}
               class="app-card__exit"
               onClick={exitFullscreen}
-            >
-              <Icon name="collapse" size="sm" />
-              {t("chat.card.fullscreen.exit")}
-            </Button>
+            />
           </Show>
         </div>
       </Show>

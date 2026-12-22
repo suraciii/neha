@@ -1652,7 +1652,9 @@ describe("ChatView", () => {
     expect(screen.container.querySelector(".chat__head .chat__stop")).toBeNull();
     const stop = element<HTMLButtonElement>(screen.container, ".chat__job-stop");
     expect(stop.closest(".chat__live")).toBeTruthy();
-    expect(stop.textContent).toContain("Stop");
+    expect(stop.classList.contains("icon-btn")).toBe(true);
+    expect(stop.getAttribute("aria-label")).toContain("Stop");
+    expect(stop.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-stop");
     expect(stop.disabled).toBe(false);
   });
 
@@ -1703,7 +1705,8 @@ describe("ChatView", () => {
       },
     });
     const stop = element<HTMLButtonElement>(waiting.container, ".chat__job-stop");
-    expect(stop.textContent).toContain("Stopping");
+    expect(stop.getAttribute("aria-label")).toContain("Stopping");
+    expect(stop.getAttribute("aria-busy")).toBe("true");
     expect(stop.disabled).toBe(true);
     fireEvent.click(stop);
     expect(stops).toBe(1);

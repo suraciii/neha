@@ -825,6 +825,8 @@ describe("App with a Chat the Space already knows", () => {
     expect(view.container.querySelector(".composer__pending")).toBeNull();
     expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
     expect(view.container.querySelector(".composer__queue")).toBeNull();
-    expect(element<HTMLButtonElement>(view, ".chat__stop").textContent).toContain("Stop");
+    expect(element<HTMLButtonElement>(view, ".chat__stop").getAttribute("aria-label")).toContain(
+      "Stop",
+    );
   });
 });

@@ -82,6 +82,7 @@
   /* A link draws an underline; a control shaped as a link keeps its own
      surface and never inherits the anchor rule's decoration. */
   a.btn,
+  a.icon-btn,
   a.action-menu__item,
   a.brand {
     text-decoration: none;

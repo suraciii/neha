@@ -3,6 +3,7 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { forgetShortcutLayers } from "@/shared/lib/interaction";
+import { Field } from "@/shared/ui/Field";
 import Combobox, { type ComboboxOption } from "./Combobox";
 
 afterEach(() => {
@@ -224,5 +225,25 @@ describe("Combobox", () => {
     fireEvent.keyDown(input, { key: "Escape" });
     flush();
     expect(opened).toHaveBeenLastCalledWith(false);
+  });
+
+  it("wires id onto the trigger so a Field label associates with the trigger button", () => {
+    const view = render(() => (
+      <Field label="Default model" forId="model-picker">
+        <Combobox
+          id="model-picker"
+          label="Default model"
+          value="alpha"
+          onChange={vi.fn()}
+          emptyLabel="No models match"
+          items={ITEMS}
+        />
+      </Field>
+    ));
+    const label = view.container.querySelector<HTMLLabelElement>("label.field__label");
+    const trigger = view.container.querySelector<HTMLButtonElement>(".combobox__trigger");
+    expect(label?.htmlFor).toBe("model-picker");
+    expect(trigger?.id).toBe("model-picker");
+    expect(label?.control).toBe(trigger);
   });
 });

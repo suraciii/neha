@@ -811,8 +811,7 @@
     }
 
     /* Model actions move to their own line so the default action and the
-       gear stay inside the card. The Provider's wordy expand action becomes
-       its chevron alone, with the same accessible name. */
+       gear stay inside the card. */
     .model-row {
       flex-wrap: wrap;
     }
@@ -828,10 +827,6 @@
       row-gap: var(--sp-1);
     }
 
-    .provider-card__expand span {
-      display: none;
-    }
-
     /* A Provider card on a phone keeps its name on one line and lets the
        actions take the room they need, rather than wrapping the address. */
     .provider-card__head {
@@ -842,25 +837,9 @@
     .provider-card__actions {
       gap: 2px;
     }
-    .provider-card__actions .btn {
-      min-width: var(--h-ctl-md);
-      justify-content: center;
-      padding: 0 6px;
-    }
     .provider-card__meta {
       flex-wrap: wrap;
       row-gap: 2px;
-    }
-  }
-
-  @media (max-width: 360px) {
-    .settings__actions > .btn:has(.settings-invites__action-label) {
-      width: var(--h-ctl-md);
-      padding: 0;
-    }
-
-    .settings-invites__action-label {
-      display: none;
     }
   }
 }

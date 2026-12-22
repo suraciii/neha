@@ -41,11 +41,5 @@
 
   .command-snippet__copy {
     flex: none;
-    min-height: var(--h-ctl-md);
-  }
-
-  .command-snippet__status {
-    color: var(--ink-3);
-    font-size: var(--text-sm);
   }
 }

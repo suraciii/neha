@@ -987,29 +987,6 @@
     color: var(--ink-4);
   }
 
-  .bot-library__pin {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: var(--h-ctl-sm);
-    height: var(--h-ctl-sm);
-    border-radius: var(--r-sm);
-    color: var(--ink-3);
-    transition:
-      background-color var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft),
-      transform var(--dur-fast) var(--ease-soft);
-  }
-
-  .bot-library__pin:hover:not(:disabled):not(.is-pinned) {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
-  .bot-library__pin:active:not(:disabled) {
-    transform: translateY(1px);
-  }
-
   .bot-library__pin.is-pinned {
     background: var(--accent-soft);
     color: var(--ink);

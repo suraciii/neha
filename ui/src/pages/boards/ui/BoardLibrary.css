@@ -91,34 +91,6 @@
 
   /* The pin control, for a Page row and a File row alike: quiet until pinned,
      when it holds the shared active fill. */
-  .board-library__pin {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: var(--h-ctl-sm);
-    height: var(--h-ctl-sm);
-    padding: 0;
-    border: 0;
-    border-radius: var(--r-sm);
-    background: none;
-    color: var(--ink-3);
-    cursor: pointer;
-    transition:
-      background-color var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft),
-      transform var(--dur-fast) var(--ease-soft);
-  }
-
-  .board-library__pin:hover:not(:disabled):not(.is-pinned),
-  .board-library__pin:focus-visible:not(:disabled):not(.is-pinned) {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
-  .board-library__pin:active:not(:disabled) {
-    transform: translateY(1px);
-  }
-
   .board-library__pin.is-pinned {
     background: var(--accent-soft);
     color: var(--ink);

@@ -154,7 +154,7 @@ describe("the Spaces picker", () => {
     const view = render(() => <SpacesMenu />);
     await waitFor(() => expect(rows(view)).toHaveLength(3));
 
-    fireEvent.click(button(view, "Sync deployments"));
+    fireEvent.click(action(view, "Sync deployments"));
     await waitFor(() => expect(view.container.textContent).toContain("No new Spaces found."));
   });
 
@@ -163,7 +163,7 @@ describe("the Spaces picker", () => {
     const view = render(() => <SpacesMenu />);
     await waitFor(() => expect(rows(view)).toHaveLength(3));
 
-    fireEvent.click(button(view, "Sync deployments"));
+    fireEvent.click(action(view, "Sync deployments"));
     await waitFor(() => expect(api.sync).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(view.container.textContent).toContain("Spaces updated."));
   });

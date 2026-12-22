@@ -1,30 +1,36 @@
 import type { JSX } from "@solidjs/web";
-import { Show } from "solid-js";
+import { children, createSignal, Show } from "solid-js";
 
 import { dataAttrs } from "@/shared/lib/interaction";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import Spinner from "@/shared/ui/Spinner";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import "./IconButton.css";
 
 // One square or round icon target. A 28px square handles dense row triggers,
 // a 32px square is the desktop page Back, dialog Close, and row action, and
-// 40px aligns beside single-line inputs. On a phone a navigation circle grows
+// 36px aligns beside single-line inputs. On a phone a navigation circle grows
 // to 44px, and other icon controls keep 40px.
 export interface IconButtonProps {
   icon: IconName;
   label: string;
   /** Optional shorter tooltip when the accessible label is more descriptive. */
   title?: string;
+  /** Show the built-in design-system tooltip on hover and keyboard focus (default true). */
+  tooltip?: boolean;
+  /** Optional compact numeric indicator (such as an active filter or running count). */
+  badge?: JSX.Element;
   size?: "sm" | "md" | "lg";
   shape?: "square" | "circle";
-  variant?: "ghost" | "outline" | "primary" | "soft";
-  tone?: "neutral" | "danger";
+  variant?: "ghost" | "outline" | "quiet" | "primary" | "soft";
+  tone?: "neutral" | "danger" | "danger-hover";
   loading?: boolean;
   ariaBusy?: boolean;
   id?: string;
   href?: string;
   target?: string;
   rel?: string;
+  download?: string;
   type?: "button" | "submit" | "reset";
   disabled?: boolean;
   class?: string;
@@ -40,16 +46,18 @@ export interface IconButtonProps {
   [key: `data-${string}`]: string | boolean | undefined;
 }
 
-function iconButtonClass(props: IconButtonProps): string {
+function iconButtonClass(props: IconButtonProps, hasBadge: boolean): string {
   return [
     "icon-btn",
     props.size === "sm" ? "icon-btn--sm" : "",
     props.size === "lg" ? "icon-btn--lg" : "",
     props.shape === "circle" ? "icon-btn--circle" : "",
-    props.variant === "outline" ? "icon-btn--outline" : "",
+    props.variant === "outline" || props.variant === "quiet" ? "icon-btn--outline" : "",
     props.variant === "primary" ? "icon-btn--primary" : "",
     props.variant === "soft" ? "icon-btn--soft" : "",
     props.tone === "danger" ? "icon-btn--danger" : "",
+    props.tone === "danger-hover" ? "icon-btn--danger-hover" : "",
+    hasBadge ? "icon-btn--badged" : "",
     props.class ?? "",
   ]
     .filter(Boolean)
@@ -88,76 +96,121 @@ function callKeyDown(
   }
 }
 
-function iconContent(props: IconButtonProps): JSX.Element {
+function iconContent(props: IconButtonProps, badge: () => JSX.Element): JSX.Element {
   return (
-    <Show when={props.loading} fallback={<Icon name={props.icon} size="sm" />}>
-      <Spinner size="sm" />
-    </Show>
+    <>
+      <Show when={props.loading} fallback={<Icon name={props.icon} size="sm" />}>
+        <Spinner size="sm" />
+      </Show>
+      {badge()}
+    </>
   );
 }
 
 export default function IconButton(props: IconButtonProps) {
+  const [anchor, setAnchor] = createSignal<HTMLElement>();
+  // Resolve the optional badge once so Solid does not construct duplicate
+  // subtrees across class calculation and rendering.
+  const resolvedBadge = children(() => props.badge);
+  const hasBadge = () => Boolean(resolvedBadge());
   const busy = () => Boolean(props.loading || props.ariaBusy);
   const pressed = () =>
     props.ariaPressed === undefined ? undefined : props.ariaPressed ? "true" : "false";
   const expanded = () =>
     props.ariaExpanded === undefined ? undefined : props.ariaExpanded ? "true" : "false";
+  const tooltipText = () => props.title ?? props.label;
+  const tooltipEnabled = () => props.tooltip !== false;
+  const tip = useTooltip({
+    content: tooltipText,
+    anchor,
+    disabled: () => !tooltipEnabled() || pressBlocked(props) || Boolean(props.ariaExpanded),
+    // IconButton already names itself via aria-label; attaching aria-describedby
+    // with the same text would make screen readers announce it twice.
+    describe: () => false,
+    // Programmatic focus (e.g., a dialog focusing Close on open) must not pop
+    // a tooltip or intercept the user's Escape key.
+    keyboardFocusOnly: true,
+  });
 
   return (
-    <Show
-      when={props.href !== undefined}
-      fallback={
-        <button
+    <>
+      <Show
+        when={props.href !== undefined}
+        fallback={
+          <button
+            {...dataAttrs(props)}
+            ref={(element) => {
+              setAnchor(element);
+              props.ref?.(element);
+            }}
+            id={props.id}
+            class={iconButtonClass(props, hasBadge())}
+            type={props.type ?? "button"}
+            aria-label={props.label}
+            aria-pressed={pressed()}
+            aria-expanded={expanded()}
+            aria-haspopup={props.ariaHasPopup}
+            aria-controls={props.ariaControls}
+            aria-describedby={props.ariaDescribedBy}
+            aria-busy={busy() ? "true" : undefined}
+            disabled={pressBlocked(props)}
+            onMouseEnter={tip.onMouseEnter}
+            onMouseLeave={tip.onMouseLeave}
+            onPointerDown={tip.onPointerDown}
+            onFocus={tip.onFocusIn}
+            onBlur={tip.onFocusOut}
+            onClick={props.onClick}
+            onKeyDown={props.onKeyDown}
+          >
+            {iconContent(props, resolvedBadge)}
+          </button>
+        }
+      >
+        {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: link-shaped toggle */}
+        <a
           {...dataAttrs(props)}
-          ref={(element) => props.ref?.(element)}
+          ref={(element) => {
+            setAnchor(element);
+            props.anchorRef?.(element);
+          }}
           id={props.id}
-          class={iconButtonClass(props)}
-          type={props.type ?? "button"}
+          class={iconButtonClass(props, hasBadge())}
+          href={props.href}
+          target={props.target}
+          rel={props.rel}
+          download={props.download}
           aria-label={props.label}
-          title={props.title ?? props.label}
           aria-pressed={pressed()}
           aria-expanded={expanded()}
           aria-haspopup={props.ariaHasPopup}
           aria-controls={props.ariaControls}
           aria-describedby={props.ariaDescribedBy}
           aria-busy={busy() ? "true" : undefined}
-          disabled={pressBlocked(props)}
-          onClick={props.onClick}
-          onKeyDown={props.onKeyDown}
+          aria-disabled={pressBlocked(props) ? "true" : undefined}
+          onMouseEnter={tip.onMouseEnter}
+          onMouseLeave={tip.onMouseLeave}
+          onPointerDown={tip.onPointerDown}
+          onFocus={tip.onFocusIn}
+          onBlur={tip.onFocusOut}
+          onClick={(event) => {
+            if (pressBlocked(props)) {
+              event.preventDefault();
+              return;
+            }
+            callClick(props, event);
+          }}
+          onKeyDown={(event) => callKeyDown(props, event)}
         >
-          {iconContent(props)}
-        </button>
-      }
-    >
-      {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: link-shaped toggle */}
-      <a
-        {...dataAttrs(props)}
-        ref={(element) => props.anchorRef?.(element)}
-        id={props.id}
-        class={iconButtonClass(props)}
-        href={props.href}
-        target={props.target}
-        rel={props.rel}
-        aria-label={props.label}
-        title={props.title ?? props.label}
-        aria-pressed={pressed()}
-        aria-expanded={expanded()}
-        aria-haspopup={props.ariaHasPopup}
-        aria-controls={props.ariaControls}
-        aria-describedby={props.ariaDescribedBy}
-        aria-busy={busy() ? "true" : undefined}
-        aria-disabled={pressBlocked(props) ? "true" : undefined}
-        onClick={(event) => {
-          if (pressBlocked(props)) {
-            event.preventDefault();
-            return;
-          }
-          callClick(props, event);
-        }}
-        onKeyDown={(event) => callKeyDown(props, event)}
-      >
-        {iconContent(props)}
-      </a>
-    </Show>
+          {iconContent(props, resolvedBadge)}
+        </a>
+      </Show>
+      <TooltipPopover
+        anchor={anchor()}
+        open={tip.open()}
+        tooltipId={tip.tooltipId}
+        content={tooltipText()}
+        onClose={tip.hide}
+      />
+    </>
   );
 }

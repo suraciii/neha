@@ -328,6 +328,7 @@ export default function Combobox(props: ComboboxProps) {
         </Show>
         <button
           ref={setTrigger}
+          id={props.id}
           class={["input", "combobox__trigger", props.triggerClass ?? ""].filter(Boolean).join(" ")}
           type="button"
           disabled={props.disabled}

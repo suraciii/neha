@@ -14,9 +14,8 @@ import { t } from "@/shared/i18n";
 import { openShortcutLayer } from "@/shared/lib/interaction";
 import { modelEnabled, modelLabel } from "@/shared/lib/models";
 import Banner from "@/shared/ui/Banner";
-import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
-import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import ProviderConnectForm, {
   type CustomProviderInput,
   type ProviderConnectInput,
@@ -136,20 +135,19 @@ export default function PersonalModelsSection(props: {
     if (!props.allowPersonalProviders || adding()) return null;
     return {
       action: (
-        <Button
+        <IconButton
           ref={(element) => {
             addTrigger = element;
           }}
+          icon="plus"
           variant="quiet"
+          label={t("settings.providers.add")}
           disabled={props.busy || props.providersStatus === "loading"}
           onClick={() => {
             setNote(null);
             setAdding(true);
           }}
-        >
-          <Icon name="plus" size="sm" />
-          {t("settings.providers.add")}
-        </Button>
+        />
       ),
     };
   });
@@ -307,20 +305,19 @@ export default function PersonalModelsSection(props: {
             </h3>
           </Show>
           <Show when={props.allowPersonalProviders && !adding() && !props.onHead}>
-            <Button
+            <IconButton
               ref={(element) => {
                 addTrigger = element;
               }}
+              icon="plus"
               variant="quiet"
+              label={t("settings.providers.add")}
               disabled={props.busy || props.providersStatus === "loading"}
               onClick={() => {
                 setNote(null);
                 setAdding(true);
               }}
-            >
-              <Icon name="plus" size="sm" />
-              {t("settings.providers.add")}
-            </Button>
+            />
           </Show>
         </div>
       </Show>

@@ -8,6 +8,7 @@
     flex: none;
     width: var(--h-ctl-sm);
     height: var(--h-ctl-sm);
+    padding: 0;
     border: 1px solid transparent;
     border-radius: var(--r-sm);
     background: transparent;
@@ -24,13 +25,18 @@
     height: 16px;
   }
 
-  .icon-btn:hover:not(:disabled) {
+  .icon-btn:hover:not(:disabled, [aria-disabled="true"]) {
     background: var(--ink-hover-soft);
     color: var(--ink);
   }
 
-  .icon-btn:active:not(:disabled) {
+  .icon-btn:active:not(:disabled, [aria-disabled="true"]) {
     transform: translateY(1px);
+  }
+
+  a.icon-btn[aria-disabled="true"] {
+    cursor: not-allowed;
+    opacity: 0.55;
   }
 
   .icon-btn--sm {
@@ -63,7 +69,7 @@
     color: var(--ink-2);
   }
 
-  .icon-btn--outline:hover:not(:disabled) {
+  .icon-btn--outline:hover:not(:disabled, [aria-disabled="true"]) {
     border-color: var(--ink-4);
     background: var(--sunken);
     color: var(--ink);
@@ -74,7 +80,7 @@
     color: var(--bg);
   }
 
-  .icon-btn--primary:hover:not(:disabled) {
+  .icon-btn--primary:hover:not(:disabled, [aria-disabled="true"]) {
     background: var(--ink-2);
     color: var(--bg);
   }
@@ -84,7 +90,7 @@
     color: var(--ink);
   }
 
-  .icon-btn--soft:hover:not(:disabled) {
+  .icon-btn--soft:hover:not(:disabled, [aria-disabled="true"]) {
     background: var(--accent-soft);
     color: var(--ink);
   }
@@ -96,9 +102,28 @@
     color: var(--danger);
   }
 
-  .icon-btn--danger:hover:not(:disabled) {
+  .icon-btn--danger:hover:not(:disabled, [aria-disabled="true"]) {
     background: var(--danger-line);
     color: var(--danger);
+  }
+
+  /* A row-level destructive target stays calm at rest and turns danger only on
+     hover, matching inline removal controls without a loud resting surface. */
+  .icon-btn--danger-hover:hover:not(:disabled, [aria-disabled="true"]) {
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+
+  /* An icon button that carries a compact numeric count badge widens to fit
+     the badge while preserving the same control height and touch floor. */
+  .icon-btn--badged {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-1);
+    width: auto;
+    min-width: var(--h-ctl-sm);
+    padding-inline: var(--sp-2);
   }
 
   @media (max-width: 900px) {
@@ -107,6 +132,11 @@
     .icon-btn--lg {
       width: var(--h-ctl-md);
       height: var(--h-ctl-md);
+    }
+
+    .icon-btn--badged {
+      width: auto;
+      min-width: var(--h-ctl-md);
     }
 
     .icon-btn--circle {

@@ -163,6 +163,10 @@ export default function BoardView(props: BoardViewProps) {
 
   const manage = () => board() !== null && canManageBoard(board(), props.account);
   const post = () => board() !== null && canPostBoard(board(), props.account);
+  const activeFilterCount = () =>
+    taskFilter().tags.length + (taskFilter().assignee === null ? 0 : 1);
+  const filterActive = () => taskFilterActive(taskFilter());
+  const filterLabel = () => (filterActive() ? t("task.filter.active") : t("task.filter.entry"));
   const owner = () => board()?.owner === props.account.id;
   const archived = () => board()?.archived === true;
   const focusAfterFilterCleared = () => focusTaskFilterAfterClear(filterPanel, filterTrigger);
@@ -998,30 +1002,28 @@ export default function BoardView(props: BoardViewProps) {
               </TabBar>
               <div class="board-view__bar-actions">
                 <Show when={tab() === "tasks"}>
-                  <button
-                    class={`chip chip--button board-lanes__filter-toggle${
-                      taskFilterActive(taskFilter()) || filtersOpen() ? " is-active" : ""
+                  <IconButton
+                    icon="filter"
+                    variant="quiet"
+                    label={filterLabel()}
+                    class={`board-lanes__filter-toggle${
+                      filterActive() || filtersOpen() ? " is-active" : ""
                     }`}
-                    type="button"
                     ref={(element) => {
                       filterTrigger = element;
                     }}
-                    aria-label={
-                      taskFilterActive(taskFilter())
-                        ? t("task.filter.active")
-                        : t("task.filter.entry")
+                    ariaExpanded={filtersOpen()}
+                    ariaPressed={filterActive()}
+                    ariaControls="board-task-filter-panel"
+                    badge={
+                      activeFilterCount() > 0 ? (
+                        <Badge tone="accent" class="board-lanes__filter-count">
+                          {activeFilterCount()}
+                        </Badge>
+                      ) : undefined
                     }
-                    aria-expanded={filtersOpen() ? "true" : "false"}
-                    aria-controls="board-task-filter-panel"
                     onClick={() => setFiltersOpen((open) => !open)}
-                  >
-                    <Icon name="filter" size="sm" />
-                    <span>
-                      {taskFilterActive(taskFilter())
-                        ? t("task.filter.active")
-                        : t("task.filter.entry")}
-                    </span>
-                  </button>
+                  />
                 </Show>
                 <Show
                   when={
@@ -1033,21 +1035,10 @@ export default function BoardView(props: BoardViewProps) {
                     tasks().length > 0
                   }
                 >
-                  <Button
-                    variant="primary"
-                    icon="plus"
-                    class="board-new-task__full"
-                    data-board-new-task=""
-                    onClick={() => setTaskFormOpen(true)}
-                  >
-                    {t("boards.newTask")}
-                  </Button>
                   <IconButton
                     icon="plus"
+                    variant="primary"
                     label={t("boards.newTask")}
-                    variant="outline"
-                    shape="circle"
-                    class="board-new-task__compact"
                     data-board-new-task=""
                     onClick={() => setTaskFormOpen(true)}
                   />

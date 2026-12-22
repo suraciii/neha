@@ -113,31 +113,26 @@ export default function ScreenHeader(props: {
         </Show>
       </Show>
       <Show when={props.hasWorkbench}>
-        <Button
-          variant="ghost"
-          size="sm"
+        <IconButton
+          icon="columns"
+          label={workbenchLabel()}
           class={
             props.workbenchOpen
               ? "screen__workbench-toggle screen__workbench-toggle--on"
               : "screen__workbench-toggle"
           }
-          icon="columns"
-          ariaLabel={workbenchLabel()}
-          title={workbenchLabel()}
           ariaExpanded={props.workbenchOpen}
           ariaControls={props.workbenchId}
           ref={(element) => props.setWorkbenchTrigger(element)}
+          badge={
+            !props.workbenchOpen && props.runningProcesses > 0 ? (
+              <span class="screen__workbench-count" aria-hidden="true">
+                {props.runningProcesses}
+              </span>
+            ) : undefined
+          }
           onClick={props.onToggleWorkbench}
-        >
-          <span class="screen__workbench-label">
-            {props.workbenchOpen ? t("screen.workbench.screen") : t("screen.workbench.panels")}
-          </span>
-          <Show when={!props.workbenchOpen && props.runningProcesses > 0}>
-            <span class="screen__workbench-count" aria-hidden="true">
-              {props.runningProcesses}
-            </span>
-          </Show>
-        </Button>
+        />
       </Show>
       <Show when={props.landscape}>
         <IconButton

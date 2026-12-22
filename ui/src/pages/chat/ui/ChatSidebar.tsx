@@ -3,7 +3,6 @@ import { For, Show } from "solid-js";
 import type { Account, BoardView, Bot, Commands, Group, Message, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import BotAvatar from "@/shared/ui/BotAvatar";
-import Button from "@/shared/ui/Button";
 import IconButton from "@/shared/ui/IconButton";
 import TabBar from "@/shared/ui/TabBar";
 import type { LibraryOrigin } from "../model/libraryOrigin";
@@ -54,15 +53,12 @@ export default function ChatSidebar(props: {
         <Show
           when={props.fullPage}
           fallback={
-            <Button
-              variant="quiet"
-              size="sm"
+            <IconButton
               icon="gear"
+              label={t("bot.settings.title")}
               class="computer__settings"
               onClick={() => props.onBot("info")}
-            >
-              {t("bot.settings.title")}
-            </Button>
+            />
           }
         >
           <IconButton
@@ -83,15 +79,12 @@ export default function ChatSidebar(props: {
             />
           }
         >
-          <Button
-            variant="quiet"
-            size="sm"
+          <IconButton
             icon="gear"
+            label={t("bot.settings.title")}
             class="computer__settings"
             onClick={() => props.onBot("info")}
-          >
-            {t("bot.settings.title")}
-          </Button>
+          />
         </Show>
         <div class="computer__identity">
           <BotAvatar name={props.bot.name} size="xl" picture={props.bot.picture} />

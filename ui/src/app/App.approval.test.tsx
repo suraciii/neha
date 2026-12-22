@@ -185,7 +185,9 @@ describe("App with approvals", () => {
     expect(
       view.container.querySelector<HTMLTextAreaElement>('[name="outgoing_draft_body"]')?.readOnly,
     ).toBe(true);
-    expect(buttons(view).map((button) => button.textContent)).toEqual(["Copy"]);
+    expect(
+      buttons(view).map((button) => button.getAttribute("aria-label") || button.textContent),
+    ).toEqual(["Copy"]);
   });
 
   it("keeps a draft read-only on a Space without draft edit support and sends the original", async () => {

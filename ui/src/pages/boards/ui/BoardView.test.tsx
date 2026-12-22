@@ -187,7 +187,10 @@ describe("BoardView Task card filter scope", () => {
     expect(opened).toHaveLength(2);
     expect(opened[1]?.options?.outsideFilter?.("t1")).toBe(false);
     expect(opened[1]?.options?.outsideFilter?.("t2")).toBe(true);
-    expect(element(view, ".board-lanes__filter-toggle").textContent).toContain("Filtered");
+    const filterToggle = element(view, ".board-lanes__filter-toggle");
+    expect(filterToggle.getAttribute("aria-label")).toBe("Filtered");
+    expect(filterToggle.getAttribute("aria-pressed")).toBe("true");
+    expect(filterToggle.textContent).toContain("1");
     expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(1);
   });
 });

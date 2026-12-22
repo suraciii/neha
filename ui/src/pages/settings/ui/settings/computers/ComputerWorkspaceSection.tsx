@@ -174,6 +174,13 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
               />
               <div class="field-row">
                 <Button
+                  variant="quiet"
+                  disabled={props.busy || workspaceSaving()}
+                  onClick={cancelWorkspaceEdit}
+                >
+                  {t("common.cancel")}
+                </Button>
+                <Button
                   type="submit"
                   disabled={
                     props.busy ||
@@ -183,13 +190,6 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
                   }
                 >
                   {t("common.save")}
-                </Button>
-                <Button
-                  variant="quiet"
-                  disabled={props.busy || workspaceSaving()}
-                  onClick={cancelWorkspaceEdit}
-                >
-                  {t("common.cancel")}
                 </Button>
               </div>
             </form>

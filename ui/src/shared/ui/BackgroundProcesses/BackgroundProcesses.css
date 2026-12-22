@@ -125,9 +125,6 @@
 
   .process-copy {
     flex: none;
-    justify-content: center;
-    width: var(--h-ctl-sm);
-    padding: 0;
   }
 
   .process-copy[data-state="copied"],

@@ -88,22 +88,18 @@ export default function PageExportMenu(props: PageExportMenuProps) {
 
   return (
     <>
-      <Button
+      <IconButton
         ref={(element) => {
           trigger = element;
         }}
-        variant="ghost"
-        size="sm"
         icon={props.icon}
+        label={props.label}
         class="page-viewer__action"
-        ariaLabel={props.label}
         ariaHasPopup="dialog"
         ariaExpanded={open()}
         ariaControls={open() ? id : undefined}
         onClick={() => (open() ? close(true) : setOpen(true))}
-      >
-        <span class="page-viewer__action-label">{props.label}</span>
-      </Button>
+      />
       <Popover
         anchor={trigger}
         open={open()}

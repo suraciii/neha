@@ -1,12 +1,4 @@
 @layer pages {
-  .attachment__remove {
-    transition:
-      background-color var(--dur-fast) var(--ease-soft),
-      border-color var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft),
-      transform var(--dur-fast) var(--ease-soft);
-  }
-
   /* ---------------------------------------------------------------- chat --- */
 
   /* One ChatView the page renders. A Chat the reader left keeps its view mounted
@@ -117,8 +109,7 @@
   }
 
   .composer__attach:not(:disabled):active,
-  .composer__mention:not(:disabled):active,
-  .attachment__remove:not(:disabled):active {
+  .composer__mention:not(:disabled):active {
     transform: translateY(1px);
   }
 
@@ -874,6 +865,11 @@
   .chat__stop:active:not(:disabled),
   .chat__screen:active:not(:disabled) {
     transform: translateY(1px);
+  }
+
+  .chat__stop {
+    width: var(--h-pill-bar);
+    padding: 0;
   }
 
   .chat__stop .icon {
@@ -1942,22 +1938,20 @@
     background: var(--line-strong);
   }
 
-  /* Stop on the jobline is the quiet word control the reference draws, not a
-     second pill beside the header: the shared .chat__stop rule still supplies
-     the hover and forced-colors behaviour for the Group's header control. */
+  /* Stop on the jobline is a compact ghost icon control, not a second pill
+     beside the header: the shared .chat__stop rule still supplies the Group
+     header control's surface and forced-colors behaviour. */
   .chat__live .chat__job-stop {
     flex: none;
-    width: auto;
+    width: var(--h-pill-bar);
     min-width: 0;
-    height: auto;
-    min-height: var(--h-ctl-lg);
-    padding: 0 var(--sp-2);
+    height: var(--h-pill-bar);
+    min-height: var(--h-pill-bar);
+    padding: 0;
     border: 0;
-    border-radius: var(--r-md);
+    border-radius: var(--r-sm);
     background: transparent;
     color: var(--ink-2);
-    font-size: var(--text-md);
-    gap: var(--sp-1);
   }
 
   .chat__live .chat__job-stop:hover:not(:disabled) {
@@ -2751,16 +2745,11 @@
   }
 
   .attachment__remove {
-    display: grid;
-    place-items: center;
-    flex: none;
     width: 24px;
     height: 24px;
-    border-radius: var(--r-pill);
-    color: var(--ink-3);
   }
 
-  .attachment__remove:hover {
+  .attachment__remove:hover:not(:disabled) {
     background: var(--sunken);
     color: var(--ink);
   }
@@ -2952,6 +2941,17 @@
     .chat__stop .icon {
       width: 15px;
       height: 15px;
+    }
+
+    .chat__stop {
+      width: var(--h-ctl-md);
+      padding: 0;
+    }
+
+    .chat__live .chat__job-stop {
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
+      min-height: var(--h-ctl-md);
     }
 
     .chat__stop:hover:not(:disabled) {
@@ -3288,8 +3288,7 @@
     }
 
     .chat__attention-long,
-    .chat__attention-short,
-    .chat__stop-label {
+    .chat__attention-short {
       display: none;
     }
 

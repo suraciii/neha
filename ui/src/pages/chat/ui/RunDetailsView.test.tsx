@@ -1321,11 +1321,13 @@ describe("RunDetailsView", () => {
       expect(h.view.baseElement.querySelector(".run-details__stop")).toBeTruthy(),
     );
     const stop = element<HTMLButtonElement>(h.view.baseElement, ".run-details__stop");
-    expect(stop.textContent).toContain("Stop");
+    expect(stop.classList.contains("icon-btn")).toBe(true);
+    expect(stop.getAttribute("aria-label")).toBe("Stop");
     fireEvent.click(stop);
     await waitFor(() => expect(h.command).toHaveBeenCalledWith("run_stop", { run: "r1" }));
     expect(stop.disabled).toBe(true);
-    expect(stop.textContent).toContain("Stopping…");
+    expect(stop.getAttribute("aria-label")).toBe("Stopping…");
+    expect(stop.getAttribute("aria-busy")).toBe("true");
     expect(h.calls.filter((call) => call.name === "run_stop")).toHaveLength(1);
     releaseStop({ run: "r1", status: "cancelled" });
     await waitFor(() => expect(h.view.baseElement.querySelector(".run-details__stop")).toBeNull());

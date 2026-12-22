@@ -14,6 +14,7 @@ import Button from "@/shared/ui/Button";
 import CopyButton from "@/shared/ui/CopyButton";
 import { Field, Input, Select } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import { reachesOnlyLocally } from "../../model/reach";
@@ -407,10 +408,8 @@ export default function InvitationsSection(
           }}
           variant="primary"
           onClick={finish}
-          ariaLabel={t("settings.people.invite.done")}
         >
-          <Icon name="check" size="sm" />
-          <span class="settings-invites__action-label">{t("settings.people.invite.done")}</span>
+          {t("settings.people.invite.done")}
         </Button>
       );
     }
@@ -420,17 +419,15 @@ export default function InvitationsSection(
       );
     }
     return (
-      <Button
+      <IconButton
         ref={(element) => {
           startButton = element;
         }}
+        icon="plus"
         variant="primary"
+        label={t("settings.people.invite.action")}
         onClick={startComposing}
-        ariaLabel={t("settings.people.invite.action")}
-      >
-        <Icon name="plus" size="sm" />
-        <span class="settings-invites__action-label">{t("settings.people.invite.action")}</span>
-      </Button>
+      />
     );
   };
   const head = createMemo<SettingsSectionHead | null>(() => {
@@ -686,7 +683,6 @@ export default function InvitationsSection(
                 </Field>
               </Show>
               <Button type="submit" variant="primary" disabled={props.busy}>
-                <Icon name="plus" size="sm" />
                 {props.busy ? t("common.working") : t("settings.people.invite")}
               </Button>
             </form>

@@ -17,6 +17,7 @@ import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
 import { Input, Select } from "@/shared/ui/Field";
+import IconButton from "@/shared/ui/IconButton";
 import SubpageFormFoot from "@/shared/ui/SubpageFormFoot";
 import VaultFieldForm from "@/shared/ui/VaultFieldForm";
 import {
@@ -596,15 +597,14 @@ export default function CreateCredentialPage(props: {
                             <span>{t("vault.custom.multiline")}</span>
                           </Checkbox>
                         </Show>
-                        <Button
-                          variant="quiet"
+                        <IconButton
                           icon="trash"
+                          tone="danger-hover"
                           class="vault-builder__remove"
+                          label={t("vault.custom.remove")}
                           disabled={props.busy || rows().length <= 1}
                           onClick={() => removeRow(row().id)}
-                        >
-                          {t("vault.custom.remove")}
-                        </Button>
+                        />
                       </div>
                       <Show when={errorText()}>
                         {(text) => (

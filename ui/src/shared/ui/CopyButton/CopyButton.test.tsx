@@ -1,6 +1,8 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { resetTooltipModality } from "@/shared/ui/Tooltip";
 import CopyButton from "./CopyButton";
 
 function setClipboard(writeText: ReturnType<typeof vi.fn>) {
@@ -12,6 +14,8 @@ function setClipboard(writeText: ReturnType<typeof vi.fn>) {
 
 afterEach(() => {
   cleanup();
+  resetTooltipModality();
+  document.body.replaceChildren();
   vi.useRealTimers();
   vi.restoreAllMocks();
   Reflect.deleteProperty(navigator, "clipboard");
@@ -31,13 +35,17 @@ describe("CopyButton", () => {
     ));
     const button = view.getByRole("button", { name: "Copy command" });
     const live = view.container.querySelector('[role="status"]');
-    expect(button.getAttribute("title")).toBe("Copy command");
+    expect(button.getAttribute("title")).toBeNull();
+    fireEvent.keyDown(document, { key: "Tab" });
+    button.focus();
+    flush();
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe("Copy command");
     expect(live?.textContent).toBe("");
 
     fireEvent.click(button);
     await waitFor(() => expect(button.getAttribute("aria-label")).toBe("Copied"));
     expect(writeText).toHaveBeenCalledWith("neha login");
-    expect(button.getAttribute("title")).toBe("Copied");
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe("Copied");
     expect(button.getAttribute("data-state")).toBe("copied");
     expect(button.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-check");
     expect(live?.textContent).toBe("Copied");

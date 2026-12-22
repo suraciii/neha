@@ -80,10 +80,6 @@
     line-height: 1.4;
   }
 
-  .audio-player__download-label {
-    white-space: nowrap;
-  }
-
   .audio-player__element {
     display: none;
   }

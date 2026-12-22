@@ -50,9 +50,6 @@
 
   .spaces__sync {
     margin-left: auto;
-    min-height: var(--h-ctl-sm);
-    padding-inline: var(--sp-2);
-    gap: var(--sp-1);
   }
 
   .spaces__sync:disabled {
@@ -211,11 +208,5 @@
   .spaces .desktop-update {
     margin: var(--sp-1) var(--sp-2) 0;
     padding-top: var(--sp-1);
-  }
-
-  @media (max-width: 900px) {
-    .spaces__sync {
-      min-height: var(--h-ctl-md);
-    }
   }
 }

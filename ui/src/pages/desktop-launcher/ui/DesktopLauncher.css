@@ -122,15 +122,11 @@
     pointer-events: none;
   }
 
-  .launcher__choices,
-  .launcher__stage .desktop__add-actions {
+  .launcher__choices {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     justify-items: center;
     gap: var(--sp-2);
-  }
-
-  .launcher__choices {
     width: min(100%, 336px);
     margin: 34px auto 0;
   }
@@ -254,6 +250,7 @@
 
   .desktop__add-actions {
     display: flex;
+    align-items: center;
     justify-content: flex-end;
     gap: var(--sp-2);
   }

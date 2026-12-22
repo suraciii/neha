@@ -345,7 +345,9 @@ describe("a standalone Board", () => {
       expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(1),
     );
     expect(element(view, ".board-lanes__card-name").textContent).toBe("Prep launch");
-    expect(element(view, ".board-lanes__filter-toggle").textContent).toContain("Filtered");
+    expect(element(view, ".board-lanes__filter-toggle").getAttribute("aria-label")).toBe(
+      "Filtered",
+    );
 
     // Opening the Task shows its card above the Board's lanes and filter.
     flush(() => fireEvent.click(element(view, ".board-lanes__card")));
@@ -367,7 +369,9 @@ describe("a standalone Board", () => {
     await waitFor(() => expect(document.querySelector(".task-dialog")).toBeNull());
     await waitFor(() => expect(view.container.querySelector(".board-lanes")).toBeTruthy());
     // The narrowing survives the Thread, and focus returns to the Task.
-    expect(element(view, ".board-lanes__filter-toggle").textContent).toContain("Filtered");
+    expect(element(view, ".board-lanes__filter-toggle").getAttribute("aria-label")).toBe(
+      "Filtered",
+    );
     await waitFor(() => expect(document.activeElement).toBe(element(view, ".board-lanes__card")));
 
     // The collapsed filter keeps its choice, across tabs too, until Clear.
@@ -383,7 +387,9 @@ describe("a standalone Board", () => {
     await waitFor(() =>
       expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(1),
     );
-    expect(element(view, ".board-lanes__filter-toggle").textContent).toContain("Filtered");
+    expect(element(view, ".board-lanes__filter-toggle").getAttribute("aria-label")).toBe(
+      "Filtered",
+    );
     expect(view.container.querySelector(".task-filter__open")?.textContent).toContain("design");
     flush(() => fireEvent.click(element(view, ".board-lanes__filter-toggle")));
     await waitFor(() =>
@@ -393,7 +399,7 @@ describe("a standalone Board", () => {
     await waitFor(() =>
       expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(2),
     );
-    expect(element(view, ".board-lanes__filter-toggle").textContent).toContain("Filter");
+    expect(element(view, ".board-lanes__filter-toggle").getAttribute("aria-label")).toBe("Filter");
     expect(document.activeElement).toBe(element(view, ".board-lanes__filter-panel .chip"));
     flush(() => fireEvent.click(button(view, "New Task")));
     const form = document.querySelector<HTMLElement>(".task-form");
@@ -1095,7 +1101,7 @@ describe("a standalone Board", () => {
     expect(notesDownload).toHaveLength(1);
     expect(notesDownload[0]!.getAttribute("href")).toBe("/api/files/lf1");
     expect(notesDownload[0]!.download).toBe("notes.md");
-    expect(notesDownload[0]!.textContent).toContain("Download");
+    expect(notesDownload[0]!.getAttribute("aria-label")).toContain("Download");
     expect(notes.querySelector("a.file-card-row")).toBeNull();
 
     // A safe raster preview keeps its lightbox and still has one download.
@@ -3652,7 +3658,9 @@ describe("a standalone Board", () => {
     // Closing returns to the still-filtered Board and focuses the original card.
     closeTaskCard();
     await waitFor(() => expect(document.querySelector(".task-dialog")).toBeNull());
-    expect(element(view, ".board-lanes__filter-toggle").textContent).toContain("Filtered");
+    expect(element(view, ".board-lanes__filter-toggle").getAttribute("aria-label")).toBe(
+      "Filtered",
+    );
     expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(1);
     await waitFor(() => expect(document.activeElement).toBe(element(view, '[data-task="t1"]')));
   });

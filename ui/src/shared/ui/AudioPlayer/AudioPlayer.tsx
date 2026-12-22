@@ -8,7 +8,6 @@ import {
 } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { type AudioPlaybackController, audioPlaybackToken } from "@/shared/lib/interaction";
-import Button from "@/shared/ui/Button";
 import FileCard from "@/shared/ui/FileCard";
 import IconButton from "@/shared/ui/IconButton";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
@@ -258,38 +257,35 @@ export default function AudioPlayer(props: {
           <Show
             when={desktopFiles()}
             fallback={
-              <Button
+              <IconButton
                 variant="quiet"
                 size="sm"
                 icon="download"
                 href={`/api/files/${encodeURIComponent(props.id)}`}
                 download={name()}
-                ariaLabel={t("chat.file.download", { name: name() })}
-              >
-                <span class="audio-player__download-label">{t("chat.file.downloadShort")}</span>
-              </Button>
+                label={t("chat.file.download", { name: name() })}
+                title={t("chat.file.downloadShort")}
+              />
             }
           >
-            <Button
+            <IconButton
               variant="quiet"
               size="sm"
               icon="external"
-              ariaLabel={t("file.openNamed", { name: name() })}
+              label={t("file.openNamed", { name: name() })}
+              title={t("file.open")}
               disabled={busy()}
               onClick={() => void openFile()}
-            >
-              {t("file.open")}
-            </Button>
-            <Button
+            />
+            <IconButton
               variant="quiet"
               size="sm"
               icon="download"
-              ariaLabel={t("file.saveAsNamed", { name: name() })}
+              label={t("file.saveAsNamed", { name: name() })}
+              title={t("file.saveAs")}
               disabled={busy()}
               onClick={() => void saveFileAs()}
-            >
-              {t("file.saveAs")}
-            </Button>
+            />
           </Show>
         </div>
         {/* biome-ignore lint/a11y/useMediaCaption: the File is arbitrary recorded audio with no transcript; its name and download stay available. */}

@@ -760,9 +760,9 @@ describe("ChatHeader unified control geometry", () => {
     });
     const stop = element<HTMLButtonElement>(grouped.container, ".chat__stop");
     expect(stop.closest(".chat__head")).toBeTruthy();
-    expect(stop.classList.contains("btn")).toBe(true);
-    expect(stop.classList.contains("btn--quiet")).toBe(true);
-    expect(stop.textContent).toContain("Stop");
+    expect(stop.classList.contains("icon-btn")).toBe(true);
+    expect(stop.classList.contains("icon-btn--outline")).toBe(true);
+    expect(stop.textContent?.trim()).toBe("");
     expect(stop.getAttribute("aria-label")).toBe("Stop Launch");
     expect(stop.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-stop");
   });
@@ -1018,7 +1018,7 @@ describe("ChatHeader audio playing out of view", () => {
     );
     expect(button.closest(".chat__head")).toBeTruthy();
     expect(button.getAttribute("aria-label")).toBe("Pause voice.mp3");
-    expect(button.getAttribute("title")).toBe("Pause voice.mp3");
+    expect(button.getAttribute("title")).toBeNull();
 
     fireEvent.click(button);
     await waitFor(() => expect(target.pause).toHaveBeenCalledTimes(1));

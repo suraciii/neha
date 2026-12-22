@@ -36,6 +36,7 @@ import { messageFor } from "@/shared/lib/errors";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
 import Banner from "@/shared/ui/Banner";
 import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import PageViewer from "@/shared/ui/PageViewer";
 import SearchInput from "@/shared/ui/SearchInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
@@ -472,18 +473,16 @@ export default function BotLibrary(props: BotLibraryProps) {
             </button>
           )}
         </Show>
-        <button
+        <IconButton
           class={`bot-library__pin${isPinned() ? " is-pinned" : ""}`}
-          type="button"
-          aria-pressed={isPinned() ? "true" : "false"}
-          aria-label={t(isPinned() ? "bot.library.unpin" : "bot.library.pin", {
+          icon="pin"
+          ariaPressed={isPinned()}
+          label={t(isPinned() ? "bot.library.unpin" : "bot.library.pin", {
             name: itemName(item),
           })}
           data-pin-key={itemKey(item)}
           onClick={(event) => void togglePin(item, event.currentTarget)}
-        >
-          <Icon name="pin" size="sm" />
-        </button>
+        />
       </li>
     );
   }

@@ -572,9 +572,6 @@ function SettingsPane(props: {
             <div class="select-chat" role="alert">
               <p class="select-chat__text">{t("fault.text")}</p>
               <div class="select-chat__actions">
-                <Button variant="primary" onClick={reset}>
-                  {t("fault.retry")}
-                </Button>
                 <Button
                   variant="quiet"
                   onClick={() => {
@@ -583,6 +580,9 @@ function SettingsPane(props: {
                   }}
                 >
                   {t("fault.close")}
+                </Button>
+                <Button variant="primary" onClick={reset}>
+                  {t("fault.retry")}
                 </Button>
               </div>
             </div>
