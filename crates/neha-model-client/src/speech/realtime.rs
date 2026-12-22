@@ -47,8 +47,9 @@ const FINAL_WAIT: Duration = Duration::from_secs(5);
 const TTS_FINISH_WAIT: Duration = Duration::from_secs(30);
 /// How long a closing handshake may take before the socket is dropped.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
-/// The CosyVoice voice a request without one uses.
-const DEFAULT_COSYVOICE_VOICE: &str = "longxiaochun";
+/// How long a CosyVoice task may take to confirm `task-started` after its
+/// `run-task` request.
+const TASK_START_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The realtime transcription protocol a Model speaks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,10 +193,29 @@ pub struct CosyVoiceRequest<'a> {
     pub provider_scope: ProviderScope,
     /// The protocol the Provider speaks for its batch endpoints.
     pub protocol: ProviderProtocol,
-    /// The voice to read in; `None` uses the Provider's default.
+    /// The voice to read in; `None` uses the Model's default system voice.
+    /// A Model that ships no system voice (the v3.5 family) requires one.
     pub voice: Option<&'a str>,
     /// The sample rate of the PCM audio to return, such as `24000`.
     pub sample_rate: u32,
+}
+
+/// The system voice a CosyVoice Model reads in when a request names none.
+///
+/// Each CosyVoice generation ships its own default voice. The v3.5 family
+/// has no system voices, and an unrecognized Model has no default the client
+/// can vouch for, so both return `None` and the caller must name a voice.
+#[must_use]
+pub fn default_cosyvoice_voice(model: &str) -> Option<&'static str> {
+    let lower = model.trim().to_ascii_lowercase();
+    // A vendor prefix, such as `dashscope/cosyvoice-v2`, names the same Model.
+    let name = lower.rsplit('/').next().unwrap_or(lower.as_str());
+    match name {
+        "cosyvoice-v1" => Some("longxiaochun"),
+        "cosyvoice-v2" => Some("longxiaochun_v2"),
+        "cosyvoice-v3-flash" | "cosyvoice-v3-plus" => Some("longanyang"),
+        _ => None,
+    }
 }
 
 /// One event of a CosyVoice synthesis session, in the order the Provider
@@ -292,10 +312,10 @@ impl ModelClient {
                 "type": "transcription_session.update",
                 "session": {
                     "input_audio_format": "pcm16",
-                    "input_audio_transcription": {
-                        "model": request.model,
-                        "language": request.language,
-                    },
+                    "input_audio_transcription": transcription_settings(
+                        Some(request.model),
+                        request.language,
+                    ),
                     "turn_detection": null,
                 },
             }),
@@ -304,14 +324,12 @@ impl ModelClient {
                 "session": {
                     "input_audio_format": "pcm",
                     "sample_rate": 16000,
-                    "input_audio_transcription": {
-                        "language": request.language,
-                    },
+                    "input_audio_transcription": transcription_settings(None, request.language),
                     "turn_detection": null,
                 },
             }),
         };
-        send_json(&mut socket, &session).await?;
+        send_json(&mut socket, &with_event_id(request.dialect, session)).await?;
         tracing::debug!(
             target: "neha::model",
             event = "model.realtime_stt_opened",
@@ -341,10 +359,12 @@ impl ModelClient {
 
     /// Opens one CosyVoice synthesis task.
     ///
-    /// The task is started before the call returns, so text can be appended
-    /// at once; a refused handshake or policy refusal is an error for the
-    /// caller to fall back on. A task the Provider fails later arrives as a
-    /// [`TtsEvent::Error`]. The connection is attempted once.
+    /// The Provider's `task-started` event is awaited before the call
+    /// returns, so text can be appended at once and no text or finish frame
+    /// can reach the wire before the task runs. A refused handshake, a task
+    /// the Provider fails before it starts, or a policy refusal is an error
+    /// for the caller to fall back on; a task that fails after it started
+    /// arrives as a [`TtsEvent::Error`]. The connection is attempted once.
     pub async fn connect_cosyvoice_tts(
         &self,
         request: CosyVoiceRequest<'_>,
@@ -354,15 +374,23 @@ impl ModelClient {
                 "the Anthropic Messages protocol does not support speech synthesis",
             ));
         }
+        let voice = match request
+            .voice
+            .map(str::trim)
+            .filter(|voice| !voice.is_empty())
+        {
+            Some(voice) => voice,
+            None => default_cosyvoice_voice(request.model).ok_or_else(|| {
+                request_error(format!(
+                    "the CosyVoice Model {} has no default voice; set a voice explicitly",
+                    request.model.trim()
+                ))
+            })?,
+        };
         let endpoint = tts_endpoint(&request)?;
         let secrets = scrub_set(request.api_key);
         let mut socket = self.open_socket(&endpoint, request.provider_scope).await?;
         let task_id = neha::id::Id::new().to_string();
-        let voice = request
-            .voice
-            .map(str::trim)
-            .filter(|voice| !voice.is_empty())
-            .unwrap_or(DEFAULT_COSYVOICE_VOICE);
         send_json(
             &mut socket,
             &json!({
@@ -387,6 +415,7 @@ impl ModelClient {
             }),
         )
         .await?;
+        await_task_started(&mut socket, &secrets).await?;
         tracing::debug!(
             target: "neha::model",
             event = "model.cosyvoice_task_started",
@@ -415,12 +444,29 @@ impl ModelClient {
     /// Opens a WebSocket to `endpoint` under the egress rules an HTTP request
     /// of `scope` follows.
     ///
+    /// Name policy checks, DNS resolution, dialing, TLS, and the WebSocket
+    /// handshake share one [`HANDSHAKE_TIMEOUT`] deadline, so a blackholed
+    /// address fails instead of hanging past it.
+    async fn open_socket(
+        &self,
+        endpoint: &Endpoint,
+        scope: ProviderScope,
+    ) -> Result<Socket, ModelError> {
+        match tokio::time::timeout(HANDSHAKE_TIMEOUT, self.dial_socket(endpoint, scope)).await {
+            Ok(result) => result,
+            Err(_) => Err(handshake_timeout()),
+        }
+    }
+
+    /// Resolves, dials, and handshakes one Provider socket with no deadline of
+    /// its own; [`open_socket`](Self::open_socket) bounds the whole exchange.
+    ///
     /// A Deployment Provider is trusted. A tenant Provider is refused when
     /// the deployment routes tenant requests through an outbound proxy, which
     /// cannot carry this socket; its host is checked before DNS, and unless
     /// the deployment allows private endpoints its DNS answers are filtered
     /// like an HTTP request's. `wss` uses rustls with the native root store.
-    async fn open_socket(
+    async fn dial_socket(
         &self,
         endpoint: &Endpoint,
         scope: ProviderScope,
@@ -479,19 +525,10 @@ impl ModelClient {
         // Audio frames are small and time-sensitive; Nagle would only batch
         // them behind an unacknowledged one.
         let _ = stream.set_nodelay(true);
-        match tokio::time::timeout(
-            HANDSHAKE_TIMEOUT,
-            client_async_tls_with_config(handshake, stream, Some(config), None),
-        )
-        .await
-        {
-            Ok(Ok((socket, _response))) => Ok(socket),
-            Ok(Err(WsError::Http(response))) => Err(http_error(response.status())),
-            Ok(Err(error)) => Err(ws_error(error)),
-            Err(_) => Err(ModelError::Transport {
-                kind: TransportKind::Timeout,
-                detail: "the realtime handshake timed out".to_owned(),
-            }),
+        match client_async_tls_with_config(handshake, stream, Some(config), None).await {
+            Ok((socket, _response)) => Ok(socket),
+            Err(WsError::Http(response)) => Err(http_error(response.status())),
+            Err(error) => Err(ws_error(error)),
         }
     }
 }
@@ -582,6 +619,34 @@ fn scrub_set(api_key: &str) -> SecretSet {
     }
 }
 
+/// The `input_audio_transcription` object of a realtime session update.
+///
+/// `language` is carried only when the caller named one; omitting the field
+/// lets the Provider detect the language, where `null` is not a language.
+/// OpenAI names its transcription Model here while DashScope's Qwen session
+/// already carries the Model in the socket URL.
+fn transcription_settings(model: Option<&str>, language: Option<&str>) -> Value {
+    let mut settings = serde_json::Map::new();
+    if let Some(model) = model {
+        settings.insert("model".to_owned(), Value::String(model.to_owned()));
+    }
+    if let Some(language) = language {
+        settings.insert("language".to_owned(), Value::String(language.to_owned()));
+    }
+    Value::Object(settings)
+}
+
+/// Adds the fresh `event_id` every DashScope Qwen client event carries.
+///
+/// DashScope echoes the id on the events that answer a client event; OpenAI
+/// Realtime addresses its events by type alone, so its frames stay bare.
+fn with_event_id(dialect: SttDialect, mut frame: Value) -> Value {
+    if dialect == SttDialect::DashScopeQwen {
+        frame["event_id"] = Value::String(neha::id::Id::new().to_string());
+    }
+    frame
+}
+
 /// The session task: writes queued audio and commands, reads the Provider's
 /// frames, and maps them onto the event channel until either side ends.
 async fn stt_task(
@@ -635,7 +700,10 @@ async fn stt_task(
                         SttDialect::OpenAi => STANDARD.encode(resampler.push(&audio)),
                         SttDialect::DashScopeQwen => STANDARD.encode(&audio),
                     };
-                    let frame = json!({"type": "input_audio_buffer.append", "audio": payload});
+                    let frame = with_event_id(
+                        dialect,
+                        json!({"type": "input_audio_buffer.append", "audio": payload}),
+                    );
                     if let Err(error) = send_json(&mut writer, &frame).await {
                         break Err(error);
                     }
@@ -643,7 +711,7 @@ async fn stt_task(
                 Some(SttCommand::Commit { milliseconds }) => {
                     committed.push_back(milliseconds);
                     uncommitted_ms = 0;
-                    if let Err(error) = commit(&mut writer).await {
+                    if let Err(error) = commit(&mut writer, dialect).await {
                         break Err(error);
                     }
                 }
@@ -654,7 +722,11 @@ async fn stt_task(
                         // DashScope ends its session; the socket closes on
                         // `session.finished`.
                         SttDialect::DashScopeQwen => {
-                            send_json(&mut writer, &json!({"type": "session.finish"})).await
+                            send_json(
+                                &mut writer,
+                                &with_event_id(dialect, json!({"type": "session.finish"})),
+                            )
+                            .await
                         }
                         // OpenAI transcribes the buffer committed here, and the
                         // socket closes after that transcript. A session whose
@@ -664,7 +736,7 @@ async fn stt_task(
                         SttDialect::OpenAi if sent == 0 => Ok(()),
                         SttDialect::OpenAi => {
                             committed.push_back(sent);
-                            commit(&mut writer).await
+                            commit(&mut writer, dialect).await
                         }
                     };
                     if let Err(error) = written {
@@ -715,11 +787,49 @@ async fn stt_task(
 }
 
 /// Writes the commit that ends the utterance in progress.
-async fn commit<S>(writer: &mut S) -> Result<(), ModelError>
+async fn commit<S>(writer: &mut S, dialect: SttDialect) -> Result<(), ModelError>
 where
     S: Sink<Message, Error = WsError> + Unpin,
 {
-    send_json(writer, &json!({"type": "input_audio_buffer.commit"})).await
+    send_json(
+        writer,
+        &with_event_id(dialect, json!({"type": "input_audio_buffer.commit"})),
+    )
+    .await
+}
+
+/// Waits for the `task-started` event that opens a CosyVoice task.
+///
+/// A `task-failed` event before the task starts is that error, scrubbed of
+/// the credential; a connection the Provider closes, or a task that never
+/// starts, is a transport failure. Other frames before `task-started` are
+/// ignored.
+async fn await_task_started(socket: &mut Socket, secrets: &SecretSet) -> Result<(), ModelError> {
+    let started = async {
+        loop {
+            match socket.next().await {
+                None | Some(Ok(Message::Close(_))) => return Err(closed_error()),
+                Some(Ok(Message::Text(text))) => {
+                    let Ok(value) = serde_json::from_str::<Value>(text.as_str()) else {
+                        continue;
+                    };
+                    match tts_frame(&value, secrets) {
+                        Some(TtsFrame::Started) => return Ok(()),
+                        Some(TtsFrame::Failed(error)) => return Err(error),
+                        Some(TtsFrame::Finished) | None => {}
+                    }
+                }
+                Some(Ok(
+                    Message::Binary(_) | Message::Ping(_) | Message::Pong(_) | Message::Frame(_),
+                )) => {}
+                Some(Err(error)) => return Err(ws_error(error)),
+            }
+        }
+    };
+    match tokio::time::timeout(TASK_START_TIMEOUT, started).await {
+        Ok(result) => result,
+        Err(_) => Err(timeout_error("the CosyVoice task did not start in time")),
+    }
 }
 
 /// The CosyVoice task: writes the text, reads the audio, and maps the task's
@@ -774,7 +884,7 @@ async fn tts_task(
                             break Ok(());
                         }
                         Some(TtsFrame::Failed(error)) => break Err(error),
-                        None => {}
+                        Some(TtsFrame::Started) | None => {}
                     }
                 }
                 Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
@@ -843,12 +953,14 @@ fn stt_frame(value: &Value, secrets: &SecretSet) -> Option<SttFrame> {
 /// One Provider frame of a CosyVoice task, mapped onto the shared vocabulary.
 #[derive(Debug)]
 enum TtsFrame {
+    Started,
     Finished,
     Failed(ModelError),
 }
 
 fn tts_frame(value: &Value, secrets: &SecretSet) -> Option<TtsFrame> {
     match value.pointer("/header/event").and_then(Value::as_str)? {
+        "task-started" => Some(TtsFrame::Started),
         "task-finished" => Some(TtsFrame::Finished),
         "task-failed" => Some(TtsFrame::Failed(stream_error(value, secrets))),
         _ => None,
@@ -976,15 +1088,33 @@ fn ws_error(error: WsError) -> ModelError {
     match error {
         WsError::Io(inner) => io_error(&inner),
         WsError::Http(response) => http_error(response.status()),
-        WsError::ConnectionClosed | WsError::AlreadyClosed => ModelError::Transport {
-            kind: TransportKind::Stream,
-            detail: "the Provider closed the realtime connection".to_owned(),
-        },
+        WsError::ConnectionClosed | WsError::AlreadyClosed => closed_error(),
         other => ModelError::Transport {
             kind: TransportKind::Other,
             detail: truncate_detail(&other.to_string()),
         },
     }
+}
+
+/// A realtime connection the Provider closed before the exchange finished.
+fn closed_error() -> ModelError {
+    ModelError::Transport {
+        kind: TransportKind::Stream,
+        detail: "the Provider closed the realtime connection".to_owned(),
+    }
+}
+
+/// A realtime exchange that outlived its deadline.
+fn timeout_error(detail: &str) -> ModelError {
+    ModelError::Transport {
+        kind: TransportKind::Timeout,
+        detail: detail.to_owned(),
+    }
+}
+
+/// A handshake that outlived [`HANDSHAKE_TIMEOUT`].
+fn handshake_timeout() -> ModelError {
+    timeout_error("the realtime handshake timed out")
 }
 
 /// A handshake the Provider refused, in the shared vocabulary.

@@ -205,6 +205,17 @@ starting to talk (or pressing the hold-to-talk control) interrupts the current
 reply. The Bot stops speaking, its active Run is cancelled, and no extra
 Message is written. Say nothing and the Dock keeps listening.
 
+The Dock stays on **Speaking** until the browser has finished playing the
+reply, even when the Space has already sent every sentence. After you finish an
+utterance, the next one can begin once its transcript has arrived (or the
+attempt failed or timed out), so speaking again quickly does not lose the
+words still being transcribed. An utterance that produces no words simply
+returns the Dock to listening. Only the Chat's spoken reply is read aloud;
+quiet background checks and Subagent work stay silent.
+When more than one main-lane reply runs at once, they are read one after
+another; a reply that finishes while another Run waits on screen is still
+read.
+
 When a Run waits for an Approval, a credential, or a takeover, the Dock only
 tells you that the card is waiting on screen; it never reviews or resolves that
 card for you. Answer it with the button or form on the card. Approval and
@@ -212,16 +223,20 @@ credential decisions are never accepted by voice. A Question is different: its
 options can be answered aloud when the Question card says you can answer, or
 you can use the card on screen. While an approval, credential, or takeover is
 waiting, interrupting only stops the Bot's speech, not the waiting Run.
+Opening or reconnecting the conversation while a card is already waiting shows
+that wait immediately and still sends no new spoken Message until the screen
+answers it.
 
 **Echo and microphones.** Hands-free conversation asks the browser for echo
 cancellation and gates capture locally; on browsers that cannot provide a
 loopback echo reference the Dock still works, but echo from the Bot's own
-speech can come back through the microphone. Headphones are the reliable
-choice there, and **Hold to talk** always works. A very quiet room or a low
-microphone level is treated as silence and not sent. The microphone permission
-prompt appears when you open the conversation, not at startup. The Dock offers
-**Mute microphone**, a keyboard switch that closes the conversation without
-hanging up the Chat, and **Hang up**.
+speech can come back through the microphone. Hands-free capture does not open
+while the reply is still playing in the browser. Headphones are the reliable
+choice on those browsers, and **Hold to talk** always works. A very quiet room
+or a low microphone level is treated as silence and not sent. The microphone
+permission prompt appears when you open the conversation, not at startup. The
+Dock offers **Mute microphone**, a keyboard switch that closes the conversation
+without hanging up the Chat, and **Hang up**.
 
 Your choice of **Default voice conversation mode** is stored on this device
 under **Settings → Voice**. It does not change the Bot or the Space.
@@ -233,6 +248,8 @@ speech synthesis Model the Dock also explains what to add and closes before
 listening, so the microphone never opens and no reply can be spoken. Real-time
 transcription and speech endpoints follow the Provider's current
 Realtime/CosyVoice protocol and may need updating when a Provider changes it.
+The CosyVoice v3.5 family has no system voice, so it cannot be used for a
+voice conversation; choose a v1, v2, or v3 system-voice synthesis Model.
 Live conversation is not part of spaces that do not advertise the capability.
 
 ## What is stored, and what is billed

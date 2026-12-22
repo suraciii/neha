@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, within } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -21,9 +21,9 @@ function fakeSession() {
   };
 }
 
-function mount() {
-  const [phase, setPhase] = createSignal<VoiceSessionPhase>("listening");
-  const [mode, setMode] = createSignal<VoiceSessionMode>("hands_free");
+function mount(options: { mode?: VoiceSessionMode; phase?: VoiceSessionPhase } = {}) {
+  const [phase, setPhase] = createSignal<VoiceSessionPhase>(options.phase ?? "listening");
+  const [mode, setMode] = createSignal<VoiceSessionMode>(options.mode ?? "hands_free");
   const [muted, setMuted] = createSignal(false);
   const [waiting, setWaiting] = createSignal<VoiceSessionWait | null>(null);
   const [error, setError] = createSignal<VoiceSessionFailure | null>(null);
@@ -240,5 +240,22 @@ describe("VoiceDock", () => {
     const quiet = bar();
     dock.setLevel({ rms: 0.5, peak: 0.8 });
     expect(bar()).not.toBe(quiet);
+  });
+
+  it("moves focus into the dock and hangs up on Escape", async () => {
+    const dock = mount();
+    const root = dock.view.container.querySelector<HTMLDivElement>(".voice-dock");
+    expect(root).not.toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(root));
+
+    fireEvent.keyDown(root as HTMLElement, { key: "Escape" });
+    expect(dock.session.hangUp).toHaveBeenCalledTimes(1);
+    expect(dock.onExit).toHaveBeenCalledWith("hangup");
+  });
+
+  it("focuses hold-to-talk when it is the primary action", async () => {
+    const dock = mount({ mode: "push_to_talk", phase: "listening" });
+    const talk = dock.view.getByRole<HTMLButtonElement>("button", { name: "Hold to talk" });
+    await waitFor(() => expect(document.activeElement).toBe(talk));
   });
 });

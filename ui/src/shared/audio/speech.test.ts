@@ -3,6 +3,12 @@ import { ApiError, api } from "@/shared/api";
 import { currentSpeakId, type SpeakFailure, type SpeakState, stopSpeak } from "./pcmPlayer";
 import { setBotVoiceChoice, setSpeechVoiceChoice } from "./preferences";
 import { speakText, speechFailureMessageKey, speechStatusMessageKey } from "./speech";
+import { stopVoiceSession } from "./voiceSession";
+
+vi.mock("./voiceSession", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./voiceSession")>();
+  return { ...actual, stopVoiceSession: vi.fn() };
+});
 
 class FakeAudioContext {
   state = "suspended";
@@ -43,6 +49,7 @@ async function settle(): Promise<void> {
 
 beforeEach(() => {
   FakeAudio.instances = [];
+  vi.mocked(stopVoiceSession).mockReset();
   vi.stubGlobal("AudioContext", FakeAudioContext);
   vi.stubGlobal("AudioWorkletNode", FakeAudioWorkletNode);
   URL.createObjectURL = vi.fn(() => "blob:neha-speech");
@@ -59,6 +66,23 @@ afterEach(() => {
 });
 
 describe("speakText request", () => {
+  it("stops a live voice conversation before starting any read-aloud", () => {
+    const order: string[] = [];
+    vi.mocked(stopVoiceSession).mockImplementation(() => {
+      order.push("stop-voice");
+    });
+    vi.spyOn(api, "synthesizeSpeech").mockImplementation(() => {
+      order.push("synthesize");
+      return new Promise<Response>(() => undefined);
+    });
+
+    speakText({ id: "settings-preview", text: "Sample" });
+
+    expect(stopVoiceSession).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(["stop-voice", "synthesize"]);
+    stopSpeak();
+  });
+
   it("sends the message context, the device Model override, and the Bot's voice", () => {
     setSpeechVoiceChoice({ providerId: "p1", modelId: "tts-1" });
     setBotVoiceChoice("b1", "nova");

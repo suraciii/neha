@@ -1,4 +1,4 @@
-import { createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import {
   DICTATION_WAVE_BAR_FACTORS,
   dictationBarHeight,
@@ -115,6 +115,8 @@ function failureCanRetry(kind: VoiceSessionFailureKind): boolean {
 // ordinary Question accepts a spoken answer.
 export default function VoiceDock(props: VoiceDockProps) {
   const [holding, setHolding] = createSignal(false);
+  let dock: HTMLDivElement | undefined;
+  let talkButton: HTMLButtonElement | undefined;
 
   const controlsDisabled = () => props.phase === "failed" || props.phase === "closed";
   const talkDisabled = () =>
@@ -157,6 +159,48 @@ export default function VoiceDock(props: VoiceDockProps) {
     props.onExit(reason);
   }
 
+  // Moving focus into the Dock keeps keyboard and screen-reader users on the
+  // controls after the voice entry unmounts. The hold-to-talk control is the
+  // primary action when it is available; otherwise the Dock itself takes focus
+  // so opening it never starts a hold.
+  function focusPrimary() {
+    if (props.mode === "push_to_talk" && talkButton && !talkButton.disabled) {
+      talkButton.focus();
+      return;
+    }
+    dock?.focus();
+  }
+
+  let focusQueued = false;
+  function bindDock(element: HTMLDivElement) {
+    dock = element;
+    element.addEventListener("keydown", onDockKeyDown);
+    if (focusQueued) return;
+    focusQueued = true;
+    queueMicrotask(() => {
+      if (dock?.isConnected) focusPrimary();
+    });
+  }
+
+  createEffect(
+    () => props.mode === "push_to_talk" && !talkDisabled(),
+    (talkReady) => {
+      if (!talkReady || document.activeElement !== dock) return;
+      queueMicrotask(() => {
+        if (document.activeElement === dock && talkButton && !talkButton.disabled) {
+          talkButton.focus();
+        }
+      });
+    },
+  );
+
+  function onDockKeyDown(event: KeyboardEvent) {
+    if (event.key !== "Escape" || event.defaultPrevented) return;
+    event.preventDefault();
+    event.stopPropagation();
+    leave("hangup");
+  }
+
   function onTalkPointerDown(event: PointerEvent) {
     if (typeof event.button === "number" && event.button !== 0) return;
     if (talkDisabled()) return;
@@ -191,6 +235,7 @@ export default function VoiceDock(props: VoiceDockProps) {
   // Leaving the dock for any reason releases the microphone. This runs after
   // an explicit hangUp too; the session ignores the repeat call.
   onCleanup(() => {
+    dock?.removeEventListener("keydown", onDockKeyDown);
     if (holding()) {
       setHolding(false);
       props.session.pressEnd();
@@ -199,7 +244,7 @@ export default function VoiceDock(props: VoiceDockProps) {
   });
 
   return (
-    <div class="voice-dock" data-phase={props.phase}>
+    <div class="voice-dock" data-phase={props.phase} ref={bindDock} tabindex="-1">
       <div class="voice-dock__row">
         <p class="voice-dock__state" role="status" aria-live="polite">
           {t(stateLabelKey(props.phase))}
@@ -229,6 +274,7 @@ export default function VoiceDock(props: VoiceDockProps) {
           </button>
           <Show when={props.mode === "push_to_talk"}>
             <button
+              ref={talkButton}
               class="voice-dock__control voice-dock__talk"
               type="button"
               aria-label={

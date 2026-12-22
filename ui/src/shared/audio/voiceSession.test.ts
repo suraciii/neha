@@ -4,7 +4,9 @@ import {
   currentVoiceSession,
   openVoiceSession,
   stopVoiceSession,
+  VOICE_SESSION_BARGE_ACK_TIMEOUT_MS,
   VOICE_SESSION_CAPTURE_RATE,
+  VOICE_SESSION_FINAL_TIMEOUT_MS,
   VOICE_SESSION_HANDSHAKE_TIMEOUT_MS,
   VOICE_SESSION_PING_INTERVAL_MS,
   VOICE_SESSION_PLAYBACK_RATE,
@@ -756,6 +758,9 @@ describe("voice session capture and playback", () => {
     expect(env.transport.binaryFrames()).toEqual([pcmFrame(3)]);
     env.session.pressEnd();
     expect(env.transport.jsonFrames()).toContainEqual({ type: "stop" });
+    // The closed utterance waits for its final transcript before the next one
+    // may start, or a new start would cancel the in-flight transcription.
+    env.transport.message({ type: "final_transcript", text: "pressed" });
 
     // Releasing without speaking tells the User nothing was picked up.
     const before = env.callbacks.onError.mock.calls.length;
@@ -791,6 +796,290 @@ describe("voice session capture and playback", () => {
     env.session.setMuted(true);
     expect(env.callbacks.onMute).toHaveBeenCalledTimes(3);
     expect(env.callbacks.onMute).toHaveBeenLastCalledWith(true);
+  });
+
+  it("keeps speaking and blocks hands-free until the drained player reports ended", async () => {
+    const env = setup();
+    await open(env);
+    const playback = worklet("neha-pcm-player");
+    env.transport.message({ type: "state", state: "speaking" });
+    env.transport.message({ type: "speaking", seq: 1, text: "A long reply." });
+    env.transport.binary(serverAudio(1, [0x4000]));
+    env.transport.message({ type: "audio_end", seq: 1 });
+    env.transport.message({ type: "done" });
+    env.transport.message({ type: "state", state: "listening" });
+
+    // The Space finished sending, but the browser still has samples to render.
+    expect(env.session.state()).toBe("speaking");
+    expect(env.session.phase()).toBe("speaking");
+    emitCapture(0.2, pcmFrame(1));
+    emitCapture(0.2, pcmFrame(2));
+    expect(env.transport.jsonFrames().some((frame) => frame.type === "start")).toBe(false);
+
+    // The player rendered the last sample: now the listening state applies.
+    playback.port.onmessage?.({ data: { type: "ended" } });
+    expect(env.session.state()).toBe("listening");
+    expect(env.session.phase()).toBe("listening");
+
+    // The next hands-free utterance is accepted once playback drained.
+    emitCapture(0.2, pcmFrame(3));
+    emitCapture(0.2, pcmFrame(4));
+    expect(env.transport.jsonFrames()).toContainEqual({ type: "start", mode: "hands_free" });
+  });
+
+  it("settles between sentences and after a second drain without sticking in speaking", async () => {
+    const env = setup();
+    await open(env);
+    const playback = worklet("neha-pcm-player");
+    env.transport.message({ type: "state", state: "speaking" });
+    env.transport.message({ type: "speaking", seq: 1, text: "One." });
+    env.transport.binary(serverAudio(1, [0x4000]));
+    env.transport.message({ type: "audio_end", seq: 1 });
+    playback.port.onmessage?.({ data: { type: "ended" } });
+    // The server is still speaking the reply, so the Dock stays speaking with
+    // no audio pending rather than waiting for another ended that never comes.
+    expect(env.session.phase()).toBe("speaking");
+
+    env.transport.message({ type: "speaking", seq: 2, text: "Two." });
+    env.transport.binary(serverAudio(2, [0x4000]));
+    env.transport.message({ type: "audio_end", seq: 2 });
+    env.transport.message({ type: "done" });
+    env.transport.message({ type: "state", state: "listening" });
+    expect(env.session.phase()).toBe("speaking");
+    playback.port.onmessage?.({ data: { type: "ended" } });
+    expect(env.session.phase()).toBe("listening");
+  });
+
+  it("treats hold-to-talk during local playback as an interruption", async () => {
+    const env = setup({ mode: "push_to_talk" });
+    await open(env, { mode: "push_to_talk" });
+    const playback = worklet("neha-pcm-player");
+    env.transport.message({ type: "state", state: "speaking" });
+    env.transport.message({ type: "speaking", seq: 1, text: "Still talking." });
+    env.transport.binary(serverAudio(1, [0x4000]));
+    env.transport.message({ type: "audio_end", seq: 1 });
+    env.transport.message({ type: "done" });
+    env.transport.message({ type: "state", state: "listening" });
+    expect(env.session.phase()).toBe("speaking");
+
+    env.session.pressStart();
+    const types = env.transport
+      .jsonFrames()
+      .map((frame) => frame.type)
+      .filter((type) => type === "barge_in" || type === "start");
+    expect(types).toEqual(["barge_in", "start"]);
+    expect(playbackCalls(playback, "stop")).toHaveLength(1);
+    env.session.hangUp();
+  });
+
+  it("does not wait for a player that does not exist yet", async () => {
+    const env = setup();
+    const starting = env.session.start();
+    env.transport.open();
+    env.transport.message(READY_FRAME);
+    // Audio arrives before setupAudio creates the playback worklet: nothing is
+    // playing locally, so done and state listening settle immediately.
+    env.transport.message({ type: "state", state: "speaking" });
+    env.transport.message({ type: "speaking", seq: 1, text: "Too early." });
+    env.transport.binary(serverAudio(1, [0x4000]));
+    env.transport.message({ type: "audio_end", seq: 1 });
+    env.transport.message({ type: "done" });
+    env.transport.message({ type: "state", state: "listening" });
+    expect(env.session.phase()).toBe("listening");
+    await starting;
+    await flush();
+    expect(env.session.phase()).toBe("listening");
+    expect(playbackCalls(worklet("neha-pcm-player"), "pcm")).toHaveLength(0);
+  });
+
+  it("settles a lost ended through the playback safety timeout", async () => {
+    vi.useFakeTimers();
+    const env = setup({ playbackDrainTimeoutMs: 100 });
+    await open(env);
+    env.transport.message({ type: "state", state: "speaking" });
+    env.transport.message({ type: "speaking", seq: 1, text: "Lost ending." });
+    env.transport.binary(serverAudio(1, [0x4000]));
+    env.transport.message({ type: "audio_end", seq: 1 });
+    env.transport.message({ type: "done" });
+    env.transport.message({ type: "state", state: "listening" });
+    expect(env.session.phase()).toBe("speaking");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(env.session.phase()).toBe("listening");
+    expect(env.session.state()).toBe("listening");
+    env.session.hangUp();
+  });
+
+  it("holds hands-free speech until the previous final transcript arrives", async () => {
+    const env = setup();
+    await open(env);
+    emitCapture(0.2, pcmFrame(1));
+    emitCapture(0.2, pcmFrame(2));
+    for (let frame = 0; frame < 40; frame += 1) emitCapture(0);
+    const starts = () => env.transport.jsonFrames().filter((frame) => frame.type === "start");
+    expect(env.transport.jsonFrames()).toContainEqual({ type: "stop" });
+    expect(starts()).toHaveLength(1);
+
+    emitCapture(0.2, pcmFrame(3));
+    emitCapture(0.2, pcmFrame(4));
+    expect(starts()).toHaveLength(1);
+
+    env.transport.message({ type: "final_transcript", text: "hello" });
+    emitCapture(0.2, pcmFrame(5));
+    emitCapture(0.2, pcmFrame(6));
+    expect(starts()).toHaveLength(2);
+    env.session.hangUp();
+  });
+
+  it("holds the next push-to-talk utterance until the final transcript or an error", async () => {
+    const env = setup({ mode: "push_to_talk" });
+    await open(env, { mode: "push_to_talk" });
+    const starts = () => env.transport.jsonFrames().filter((frame) => frame.type === "start");
+    env.session.pressStart();
+    emitCapture(0.2, pcmFrame(1));
+    env.session.pressEnd();
+    expect(env.transport.jsonFrames()).toContainEqual({ type: "stop" });
+
+    env.session.pressStart();
+    expect(starts()).toHaveLength(1);
+
+    env.transport.message({ type: "final_transcript", text: "hello" });
+    env.session.pressStart();
+    expect(starts()).toHaveLength(2);
+    emitCapture(0.2, pcmFrame(2));
+    env.session.pressEnd();
+    env.session.pressStart();
+    expect(starts()).toHaveLength(2);
+
+    env.transport.message({ type: "error", code: "stt_failed", message: "Try again" });
+    env.session.pressStart();
+    expect(starts()).toHaveLength(3);
+    env.session.hangUp();
+  });
+
+  it("releases the awaiting-final gate on an empty transcript acknowledgment", async () => {
+    const env = setup({ mode: "push_to_talk" });
+    await open(env, { mode: "push_to_talk" });
+    const starts = () => env.transport.jsonFrames().filter((frame) => frame.type === "start");
+    env.session.pressStart();
+    emitCapture(0.2, pcmFrame(1));
+    env.session.pressEnd();
+    env.session.pressStart();
+    expect(starts()).toHaveLength(1);
+
+    env.transport.message({ type: "transcript_empty" });
+    env.session.pressStart();
+    expect(starts()).toHaveLength(2);
+    env.session.hangUp();
+  });
+
+  it("keeps the next utterance gated through unrelated states, waits, and TTS errors", async () => {
+    const env = setup({ mode: "push_to_talk" });
+    await open(env, { mode: "push_to_talk" });
+    const starts = () => env.transport.jsonFrames().filter((frame) => frame.type === "start");
+    env.session.pressStart();
+    emitCapture(0.2, pcmFrame(1));
+    env.session.pressEnd();
+    env.transport.message({ type: "waiting", kind: "approval", summary: "A card waits." });
+    env.transport.message({ type: "state", state: "waiting" });
+    env.transport.message({ type: "done" });
+    env.transport.message({ type: "error", code: "tts_failed", message: "A sentence failed." });
+    env.transport.message({ type: "error", code: "run_failed", message: "Another Run failed." });
+    env.session.pressStart();
+    expect(starts()).toHaveLength(1);
+
+    env.transport.message({ type: "error", code: "stt_failed", message: "The utterance failed." });
+    env.session.pressStart();
+    expect(starts()).toHaveLength(2);
+    env.session.hangUp();
+  });
+
+  it("drops a rejected local start without opening the original final gate", async () => {
+    vi.useFakeTimers();
+    const env = setup({ mode: "push_to_talk" });
+    await open(env, { mode: "push_to_talk" });
+    const starts = () => env.transport.jsonFrames().filter((frame) => frame.type === "start");
+    env.session.pressStart();
+    emitCapture(0.2, pcmFrame(1));
+    env.session.pressEnd();
+    await vi.advanceTimersByTimeAsync(VOICE_SESSION_FINAL_TIMEOUT_MS + 1);
+    env.session.pressStart();
+    expect(starts()).toHaveLength(2);
+    emitCapture(0.2, pcmFrame(2));
+
+    env.transport.message({
+      type: "error",
+      code: "bad_request",
+      message: "the previous utterance is still being transcribed",
+      start_refused: true,
+    });
+    env.session.pressStart();
+    expect(starts()).toHaveLength(2);
+
+    env.transport.message({ type: "final_transcript", text: "the first utterance" });
+    env.session.pressStart();
+    expect(starts()).toHaveLength(3);
+    env.session.hangUp();
+  });
+
+  it("releases the awaiting-final gate at the exported safety timeout", async () => {
+    vi.useFakeTimers();
+    const env = setup({ mode: "push_to_talk" });
+    await open(env, { mode: "push_to_talk" });
+    const starts = () => env.transport.jsonFrames().filter((frame) => frame.type === "start");
+    env.session.pressStart();
+    emitCapture(0.2, pcmFrame(1));
+    env.session.pressEnd();
+    env.session.pressStart();
+    expect(starts()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(VOICE_SESSION_FINAL_TIMEOUT_MS - 1);
+    env.session.pressStart();
+    expect(starts()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    env.session.pressStart();
+    expect(starts()).toHaveLength(2);
+    env.session.hangUp();
+  });
+
+  it("ignores stale speaking and audio frames after barge-in until the server acknowledges", async () => {
+    const env = setup();
+    await open(env);
+    const playback = worklet("neha-pcm-player");
+    env.transport.message({ type: "state", state: "speaking" });
+    env.transport.message({ type: "speaking", seq: 1, text: "Being cancelled." });
+    env.transport.binary(serverAudio(1, [0x4000]));
+    expect(playbackCalls(playback, "pcm")).toHaveLength(1);
+
+    env.session.bargeIn();
+    expect(playbackCalls(playback, "stop")).toHaveLength(1);
+    env.transport.message({ type: "speaking", seq: 2, text: "Stale." });
+    env.transport.binary(serverAudio(2, [0x4000]));
+    env.transport.message({ type: "audio_end", seq: 2 });
+    expect(playbackCalls(playback, "pcm")).toHaveLength(1);
+    expect(playbackCalls(playback, "drain")).toHaveLength(0);
+
+    // The listening ack ends the stale-frame window and a new turn plays.
+    env.transport.message({ type: "state", state: "listening" });
+    env.transport.message({ type: "state", state: "speaking" });
+    env.transport.message({ type: "speaking", seq: 1, text: "New reply." });
+    env.transport.binary(serverAudio(1, [0x4000]));
+    expect(playbackCalls(playback, "pcm")).toHaveLength(2);
+    env.session.hangUp();
+  });
+
+  it("stops ignoring frames when the barge-in acknowledgement times out", async () => {
+    vi.useFakeTimers();
+    const env = setup();
+    await open(env);
+    const playback = worklet("neha-pcm-player");
+    env.session.bargeIn();
+    env.transport.message({ type: "speaking", seq: 1, text: "Stale." });
+    env.transport.binary(serverAudio(1, [0x4000]));
+    expect(playbackCalls(playback, "pcm")).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(VOICE_SESSION_BARGE_ACK_TIMEOUT_MS);
+    env.transport.message({ type: "speaking", seq: 1, text: "Late." });
+    env.transport.binary(serverAudio(1, [0x4000]));
+    expect(playbackCalls(playback, "pcm")).toHaveLength(1);
+    env.session.hangUp();
   });
 });
 

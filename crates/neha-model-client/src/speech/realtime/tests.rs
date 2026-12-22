@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -18,7 +18,7 @@ use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 
 use super::{
     CosyVoiceRequest, RealtimeSttRequest, Resampler16To24, SttDialect, SttEvent, TtsEvent,
-    stt_endpoint, stt_frame, tts_endpoint,
+    default_cosyvoice_voice, stt_endpoint, stt_frame, tts_endpoint,
 };
 use crate::{ModelClient, ModelError, TransportKind};
 
@@ -222,6 +222,21 @@ fn appended_audio(seen: &Seen) -> Vec<u8> {
         .collect()
 }
 
+/// Every DashScope Qwen client event carries a unique, non-empty `event_id`.
+fn assert_unique_qwen_event_ids(seen: &Seen) {
+    let mut ids = BTreeSet::new();
+    for (index, frame) in seen.frames.iter().enumerate() {
+        let id = frame["event_id"].as_str().unwrap_or_else(|| {
+            panic!("DashScope client event {index} carries no event_id: {frame}")
+        });
+        assert!(!id.is_empty(), "event {index} has an empty event_id");
+        assert!(
+            ids.insert(id.to_owned()),
+            "event {index} repeats event_id {id}"
+        );
+    }
+}
+
 fn i16_samples(bytes: &[u8]) -> Vec<i16> {
     bytes
         .as_chunks::<2>()
@@ -386,7 +401,54 @@ async fn dashscope_transcription_session_passes_16khz_through_and_finishes() {
         })
     );
     assert_eq!(appended_audio(&seen), ramp, "16 kHz audio is not resampled");
+    assert_unique_qwen_event_ids(&seen);
+    for kind in [
+        "session.update",
+        "input_audio_buffer.append",
+        "input_audio_buffer.commit",
+        "session.finish",
+    ] {
+        assert!(
+            seen.frames.iter().any(|frame| frame["type"] == kind),
+            "the session sends {kind}"
+        );
+    }
     assert!(seen.closed, "the finished session closes the socket");
+}
+
+#[tokio::test]
+async fn a_session_without_a_language_leaves_the_field_off_the_wire() {
+    for dialect in [SttDialect::OpenAi, SttDialect::DashScopeQwen] {
+        let (base, task) = fake_socket(|mut socket, seen| async move {
+            next_json(&mut socket, &seen).await;
+            read_until_close(&mut socket, &seen).await;
+        })
+        .await;
+        let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+        let mut request = stt_request(&base, dialect);
+        request.language = None;
+        let session = client.connect_realtime_stt(request).await.unwrap();
+        drop(session);
+        let seen = task.await.unwrap();
+        let seen = seen.lock().unwrap();
+        let transcription = &seen.frames[0]["session"]["input_audio_transcription"];
+        assert!(
+            transcription.get("language").is_none(),
+            "{dialect:?} sent a language for None: {transcription}"
+        );
+        match dialect {
+            SttDialect::OpenAi => assert_eq!(
+                transcription["model"], "gpt-4o-transcribe",
+                "the OpenAI transcription Model stays in the configuration"
+            ),
+            SttDialect::DashScopeQwen => assert_eq!(
+                transcription,
+                &json!({}),
+                "the Qwen configuration carries no language field"
+            ),
+        }
+        assert!(seen.closed);
+    }
 }
 
 #[tokio::test]
@@ -512,12 +574,64 @@ async fn cosyvoice_task_runs_the_dashscope_run_task_protocol() {
 }
 
 #[tokio::test]
-async fn a_failed_cosyvoice_task_is_an_error_without_the_credential() {
+async fn a_cosyvoice_task_failed_before_it_starts_is_a_redacted_connect_error() {
     let (base, task) = fake_socket(|mut socket, seen| async move {
-        next_json(&mut socket, &seen).await;
+        let run = next_json(&mut socket, &seen).await;
+        assert_eq!(run["header"]["action"], "run-task");
         send_json(
             &mut socket,
-            &json!({"header": {"event": "task-failed", "error_code": "InvalidParameter", "error_message": "voice rejected for sk-test"}}),
+            &json!({"header": {"event": "task-failed", "task_id": run["header"]["task_id"], "error_code": "InvalidParameter", "error_message": "voice rejected for sk-test"}}),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let error = client
+        .connect_cosyvoice_tts(tts_request(&base, None))
+        .await
+        .err()
+        .expect("a task that fails before it starts is a connect error");
+    assert_eq!(provider_stream(error), "voice rejected for [redacted]");
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        seen.frames.len(),
+        1,
+        "no text or finish frame is sent before task-started"
+    );
+    assert_eq!(
+        seen.frames[0]["payload"]["parameters"]["voice"], "longxiaochun_v2",
+        "a v2 request without a voice uses the v2 default"
+    );
+    assert!(seen.closed);
+}
+
+#[tokio::test]
+async fn a_cosyvoice_task_withheld_before_task_started_receives_no_early_text() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        let run = next_json(&mut socket, &seen).await;
+        assert_eq!(run["header"]["action"], "run-task");
+        // Withhold task-started: no continue-task or finish-task may arrive
+        // while the Provider has not started the task.
+        let early = tokio::time::timeout(Duration::from_millis(100), socket.next()).await;
+        assert!(
+            early.is_err(),
+            "a client frame arrived before task-started: {early:?}"
+        );
+        send_json(
+            &mut socket,
+            &json!({"header": {"event": "task-started", "task_id": run["header"]["task_id"]}}),
+        )
+        .await;
+        let text = next_json(&mut socket, &seen).await;
+        assert_eq!(text["header"]["action"], "continue-task");
+        assert_eq!(text["payload"]["input"]["text"], "hello");
+        let finish = next_json(&mut socket, &seen).await;
+        assert_eq!(finish["header"]["action"], "finish-task");
+        send_json(
+            &mut socket,
+            &json!({"header": {"event": "task-finished", "task_id": run["header"]["task_id"]}}),
         )
         .await;
         read_until_close(&mut socket, &seen).await;
@@ -531,20 +645,173 @@ async fn a_failed_cosyvoice_task_is_an_error_without_the_credential() {
     session.send_text("hello");
     session.finish();
     let events = session.events();
-    match next_tts(events).await {
-        TtsEvent::Error(error) => {
-            assert_eq!(provider_stream(error), "voice rejected for [redacted]");
-        }
-        other => panic!("expected the task failure, got {other:?}"),
-    }
+    assert!(matches!(next_tts(events).await, TtsEvent::Finished));
     assert!(matches!(next_tts(events).await, TtsEvent::Closed));
-    assert!(session.is_closed());
+    drop(session);
+    let seen = task.await.unwrap();
+    assert!(seen.lock().unwrap().closed);
+}
+
+#[tokio::test]
+async fn a_cosyvoice_close_before_task_started_is_a_transport_error() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        next_json(&mut socket, &seen).await;
+        close_from_server(&mut socket).await;
+        seen.lock().unwrap().closed = true;
+    })
+    .await;
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let error = client
+        .connect_cosyvoice_tts(tts_request(&base, None))
+        .await
+        .err()
+        .expect("a close before task-started is an error");
+    assert!(matches!(
+        error,
+        ModelError::Transport {
+            kind: TransportKind::Stream,
+            ..
+        }
+    ));
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.frames.len(), 1, "only run-task is sent");
+    assert!(seen.closed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cosyvoice_task_that_never_starts_times_out() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        next_json(&mut socket, &seen).await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let error = client
+        .connect_cosyvoice_tts(tts_request(&base, None))
+        .await
+        .err()
+        .expect("a task that never starts times out");
+    assert!(matches!(
+        error,
+        ModelError::Transport {
+            kind: TransportKind::Timeout,
+            ref detail,
+        } if detail.contains("did not start")
+    ));
     let seen = task.await.unwrap();
     let seen = seen.lock().unwrap();
     assert_eq!(
-        seen.frames[0]["payload"]["parameters"]["voice"], "longxiaochun",
-        "a request without a voice uses the default"
+        seen.frames.len(),
+        1,
+        "only run-task is sent before the timeout"
     );
+    assert!(seen.closed);
+}
+
+#[tokio::test]
+async fn cosyvoice_defaults_follow_the_model_and_an_explicit_voice_wins() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        let run = next_json(&mut socket, &seen).await;
+        assert_eq!(run["header"]["action"], "run-task");
+        assert_eq!(run["payload"]["parameters"]["voice"], "longanyang");
+        send_json(
+            &mut socket,
+            &json!({"header": {"event": "task-started", "task_id": run["header"]["task_id"]}}),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let mut request = tts_request(&base, None);
+    request.model = "cosyvoice-v3-flash";
+    let session = client.connect_cosyvoice_tts(request).await.unwrap();
+    drop(session);
+    let seen = task.await.unwrap();
+    assert!(seen.lock().unwrap().closed);
+
+    // A v3.5 Model has no system voice: without an explicit voice the call
+    // is refused before any connection is attempted.
+    let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let unused = probe.local_addr().unwrap();
+    drop(probe);
+    let unused_base = format!("http://{unused}/v1");
+    let mut request = tts_request(&unused_base, None);
+    request.model = "cosyvoice-v3.5-flash";
+    let error = client
+        .connect_cosyvoice_tts(request)
+        .await
+        .err()
+        .expect("a Model without a system voice requires an explicit voice");
+    assert!(matches!(
+        error,
+        ModelError::Request { status: 400, ref detail, .. }
+            if detail.contains("no default voice")
+    ));
+
+    // The same Model starts when a voice is named, trimmed of whitespace.
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        let run = next_json(&mut socket, &seen).await;
+        assert_eq!(run["payload"]["parameters"]["voice"], "cloned_voice");
+        send_json(
+            &mut socket,
+            &json!({"header": {"event": "task-started", "task_id": run["header"]["task_id"]}}),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let mut request = tts_request(&base, Some(" cloned_voice "));
+    request.model = "cosyvoice-v3.5-flash";
+    let session = client.connect_cosyvoice_tts(request).await.unwrap();
+    drop(session);
+    let seen = task.await.unwrap();
+    assert!(seen.lock().unwrap().closed);
+}
+
+#[test]
+fn cosyvoice_default_voice_follows_the_model_family() {
+    for (model, voice) in [
+        ("cosyvoice-v1", Some("longxiaochun")),
+        ("cosyvoice-v2", Some("longxiaochun_v2")),
+        ("cosyvoice-v3-flash", Some("longanyang")),
+        ("cosyvoice-v3-plus", Some("longanyang")),
+        ("cosyvoice-v3.5-flash", None),
+        ("cosyvoice-v3.5-plus", None),
+        ("  CosyVoice-V2 ", Some("longxiaochun_v2")),
+        ("dashscope/cosyvoice-v1", Some("longxiaochun")),
+        ("cosyvoice-v9", None),
+        ("", None),
+    ] {
+        assert_eq!(default_cosyvoice_voice(model), voice, "{model:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_realtime_handshake_that_never_answers_times_out() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        // Accept the connection but never answer the HTTP upgrade.
+        let _held = stream;
+        std::future::pending::<()>().await;
+    });
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let error = client
+        .connect_cosyvoice_tts(tts_request(&format!("http://{addr}/v1"), None))
+        .await
+        .err()
+        .expect("an unanswered handshake times out");
+    assert!(matches!(
+        error,
+        ModelError::Transport {
+            kind: TransportKind::Timeout,
+            ref detail,
+        } if detail == "the realtime handshake timed out"
+    ));
+    server.abort();
 }
 
 #[tokio::test]

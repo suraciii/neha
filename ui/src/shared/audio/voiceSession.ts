@@ -131,6 +131,9 @@ export interface VoiceSessionOptions {
   now?: () => number;
   handshakeTimeoutMs?: number;
   pingIntervalMs?: number;
+  finalTimeoutMs?: number;
+  bargeAckTimeoutMs?: number;
+  playbackDrainTimeoutMs?: number;
   vad?: Partial<VoiceVadOptions>;
   echoGuard?: PlaybackEchoGuard;
 }
@@ -162,6 +165,14 @@ export const VOICE_SESSION_CAPTURE_RATE = 16000;
 export const VOICE_SESSION_PLAYBACK_RATE = 24000;
 export const VOICE_SESSION_HANDSHAKE_TIMEOUT_MS = 10_000;
 export const VOICE_SESSION_PING_INTERVAL_MS = 25_000;
+// The server answers a closed utterance with a final transcript, an empty
+// acknowledgment, or an utterance-scoped STT error. Its HTTP transcription
+// attempt is bounded at 120 s; this slightly longer safety window only
+// releases the next-utterance gate if every answer frame is lost.
+export const VOICE_SESSION_FINAL_TIMEOUT_MS = 130_000;
+// A `barge_in` is answered with a listening/waiting state frame; this safety
+// window stops stale frames from being ignored forever if that ack is lost.
+export const VOICE_SESSION_BARGE_ACK_TIMEOUT_MS = 3_000;
 
 export const VOICE_SESSION_VAD: VoiceVadOptions = {
   speechRms: 0.015,
@@ -366,6 +377,8 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   const vad: VoiceVadOptions = { ...VOICE_SESSION_VAD, ...options.vad };
   const handshakeTimeoutMs = options.handshakeTimeoutMs ?? VOICE_SESSION_HANDSHAKE_TIMEOUT_MS;
   const pingIntervalMs = options.pingIntervalMs ?? VOICE_SESSION_PING_INTERVAL_MS;
+  const finalTimeoutMs = options.finalTimeoutMs ?? VOICE_SESSION_FINAL_TIMEOUT_MS;
+  const bargeAckTimeoutMs = options.bargeAckTimeoutMs ?? VOICE_SESSION_BARGE_ACK_TIMEOUT_MS;
 
   let phase: VoiceSessionPhase = "idle";
   let serverState: VoiceSessionState | null = null;
@@ -387,6 +400,9 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   let startPromise: Promise<void> | null = null;
   let handshakeTimer: ReturnType<typeof setTimeout> | null = null;
   let pingTimer: ReturnType<typeof setInterval> | null = null;
+  let finalTimer: ReturnType<typeof setTimeout> | null = null;
+  let bargeTimer: ReturnType<typeof setTimeout> | null = null;
+  let playbackDrainTimer: ReturnType<typeof setTimeout> | null = null;
 
   let workletNodeCtor: typeof AudioWorkletNode | undefined;
   let captureContext: AudioContext | null = null;
@@ -412,6 +428,25 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   let speakingSeq: number | null = null;
   let playbackCarry: Uint8Array | null = null;
   let playbackCarrySeq: number | null = null;
+  // The server's `done`/`state listening` describes its send queue, not the
+  // browser's audio queue. These flags keep the Dock speaking until the player
+  // reports that the last queued sample has rendered.
+  let playbackAudio = false;
+  let playbackDraining = false;
+  let playbackAudioGeneration = 0;
+  let playbackDrainGeneration = 0;
+  let playbackDrainToken: number | null = null;
+  let nextPlaybackToken = 0;
+  let playbackQueuedMs = 0;
+  let deferredListening = false;
+
+  // A closed spoken utterance waits for its final transcript before another
+  // start can replace the in-flight transcription.
+  let awaitingFinal = false;
+
+  // Frames in flight after barge_in are from the cancelled reply until the
+  // server acknowledges the interruption with a listening/waiting state.
+  let bargePending = false;
 
   function setPhase(next: VoiceSessionPhase): void {
     if (phase === next) return;
@@ -432,6 +467,131 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
       clearInterval(pingTimer);
       pingTimer = null;
     }
+  }
+
+  function clearAwaitingFinal(): void {
+    if (finalTimer !== null) {
+      clearTimeout(finalTimer);
+      finalTimer = null;
+    }
+    awaitingFinal = false;
+  }
+
+  function armAwaitingFinal(): void {
+    clearAwaitingFinal();
+    awaitingFinal = true;
+    finalTimer = setTimeout(() => {
+      finalTimer = null;
+      awaitingFinal = false;
+    }, finalTimeoutMs);
+  }
+
+  function clearBargePending(): void {
+    if (bargeTimer !== null) {
+      clearTimeout(bargeTimer);
+      bargeTimer = null;
+    }
+    bargePending = false;
+  }
+
+  function armBargePending(): void {
+    clearBargePending();
+    bargePending = true;
+    bargeTimer = setTimeout(() => {
+      bargeTimer = null;
+      bargePending = false;
+    }, bargeAckTimeoutMs);
+  }
+
+  function sendBargeIn(): void {
+    if (closed || transport === null || !wsOpen) return;
+    sendJson({ type: "barge_in" });
+    armBargePending();
+  }
+
+  function clearPlaybackDrainTimer(): void {
+    if (playbackDrainTimer !== null) {
+      clearTimeout(playbackDrainTimer);
+      playbackDrainTimer = null;
+    }
+  }
+
+  function clearPlaybackTracking(): void {
+    clearPlaybackDrainTimer();
+    playbackAudio = false;
+    playbackDraining = false;
+    playbackAudioGeneration = 0;
+    playbackDrainGeneration = 0;
+    playbackDrainToken = null;
+    playbackQueuedMs = 0;
+  }
+
+  function resetPlaybackState(): void {
+    clearPlaybackTracking();
+    speakingSeq = null;
+    playbackCarry = null;
+    playbackCarrySeq = null;
+  }
+
+  function localPlaybackActive(): boolean {
+    return playbackAudio || playbackDraining;
+  }
+
+  // Applies the listening state the Space announced while local audio was
+  // still rendering. The next turn numbers its sentences from the start again.
+  function applyDeferredListening(): void {
+    deferredListening = false;
+    serverState = "listening";
+    speechFrames = 0;
+    silenceFrames = 0;
+    prebuffer = [];
+    speakingSeq = null;
+    playbackCarry = null;
+    playbackCarrySeq = null;
+  }
+
+  function settlePhaseFromServer(): void {
+    if (closed) return;
+    if (waiting !== null) {
+      setPhase("waiting");
+      return;
+    }
+    setPhase(serverState ?? "listening");
+  }
+
+  // The player's queue is empty: clear the local drain tracking and apply any
+  // listening transition the Space had queued behind it.
+  function settleLocalPlayback(): void {
+    clearPlaybackTracking();
+    if (deferredListening) applyDeferredListening();
+    settlePhaseFromServer();
+  }
+
+  function displayPhaseForState(state: VoiceSessionState): VoiceSessionPhase {
+    if (state === "waiting") return "waiting";
+    if (localPlaybackActive()) return waiting !== null ? "waiting" : "speaking";
+    return state;
+  }
+
+  // While local audio is still playing, hands-free capture must not open on
+  // the Bot's own tail. An active reply with an echo reference keeps its
+  // deliberate barge-in path.
+  function playbackBlocksHandsFree(): boolean {
+    if (deferredListening || playbackDraining) return true;
+    if (playbackAudio) return !(serverState === "speaking" && aecActive);
+    return false;
+  }
+
+  function armPlaybackDrainTimer(): void {
+    clearPlaybackDrainTimer();
+    const delay =
+      options.playbackDrainTimeoutMs ?? Math.max(1_000, Math.ceil(playbackQueuedMs) + 1_000);
+    playbackDrainTimer = setTimeout(() => {
+      playbackDrainTimer = null;
+      if (!localPlaybackActive()) return;
+      // A lost `ended` must not strand the Dock in Speaking forever.
+      settleLocalPlayback();
+    }, delay);
   }
 
   function startPing(): void {
@@ -498,15 +658,18 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   }
 
   function clearPlayback(): void {
-    speakingSeq = null;
-    playbackCarry = null;
-    playbackCarrySeq = null;
+    const hadDeferred = deferredListening;
+    resetPlaybackState();
     if (playbackNode !== null) {
       try {
         playbackNode.port.postMessage({ type: "stop" });
       } catch {
         // A worklet whose port closed is already quiet.
       }
+    }
+    if (hadDeferred && !closed) {
+      applyDeferredListening();
+      settlePhaseFromServer();
     }
   }
 
@@ -571,15 +734,16 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     speechFrames = 0;
     silenceFrames = 0;
     prebuffer = [];
-    speakingSeq = null;
-    playbackCarry = null;
-    playbackCarrySeq = null;
+    resetPlaybackState();
+    deferredListening = false;
   }
 
   function finish(reason: VoiceSessionCloseReason, closeFailure?: VoiceSessionFailure): void {
     if (closed) return;
     closed = true;
     setupGeneration += 1;
+    clearAwaitingFinal();
+    clearBargePending();
     clearTimers();
     removeLifecycle();
     releaseAudio();
@@ -635,8 +799,10 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     finish("closed", next);
   }
 
-  function canStartUtterance(): boolean {
+  function canStartUtterance(allowLocalPlayback = false): boolean {
     if (closed || !wsOpen || ready === null || !captureReady || transport === null) return false;
+    if (awaitingFinal) return false;
+    if (!allowLocalPlayback && playbackBlocksHandsFree()) return false;
     if (waiting !== null && waiting.kind !== "question") return false;
     if (serverState === "waiting" && waiting?.kind !== "question") return false;
     return true;
@@ -644,22 +810,28 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
 
   function endUtterance(): void {
     if (!utteranceActive) return;
+    const hadSpeech = utteranceHadSpeech;
     utteranceActive = false;
+    utteranceHadSpeech = false;
     speechFrames = 0;
     silenceFrames = 0;
     prebuffer = [];
     sendJson({ type: "stop" });
+    if (hadSpeech) armAwaitingFinal();
   }
 
   function beginUtterance(source: VoiceSessionMode, flushPrebuffer: boolean): void {
-    if (closed || utteranceActive) return;
+    if (closed || utteranceActive || awaitingFinal) return;
     if (!wsOpen || ready === null || transport === null) return;
     const interrupted =
-      serverState === "speaking" || serverState === "thinking" || serverState === "working";
+      serverState === "speaking" ||
+      serverState === "thinking" ||
+      serverState === "working" ||
+      localPlaybackActive();
     if (interrupted) {
       // Opening the microphone over the Bot's speech interrupts it first; the
       // server stops the Run and resets its STT state before the new utterance.
-      sendJson({ type: "barge_in" });
+      sendBargeIn();
       clearPlayback();
     }
     sendJson({ type: "start", mode: source });
@@ -728,6 +900,9 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
       if (speechFrames >= vad.speechFrames) {
         speechFrames = 0;
         beginUtterance("hands_free", true);
+        // The loud frames that opened the gate are speech even if the room is
+        // silent again before the next level report.
+        if (utteranceActive) utteranceHadSpeech = true;
       }
     } else {
       speechFrames = 0;
@@ -774,6 +949,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     const kind = asWaitKind(frame.kind);
     if (kind === null) return;
     const summary = typeof frame.summary === "string" ? frame.summary : "";
+    deferredListening = false;
     waiting = { kind, summary };
     callbacks.onWaiting?.(waiting);
     if (!closed) setPhase("waiting");
@@ -782,7 +958,9 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   function handleStateFrame(frame: Record<string, unknown>): void {
     const state = asState(frame.state);
     if (state === null) return;
-    serverState = state;
+    const detail =
+      typeof frame.detail === "string" && frame.detail !== "" ? frame.detail : undefined;
+    if (state === "listening" || state === "waiting") clearBargePending();
     if (state !== "waiting" && waiting !== null) {
       waiting = null;
       callbacks.onWaiting?.(null);
@@ -792,15 +970,30 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
       silenceFrames = 0;
     }
     if (closed) return;
-    setPhase(state);
-    const detail =
-      typeof frame.detail === "string" && frame.detail !== "" ? frame.detail : undefined;
+    if (state === "listening" && localPlaybackActive()) {
+      // The Space has no more frames to send, but the listener's queue is
+      // still rendering. Hold the listening transition until the player ends.
+      deferredListening = true;
+      if (playbackDrainTimer === null) armPlaybackDrainTimer();
+      setPhase(waiting !== null ? "waiting" : "speaking");
+      callbacks.onState?.(state, detail);
+      return;
+    }
+    serverState = state;
+    deferredListening = false;
+    setPhase(displayPhaseForState(state));
     callbacks.onState?.(state, detail);
   }
 
   function handleSpeaking(frame: Record<string, unknown>): void {
+    if (bargePending) return;
     const seq = numberValue(frame.seq);
     if (seq === null) return;
+    if (deferredListening) {
+      // A new sentence means the deferred listening state was already stale.
+      deferredListening = false;
+      serverState = "speaking";
+    }
     speakingSeq = seq;
     playbackCarry = null;
     playbackCarrySeq = seq;
@@ -809,14 +1002,23 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   }
 
   function handleAudioEnd(frame: Record<string, unknown>): void {
+    if (bargePending) return;
     const seq = numberValue(frame.seq);
     if (seq === null) return;
-    if (speakingSeq !== null && seq === speakingSeq && playbackNode !== null) {
-      try {
-        playbackNode.port.postMessage({ type: "drain" });
-      } catch {
-        // A closed port has nothing left to play.
-      }
+    if (speakingSeq === null || seq !== speakingSeq || playbackNode === null) return;
+    const message: { type: "drain"; id?: number } = { type: "drain" };
+    if (playbackAudio) {
+      const token = ++nextPlaybackToken;
+      message.id = token;
+      playbackDrainToken = token;
+      playbackDrainGeneration = playbackAudioGeneration;
+      playbackDraining = true;
+      armPlaybackDrainTimer();
+    }
+    try {
+      playbackNode.port.postMessage(message);
+    } catch {
+      // A closed port has nothing left to play.
     }
   }
 
@@ -825,20 +1027,42 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
       waiting = null;
       callbacks.onWaiting?.(null);
     }
-    serverState = "listening";
     speechFrames = 0;
     silenceFrames = 0;
     prebuffer = [];
+    if (localPlaybackActive()) {
+      deferredListening = true;
+      if (playbackDrainTimer === null) armPlaybackDrainTimer();
+      if (!closed) setPhase(waiting !== null ? "waiting" : "speaking");
+      return;
+    }
+    serverState = "listening";
+    deferredListening = false;
     // The reply is fully played; the next turn may number its sentences from
     // the start again.
     speakingSeq = null;
     playbackCarry = null;
     playbackCarrySeq = null;
-    if (!closed) setPhase("listening");
+    if (!closed) setPhase(waiting !== null ? "waiting" : "listening");
   }
 
   function handleErrorFrame(frame: Record<string, unknown>): void {
     const code = typeof frame.code === "string" ? frame.code : "internal";
+    // Only an error that ended the utterance's own transcription releases the
+    // next-utterance gate; a TTS/run error from other work must not let a new
+    // start overtake the still-running transcription.
+    if (frame.utterance === true || code === "stt_failed") clearAwaitingFinal();
+    if (frame.start_refused === true) {
+      // The previous utterance is still transcribing; drop only the local
+      // utterance this rejected start had opened and re-arm the original
+      // gate until its final, empty acknowledgment, or utterance error.
+      utteranceActive = false;
+      utteranceHadSpeech = false;
+      speechFrames = 0;
+      silenceFrames = 0;
+      prebuffer = [];
+      armAwaitingFinal();
+    }
     const message = typeof frame.message === "string" ? frame.message : undefined;
     const next = failureFromServerCode(code, message);
     if (next.kind === "no-model" || next.kind === "no-tts") {
@@ -849,7 +1073,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   }
 
   function handleBinary(bytes: Uint8Array): void {
-    if (closed || bytes.length < 4) return;
+    if (closed || bargePending || bytes.length < 4) return;
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const seq = view.getUint32(0, false);
     // Speech frames belong to the sentence named by the last `speaking` frame.
@@ -877,9 +1101,30 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     const buffer = samples.buffer as ArrayBuffer;
     try {
       playbackNode.port.postMessage({ type: "pcm", buffer }, [buffer]);
+      playbackAudio = true;
+      playbackAudioGeneration += 1;
+      playbackQueuedMs += (samples.length / playbackRate) * 1000;
+      if (playbackDraining) armPlaybackDrainTimer();
     } catch {
       // A closed port cannot play; the next sentence still queues normally.
     }
+  }
+
+  function handlePlayerMessage(data: unknown): void {
+    if (closed) return;
+    const message = data as { type?: unknown; id?: unknown } | null | undefined;
+    if (!message || typeof message !== "object" || message.type !== "ended") return;
+    if (!localPlaybackActive()) return;
+    const id = message.id;
+    if (playbackDrainToken !== null) {
+      if (id !== undefined && id !== null && id !== playbackDrainToken) return;
+      // Audio queued after the drain was requested is not covered by that
+      // report; wait for its own drain.
+      if (playbackAudioGeneration !== playbackDrainGeneration) return;
+    } else if (id !== undefined && id !== null) {
+      return;
+    }
+    settleLocalPlayback();
   }
 
   function handleJson(raw: string): void {
@@ -902,7 +1147,13 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
         handleTranscript("partial", frame.text);
         break;
       case "final_transcript":
+        clearAwaitingFinal();
         handleTranscript("final", frame.text);
+        break;
+      case "transcript_empty":
+        // The utterance ended without words; there is no transcript to show,
+        // but the next utterance may start.
+        clearAwaitingFinal();
         break;
       case "speaking":
         handleSpeaking(frame);
@@ -977,7 +1228,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
         numberOfOutputs: 1,
       });
       playbackNode = node;
-      node.port.onmessage = () => undefined;
+      node.port.onmessage = (event) => handlePlayerMessage(event?.data);
       node.onprocessorerror = () => undefined;
       node.connect(playbackContext.destination);
       return true;
@@ -1084,7 +1335,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
       return;
     }
     if (gen !== setupGeneration || closed) return;
-    setPhase(serverState ?? "listening");
+    setPhase(displayPhaseForState(serverState ?? "listening"));
     if (settleStart !== null) {
       const settle = settleStart;
       settleStart = null;
@@ -1112,7 +1363,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
 
   function pressStart(): void {
     if (closed || muted || mode !== "push_to_talk") return;
-    if (!canStartUtterance() || utteranceActive) return;
+    if (!canStartUtterance(true) || utteranceActive) return;
     beginUtterance("push_to_talk", false);
   }
 
@@ -1135,7 +1386,8 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     speechFrames = 0;
     silenceFrames = 0;
     prebuffer = [];
-    sendJson({ type: "barge_in" });
+    clearAwaitingFinal();
+    sendBargeIn();
     clearPlayback();
   }
 
