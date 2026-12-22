@@ -118,7 +118,7 @@ import {
   taskTargetFor,
 } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
-import { knownLabs, LAB_COPY } from "@/shared/lib/flags";
+import { channelsEnabled, knownLabs, LAB_COPY } from "@/shared/lib/flags";
 import { modelSourceLabel } from "@/shared/lib/models";
 import {
   browserLocation,
@@ -357,6 +357,11 @@ export default function App() {
     closeBotPanel,
   } = route;
 
+  function openChannelsSettings(): void {
+    openSettings();
+    chooseSettingsSection("channels");
+  }
+
   // The Boards the roster and the Boards surfaces share. It reads when the
   // signed-in workspace is ready and again on every Board event.
   const boards = createBoardsStore({
@@ -401,6 +406,18 @@ export default function App() {
     action: "archive" | "delete";
   } | null>(null);
   const allBoards = () => [...boards.active(), ...boards.archived()];
+  // Open Group and Board sheets belong to the signed-in session that opened
+  // them; switching or ending the session clears them so they never leak across.
+  createEffect(
+    () => shellState.account?.id ?? null,
+    () => {
+      setGroupSettings(null);
+      setPendingGroupAction(null);
+      setBoardSettings(null);
+      setBoardInfo(null);
+      setBoardConfirm(null);
+    },
+  );
   // Pending one-shot focus and add requests belong to one signed-in surface;
   // leaving that surface or the session drops them instead of replaying later.
   createEffect(
@@ -1472,6 +1489,7 @@ export default function App() {
         onOpenModelsSettings: openModelsSettings,
         onOpenPersonalModelsSettings: openPersonalModelsSettings,
         onOpenApprovalsSettings: openApprovalsSettings,
+        onOpenChannels: openChannelsSettings,
         onAutomations: () => selectView("automations"),
         onOpenComputers: openComputerPairing,
         onOpenAttentionSheet: () => boardInbox.show(),
@@ -1959,10 +1977,8 @@ export default function App() {
                                       : (templateLinks.statusOf(chatState.pageBot.id) ?? null)
                                   }
                                   onTemplateLinkChanged={(bot) => templateLinks.refresh(bot)}
-                                  onOpenChannels={() => {
-                                    openSettings();
-                                    chooseSettingsSection("channels");
-                                  }}
+                                  channelsEnabled={channelsEnabled(shellState.featureFlags)}
+                                  onOpenChannels={openChannelsSettings}
                                   onOpenModelsSettings={openModelsSettings}
                                   onOpenPersonalModelsSettings={openPersonalModelsSettings}
                                   onOpenComputerSettings={openComputerSettings}
@@ -2123,6 +2139,7 @@ export default function App() {
                                 setState={setSettingsState}
                                 account={account}
                                 setAccount={(next) => updateShell({ account: next })}
+                                featureFlags={() => shellState.featureFlags}
                                 chat={{
                                   computers: chatState.computers,
                                   bots: chatState.bots,

@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Account, BoardView as Board, Commands, NotificationScope, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
@@ -271,5 +271,76 @@ describe("BoardsPage row menu", () => {
       "Archive",
       "Delete Board",
     ]);
+  });
+
+  it("keeps an in-flight restore lock across menu switches and closes an orphaned menu", async () => {
+    let releaseRestore: ((value: string | null) => void) | undefined;
+    const onRestoreBoard = vi.fn(
+      () =>
+        new Promise<string | null>((resolve) => {
+          releaseRestore = resolve;
+        }),
+    );
+    const archivedOne = { ...board, board: "board1", name: "First", archived: true };
+    const archivedTwo = { ...board, board: "board2", name: "Second", archived: true };
+    const [archivedList, setArchivedList] = createSignal([archivedOne, archivedTwo]);
+    const view = render(() => (
+      <BoardsPage
+        section={() => "boards"}
+        boardId={() => null}
+        focus={null}
+        account={() => account}
+        commands={{ command: vi.fn(async () => []) } as unknown as Commands}
+        boards={() => []}
+        archivedBoards={archivedList}
+        boardsStatus={() => "ready"}
+        boardsError={() => null}
+        refreshBoards={async () => true}
+        events={() => 0}
+        openings={() => 0}
+        pageEvents={() => 0}
+        users={() => [{ ...account, authenticator: false } as User]}
+        bots={() => []}
+        computers={() => []}
+        attention={() => []}
+        groups={() => []}
+        notificationMuted={() => false}
+        notificationBusy={() => false}
+        onNotificationMute={async () => true}
+        onArchiveBoard={async () => null}
+        onRestoreBoard={onRestoreBoard}
+        onDeleteBoard={async () => null}
+        onNavigate={() => {}}
+        onOpenBoard={() => {}}
+        onCloseBoard={() => {}}
+        onOpenTask={() => {}}
+      />
+    ));
+    const archivedChoice = [
+      ...view.container.querySelectorAll<HTMLButtonElement>(".boards-page__views button"),
+    ].find((known) => known.textContent?.includes("Archived"));
+    flush(() => fireEvent.click(archivedChoice!));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".boards-page__row")).toHaveLength(2),
+    );
+
+    // Start restoring board1, then switch to board2's menu: board1's lock holds.
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, '[data-board-menu="board1"]')));
+    await waitFor(() => expect(rowMenu(view)).toBeTruthy());
+    flush(() => fireEvent.click(element(view, '[data-board-action="restore"]')));
+    expect(onRestoreBoard).toHaveBeenCalledTimes(1);
+
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, '[data-board-menu="board2"]')));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-board-menu-panel="board2"]')).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(element(view, '[data-board-action="restore"]')));
+    expect(onRestoreBoard).toHaveBeenCalledTimes(1);
+
+    // Removing the open menu's board remotely closes the orphaned menu.
+    flush(() => setArchivedList([archivedOne]));
+    await waitFor(() => expect(view.baseElement.querySelector('[role="menu"]')).toBeNull());
+    releaseRestore?.(null);
+    await Promise.resolve();
   });
 });

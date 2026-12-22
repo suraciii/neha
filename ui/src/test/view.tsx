@@ -420,6 +420,18 @@ export async function openSettingsSection(view: View, section: string, id?: stri
   await waitFor(() => expect(panelText(view, section)).toBeTruthy());
 }
 
+// The scope switch at the top of the unified Computers and Usage pages: pick
+// one of its buttons by the label it shows.
+export function chooseSettingsScope(view: View, name: string): void {
+  const group = view.baseElement.querySelector<HTMLElement>(".settings-workbench__scope");
+  if (!group) throw new Error("no Settings scope switch in the view");
+  const found = Array.from(group.querySelectorAll<HTMLButtonElement>("button")).find(
+    (known) => known.textContent?.trim() === name,
+  );
+  if (!found) throw new Error(`no ${name} scope in the Settings dialog`);
+  flush(() => fireEvent.click(found));
+}
+
 export function openComputerPanel(view: View) {
   if (!view.container.querySelector(".computer")) {
     flush(() => fireEvent.click(element(view, ".chat__name")));

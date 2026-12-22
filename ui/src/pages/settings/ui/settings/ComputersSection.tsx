@@ -247,8 +247,7 @@ export default function ComputersSection(props: ComputersSectionProps) {
 
   // Leaving the section is leaving its page: a later visit starts at the list,
   // while the add drafts (and their own navigation) stay where the User left
-  // them. A one-time pairing token is a secret rather than a draft, so it is
-  // cleared here; coming back never shows it again.
+  // them. Generated tokens live only inside the mounted pairing step.
   createEffect(
     () => props.shown,
     (shown) => {
@@ -257,7 +256,6 @@ export default function ComputersSection(props: ComputersSectionProps) {
       setSelectedComputer(null);
       setRenaming(null);
       setPendingDetail(null);
-      props.state.setPairToken(null);
     },
   );
 
@@ -269,7 +267,7 @@ export default function ComputersSection(props: ComputersSectionProps) {
       icon="plus"
       variant="quiet"
       class="computers-add-trigger"
-      label={t("settings.computers.add.title")}
+      label={t("settings.computers.add.own")}
       ref={(element) => {
         addTrigger = element;
       }}
@@ -277,7 +275,7 @@ export default function ComputersSection(props: ComputersSectionProps) {
     />
   );
   const addStageTitle = (): string => {
-    if (addStage() === "pair") return t("settings.computers.add.pair.title");
+    if (addStage() === "pair") return t("settings.computers.add.option.pair");
     if (addStage() === "hosted") return t("settings.computers.add.hosted");
     if (addStage() === "ssh") {
       return addOrigin() === "edit"
@@ -307,7 +305,7 @@ export default function ComputersSection(props: ComputersSectionProps) {
         subpageDepth: 1,
       };
     }
-    return props.onHead ? { action: listAddAction() } : null;
+    return props.onHead && !props.mobile ? { action: listAddAction() } : null;
   });
   createEffect(
     () => head(),
@@ -338,7 +336,6 @@ export default function ComputersSection(props: ComputersSectionProps) {
   }
 
   function openAdd() {
-    props.state.setPairToken(null);
     setAddOrigin("add");
     setAddStage("choose");
     setAddOpen(true);
@@ -380,7 +377,6 @@ export default function ComputersSection(props: ComputersSectionProps) {
   function leaveAdd() {
     editReturnTo = null;
     setPendingDetail(null);
-    props.state.setPairToken(null);
     setAddOpen(false);
     setAddStage("choose");
     setAddOrigin("add");
@@ -391,7 +387,6 @@ export default function ComputersSection(props: ComputersSectionProps) {
   // back to a grey row. The add page closes first so the detail page owns the pane.
   function showComputer(id: string) {
     editReturnTo = null;
-    props.state.setPairToken(null);
     setAddOpen(false);
     setAddStage("choose");
     setAddOrigin("add");
@@ -428,7 +423,6 @@ export default function ComputersSection(props: ComputersSectionProps) {
   }
 
   function chooseAddStage(stage: AddStage) {
-    props.state.setPairToken(null);
     if (stage === "ssh") props.state.setSshOpen(true);
     setAddStage(stage);
     focusAddBack();
@@ -436,7 +430,6 @@ export default function ComputersSection(props: ComputersSectionProps) {
 
   function backFromAdd() {
     const stage = addStage();
-    props.state.setPairToken(null);
     if (stage === "choose") {
       leaveAdd();
       return;
@@ -487,7 +480,6 @@ export default function ComputersSection(props: ComputersSectionProps) {
   function closeSshStage() {
     if (headBusy()) return;
     setSshBusy(false);
-    props.state.setPairToken(null);
     const target = editReturnTo;
     editReturnTo = null;
     setAddOpen(false);
@@ -501,7 +493,6 @@ export default function ComputersSection(props: ComputersSectionProps) {
   // credential, folder, and read-only change there.
   function editSsh(computer: Computer) {
     beginSshEdit(props.state, computer);
-    props.state.setPairToken(null);
     editReturnTo = computer.id;
     setAddOrigin("edit");
     setAddStage("ssh");
@@ -583,9 +574,6 @@ export default function ComputersSection(props: ComputersSectionProps) {
         <h2 class="settings-section__title">
           {props.soloLocal ? t("settings.solo.computers") : t("settings.section.computers")}
         </h2>
-        <Show when={!addOpen() && selected() === null}>
-          <p class="settings-section__meta">{t("settings.computers.intro")}</p>
-        </Show>
         <Show
           when={addOpen()}
           fallback={

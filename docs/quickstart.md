@@ -1,5 +1,7 @@
 # Quick start
 
+[English](quickstart.md) | [简体中文](zh-CN/quickstart.md)
+
 This guide gets you from a fresh Neha installation to your first conversation with a Bot—including running real tools on a Computer, attaching files, and inviting a teammate.
 
 If you have not installed Neha yet, pick a download or deployment path in [Install Neha](install.md).
@@ -82,7 +84,9 @@ neha model default <model-id>
 
 Every Member has a built-in Primary Bot (**Neha**) at the top of the sidebar. Your Primary Bot can chat, use tools, and help manage your Bots, Groups, and Boards (with Approvals for destructive or sensitive changes).
 
-Send your first message in the browser, or from the CLI:
+Send your first message in the browser. On a phone, a short draft stays beside Send. When you insert a line break or the text wraps, the draft expands above the controls. Delete back to one line to bring them alongside it again.
+
+Or send a message from the CLI:
 
 ```bash
 neha chat send "Hello! Summarize what you can do."
@@ -113,7 +117,9 @@ You can also share a Bot's setup offline as a `.neha-bot` template (excluding cr
 
 ## Let a Bot work on a Local Computer
 
-In Neha Desktop, your machine is paired automatically as a Local Computer. On Linux or a remote machine using the CLI:
+Neha Desktop pairs the computer running its Local Space automatically. For another computer, open **Settings → Computers** and choose **Add your own computer** or **+**. In Neha Desktop on the computer you want to add, sign in to the same Space and confirm **Add this computer**. For a server, use [Pair via command line](computer.md#pair-another-machine). Pairing in Settings does not grant an existing Bot access; choose a Bot in the computer's details afterward.
+
+On Linux, pair with a Space running on the same machine and keep the terminal open:
 
 ```bash
 neha computer pair

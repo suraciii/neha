@@ -653,7 +653,7 @@ describe("the Bot Library's row menus", () => {
     );
   });
 
-  it("previews an image row but keeps the browser's own menu on it", async () => {
+  it("previews an image row, keeps native menu on the thumbnail, and offers the File menu on the row text", async () => {
     const photo = fileOf({ id: "img1", name: "photo.png", media_type: "image/png" });
     const { view } = renderLibrary(bot, libraryCommands([photo], []));
     await waitFor(() =>
@@ -666,9 +666,20 @@ describe("the Bot Library's row menus", () => {
     expect(preview?.getAttribute("aria-label")).toBe("View image photo.png");
     expect(preview?.querySelector("img")?.getAttribute("src")).toBe("/api/files/img1?inline=1");
 
-    const event = rightClick(row!);
-    expect(event.defaultPrevented).toBe(false);
+    // Right-clicking the rendered thumbnail keeps the browser's image menu.
+    const thumbEvent = rightClick(preview!.querySelector("img")!);
+    expect(thumbEvent.defaultPrevented).toBe(false);
     expect(document.querySelector('[role="menu"]')).toBeNull();
+
+    // Right-clicking the row text (no <img>) opens the short-label File menu.
+    await openRowMenu(row!);
+    expect(menuActions()).toEqual(["preview", "download", "pin"]);
+    expect(menuItem("preview").textContent?.trim()).toBe("Preview");
+    expect(menuItem("preview").getAttribute("aria-label")).toBe("View image photo.png");
+    expect(menuItem("pin").textContent?.trim()).toBe("Pin");
+    expect(menuItem("pin").getAttribute("aria-label")).toBe("Pin photo.png");
+    flush(() => document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true })));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
 
     flush(() => fireEvent.click(preview!, { detail: 1 }));
     await waitFor(() => expect(document.querySelector(".file-lightbox__image")).toBeTruthy());

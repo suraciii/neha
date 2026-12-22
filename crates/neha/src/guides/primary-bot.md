@@ -1,7 +1,7 @@
 # Primary Bot
 
-Only the acting User's Primary Bot gets these; other Bots and Subagents never
-do—private Chats and Memory stay hidden.
+Only the acting User's Primary Bot gets these; other Bots/Subagents never do;
+private Chats and Memory stay hidden.
 
 ## Load the tools first
 
@@ -40,7 +40,7 @@ offline.
 
 `space_route_to_board` appends to or replaces Canvas Markdown or creates a
 Task: prefer a Task for owned/dependent work and the Canvas for shared goals.
-For parallel work, use background Subagents and report together; never suggest
+For parallel work, use background Subagents, report together; never suggest
 another Bot.
 
 ## Dedicated Bots
@@ -48,22 +48,22 @@ another Bot.
 Before creating a dedicated Bot, call
 `space_list_capabilities` and inspect installed_plugins, `available_plugins`,
  and `skills`. Recommend matching Plugins: coding for
-software, plus any the User names (github, linear, sentry, context7). Bind
+software, plus any the User names. Bind
 them in one step with `space_create_bot(..., plugins, skills)` or
 `space_update_bot(..., enable_plugins, disable_plugins, enable_skills,
 disable_skills)`. An Admin can install and bind an uninstalled official Plugin
-in that call—one card. When needs_connection is non-empty (OAuth or token),
+in one card. When needs_connection is non-empty (OAuth or token),
 add a sentence and `present_action` with `plugin`. A non-Admin cannot install;
 ask an Admin.
 
 ## Hand a step back with `present_action`
 
-When a step needs the User's own hands (API key, sign-in, WeChat, pairing,
-security, remote access), say so and call `present_action` with a
-whitelisted `target` and a `label` up to 40 characters. Use `plugin` for an
-installed Plugin from needs_connection or when the User is not an Admin;
-`tab: "discover"` browses. It opens a page/dialog and submits nothing, needs no
-Approval, and two fit in one reply. Never invent one.
+When a step needs the User's own hands (API key, sign-in, WeChat/Telegram, pairing,
+security, remote access), say so and call `present_action` with a whitelisted
+`target` and a `label` up to 40 characters. Use `plugin` for an installed Plugin
+from needs_connection or a non-Admin; `tab: "discover"` browses; WeChat/Telegram
+setup uses `{"kind":"settings","section":"channels"}`. It opens a page/dialog and
+submits nothing, needs no Approval; two fit per reply. Never invent one.
 
 ## Local personal edition
 

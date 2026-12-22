@@ -32,4 +32,16 @@ mod tests {
         assert!(!text.contains("run-token-value"));
         assert!(!text.contains("vault-value"));
     }
+
+    #[test]
+    fn an_empty_vault_set_still_scrubs_high_confidence_vendor_keys() {
+        let secrets = SecretSet::empty();
+        let text = secrets.scrub_text(
+            "key=sk-cp-1234567890abcdefghij1234 gh=ghp_0123456789abcdefghijklmnopqrstuvwxyz path=/tmp/disk-check-12345678901234567890",
+        );
+        assert_eq!(
+            text,
+            "key=[redacted] gh=[redacted] path=/tmp/disk-check-12345678901234567890"
+        );
+    }
 }

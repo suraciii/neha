@@ -49,6 +49,8 @@ export default function PhoneConnectSection(props: {
   inline?: boolean;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  // Opens Settings → Channels instead of pairing the Neha phone app.
+  onOpenChannels?: () => void;
 }) {
   const [localOpen, setLocalOpen] = createSignal(false);
   const open = () => props.open ?? localOpen();
@@ -56,6 +58,10 @@ export default function PhoneConnectSection(props: {
     if (props.onOpenChange !== undefined) props.onOpenChange(next);
     else setLocalOpen(next);
   };
+  function openChannels(): void {
+    setOpen(false);
+    props.onOpenChannels?.();
+  }
   createEffect(
     () => props.autoOpen === true,
     (wanted) => {
@@ -127,6 +133,13 @@ export default function PhoneConnectSection(props: {
                   </Button>
                 </div>
               </Show>
+              <Show when={props.onOpenChannels}>
+                <div class="invite__actions">
+                  <Button variant="link" onClick={openChannels}>
+                    {t("channels.openChat")}
+                  </Button>
+                </div>
+              </Show>
             </div>
           </Disclosure>
         }
@@ -158,6 +171,7 @@ export default function PhoneConnectSection(props: {
                   direct={directAvailable()}
                   onClose={() => setOpen(false)}
                   onOpenRemoteAccess={canOpenRemoteAccess() ? openRemoteAccess : undefined}
+                  onOpenChannels={props.onOpenChannels ? openChannels : undefined}
                 />
               </Show>
             </div>
@@ -169,6 +183,7 @@ export default function PhoneConnectSection(props: {
             direct={directAvailable()}
             onClose={() => setOpen(false)}
             onOpenRemoteAccess={canOpenRemoteAccess() ? openRemoteAccess : undefined}
+            onOpenChannels={props.onOpenChannels ? openChannels : undefined}
           />
         </Show>
       </Show>
@@ -185,18 +200,25 @@ function ConnectView(props: {
   direct: boolean;
   onClose: () => void;
   onOpenRemoteAccess?: () => void;
+  onOpenChannels?: () => void;
 }) {
   return (
     <Show
       when={props.directOnly}
       fallback={
-        <PhoneConnectView inline={props.inline} direct={props.direct} onClose={props.onClose} />
+        <PhoneConnectView
+          inline={props.inline}
+          direct={props.direct}
+          onClose={props.onClose}
+          onOpenChannels={props.onOpenChannels}
+        />
       }
     >
       <DirectPhoneConnectView
         inline={props.inline}
         onClose={props.onClose}
         onOpenRemoteAccess={props.onOpenRemoteAccess}
+        onOpenChannels={props.onOpenChannels}
       />
     </Show>
   );
@@ -217,6 +239,7 @@ interface DirectPair {
 function ConnectViewFrame(props: {
   inline?: boolean;
   onClose: () => void;
+  onOpenChannels?: () => void;
   children?: JSX.Element;
 }) {
   let page: HTMLDivElement | undefined;
@@ -225,6 +248,15 @@ function ConnectViewFrame(props: {
   onSettled(() => {
     if (props.inline) page?.focus({ preventScroll: true });
   });
+  const channelsLink = (
+    <Show when={props.onOpenChannels}>
+      <div class="invite__actions">
+        <Button variant="link" onClick={() => props.onOpenChannels?.()}>
+          {t("channels.openChat")}
+        </Button>
+      </div>
+    </Show>
+  );
   if (props.inline) {
     return (
       <div
@@ -235,6 +267,7 @@ function ConnectViewFrame(props: {
         }}
       >
         {props.children}
+        {channelsLink}
       </div>
     );
   }
@@ -245,6 +278,7 @@ function ConnectViewFrame(props: {
       onClose={props.onClose}
     >
       {props.children}
+      {channelsLink}
     </DialogShell>
   );
 }
@@ -262,6 +296,7 @@ function DirectPhoneConnectView(props: {
   // The Desktop shell's way into Remote Access settings; absent in a browser,
   // on another computer's Space, or on an older shell.
   onOpenRemoteAccess?: () => void;
+  onOpenChannels?: () => void;
 }) {
   const [state, setState] = createSignal<DirectState>("opening");
   const [pair, setPair] = createSignal<DirectPair | null>(null);
@@ -414,7 +449,11 @@ function DirectPhoneConnectView(props: {
   );
 
   return (
-    <ConnectViewFrame inline={props.inline} onClose={props.onClose}>
+    <ConnectViewFrame
+      inline={props.inline}
+      onClose={props.onClose}
+      onOpenChannels={props.onOpenChannels}
+    >
       <div class="panel__form" aria-busy={state() === "opening" ? "true" : "false"}>
         <Show when={state() === "opening"}>
           <p class="panel__note" role="status">
@@ -475,7 +514,12 @@ function DirectPhoneConnectView(props: {
   );
 }
 
-function PhoneConnectView(props: { inline?: boolean; direct?: boolean; onClose: () => void }) {
+function PhoneConnectView(props: {
+  inline?: boolean;
+  direct?: boolean;
+  onClose: () => void;
+  onOpenChannels?: () => void;
+}) {
   const [state, setState] = createSignal<PairState>("opening");
   const [pair, setPair] = createSignal<ConnectPairResponse | null>(null);
   const [waiting, setWaiting] = createSignal<{ code: string; client: string } | null>(null);
@@ -879,7 +923,11 @@ function PhoneConnectView(props: { inline?: boolean; direct?: boolean; onClose: 
   );
 
   return (
-    <ConnectViewFrame inline={props.inline} onClose={props.onClose}>
+    <ConnectViewFrame
+      inline={props.inline}
+      onClose={props.onClose}
+      onOpenChannels={props.onOpenChannels}
+    >
       {body}
     </ConnectViewFrame>
   );

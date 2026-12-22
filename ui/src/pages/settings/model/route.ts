@@ -6,10 +6,10 @@
 import { createSignal } from "solid-js";
 import type { ProviderScope } from "@/shared/api";
 
-// What the Settings dialog lists: the Providers, the Models, the Computers, the
-// Vault, the People, the Devices, the catalog, the reader's own account, or the
-// theme this browser draws. The dialog shows one list of sections, and the
-// chosen section beside it.
+// What a Settings address may name. The dialog lists one flat set of rows and
+// shows the chosen one beside it; the legacy names below survive so a bookmark,
+// phone history entry, or Action card from an older build still lands on the
+// page that absorbed it. They are never navigation rows.
 export type SettingsSection =
   | "preferences"
   | "approvals"
@@ -46,6 +46,41 @@ export function normalizeSettingsSection(value: unknown): SettingsSection | null
     value === "account"
     ? value
     : null;
+}
+
+// The Settings navigation rows: the everyday destinations lead, and the
+// governance and account rows sit under a light separator. A personal Local
+// Space hides Members and folds the Space-only names away, so the same two
+// groups hold fewer rows there.
+export const SETTINGS_NAV_MAIN: readonly SettingsSection[] = [
+  "preferences",
+  "models",
+  "computers",
+  "channels",
+  "approvals",
+  "vault",
+];
+
+export const SETTINGS_NAV_GOVERNANCE: readonly SettingsSection[] = ["usage", "members", "account"];
+
+// The row an addressed section lands on. A legacy name still selects a real
+// page: the Workbench it used to be, or the Preferences group that absorbed it.
+// Callers that need the old name for a scope or an in-page anchor read the
+// direct address before this mapping.
+export function canonicalSettingsSection(section: SettingsSection): SettingsSection {
+  switch (section) {
+    case "personal-models":
+      return "models";
+    case "space-computers":
+      return "computers";
+    case "space-usage":
+      return "usage";
+    case "notifications":
+    case "space-labs":
+      return "preferences";
+    default:
+      return section;
+  }
 }
 
 // The sections a personal Local Space folds away: it has no Space-level

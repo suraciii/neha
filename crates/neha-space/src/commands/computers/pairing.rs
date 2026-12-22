@@ -3,12 +3,16 @@
 use super::*;
 
 /// Adds a real Computer a User paired, and returns it as a client sees it.
+///
+/// When `grant_primary` is false the Computer is recorded without a Grant and
+/// no later step of this command adds one; the owner chooses a Bot separately.
 pub(crate) async fn computer_add(
     context: &CommandContext<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     code: String,
+    grant_primary: bool,
 ) -> Result<Outcome, ApiError> {
     if let Some(outcome) =
         replay_owned_computer(context.store, command_id, &fingerprint, account).await?
@@ -76,13 +80,18 @@ pub(crate) async fn computer_add(
     }
 
     // A User who already has a Primary Bot on another Computer grants it this
-    // new one in the same append, so the Bot can use the machine as soon as it
-    // appears in the Computer list. The decisions lock holds that Primary Bot
-    // choice still from the read through the append: a concurrent Primary
-    // switch or Bot deletion must not point the grant at a Bot that no longer
-    // qualifies, nor fail the pairing after the claim was finalized.
-    let decisions = context.locks.approvals().await;
-    let primary = {
+    // new one in the same append unless the caller opts out, so the Bot can
+    // use the machine as soon as it appears in the Computer list. The
+    // decisions lock holds that Primary Bot choice still from the read through
+    // the append: a concurrent Primary switch or Bot deletion must not point
+    // the grant at a Bot that no longer qualifies, nor fail the pairing after
+    // the claim was finalized.
+    let decisions = if grant_primary {
+        Some(context.locks.approvals().await)
+    } else {
+        None
+    };
+    let primary = if grant_primary {
         let state = context
             .state
             .read()
@@ -93,6 +102,8 @@ pub(crate) async fn computer_add(
                 .get(bot)
                 .is_some_and(|view| view.computer != computer)
         })
+    } else {
+        None
     };
     let draft = EventDraft::new(
         EventKind::ComputerCreated,

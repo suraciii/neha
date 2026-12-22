@@ -189,19 +189,14 @@
 
   .settings__group + .settings__group {
     margin-top: var(--gap-group);
+    padding-top: var(--sp-4);
+    border-top: 1px solid var(--line);
   }
 
   .settings__nav-foot {
     margin-top: auto;
     padding-top: var(--sp-3);
     border-top: 1px solid var(--line);
-  }
-
-  .settings__group-title {
-    padding: var(--sp-1) var(--sp-3);
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    font-weight: 500;
   }
 
   .settings__content {
@@ -438,6 +433,17 @@
   }
 
   .settings-models > .segmented {
+    justify-self: start;
+    max-width: 100%;
+  }
+
+  /* The unified Computers and Usage pages keep one shrinkable track and a
+     left-aligned scope switch, like Models. */
+  .settings-workbench {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .settings-workbench > .segmented {
     justify-self: start;
     max-width: 100%;
   }
@@ -753,9 +759,6 @@
     }
     .settings .row .mono {
       overflow-wrap: anywhere;
-    }
-    .settings__group-title {
-      padding-inline: var(--sp-3);
     }
     .settings .model-default {
       min-height: var(--h-ctl-lg);

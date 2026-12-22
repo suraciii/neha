@@ -133,16 +133,23 @@ function entrySection(
   return requested;
 }
 
-function channelStateLabel(status: ChannelSummary["status"]): string {
+function channelName(kind: ChannelSummary["kind"]): string {
+  if (kind === "weixin") return t("bot.settings.channels.weixin");
+  if (kind === "telegram") return t("bot.settings.channels.telegram");
+  return "";
+}
+
+function channelStateLabel(status: ChannelSummary["status"], channels: string): string {
+  const named = channels === "" ? "" : ` · ${channels}`;
   switch (status) {
     case "reauth_required":
-      return t("settings.channels.state.reauth");
+      return `${t("settings.channels.state.reauth")}${named}`;
     case "paused":
-      return t("settings.channels.state.paused");
+      return `${t("settings.channels.state.paused")}${named}`;
     case "disabled":
-      return t("settings.channels.state.disabled");
+      return `${t("settings.channels.state.disabled")}${named}`;
     default:
-      return t("bot.info.channel.connected");
+      return t("bot.settings.channels.connected", { channels });
   }
 }
 
@@ -218,8 +225,10 @@ interface BotPanelProps {
   onModel: (model: string | null, thinking: ThinkingLevel | null) => Promise<boolean>;
   // True while Settings covers the Chat; closing it re-reads the channel row.
   settingsOpen?: boolean;
-  // Opens Settings → Personal → Channels when this Bot is the WeChat
-  // connection's target. Absent where the shell has no Settings route.
+  // Whether this Deployment exposes WeChat or Telegram. The Primary Bot keeps
+  // its discovery row even before a connection exists.
+  channelsEnabled?: boolean;
+  // Opens Settings → Channels. Absent where the shell has no Settings route.
   onOpenChannels?: () => void;
   // Opens Settings → Models from an empty Model chooser.
   onOpenModelsSettings?: () => void;
@@ -365,27 +374,31 @@ export default function BotPanel(props: BotPanelProps) {
   const [advanced, setAdvanced] = createSignal(false);
   const [editingPicture, setEditingPicture] = createSignal(false);
   const [defaultThinking, setDefaultThinking] = createSignal<ThinkingLevel | null>(null);
-  // Whether the WeChat channel posts to this Bot. A quiet read follows the
-  // home, which is the only place the row shows.
+  // Whether an external channel posts to this Bot. A quiet read follows the
+  // home, which is the only place the rows show.
   const [channelState, setChannelState] = createSignal<ChannelSummary | null>(null);
+  const [connectedChannels, setConnectedChannels] = createSignal<ChannelSummary[]>([]);
   let channelCheck = 0;
   onCleanup(() => {
     channelCheck += 1;
   });
   createEffect(
-    () => ({ page: section(), bot: props.bot?.id, settingsOpen: props.settingsOpen === true }),
-    ({ page, bot, settingsOpen }) => {
+    () => ({
+      page: section(),
+      bot: props.bot?.id,
+      primary: props.bot?.primary === true,
+      settingsOpen: props.settingsOpen === true,
+      enabled: props.channelsEnabled === true,
+      canOpen: props.onOpenChannels !== undefined,
+    }),
+    ({ page, bot, primary, settingsOpen, enabled, canOpen }) => {
       channelCheck += 1;
       const check = channelCheck;
+      setChannelState(null);
+      setConnectedChannels([]);
       // The row needs the shell's route to Settings; a panel mounted without
       // that route shows no dead link and asks the Space for nothing.
-      if (
-        page !== "info" ||
-        settingsOpen ||
-        bot === undefined ||
-        !untrack(() => props.onOpenChannels)
-      ) {
-        setChannelState(null);
+      if (page !== "info" || settingsOpen || bot === undefined || !enabled || !canOpen) {
         return;
       }
       void api
@@ -394,19 +407,41 @@ export default function BotPanel(props: BotPanelProps) {
           if (check !== channelCheck) return;
           const matching = answer.enabled
             ? answer.channels.filter(
-                (channel) => channel.connected && channel.target_bot_id === bot,
+                (channel) =>
+                  channel.connected &&
+                  (channel.target_bot_id === bot || (primary && channel.target_follows_primary)),
               )
             : [];
           const attention = matching.find(
             (channel) => channel.status === "reauth_required" || channel.status === "paused",
           );
           setChannelState(attention ?? matching[0] ?? null);
+          setConnectedChannels(matching);
         })
         .catch(() => {
-          if (check === channelCheck) setChannelState(null);
+          if (check === channelCheck) {
+            setChannelState(null);
+            setConnectedChannels([]);
+          }
         });
     },
   );
+  const channelRowVisible = () =>
+    props.channelsEnabled === true &&
+    props.onOpenChannels !== undefined &&
+    (props.bot?.primary === true || channelState() !== null);
+  const channelRowText = () => {
+    const current = channelState();
+    if (current === null) return t("bot.settings.channels.connect");
+    const names =
+      current.status === "active"
+        ? (["weixin", "telegram"] as const)
+            .filter((kind) => connectedChannels().some((channel) => channel.kind === kind))
+            .map(channelName)
+            .join(" · ")
+        : "";
+    return channelStateLabel(current.status, names || channelName(current.kind));
+  };
   const [thinkingPreference, setThinkingPreference] = createSignal<ThinkingLevel | null>(null);
   // The reading voice is a device preference, not a Bot field: the owner's
   // choice stays in this browser and never travels through bot_update.
@@ -1178,10 +1213,9 @@ export default function BotPanel(props: BotPanelProps) {
         onSelect: props.onManagePlugins,
       });
     }
-    const channel = channelState();
-    if (channel !== null && props.onOpenChannels) {
+    if (channelRowVisible()) {
       items.push({
-        label: `${t("bot.settings.channel")} · ${channelStateLabel(channel.status)}`,
+        label: `${t("bot.settings.channel")} · ${channelRowText()}`,
         icon: "message",
         onSelect: () => props.onOpenChannels?.(),
       });
@@ -1814,6 +1848,19 @@ export default function BotPanel(props: BotPanelProps) {
                                 <p class="bot-settings__row-help">
                                   {t("bot.template.link.revokedHint")}
                                 </p>
+                                <Show when={props.onShareAsTemplate}>
+                                  <div class="bot-template-link-panel__actions">
+                                    <Button
+                                      variant="quiet"
+                                      size="sm"
+                                      icon="share"
+                                      disabled={props.busy}
+                                      onClick={() => props.onShareAsTemplate?.(bot())}
+                                    >
+                                      {t("bot.template.link.prepareNew")}
+                                    </Button>
+                                  </div>
+                                </Show>
                               </div>
                             </div>
                           </Show>
@@ -1885,6 +1932,23 @@ export default function BotPanel(props: BotPanelProps) {
                   </Show>
 
                   <div class="bot-settings__group">
+                    <Show when={channelRowVisible()}>
+                      <button
+                        class="bot-settings__row bot-settings__row--stack"
+                        type="button"
+                        data-bot-row="channels"
+                        onClick={() => props.onOpenChannels?.()}
+                      >
+                        <Icon name="message" size="lg" />
+                        <span class="bot-settings__stack">
+                          <span class="bot-settings__row-label">
+                            {t("settings.section.channels")}
+                          </span>
+                          <span class="bot-settings__row-help">{channelRowText()}</span>
+                        </span>
+                        <Icon name="chevron-right" class="bot-settings__chevron" />
+                      </button>
+                    </Show>
                     <div class="bot-settings__row bot-settings__row--switch">
                       <Icon name="bell" size="lg" />
                       <label class="bot-settings__row-label" for="bot-notifications">

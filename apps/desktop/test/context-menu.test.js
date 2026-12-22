@@ -645,3 +645,111 @@ test("trusted views allow only text actions and the menu follows the active loca
   ]);
   assertNoDevTools(harness.popups[1].template);
 });
+
+test("same-origin and internal Space links never offer Open in Browser", () => {
+  const harness = makeHarness();
+  const hosted = harness.windows.createView("https://space.example/", null, "space");
+  hosted.webContents.emit(
+    "context-menu",
+    {},
+    {
+      linkURL: "https://space.example/api/files/f1",
+      frameURL: "https://space.example/chat/c1",
+      frame: { origin: "https://space.example", url: "https://space.example/chat/c1" },
+    },
+  );
+  assert.equal(harness.popups.length, 1);
+  assert.deepEqual(labelsOf(harness.popups[0].template), ["Copy Link Address"]);
+
+  // A Local Space loopback-to-canonical link is also internal to the Space.
+  const local = harness.windows.createView("http://127.0.0.1:7337/", null, "space");
+  local.webContents.emit(
+    "context-menu",
+    {},
+    {
+      linkURL: "http://neha-a1b2c3d4.localhost:7337/api/files/f2",
+      frameURL: "http://127.0.0.1:7337/chat/c1",
+      frame: { origin: "http://127.0.0.1:7337", url: "http://127.0.0.1:7337/chat/c1" },
+    },
+  );
+  assert.equal(harness.popups.length, 2);
+  assert.deepEqual(labelsOf(harness.popups[1].template), ["Copy Link Address"]);
+
+  // The reverse canonical-to-loopback direction and a deployment root link are internal too.
+  const canonical = harness.windows.createView(
+    "http://neha-a1b2c3d4.localhost:7337/",
+    null,
+    "space",
+  );
+  canonical.webContents.emit(
+    "context-menu",
+    {},
+    {
+      linkURL: "http://127.0.0.1:7337/api/files/f3",
+      frameURL: "http://neha-a1b2c3d4.localhost:7337/chat/c1",
+      frame: {
+        origin: "http://neha-a1b2c3d4.localhost:7337",
+        url: "http://neha-a1b2c3d4.localhost:7337/chat/c1",
+      },
+    },
+  );
+  assert.equal(harness.popups.length, 3);
+  assert.deepEqual(labelsOf(harness.popups[2].template), ["Copy Link Address"]);
+
+  const root = harness.windows.createView("https://console.example/spaces", null, "root");
+  root.webContents.emit(
+    "context-menu",
+    {},
+    {
+      linkURL: "https://console.example/account",
+      frameURL: "https://console.example/spaces",
+      frame: { origin: "https://console.example", url: "https://console.example/spaces" },
+    },
+  );
+  assert.equal(harness.popups.length, 4);
+  assert.deepEqual(labelsOf(harness.popups[3].template), ["Copy Link Address"]);
+
+  // A genuine external link in the same Space still opens in the browser.
+  hosted.webContents.emit(
+    "context-menu",
+    {},
+    {
+      linkURL: "https://docs.example.org/guide",
+      frameURL: "https://space.example/chat/c1",
+      frame: { origin: "https://space.example", url: "https://space.example/chat/c1" },
+    },
+  );
+  assert.equal(harness.popups.length, 5);
+  assert.deepEqual(labelsOf(harness.popups[4].template), ["Open in Browser", "Copy Link Address"]);
+});
+
+test("broken images omit Copy Image and destroyed views skip menu callbacks", () => {
+  const broken = buildContextMenuTemplate(
+    { mediaType: "image", hasImageContents: false, x: 5, y: 6 },
+    buildContext(),
+  );
+  assert.deepEqual(broken, []);
+
+  const harness = makeHarness({ platform: "darwin" });
+  let destroyed = false;
+  const view = harness.windows.createView("https://space.example/", null, "space");
+  view.webContents.isDestroyed = () => destroyed;
+  view.webContents.emit(
+    "context-menu",
+    {},
+    {
+      isEditable: true,
+      dictionarySuggestions: ["hello"],
+      mediaType: "image",
+      hasImageContents: true,
+      x: 10,
+      y: 20,
+    },
+  );
+  assert.equal(harness.popups.length, 1);
+  destroyed = true;
+  itemByLabel(harness.popups[0].template, "Copy Image").click();
+  itemByLabel(harness.popups[0].template, "hello").click();
+  assert.deepEqual(harness.imageCopies, []);
+  assert.deepEqual(harness.misspellings, []);
+});

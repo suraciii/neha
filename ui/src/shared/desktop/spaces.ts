@@ -383,7 +383,8 @@ export interface LocalComputerStatus {
 }
 
 export interface LocalComputerState {
-  phase: "connected" | "failed" | "cancelled";
+  // A saved remote pairing can still be offline while the daemon starts.
+  phase: "paired" | "connected" | "failed" | "cancelled";
   // Why the shell's transaction failed, in its own redacted words.
   message?: string | null;
 }

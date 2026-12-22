@@ -36,14 +36,14 @@ The Android app from [Use Neha on Android](android.md) runs the client in the sy
 
 ## Enable Web Push
 
-In **Settings → Personal → Notifications**, check both the Space and the device. Muting the Space silences it on all your devices. Enabling push in this browser does not override that mute.
+In **Settings → Preferences → Notifications**, check both the Space and the device. Muting the Space silences it on all your devices. Enabling push in this browser does not override that mute.
 
 Browser push needs the public HTTPS origin from [Serve a Space on a domain](deploying.md). A local Space uses a `*.localhost` browser host, so the device section explains when you need the Space's public HTTPS address.
 
 ### Android and desktop browsers
 
 1. Install Neha from its public origin, or open it in a supported browser.
-2. Open **Settings → Personal → Notifications**.
+2. Open **Settings → Preferences → Notifications**.
 3. Choose **Enable notifications**, and allow them in the browser.
 
 ### iPhone and iPad
@@ -53,7 +53,7 @@ Web Push on iOS and iPadOS works only in an app added to the Home Screen (iOS 16
 1. Sign in and open the Space in Safari.
 2. Tap Share, then **Add to Home Screen**.
 3. Open the Space from the Home Screen.
-4. Open **Settings → Personal → Notifications**, choose **Enable notifications**, and allow them.
+4. Open **Settings → Preferences → Notifications**, choose **Enable notifications**, and allow them.
 
 For more than one Space, repeat these steps for each Space. Each added Space is a separate app with its own notifications.
 
@@ -94,9 +94,11 @@ A User can mute Notifications within one scope.
 | One Bot | **Notifications** in the Bot's settings, the roster row menu, or `neha notification mute --bot <bot>` |
 | One Group | The Group header or `neha notification mute --group <group>` |
 | One Board | `neha notification mute --board <board>` |
-| The whole Space | Settings → Personal → Notifications or `neha notification mute --space` |
+| The whole Space | Settings → Preferences → Notifications or `neha notification mute --space` |
 
 Use `neha notification list [--json]` to inspect active mutes and `neha notification unmute` with the same scope flag to turn notifications back on.
+
+The individual-mute list in **Settings → Preferences → Notifications** appears only when at least one Bot, Group, or Board is muted. Neha hides it when no individual mutes exist.
 
 Each mute belongs to you and applies across all your devices, including the desktop app's native notices. It does not change unread or waiting state. Unmute to receive later notifications for that scope.
 

@@ -66,9 +66,10 @@ pub(crate) use crate::commit::{
     append_confirming, append_request, append_with_secrets, append_with_vault, store_error,
 };
 pub(crate) use board::{
-    BoardRun, BoardWrite, board_archive, board_canvas_save, board_create, board_delete,
-    board_grant, board_grant_landing, board_update, create_from_bot, list_from_bot, plan_from_bot,
-    schedule_container, schedule_for_bot, schedule_ready_containers, settle_from_bot,
+    BoardCreateInput, BoardRun, BoardWrite, board_archive, board_canvas_save, board_create,
+    board_delete, board_grant, board_grant_landing, board_update, create_from_bot, list_from_bot,
+    plan_from_bot, schedule_container, schedule_for_bot, schedule_ready_containers,
+    settle_from_bot,
 };
 pub(crate) use page::{board_library, read_library_pages};
 
@@ -733,8 +734,19 @@ async fn execute_inner(
             provider_preview(context, preview).await
         }
         CommandCall::ProviderTest(test) => provider_test(context, account, test).await,
-        CommandCall::ComputerAdd { code } => {
-            computer_add(context, account, command_id, fingerprint, code).await
+        CommandCall::ComputerAdd {
+            code,
+            grant_primary,
+        } => {
+            computer_add(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                code,
+                grant_primary.unwrap_or(true),
+            )
+            .await
         }
         CommandCall::ComputerList => list_computers(context, account.id).await,
         CommandCall::ProcessSessionList(filter) => {
@@ -1031,13 +1043,15 @@ async fn execute_inner(
                     command_id,
                     fingerprint,
                 },
-                name,
-                description,
-                users,
-                bots,
-                claimants,
-                tags,
-                public,
+                BoardCreateInput {
+                    name,
+                    description,
+                    users,
+                    bots,
+                    claimants,
+                    tags,
+                    public,
+                },
             )
             .await
         }

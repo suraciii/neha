@@ -1236,5 +1236,67 @@ describe("BoardTaskLanes quick menu", () => {
       ),
     );
     expect(onTaskChanged).toHaveBeenCalledTimes(changesBefore);
+    // The error banner can be dismissed once read.
+    const dismiss = view.container.querySelector<HTMLButtonElement>(".board-lanes__banner button");
+    expect(dismiss).toBeTruthy();
+    flush(() => fireEvent.click(dismiss!));
+    expect(view.container.querySelector(".board-lanes__banner")).toBeNull();
+
+    // A refused Cancel shows its error inside the confirmation dialog only,
+    // without leaving a second banner behind the dialog.
+    fail = "task_cancel";
+    flush(() => fireEvent.click(view.container.querySelector('[data-task-menu="stop-me"]')!));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    flush(() => fireEvent.click(document.querySelector('[data-task-menu-action="cancel"]')!));
+    await waitFor(() => expect(document.querySelector('[role="alertdialog"]')).toBeTruthy());
+    flush(() =>
+      fireEvent.click(document.querySelector('[role="alertdialog"] .dialog__foot .btn--danger')!),
+    );
+    await waitFor(() =>
+      expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain(
+        "The Space cannot complete this request.",
+      ),
+    );
+    expect(view.container.querySelector(".board-lanes__banner")).toBeNull();
+    flush(() =>
+      fireEvent.click(document.querySelector('[role="alertdialog"] .dialog__foot .btn--quiet')!),
+    );
+    await waitFor(() => expect(document.querySelector('[role="alertdialog"]')).toBeNull());
+  });
+
+  it("closes a card menu when the card itself is clicked or removed while open", async () => {
+    const [rows, setRows] = createSignal([task("t1", "claimed", { active_run: "r1" })]);
+    const { commands } = commandSpy();
+    const onOpen = vi.fn();
+    const board = boardOf();
+    const view = render(() => (
+      <BoardTaskLanes
+        tasks={rows()}
+        titles={titlesFor(rows())}
+        bots={[]}
+        filter={noTaskFilter()}
+        onFilterChange={() => {}}
+        onOpen={onOpen}
+        account={ownerAccount}
+        commands={commands}
+        permissionsOf={(row) =>
+          taskPermissions({ kind: "board", board, task: row, account: ownerAccount })
+        }
+        onEdit={() => {}}
+      />
+    ));
+    const card = view.container.querySelector<HTMLButtonElement>('[data-task="t1"]')!;
+    flush(() => fireEvent.contextMenu(card, { clientX: 40, clientY: 50 }));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    // Clicking the card itself closes the menu before opening the Task.
+    flush(() => fireEvent.click(card));
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+
+    // Live task removal closes an open menu instead of leaving a stale snapshot.
+    flush(() => fireEvent.contextMenu(card, { clientX: 40, clientY: 50 }));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    flush(() => setRows([]));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
   });
 });

@@ -5787,7 +5787,14 @@ async fn pair_local_computer(running: &neha_space::Running, socket: &mut Socket)
     let started: Value = started.json().await.unwrap();
     let device = started["device"].as_str().unwrap().to_owned();
     let code = started["code"].as_str().unwrap().to_owned();
-    let added = command(socket, CommandCall::ComputerAdd { code }).await;
+    let added = command(
+        socket,
+        CommandCall::ComputerAdd {
+            code,
+            grant_primary: None,
+        },
+    )
+    .await;
     let computer: Id = serde_json::from_value(added["id"].clone()).unwrap();
     assert_eq!(added["kind"], "local");
 

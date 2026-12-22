@@ -23,6 +23,33 @@ import type { IconName } from "@/shared/ui/Icon";
 // one click. The shell's updater points at the same releases page.
 export const DESKTOP_RELEASES_URL = "https://github.com/suraciii/neha/releases";
 
+// Copy only an HTTPS origin that makes sense on a second machine. The desktop
+// app's loopback and direct-connection hosts are private to that installation.
+export function remoteSpaceOrigin(externalOrigin?: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(externalOrigin || location.origin);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" || url.username || url.password) return null;
+  const host = url.hostname.replace(/\.$/, "");
+  if (
+    // The origin is pasted into a terminal as one unquoted argument.
+    !/^(?:[a-z0-9.-]+|\[[a-f0-9:]+\])$/.test(host) ||
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".p2p.neha.invalid") ||
+    host === "[::1]" ||
+    host === "[::]" ||
+    host === "0.0.0.0" ||
+    /^127\./.test(host) ||
+    /^\[::ffff:7f[0-9a-f]{2}:/.test(host)
+  )
+    return null;
+  return url.origin;
+}
+
 // A Local Computer's execution policy, in the order a reader decides: run,
 // confirm once, confirm every time. One row per choice, with the consequence
 // beside it and the current value checked.

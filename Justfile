@@ -300,15 +300,20 @@ checks: checks-docs checks-rust ui-check desktop-check checks-android test-deplo
 # 2 MiB a test thread gets by default, and the gate must not fail on that.
 # Running inside a per-run TMPDIR keeps stray files off the host `/tmp` on
 # interruption and fails the gate when any test leaks temporary paths (other
-# than the shared SQLite schema template cache).
+# than the shared SQLite schema template cache). A separate per-run
+# XDG_CONFIG_HOME and NEHA_CREDENTIAL keep tests from ever touching the
+# developer's `~/.config/neha/credential.json` or `~/.config/neha/spaces/`.
 [group('test')]
 test:
     #!/usr/bin/env bash
     set -euo pipefail
     base="${TMPDIR:-/tmp}"
     tmp="$(mktemp -d "${base%/}/neha-test.XXXXXX")"
-    trap 'rm -rf "$tmp"' EXIT
+    xdg="$(mktemp -d "${base%/}/neha-test-xdg.XXXXXX")"
+    trap 'rm -rf "$tmp" "$xdg"' EXIT
     export TMPDIR="$tmp"
+    export XDG_CONFIG_HOME="$xdg"
+    export NEHA_CREDENTIAL="$xdg/neha/credential.json"
     export RUST_MIN_STACK=8388608
     cargo nextest run --locked --workspace --all-features
     # Only pay the rustdoc --test pass across 29 crates when at least one
@@ -362,6 +367,13 @@ chaos-baseline:
 # Run the Space and Control Plane tests with the S3 tests switched on; the environment comes from docs/storage.md.
 [group('test')]
 test-s3:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    base="${TMPDIR:-/tmp}"
+    xdg="$(mktemp -d "${base%/}/neha-test-xdg.XXXXXX")"
+    trap 'rm -rf "$xdg"' EXIT
+    export XDG_CONFIG_HOME="$xdg"
+    export NEHA_CREDENTIAL="$xdg/neha/credential.json"
     cargo test --locked -p neha-blob --all-features
     cargo test --locked -p neha-space --all-features
     cargo test --locked -p neha-host --all-features
@@ -376,10 +388,14 @@ test-s3:
 test-pg:
     #!/usr/bin/env bash
     set -euo pipefail
+    base="${TMPDIR:-/tmp}"
+    xdg="$(mktemp -d "${base%/}/neha-test-xdg.XXXXXX")"
     name="neha-test-pg-$$"
     port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
-    cleanup() { docker rm -f "$name" >/dev/null 2>&1 || true; }
+    cleanup() { docker rm -f "$name" >/dev/null 2>&1 || true; rm -rf "$xdg"; }
     trap cleanup EXIT
+    export XDG_CONFIG_HOME="$xdg"
+    export NEHA_CREDENTIAL="$xdg/neha/credential.json"
     docker run -d --name "$name" \
         --tmpfs /var/lib/postgresql/data:rw,size=2g \
         -e POSTGRES_USER=neha -e POSTGRES_PASSWORD=neha -e POSTGRES_DB=neha \
@@ -427,6 +443,11 @@ bench-replay:
 test-bwrap:
     #!/usr/bin/env bash
     set -euo pipefail
+    base="${TMPDIR:-/tmp}"
+    xdg="$(mktemp -d "${base%/}/neha-test-xdg.XXXXXX")"
+    trap 'rm -rf "$xdg"' EXIT
+    export XDG_CONFIG_HOME="$xdg"
+    export NEHA_CREDENTIAL="$xdg/neha/credential.json"
     export NEHA_TEST_BWRAP=1
     export RUST_MIN_STACK=8388608
     cargo test --locked -p neha-computer --all-features

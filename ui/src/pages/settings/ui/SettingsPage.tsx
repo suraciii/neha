@@ -23,6 +23,7 @@ import type {
 import type { PushSyncCoordinator } from "@/shared/lib/browser";
 import { watchProcessChanges } from "@/shared/lib/computers";
 import { messageFor } from "@/shared/lib/errors";
+import { channelsEnabled } from "@/shared/lib/flags";
 import type { SettingsSection } from "../model/route";
 import { createSettings } from "../model/settings";
 import type { SettingsState, SharedSettingsReads } from "../model/store";
@@ -105,6 +106,9 @@ export interface SettingsPageProps {
   // Experimental feature flags and mutators owned by the shell's record feed.
   labs?: LabFlagView[];
   flagsStatus?: LabsFlagsStatus;
+  // Evaluated feature flags for the signed-in Account, so the channel
+  // discovery entries follow the same operator switches as the shell.
+  featureFlags?: () => Readonly<Record<string, boolean>>;
   onSetLab?: (key: string, enabled: boolean | null) => Promise<boolean>;
   onRetryFlags?: () => Promise<void>;
 }
@@ -463,6 +467,7 @@ export default function SettingsPage(props: SettingsPageProps) {
         notificationMuted={props.notificationMuted}
         notificationBusy={props.notificationBusy}
         onNotificationMute={props.onNotificationMute}
+        channelsEnabled={channelsEnabled(props.featureFlags?.() ?? {})}
         boards={props.boards}
         groups={props.groups}
       />

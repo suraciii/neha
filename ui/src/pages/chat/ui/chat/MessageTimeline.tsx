@@ -37,6 +37,7 @@ import {
 } from "@/shared/lib/chat";
 import { isSoloOwnerGroup } from "@/shared/lib/domain";
 import { failureCodeOf, failureKey, quotaFailureKey, quotaFailureOf } from "@/shared/lib/errors";
+import { channelsEnabled } from "@/shared/lib/flags";
 import { dayLabel, isToday, plainPreview, timeOfDay } from "@/shared/lib/format";
 import {
   type AudioPlaybackController,
@@ -164,6 +165,8 @@ type MessageTimelineProps = Pick<
   | "onOpenPlugins"
   | "onOpenModelsSettings"
   | "onOpenApprovalsSettings"
+  | "featureFlags"
+  | "onOpenChannels"
   | "vendors"
   | "providerBusy"
   | "error"
@@ -278,6 +281,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       publicPagesEnabled: props.publicPagesEnabled === true,
       owned,
       link,
+      messageAt: message.at,
     });
   }
   // Three starting prompts open the empty Chat at once. The static copy
@@ -1493,6 +1497,25 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                     </For>
                   </div>
                 </Show>
+                <Show
+                  when={
+                    props.conversationLoaded &&
+                    props.bot?.primary === true &&
+                    props.messages.length === 0 &&
+                    !props.group &&
+                    channelsEnabled(props.featureFlags ?? {}) &&
+                    props.onOpenChannels !== undefined
+                  }
+                >
+                  <Button
+                    variant="link"
+                    size="sm"
+                    class="chat__channels-link"
+                    onClick={() => props.onOpenChannels?.()}
+                  >
+                    {t("channels.openChat")}
+                  </Button>
+                </Show>
               </div>
             }
           >
@@ -1701,7 +1724,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                   author: author(),
                   reply: () => props.onReply(message),
                   promote: () => props.onPromoteTask?.(message),
-                  runTrigger: () => bubbleEl,
+                  runTrigger: () => (bubbleEl ? messageMenuAnchor(bubbleEl) : undefined),
                 },
                 actions,
               );
@@ -2100,6 +2123,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                     message.author.kind === "bot"
                                       ? message.author.id
                                       : (props.bot?.id ?? ""),
+                                    templateCardState(message, card()).status,
                                   )
                                 }
                               />

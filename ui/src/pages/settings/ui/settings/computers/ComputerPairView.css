@@ -1,0 +1,222 @@
+@layer pages {
+  /* One quiet column for the command-line pairing step, matching the Add
+     Computer landing. The command, the code entry, and the alternate ways to
+     pair share it, so the reader never loses one next step in a card. */
+  .computer-pair {
+    display: grid;
+    gap: var(--gap-group);
+    width: 100%;
+    max-width: 440px;
+    min-width: 0;
+    margin-inline: auto;
+    padding-block: var(--sp-2) var(--sp-6);
+  }
+
+  .computer-pair__run,
+  .computer-pair__issue {
+    display: grid;
+    gap: var(--sp-3);
+    min-width: 0;
+  }
+
+  .computer-pair__issue {
+    padding-top: var(--sp-5);
+    border-top: 1px solid var(--line);
+  }
+
+  .computer-pair__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    min-width: 0;
+  }
+
+  .computer-pair__title {
+    margin: 0;
+    min-width: 0;
+    font-size: var(--text-md);
+    font-weight: 600;
+    line-height: 1.35;
+  }
+
+  .computer-pair__cli {
+    flex: none;
+  }
+
+  .computer-pair__service {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+
+  .computer-pair__hint {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
+  .computer-pair__timer {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+    gap: var(--sp-1);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+
+  /* The code is one grouped field: four cells, a separator, four cells. The
+     real input lies over the cells so paste, caret movement, selection, and
+     assistive technology use one native control. */
+  .computer-pair__otp {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr)) auto repeat(4, minmax(0, 1fr));
+    align-items: center;
+    gap: var(--sp-2);
+    width: 100%;
+    min-width: 0;
+  }
+
+  .computer-pair__otp-cell {
+    display: grid;
+    place-items: center;
+    height: var(--h-ctl-lg);
+    min-width: 0;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-sm);
+    background: var(--raised);
+    color: var(--ink);
+    font-family: var(--font-mono);
+    font-size: 20px;
+    font-weight: 500;
+    line-height: 1;
+  }
+
+  .computer-pair__otp-separator {
+    color: var(--ink-4);
+    font-family: var(--font-mono);
+    font-size: var(--text-md);
+    line-height: 1;
+  }
+
+  .computer-pair__otp-cell--chosen {
+    background: var(--ink-hover);
+  }
+
+  .computer-pair__otp:focus-within .computer-pair__otp-cell--current {
+    border-color: var(--ink);
+    box-shadow: var(--focus-ring);
+  }
+
+  .computer-pair__otp:focus-within .computer-pair__otp-cell--current:empty::after {
+    width: 1.5px;
+    height: 18px;
+    background: var(--ink);
+    content: "";
+  }
+
+  .computer-pair__otp--invalid .computer-pair__otp-cell {
+    border-color: var(--danger);
+  }
+
+  .computer-pair__otp-input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: transparent;
+    caret-color: transparent;
+    opacity: 0;
+    font-size: 16px;
+    cursor: text;
+  }
+
+  .computer-pair__secret {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    min-width: 0;
+    padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3);
+    border-radius: var(--r-md);
+    background: var(--accent-wash);
+  }
+
+  .computer-pair__secret-value {
+    flex: 1;
+    min-width: 0;
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+    user-select: all;
+  }
+
+  .computer-pair__secret-actions {
+    display: flex;
+    align-items: center;
+    flex: none;
+    gap: var(--sp-1);
+  }
+
+  .computer-pair__issue-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .computer-pair__alternatives {
+    display: grid;
+    border-top: 1px solid var(--line);
+    padding-top: var(--sp-2);
+  }
+
+  .computer-pair__alternative {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--sp-3);
+    width: 100%;
+    min-height: var(--h-ctl-lg);
+    padding: var(--sp-2) 0;
+    color: var(--ink-2);
+    text-align: left;
+    transition: color var(--dur-fast) var(--ease-soft);
+  }
+
+  .computer-pair__alternative:hover:not(:disabled),
+  .computer-pair__alternative:active:not(:disabled) {
+    color: var(--ink);
+  }
+
+  .computer-pair__alternative + .computer-pair__alternative {
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .computer-pair__alternative-chevron {
+    color: var(--ink-4);
+  }
+
+  @media (max-width: 560px) {
+    .computer-pair {
+      padding-block: var(--sp-2) var(--sp-5);
+    }
+
+    .computer-pair__otp {
+      gap: var(--sp-1);
+    }
+
+    .computer-pair__otp-cell {
+      font-size: 18px;
+    }
+  }
+}

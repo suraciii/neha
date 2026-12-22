@@ -1688,14 +1688,6 @@ const HEIGHT_EXCEPTIONS: readonly HeightException[] = [
   },
   {
     path: "pages/settings/ui/settings/ComputersSection.css",
-    selector: ".computers-add__option",
-    prop: "min-height",
-    value: "60px",
-    media: ["", "(max-width: 900px)"],
-    reason: "add-computer option card hit area",
-  },
-  {
-    path: "pages/settings/ui/settings/ComputersSection.css",
     selector: ".computer-bot__row",
     prop: "min-height",
     value: "48px",
@@ -2478,14 +2470,6 @@ type FloorException = {
 // deliberately few and each names the reason the hit area is 40px even when
 // the element box is smaller.
 const TOUCH_FLOOR_EXCEPTIONS: readonly FloorException[] = [
-  {
-    path: "pages/console/ui/ConsoleApp.css",
-    selector: ".host__plugins-segmented .segmented__item",
-    prop: "min-height",
-    value: "calc(var(--h-ctl-md) - var(--sp-1))",
-    media: ["(max-width: 900px)"],
-    reason: "PR5 Console exception: the item sits inside the 40px segmented shell",
-  },
   {
     path: "shared/ui/SearchInput/SearchInput.css",
     selector: ".search-input__clear",

@@ -989,6 +989,54 @@ describe("NewBotForm From template link", () => {
     expect(confirmButton().disabled).toBe(true);
   });
 
+  it("checks a pasted public template link automatically without clicking Check link", async () => {
+    const { commands, calls } = commandsWithPreview(previewOf());
+    stubTemplateFetch();
+    renderForm([localOne], { commands });
+    click(segmented("From template"));
+    click(segmented("Paste link"));
+    const input = document.querySelector<HTMLInputElement>('input[name="bot_template_url"]');
+    if (!input) throw new Error("missing url input");
+    fireEvent.paste(input, {
+      clipboardData: {
+        getData: () => `  ${TEMPLATE_URL}  `,
+      },
+    });
+    await waitFor(() =>
+      expect(calls).toEqual([{ name: "bot_template_preview", args: { url: TEMPLATE_URL } }]),
+    );
+    await waitFor(() =>
+      expect(
+        document.querySelector<HTMLInputElement>('input[name="bot_template_name"]')?.value,
+      ).toBe("Cart"),
+    );
+    expect(input.value).toBe(TEMPLATE_URL);
+  });
+
+  it("does not auto-check pasted text that is not a single public template URL", async () => {
+    const { commands, calls } = commandsWithPreview(previewOf());
+    stubTemplateFetch();
+    renderForm([localOne], { commands });
+    click(segmented("From template"));
+    click(segmented("Paste link"));
+    const input = document.querySelector<HTMLInputElement>('input[name="bot_template_url"]');
+    if (!input) throw new Error("missing url input");
+    for (const candidate of [
+      "http://pages.example/t/token-1",
+      "https://pages.example/p/page-1",
+      "https://pages.example/t/",
+      `${TEMPLATE_URL} check this out`,
+    ]) {
+      fireEvent.paste(input, {
+        clipboardData: {
+          getData: () => candidate,
+        },
+      });
+    }
+    await Promise.resolve();
+    expect(calls).toEqual([]);
+  });
+
   it("accepts a loopback http link for a local Hosted verification", async () => {
     const loopback = "http://127.0.0.1:38128/t/token-1";
     const { commands, calls } = commandsWithPreview(previewOf());

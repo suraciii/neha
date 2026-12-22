@@ -9579,6 +9579,7 @@ async fn a_cold_loaded_computer_mcp_tool_resumes_after_the_link_cache_is_cleared
             reason: "computer_timeout",
             detail: None,
         }],
+        screens: neha_bot::run::ScreenOffer::None,
     };
     let run_view = fixture
         .space
@@ -9824,6 +9825,7 @@ async fn a_pending_computer_mcp_approval_starts_its_server_on_resume() {
             server_name: "computer:slow".to_owned(),
         }]),
         unavailable_mcps: Vec::new(),
+        screens: neha_bot::run::ScreenOffer::None,
     };
     let run_view = fixture
         .space
@@ -9980,6 +9982,7 @@ async fn a_resume_starts_every_possible_normalized_pending_server() {
             },
         ]),
         unavailable_mcps: Vec::new(),
+        screens: neha_bot::run::ScreenOffer::None,
     };
     let run_view = fixture
         .space
@@ -10235,6 +10238,7 @@ async fn a_resume_authorizes_the_exact_normalized_pending_server() {
             },
         ]),
         unavailable_mcps: Vec::new(),
+        screens: neha_bot::run::ScreenOffer::None,
     };
     let run_view = fixture
         .space
@@ -10400,6 +10404,7 @@ async fn a_resume_recovers_a_long_server_name_by_its_hashed_prefix() {
             server_name,
         }]),
         unavailable_mcps: Vec::new(),
+        screens: neha_bot::run::ScreenOffer::None,
     };
     let run_view = fixture
         .space
@@ -10622,6 +10627,7 @@ async fn a_resume_preserves_multi_server_loaded_tool_order() {
             },
         ]),
         unavailable_mcps: Vec::new(),
+        screens: neha_bot::run::ScreenOffer::None,
     };
     let run_view = fixture
         .space

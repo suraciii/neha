@@ -657,6 +657,7 @@ async fn group_fixture_with_presence(
         &mut owner,
         CommandCall::ComputerAdd {
             code: pairing["code"].as_str().unwrap().to_owned(),
+            grant_primary: None,
         },
     )
     .await;

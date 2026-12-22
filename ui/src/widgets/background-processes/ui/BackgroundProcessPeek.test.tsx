@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommandResultMap, Commands } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { createProcessList } from "@/shared/lib/computers";
@@ -84,10 +84,17 @@ async function armStop(dialog: HTMLElement, session: string): Promise<HTMLButton
   return cancel;
 }
 
+const FIXED_NOW = "2026-05-01T12:00:00.000Z";
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(FIXED_NOW) });
+});
+
 afterEach(() => {
   cleanup();
   document.body.replaceChildren();
   flush(() => setLocale("en-US"));
+  vi.useRealTimers();
 });
 
 describe("BackgroundProcessPeek", () => {

@@ -1,13 +1,73 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { BoardView, Bot, Group, LabFlagView, NotificationScope } from "@/shared/api";
 import { dictationPolishEnabled, voiceSessionMode } from "@/shared/audio";
-import { applyDesktopLocale, locale, localePreference, setLocalePreference } from "@/shared/i18n";
+import {
+  applyDesktopLocale,
+  locale,
+  localePreference,
+  setLocalePreference,
+  t,
+} from "@/shared/i18n";
+import type { LabCopyEntry } from "@/shared/lib/flags";
 import { setTimeZonePreference, timeZonePreference } from "@/shared/lib/format";
 import { setTheme } from "@/shared/lib/interaction";
-import PreferencesSection from "./PreferencesSection";
+import type { DevicePushSettingController, DevicePushState } from "./DevicePushSetting";
+import PreferencesSection, { type PreferencesFocusAnchor } from "./PreferencesSection";
+import { createNotificationsSectionState } from "./sectionState";
+
+const labCopy: Readonly<Record<string, LabCopyEntry>> = {
+  test_user_lab: {
+    title: "settings.labs.voiceRealtime.title",
+    description: "settings.labs.voiceRealtime.description",
+  },
+  test_space_lab: {
+    title: "settings.labs.localAppControl.title",
+    description: "settings.labs.localAppControl.description",
+  },
+};
+
+const userLab: LabFlagView = {
+  key: "test_user_lab",
+  scope: "user",
+  enabled: true,
+  base_enabled: false,
+  override_enabled: true,
+  can_edit: true,
+  locked_off: false,
+  reason: "labs_opt_in",
+};
+
+const spaceLab: LabFlagView = {
+  key: "test_space_lab",
+  scope: "space",
+  enabled: true,
+  base_enabled: false,
+  override_enabled: true,
+  can_edit: true,
+  locked_off: false,
+  reason: "labs_opt_in",
+};
+
+function pushController(state: DevicePushState): DevicePushSettingController {
+  return {
+    state: () => state,
+    busy: () => false,
+    error: () => null,
+    initialise: async () => {},
+    enable: async () => {},
+    turnOff: async () => {},
+    retry: () => {},
+  };
+}
+
+function deviceText(view: ReturnType<typeof render>): string {
+  return view.container.querySelector(".settings-notifications__device")?.textContent ?? "";
+}
 
 function renderSection(extra: Partial<Parameters<typeof PreferencesSection>[0]> = {}) {
+  const notificationsState = extra.notificationsState ?? createNotificationsSectionState();
   return render(() => (
     <PreferencesSection
       shown
@@ -15,6 +75,10 @@ function renderSection(extra: Partial<Parameters<typeof PreferencesSection>[0]> 
       busy={false}
       onInFlightMode={async () => true}
       onNote={() => {}}
+      notificationsState={notificationsState}
+      spaceMuted={false}
+      onSpaceMuted={async () => true}
+      devicePush={pushController("off")}
       {...extra}
     />
   ));
@@ -322,5 +386,272 @@ describe("PreferencesSection", () => {
     expect(stillHold.getAttribute("aria-pressed")).toBe("true");
     flush(() => fireEvent.click(within(again).getByRole("button", { name: "Hands-free" })));
     expect(voiceSessionMode()).toBe("hands_free");
+  });
+
+  it("folds Notifications after the browser group and hides individual mutes until one exists", () => {
+    const view = renderSection();
+
+    const headings = Array.from(view.container.querySelectorAll(".settings-group__title")).map(
+      (heading) => heading.textContent?.trim(),
+    );
+    expect(headings).toEqual([
+      "This browser only",
+      "Notifications",
+      "Synced across all devices",
+      "Voice",
+    ]);
+    expect(view.getByRole("switch", { name: "Space notifications" })).toBeTruthy();
+    expect(deviceText(view)).toContain("Only this browser.");
+    expect(view.container.querySelector('[data-preferences-anchor="notifications"]')).toBeTruthy();
+    expect(view.queryByText(/Individual mutes/)).toBeNull();
+    expect(view.queryByRole("button", { name: "Unmute" })).toBeNull();
+  });
+
+  it("names the device push scope and why delivery is stopped at the control", () => {
+    const off = renderSection({ devicePush: pushController("off") });
+    expect(deviceText(off)).toContain("Only this browser.");
+    off.unmount();
+
+    const denied = renderSection({ devicePush: pushController("denied") });
+    expect(deviceText(denied)).toContain("Notifications are blocked in your browser settings.");
+    expect(denied.queryByRole("switch", { name: "Push notifications on this device" })).toBeNull();
+    denied.unmount();
+
+    const muted = renderSection({ spaceMuted: true, devicePush: pushController("on") });
+    expect(
+      (muted.getByRole("switch", { name: "Space notifications" }) as HTMLInputElement).checked,
+    ).toBe(false);
+    expect(deviceText(muted)).toContain(
+      "This Space is muted; nothing arrives until you unmute it.",
+    );
+  });
+
+  it("mutes the Space for every device from the one switch", async () => {
+    const [spaceMuted, setSpaceMuted] = createSignal(true);
+    const onSpaceMuted = vi.fn(async (muted: boolean) => {
+      setSpaceMuted(muted);
+      return true;
+    });
+    const view = render(() => (
+      <PreferencesSection
+        shown
+        inFlightMode="steer"
+        busy={false}
+        onInFlightMode={async () => true}
+        onNote={() => {}}
+        notificationsState={createNotificationsSectionState()}
+        spaceMuted={spaceMuted()}
+        onSpaceMuted={onSpaceMuted}
+        devicePush={pushController("on")}
+      />
+    ));
+    const space = view.getByRole("switch", { name: "Space notifications" }) as HTMLInputElement;
+    expect(space.checked).toBe(false);
+
+    flush(() => fireEvent.click(space));
+
+    await waitFor(() => expect(onSpaceMuted).toHaveBeenCalledWith(false));
+    await waitFor(() => expect(space.checked).toBe(true));
+    await waitFor(() => expect(deviceText(view)).toContain("Only this browser."));
+  });
+
+  it("lists individually muted Bots, Boards, and Groups and unmutes them", async () => {
+    const onNotificationMute = vi.fn(async () => true);
+    const view = renderSection({
+      bots: [{ id: "b1", name: "Scout" } as unknown as Bot],
+      boards: [{ board: "board1", name: "Launch Board" } as unknown as BoardView],
+      groups: [{ id: "g1", name: "Launch Group" } as unknown as Group],
+      notificationMuted: (scope: NotificationScope) =>
+        scope.kind === "bot"
+          ? scope.bot === "b1"
+          : scope.kind === "board"
+            ? scope.board === "board1"
+            : scope.kind === "group" && scope.group === "g1",
+      onNotificationMute,
+    });
+
+    const summary = foldSummary(view, /Individual mutes \(3\)/);
+    expect(summary.getAttribute("aria-expanded")).toBe("false");
+    flush(() => fireEvent.click(summary));
+    expect(summary.getAttribute("aria-expanded")).toBe("true");
+
+    expect(view.container.textContent).toContain("Scout");
+    expect(view.container.textContent).toContain("Launch Board");
+    const groupRow = Array.from(view.baseElement.querySelectorAll<HTMLElement>(".row")).find(
+      (row) => row.querySelector(".row__name")?.textContent === "Launch Group",
+    );
+    if (!groupRow) throw new Error("the muted Group row is missing");
+    expect(groupRow.querySelector(".row__meta")?.textContent).toContain("Group");
+    expect(groupRow.querySelector(".row__meta")?.textContent).toContain("Only me");
+    const [firstUnmute] = view.getAllByRole<HTMLButtonElement>("button", { name: "Unmute" });
+    if (!firstUnmute) throw new Error("the first muted row has no Unmute button");
+    flush(() => fireEvent.click(firstUnmute));
+    await waitFor(() =>
+      expect(onNotificationMute).toHaveBeenCalledWith({ kind: "bot", bot: "b1" }, false),
+    );
+    flush(() => fireEvent.click(within(groupRow).getByRole("button", { name: "Unmute" })));
+    await waitFor(() =>
+      expect(onNotificationMute).toHaveBeenCalledWith({ kind: "group", group: "g1" }, false),
+    );
+  });
+
+  it("shows an error when unmuting an individual object is refused", async () => {
+    const onNotificationMute = vi.fn(async () => false);
+    const view = renderSection({
+      bots: [{ id: "b1", name: "Scout" } as unknown as Bot],
+      notificationMuted: (scope: NotificationScope) => scope.kind === "bot" && scope.bot === "b1",
+      onNotificationMute,
+    });
+    flush(() => fireEvent.click(foldSummary(view, /Individual mutes \(1\)/)));
+    flush(() =>
+      fireEvent.click(view.getByRole("button", { name: t("settings.notifications.muted.unmute") })),
+    );
+    await waitFor(() => expect(view.getByRole("alert").textContent).toContain(t("notify.error")));
+    expect(onNotificationMute).toHaveBeenCalledWith({ kind: "bot", bot: "b1" }, false);
+  });
+
+  it("keeps personal Labs in Preferences and adds Space Labs only for known Space-scoped Labs", () => {
+    const view = renderSection({
+      memberCount: 2,
+      labs: [userLab, spaceLab],
+      labCopy,
+      onSetLab: async () => true,
+    });
+    expect(view.getByRole("heading", { name: "Experimental features" })).toBeTruthy();
+    expect(view.getByRole("switch", { name: "Real-time voice conversation" })).toBeTruthy();
+    expect(view.getByRole("heading", { name: "Space experimental features" })).toBeTruthy();
+    expect(view.getByRole("switch", { name: "Local app control" })).toBeTruthy();
+    view.unmount();
+
+    const unknown = renderSection({
+      memberCount: 2,
+      labs: [userLab, { ...spaceLab, key: "hidden_space_lab" }],
+      labCopy,
+      onSetLab: async () => true,
+    });
+    expect(unknown.queryByRole("heading", { name: "Space experimental features" })).toBeNull();
+    expect(unknown.baseElement.textContent).not.toContain("hidden_space_lab");
+  });
+
+  it("asks the multi-member Space before turning a Space Lab off and disarms the dialog state", async () => {
+    const [armed, setArmed] = createSignal<string | null>(null);
+    const onSetLab = vi.fn(async () => true);
+    const view = renderSection({
+      memberCount: 2,
+      labs: [spaceLab],
+      labCopy,
+      armedDisable: armed,
+      setArmedDisable: setArmed,
+      onSetLab,
+    });
+
+    const spaceSwitch = view.getByRole("switch", {
+      name: "Local app control",
+    }) as HTMLInputElement;
+    expect(spaceSwitch.checked).toBe(true);
+    flush(() => fireEvent.click(spaceSwitch));
+    expect(armed()).toBe("test_space_lab");
+    expect(onSetLab).not.toHaveBeenCalled();
+    expect(
+      view.getByText("Turning this off disables it for every Member in this Space."),
+    ).toBeTruthy();
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Turn off for everyone" })));
+    await waitFor(() => expect(onSetLab).toHaveBeenCalledWith("test_space_lab", null));
+    await waitFor(() => expect(armed()).toBeNull());
+  });
+
+  it("shows a read-only Space Lab badge to a regular Member", () => {
+    const view = renderSection({
+      memberCount: 2,
+      labs: [{ ...spaceLab, can_edit: false }],
+      labCopy,
+      onSetLab: async () => true,
+    });
+    expect(view.getByRole("heading", { name: "Space experimental features" })).toBeTruthy();
+    expect(view.container.querySelector('input[name="lab_test_space_lab"]')).toBeNull();
+    expect(view.getByText("On")).toBeTruthy();
+    expect(view.getByText("Only the Space Owner and Admins can change these.")).toBeTruthy();
+  });
+
+  it("folds Space Labs into the one list in a solo Local Space", () => {
+    const view = renderSection({
+      soloLocal: true,
+      memberCount: 1,
+      labs: [userLab, spaceLab],
+      labCopy,
+      onSetLab: async () => true,
+    });
+    expect(view.getAllByRole("heading", { name: "Experimental features" })).toHaveLength(1);
+    expect(view.queryByRole("heading", { name: "Space experimental features" })).toBeNull();
+    expect(view.getByRole("switch", { name: "Real-time voice conversation" })).toBeTruthy();
+    expect(view.getByRole("switch", { name: "Local app control" })).toBeTruthy();
+    expect(
+      view.getByText("Try early capabilities in this Space. They may change or be removed."),
+    ).toBeTruthy();
+  });
+
+  it("scrolls to the folded group on a deep link without touching history", async () => {
+    const scrolled: string[] = [];
+    const hadScroll = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      configurable: true,
+      writable: true,
+      value: function scrollIntoView(this: Element) {
+        scrolled.push(
+          this.getAttribute("data-preferences-anchor") ??
+            this.querySelector(".settings-group__title")?.textContent?.trim() ??
+            "",
+        );
+      },
+    });
+    const pushState = vi.spyOn(history, "pushState");
+    const replaceState = vi.spyOn(history, "replaceState");
+    const [shown, setShown] = createSignal(false);
+    const [anchor, setAnchor] = createSignal<PreferencesFocusAnchor | null>("notifications");
+    try {
+      render(() => (
+        <PreferencesSection
+          shown={shown()}
+          inFlightMode="steer"
+          busy={false}
+          onInFlightMode={async () => true}
+          onNote={() => {}}
+          notificationsState={createNotificationsSectionState()}
+          spaceMuted={false}
+          onSpaceMuted={async () => true}
+          devicePush={pushController("off")}
+          memberCount={2}
+          labs={[userLab, spaceLab]}
+          labCopy={labCopy}
+          focusAnchor={anchor()}
+        />
+      ));
+      await Promise.resolve();
+      expect(scrolled).toEqual([]);
+
+      flush(() => setShown(true));
+      await waitFor(() => expect(scrolled).toEqual(["notifications"]));
+
+      flush(() => setAnchor("space-labs"));
+      await waitFor(() =>
+        expect(scrolled).toEqual(["notifications", "Space experimental features"]),
+      );
+
+      flush(() => setAnchor("labs"));
+      await waitFor(() =>
+        expect(scrolled).toEqual([
+          "notifications",
+          "Space experimental features",
+          "Experimental features",
+        ]),
+      );
+
+      expect(pushState).not.toHaveBeenCalled();
+      expect(replaceState).not.toHaveBeenCalled();
+    } finally {
+      if (hadScroll) Object.defineProperty(Element.prototype, "scrollIntoView", hadScroll);
+      else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    }
   });
 });

@@ -105,6 +105,11 @@ interface TimelineOptions {
   onPromoteTask?: (message: Message) => void;
   onOpenRun?: Parameters<typeof MessageTimeline>[0]["onOpenRun"];
   onOpenPage?: (page: string) => void;
+  primary?: boolean;
+  featureFlags?: Record<string, boolean>;
+  conversationLoaded?: boolean;
+  onOpenChannels?: () => void;
+  onSuggest?: (text: string) => void;
 }
 
 function renderTimeline(options: TimelineOptions) {
@@ -112,12 +117,17 @@ function renderTimeline(options: TimelineOptions) {
     const viewer = options.account ?? account;
     const grouped = options.group ?? null;
     const chatValue = grouped ? null : chat;
-    const botValue = grouped ? null : bot;
+    const botValue = grouped
+      ? null
+      : options.primary === undefined
+        ? bot
+        : { ...bot, primary: options.primary };
     const bots = [bot];
     const users = [{ id: "u1", display_name: "Ada" }] as unknown as User[];
     const commands = options.commands ?? commandsWith();
     const messages = options.messages;
     const conversationId = grouped ? "g1" : "h1";
+    const conversationLoaded = options.conversationLoaded ?? true;
     const statusSource = {
       account: viewer,
       group: grouped,
@@ -149,7 +159,7 @@ function renderTimeline(options: TimelineOptions) {
         activities: [],
         chat: chatValue,
         conversationId,
-        conversationLoaded: true,
+        conversationLoaded,
         group: grouped,
         messages,
         status: "idle",
@@ -166,7 +176,7 @@ function renderTimeline(options: TimelineOptions) {
     );
     const props = {
       conversationId,
-      conversationLoaded: true,
+      conversationLoaded,
       account: viewer,
       users,
       commands,
@@ -221,6 +231,9 @@ function renderTimeline(options: TimelineOptions) {
       onReply: options.onReply ?? (() => {}),
       onPromoteTask: options.onPromoteTask,
       onOpenRun: options.onOpenRun,
+      onOpenChannels: options.onOpenChannels,
+      onSuggest: options.onSuggest,
+      featureFlags: options.featureFlags,
       onQuoteSelection: options.onQuoteSelection,
       hideReply: options.hideReply,
       tasks: options.tasks ?? [],
@@ -286,6 +299,53 @@ afterEach(() => {
   Reflect.deleteProperty(navigator, "clipboard");
   vi.clearAllMocks();
   setLocale("en-US");
+});
+
+describe("Primary Bot channel shortcut", () => {
+  it("sits below the empty Chat's suggestions and opens Channels", () => {
+    const onOpenChannels = vi.fn();
+    const view = renderTimeline({
+      messages: [],
+      primary: true,
+      featureFlags: { channel_telegram: true },
+      onOpenChannels,
+      onSuggest: vi.fn(),
+    });
+
+    const link = view.getByRole("button", { name: "Chat on WeChat or Telegram" });
+    const suggestions = view.container.querySelector(".chat__suggestions");
+    expect(suggestions).toBeTruthy();
+    expect(
+      link.compareDocumentPosition(suggestions!) & Node.DOCUMENT_POSITION_PRECEDING,
+    ).toBeTruthy();
+    flush(() => fireEvent.click(link));
+    expect(onOpenChannels).toHaveBeenCalledOnce();
+  });
+
+  it("stays hidden outside a loaded, empty Primary Bot Chat with channels and a handler", () => {
+    const cases: Array<{ name: string; options: Partial<TimelineOptions> }> = [
+      { name: "ordinary Bot", options: { primary: false } },
+      {
+        name: "both flags off",
+        options: { featureFlags: { channel_weixin: false, channel_telegram: false } },
+      },
+      { name: "Group", options: { group } },
+      { name: "loading Conversation", options: { conversationLoaded: false } },
+      { name: "existing Message", options: { messages: [userMessage("m1", "Hello")] } },
+      { name: "no Settings route", options: { onOpenChannels: undefined } },
+    ];
+    for (const { name, options } of cases) {
+      const view = renderTimeline({
+        messages: [],
+        primary: true,
+        featureFlags: { channel_weixin: true },
+        onOpenChannels: vi.fn(),
+        ...options,
+      });
+      expect(view.queryByRole("button", { name: "Chat on WeChat or Telegram" }), name).toBeNull();
+      view.unmount();
+    }
+  });
 });
 
 describe("Message bubble context menu", () => {
@@ -371,9 +431,7 @@ describe("Message bubble context menu", () => {
     expect(onOpenRun).toHaveBeenCalledTimes(1);
     const runCall = onOpenRun.mock.calls[0];
     expect(runCall?.[0]).toBe("r1");
-    expect((runCall?.[1] as HTMLElement | undefined)?.classList.contains("chat__bubble")).toBe(
-      true,
-    );
+    expect(runCall?.[1]).toBe(view.container.querySelector(".chat__message-menu"));
 
     // Escape closes the menu and hands the keyboard back to the message's own
     // action control, never the page body.

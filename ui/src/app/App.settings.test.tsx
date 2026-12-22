@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import { space } from "@/test/fakeSpace";
 import {
   button,
+  chooseSettingsScope,
   drain,
   element,
   mobile,
@@ -704,15 +705,12 @@ describe("the Settings dialog", () => {
     await openSettingsSurface(view);
     const names: [string, string][] = [
       ["Preferences", "preferences"],
-      ["Approvals", "approvals"],
-      ["Usage", "usage"],
-      ["Notifications", "notifications"],
-      ["Channels", "channels"],
-      ["Vault", "vault"],
-      ["Personal Computers", "computers"],
       ["Models", "models"],
-      ["Usage & Limits", "space-usage"],
-      ["Space Computers", "space-computers"],
+      ["Computers", "computers"],
+      ["Channels", "channels"],
+      ["Approvals", "approvals"],
+      ["Vault", "vault"],
+      ["Usage", "usage"],
       ["Members", "members"],
     ];
     for (const [name, id] of names) {
@@ -732,29 +730,20 @@ describe("the Settings dialog", () => {
     const listed = Array.from(
       view.baseElement.querySelectorAll<HTMLElement>(".settings__group"),
     ).map((group) => ({
-      title: group.querySelector(".settings__group-title")?.textContent,
       sections: Array.from(group.querySelectorAll(".settings__item")).map((item) =>
         item.textContent?.trim(),
       ),
     }));
     expect(listed).toEqual([
       {
-        title: "Personal",
-        sections: [
-          "Preferences",
-          "Notifications",
-          "Channels",
-          "Personal Computers",
-          "Vault",
-          "Approvals",
-          "Usage",
-        ],
+        sections: ["Preferences", "Models", "Computers", "Channels", "Approvals", "Vault"],
       },
       {
-        title: "Space",
-        sections: ["Members & invitations", "Models", "Space Computers", "Usage & Limits"],
+        sections: ["Usage", "Members & invitations"],
       },
     ]);
+    // The two groups are a light separator, not titled headers.
+    expect(view.baseElement.querySelector(".settings__group-title")).toBeNull();
     // The first group is the one the wide pane opens on.
     expect(element(view, ".settings__item").textContent?.trim()).toBe("Preferences");
   });
@@ -805,25 +794,25 @@ describe("the Settings dialog", () => {
     await openSettingsSurface(view);
     const groups = Array.from(view.baseElement.querySelectorAll<HTMLElement>(".settings__group"));
     expect(groups).toHaveLength(2);
-    const spaceGroup = groups.find(
-      (group) => group.querySelector(".settings__group-title")?.textContent === "Space",
-    );
-    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(9);
+    // A Member gets the everyday rows plus Usage and the Members list, and no
+    // Space Computers or Invitations pages.
+    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(8);
     expect(
-      Array.from(spaceGroup?.querySelectorAll(".settings__item") ?? []).map((item) =>
+      Array.from(groups[1]?.querySelectorAll(".settings__item") ?? []).map((item) =>
         item.textContent?.trim(),
       ),
-    ).toEqual(["Members", "Models"]);
+    ).toEqual(["Usage", "Members"]);
     expect(view.baseElement.querySelector('[data-section="space-usage"]')).toBeNull();
     expect(view.baseElement.querySelector('[data-section="space-computers"]')).toBeNull();
     expect(view.baseElement.querySelector('[data-section="invitations"]')).toBeNull();
 
-    flush(() => fireEvent.click(settingsSection(view, "Personal Computers", "computers")));
-    await waitFor(() => expect(panelText(view, "Personal Computers")).toBeTruthy());
+    flush(() => fireEvent.click(settingsSection(view, "Computers", "computers")));
+    await waitFor(() => expect(panelText(view, "Computers")).toBeTruthy());
+    expect(view.baseElement.querySelector(".settings-workbench__scope")).toBeNull();
     expect(space.asked).not.toContain("computer_admin_inventory");
   });
 
-  it("does not read the Space inventory after an Admin's Personal Computer write", async () => {
+  it("refreshes the Personal list and the Space inventory together on the unified Computers page", async () => {
     space.computersCapability = {
       desktops: true,
       limit: 3,
@@ -836,30 +825,39 @@ describe("the Settings dialog", () => {
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSurface(view);
     await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
-    flush(() => fireEvent.click(settingsSection(view, "Personal Computers", "computers")));
-    await waitFor(() => expect(panelText(view, "Personal Computers")).toBeTruthy());
+    flush(() => fireEvent.click(settingsSection(view, "Computers", "computers")));
+    await waitFor(() => expect(panelText(view, "Computers")).toBeTruthy());
 
-    const settings = within(element<HTMLElement>(view, ".settings"));
-    flush(() => fireEvent.click(settings.getByRole("button", { name: "Add a computer" })));
-    flush(() =>
-      fireEvent.click(settings.getByRole("button", { name: "Create a Hosted Computer" })),
-    );
-    fireEvent.input(element<HTMLInputElement>(view, '[name="computer_name"]'), {
-      target: { value: "Personal Desktop" },
+    // The unified page reads the Admin inventory even on its Personal scope,
+    // so it can tell whether the Space has Hosted Computers to switch to.
+    const reads = (command: string) => space.asked.filter((name) => name === command).length;
+    await waitFor(() => expect(reads("computer_admin_inventory")).toBeGreaterThan(0));
+    const personalReads = reads("computer_list");
+    const inventoryReads = reads("computer_admin_inventory");
+
+    const base = space.computers[0];
+    if (!base) throw new Error("no Computer to update");
+    space.computers = [{ ...base, id: "fresh", name: "Fresh Box" }];
+    space.adminComputers = [adminComputer("fresh", "Fresh Box")];
+    record("neha.computer.created", {
+      computer: "fresh",
+      owner: base.owner,
+      kind: base.kind,
+      name: "Fresh Box",
     });
-    flush();
-    await waitFor(() => expect(button(view, "Create Hosted Computer").disabled).toBe(false));
-    flush(() => fireEvent.click(button(view, "Create Hosted Computer")));
+
+    await waitFor(() => expect(panelText(view, "Computers")).toContain("Fresh Box"));
+    await waitFor(() => expect(reads("computer_list")).toBeGreaterThan(personalReads));
+    await waitFor(() => expect(reads("computer_admin_inventory")).toBeGreaterThan(inventoryReads));
+    chooseSettingsScope(view, "Space computers");
     await waitFor(() =>
-      expect(space.computerCreates).toEqual([{ name: "Personal Desktop", sharing: "exclusive" }]),
+      expect(view.baseElement.querySelector(".admin-computers")?.textContent).toContain(
+        "Fresh Box",
+      ),
     );
-    await waitFor(() =>
-      expect(element(view, ".dialog__note").textContent).toBe("Hosted Computer created"),
-    );
-    expect(space.asked).not.toContain("computer_admin_inventory");
   });
 
-  it("does not fill the Space inventory from a response that lands after leaving it", async () => {
+  it("drops a Space inventory response that lands after leaving Computers", async () => {
     space.computersCapability = {
       desktops: true,
       limit: 3,
@@ -870,35 +868,48 @@ describe("the Settings dialog", () => {
     };
     const first = deferred();
     const second = deferred();
-    space.holds.computer_admin_inventory = [first.promise, second.promise];
+    const third = deferred();
+    space.holds.computer_admin_inventory = [first.promise, second.promise, third.promise];
     space.adminComputers = [];
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSurface(view);
-    flush(() => fireEvent.click(settingsSection(view, "Space Computers", "space-computers")));
+    flush(() => fireEvent.click(settingsSection(view, "Computers", "computers")));
     await drain();
+    const inventoryReads = () =>
+      space.asked.filter((command) => command === "computer_admin_inventory").length;
 
+    // Leaving Computers retires the read still on its way.
     flush(() => fireEvent.click(settingsSection(view, "Models")));
     await waitFor(() => expect(panelText(view, "Models")).toBeTruthy());
     space.adminComputers = [adminComputer("late", "Late Box")];
     first.resolve();
-    await waitFor(() =>
-      expect(space.asked.filter((command) => command === "computer_admin_inventory")).toHaveLength(
-        1,
-      ),
-    );
-
-    // The fresh read is held too, so a stale answer cannot be hidden by it.
-    flush(() => fireEvent.click(settingsSection(view, "Space Computers", "space-computers")));
     await drain();
+    expect(inventoryReads()).toBe(1);
+
+    // Returning reads fresh inventory, and a stale answer still lands in the
+    // request that asked for it rather than in the Space list.
+    space.adminComputers = [adminComputer("fresh", "Fresh Box")];
+    flush(() => fireEvent.click(settingsSection(view, "Computers", "computers")));
+    await drain();
+    chooseSettingsScope(view, "Space computers");
+    await drain();
+    // Both fresh reads are still held, so the Space list cannot show the stale
+    // answer that was dropped.
     expect(view.baseElement.querySelector(".admin-computers")?.textContent).not.toContain(
       "Late Box",
     );
     second.resolve();
+    await drain();
+    third.resolve();
+    await waitFor(() => expect(inventoryReads()).toBe(3));
     await waitFor(() =>
-      expect(space.asked.filter((command) => command === "computer_admin_inventory")).toHaveLength(
-        2,
+      expect(view.baseElement.querySelector(".admin-computers")?.textContent).toContain(
+        "Fresh Box",
       ),
+    );
+    expect(view.baseElement.querySelector(".admin-computers")?.textContent).not.toContain(
+      "Late Box",
     );
   });
 
@@ -918,7 +929,9 @@ describe("the Settings dialog", () => {
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSurface(view);
-    flush(() => fireEvent.click(settingsSection(view, "Space Computers", "space-computers")));
+    flush(() => fireEvent.click(settingsSection(view, "Computers", "computers")));
+    await drain();
+    chooseSettingsScope(view, "Space computers");
     await drain();
 
     space.adminComputers = [adminComputer("new", "Newest Box")];
@@ -940,7 +953,7 @@ describe("the Settings dialog", () => {
     first.resolve();
     await waitFor(() =>
       expect(space.asked.filter((command) => command === "computer_admin_inventory")).toHaveLength(
-        2,
+        3,
       ),
     );
     await drain();
@@ -958,7 +971,7 @@ describe("the Settings dialog", () => {
     const before = space.asked.filter((command) => command === "computer_list").length;
     const releaseSettings = space.holdCommand("computer_list");
     await openSettingsSurface(view);
-    flush(() => fireEvent.click(settingsSection(view, "Personal Computers", "computers")));
+    flush(() => fireEvent.click(settingsSection(view, "Computers", "computers")));
     await drain();
     // Wait for the held Settings read to take its hold before arranging the
     // record's read: the event's own list read is coalesced behind a 50ms
@@ -979,7 +992,7 @@ describe("the Settings dialog", () => {
     await waitFor(() => expect(space.holds.computer_list).toHaveLength(0));
 
     releaseRecord();
-    await waitFor(() => expect(panelText(view, "Personal Computers")).toContain("Fresh Box"));
+    await waitFor(() => expect(panelText(view, "Computers")).toContain("Fresh Box"));
     releaseSettings();
     await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
     // The record's coalesced list read lands after its window closes.
@@ -987,8 +1000,8 @@ describe("the Settings dialog", () => {
       expect(space.asked.filter((command) => command === "computer_list")).toHaveLength(before + 3),
     );
 
-    expect(panelText(view, "Personal Computers")).toContain("Fresh Box");
-    expect(panelText(view, "Personal Computers")).not.toContain(base.name);
+    expect(panelText(view, "Computers")).toContain("Fresh Box");
+    expect(panelText(view, "Computers")).not.toContain(base.name);
   });
 
   it("keeps a Settings retry when the older record read lands last", async () => {
@@ -1013,12 +1026,12 @@ describe("the Settings dialog", () => {
 
     const releaseSettings = space.holdCommand("computer_list");
     await openSettingsSurface(view);
-    flush(() => fireEvent.click(settingsSection(view, "Personal Computers", "computers")));
+    flush(() => fireEvent.click(settingsSection(view, "Computers", "computers")));
     await drain();
     await waitFor(() => expect(space.holds.computer_list).toHaveLength(0));
     space.computers = [{ ...base, id: "retry", name: "Retry Box" }];
     releaseSettings();
-    await waitFor(() => expect(panelText(view, "Personal Computers")).toContain("Retry Box"));
+    await waitFor(() => expect(panelText(view, "Computers")).toContain("Retry Box"));
 
     space.computers = [{ ...base, id: "record", name: "Stale Record Box" }];
     releaseRecord();
@@ -1028,8 +1041,8 @@ describe("the Settings dialog", () => {
       ).toBeGreaterThanOrEqual(before + 2),
     );
     await drain();
-    expect(panelText(view, "Personal Computers")).toContain("Retry Box");
-    expect(panelText(view, "Personal Computers")).not.toContain("Stale Record Box");
+    expect(panelText(view, "Computers")).toContain("Retry Box");
+    expect(panelText(view, "Computers")).not.toContain("Stale Record Box");
   });
 
   it("clears a Computer read error when a background record read succeeds", async () => {
@@ -1039,10 +1052,8 @@ describe("the Settings dialog", () => {
     await waitFor(() => expect(view.baseElement.querySelector(".chat__loading")).toBeNull());
     space.refuse.computer_list = new Error("offline");
     await openSettingsSurface(view);
-    flush(() => fireEvent.click(settingsSection(view, "Personal Computers", "computers")));
-    await waitFor(() =>
-      expect(panelText(view, "Personal Computers")).toContain("This could not be read."),
-    );
+    flush(() => fireEvent.click(settingsSection(view, "Computers", "computers")));
+    await waitFor(() => expect(panelText(view, "Computers")).toContain("This could not be read."));
 
     space.refuse.computer_list = undefined;
     const base = space.computers[0];
@@ -1055,16 +1066,16 @@ describe("the Settings dialog", () => {
       name: "Background Box",
     });
 
-    await waitFor(() => expect(panelText(view, "Personal Computers")).toContain("Background Box"));
-    expect(panelText(view, "Personal Computers")).not.toContain("This could not be read.");
+    await waitFor(() => expect(panelText(view, "Computers")).toContain("Background Box"));
+    expect(panelText(view, "Computers")).not.toContain("This could not be read.");
     const section = element<HTMLElement>(
       view,
-      '.settings__pane[aria-label="Personal Computers"] .settings-section',
+      '.settings__pane[aria-label="Computers"] .computers',
     );
     expect(section.getAttribute("aria-busy")).toBe("false");
   });
 
-  it("falls back to Preferences and forgets the inventory after a role downgrade", async () => {
+  it("keeps Computers on the personal list and forgets the inventory after a role downgrade", async () => {
     space.computersCapability = {
       desktops: true,
       limit: 3,
@@ -1073,12 +1084,27 @@ describe("the Settings dialog", () => {
       space_used: 1,
       always_on: false,
     };
+    space.adminComputers = [adminComputer("c1", "Linus Box")];
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSurface(view);
-    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(11);
-    flush(() => fireEvent.click(settingsSection(view, "Space Computers", "space-computers")));
+    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(8);
+    flush(() => fireEvent.click(settingsSection(view, "Computers", "computers")));
+    chooseSettingsScope(view, "Space computers");
     await waitFor(() => expect(view.baseElement.querySelector(".admin-computers")).toBeTruthy());
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".admin-computers")?.textContent).toContain(
+        "Linus Box",
+      ),
+    );
+    // Arm a Space confirmation, which belongs to the Admin's page alone.
+    const stop = Array.from(
+      view.baseElement.querySelectorAll<HTMLButtonElement>(".admin-computers button"),
+    ).find((known) => known.textContent?.trim() === "Stop");
+    if (!stop) throw new Error("no Stop button in the Admin inventory");
+    flush(() => fireEvent.click(stop));
+    await waitFor(() => expect(button(view, "Stop this Hosted Computer?")).toBeTruthy());
     const inventoryReads = () =>
       space.asked.filter((command) => command === "computer_admin_inventory").length;
     expect(inventoryReads()).toBeGreaterThan(0);
@@ -1091,11 +1117,19 @@ describe("the Settings dialog", () => {
     );
     record("neha.user.updated", { user: space.account.id, role: "member" });
 
-    await waitFor(() => expect(panelText(view, "Preferences")).toBeTruthy());
-    expect(settingsSection(view, "Preferences").getAttribute("aria-current")).toBe("page");
-    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(9);
-    expect(view.baseElement.querySelector('[data-section="space-computers"]')).toBeNull();
+    // The downgraded reader stays on Computers, now with the personal list
+    // alone: the Space scope switch, inventory, and armed confirmation are gone.
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".settings-workbench__scope")).toBeNull(),
+    );
+    expect(panelText(view, "Computers")).toBeTruthy();
+    expect(settingsSection(view, "Computers", "computers").getAttribute("aria-current")).toBe(
+      "page",
+    );
+    expect(view.baseElement.querySelector(".computers")).toBeTruthy();
     expect(view.baseElement.querySelector(".admin-computers")).toBeNull();
+    expect(view.baseElement.querySelector(".inline-confirm")).toBeNull();
+    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(8);
     expect(inventoryReads()).toBe(before);
   });
 });

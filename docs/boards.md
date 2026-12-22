@@ -1,5 +1,7 @@
 # Boards and Tasks
 
+[English](boards.md) | [简体中文](zh-CN/boards.md)
+
 A Board is a standalone place for Tasks, Threads, one shared Canvas, and a Library of Pages and Files. You can start with just your own Bots and invite people later. A Board has its own Grants. Reading a Group does not give anyone access to a Board.
 
 ![Four-lane Q2 Plan Board highlighting a Waiting on you decision Task](assets/product-board.webp)

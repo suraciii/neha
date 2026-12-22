@@ -1,5 +1,7 @@
 # Documentation
 
+[English](README.md) | [简体中文](zh-CN/README.md)
+
 User and operator guides for installing, using, extending, and running Neha.
 
 For product vision and architectural contracts, see [specs/](../specs/) and [CONTEXT.md](../CONTEXT.md). For contributor practices and security policy, see [CONTRIBUTING.md](../CONTRIBUTING.md) and [SECURITY.md](../SECURITY.md).

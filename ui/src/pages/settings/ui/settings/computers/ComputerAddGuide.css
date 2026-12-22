@@ -1,0 +1,271 @@
+@layer pages {
+  /* The Add Computer landing is one narrow column of next steps, whether the
+     reader is in Neha Desktop or in a browser that has to install it first. */
+
+  .computer-guide {
+    display: grid;
+    gap: var(--gap-section);
+    width: 100%;
+    max-width: 440px;
+    min-width: 0;
+    margin-inline: auto;
+    padding-block: var(--sp-2) var(--sp-6);
+  }
+
+  .computer-guide__lead {
+    display: grid;
+    justify-items: center;
+    gap: var(--gap-cluster);
+    text-align: center;
+  }
+
+  .computer-guide__art {
+    display: block;
+    width: min(100%, 208px);
+    height: auto;
+    margin-inline: auto;
+    margin-block: var(--sp-2) var(--sp-3);
+    overflow: visible;
+    color: var(--ink-3);
+  }
+
+  .computer-guide__artShadow {
+    fill: currentColor;
+    opacity: 0.06;
+  }
+
+  .computer-guide__artShell {
+    fill: var(--sidebar);
+  }
+
+  .computer-guide__artScreen,
+  .computer-guide__artPage {
+    fill: var(--ground);
+  }
+
+  .computer-guide__artBase {
+    fill: var(--sunken);
+  }
+
+  .computer-guide__artWindow {
+    fill: none;
+    stroke: var(--line-strong);
+  }
+
+  .computer-guide__artSide {
+    fill: var(--sidebar);
+  }
+
+  .computer-guide__artDivider {
+    stroke: var(--line-strong);
+  }
+
+  .computer-guide__artWash {
+    fill: var(--accent-wash);
+  }
+
+  .computer-guide__artInk {
+    fill: var(--ink);
+  }
+
+  .computer-guide__artCut {
+    stroke: var(--ground);
+  }
+
+  .computer-guide__artPointer {
+    fill: var(--ink);
+    stroke: var(--ground);
+  }
+
+  .computer-guide__title {
+    margin: 0;
+    font-size: var(--text-title);
+    font-weight: 600;
+    line-height: 1.4;
+    letter-spacing: var(--tracking-heading);
+    overflow-wrap: anywhere;
+    text-wrap: balance;
+  }
+
+  .computer-guide__subtitle {
+    margin: 0;
+    max-width: 100%;
+    color: var(--ink-3);
+    font-size: var(--text-md);
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+    text-wrap: balance;
+  }
+
+  /* The browser path through Neha Desktop: where to go, then the first-install
+     fold that shows the release page and, when the Space has a public
+     address, the address to connect to. */
+
+  .computer-guide__browser {
+    display: grid;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .computer-guide__where {
+    display: grid;
+    gap: var(--gap-cluster);
+    padding: var(--sp-4);
+    border-radius: var(--r-lg);
+    background: var(--sidebar);
+  }
+
+  .computer-guide__app {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    font-size: var(--text-md);
+  }
+
+  .computer-guide__appMark {
+    flex: none;
+    width: 20px;
+    height: 20px;
+  }
+
+  .computer-guide__appName {
+    font-weight: 500;
+  }
+
+  .computer-guide__path {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gap-detail);
+    min-width: 0;
+    color: var(--ink-3);
+    font-size: var(--text-md);
+    line-height: 1.45;
+  }
+
+  .computer-guide__pathChevron {
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  .computer-guide__pathEnd {
+    color: var(--ink);
+    font-weight: 500;
+  }
+
+  .computer-guide__install {
+    width: 100%;
+  }
+
+  .computer-guide__install .disclosure__trigger {
+    justify-content: center;
+    gap: var(--gap-detail);
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    font-weight: 400;
+  }
+
+  .computer-guide__install .disclosure__summary {
+    flex: 0 1 auto;
+  }
+
+  .computer-guide__install .disclosure__content {
+    display: grid;
+    justify-items: start;
+    gap: var(--gap-item);
+    padding: var(--sp-2) 0 var(--sp-1);
+  }
+
+  .computer-guide__download {
+    justify-self: start;
+  }
+
+  .computer-guide__hint {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1.6;
+  }
+
+  .computer-guide__address {
+    display: grid;
+    gap: var(--gap-detail);
+    width: 100%;
+    min-width: 0;
+  }
+
+  .computer-guide__addressLabel {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  /* Adding some other computer: the three paths below the desktop choice. */
+
+  .computer-guide__options {
+    display: grid;
+    border-top: 1px solid var(--line);
+  }
+
+  .computer-guide__option {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--sp-3);
+    width: 100%;
+    min-height: calc(var(--h-ctl-lg) + var(--sp-4));
+    padding: var(--sp-3) var(--sp-1);
+    color: var(--ink);
+    text-align: start;
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  .computer-guide__option + .computer-guide__option {
+    border-top: 1px solid var(--line);
+  }
+
+  .computer-guide__option:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  .computer-guide__option:active {
+    background: var(--ink-hover);
+  }
+
+  .computer-guide__optionIcon {
+    display: grid;
+    place-items: center;
+    color: var(--ink-2);
+  }
+
+  .computer-guide__optionTitle {
+    min-width: 0;
+    font-size: var(--text-md);
+    font-weight: 500;
+    line-height: 1.35;
+  }
+
+  .computer-guide__optionTrail {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+
+  .computer-guide__optionNote {
+    font-weight: 400;
+  }
+
+  .computer-guide__chevron {
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  @media (max-width: 560px) {
+    .computer-guide__where {
+      padding: var(--sp-3);
+    }
+  }
+}

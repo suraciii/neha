@@ -451,7 +451,17 @@ async fn mock_ilink(
             Json(json!({"ret": 0})).into_response()
         }
         "/ilink/bot/getupdates" => {
+            struct CompleteOnDrop(Arc<MockIlink>);
+            impl Drop for CompleteOnDrop {
+                fn drop(&mut self) {
+                    self.0.completed.fetch_add(1, Ordering::SeqCst);
+                    self.0.completed_notify.notify_waiters();
+                }
+            }
+            // Count completion even when a fenced poller cancels the in-flight
+            // HTTP request mid-sleep so hyper drops this handler future.
             state.updates.fetch_add(1, Ordering::SeqCst);
+            let _complete = CompleteOnDrop(Arc::clone(&state));
             let batch = state
                 .batches
                 .lock()
@@ -463,8 +473,6 @@ async fn mock_ilink(
                 let delay = if configured == 0 { 100 } else { configured };
                 tokio::time::sleep(Duration::from_millis(delay)).await;
             }
-            state.completed.fetch_add(1, Ordering::SeqCst);
-            state.completed_notify.notify_waiters();
             Json(json!({
                 "ret": 0,
                 "msgs": batch,

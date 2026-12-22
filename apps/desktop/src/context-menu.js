@@ -31,6 +31,7 @@ const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
  *   copy?: ReturnType<typeof messages>,
  *   platform?: string,
  *   isAllowedExternalLink?: (value: unknown) => boolean,
+ *   isInternalLink?: (value: string) => boolean,
  *   copyImageAt?: (x: number, y: number) => void,
  *   openExternal?: (url: string) => void,
  *   copyText?: (text: string) => void,
@@ -93,6 +94,34 @@ function frameAllowsOpen(params) {
   const origin = serializedOrigin(params.frameOrigin);
   if (origin === null) return false;
   return origin === frameAddressOrigin(params.frameURL);
+}
+
+/**
+ * Whether `linkURL` shares the non-opaque origin of the frame that opened the
+ * menu. Same-origin links are internal Space or Console routes, never external
+ * destinations for "Open in Browser".
+ * @param {ContextMenuParams} params
+ * @param {string} linkURL
+ */
+function isSameOriginLink(params, linkURL) {
+  const linkOrigin = frameAddressOrigin(linkURL);
+  if (linkOrigin === null) return false;
+  const frameOrigin = serializedOrigin(params.frameOrigin) ?? frameAddressOrigin(params.frameURL);
+  return frameOrigin !== null && linkOrigin === frameOrigin;
+}
+
+/**
+ * Whether the shell considers `url` internal to the view's own Space or root.
+ * @param {ContextMenuContext} context
+ * @param {string} url
+ */
+function internalLink(context, url) {
+  if (typeof context.isInternalLink !== "function") return false;
+  try {
+    return context.isInternalLink(url) === true;
+  } catch {
+    return true;
+  }
 }
 
 /**
@@ -220,7 +249,7 @@ function buildContextMenuTemplate(params, context = {}) {
   // Trusted pages (launcher, picker, error page) keep only text editing and
   // selection copy. Images and external links belong to Space and root views.
   const fullAccess = context.kind === "space" || context.kind === "root";
-  if (fullAccess && source.mediaType === "image") {
+  if (fullAccess && source.mediaType === "image" && source.hasImageContents !== false) {
     appendSection([
       {
         label: copy.contextCopyImage,
@@ -233,7 +262,11 @@ function buildContextMenuTemplate(params, context = {}) {
   if (fullAccess && linkURL !== "" && externalLinkAllowed(context, linkURL)) {
     /** @type {import("electron").MenuItemConstructorOptions[]} */
     const linkItems = [];
-    if (frameAllowsOpen(source)) {
+    if (
+      frameAllowsOpen(source) &&
+      !isSameOriginLink(source, linkURL) &&
+      !internalLink(context, linkURL)
+    ) {
       linkItems.push({
         label: copy.contextOpenInBrowser,
         click: () => invoke(() => context.openExternal?.(linkURL)),

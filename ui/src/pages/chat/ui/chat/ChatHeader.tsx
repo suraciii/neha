@@ -533,12 +533,11 @@ export default function ChatHeader(props: ChatHeaderProps) {
     status.takeover() !== null;
   const projection = (): ChatStatus =>
     status.failed() ? "failed" : pending() ? "waiting" : props.busy ? "working" : "idle";
-  // Idle and working share a centred title; requests and failures need room
-  // for their own controls.
+  // On phones, background work is already in More. It must not move or stretch
+  // the title when a process starts. Inline controls still need their own room.
   const quiet = () =>
     !props.group &&
-    background().length === 0 &&
-    runningProcessesHere().length === 0 &&
+    (phone() || (background().length === 0 && runningProcessesHere().length === 0)) &&
     !status.failed() &&
     !pending();
   const state = () =>

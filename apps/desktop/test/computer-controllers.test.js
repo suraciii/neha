@@ -419,41 +419,50 @@ test("a daemon waiting on an update reports the state without a short restart", 
   vm.runInContext("COMPUTER_CONNECT_TIMEOUT_MS = 25;", main.context);
   seedSpace(main, ACME);
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
-  run(main, ACME);
-  await flush();
-  const child = spawned.children[0];
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    run(main, ACME);
+    await flush();
+    const child = spawned.children[0];
 
-  // The maintenance daemon reports update_required on its own target.
-  child.stderr.write(
-    `${JSON.stringify({
-      service: "neha-computer",
-      target: "neha::computer",
-      event: "computer.update_required",
-      computer_id: computerId("p-acme"),
-    })}\n`,
-  );
-  await flush();
-  await flush();
-  assert.equal(controllerState(main, ACME, "status"), "Needs update");
-  assert.equal(menuSubmenu(main)[0].label, "Needs update");
-  assert.equal(vm.runInContext("aggregateComputerStatus()", main.context), "Needs update");
-  // The start watchdog would stop a daemon that missed its greeting; an
-  // update state is a live daemon handling its own retry and must survive it.
-  await new Promise((resolve) => setTimeout(resolve, 60));
-  await flush();
-  assert.equal(controllerState(main, ACME, "daemon"), child);
-  assert.equal(controllerState(main, ACME, "status"), "Needs update");
+    // The maintenance daemon reports update_required on its own target.
+    child.stderr.write(
+      `${JSON.stringify({
+        service: "neha-computer",
+        target: "neha::computer",
+        event: "computer.update_required",
+        computer_id: computerId("p-acme"),
+      })}\n`,
+    );
+    await flush();
+    await flush();
+    assert.equal(controllerState(main, ACME, "status"), "Needs update");
+    assert.equal(menuSubmenu(main)[0].label, "Needs update");
+    assert.equal(vm.runInContext("aggregateComputerStatus()", main.context), "Needs update");
+    // The start watchdog would stop a daemon that missed its greeting; an
+    // update state is a live daemon handling its own retry and must survive it.
+    t.mock.timers.tick(60);
+    await flush();
+    assert.equal(
+      main.logLines.some((line) => line.includes("did not connect")),
+      false,
+    );
+    assert.equal(controllerState(main, ACME, "daemon"), child);
+    assert.equal(controllerState(main, ACME, "status"), "Needs update");
 
-  await publishConnectFailure(child, "version_mismatch");
-  assert.equal(controllerState(main, ACME, "status"), "Needs update");
-  await publishConnectFailure(child, "space_outdated");
-  assert.equal(controllerState(main, ACME, "status"), "Space outdated");
-  assert.equal(menuSubmenu(main)[0].label, "Space outdated");
-  assert.equal(vm.runInContext("aggregateComputerStatus()", main.context), "Space outdated");
+    await publishConnectFailure(child, "version_mismatch");
+    assert.equal(controllerState(main, ACME, "status"), "Needs update");
+    await publishConnectFailure(child, "space_outdated");
+    assert.equal(controllerState(main, ACME, "status"), "Space outdated");
+    assert.equal(menuSubmenu(main)[0].label, "Space outdated");
+    assert.equal(vm.runInContext("aggregateComputerStatus()", main.context), "Space outdated");
 
-  await publish(child, "computer.connected");
-  assert.equal(controllerState(main, ACME, "status"), "Online");
-  assert.equal(vm.runInContext("aggregateComputerStatus()", main.context), "Online");
+    await publish(child, "computer.connected");
+    assert.equal(controllerState(main, ACME, "status"), "Online");
+    assert.equal(vm.runInContext("aggregateComputerStatus()", main.context), "Online");
+  } finally {
+    t.mock.timers.reset();
+  }
 });
 
 test("a paired remote Space stops retrying after the Space rejects its credential", async (t) => {
@@ -1759,11 +1768,113 @@ test("a dialog answered after Remove cannot spawn or write a pairing", async (t)
   assert.equal(spawned.calls.length, 0);
 });
 
-test("a failed daemon start rolls the pairing and saved flag back", async (t) => {
+test("a failed daemon start keeps the approved pairing and retries the same Computer", async (t) => {
   const spawned = fakeSpawn({ failFirstRun: true });
   closeAll(t, spawned);
+  const pairRequests = [];
   const main = loadControllerMain(t, {
     childProcess: { spawn: spawned.spawn },
+    dialogResponse: 1,
+    fetch: async (url, options) => {
+      if (url.endsWith("/api/computers/pair")) {
+        pairRequests.push(JSON.parse(options.body));
+        return new Response(
+          JSON.stringify({
+            device: Buffer.alloc(16, 3).toString("base64url"),
+            code: "ABCD2345",
+            expires_in: 60,
+            interval: 1,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          state: "approved",
+          computer: computerId("p-acme"),
+        }),
+        { status: 200 },
+      );
+    },
+  });
+  const acme = seedSpace(main, ACME);
+  vm.runInContext("COMPUTER_RESTART_BASE_MS = 50; COMPUTER_RESTART_MAX_MS = 100;", main.context);
+  vm.runInContext("installDriver = () => {};", main.context);
+  registerIpc(main);
+
+  const result = await main.ipc.get("desktop:local-computer-connect")({ sender: acme.webContents });
+  assert.equal(result.ok, true);
+  await until(
+    () =>
+      acme.sent.some(
+        ([event, payload]) =>
+          event === "desktop:local-computer-state" && payload.phase === "failed",
+      ),
+    "the shell reports the failed transaction",
+  );
+  const paired = acme.sent.findIndex(
+    ([event, payload]) => event === "desktop:local-computer-state" && payload.phase === "paired",
+  );
+  const failed = acme.sent.findIndex(
+    ([event, payload]) => event === "desktop:local-computer-state" && payload.phase === "failed",
+  );
+  assert.equal(paired >= 0 && failed > paired, true, "the page hears the durable pairing first");
+  const saved = raw(path.join(main.home, "computer", "computer.json")).spaces;
+  assert.deepEqual(
+    saved.map((entry) => [entry.space_key, entry.computer]),
+    [[ACME, computerId("p-acme")]],
+    "the approved Computer and credential stay saved",
+  );
+  assert.equal(saved[0].token, pairRequests[0].token, "the same credential stays saved");
+  assert.equal(vm.runInContext("model.remotes[0].localComputer === true", main.context), true);
+
+  await until(() => spawned.calls.length === 2, "the same daemon is retried automatically");
+  assert.deepEqual(cliArgs(spawned.calls[1]), ["computer", "run", "--space", ACME]);
+  assert.equal(pairRequests.length, 1, "the retry reuses the saved pairing");
+  assert.equal(controllerState(main, ACME, "status"), "Offline");
+  assert.equal(
+    acme.sent.some(
+      ([event, payload]) =>
+        event === "desktop:local-computer-state" && payload.phase === "connected",
+    ),
+    false,
+    "the retried spawn is not Connected before the daemon reports",
+  );
+  await publish(spawned.children[1], "computer.connected");
+  assert.equal(
+    acme.sent.some(
+      ([event, payload]) =>
+        event === "desktop:local-computer-state" && payload.phase === "connected",
+    ),
+    true,
+    "the daemon's own report shows Connected",
+  );
+});
+
+test("a Stop during the daemon start keeps the committed pairing without an automatic restart", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const spawn = spawned.spawn;
+  let stopped = false;
+  const main = loadControllerMain(t, {
+    childProcess: {
+      spawn: (binary, args, options) => {
+        const child = spawn(binary, args, options);
+        const cli = args[0] === FAKE_CLI ? args.slice(1) : args;
+        if (!stopped && cli[0] === "computer" && cli[1] === "run") {
+          stopped = true;
+          // Win the race inside the spawn event, before startControllerDaemon
+          // resolves and finishLocalComputerPairing checks its session again.
+          child.once("spawn", () => {
+            vm.runInContext(
+              `stopController(computerController(${JSON.stringify(ACME)}), { force: true })`,
+              main.context,
+            );
+          });
+        }
+        return child;
+      },
+    },
     dialogResponse: 1,
     fetch: async (url) => {
       if (url.endsWith("/api/computers/pair")) {
@@ -1796,16 +1907,26 @@ test("a failed daemon start rolls the pairing and saved flag back", async (t) =>
     () =>
       acme.sent.some(
         ([event, payload]) =>
-          event === "desktop:local-computer-state" && payload.phase === "failed",
+          event === "desktop:local-computer-state" && payload.phase === "cancelled",
       ),
-    "the shell reports the failed transaction",
+    "the page hears the Stop",
   );
-  assert.deepEqual(read(path.join(main.home, "computer", "computer.json")).spaces, []);
+  const saved = raw(path.join(main.home, "computer", "computer.json")).spaces;
+  assert.deepEqual(
+    saved.map((entry) => [entry.space_key, entry.computer]),
+    [[ACME, computerId("p-acme")]],
+    "the committed approved Computer stays saved",
+  );
+  assert.equal(vm.runInContext("model.remotes[0].localComputer === true", main.context), true);
   assert.equal(controllerState(main, ACME, "daemon"), undefined);
-  assert.equal(vm.runInContext("model.remotes[0].localComputer === true", main.context), false);
+  assert.equal(controllerState(main, ACME, "restartTimer"), undefined);
+
+  spawned.children[0].emit("close", 0, null);
+  assert.equal(controllerState(main, ACME, "restartTimer"), undefined);
+  assert.equal(spawned.calls.length, 1, "the stopped daemon is not restarted on its own");
 });
 
-test("a failed repair restores credentialRejected and refreshes Spaces after rollback", async (t) => {
+test("a repair that cannot save the Space rolls back before the commit point", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
   const repaired = "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a9e";
@@ -1866,13 +1987,14 @@ test("a failed repair restores credentialRejected and refreshes Spaces after rol
     savedSpaces: [computerId("p-acme")],
   });
 
-  // Clear the rejection event so we wait specifically for the repair failure,
-  // and fail the repaired daemon launch to trigger finishLocalComputerPairing's
-  // rollback path.
+  // Clear the rejection event so we wait specifically for the repair failure.
+  // Saving the Space's flag is the last write before the pairing commits; fail
+  // it to exercise the pre-commit rollback path.
   acme.sent.length = 0;
-  main.context.startControllerDaemon = async () => {
-    throw new Error("simulated daemon launch failure");
+  main.context.writeModel = () => {
+    throw new Error("simulated model write failure");
   };
+  const daemonCalls = spawned.calls.length;
 
   const result = await main.ipc.get("desktop:local-computer-connect")({ sender: acme.webContents });
   assert.equal(result.ok, true);
@@ -1889,9 +2011,11 @@ test("a failed repair restores credentialRejected and refreshes Spaces after rol
     true,
     "failed repair restores the rejected state so auto-restart stays blocked",
   );
+  assert.equal(spawned.calls.length, daemonCalls, "a failed write starts no daemon");
+  assert.equal(controllerState(main, ACME, "restartTimer"), undefined);
   assert.deepEqual(read(path.join(main.home, "computer", "computer.json")).spaces, []);
   assert.equal(vm.runInContext("model.remotes[0].localComputer === true", main.context), false);
-  assert.ok(pushes.length >= 3, "rejection, repair attempt, and rollback each pushed a refresh");
+  assert.ok(pushes.length >= 3, "rejection, close cleanup, and rollback each pushed a refresh");
   assert.deepEqual(
     pushes.at(-1),
     {
