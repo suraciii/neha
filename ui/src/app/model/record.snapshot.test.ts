@@ -14,7 +14,10 @@ function snapshotEvents(count: number): RecordEvent[] {
   })) as unknown as RecordEvent[];
 }
 
-function feed(apply: (event: RecordEvent) => void) {
+function feed(
+  apply: (event: RecordEvent) => void,
+  applyMuted: (event: RecordEvent) => void = vi.fn(),
+) {
   let handlers!: SubscriptionHandlers;
   const record = createRecordFeed({
     commands: {
@@ -26,7 +29,7 @@ function feed(apply: (event: RecordEvent) => void) {
     updateShell: vi.fn(),
     updateChat: vi.fn(),
     applyRecordEvent: apply,
-    applyMutedEvent: vi.fn(),
+    applyMutedEvent: applyMuted,
     calibrate: vi.fn(async () => {}),
     refreshAfterResume: vi.fn(async () => {}),
     loadMutes: vi.fn(async () => {}),
@@ -43,6 +46,17 @@ function feed(apply: (event: RecordEvent) => void) {
     selectConversation: vi.fn(async () => {}),
   });
   return { record, handlers: () => handlers };
+}
+
+function eventAt(seq: string, kind: RecordEvent["kind"] = "neha.message.added"): RecordEvent {
+  return {
+    seq,
+    kind,
+    version: 1,
+    at: "2026-01-01T00:00:00.000Z",
+    author: { kind: "user", id: "u1" },
+    data: { chat: "h1", text: "hello" },
+  } as unknown as RecordEvent;
 }
 
 beforeEach(() => {
@@ -93,5 +107,61 @@ describe("snapshot cursor persistence", () => {
     handlers().onSnapshot?.([], "321", true);
 
     expect(localStorage.getItem(CURSOR_KEY)).toBe("321");
+  });
+
+  it("applies an opening snapshot's mute events once and persists its cursor", async () => {
+    const apply = vi.fn();
+    const applyMuted = vi.fn();
+    const { record, handlers } = feed(apply, applyMuted);
+    await record.startFollowing();
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+
+    handlers().onSnapshot?.([eventAt("8", "neha.notification.muted")], "9", false);
+
+    expect(applyMuted).toHaveBeenCalledTimes(1);
+    expect(apply).not.toHaveBeenCalled();
+    expect(setItem).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem(CURSOR_KEY)).toBe("9");
+  });
+
+  it("keeps the previous cursor when an opening snapshot fails", async () => {
+    localStorage.setItem(CURSOR_KEY, "7");
+    const applyMuted = vi.fn(() => {
+      throw new Error("mute failed");
+    });
+    const { record, handlers } = feed(vi.fn(), applyMuted);
+    await record.startFollowing();
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+
+    expect(() =>
+      handlers().onSnapshot?.([eventAt("8", "neha.notification.muted")], "9", false),
+    ).toThrow("mute failed");
+
+    expect(setItem).not.toHaveBeenCalled();
+    expect(localStorage.getItem(CURSOR_KEY)).toBe("7");
+  });
+
+  it("keeps the previous cursor when a live event fails, then advances on redelivery", async () => {
+    localStorage.setItem(CURSOR_KEY, "7");
+    let fail = true;
+    const apply = vi.fn((event: RecordEvent) => {
+      if (event.seq === "8" && fail) {
+        fail = false;
+        throw new Error("event failed");
+      }
+    });
+    const { record, handlers } = feed(apply);
+    await record.startFollowing();
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+
+    expect(() => handlers().onEvent?.(eventAt("8"))).toThrow("event failed");
+    expect(setItem).not.toHaveBeenCalled();
+    expect(localStorage.getItem(CURSOR_KEY)).toBe("7");
+
+    // The Space redelivers the failed event after the reconnect.
+    handlers().onEvent?.(eventAt("8"));
+    expect(apply).toHaveBeenCalledTimes(2);
+    expect(setItem).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem(CURSOR_KEY)).toBe("8");
   });
 });

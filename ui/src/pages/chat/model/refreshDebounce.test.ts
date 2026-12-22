@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Bot, Commands, Group } from "@/shared/api";
+import type { Bot, Commands, Group, GroupApproval, QuestionView } from "@/shared/api";
 import { type BotActionsDeps, createBotActions } from "./botActions";
 import { createComputerInventory } from "./computerInventory";
-import { createGroupRuntime } from "./groupRuntime";
+import { createGroupRuntime, type GroupDeps } from "./groupRuntime";
 import { createRefreshDebounce } from "./refreshDebounce";
 import { type ChatState, emptyChatState } from "./store";
 import { createVaultRuntime } from "./vaultRuntime";
@@ -34,6 +34,7 @@ function bot(name: string): Bot {
 function groupRuntime(
   command: (name: string, args?: unknown) => Promise<unknown>,
   chat: ChatState = { ...emptyChatState() },
+  overrides: Partial<GroupDeps> = {},
 ) {
   return createGroupRuntime({
     commands: { command } as unknown as Commands,
@@ -57,6 +58,7 @@ function groupRuntime(
     adoptQuestions: vi.fn(),
     isGroupConversation: () => false,
     queueAttentionRefresh: vi.fn(),
+    ...overrides,
   });
 }
 
@@ -197,6 +199,82 @@ describe("coalesced list refreshes", () => {
     await older;
 
     expect(chat.groups.map((known) => known.name)).toEqual(["New"]);
+  });
+
+  it("drops a coalesced Group read that was in flight across reset", async () => {
+    const resolvers: ((value: Group[]) => void)[] = [];
+    const command = vi.fn(
+      () =>
+        new Promise<Group[]>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    const chat: ChatState = { ...emptyChatState() };
+    const groups = groupRuntime(command, chat);
+
+    const stale = groups.refreshGroups({ coalesce: true });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(command).toHaveBeenCalledTimes(1);
+    groups.reset();
+    resolvers[0]?.([group("Old")]);
+    await stale;
+    expect(chat.groups).toEqual([]);
+
+    const fresh = groups.refreshGroups();
+    resolvers[1]?.([group("New")]);
+    await fresh;
+    expect(chat.groups.map((known) => known.name)).toEqual(["New"]);
+  });
+
+  it("retires approval and Question reads that were in flight across reset", async () => {
+    const approvalResolvers: ((cards: GroupApproval[]) => void)[] = [];
+    const questionResolvers: ((questions: QuestionView[] | null) => void)[] = [];
+    const command = vi.fn((name: string) => {
+      if (name === "approval_list") {
+        return new Promise<GroupApproval[]>((resolve) => approvalResolvers.push(resolve));
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const readQuestions = vi.fn(
+      () =>
+        new Promise<QuestionView[] | null>((resolve) => {
+          questionResolvers.push(resolve);
+        }),
+    );
+    const adoptQuestions = vi.fn();
+    const chat: ChatState = { ...emptyChatState(), groups: [group("Team")] };
+    const runtime = groupRuntime(command, chat, { readQuestions, adoptQuestions });
+    const card = (approval: string): GroupApproval =>
+      ({
+        approval,
+        conversation: "g1",
+        bot: "b1",
+        tool: "shell",
+        cautions: [],
+        waiting_on: "u1",
+        decided: null,
+        can_answer: false,
+      }) as GroupApproval;
+    const question = (id: string): QuestionView => ({ question: id }) as QuestionView;
+
+    const staleApprovals = runtime.refreshGroupApprovals("g1");
+    const staleQuestions = runtime.refreshGroupQuestions("g1");
+    runtime.reset();
+    const freshApprovals = runtime.refreshGroupApprovals("g1");
+    const freshQuestions = runtime.refreshGroupQuestions("g1");
+    expect(approvalResolvers).toHaveLength(2);
+    expect(questionResolvers).toHaveLength(2);
+
+    approvalResolvers[1]?.([card("fresh")]);
+    questionResolvers[1]?.([question("fresh")]);
+    await Promise.all([freshApprovals, freshQuestions]);
+    approvalResolvers[0]?.([card("stale")]);
+    questionResolvers[0]?.([question("stale")]);
+    await Promise.all([staleApprovals, staleQuestions]);
+
+    expect(chat.groupApprovals.g1?.map((known) => known.approval)).toEqual(["fresh"]);
+    expect(adoptQuestions).toHaveBeenCalledTimes(1);
+    expect(adoptQuestions).toHaveBeenCalledWith([question("fresh")]);
   });
 
   it("sends one Bot and Chat list read for a burst of roster refreshes", async () => {

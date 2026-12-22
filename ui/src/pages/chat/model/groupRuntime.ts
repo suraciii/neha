@@ -95,6 +95,11 @@ export function createGroupRuntime(deps: GroupDeps): GroupRuntime {
   // Each answer belongs to the read that asked for it: a newer read replaces
   // the state, and an older answer that lands later is dropped.
   let groupsRefreshGeneration = 0;
+  // The approval and Question reads use a monotonic epoch that reset() never
+  // rewinds, so an answer already on its way when the session ends cannot
+  // match a read of the same Group in the next session.
+  let approvalRefreshEpoch = 0;
+  let questionRefreshEpoch = 0;
   const approvalRefreshes = new Map<string, number>();
   const questionRefreshes = new Map<string, number>();
 
@@ -150,7 +155,7 @@ export function createGroupRuntime(deps: GroupDeps): GroupRuntime {
   }
 
   async function refreshGroupApprovals(group: string): Promise<void> {
-    const generation = (approvalRefreshes.get(group) ?? 0) + 1;
+    const generation = ++approvalRefreshEpoch;
     approvalRefreshes.set(group, generation);
     try {
       const approvals = await deps.commands.command("approval_list", { chat: group });
@@ -168,7 +173,7 @@ export function createGroupRuntime(deps: GroupDeps): GroupRuntime {
   }
 
   async function refreshGroupQuestions(group: string): Promise<void> {
-    const generation = (questionRefreshes.get(group) ?? 0) + 1;
+    const generation = ++questionRefreshEpoch;
     questionRefreshes.set(group, generation);
     const questions = await deps.readQuestions(group);
     if (questionRefreshes.get(group) !== generation) return;

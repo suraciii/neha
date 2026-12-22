@@ -669,6 +669,159 @@ describe("record subscription", () => {
     }
   });
 
+  it("does not advance the cursor when a resumed snapshot handler throws", async () => {
+    vi.useFakeTimers();
+    try {
+      FakeSocket.pages = [{ cursor: "5" }, { cursor: "6" }];
+      vi.stubGlobal("WebSocket", FakeSocket);
+      let fail = true;
+      const onSnapshot = vi.fn((_events: unknown[], cursor: string) => {
+        if (cursor === "6" && fail) {
+          fail = false;
+          throw new Error("snapshot handler failed");
+        }
+      });
+      const onCursor = vi.fn();
+      const onError = vi.fn();
+      const commands = new Commands();
+
+      await commands.subscribe({ onSnapshot, onCursor, onError }, { cursor: "4" });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(onCursor).toHaveBeenCalledWith("5");
+      expect(onCursor).not.toHaveBeenCalledWith("6");
+      expect(onError).toHaveBeenCalledWith(
+        expect.objectContaining({ code: "handler_error", message: "snapshot handler failed" }),
+      );
+
+      // The reconnect must resume from the last page the handler accepted, and
+      // the Space redelivers the page that failed.
+      FakeSocket.pages = [{ cursor: "6" }];
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(0);
+      await settle();
+      const second = FakeSocket.instances[1];
+      if (!second) throw new Error("no replacement socket");
+      expect(second.sent.find((frame) => frame.type === "subscribe")).toMatchObject({
+        cursor: "5",
+      });
+      expect(onSnapshot).toHaveBeenLastCalledWith([], "6", true);
+      expect(onCursor).toHaveBeenLastCalledWith("6");
+      await commands.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not advance the cursor when an opening snapshot page throws", async () => {
+    vi.useFakeTimers();
+    try {
+      FakeSocket.pages = [{ cursor: "4" }, { cursor: "5" }];
+      vi.stubGlobal("WebSocket", FakeSocket);
+      let fail = true;
+      const onSnapshot = vi.fn((_events: unknown[], cursor: string) => {
+        if (cursor === "5" && fail) {
+          fail = false;
+          throw new Error("opening page failed");
+        }
+      });
+      const onCursor = vi.fn();
+      const onError = vi.fn();
+      const commands = new Commands();
+
+      await commands.subscribe({ onSnapshot, onCursor, onError });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(onSnapshot).toHaveBeenNthCalledWith(1, [], "4", false);
+      expect(onSnapshot).toHaveBeenNthCalledWith(2, [], "5", false);
+      expect(onCursor).toHaveBeenCalledWith("4");
+      expect(onCursor).not.toHaveBeenCalledWith("5");
+      expect(onError).toHaveBeenCalledWith(
+        expect.objectContaining({ code: "handler_error", message: "opening page failed" }),
+      );
+
+      FakeSocket.pages = [{ cursor: "5" }];
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(0);
+      await settle();
+      const second = FakeSocket.instances[1];
+      if (!second) throw new Error("no replacement socket");
+      expect(second.sent.find((frame) => frame.type === "subscribe")).toMatchObject({
+        cursor: "4",
+      });
+      expect(onSnapshot).toHaveBeenLastCalledWith([], "5", true);
+      expect(onCursor).toHaveBeenLastCalledWith("5");
+      await commands.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not advance the cursor when a live event handler throws", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal("WebSocket", FakeSocket);
+      let fail = true;
+      const onEvent = vi.fn((event: { seq: string }) => {
+        if (event.seq === "6" && fail) {
+          fail = false;
+          throw new Error("event handler failed");
+        }
+      });
+      const onSnapshot = vi.fn();
+      const onCursor = vi.fn();
+      const onError = vi.fn();
+      const commands = new Commands();
+      const event = {
+        seq: "6",
+        kind: "neha.message.added",
+        version: 1,
+        at: "2026-01-01T00:00:00.000Z",
+        author: { kind: "user", id: "u1" },
+        data: { chat: "h1", text: "hello" },
+      };
+
+      await commands.subscribe({ onSnapshot, onEvent, onCursor, onError }, { cursor: "2" });
+      await Promise.resolve();
+      expect(onCursor).toHaveBeenCalledWith("5");
+      const first = FakeSocket.instances[0];
+      if (!first) throw new Error("no Space socket");
+      first.message({ type: "event", event });
+      expect(onEvent).toHaveBeenCalledTimes(1);
+      expect(onCursor).not.toHaveBeenCalledWith("6");
+      expect(onError).toHaveBeenCalledWith(
+        expect.objectContaining({ code: "handler_error", message: "event handler failed" }),
+      );
+
+      // The reconnect resumes before the failed event and redelivers it.
+      FakeSocket.pages = [{ cursor: "6" }];
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(0);
+      await settle();
+      const second = FakeSocket.instances[1];
+      if (!second) throw new Error("no replacement socket");
+      expect(second.sent.find((frame) => frame.type === "subscribe")).toMatchObject({
+        cursor: "5",
+      });
+      second.message({ type: "event", event });
+      expect(onEvent).toHaveBeenCalledTimes(2);
+      expect(onCursor).toHaveBeenLastCalledWith("6");
+
+      // Once the handler accepted it, a later reconnect advances past it.
+      second.close();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(0);
+      const third = FakeSocket.instances[2];
+      if (!third) throw new Error("no replacement socket");
+      expect(third.sent.find((frame) => frame.type === "subscribe")).toMatchObject({
+        cursor: "6",
+      });
+      await commands.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("announces disconnection and the renewed connection after a reconnect", async () => {
     vi.useFakeTimers();
     try {

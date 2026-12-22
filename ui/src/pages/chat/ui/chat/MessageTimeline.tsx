@@ -445,7 +445,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   // Only the Group's main Stream carries the outside-avatar reading layout.
   // A Thread keeps the timeline it already owns, and a one-to-one Chat keeps
   // its header identity and aligned bubbles.
-  const groupStream = () => props.group != null && !props.thread;
+  const groupStream = createMemo(() => props.group != null && !props.thread);
   const replyLabel = (count: number) =>
     count > 0
       ? t(count === 1 ? "group.threads.reply.one" : "group.threads.reply.other", { count })
@@ -563,6 +563,12 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   }
   let streamEl: HTMLDivElement | undefined;
   const [streamElement, setStreamElement] = createSignal<HTMLDivElement | undefined>();
+  const [streamEnd, setStreamEnd] = createSignal<HTMLDivElement | undefined>();
+  // The Group foot observer: whether its end mark is in view, and the stream
+  // scroll position it last saw there. Only moving up means the reader
+  // scrolled away; content growth and scroll anchoring never move it up.
+  let groupFootVisible = false;
+  let groupFootScrollTop: number | null = null;
   let liveEl: HTMLDivElement | undefined;
   let credentialTrigger: HTMLButtonElement | undefined;
 
@@ -1309,6 +1315,30 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     </div>
   );
 
+  // A Group's foot grows when content loads; scroll anchoring may move
+  // scrollTop in response without the reader leaving. A scroll that did not
+  // move up while the end mark was in view is that growth (or a landing), so
+  // the timeline keeps following and the end mark scrolls the foot back. A
+  // shrink that clamps the reader to the new foot is a landing too.
+  function onStreamScroll() {
+    const stream = streamEl;
+    const foot = groupFootScrollTop;
+    if (groupFootVisible && stream !== undefined && foot !== null) {
+      if (stream.scrollTop >= foot) {
+        groupFootScrollTop = stream.scrollTop;
+        return;
+      }
+      // A content shrink can clamp the reader to the new foot; that is not
+      // the reader leaving.
+      if (stream.scrollTop + stream.clientHeight >= stream.scrollHeight - 1) {
+        groupFootScrollTop = stream.scrollTop;
+        props.timeline.onScroll();
+        return;
+      }
+    }
+    props.timeline.onScroll();
+  }
+
   const Stream = () => (
     <div
       class={`chat__stream${props.conversationLoaded ? "" : " chat__stream--loading"}${
@@ -1319,7 +1349,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         setStreamElement(element);
         props.timeline.setStream(element);
       }}
-      onScroll={() => props.timeline.onScroll()}
+      onScroll={onStreamScroll}
     >
       <Show when={singleChat() && props.onQuoteSelection}>
         {(take) => (
@@ -2356,6 +2386,14 @@ export default function MessageTimeline(props: MessageTimelineProps) {
           );
         }}
       </Show>
+      {/* A one-pixel end mark at the very end of a Group's stream. One
+          IntersectionObserver rooted at the stream watches only this element:
+          any row that grows (an image group opening, a chart painting, a
+          reply arriving) pushes it out of view, which tells the timeline to
+          keep the foot. */}
+      <Show when={groupStream()}>
+        <div class="chat__stream-end" aria-hidden="true" ref={(element) => setStreamEnd(element)} />
+      </Show>
     </div>
   );
 
@@ -2375,27 +2413,51 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     props.timeline.showLatest() ||
     props.timeline.readingNote() !== null;
 
-  // A Group's late reply counts and thread drafts grow rows without changing
-  // its Message list, and its composer can resize the stream itself. Follow
-  // the foot from those signals; only the Group stream root is measured, never
-  // its rows, and no subtree mutation is watched. Audio off-screen detection
-  // belongs to the playing player's own observer in the header.
+  // Only a Group keeps its foot by content height. One end mark at the
+  // end of its stream is watched by one IntersectionObserver rooted at the
+  // stream: any row that grows - an image group opening, a chart painting, a
+  // reply or its count arriving, the composer resizing the stream - pushes
+  // the mark out of view and asks the timeline to bring the foot back. No row
+  // is observed, no subtree mutation is watched, and a reader who scrolled up
+  // is left where they are. The single Chat watches nothing at all.
   createEffect(
-    () => (groupStream() ? [props.threadSummaries, props.threadDrafts] : null),
-    (watched) => {
-      if (watched === null) return;
-      untrack(() => props.timeline.onGroupResize());
+    () => {
+      if (!groupStream() || typeof IntersectionObserver !== "function") return null;
+      const stream = streamElement();
+      const end = streamEnd();
+      return stream && end ? { stream, end } : null;
     },
-  );
-  createEffect(
-    () => (groupStream() ? streamElement() : null),
-    (element) => {
-      if (!element || typeof ResizeObserver !== "function") return;
-      const resizer = new ResizeObserver(() => {
-        untrack(() => props.timeline.onGroupResize());
-      });
-      resizer.observe(element);
-      return () => resizer.disconnect();
+    (target) => {
+      if (!target) return;
+      groupFootVisible = false;
+      groupFootScrollTop = null;
+      const observer = new IntersectionObserver(
+        (entries) => {
+          const entry = entries.at(-1);
+          if (!entry) return;
+          if (entry.isIntersecting) {
+            groupFootVisible = true;
+            groupFootScrollTop = target.stream.scrollTop;
+            return;
+          }
+          groupFootVisible = false;
+          // A reader who scrolled up moved the stream above the foot position
+          // the mark last saw, and keeps their place. Content growth and the
+          // browser's scroll anchoring never move it upward.
+          if (groupFootScrollTop !== null && target.stream.scrollTop < groupFootScrollTop) {
+            groupFootScrollTop = null;
+            return;
+          }
+          untrack(() => props.timeline.onGroupResize());
+        },
+        { root: target.stream, threshold: 0 },
+      );
+      observer.observe(target.end);
+      return () => {
+        groupFootVisible = false;
+        groupFootScrollTop = null;
+        observer.disconnect();
+      };
     },
   );
   return (

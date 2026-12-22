@@ -9,6 +9,7 @@ import {
   type AudioPlaybackController,
   createAudioPlaybackController,
 } from "@/shared/lib/interaction";
+import { installStreamLayout, type StreamLayout } from "@/test/readingLayout";
 import { createRunActivity } from "../../model/runActivity";
 import { createChatIdentity } from "./identity";
 import MessageTimeline from "./MessageTimeline";
@@ -228,6 +229,46 @@ class CountingMutationObserver extends NativeMutationObserver {
   }
 }
 
+class CountingIntersectionObserver {
+  static instances: CountingIntersectionObserver[] = [];
+  readonly root: Element | Document | null;
+  readonly rootMargin: string;
+  readonly thresholds: ReadonlyArray<number>;
+  readonly callback: IntersectionObserverCallback;
+  readonly observed: Element[] = [];
+  constructor(callback: IntersectionObserverCallback, options: IntersectionObserverInit = {}) {
+    this.callback = callback;
+    this.root = options.root ?? null;
+    this.rootMargin = options.rootMargin ?? "0px";
+    const threshold = options.threshold;
+    this.thresholds = Array.isArray(threshold) ? threshold : [threshold ?? 0];
+    CountingIntersectionObserver.instances.push(this);
+  }
+  observe(target: Element) {
+    this.observed.push(target);
+  }
+  unobserve(target: Element) {
+    this.observed.splice(
+      this.observed.findIndex((element) => element === target),
+      1,
+    );
+  }
+  disconnect() {
+    this.observed.length = 0;
+  }
+  takeRecords(): IntersectionObserverEntry[] {
+    return [];
+  }
+  report(isIntersecting: boolean) {
+    const target = this.observed[0];
+    if (!target) throw new Error("no observed intersection target");
+    this.callback(
+      [{ isIntersecting, target } as IntersectionObserverEntry],
+      this as unknown as IntersectionObserver,
+    );
+  }
+}
+
 function observerCounts() {
   return {
     resizeObservers: CountingResizeObserver.instances.length,
@@ -239,6 +280,11 @@ function observerCounts() {
     mutationSubtree: CountingMutationObserver.instances.some(
       (instance) => instance.options?.subtree === true,
     ),
+    intersectionObservers: CountingIntersectionObserver.instances.length,
+    intersectionObserved: CountingIntersectionObserver.instances.reduce(
+      (count, instance) => count + instance.observed.length,
+      0,
+    ),
   };
 }
 
@@ -246,8 +292,10 @@ beforeEach(() => {
   parseCalls.count = 0;
   CountingResizeObserver.instances = [];
   CountingMutationObserver.instances = [];
+  CountingIntersectionObserver.instances = [];
   vi.stubGlobal("ResizeObserver", CountingResizeObserver);
   vi.stubGlobal("MutationObserver", CountingMutationObserver);
+  vi.stubGlobal("IntersectionObserver", CountingIntersectionObserver);
 });
 
 afterEach(() => {
@@ -355,31 +403,116 @@ describe("Message timeline responsiveness", () => {
     await Promise.resolve();
     flush();
     expect(view.container.querySelectorAll("article[data-message]")).toHaveLength(4);
+    expect(view.container.querySelector(".chat__stream-end")).toBeNull();
     expect(observerCounts()).toEqual({
       resizeObservers: 0,
       resizeObserved: 0,
       mutationObservers: 0,
       mutationSubtree: false,
+      intersectionObservers: 0,
+      intersectionObserved: 0,
     });
   });
 
-  it("watches only the Group stream root, never its rows or subtree mutations", async () => {
+  it("watches only one end mark in a Group, never its rows or subtree mutations", async () => {
     const messages = Array.from({ length: 4 }, (_, index) =>
       botMessage(`m${index}`, `**note ${index}**`, `old-${index}`),
     );
-    const playback = createAudioPlaybackController();
-    const view = renderTimeline({ messages, group, playback });
+    const view = renderTimeline({ messages, group });
     await Promise.resolve();
     flush();
     expect(view.container.querySelectorAll("article[data-message]")).toHaveLength(4);
     const stream = view.container.querySelector(".chat__stream");
+    const end = view.container.querySelector(".chat__stream-end");
     expect(stream).not.toBeNull();
+    expect(end).not.toBeNull();
+    expect(end).toBe(stream?.lastElementChild);
     expect(observerCounts()).toEqual({
-      resizeObservers: 1,
-      resizeObserved: 1,
+      resizeObservers: 0,
+      resizeObserved: 0,
       mutationObservers: 0,
       mutationSubtree: false,
+      intersectionObservers: 1,
+      intersectionObserved: 1,
     });
-    expect(CountingResizeObserver.instances[0]?.observed[0]).toBe(stream);
+    const observer = CountingIntersectionObserver.instances[0];
+    expect(observer?.root).toBe(stream);
+    expect(observer?.observed).toEqual([end]);
+    expect(observer?.thresholds).toEqual([0]);
+  });
+
+  it("keeps a Group at its foot as content grows and leaves a scrolled-up reader alone", async () => {
+    const messages = Array.from({ length: 4 }, (_, index) =>
+      botMessage(`m${index}`, `**note ${index}**`, `old-${index}`),
+    );
+    const view = renderTimeline({ messages, group });
+    await Promise.resolve();
+    await Promise.resolve();
+    flush();
+    const stream = view.container.querySelector<HTMLElement>(".chat__stream");
+    if (!stream) throw new Error("no Group stream");
+    const observer = CountingIntersectionObserver.instances[0];
+    if (!observer) throw new Error("no sentinel observer");
+    const layout: StreamLayout = {
+      scrollTop: 0,
+      scrollHeight: 2000,
+      clientHeight: 400,
+      tops: {},
+    };
+    installStreamLayout(stream, layout);
+
+    // The reader is at the foot; a row grows below the fold (data-open, a
+    // chart painting, a reply arriving) and the footer mark leaves the view.
+    layout.scrollTop = 1600;
+    flush(() => observer.report(true));
+    layout.scrollHeight = 2300;
+    flush(() => observer.report(false));
+    expect(layout.scrollTop).toBe(2300);
+
+    // The stream's own viewport shrinking (the composer's wrapped draft) is
+    // the same kind of growth for the foot.
+    layout.scrollHeight = 2300;
+    layout.clientHeight = 400;
+    layout.scrollTop = 1900;
+    flush(() => observer.report(true));
+    layout.clientHeight = 220;
+    flush(() => observer.report(false));
+    expect(layout.scrollTop).toBe(2300);
+
+    // The browser's scroll anchoring can move scrollTop while a row grows;
+    // that is still content growth, not the reader scrolling up.
+    layout.clientHeight = 400;
+    layout.scrollHeight = 2000;
+    layout.scrollTop = 1600;
+    flush(() => observer.report(true));
+    layout.scrollHeight = 2300;
+    layout.scrollTop = 1634;
+    flush(() => stream.dispatchEvent(new Event("scroll")));
+    flush(() => observer.report(false));
+    expect(layout.scrollTop).toBe(2300);
+
+    // A content shrink clamps the reader to the new foot; that is a landing,
+    // not the reader leaving, and a later growth is still followed.
+    layout.clientHeight = 400;
+    layout.scrollHeight = 2300;
+    layout.scrollTop = 1900;
+    flush(() => observer.report(true));
+    layout.scrollHeight = 2000;
+    layout.scrollTop = 1600;
+    flush(() => stream.dispatchEvent(new Event("scroll")));
+    layout.scrollHeight = 2300;
+    flush(() => observer.report(false));
+    expect(layout.scrollTop).toBe(2300);
+
+    // A reader who scrolls up is not dragged back when content grows.
+    layout.clientHeight = 400;
+    layout.scrollHeight = 2000;
+    layout.scrollTop = 1600;
+    flush(() => observer.report(true));
+    layout.scrollTop = 200;
+    flush(() => stream.dispatchEvent(new Event("scroll")));
+    layout.scrollHeight = 2600;
+    flush(() => observer.report(false));
+    expect(layout.scrollTop).toBe(200);
   });
 });

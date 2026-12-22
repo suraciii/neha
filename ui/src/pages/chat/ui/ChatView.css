@@ -1035,6 +1035,16 @@
     visibility: hidden;
   }
 
+  /* A Group's one-pixel end mark: the single IntersectionObserver target that
+     notices a row growing past the stream's foot. It is not a scroll anchor
+     and leaves the direct-child layout untouched. */
+  .chat__stream-end {
+    flex: 0 0 auto;
+    height: 1px;
+    overflow-anchor: none;
+    pointer-events: none;
+  }
+
   .chat-row,
   .chat__load-earlier,
   .chat__stream > .approval,
@@ -3345,7 +3355,10 @@
     }
 
     /* Leave room for the last Card's shadow at the scroll boundary. */
-    .chat__stream:has(> :is(.chat-row--card, .approval):last-child) {
+    .chat__stream:has(> :is(.chat-row--card, .approval):last-child),
+    .chat__stream:has(> .chat__stream-end:last-child):has(
+      > :is(.chat-row--card, .approval):nth-last-child(2)
+    ) {
       padding-bottom: var(--sp-4);
     }
 

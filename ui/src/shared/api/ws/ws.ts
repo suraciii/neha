@@ -802,6 +802,21 @@ export class Commands {
     socket.send(JSON.stringify(frame));
   }
 
+  // A subscription handler that throws has not accepted the frame. Keep the
+  // last committed cursor and close the socket, so the reconnect subscribes
+  // from it and replays the failed page or event instead of skipping it.
+  private failHandler(socket: WebSocket, following: Following, reason: unknown): void {
+    const message =
+      reason instanceof Error && reason.message !== ""
+        ? reason.message
+        : "The record handler failed.";
+    try {
+      following.handlers.onError?.(new ProtocolError("handler_error", message));
+    } finally {
+      socket.close();
+    }
+  }
+
   private async ensureConnected(): Promise<void> {
     if (this.outdated) throw this.outdated;
     if (this.authLost) {
@@ -1000,9 +1015,14 @@ export class Commands {
           const following = this.following;
           if (!following) return;
           const cursor = frame.cursor ?? following.cursor ?? "";
-          if (cursor) following.cursor = cursor;
           const resumed = !following.initialSnapshot;
-          following.handlers.onSnapshot?.(frame.events ?? [], cursor, resumed);
+          try {
+            following.handlers.onSnapshot?.(frame.events ?? [], cursor, resumed);
+          } catch (reason) {
+            this.failHandler(socket, following, reason);
+            return;
+          }
+          if (cursor) following.cursor = cursor;
           following.resumePending = false;
           if (cursor) following.handlers.onCursor?.(cursor);
           return;
@@ -1010,11 +1030,17 @@ export class Commands {
         if (frame.type === "event") {
           const following = this.following;
           if (!following || !frame.event) return;
-          following.cursor = frame.event.seq;
+          const event = frame.event;
+          try {
+            following.handlers.onEvent?.(event);
+          } catch (reason) {
+            this.failHandler(socket, following, reason);
+            return;
+          }
+          following.cursor = event.seq;
           following.initialSnapshot = false;
           following.resumePending = false;
-          following.handlers.onEvent?.(frame.event);
-          following.handlers.onCursor?.(frame.event.seq);
+          following.handlers.onCursor?.(event.seq);
           return;
         }
         if (frame.type === "confirmed" || frame.type === "error") {
