@@ -177,6 +177,14 @@ export default function AccountSection(props: {
     (props.surface ?? "local-space") === "local-space" && isLocalLoopbackOnly(props.deployment);
   const showInlineCredentials = () => !localLoopbackSpace();
   const soloLocal = () => props.soloLocal === true;
+  // A Space subdomain shares its Account with the Deployment root. The root
+  // Console can end every Session itself; the Space can only send the reader
+  // there, so it must not present that navigation as a completed sign-out.
+  const signOutEverywhereRedirects = () =>
+    props.surface !== "console" && props.deployment?.address_mode === "subdomain";
+  createEffect(signOutEverywhereRedirects, (redirects) => {
+    if (redirects) setArmedSignOutEverywhere(false);
+  });
   // In Settings the phone pairing is a pane subview: it replaces the Account
   // body, declares the head's title and Back, and owns one Escape step. The
   // Console page and the standalone section keep the modal dialog.
@@ -967,20 +975,32 @@ export default function AccountSection(props: {
       <Button variant="ghost" disabled={props.busy} onClick={signOut}>
         {t("settings.account.signOut.client")}
       </Button>
-      <InlineConfirm
-        armed={armedSignOutEverywhere()}
-        label={t("settings.account.signOut.everywhere")}
-        confirmLabel={t("settings.account.signOut.everywhere.armed")}
-        actionVariant="ghost-danger"
-        hint={t("settings.account.signOut.everywhere.hint")}
-        disabled={props.busy}
-        onArm={() => {
-          setArmedOthers(false);
-          setArmedSignOutEverywhere(true);
-        }}
-        onCancel={() => setArmedSignOutEverywhere(false)}
-        onConfirm={signOutEverywhere}
-      />
+      <Show
+        when={signOutEverywhereRedirects()}
+        fallback={
+          <InlineConfirm
+            armed={armedSignOutEverywhere()}
+            label={t("settings.account.signOut.everywhere")}
+            confirmLabel={t("settings.account.signOut.everywhere.armed")}
+            actionVariant="ghost-danger"
+            hint={t("settings.account.signOut.everywhere.hint")}
+            disabled={props.busy}
+            onArm={() => {
+              setArmedOthers(false);
+              setArmedSignOutEverywhere(true);
+            }}
+            onCancel={() => setArmedSignOutEverywhere(false)}
+            onConfirm={signOutEverywhere}
+          />
+        }
+      >
+        <div class="settings-account__signout-account">
+          <Button variant="ghost" disabled={props.busy} onClick={() => void signOutEverywhere()}>
+            {t("settings.account.signOut.everywhere.account")}
+          </Button>
+          <p class="panel__note">{t("settings.account.signOut.everywhere.account.hint")}</p>
+        </div>
+      </Show>
     </>
   );
 

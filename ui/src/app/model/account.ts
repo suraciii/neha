@@ -235,14 +235,11 @@ export function createAccountActions(inputs: AccountActionsInputs) {
   async function signOutEverywhere(): Promise<boolean> {
     // A Space subdomain shares the account with the deployment root, so every
     // session is ended from the root's Account page.
-    if (deployment()?.address_mode === "subdomain") {
-      // Signing out everywhere leaves this Space too; its cached shell must
-      // not keep the Space name on the device.
-      syncPwaSpaceName("Neha");
-      // A navigation would cancel the asynchronous cache delete; let it finish
-      // before leaving the page.
-      await clearPwaShellCache();
-      browserLocation.assign(`${deployment()?.root_origin.replace(/\/$/, "")}/console/account`);
+    const config = deployment();
+    if (config?.address_mode === "subdomain") {
+      // The Space shell stays signed in and cached while the reader confirms
+      // the global sign-out on the deployment's root Account page.
+      browserLocation.assign(`${config.root_origin.replace(/\/$/, "")}/console/account`);
       return false;
     }
     updateSettings({ managing: true, manageError: null });

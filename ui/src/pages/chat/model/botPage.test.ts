@@ -393,13 +393,32 @@ describe("Bot page reads and writes", () => {
     const { page, state, settings, shell, refreshBots } = harness(commands);
     await page.selectPageBot(bot);
 
-    await expect(page.updateBotAccess(access)).resolves.toBe(true);
+    await expect(page.updateBotAccess(access)).resolves.toEqual({ ok: true });
 
     expect(state.pageBot?.access).toEqual(access);
     expect(settings).toEqual({ manageError: null, managing: false });
     expect(shell.models?.map((known) => known.id)).toEqual(["m1"]);
     expect(refreshBots).toHaveBeenCalledOnce();
   });
+
+  it.each([undefined, { surfaceError: false }])(
+    "keeps a refused access write in its outcome, not the page error (%#)",
+    async (options) => {
+      const refused = new ProtocolError("forbidden", "only the owner changes sharing");
+      const commands = { write: vi.fn(async () => Promise.reject(refused)) };
+      const { page, state, settings, refreshBots } = harness(commands);
+      await page.selectPageBot(bot);
+
+      await expect(page.updateBotAccess({ kind: "everyone" }, options)).resolves.toEqual({
+        ok: false,
+        error: refused,
+      });
+
+      expect(state.pageBot?.access).toEqual({ kind: "owner_only" });
+      expect(settings).toEqual({ manageError: null, managing: false });
+      expect(refreshBots).not.toHaveBeenCalled();
+    },
+  );
 
   it("reports an accepted access write when an event refresh overtakes its read", async () => {
     const written = deferred<unknown>();
@@ -433,7 +452,7 @@ describe("Bot page reads and writes", () => {
     stale.page.pageBot = { ...stale.page.pageBot, access, name: "Stale name" };
     ownRead.resolve(stale);
 
-    await expect(saving).resolves.toBe(true);
+    await expect(saving).resolves.toEqual({ ok: true });
     expect(state.pageBot?.name).toBe("Event name");
     expect(state.pageBot?.access).toEqual(access);
     expect(shell.models?.map((known) => known.id)).toEqual(["m1"]);
@@ -450,7 +469,7 @@ describe("Bot page reads and writes", () => {
     await page.selectPageBot(bot);
     const access: BotAccess = { kind: "everyone" };
 
-    await expect(page.updateBotAccess(access)).resolves.toBe(true);
+    await expect(page.updateBotAccess(access)).resolves.toEqual({ ok: true });
 
     // The failed read keeps the page on what it showed and says why the range
     // may still look old; the accepted write is not a refusal.
@@ -474,7 +493,7 @@ describe("Bot page reads and writes", () => {
     });
     await page.selectPageBot(bot);
 
-    await expect(page.updateBotAccess(access)).resolves.toBe(true);
+    await expect(page.updateBotAccess(access)).resolves.toEqual({ ok: true });
 
     // The accepted save still updates the page; only the roster read's note
     // remains for the owner.
@@ -513,7 +532,7 @@ describe("Bot page reads and writes", () => {
       name: "Stale name",
     };
     oldRead.resolve(stale);
-    await expect(saving).resolves.toBe(true);
+    await expect(saving).resolves.toEqual({ ok: true });
 
     // The old answer belongs to the page the User left; the new Bot keeps its
     // own busy state until its opening read lands.

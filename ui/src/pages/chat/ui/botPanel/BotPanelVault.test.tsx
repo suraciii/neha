@@ -53,7 +53,7 @@ function renderPanel() {
       onDescription={answer}
       onInstructions={answer}
       onPicture={answer}
-      onAccess={() => true}
+      onAccess={() => ({ ok: true })}
       onResponseMode={answer}
       onManagePlugins={() => {}}
       onRequestDelete={() => {}}
