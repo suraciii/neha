@@ -117,6 +117,10 @@ event_kinds! {
         BotAccessChanged(super::BotAccessChanged) => "neha.bot.access.changed",
         /// A Bot was deleted.
         BotDeleted(super::BotDeleted) => "neha.bot.deleted",
+        /// A Bot's owner published its public template link.
+        BotTemplateLinkPublished(super::BotTemplateLinkPublished) => "neha.bot.template_link_published",
+        /// A Bot's owner revoked its public template link.
+        BotTemplateLinkRevoked(super::BotTemplateLinkRevoked) => "neha.bot.template_link_revoked",
         /// A Computer was created.
         ComputerCreated(super::ComputerCreated) => "neha.computer.created",
         /// A Computer's owner changed its sharing.

@@ -117,6 +117,7 @@ pub mod access;
 pub mod approval_exceptions;
 pub mod approvals;
 pub mod board;
+pub mod bot_templates;
 pub mod labs;
 pub mod overlay;
 pub use approvals::{ApprovalRefusal, GroupApprovalFacts, LocalTrustTier};
@@ -1796,6 +1797,12 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
             EventData::BotRenamed(data) => bots::apply_renamed(state, data)?,
             EventData::BotAccessChanged(data) => bots::apply_access_changed(state, event, data)?,
             EventData::BotDeleted(data) => bots::apply_deleted(state, cold, event, data)?,
+            EventData::BotTemplateLinkPublished(data) => {
+                bot_templates::apply_published(state, event, data)?
+            }
+            EventData::BotTemplateLinkRevoked(data) => {
+                bot_templates::apply_revoked(state, event, data)?
+            }
             EventData::ProviderModelsUpdated(data) => providers::apply_models_updated(state, data)?,
             EventData::ProviderRemoved(data) => providers::apply_removed(state, data)?,
             EventData::ComputerCreated(data) => computers::apply_created(state, data)?,

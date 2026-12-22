@@ -16,6 +16,20 @@
     text-align: center;
   }
 
+  .create-bot__template-source {
+    justify-self: start;
+  }
+
+  .create-bot__template-url {
+    display: grid;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .create-bot__template-url .btn {
+    justify-self: start;
+  }
+
   .create-bot__template-drop > .icon {
     color: var(--ink-3);
   }

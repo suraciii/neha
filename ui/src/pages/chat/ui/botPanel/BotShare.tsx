@@ -3,6 +3,7 @@ import type {
   Account,
   Bot,
   BotAccess,
+  BotTemplateStatusResult,
   Commands,
   Computer,
   Model,
@@ -56,6 +57,13 @@ export interface BotShareProps {
   onPrepareCopy: () => void;
   onOpenMemory: () => void;
   onSwitchModel: () => void;
+  // Whether this deployment serves public template links. A Local or
+  // non-serving Space keeps only the offline copy action.
+  publicPagesEnabled?: boolean;
+  // The owner's shared public link status, so the copy pane can publish or
+  // update the link from its review.
+  templateLink?: BotTemplateStatusResult | null;
+  onTemplateLinkChanged?: (bot: string) => unknown;
   onClose: () => void;
 }
 
@@ -87,6 +95,9 @@ export default function BotShare(props: BotShareProps) {
   });
 
   const canUseTogether = () => !props.soloLocal;
+  const onCopyPublished = async () => {
+    await props.onTemplateLinkChanged?.(props.bot.id);
+  };
   const canSwitchModes = () => canUseTogether() && props.canSendCopy;
   const showTabs = () => canSwitchModes() && !directoryOpen();
   // A personal Local Deployment never renders the access pane, even for the
@@ -702,6 +713,9 @@ export default function BotShare(props: BotShareProps) {
               active={effectiveMode() === "copy"}
               onBusyChange={setCopyBusy}
               onPrepare={props.onPrepareCopy}
+              publicPagesEnabled={props.publicPagesEnabled}
+              templateLink={props.templateLink}
+              onPublished={props.onTemplateLinkChanged ? onCopyPublished : undefined}
               onClose={props.onClose}
             />
           </div>

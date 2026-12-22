@@ -19,9 +19,12 @@ use std::collections::{BTreeMap, HashSet};
 
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind, GroupBotSubscription, GroupRole, InFlightMode};
+use neha::routing::{PublicSnapshotKind, classify_public_snapshot_path};
 use neha::surface::{DispatchTarget, MessageSend, MessageSendResult};
+use reqwest::Url;
 use serde_json::{Value, json};
 
+use crate::commands::bot_template_fetch::fetch_template_url;
 use crate::commands::{
     CommandContext, GroupLocks, Outcome, append, append_confirming, ensure_bot_token_live,
     existing, existing_outcome, json_error, message_bot, recorded_outcome,
@@ -130,6 +133,17 @@ pub(crate) async fn message_send(
         )?;
         vec![bot.id]
     };
+    // A text-only Message to the Primary Bot that names one of this Space's
+    // public template links is fetched before the per-Bot send locks are
+    // taken. The fetch, validation, scan, and canonicalization stay in memory;
+    // nothing is stored or staged until the locked path below confirms the
+    // Message still applies.
+    let prefetched_template_url = if !is_group && arguments.files.is_empty() {
+        prepare_primary_template_url_import(context, account.id, arguments.chat, &arguments.text)
+            .await
+    } else {
+        None
+    };
     let (mut plan, question_candidates) = stable_lock_plan(
         context,
         &arguments,
@@ -214,6 +228,37 @@ pub(crate) async fn message_send(
         )
         .await;
     }
+    // A text-only Message to the Primary Bot that carries one of this Space's
+    // public template links is the same import offer: the first matching link
+    // is fetched under the outbound policy, and a clean valid template becomes
+    // an Import Card in the same append with no Run queued. Every failure
+    // falls through to the ordinary send below, so a link never blocks the
+    // Message or leaks what was fetched.
+    if !is_group
+        && arguments.files.is_empty()
+        && let Some(prepared) = prefetched_template_url
+        && primary_template_url_still_applies(
+            context,
+            account.id,
+            arguments.chat,
+            &arguments.text,
+            prepared.primary_bot,
+        )
+        && let Some((primary_bot, card)) =
+            finalize_primary_template_url_import(context, prepared).await
+    {
+        return send_template_import(
+            context,
+            account,
+            &arguments,
+            command_id,
+            fingerprint,
+            &mut plan,
+            primary_bot,
+            card,
+        )
+        .await;
+    }
 
     // A candidate cloned before the gates may have been answered by another
     // device while this command waited. Only still-pending Questions are
@@ -280,65 +325,44 @@ pub(crate) async fn message_send(
     })
 }
 
-/// Reads the first `.neha-bot` File sent to the acting User's Primary Bot.
-///
-/// Returns the Primary Bot and its import Card only when the File's bytes
-/// parse as a valid `BotTemplate` with no hard-blocked credential and the
-/// Card validates. Any other outcome returns `None` so the send continues as
-/// an ordinary message: a malformed or unsafe attachment is never silently
-/// turned into an import offer.
-async fn prepare_primary_template_import(
+/// Returns the acting User's Primary Bot when `chat` is that User's 1:1 Chat
+/// with it.
+fn primary_bot_chat(
     context: &CommandContext<'_>,
     account: Id,
     chat: Id,
-    files: &[neha_record::state::FileView],
-) -> Result<Option<(Id, neha::record::CardData)>, ApiError> {
-    let (primary_bot, file) = {
-        let state = context
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        let Some(primary_bot) = state.primary_bot(account) else {
-            return Ok(None);
-        };
-        let Some(chat_view) = state.chats.get(&chat) else {
-            return Ok(None);
-        };
-        if chat_view.owner != account || chat_view.bot != primary_bot {
-            return Ok(None);
-        }
-        let Some(file) = files.iter().find(|file| {
-            file.name
-                .ends_with(neha::template::BOT_TEMPLATE_FILE_SUFFIX)
-        }) else {
-            return Ok(None);
-        };
-        (primary_bot, file.clone())
-    };
-    let Ok(bytes) = context.blobs.get(&file.sha256).await else {
+) -> Result<Option<Id>, ApiError> {
+    let state = context
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    let Some(primary_bot) = state.primary_bot(account) else {
         return Ok(None);
     };
-    let Ok(template) = neha::template::parse_bot_template(&bytes) else {
+    let Some(chat_view) = state.chats.get(&chat) else {
         return Ok(None);
     };
-    let scan = neha::template::scan_template_secrets(&template);
-    if scan.hard_blocked() {
+    if chat_view.owner != account || chat_view.bot != primary_bot {
         return Ok(None);
     }
-    let Ok(canonical) = template.to_canonical_bytes() else {
-        return Ok(None);
-    };
-    let digest = neha::blob::digest(&canonical);
-    context
-        .blobs
-        .put_bot_template(&digest, &canonical)
-        .await
-        .map_err(|error| ApiError::internal(error.to_string()))?;
+    Ok(Some(primary_bot))
+}
+
+/// Builds and validates the Primary Bot import Card for one clean template.
+///
+/// Returns `None` when the Card reference or the Card itself fails
+/// validation, so a malformed offer is refused instead of staged.
+fn template_import_card(
+    template: &neha::template::BotTemplate,
+    scan: &neha::template::TemplateSecretScan,
+    file: String,
+    size: u64,
+) -> Result<Option<neha::record::CardData>, ApiError> {
     let reference = neha::record::BotTemplateCardReference {
         mode: neha::record::BotTemplateCardMode::Import,
-        summary: neha::template::BotTemplateSummary::of(&template, &scan),
-        file: digest,
-        size: canonical.len() as u64,
+        summary: neha::template::BotTemplateSummary::of(template, scan),
+        file,
+        size,
         excluded_notes: 0,
         excluded_plugins: 0,
     };
@@ -359,7 +383,268 @@ async fn prepare_primary_template_import(
     if card.validate().is_err() {
         return Ok(None);
     }
+    Ok(Some(card))
+}
+
+/// Reads the first `.neha-bot` File sent to the acting User's Primary Bot.
+///
+/// Returns the Primary Bot and its import Card only when the File's bytes
+/// parse as a valid `BotTemplate` with no hard-blocked credential and the
+/// Card validates. Any other outcome returns `None` so the send continues as
+/// an ordinary message: a malformed or unsafe attachment is never silently
+/// turned into an import offer.
+async fn prepare_primary_template_import(
+    context: &CommandContext<'_>,
+    account: Id,
+    chat: Id,
+    files: &[neha_record::state::FileView],
+) -> Result<Option<(Id, neha::record::CardData)>, ApiError> {
+    let Some(primary_bot) = primary_bot_chat(context, account, chat)? else {
+        return Ok(None);
+    };
+    let Some(file) = files.iter().find(|file| {
+        file.name
+            .ends_with(neha::template::BOT_TEMPLATE_FILE_SUFFIX)
+    }) else {
+        return Ok(None);
+    };
+    let file = file.clone();
+    let Ok(bytes) = context.blobs.get(&file.sha256).await else {
+        return Ok(None);
+    };
+    let Ok(template) = neha::template::parse_bot_template(&bytes) else {
+        return Ok(None);
+    };
+    let scan = neha::template::scan_template_secrets(&template);
+    if scan.hard_blocked() {
+        return Ok(None);
+    }
+    let Ok(canonical) = template.to_canonical_bytes() else {
+        return Ok(None);
+    };
+    let digest = neha::blob::digest(&canonical);
+    context
+        .blobs
+        .put_bot_template(&digest, &canonical)
+        .await
+        .map_err(|error| ApiError::internal(error.to_string()))?;
+    let Some(card) = template_import_card(&template, &scan, digest, canonical.len() as u64)? else {
+        return Ok(None);
+    };
     Ok(Some((primary_bot, card)))
+}
+
+/// One clean public template link fetched before the per-Bot send locks.
+///
+/// The bytes are kept in memory so the locked path can store and stage them
+/// only after it re-confirms the Message still names this Space's Primary Bot
+/// Chat. Nothing here writes a blob or a Card.
+struct PreparedTemplateUrlImport {
+    /// The acting User's Primary Bot the Message was addressed to.
+    primary_bot: Id,
+    /// The canonical bytes' lowercase hex SHA-256 digest.
+    digest: String,
+    /// The canonical bytes' length.
+    size: u64,
+    /// The canonical `.neha-bot` bytes.
+    canonical: Vec<u8>,
+    /// The parsed, validated template.
+    template: neha::template::BotTemplate,
+    /// The scan that found no hard-blocked credential.
+    scan: neha::template::TemplateSecretScan,
+}
+
+/// Matches and fetches the first public Bot template link in a text-only
+/// Message to the acting User's Primary Bot, before the per-Bot send locks.
+///
+/// Returns a clean candidate only when the Message names this Space's
+/// configured public-pages origin in its `/t/` page form, the fetched bytes
+/// parse as a valid template, and the scan finds no hard-blocked credential.
+/// Any other outcome returns `None` so the Message continues as an ordinary
+/// send without touching the store: an unrecognized link, a fetch refusal or
+/// failure, or a malformed or hard-blocked template never blocks the Message
+/// or creates an offer.
+async fn prepare_primary_template_url_import(
+    context: &CommandContext<'_>,
+    account: Id,
+    chat: Id,
+    text: &str,
+) -> Option<PreparedTemplateUrlImport> {
+    let url = find_public_template_link(context, text)?;
+    let primary_bot = primary_bot_chat(context, account, chat).ok().flatten()?;
+    let bytes = fetch_template_url(&context.config.policy.security, url.as_str())
+        .await
+        .ok()?;
+    let template = neha::template::parse_bot_template(&bytes).ok()?;
+    let scan = neha::template::scan_template_secrets(&template);
+    if scan.hard_blocked() {
+        return None;
+    }
+    let canonical = template.to_canonical_bytes().ok()?;
+    let digest = neha::blob::digest(&canonical);
+    let size = canonical.len() as u64;
+    Some(PreparedTemplateUrlImport {
+        primary_bot,
+        digest,
+        size,
+        canonical,
+        template,
+        scan,
+    })
+}
+
+/// Whether a pre-fetched public template import still applies once the
+/// per-Bot send locks are held.
+///
+/// The link must still match this Space's public origin, and the Chat must
+/// still be the acting User's 1:1 Chat with the same Primary Bot; the route
+/// itself is resolved under the locks just before this check.
+fn primary_template_url_still_applies(
+    context: &CommandContext<'_>,
+    account: Id,
+    chat: Id,
+    text: &str,
+    primary_bot: Id,
+) -> bool {
+    find_public_template_link(context, text).is_some()
+        && primary_bot_chat(context, account, chat).ok().flatten() == Some(primary_bot)
+}
+
+/// Stores one pre-fetched clean template and builds its Import Card under the
+/// send locks.
+///
+/// The Card is validated before the blob is written, so a malformed offer
+/// stores nothing. Any storage or Card failure returns `None` so the Message
+/// continues as an ordinary send without staging a Card.
+async fn finalize_primary_template_url_import(
+    context: &CommandContext<'_>,
+    prepared: PreparedTemplateUrlImport,
+) -> Option<(Id, neha::record::CardData)> {
+    let PreparedTemplateUrlImport {
+        primary_bot,
+        digest,
+        size,
+        canonical,
+        template,
+        scan,
+    } = prepared;
+    let card = template_import_card(&template, &scan, digest.clone(), size)
+        .ok()
+        .flatten()?;
+    context
+        .blobs
+        .put_bot_template(&digest, &canonical)
+        .await
+        .ok()?;
+    Some((primary_bot, card))
+}
+
+/// Returns the first URL in `text` that names one of this Space's public Bot
+/// template pages.
+///
+/// A link matches only when public Pages are enabled for this deployment, its
+/// origin is the configured public-pages origin, its path classifies as a
+/// `/t/<token>` or `/t/<space_id>/<token>` template page (not a `/download`
+/// link), and a space-scoped link names this Space. Other URLs are ignored.
+fn find_public_template_link(context: &CommandContext<'_>, text: &str) -> Option<Url> {
+    if !context.config.public_pages_enabled(context.deployment) {
+        return None;
+    }
+    let origin = Url::parse(context.config.public_pages.origin.as_deref()?).ok()?;
+    let own_space = context.space_id.parse::<Id>().ok();
+    for candidate in url_candidates(text) {
+        let Ok(url) = Url::parse(candidate) else {
+            continue;
+        };
+        if !url.username().is_empty() || url.password().is_some() {
+            continue;
+        }
+        if !same_origin(&origin, &url) {
+            continue;
+        }
+        let Some(snapshot) = classify_public_snapshot_path(url.path()) else {
+            continue;
+        };
+        if snapshot.kind() != PublicSnapshotKind::Template || snapshot.download() {
+            continue;
+        }
+        if let Some(link_space) = snapshot.space_id()
+            && own_space != Some(link_space)
+        {
+            continue;
+        }
+        return Some(url);
+    }
+    None
+}
+
+/// Whether two absolute URLs have the same scheme, host, and port.
+fn same_origin(expected: &Url, url: &Url) -> bool {
+    expected.scheme() == url.scheme()
+        && expected
+            .host_str()
+            .zip(url.host_str())
+            .is_some_and(|(expected, host)| expected.eq_ignore_ascii_case(host))
+        && expected.port_or_known_default() == url.port_or_known_default()
+}
+
+/// Returns the candidate URL substrings in one Message text.
+///
+/// A candidate starts at an ASCII `http://` or `https://` that does not
+/// continue an earlier ASCII word, and ends at whitespace, control or
+/// non-ASCII text, or a surrounding quote or angle bracket. Trailing sentence
+/// punctuation is trimmed, so a link in prose or simple Markdown still parses.
+fn url_candidates(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let mut candidates = Vec::new();
+    let mut cursor = 0;
+    while let Some(offset) = scheme_offset(&bytes[cursor..]) {
+        let start = cursor + offset;
+        let previous = start
+            .checked_sub(1)
+            .and_then(|index| bytes.get(index).copied());
+        if previous
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
+        {
+            cursor = start + 1;
+            continue;
+        }
+        let end = url_token_end(bytes, start);
+        let candidate = text[start..end].trim_end_matches(|character: char| {
+            matches!(
+                character,
+                '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '>' | '"' | '\''
+            )
+        });
+        if !candidate.is_empty() {
+            candidates.push(candidate);
+        }
+        cursor = end.max(start + 1);
+    }
+    candidates
+}
+
+/// Returns the offset of the first ASCII `http://` or `https://` in `bytes`.
+fn scheme_offset(bytes: &[u8]) -> Option<usize> {
+    (0..bytes.len()).find(|&index| {
+        let rest = &bytes[index..];
+        (rest.len() >= 8 && rest[..8].eq_ignore_ascii_case(b"https://"))
+            || (rest.len() >= 7 && rest[..7].eq_ignore_ascii_case(b"http://"))
+    })
+}
+
+/// Returns the end offset of the URL token that starts at `start`.
+fn url_token_end(bytes: &[u8], start: usize) -> usize {
+    let mut end = start;
+    while let Some(&byte) = bytes.get(end) {
+        let allowed =
+            byte.is_ascii_graphic() && !matches!(byte, b'"' | b'\'' | b'<' | b'>' | b'`' | b'\\');
+        if !allowed {
+            break;
+        }
+        end += 1;
+    }
+    end
 }
 
 /// Records one Primary Bot template import offer in a single append.
@@ -1723,13 +2008,17 @@ pub(crate) async fn bot_handoff_message(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use neha::record::{
         Author, BotTemplateCardMode, BotTemplateCardReference, EventDraft, EventKind,
     };
     use serde_json::json;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     use crate::commands::Outcome;
     use crate::commands::fixtures::TestSpace;
+    use crate::config::DeploymentMode;
     use crate::identity::Account;
 
     use super::{MessageSend, MessageSendResult};
@@ -1882,6 +2171,222 @@ mod tests {
         })
         .to_string()
         .into_bytes()
+    }
+
+    /// One 43-character public template token.
+    const TOKEN: &str = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG";
+
+    /// Enables public template links on one test Space's loopback origin and
+    /// admits that loopback endpoint.
+    fn enable_public_template_origin(space: &mut TestSpace, origin: &str) {
+        space.update_config(|config| {
+            config.public_pages = crate::config::PublicPagesConfig {
+                origin: Some(origin.to_owned()),
+                allow_public_page_links: true,
+            };
+            config.policy.security = crate::config::SecurityPolicy {
+                allow_private_endpoints: true,
+                ..crate::config::SecurityPolicy::default()
+            };
+        });
+    }
+
+    /// Sends one Message through a test-chosen deployment context.
+    async fn send_in_context(
+        context: &crate::commands::CommandContext<'_>,
+        account: &Account,
+        fingerprint: &str,
+        arguments: MessageSend,
+    ) -> Outcome {
+        super::message_send(
+            context,
+            account,
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            fingerprint.to_owned(),
+            arguments,
+        )
+        .await
+        .expect("the send is accepted")
+    }
+
+    /// A loopback HTTP origin that mimics the public template endpoint.
+    ///
+    /// It answers the stored bytes only to a request carrying the template
+    /// `Accept` media type, records every requested path, and lets a test
+    /// choose the status/body or close the connection without answering.
+    struct FakePublicOrigin {
+        origin: String,
+        requests: Arc<Mutex<Vec<String>>>,
+        server: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for FakePublicOrigin {
+        fn drop(&mut self) {
+            self.server.abort();
+        }
+    }
+
+    impl FakePublicOrigin {
+        async fn start(reply: impl Fn(&str) -> Option<(u16, Vec<u8>)> + Send + 'static) -> Self {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let recorded = Arc::clone(&requests);
+            let server = tokio::spawn(async move {
+                loop {
+                    let Ok((mut socket, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let mut request = Vec::new();
+                    let mut buffer = [0_u8; 1024];
+                    while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        let Ok(read) = socket.read(&mut buffer).await else {
+                            break;
+                        };
+                        if read == 0 {
+                            break;
+                        }
+                        request.extend_from_slice(&buffer[..read]);
+                    }
+                    let raw = String::from_utf8_lossy(&request);
+                    let first = raw.lines().next().unwrap_or("");
+                    let path = first.split_whitespace().nth(1).unwrap_or("/");
+                    let path = path.split('?').next().unwrap_or(path);
+                    recorded.lock().unwrap().push(path.to_owned());
+                    let accepts = raw
+                        .to_ascii_lowercase()
+                        .contains("accept: application/vnd.neha.bot-template+json");
+                    let answer = if accepts {
+                        reply(path)
+                    } else {
+                        Some((406, Vec::new()))
+                    };
+                    let Some((status, body)) = answer else {
+                        drop(socket);
+                        continue;
+                    };
+                    let reason = match status {
+                        200 => "OK",
+                        404 => "Not Found",
+                        406 => "Not Acceptable",
+                        410 => "Gone",
+                        500 => "Internal Server Error",
+                        _ => "Status",
+                    };
+                    let mut response = format!(
+                        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/vnd.neha.bot-template+json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .into_bytes();
+                    response.extend_from_slice(&body);
+                    let _ = socket.write_all(&response).await;
+                    let _ = socket.shutdown().await;
+                }
+            });
+            Self {
+                origin: format!("http://{address}"),
+                requests,
+                server,
+            }
+        }
+
+        async fn serving(body: Vec<u8>) -> Self {
+            Self::start(move |_| Some((200, body.clone()))).await
+        }
+
+        async fn status(status: u16) -> Self {
+            Self::start(move |_| Some((status, Vec::new()))).await
+        }
+
+        async fn closing() -> Self {
+            Self::start(|_| None).await
+        }
+
+        fn requests(&self) -> Vec<String> {
+            self.requests.lock().unwrap().clone()
+        }
+    }
+
+    /// Asserts the outcome is one Import Card append with no Run queued and
+    /// returns the Card reference and the User Message id.
+    async fn import_card_reference(
+        space: &TestSpace,
+        outcome: &Outcome,
+        primary_bot: neha::id::Id,
+        owner: neha::id::Id,
+    ) -> (BotTemplateCardReference, neha::id::Id) {
+        let result: MessageSendResult =
+            serde_json::from_value(outcome.result.clone()).expect("send result");
+        assert!(
+            result.targets.is_empty(),
+            "no Run is queued for a template import: {:?}",
+            result.targets
+        );
+        assert!(outcome.queued.is_empty(), "no queue wake for the import");
+        assert!(
+            !outcome
+                .events
+                .iter()
+                .any(|event| event.kind == EventKind::RunQueued),
+            "the import starts no Run"
+        );
+        let message_events: Vec<_> = outcome
+            .events
+            .iter()
+            .filter(|event| event.kind == EventKind::MessageAdded)
+            .collect();
+        assert_eq!(message_events.len(), 2, "the User Message and one Card");
+        let card_event = message_events
+            .iter()
+            .find(|event| event.data.get("card").is_some())
+            .expect("the Primary Bot's Card message");
+        assert_eq!(
+            card_event.data["card"]["kind"],
+            neha::record::BOT_TEMPLATE_CARD_KIND
+        );
+        let card_message_id: neha::id::Id =
+            serde_json::from_value(card_event.data["message"].clone()).unwrap();
+        let message = space
+            .plane
+            .store
+            .reader()
+            .message_by_id(card_message_id)
+            .await
+            .unwrap()
+            .expect("the recorded Card message");
+        assert_eq!(message.author, Author::Bot(primary_bot));
+        assert_eq!(message.acting, Some(owner));
+        assert_eq!(message.run, None, "the import Card belongs to no Run");
+        let card = message.card.expect("the recorded Card");
+        assert_eq!(card.kind, neha::record::BOT_TEMPLATE_CARD_KIND);
+        let reference: BotTemplateCardReference =
+            serde_json::from_value(card.input.expect("the Card input")).unwrap();
+        assert_eq!(reference.mode, BotTemplateCardMode::Import);
+        (reference, result.message)
+    }
+
+    /// Asserts the outcome is an ordinary text send that starts one Run and
+    /// stages no Import Card.
+    fn assert_ordinary_send(outcome: &Outcome) {
+        assert_eq!(
+            outcome.result["targets"].as_array().map(Vec::len),
+            Some(1),
+            "the Message starts the ordinary Run"
+        );
+        assert!(
+            outcome
+                .events
+                .iter()
+                .any(|event| event.kind == EventKind::RunQueued),
+            "the ordinary send queues a Run"
+        );
+        assert!(
+            !outcome.events.iter().any(|event| {
+                event.kind == EventKind::MessageAdded && event.data.get("card").is_some()
+            }),
+            "no import Card is staged"
+        );
     }
 
     #[tokio::test]
@@ -2122,6 +2627,391 @@ mod tests {
         );
         // Keep the Primary Bot's chat referenced so the fixture stays honest.
         assert_ne!(primary_chat, scout_chat);
+    }
+
+    #[tokio::test]
+    async fn a_public_template_link_sent_to_the_primary_bot_stages_only_an_import_card() {
+        let (mut space, owner, bot, chat) = primary_fixture().await;
+        let bytes = template_bytes(&["Prefer trains to flights."]);
+        let canonical = neha::template::parse_bot_template(&bytes)
+            .unwrap()
+            .to_canonical_bytes()
+            .unwrap();
+        let server = FakePublicOrigin::serving(bytes).await;
+        enable_public_template_origin(&mut space, &server.origin);
+        let account = account(owner);
+        let context = space.context_in_deployment(DeploymentMode::Standalone);
+        let text = format!("Import this template ({}/t/{TOKEN}).", server.origin);
+        let outcome = send_in_context(
+            &context,
+            &account,
+            "template-url-send",
+            send_arguments(chat, Vec::new(), &text),
+        )
+        .await;
+        let (reference, message) = import_card_reference(&space, &outcome, bot, owner).await;
+        assert_eq!(reference.summary.name, "Trip Scout");
+        assert_eq!(reference.excluded_notes, 0);
+        assert_eq!(reference.excluded_plugins, 0);
+        let digest = neha::blob::digest(&canonical);
+        assert_eq!(reference.file, digest);
+        assert_eq!(reference.size as usize, canonical.len());
+        assert_eq!(
+            space
+                .plane
+                .blobs
+                .get_bot_template(&digest)
+                .await
+                .unwrap()
+                .expect("the canonical template is stored"),
+            canonical
+        );
+        let user_message = space
+            .plane
+            .store
+            .reader()
+            .message_by_id(message)
+            .await
+            .unwrap()
+            .expect("the recorded User Message");
+        assert_eq!(user_message.text, text);
+        assert_eq!(user_message.file, None);
+        assert!(user_message.files.is_empty());
+        assert_eq!(user_message.run, None);
+        assert!(user_message.runs.is_empty());
+        assert_eq!(server.requests(), [format!("/t/{TOKEN}")]);
+    }
+
+    #[tokio::test]
+    async fn a_public_template_link_fetch_does_not_hold_the_send_locks() {
+        let (mut space, owner, bot, chat) = primary_fixture().await;
+        let bytes = template_bytes(&["Prefer trains to flights."]);
+        let canonical = neha::template::parse_bot_template(&bytes)
+            .unwrap()
+            .to_canonical_bytes()
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let requests = Arc::new(Mutex::new(Vec::<String>::new()));
+        let recorded = Arc::clone(&requests);
+        let server = tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut request = Vec::new();
+            let mut buffer = [0_u8; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let Ok(read) = socket.read(&mut buffer).await else {
+                    break;
+                };
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..read]);
+            }
+            let raw = String::from_utf8_lossy(&request);
+            let first = raw.lines().next().unwrap_or("");
+            let path = first.split_whitespace().nth(1).unwrap_or("/");
+            recorded.lock().unwrap().push(path.to_owned());
+            let _ = seen_tx.send(());
+            let _ = release_rx.await;
+            let mut response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.neha.bot-template+json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                bytes.len()
+            )
+            .into_bytes();
+            response.extend_from_slice(&bytes);
+            let _ = socket.write_all(&response).await;
+            let _ = socket.shutdown().await;
+        });
+        let origin = format!("http://{address}");
+        enable_public_template_origin(&mut space, &origin);
+        let account = account(owner);
+        let context = space.context_in_deployment(DeploymentMode::Standalone);
+        let text = format!("Import {origin}/t/{TOKEN}");
+        let first = send_in_context(
+            &context,
+            &account,
+            "slow-template-url",
+            send_arguments(chat, Vec::new(), &text),
+        );
+        let second = async {
+            seen_rx
+                .await
+                .expect("the template fetch reached its origin");
+            let outcome = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                send_in_context(
+                    &context,
+                    &account,
+                    "ordinary-during-fetch",
+                    send_arguments(chat, Vec::new(), "a normal message while fetching"),
+                ),
+            )
+            .await;
+            let _ = release_tx.send(());
+            outcome.expect("the ordinary send completes without waiting for the template fetch")
+        };
+        let (first_outcome, second_outcome) = tokio::join!(first, second);
+        let (reference, _) = import_card_reference(&space, &first_outcome, bot, owner).await;
+        assert_eq!(
+            reference.file,
+            neha::blob::digest(&canonical),
+            "the deferred fetch still stages its Import Card"
+        );
+        assert_ordinary_send(&second_outcome);
+        let recorded = requests.lock().unwrap().clone();
+        assert_eq!(recorded, [format!("/t/{TOKEN}")]);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_space_scoped_public_template_link_must_name_this_space() {
+        let (mut space, owner, bot, chat) = primary_fixture().await;
+        let bytes = template_bytes(&["Prefer trains to flights."]);
+        let server = FakePublicOrigin::serving(bytes).await;
+        let own_space = space.context().space_id.to_owned();
+        enable_public_template_origin(&mut space, &server.origin);
+        let account = account(owner);
+        let context = space.context_in_deployment(DeploymentMode::Standalone);
+        let own_text = format!("Import {}/t/{own_space}/{TOKEN}", server.origin);
+        let outcome = send_in_context(
+            &context,
+            &account,
+            "scoped-own-space",
+            send_arguments(chat, Vec::new(), &own_text),
+        )
+        .await;
+        let (reference, _) = import_card_reference(&space, &outcome, bot, owner).await;
+        assert_eq!(reference.summary.name, "Trip Scout");
+        assert_eq!(server.requests(), [format!("/t/{own_space}/{TOKEN}")]);
+
+        let other_space = neha::id::Id::new();
+        let other_text = format!("Import {}/t/{other_space}/{TOKEN}", server.origin);
+        let outcome = send_in_context(
+            &context,
+            &account,
+            "scoped-other-space",
+            send_arguments(chat, Vec::new(), &other_text),
+        )
+        .await;
+        assert_ordinary_send(&outcome);
+        assert_eq!(
+            server.requests(),
+            [format!("/t/{own_space}/{TOKEN}")],
+            "a link naming another Space is never fetched"
+        );
+    }
+
+    #[tokio::test]
+    async fn public_template_links_outside_the_configured_origin_and_shape_are_ordinary_text() {
+        let (mut space, owner, _bot, chat) = primary_fixture().await;
+        let bytes = template_bytes(&["Prefer trains to flights."]);
+        let server = FakePublicOrigin::serving(bytes).await;
+        let origin = server.origin.clone();
+        enable_public_template_origin(&mut space, &origin);
+        let account = account(owner);
+        let context = space.context_in_deployment(DeploymentMode::Standalone);
+        let other_space = neha::id::Id::new();
+        let cases = [
+            format!("https://other.example/t/{TOKEN}"),
+            format!("{origin}/p/{TOKEN}"),
+            format!("{origin}/t/{TOKEN}/download"),
+            format!("{origin}/t/{other_space}/{TOKEN}"),
+            format!("{origin}/t/{TOKEN}/extra"),
+            format!("{origin}/t/"),
+            "just a message".to_owned(),
+        ];
+        for (index, text) in cases.iter().enumerate() {
+            let outcome = send_in_context(
+                &context,
+                &account,
+                &format!("ignored-public-link-{index}"),
+                send_arguments(chat, Vec::new(), text),
+            )
+            .await;
+            assert_ordinary_send(&outcome);
+        }
+        assert!(
+            server.requests().is_empty(),
+            "an unrecognized link never reaches the origin: {:?}",
+            server.requests()
+        );
+    }
+
+    #[tokio::test]
+    async fn only_the_first_matching_public_template_link_is_fetched() {
+        let (mut space, owner, bot, chat) = primary_fixture().await;
+        let bytes = template_bytes(&["Prefer trains to flights."]);
+        let server = FakePublicOrigin::serving(bytes).await;
+        enable_public_template_origin(&mut space, &server.origin);
+        let account = account(owner);
+        let context = space.context_in_deployment(DeploymentMode::Standalone);
+        let first_link = format!("{}/t/first-token", server.origin);
+        let second_link = format!("{}/t/second-token", server.origin);
+        let text =
+            format!("Try {first_link}, then {second_link}, not https://other.example/t/{TOKEN}");
+        let outcome = send_in_context(
+            &context,
+            &account,
+            "multiple-public-links",
+            send_arguments(chat, Vec::new(), &text),
+        )
+        .await;
+        import_card_reference(&space, &outcome, bot, owner).await;
+        assert_eq!(
+            server.requests(),
+            ["/t/first-token"],
+            "only the first matching URL is fetched"
+        );
+
+        let external_first = format!("https://other.example/t/{TOKEN} then {first_link}");
+        let outcome = send_in_context(
+            &context,
+            &account,
+            "external-then-public-link",
+            send_arguments(chat, Vec::new(), &external_first),
+        )
+        .await;
+        import_card_reference(&space, &outcome, bot, owner).await;
+        assert_eq!(
+            server.requests(),
+            ["/t/first-token", "/t/first-token"],
+            "an external URL is ignored and the first matching link is fetched"
+        );
+    }
+
+    #[tokio::test]
+    async fn unusable_public_template_links_fall_through_to_the_normal_run() {
+        let secret = "ghp_0123456789abcdefghijklmnopqrstuvwxyz";
+        let hard_bytes = template_bytes(&[&format!("Use {secret} for the map API.")]);
+        let hard_canonical = neha::template::parse_bot_template(&hard_bytes)
+            .unwrap()
+            .to_canonical_bytes()
+            .unwrap();
+        let servers = [
+            (
+                "invalid-template-link",
+                FakePublicOrigin::serving(b"not json".to_vec()).await,
+            ),
+            (
+                "hard-blocked-template-link",
+                FakePublicOrigin::serving(hard_bytes).await,
+            ),
+            ("missing-template-link", FakePublicOrigin::status(404).await),
+            ("gone-template-link", FakePublicOrigin::status(410).await),
+            (
+                "unreachable-template-link",
+                FakePublicOrigin::closing().await,
+            ),
+        ];
+        for (fingerprint, server) in servers {
+            let (mut space, owner, _bot, chat) = primary_fixture().await;
+            let origin = server.origin.clone();
+            enable_public_template_origin(&mut space, &origin);
+            let account = account(owner);
+            let context = space.context_in_deployment(DeploymentMode::Standalone);
+            let text = format!("Import {origin}/t/{TOKEN}");
+            let outcome = send_in_context(
+                &context,
+                &account,
+                fingerprint,
+                send_arguments(chat, Vec::new(), &text),
+            )
+            .await;
+            assert_ordinary_send(&outcome);
+            assert_eq!(
+                server.requests(),
+                [format!("/t/{TOKEN}")],
+                "{fingerprint} attempted the fetch once"
+            );
+            let serialized = serde_json::to_string(&outcome.events).unwrap();
+            assert!(
+                !serialized.contains(secret),
+                "{fingerprint} leaked a credential"
+            );
+            if fingerprint == "hard-blocked-template-link" {
+                assert_eq!(
+                    space
+                        .plane
+                        .blobs
+                        .get_bot_template(&neha::blob::digest(&hard_canonical))
+                        .await
+                        .unwrap(),
+                    None,
+                    "hard-blocked bytes are never stored"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_public_template_link_to_another_bot_or_with_an_attachment_is_not_fetched() {
+        let (mut space, owner, primary, primary_chat) = primary_fixture().await;
+        let bytes = template_bytes(&["Prefer trains to flights."]);
+        let server = FakePublicOrigin::serving(bytes).await;
+        enable_public_template_origin(&mut space, &server.origin);
+        let computer = {
+            let state = space.plane.state.read().unwrap();
+            state.bots.get(&primary).unwrap().computer
+        };
+        let scout = neha::id::Id::new();
+        let scout_chat = neha::id::Id::new();
+        space
+            .record(
+                neha::id::Id::new(),
+                "send-secondary-bot",
+                vec![
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": scout,
+                            "owner": owner,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": scout_chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": scout_chat, "owner": owner, "bot": scout}),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        let attachment = add_file(&space, owner, primary_chat, "notes.txt", b"attachment").await;
+        let account = account(owner);
+        let context = space.context_in_deployment(DeploymentMode::Standalone);
+        let url = format!("{}/t/{TOKEN}", server.origin);
+        let text = format!("Import {url}");
+
+        let outcome = send_in_context(
+            &context,
+            &account,
+            "scout-public-link",
+            send_arguments(scout_chat, Vec::new(), &text),
+        )
+        .await;
+        assert_ordinary_send(&outcome);
+
+        let outcome = send_in_context(
+            &context,
+            &account,
+            "primary-attachment-with-link",
+            send_arguments(primary_chat, vec![attachment], &text),
+        )
+        .await;
+        assert_ordinary_send(&outcome);
+        assert!(
+            server.requests().is_empty(),
+            "a link to another Bot or with an attachment is never fetched: {:?}",
+            server.requests()
+        );
     }
 
     #[test]

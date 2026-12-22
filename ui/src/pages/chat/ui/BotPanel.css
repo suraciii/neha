@@ -1356,3 +1356,66 @@
     }
   }
 }
+
+/* The Bot's live public template link: one settings group holding the address,
+   copy control, QR code, publish time, update entry, and the two-step Revoke.
+   The rows stay flat inside the group; nothing nests a second card. */
+@layer pages {
+  .bot-template-link-panel__active,
+  .bot-template-link-panel__revoked {
+    display: grid;
+    gap: var(--gap-item);
+    min-width: 0;
+    padding: var(--sp-4);
+  }
+
+  .bot-template-link-panel__revoked {
+    grid-template-columns: var(--bot-row-mark) minmax(0, 1fr);
+    align-items: start;
+    column-gap: var(--gap-item);
+  }
+
+  .bot-template-link-panel__revoked > .icon:first-child {
+    margin-top: var(--sp-1);
+    color: var(--ink-3);
+  }
+
+  .bot-template-link-panel__head {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--gap-item);
+    min-width: 0;
+  }
+
+  .bot-template-link-panel__head > .icon:first-child {
+    margin-top: var(--sp-1);
+    color: var(--ink-3);
+  }
+
+  .bot-template-link-panel__body {
+    display: grid;
+    gap: var(--gap-item);
+    min-width: 0;
+  }
+
+  .bot-template-link-panel__status {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+
+  .bot-template-link-panel__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gap-cluster);
+  }
+
+  .bot-template-link-panel__revoke {
+    margin-top: 0;
+  }
+
+  .bot-template-link-panel__error {
+    margin: 0;
+  }
+}

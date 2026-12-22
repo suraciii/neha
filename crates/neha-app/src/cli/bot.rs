@@ -187,9 +187,9 @@ pub(super) enum BotCommand {
         #[command(subcommand)]
         command: TemplateCommand,
     },
-    /// Import a Bot from a `.neha-bot` template file.
+    /// Import a Bot from a `.neha-bot` template file or a public template link.
     Import {
-        /// The `.neha-bot` template file to import.
+        /// The `.neha-bot` template file or public template link to import.
         file: String,
         /// The new Bot's name; defaults to the template's name.
         #[arg(long, value_name = "NAME")]

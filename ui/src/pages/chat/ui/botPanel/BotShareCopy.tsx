@@ -5,7 +5,7 @@
 
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
-import { type Bot, type Commands, ProtocolError } from "@/shared/api";
+import { type Bot, type BotTemplateStatusResult, type Commands, ProtocolError } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
 import {
@@ -28,9 +28,16 @@ export interface BotShareCopyProps {
   // survive; only an active pane reads the stored draft.
   active?: boolean;
   onBusyChange?: (busy: boolean) => void;
+  // The owner's shared public link status; absent on a Local or non-serving
+  // Space and for a reader who is not the owner.
+  publicPagesEnabled?: boolean;
+  templateLink?: BotTemplateStatusResult | null;
+  // Re-reads the shared link status after a publish from this review.
+  onPublished?: () => Promise<void> | void;
 }
 
 interface LoadedDraft {
+  file: string;
   template: BotTemplate;
   warnings: TemplateSecretHit[];
 }
@@ -73,7 +80,7 @@ export default function BotShareCopy(props: BotShareCopyProps) {
           setError(t("bot.sendCopy.loadFailed"));
           return;
         }
-        setLoaded({ template, warnings: exported.warnings });
+        setLoaded({ file: exported.file, template, warnings: exported.warnings });
       } catch (reason) {
         if (current !== generation) return;
         if (isMissingDraft(reason)) setMissingDraft(true);
@@ -181,6 +188,10 @@ export default function BotShareCopy(props: BotShareCopyProps) {
           warnings={draft().warnings}
           picture={props.bot.picture ?? null}
           onBusyChange={props.onBusyChange}
+          file={draft().file}
+          publicPagesEnabled={props.publicPagesEnabled}
+          templateLink={props.templateLink}
+          onPublished={props.onPublished}
         />
       )}
     </Show>

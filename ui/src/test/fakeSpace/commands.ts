@@ -25,6 +25,7 @@ import type {
 import { compareSeq } from "@/shared/lib/primitives";
 import { boardTaskCommand } from "./boards";
 import { botsCommand } from "./bots";
+import { botTemplatesCommand } from "./botTemplates";
 import { computersCommand } from "./computers";
 import type { FakeContext } from "./context";
 import {
@@ -436,6 +437,13 @@ export class FakeCommands {
       case "bot_delete":
       case "bot_move":
         return botsCommand(ctx, name, args);
+      case "bot_template_export":
+      case "bot_template_preview":
+      case "bot_template_import":
+      case "bot_template_publish":
+      case "bot_template_status":
+      case "bot_template_revoke":
+        return botTemplatesCommand(ctx, name, args);
       case "rule_add":
       case "rule_remove":
       case "memory_save":
@@ -1321,9 +1329,6 @@ export class FakeCommands {
         // the assignment below fails to compile until the test either handles
         // it or names it explicitly here.
         type UnsupportedCommandName =
-          | "bot_template_export"
-          | "bot_template_preview"
-          | "bot_template_import"
           | "group_threads_list"
           | "group_canvas_save"
           | "space_info"

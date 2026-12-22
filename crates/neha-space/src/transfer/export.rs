@@ -2429,8 +2429,8 @@ mod tests {
         sqlx::query(
             "INSERT INTO bots (bot_id, owner_id, access_json, manage_bots, name, computer_id, \
              chat_id, created, full_access, grants_json, read_grants_json, computer_access_json, \
-             skills_json, mcps_json, response_mode) VALUES \
-             ('bot-1', ?, '{}', 0, 'Neha', 'computer-1', 'chat-1', 100, 0, '{}', '{}', '{}', '[]', '[]', 'smart')",
+             skills_json, mcps_json, response_mode, starter_prompts_json) VALUES \
+             ('bot-1', ?, '{}', 0, 'Neha', 'computer-1', 'chat-1', 100, 0, '{}', '{}', '{}', '[]', '[]', 'smart', '[\"Plan the week\"]')",
         )
         .bind(&owner_id)
         .execute(&mut conn)
@@ -2448,6 +2448,14 @@ mod tests {
         sqlx::query(
             "INSERT INTO page_public_links (page_id, token_hash, enabled_at, seq) \
              VALUES ('page-1', 'public-link-secret-token', 10, 1)",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO bot_template_links \
+             (bot_id, token_hash, published_at, updated_at, revoked_at, seq) \
+             VALUES ('bot-1', 'template-link-secret-token', 10, 10, NULL, 1)",
         )
         .execute(&mut conn)
         .await
@@ -2580,6 +2588,7 @@ mod tests {
             "data/vault_values.jsonl",
             "data/space_secrets.jsonl",
             "data/page_public_links.jsonl",
+            "data/bot_template_links.jsonl",
             "data/space_master_keys.jsonl",
             "data/space_entities.jsonl",
         ] {
@@ -2646,6 +2655,12 @@ mod tests {
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].get("text"), Some(&json!("hello archive")));
         assert!(!messages[0].contains_key("space_id"));
+        let bots = rows_of(&entries, "bots");
+        assert_eq!(bots.len(), 1);
+        assert_eq!(
+            bots[0].get("starter_prompts_json"),
+            Some(&json!("[\"Plan the week\"]"))
+        );
         // No raw secret bytes or hashes appear anywhere in the decompressed entries.
         let mut decoder = GzDecoder::new(bytes.as_slice());
         let mut decompressed = Vec::new();
@@ -2655,6 +2670,7 @@ mod tests {
             "owner-secret",
             "member-secret",
             "public-link-secret-token",
+            "template-link-secret-token",
             "CAFEBABE",
             "DEADBEEF",
             "sealed-1",

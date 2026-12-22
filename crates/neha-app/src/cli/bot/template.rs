@@ -1,23 +1,26 @@
-//! `neha bot template export` and `neha bot import`.
+//! `neha bot template ...` and `neha bot import`.
 
 use std::io::{BufRead, IsTerminal as _, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
-use neha::surface::{BotTemplateExport, BotTemplateImport, BotTemplatePreview, CommandCall};
+use neha::surface::{
+    BotTemplateExport, BotTemplateImport, BotTemplatePreview, BotTemplatePublish,
+    BotTemplateRevoke, BotTemplateStatus, CommandCall,
+};
 use neha::template::{
     MAX_BOT_TEMPLATE_BYTES, TemplateSecretHit, TemplateSecretRule, TemplateSecretSeverity,
 };
 use neha_space::commands::responses::{
     BotTemplateExportResult, BotTemplateImportResult, BotTemplatePluginState,
-    BotTemplatePluginStatus, BotTemplatePreviewResult,
+    BotTemplatePluginStatus, BotTemplatePreviewResult, BotTemplatePublishResult,
+    BotTemplateRevokeResult, BotTemplateStatusResult,
 };
 
 use super::super::resolve::{resolve_bot, resolve_computer};
 use super::super::visible_text;
-use crate::client;
-use crate::client::Credential;
+use crate::client::{self, Credential, SpaceRefusal};
 
 #[derive(Subcommand)]
 pub(in crate::cli) enum TemplateCommand {
@@ -31,6 +34,27 @@ pub(in crate::cli) enum TemplateCommand {
         /// The file to write the template to.
         #[arg(long, value_name = "FILE")]
         out: PathBuf,
+    },
+    /// Publish a Bot's template as a public read-only link.
+    Publish {
+        /// The Bot identifier or exact name.
+        bot: String,
+        /// A local `.neha-bot` template file to publish instead of the newest draft.
+        #[arg(long, value_name = "FILE")]
+        file: Option<PathBuf>,
+    },
+    /// Show a Bot's public template link state.
+    Status {
+        /// The Bot identifier or exact name.
+        bot: String,
+    },
+    /// Revoke a Bot's public template link.
+    Revoke {
+        /// The Bot identifier or exact name.
+        bot: String,
+        /// Revoke without asking for confirmation.
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -46,6 +70,9 @@ pub(super) struct ImportTemplate {
 pub(super) async fn run(credential: &Credential, command: TemplateCommand) -> Result<()> {
     match command {
         TemplateCommand::Export { bot, raw, out } => export(credential, bot, raw, out).await,
+        TemplateCommand::Publish { bot, file } => publish(credential, bot, file).await,
+        TemplateCommand::Status { bot } => status(credential, bot).await,
+        TemplateCommand::Revoke { bot, yes } => revoke(credential, bot, yes).await,
     }
 }
 
@@ -83,7 +110,87 @@ async fn export(credential: &Credential, bot: String, raw: bool, out: PathBuf) -
     Ok(())
 }
 
-/// Imports a `.neha-bot` file as a new Bot after showing what it contains.
+/// Publishes one Bot's newest draft or one local template file as its public
+/// read-only template link.
+async fn publish(credential: &Credential, bot: String, file: Option<PathBuf>) -> Result<()> {
+    let bot = resolve_bot(credential, &bot).await?;
+    let file = match file {
+        Some(path) => {
+            let bytes = read_template_file(&path)?;
+            client::upload_bot_template(credential, &bytes).await?
+        }
+        None => {
+            let exported: BotTemplateExportResult = client::command_typed(
+                credential,
+                CommandCall::BotTemplateExport(BotTemplateExport {
+                    bot,
+                    raw: false,
+                    file: None,
+                }),
+            )
+            .await?;
+            exported.file
+        }
+    };
+    let _published: BotTemplatePublishResult = client::command_typed(
+        credential,
+        CommandCall::BotTemplatePublish(BotTemplatePublish { bot, file }),
+    )
+    .await?;
+    let status: BotTemplateStatusResult = client::command_typed(
+        credential,
+        CommandCall::BotTemplateStatus(BotTemplateStatus { bot }),
+    )
+    .await?;
+    for line in publish_lines(&status) {
+        println!("{line}");
+    }
+
+    Ok(())
+}
+
+/// Shows one Bot's public template link state.
+async fn status(credential: &Credential, bot: String) -> Result<()> {
+    let bot = resolve_bot(credential, &bot).await?;
+    let status: BotTemplateStatusResult = client::command_typed(
+        credential,
+        CommandCall::BotTemplateStatus(BotTemplateStatus { bot }),
+    )
+    .await?;
+    for line in status_lines(&status) {
+        println!("{line}");
+    }
+
+    Ok(())
+}
+
+/// Revokes one Bot's public template link after confirmation.
+async fn revoke(credential: &Credential, bot: String, yes: bool) -> Result<()> {
+    let bot = resolve_bot(credential, &bot).await?;
+    let stdin = std::io::stdin();
+    confirm_template_revoke(
+        bot,
+        yes,
+        stdin.is_terminal(),
+        &mut stdin.lock(),
+        &mut std::io::stdout().lock(),
+    )?;
+    let result: BotTemplateRevokeResult = client::command_typed(
+        credential,
+        CommandCall::BotTemplateRevoke(BotTemplateRevoke { bot }),
+    )
+    .await?;
+    if result.revoked {
+        println!("Revoked the public template link.");
+    } else {
+        println!("No public template link was active.");
+    }
+
+    Ok(())
+}
+
+/// Imports a `.neha-bot` file or public template link as a new Bot after
+/// showing what it contains.
 pub(super) async fn import(credential: &Credential, arguments: ImportTemplate) -> Result<()> {
     let ImportTemplate {
         file,
@@ -91,20 +198,31 @@ pub(super) async fn import(credential: &Credential, arguments: ImportTemplate) -
         computer,
         yes,
     } = arguments;
-    if file.starts_with("http://") || file.starts_with("https://") {
-        bail!(
-            "importing a template from a URL is not supported yet; download the .neha-bot file and pass its path"
-        );
-    }
-    let bytes = read_template_file(Path::new(&file))?;
-    let digest = client::upload_bot_template(credential, &bytes).await?;
-    let preview: BotTemplatePreviewResult = client::command_typed(
-        credential,
-        CommandCall::BotTemplatePreview(BotTemplatePreview {
-            file: digest.clone(),
-        }),
-    )
-    .await?;
+    let from_url = file.starts_with("http://") || file.starts_with("https://");
+    let (digest, preview) = if from_url {
+        let preview: BotTemplatePreviewResult = client::command_typed(
+            credential,
+            CommandCall::BotTemplatePreview(BotTemplatePreview {
+                file: None,
+                url: Some(file.clone()),
+            }),
+        )
+        .await
+        .map_err(url_command_error)?;
+        (preview.file.clone(), preview)
+    } else {
+        let bytes = read_template_file(Path::new(&file))?;
+        let digest = client::upload_bot_template(credential, &bytes).await?;
+        let preview: BotTemplatePreviewResult = client::command_typed(
+            credential,
+            CommandCall::BotTemplatePreview(BotTemplatePreview {
+                file: Some(digest.clone()),
+                url: None,
+            }),
+        )
+        .await?;
+        (digest, preview)
+    };
     let blocked = preview.hard_blocked
         || preview
             .warnings
@@ -146,7 +264,8 @@ pub(super) async fn import(credential: &Credential, arguments: ImportTemplate) -
     let result: BotTemplateImportResult = client::command_typed(
         credential,
         CommandCall::BotTemplateImport(BotTemplateImport {
-            file: digest,
+            file: Some(digest),
+            url: None,
             name,
             computer,
             plugins: None,
@@ -245,6 +364,125 @@ pub(in crate::cli) fn confirm_template_import(
         Ok(())
     } else {
         bail!("Bot import is not confirmed: cancelled")
+    }
+}
+
+/// Asks the caller to confirm revoking a Bot's public template link unless
+/// `--yes` was passed.
+///
+/// A non-terminal stdin without `--yes` refuses instead of silently ending the
+/// link, so a script must opt in explicitly.
+pub(in crate::cli) fn confirm_template_revoke(
+    bot: neha::id::Id,
+    yes: bool,
+    interactive: bool,
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+) -> Result<()> {
+    if yes {
+        return Ok(());
+    }
+    if !interactive {
+        bail!(
+            "Bot template link revocation is not confirmed: stdin is not a terminal; pass --yes to revoke without a prompt"
+        );
+    }
+    write!(
+        output,
+        "Revoke the public template link for Bot {bot}? The link stops working for everyone. [y/N]: "
+    )?;
+    output.flush()?;
+    let mut answer = String::new();
+    if input.read_line(&mut answer)? == 0 {
+        bail!("Bot template link revocation is not confirmed: cancelled");
+    }
+    let answer = answer.trim();
+    if answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes") {
+        Ok(())
+    } else {
+        bail!("Bot template link revocation is not confirmed: cancelled")
+    }
+}
+
+/// Returns the lines `neha bot template status` prints for one answer.
+pub(in crate::cli) fn status_lines(status: &BotTemplateStatusResult) -> Vec<String> {
+    let never_published = status.url.is_none()
+        && status.published_at.is_none()
+        && status.updated_at.is_none()
+        && status.revoked_at.is_none()
+        && status.snapshot.is_none();
+    if never_published {
+        return vec!["Not published.".to_owned()];
+    }
+    let mut lines = Vec::new();
+    if let Some(revoked_at) = &status.revoked_at {
+        lines.push("Revoked.".to_owned());
+        if let Some(published_at) = &status.published_at {
+            lines.push(format!("Published: {published_at}"));
+        }
+        if let Some(updated_at) = &status.updated_at {
+            lines.push(format!("Updated: {updated_at}"));
+        }
+        lines.push(format!("Revoked: {revoked_at}"));
+        return lines;
+    }
+    match &status.url {
+        Some(url) => lines.push(url.clone()),
+        None => lines.push("This deployment does not serve public template links.".to_owned()),
+    }
+    if let Some(published_at) = &status.published_at {
+        lines.push(format!("Published: {published_at}"));
+    }
+    if let Some(updated_at) = &status.updated_at {
+        lines.push(format!("Updated: {updated_at}"));
+    }
+    if let Some(snapshot) = &status.snapshot {
+        lines.push(format!("Snapshot: {snapshot}"));
+    }
+    lines
+}
+
+/// Returns the lines `neha bot template publish` prints after publication.
+pub(in crate::cli) fn publish_lines(status: &BotTemplateStatusResult) -> Vec<String> {
+    let mut lines = Vec::new();
+    match &status.url {
+        Some(url) => lines.push(format!("Published the public template link: {url}")),
+        None => lines
+            .push("Published the template, but this deployment serves no public link.".to_owned()),
+    }
+    if let Some(published_at) = &status.published_at {
+        lines.push(format!("Published: {published_at}"));
+    }
+    if let Some(updated_at) = &status.updated_at {
+        lines.push(format!("Updated: {updated_at}"));
+    }
+    lines
+}
+
+/// Maps one URL-mode command refusal to the CLI's stable sentence.
+///
+/// A gone link names its unavailability; a template that is invalid or carries
+/// hard-blocked credentials keeps the Space's masked template message; every
+/// other invalid-argument refusal names the generic fetch failure so the
+/// caller knows to download the `.neha-bot` file instead.
+fn url_command_error(error: anyhow::Error) -> anyhow::Error {
+    let Some(refusal) = error.downcast_ref::<SpaceRefusal>() else {
+        return error;
+    };
+    match refusal.code.as_str() {
+        "not_found" => anyhow::anyhow!("This template link is no longer available."),
+        "invalid_argument"
+            if refusal
+                .message
+                .starts_with("the template carries credentials at ")
+                || refusal.message.starts_with("the template is not valid: ") =>
+        {
+            anyhow::anyhow!("{}", refusal.message)
+        }
+        "invalid_argument" => anyhow::anyhow!(
+            "This link cannot be fetched from this Space. Open it in a browser, download the .neha-bot file, and upload it here instead."
+        ),
+        _ => error,
     }
 }
 
@@ -640,6 +878,177 @@ mod tests {
             read_template_file(&out).unwrap(),
             b"replacement",
             "a normal template file is read as is"
+        );
+    }
+
+    fn status_fixture(extra: Value) -> BotTemplateStatusResult {
+        let mut base = json!({"bot": neha::id::Id::new()});
+        if let (Value::Object(base), Value::Object(extra)) = (&mut base, extra) {
+            for (key, value) in extra {
+                base.insert(key, value);
+            }
+        }
+        fixture(base)
+    }
+
+    #[test]
+    fn status_lines_report_never_published_active_and_revoked_links() {
+        let never = status_fixture(json!({}));
+        assert_eq!(status_lines(&never), ["Not published."]);
+
+        let active = status_fixture(json!({
+            "url": "https://pages.example.com/t/token",
+            "published_at": "2026-12-22T10:00:01Z",
+            "updated_at": "2026-12-22T10:05:02Z",
+            "snapshot": "a".repeat(64),
+        }));
+        let lines = status_lines(&active);
+        assert_eq!(lines[0], "https://pages.example.com/t/token");
+        assert!(
+            lines
+                .iter()
+                .any(|line| line == &format!("Published: {}", active.published_at.unwrap())),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line == &format!("Updated: {}", active.updated_at.unwrap())),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line == &format!("Snapshot: {}", "a".repeat(64))),
+            "{lines:?}"
+        );
+
+        let unserved = status_fixture(json!({
+            "published_at": "2026-12-22T10:00:01Z",
+            "updated_at": "2026-12-22T10:05:02Z",
+        }));
+        let lines = status_lines(&unserved);
+        assert_eq!(
+            lines[0],
+            "This deployment does not serve public template links."
+        );
+        assert!(lines.iter().any(|line| line.starts_with("Published: ")));
+        assert!(lines.iter().any(|line| line.starts_with("Updated: ")));
+        assert!(!lines.iter().any(|line| line.starts_with("Snapshot: ")));
+
+        let revoked = status_fixture(json!({
+            "published_at": "2026-12-22T10:00:01Z",
+            "updated_at": "2026-12-22T10:05:02Z",
+            "revoked_at": "2026-12-22T10:06:03Z",
+        }));
+        let lines = status_lines(&revoked);
+        assert_eq!(lines[0], "Revoked.");
+        assert!(lines.iter().any(|line| line.starts_with("Published: ")));
+        assert!(lines.iter().any(|line| line.starts_with("Updated: ")));
+        assert!(lines.iter().any(|line| line.starts_with("Revoked: ")));
+        assert!(!lines.iter().any(|line| line.contains("/t/")));
+    }
+
+    #[test]
+    fn publish_lines_name_the_link_or_the_unserved_deployment() {
+        let active = status_fixture(json!({
+            "url": "https://pages.example.com/t/token",
+            "published_at": "2026-12-22T10:00:01Z",
+            "updated_at": "2026-12-22T10:05:02Z",
+        }));
+        let lines = publish_lines(&active);
+        assert!(
+            lines[0].contains("https://pages.example.com/t/token"),
+            "{lines:?}"
+        );
+        assert!(lines.iter().any(|line| line.starts_with("Published: ")));
+        assert!(lines.iter().any(|line| line.starts_with("Updated: ")));
+
+        let unserved = status_fixture(json!({
+            "published_at": "2026-12-22T10:00:01Z",
+            "updated_at": "2026-12-22T10:05:02Z",
+        }));
+        let lines = publish_lines(&unserved);
+        assert!(lines[0].contains("serves no public link"), "{lines:?}");
+        assert!(lines.iter().any(|line| line.starts_with("Published: ")));
+    }
+
+    #[test]
+    fn confirm_template_revoke_requires_yes_unless_confirmed() {
+        let bot = neha::id::Id::new();
+        let mut output = Vec::new();
+        confirm_template_revoke(bot, true, false, &mut "n\n".as_bytes(), &mut output).unwrap();
+        assert!(output.is_empty(), "--yes asks no question");
+
+        let error = confirm_template_revoke(bot, false, false, &mut "y\n".as_bytes(), &mut output)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("--yes"), "{error}");
+
+        output.clear();
+        for answer in ["y\n", "YES\n"] {
+            confirm_template_revoke(bot, false, true, &mut answer.as_bytes(), &mut output).unwrap();
+        }
+        let prompt = String::from_utf8(output).unwrap();
+        assert!(
+            prompt.contains(&format!("Revoke the public template link for Bot {bot}?")),
+            "{prompt}"
+        );
+        assert!(prompt.contains("stops working for everyone"), "{prompt}");
+        for answer in ["n\n", "\n", ""] {
+            assert!(
+                confirm_template_revoke(bot, false, true, &mut answer.as_bytes(), &mut Vec::new(),)
+                    .is_err(),
+                "a declined or closed confirmation must not revoke"
+            );
+        }
+    }
+
+    #[test]
+    fn url_command_errors_map_to_the_two_fixed_url_sentences() {
+        let refusal = |code: &str, message: &str| {
+            anyhow::Error::new(SpaceRefusal {
+                code: code.to_owned(),
+                message: message.to_owned(),
+            })
+        };
+        let unreachable = "This link cannot be fetched from this Space. Open it in a browser, download the .neha-bot file, and upload it here instead.";
+
+        assert_eq!(
+            url_command_error(refusal("not_found", "no such template file")).to_string(),
+            "This template link is no longer available."
+        );
+        assert_eq!(
+            url_command_error(refusal("invalid_argument", unreachable)).to_string(),
+            unreachable
+        );
+        assert_eq!(
+            url_command_error(refusal("invalid_argument", "some other refusal")).to_string(),
+            unreachable
+        );
+        assert_eq!(
+            url_command_error(refusal(
+                "invalid_argument",
+                "the template is not valid: bad format"
+            ))
+            .to_string(),
+            "the template is not valid: bad format"
+        );
+        assert_eq!(
+            url_command_error(refusal(
+                "invalid_argument",
+                "the template carries credentials at guidelines[0]"
+            ))
+            .to_string(),
+            "the template carries credentials at guidelines[0]"
+        );
+        assert_eq!(
+            url_command_error(refusal("forbidden", "not your Bot")).to_string(),
+            "the Space refused (forbidden): not your Bot"
+        );
+        assert_eq!(
+            url_command_error(anyhow::anyhow!("the Space could not be reached")).to_string(),
+            "the Space could not be reached"
         );
     }
 }

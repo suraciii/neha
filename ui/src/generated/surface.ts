@@ -192,8 +192,18 @@ file?: string | null, };
 export type BotTemplateImport = {
 /**
  * The digest of the stored `.neha-bot` template to import.
+ *
+ * Exactly one of `file` or `url` must name a non-empty value; the
+ * command refuses both absent, both set, or an empty value.
  */
-file: string,
+file?: string | null,
+/**
+ * The public template link to fetch before importing.
+ *
+ * Exactly one of `file` or `url` must name a non-empty value; the
+ * command refuses both absent, both set, or an empty value.
+ */
+url?: string | null,
 /**
  * The name for the new Bot; absent uses the template's own name.
  */
@@ -217,8 +227,53 @@ plugins?: Array<string> | null, };
 export type BotTemplatePreview = {
 /**
  * The digest of the stored `.neha-bot` template to preview.
+ *
+ * Exactly one of `file` or `url` must name a non-empty value; the
+ * command refuses both absent, both set, or an empty value.
+ */
+file?: string | null,
+/**
+ * The public template link to fetch before previewing.
+ *
+ * Exactly one of `file` or `url` must name a non-empty value; the
+ * command refuses both absent, both set, or an empty value.
+ */
+url?: string | null, };
+
+/**
+ * The parameters of `bot_template_publish`.
+ *
+ * The caller names one owned Bot and the stored canonical template to serve
+ * as its public snapshot. The link's URL is read back through
+ * `bot_template_status`; the published command result never carries it.
+ */
+export type BotTemplatePublish = {
+/**
+ * The Bot whose public template link is published.
+ */
+bot: string,
+/**
+ * The lowercase hex SHA-256 digest of the stored canonical template.
  */
 file: string, };
+
+/**
+ * The parameters of `bot_template_revoke`.
+ */
+export type BotTemplateRevoke = {
+/**
+ * The Bot whose public template link is revoked.
+ */
+bot: string, };
+
+/**
+ * The parameters of `bot_template_status`.
+ */
+export type BotTemplateStatus = {
+/**
+ * The Bot whose public template link is read.
+ */
+bot: string, };
 
 /**
  * The parameters of `bot_update`.
@@ -610,7 +665,7 @@ computer: string, } } | { "name": "bot_list" } | { "name": "bot_show", "args": {
 /**
  * The Bot.
  */
-bot: string, } } | { "name": "bot_template_export", "args": BotTemplateExport } | { "name": "bot_template_preview", "args": BotTemplatePreview } | { "name": "bot_template_import", "args": BotTemplateImport } | { "name": "chat_list" } | { "name": "conversation_list" } | { "name": "group_create", "args": GroupCreate } | { "name": "group_update", "args": GroupUpdate } | { "name": "group_list" } | { "name": "group_show", "args": {
+bot: string, } } | { "name": "bot_template_export", "args": BotTemplateExport } | { "name": "bot_template_preview", "args": BotTemplatePreview } | { "name": "bot_template_import", "args": BotTemplateImport } | { "name": "bot_template_publish", "args": BotTemplatePublish } | { "name": "bot_template_status", "args": BotTemplateStatus } | { "name": "bot_template_revoke", "args": BotTemplateRevoke } | { "name": "chat_list" } | { "name": "conversation_list" } | { "name": "group_create", "args": GroupCreate } | { "name": "group_update", "args": GroupUpdate } | { "name": "group_list" } | { "name": "group_show", "args": {
 /**
  * The Group.
  */

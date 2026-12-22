@@ -91,6 +91,15 @@
     margin-top: var(--sp-1);
   }
 
+  /* The published link sits directly on the card: the address, copy control,
+     QR code, and publish time share the template's own paper, never a nested
+     card. */
+  .bot-template-card__link {
+    min-width: 0;
+    padding-top: var(--gap-item);
+    border-top: 1px solid var(--line-soft);
+  }
+
   .bot-template-card__actions {
     display: flex;
     flex-wrap: wrap;
@@ -103,18 +112,22 @@
     width: 100%;
   }
 
-  /* A replaced draft stays readable but steps back: no main action and quieter
-     ink than the draft that took its place. */
-  .bot-template-card--replaced .bot-template-card__name {
+  /* A replaced draft and a revoked link stay readable but step back: no main
+     action and quieter ink than the draft that took their place. */
+  .bot-template-card--replaced .bot-template-card__name,
+  .bot-template-card--revoked .bot-template-card__name {
     color: var(--ink-3);
   }
 
-  .bot-template-card--replaced .bot-template-card__description {
+  .bot-template-card--replaced .bot-template-card__description,
+  .bot-template-card--revoked .bot-template-card__description {
     color: var(--ink-3);
   }
 
   .bot-template-card--replaced .bot-template-card__summary,
-  .bot-template-card--replaced .bot-template-card__excluded {
+  .bot-template-card--replaced .bot-template-card__excluded,
+  .bot-template-card--revoked .bot-template-card__summary,
+  .bot-template-card--revoked .bot-template-card__excluded {
     color: var(--ink-4);
   }
 

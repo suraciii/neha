@@ -1569,6 +1569,16 @@ fn remaining_event_kinds_have_representative_successful_delta_paths() {
         serde_json::json!({"page": page, "token_hash": "ab".repeat(32)}),
     );
     push(
+        EventKind::BotTemplateLinkPublished,
+        Author::User(owner),
+        serde_json::json!({"bot": bot, "token_hash": "ab".repeat(32)}),
+    );
+    push(
+        EventKind::BotTemplateLinkRevoked,
+        Author::User(owner),
+        serde_json::json!({"bot": bot}),
+    );
+    push(
         EventKind::PageArchived,
         Author::User(owner),
         serde_json::json!({

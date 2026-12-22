@@ -1,26 +1,38 @@
 import { Show } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
-import type { Card } from "@/shared/api";
+import type { BotTemplateStatusResult, Card } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
 import { CardPlaceholder } from "@/shared/ui/CardPlaceholder";
 import Icon from "@/shared/ui/Icon";
 import {
+  type BotTemplateCardAction,
   type BotTemplateCardReference,
+  type BotTemplateCardStatus,
   botTemplateCardReference,
   templateContents,
+  templateLinkIsActive,
 } from "../../model/botTemplate";
+import BotTemplateLink from "../BotTemplateLink";
 import "./BotTemplateCard.css";
 
-// Draft: the newest draft in the Chat, reviewed before saving. Replaced: an
-// older draft a newer one superseded, shown quiet with only View details.
-// Import: the confirmation card the Primary Bot offers for an uploaded file.
-export type BotTemplateCardStatus = "draft" | "replaced" | "import";
+// Draft: the newest draft in the Chat, reviewed before saving or publishing.
+// Replaced: an older draft a newer one superseded, shown quiet with only View
+// details. Import: the confirmation card the Primary Bot offers for an
+// uploaded file. Published: the live link matches this draft's snapshot.
+// Revoked: the Bot's link was revoked and stays quiet until the owner
+// publishes again.
+export type { BotTemplateCardAction, BotTemplateCardStatus };
 
 export interface BotTemplateCardProps {
   card: Card;
   status: BotTemplateCardStatus;
+  // A hosted draft with an active link for another snapshot updates the link
+  // from its review; every other draft keeps the upstream review action.
+  action?: BotTemplateCardAction;
+  // The Bot's link status; a published Card reads its address, QR, and time.
+  templateLink?: BotTemplateStatusResult | null;
   onViewDetails?: (reference: BotTemplateCardReference) => void;
 }
 
@@ -30,6 +42,13 @@ export interface BotTemplateCardProps {
 // reads the full template and owns the review, save, or import.
 export default function BotTemplateCard(props: BotTemplateCardProps) {
   const reference = () => botTemplateCardReference(props.card);
+  const action = (): BotTemplateCardAction => props.action ?? "download";
+  const publishedLink = () => {
+    if (props.status !== "published") return null;
+    const link = props.templateLink;
+    if (link == null || link.url == null || !templateLinkIsActive(link)) return null;
+    return link;
+  };
 
   function excludedLine(): string {
     const value = reference();
@@ -44,6 +63,8 @@ export default function BotTemplateCard(props: BotTemplateCardProps) {
 
   function statusLabel(): string {
     if (props.status === "replaced") return t("bot.template.card.replaced");
+    if (props.status === "published") return t("bot.template.card.published");
+    if (props.status === "revoked") return t("bot.template.card.revoked");
     return t("bot.template.card.template");
   }
 
@@ -63,6 +84,7 @@ export default function BotTemplateCard(props: BotTemplateCardProps) {
           class={`bot-template-card bot-template-card--${props.status}`}
           data-bot-template-card={props.status}
           data-template-mode={parsed().mode}
+          data-template-action={props.status === "draft" ? action() : undefined}
           aria-label={t("bot.template.card.aria", { name: parsed().summary.name })}
         >
           <header class="bot-template-card__head">
@@ -71,7 +93,13 @@ export default function BotTemplateCard(props: BotTemplateCardProps) {
               <div class="bot-template-card__title-row">
                 <h3 class="bot-template-card__name">{parsed().summary.name}</h3>
                 <Show when={props.status !== "draft"}>
-                  <Badge tone={props.status === "replaced" ? "subtle" : "accent"}>
+                  <Badge
+                    tone={
+                      props.status === "replaced" || props.status === "revoked"
+                        ? "subtle"
+                        : "accent"
+                    }
+                  >
                     {statusLabel()}
                   </Badge>
                 </Show>
@@ -81,6 +109,14 @@ export default function BotTemplateCard(props: BotTemplateCardProps) {
               </Show>
             </div>
           </header>
+
+          <Show when={publishedLink()}>
+            {(link) => (
+              <section class="bot-template-card__link" data-template-link="active">
+                <BotTemplateLink url={link().url ?? ""} publishedAt={link().published_at} />
+              </section>
+            )}
+          </Show>
 
           <p class="bot-template-card__summary">{templateContents(parsed().summary, true)}</p>
           <p class="bot-template-card__excluded">{excludedLine()}</p>
@@ -112,17 +148,24 @@ export default function BotTemplateCard(props: BotTemplateCardProps) {
 
           <div class="bot-template-card__actions">
             <Show
-              when={props.status === "replaced"}
+              when={
+                props.status === "replaced" ||
+                props.status === "published" ||
+                props.status === "revoked"
+              }
               fallback={
                 <Button
                   variant="primary"
                   size="sm"
                   class="bot-template-card__review"
+                  icon={props.status === "draft" && action() === "update" ? "link" : undefined}
                   onClick={() => props.onViewDetails?.(parsed())}
                 >
                   {props.status === "import"
                     ? t("bot.template.card.import")
-                    : reviewLabel(parsed())}
+                    : action() === "update"
+                      ? t("bot.template.card.updateLink")
+                      : reviewLabel(parsed())}
                 </Button>
               }
             >

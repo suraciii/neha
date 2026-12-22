@@ -132,6 +132,30 @@
     margin: 0;
   }
 
+  .bot-share-copy__link {
+    display: grid;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    padding-bottom: var(--gap-item);
+    border-bottom: 1px solid var(--line-soft);
+  }
+
+  .bot-share-copy__link-title {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    font-weight: 600;
+    line-height: 1.35;
+  }
+
+  .bot-share-copy__link-status {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: 1.45;
+  }
+
   .bot-share-copy__done {
     display: flex;
     align-items: flex-start;

@@ -1181,6 +1181,8 @@ mod tests {
             EventKind::BotRenamed,
             EventKind::BotAccessChanged,
             EventKind::BotDeleted,
+            EventKind::BotTemplateLinkPublished,
+            EventKind::BotTemplateLinkRevoked,
             EventKind::ComputerCreated,
             EventKind::ComputerUpdated,
             EventKind::ComputerRenamed,

@@ -9,6 +9,7 @@ import {
   type BotTemplateCardReference,
   botTemplateCardReference,
   canShareTemplateNow,
+  latestDraftTemplateIsPublished,
 } from "../model/botTemplate";
 import { computerCanControl } from "../model/computer";
 import { primaryBotChatId } from "../model/digest";
@@ -188,14 +189,24 @@ export default function ChatPage(props: ChatPageProps) {
           !chat.conversationLoaded
         )
           return;
+        const messages = chat.messages;
+        // A newest draft that is already the live public snapshot does not
+        // block a fresh curation: the owner is updating the same link. Every
+        // unpublished, revoked, or out-of-date draft keeps the PR1 guard.
+        const draftPublished = latestDraftTemplateIsPublished({
+          messages,
+          publicPagesEnabled: props.shell.publicPagesEnabled(),
+          link: props.shell.templateLinks.statusOf(request.bot),
+        });
         if (
           chat.draftQuotes[request.chat]?.quote ||
           !canShareTemplateNow({
             draft: chat.drafts[request.chat] ?? "",
             busy: busyChat(),
-            hasDraftCard: chat.messages.some(
-              (message) => botTemplateCardReference(message.card)?.mode === "draft",
-            ),
+            hasDraftCard:
+              messages.some(
+                (message) => botTemplateCardReference(message.card)?.mode === "draft",
+              ) && !draftPublished,
           })
         ) {
           setTemplateHintChat(request.chat);
@@ -715,6 +726,7 @@ export default function ChatPage(props: ChatPageProps) {
                 onOpenTemplateCard={(reference, botId) =>
                   setTemplateDrawer({ reference, bot: botId })
                 }
+                templateLinkOf={props.shell.templateLinks.statusOf}
                 templateShareHint={
                   templateHintChat() === pane.id ? t("bot.template.shareBlocked") : null
                 }
@@ -1046,6 +1058,9 @@ export default function ChatPage(props: ChatPageProps) {
             bot={open().bot}
             commands={commands}
             computers={chat.computers}
+            publicPagesEnabled={props.shell.publicPagesEnabled()}
+            templateLink={props.shell.templateLinks.statusOf(open().bot) ?? null}
+            onPublished={() => props.shell.templateLinks.refresh(open().bot)}
             onClose={() => setTemplateDrawer(null)}
             onImported={(result) => {
               setTemplateDrawer(null);

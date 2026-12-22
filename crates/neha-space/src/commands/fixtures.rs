@@ -873,6 +873,7 @@ pub(crate) fn bot_view() -> BotView {
         manage_bots: false,
         name: "Scout".to_owned(),
         description: None,
+        starter_prompts: Vec::new(),
         instructions: None,
         computer: Id::new(),
         chat: Id::new(),

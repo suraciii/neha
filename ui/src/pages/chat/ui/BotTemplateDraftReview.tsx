@@ -6,7 +6,7 @@
 
 import { createEffect, createSignal, createUniqueId, onCleanup, Show, untrack } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
-import type { BotPicture, Commands } from "@/shared/api";
+import type { BotPicture, BotTemplateStatusResult, Commands } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
@@ -17,6 +17,7 @@ import IconButton from "@/shared/ui/IconButton";
 import {
   type BotTemplate,
   botTemplateExport,
+  botTemplatePublish,
   buildEditedBotTemplate,
   downloadBotTemplateBytes,
   hardTemplateWarnings,
@@ -28,6 +29,8 @@ import {
   type TemplateSecretHit,
   templateContents,
   templateErrorText,
+  templateLinkIsActive,
+  templateLinkIsRevoked,
   uploadBotTemplateBytes,
 } from "../model/botTemplate";
 import {
@@ -37,6 +40,7 @@ import {
   BotTemplateSections,
   BotTemplateWarnings,
 } from "./BotTemplateDetails";
+import BotTemplateLink from "./BotTemplateLink";
 import "./BotTemplateDraftReview.css";
 
 export interface BotTemplateDraftReviewProps {
@@ -50,6 +54,18 @@ export interface BotTemplateDraftReviewProps {
   instructionsOnly?: boolean;
   onBusyChange?: (busy: boolean) => void;
   onSaved?: (fileName: string) => void;
+  // The stored digest this review edits. The shared link status compares it
+  // with the live snapshot to tell Published, Publish, and Update link apart.
+  file?: string;
+  // Whether this deployment serves public template links. A Local or
+  // non-serving Space keeps only the offline save action.
+  publicPagesEnabled?: boolean;
+  // The owner's shared link status for this Bot; null when it is not loaded
+  // or this reader is not the owner.
+  templateLink?: BotTemplateStatusResult | null;
+  // Re-reads the shared link status after a publish, so the card, the panel,
+  // and this review show the live link together.
+  onPublished?: () => Promise<void> | void;
 }
 
 function toggleKey<T>(current: ReadonlySet<T>, key: T, checked: boolean): ReadonlySet<T> {
@@ -76,6 +92,10 @@ function DraftCopyReview(props: {
   instructionsOnly?: boolean;
   onBusyChange?: (busy: boolean) => void;
   onSaved?: (fileName: string) => void;
+  file?: string;
+  publicPagesEnabled?: boolean;
+  templateLink?: BotTemplateStatusResult | null;
+  onPublished?: () => Promise<void> | void;
 }) {
   const initial = untrack(() => ({
     source: props.source,
@@ -96,8 +116,10 @@ function DraftCopyReview(props: {
   const [revision, setRevision] = createSignal(0);
   const [confirmed, setConfirmed] = createSignal(false);
   const [working, setWorking] = createSignal(false);
+  const [publishing, setPublishing] = createSignal(false);
   const [actionError, setActionError] = createSignal<string | null>(null);
   const [savedName, setSavedName] = createSignal<string | null>(null);
+  const [publishedDigest, setPublishedDigest] = createSignal<string | null>(null);
   const nameId = createUniqueId();
   const descriptionId = createUniqueId();
   const editId = createUniqueId();
@@ -130,11 +152,37 @@ function DraftCopyReview(props: {
     setConfirmed(false);
     setActionError(null);
     setSavedName(null);
+    setPublishedDigest(null);
     setWarnings([]);
   }
 
   const canSave = () =>
     !working() && !hardBlocked() && !nameMissing() && (softWarnings().length === 0 || confirmed());
+
+  const link = () => props.templateLink ?? null;
+  const linkLoaded = () => props.publicPagesEnabled === true && link() !== null;
+  const activeLink = () => {
+    const current = link();
+    return linkLoaded() && current !== null && templateLinkIsActive(current) ? current : null;
+  };
+  const revokedLink = () => {
+    const current = link();
+    return linkLoaded() && current !== null && templateLinkIsRevoked(current) ? current : null;
+  };
+  // The live snapshot already serves this review's file (or the file this
+  // review just published): no publish action is offered.
+  const publishedForDraft = () => {
+    const current = activeLink();
+    if (current === null) return false;
+    const digest = publishedDigest();
+    return (
+      (props.file !== undefined && current.snapshot === props.file) ||
+      (digest !== null && current.snapshot === digest)
+    );
+  };
+  // A draft with no live snapshot matching it offers Publish when no link is
+  // active, and Update link when an active link serves a different snapshot.
+  const showPublish = () => linkLoaded() && !publishedForDraft();
 
   // Skill scripts are included only while their skill stays checked.
   const scripts = () =>
@@ -164,11 +212,21 @@ function DraftCopyReview(props: {
   };
 
   async function save(): Promise<void> {
+    await runAction("save");
+  }
+
+  async function publish(): Promise<void> {
+    await runAction("publish");
+  }
+
+  async function runAction(kind: "save" | "publish"): Promise<void> {
     if (!canSave() || working()) return;
+    if (kind === "publish" && !showPublish()) return;
     const attemptRevision = revision();
     const command = props.commands;
     const bot = props.bot;
     const onSaved = props.onSaved;
+    const onPublished = props.onPublished;
     const edited = buildEditedBotTemplate(source, {
       name: name(),
       description: description(),
@@ -177,6 +235,7 @@ function DraftCopyReview(props: {
       excludedPlugins: excludedPlugins(),
     });
     setWorking(true);
+    if (kind === "publish") setPublishing(true);
     setActionError(null);
     setSavedName(null);
     try {
@@ -198,6 +257,16 @@ function DraftCopyReview(props: {
         // nothing downloads on this press.
         return;
       }
+      if (kind === "publish") {
+        // The Space stores the canonical file and publishes it as this Bot's
+        // snapshot. The answer names no URL: read the shared status again so
+        // the card, the panel, and this review show the live link together.
+        await botTemplatePublish(command, { bot, file: exported.file });
+        await onPublished?.();
+        if (disposed || attemptRevision !== revision()) return;
+        setPublishedDigest(exported.file);
+        return;
+      }
       const bytes = await downloadBotTemplateBytes(exported.file);
       if (disposed || attemptRevision !== revision()) return;
       saveBotTemplateFile(exported.file_name, bytes);
@@ -207,6 +276,7 @@ function DraftCopyReview(props: {
       if (disposed || attemptRevision !== revision()) return;
       setActionError(templateErrorText(reason));
     } finally {
+      setPublishing(false);
       setWorking(false);
     }
   }
@@ -214,6 +284,33 @@ function DraftCopyReview(props: {
   return (
     <>
       <div class="dialog__body bot-share-copy__body" data-bot-copy data-bot-copy-review="ready">
+        <Show when={linkLoaded()}>
+          <Show when={activeLink()}>
+            {(current) => (
+              <section class="bot-share-copy__link" data-template-link="active">
+                <h3 class="bot-share-copy__link-title">{t("bot.template.link.title")}</h3>
+                <BotTemplateLink url={current().url ?? ""} publishedAt={current().published_at} />
+              </section>
+            )}
+          </Show>
+          <Show when={revokedLink()}>
+            <section
+              class="bot-share-copy__link bot-share-copy__link--revoked"
+              data-template-link="revoked"
+            >
+              <h3 class="bot-share-copy__link-title">{t("bot.template.link.title")}</h3>
+              <p class="bot-share-copy__link-status">{t("bot.template.link.revoked")}</p>
+              <p class="bot-share-copy__hint">{t("bot.template.link.revokedHint")}</p>
+            </section>
+          </Show>
+          <Show when={showPublish()}>
+            <p class="bot-share-copy__hint" data-template-publish-hint>
+              {activeLink() !== null
+                ? t("bot.template.drawer.updateHint")
+                : t("bot.template.drawer.publishHint")}
+            </p>
+          </Show>
+        </Show>
         <div class="bot-share-copy__identity">
           <BotAvatar name={shownName()} picture={picture()} size="lg" />
           <div class="bot-share-copy__who">
@@ -352,13 +449,39 @@ function DraftCopyReview(props: {
             </p>
           )}
         </Show>
+        <Show when={publishedDigest() !== null && activeLink() !== null}>
+          <p class="bot-share-copy__done" role="status" data-template-published>
+            <Icon name="check" size="sm" />
+            <span>{t("bot.template.drawer.published")}</span>
+          </p>
+        </Show>
         <p class="bot-share-copy__scope">
           <Icon name="file" size="sm" />
           <span>{t("bot.sendCopy.irreversible")}</span>
         </p>
+        <Show when={showPublish()}>
+          <Button
+            class="bot-share-copy__save"
+            variant="primary"
+            wide
+            icon="link"
+            loading={publishing()}
+            disabled={!canSave()}
+            data-template-publish
+            onClick={() => void publish()}
+          >
+            {publishing()
+              ? activeLink() !== null
+                ? t("bot.template.drawer.updating")
+                : t("bot.template.drawer.publishing")
+              : activeLink() !== null
+                ? t("bot.template.card.updateLink")
+                : t("bot.template.card.publish")}
+          </Button>
+        </Show>
         <Button
           class="bot-share-copy__save"
-          variant="primary"
+          variant={showPublish() ? "quiet" : "primary"}
           wide
           icon="download"
           loading={working()}
@@ -366,7 +489,7 @@ function DraftCopyReview(props: {
           data-bot-copy-save
           onClick={() => void save()}
         >
-          {working() ? t("bot.sendCopy.saving") : t("bot.sendCopy.save")}
+          {working() && !publishing() ? t("bot.sendCopy.saving") : t("bot.sendCopy.save")}
         </Button>
       </footer>
     </>
@@ -391,6 +514,10 @@ export default function BotTemplateDraftReview(props: BotTemplateDraftReviewProp
           instructionsOnly={props.instructionsOnly}
           onBusyChange={props.onBusyChange}
           onSaved={props.onSaved}
+          file={props.file}
+          publicPagesEnabled={props.publicPagesEnabled}
+          templateLink={props.templateLink}
+          onPublished={props.onPublished}
         />
       )}
     </Show>

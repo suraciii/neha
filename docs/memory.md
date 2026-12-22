@@ -142,5 +142,6 @@ To teach the Bot a lasting Guideline, ask it in a Chat to remember it. To let an
 ## Limits
 
 - Memory has no on or off switch.
+- [Bot templates](bot-templates.md) carry the Bot's instructions, `owner` Guidelines that still apply, Skills, and recommended Plugins, and no `note`, `user`, or `group` entry, chat history, Files, Pages, Vault entries, or authority. A Local Space shares a template offline as a `.neha-bot` file; a Hosted Space can also publish it as a public Bot template link, and importing one never grants authority or runs scripts.
 - When you [send a copy](users.md#send-a-copy), review the selected `owner` Guidelines and instructions. The template excludes `note`, `user`, and `group` entries.
 - Deleting a Bot takes its Chats, its memory, and its settings with it. Group Messages stay with a deleted-name marker.

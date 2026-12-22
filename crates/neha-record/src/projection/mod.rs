@@ -25,6 +25,7 @@ use std::collections::{BTreeMap, HashMap};
 use neha::id::Id;
 use neha::record::{Event, EventData, EventKind};
 use neha::seq::Seq;
+use neha::time::Timestamp;
 use serde::Serialize;
 use serde_json::Value;
 use thiserror::Error;
@@ -83,6 +84,7 @@ pub enum ProjectionTable {
     Pages,
     PageVersions,
     PagePublicLinks,
+    BotTemplateLinks,
     Runs,
     Actions,
     Approvals,
@@ -127,13 +129,14 @@ pub enum ProjectionTable {
 }
 
 impl ProjectionTable {
-    pub const ALL: [Self; 47] = [
+    pub const ALL: [Self; 48] = [
         Self::Messages,
         Self::Files,
         Self::FileScopes,
         Self::Pages,
         Self::PageVersions,
         Self::PagePublicLinks,
+        Self::BotTemplateLinks,
         Self::Runs,
         Self::Actions,
         Self::Approvals,
@@ -190,6 +193,7 @@ impl ProjectionTable {
             Self::Pages => "pages",
             Self::PageVersions => "page_versions",
             Self::PagePublicLinks => "page_public_links",
+            Self::BotTemplateLinks => "bot_template_links",
             Self::Compactions => "compactions",
             Self::Tasks => "tasks",
             Self::StandingFirings => "standing_firings",
@@ -271,6 +275,7 @@ impl ProjectionTable {
             Self::Pages => &["page_id"],
             Self::PageVersions => &["page_id", "version"],
             Self::PagePublicLinks => &["page_id"],
+            Self::BotTemplateLinks => &["bot_id"],
             Self::Compactions => &["chat_id", "thread_key", "bot_id"],
             Self::Tasks => &["task_id"],
             Self::StandingFirings => &["work_id", "scheduled_at"],
@@ -368,6 +373,9 @@ impl ProjectionTable {
             ),
             Self::PageVersions => matches!(column, "version" | "size" | "at" | "seq"),
             Self::PagePublicLinks => matches!(column, "enabled_at" | "seq"),
+            Self::BotTemplateLinks => {
+                matches!(column, "published_at" | "updated_at" | "revoked_at" | "seq")
+            }
             Self::Compactions => matches!(column, "up_to_seq" | "seq"),
             Self::Tasks => matches!(column, "created" | "changed_seq"),
             Self::StandingFirings => matches!(column, "scheduled_at" | "fired_at" | "seq"),
@@ -1098,6 +1106,55 @@ projection_row!(
     [page_id, token_hash, enabled_at, seq]
 );
 
+/// One Bot's public template link: an active link or a tombstone.
+///
+/// The row is projected from `neha.bot.template_link_published` and
+/// `neha.bot.template_link_revoked` alone; the State keeps nothing for it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct BotTemplateLinkProjectionRow {
+    pub bot_id: String,
+    pub token_hash: Option<String>,
+    pub published_at: i64,
+    pub updated_at: i64,
+    pub revoked_at: Option<i64>,
+    pub seq: i64,
+}
+
+impl ProjectionRow for BotTemplateLinkProjectionRow {
+    fn table(&self) -> ProjectionTable {
+        ProjectionTable::BotTemplateLinks
+    }
+
+    fn columns(&self) -> &'static [&'static str] {
+        &[
+            "bot_id",
+            "token_hash",
+            "published_at",
+            "updated_at",
+            "revoked_at",
+            "seq",
+        ]
+    }
+
+    fn json_value(&self) -> Value {
+        serde_json::to_value(self).expect("projection rows serialize")
+    }
+
+    fn key(&self) -> ProjectionRowKey {
+        ProjectionRowKey {
+            table: ProjectionTable::BotTemplateLinks,
+            parts: vec![ProjectionKey::Text(self.bot_id.clone())],
+        }
+    }
+
+    fn mutation(&self) -> ProjectionMutation {
+        ProjectionMutation::BotTemplateLinkUpsert {
+            row: Box::new(self.clone()),
+            preserve_published_at: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct CompactionRow {
     pub chat_id: String,
@@ -1412,6 +1469,7 @@ pub struct BotRow {
     pub mcps_json: String,
     pub picture_json: Option<String>,
     pub response_mode: String,
+    pub starter_prompts_json: Option<String>,
 }
 projection_row!(
     BotRow,
@@ -1439,7 +1497,8 @@ projection_row!(
         skills_json,
         mcps_json,
         picture_json,
-        response_mode
+        response_mode,
+        starter_prompts_json
     ]
 );
 
@@ -1470,6 +1529,11 @@ impl BotRow {
             mcps_json: encode_json(&view.mcps)?,
             picture_json: view.picture.as_ref().map(encode_json).transpose()?,
             response_mode: scalar_str(&view.response_mode)?,
+            starter_prompts_json: if view.starter_prompts.is_empty() {
+                None
+            } else {
+                Some(encode_json(&view.starter_prompts)?)
+            },
         })
     }
 }
@@ -2918,6 +2982,24 @@ pub enum ProjectionMutation {
         page: Id,
         token_hash: String,
     },
+    /// Writes a Bot's template link row (active when `token_hash` is `Some`,
+    /// tombstoned when it is `None`). `preserve_published_at` keeps an active
+    /// stored row's first publication time; a tombstone or missing row takes
+    /// the row's own `published_at`.
+    BotTemplateLinkUpsert {
+        row: Box<BotTemplateLinkProjectionRow>,
+        preserve_published_at: bool,
+    },
+    /// Revokes the stored template link in place, preserving `published_at`.
+    /// A Bot with no stored row is left alone.
+    BotTemplateLinkRevoke {
+        bot: Id,
+        revoked_at: Timestamp,
+        updated_at: Timestamp,
+        seq: Seq,
+    },
+    /// Deletes a Bot's template link row (a Bot deletion cascade).
+    BotTemplateLinkDelete(Id),
     CompactionUpsert(Box<CompactionRow>),
     CompactionDelete {
         chat_id: Id,
@@ -3086,6 +3168,7 @@ impl ProjectionMutation {
                 | Self::PageBotDelete { .. }
                 | Self::PagePublicLinkDelete(_)
                 | Self::PagePublicLinkRevoke { .. }
+                | Self::BotTemplateLinkDelete(_)
                 | Self::CompactionDelete { .. }
                 | Self::TaskDelete(_)
                 | Self::TaskScopeDelete { .. }
@@ -3227,6 +3310,13 @@ impl ProjectionMutation {
                 table: ProjectionTable::PagePublicLinks,
                 parts: vec![ProjectionKey::Text(page.to_string())],
             },
+            Self::BotTemplateLinkUpsert { row, .. } => row.key(),
+            Self::BotTemplateLinkRevoke { bot, .. } => {
+                ProjectionRowKey::text(ProjectionTable::BotTemplateLinks, *bot)
+            }
+            Self::BotTemplateLinkDelete(bot) => {
+                ProjectionRowKey::text(ProjectionTable::BotTemplateLinks, *bot)
+            }
             Self::CompactionUpsert(row) => row.key(),
             Self::CompactionDelete {
                 chat_id,

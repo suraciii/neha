@@ -615,6 +615,22 @@ pub async fn read_projection_snapshot(
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(ReadResponse::PagePublicLinks(links))
         }
+        ReadRequest::BotTemplateLink { bot } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(BOT_TEMPLATE_LINK_COLUMNS)
+                .push(" FROM bot_template_links WHERE ")
+                .where_space()
+                .push("bot_id = ")
+                .bind(bot);
+            let link = exec
+                .fetch_optional(q)
+                .await?
+                .as_ref()
+                .map(bot_template_link_row)
+                .transpose()?;
+            Ok(ReadResponse::BotTemplateLink(link))
+        }
         ReadRequest::DigestWatermark { user } => {
             let watermark = crate::store::auxiliary::digest_watermark(exec, user).await?;
             Ok(ReadResponse::DigestWatermark(watermark))

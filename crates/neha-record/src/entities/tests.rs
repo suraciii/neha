@@ -188,3 +188,74 @@ fn old_settings_rows_without_tombstones_still_decode() {
         "an empty tombstone list is omitted: {encoded}"
     );
 }
+
+#[test]
+fn bot_starter_prompts_round_trip_through_the_row_and_hydrate_fail_closed() {
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let mut events = bot_events(owner, computer, bot, chat, Some("Scout"));
+    let prompts = vec![
+        "Find a laptop".to_owned(),
+        "Compare prices".to_owned(),
+        "Plan a purchase".to_owned(),
+    ];
+    events[2].data["starter_prompts"] = json!(prompts);
+    let mut state = State::default();
+    let mut wakeup = WakeupState::default();
+    let plan = CommitPlan::build(
+        &State::default(),
+        Seq::ZERO,
+        events,
+        &wakeup,
+        Timestamp::UNIX_EPOCH,
+    )
+    .expect("the creation batch applies");
+    plan.apply(Seq::ZERO, &mut state, &mut wakeup)
+        .expect("the plan applies");
+
+    let mut row = BotRow::from_view(&state.bots[&bot]).expect("the Bot row encodes");
+    assert_eq!(
+        row.starter_prompts_json,
+        Some(json!(prompts).to_string()),
+        "a Bot with starter prompts stores their JSON"
+    );
+    let seq = Seq::from_i64(4).expect("sequence fits");
+    let settings =
+        |state: &State| SpaceSettingsRow::from_state(state, seq).expect("settings encode");
+    let hot = HotProjectionRows {
+        bots: vec![row.clone()],
+        space_settings: vec![settings(&state)],
+        ..Default::default()
+    };
+    let hydrated = hydrate_hot_state(&hot).expect("the canonical row hydrates");
+    assert_eq!(hydrated.bots[&bot].starter_prompts, prompts);
+
+    // An empty list is stored as NULL (absent) and an old row without the
+    // column hydrates as no starter prompts.
+    state.bots.get_mut(&bot).unwrap().starter_prompts = Vec::new();
+    let empty = BotRow::from_view(&state.bots[&bot]).expect("the empty row encodes");
+    assert_eq!(empty.starter_prompts_json, None);
+    row.starter_prompts_json = None;
+    let old = hydrate_hot_state(&HotProjectionRows {
+        bots: vec![row.clone()],
+        space_settings: vec![settings(&state)],
+        ..Default::default()
+    })
+    .expect("an old Bot row hydrates");
+    assert!(old.bots[&bot].starter_prompts.is_empty());
+
+    // Malformed stored JSON is corruption, never silently empty.
+    row.starter_prompts_json = Some("not-json".to_owned());
+    let error = hydrate_hot_state(&HotProjectionRows {
+        bots: vec![row],
+        space_settings: vec![settings(&state)],
+        ..Default::default()
+    })
+    .expect_err("corrupt starter prompts JSON fails closed");
+    assert!(
+        error.contains("starter_prompts_json"),
+        "the error names the corrupt column: {error}"
+    );
+}

@@ -18,6 +18,7 @@ import type {
   Bot,
   BotAccess,
   BotPicture,
+  BotTemplateStatusResult,
   CatalogVendor,
   ChannelSummary,
   ChatStatus,
@@ -56,6 +57,7 @@ import Row from "@/shared/ui/DetailRow";
 import EmptyState from "@/shared/ui/EmptyState";
 import { Field, Input, Select, Textarea } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
 import PageHeader from "@/shared/ui/PageHeader";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import SwitchControl from "@/shared/ui/Switch";
@@ -72,11 +74,17 @@ import {
   ruleTargetState,
   SPEECH_VOICE_ID_PATTERN,
 } from "../model/botPanel";
+import {
+  botTemplateRevoke,
+  templateLinkIsActive,
+  templateLinkIsRevoked,
+} from "../model/botTemplate";
 import { createNotificationMuteToggle } from "../model/notifications";
 import type { BotPanelEntry } from "../model/panels";
 import type { StandingWorkState } from "../model/standing";
 import BotModelPicker from "./BotModelPicker";
 import BotStandingWork from "./BotStandingWork";
+import BotTemplateLink from "./BotTemplateLink";
 import ActivityTab from "./botPanel/ActivityTab";
 import { refusedAccessMessage, specificAccessError } from "./botPanel/accessError";
 import BotShare from "./botPanel/BotShare";
@@ -198,6 +206,15 @@ interface BotPanelProps {
   // Opens the Bot's 1:1 Chat and asks it for a clean template to share. Owner
   // only, and absent for the Primary Bot.
   onShareAsTemplate?: (bot: Bot) => void;
+  // Whether the Space serves public template links. A Local or non-serving
+  // Space renders no link section, no Revoke, and no QR code.
+  publicPagesEnabled?: boolean;
+  // The owner's shared public template link status for this Bot, or null when
+  // no status was read (never published, another reader, or a failed read).
+  templateLink?: BotTemplateStatusResult | null;
+  // Re-reads the shared link status after this page revokes the link, so the
+  // Chat card and this page agree.
+  onTemplateLinkChanged?: (bot: string) => unknown;
   onModel: (model: string | null, thinking: ThinkingLevel | null) => Promise<boolean>;
   // True while Settings covers the Chat; closing it re-reads the channel row.
   settingsOpen?: boolean;
@@ -498,6 +515,12 @@ export default function BotPanel(props: BotPanelProps) {
   // Suppress only the stale range just withdrawn, never a newer sharing.
   const [withdrawn, setWithdrawn] = createSignal<BotAccess | null>(null);
   const [responsePending, setResponsePending] = createSignal(false);
+  // The public template link's confirm state: the two-step Revoke stays on the
+  // row until confirmed or cancelled, and a failed write keeps it there with
+  // the reason beside it.
+  const [revokeArmed, setRevokeArmed] = createSignal(false);
+  const [revoking, setRevoking] = createSignal(false);
+  const [revokeError, setRevokeError] = createSignal<string | null>(null);
   onCleanup(() => {
     accessRequest += 1;
     responseRequest += 1;
@@ -514,6 +537,9 @@ export default function BotPanel(props: BotPanelProps) {
     setShareOpen(false);
     setAccessError(null);
     setWithdrawn(null);
+    setRevokeArmed(false);
+    setRevoking(false);
+    setRevokeError(null);
     responseBaseline = props.bot?.response_mode ?? "mentions";
     nameBaseline = props.bot?.name ?? "";
     setDraft(draftOf(props.bot));
@@ -1188,6 +1214,67 @@ export default function BotPanel(props: BotPanelProps) {
     />
   );
 
+  // The public template link belongs to the Bot's owner on a Space that serves
+  // public links, outside the Primary Bot. A never-published Bot shows no link
+  // section; the Share sheet stays the way in.
+  const templateLink = () =>
+    props.publicPagesEnabled === true && isOwner() && props.bot?.primary !== true
+      ? (props.templateLink ?? null)
+      : null;
+  const activeTemplateLink = () => {
+    const current = templateLink();
+    return current !== null && templateLinkIsActive(current) ? current : null;
+  };
+  const revokedTemplateLink = () => {
+    const current = templateLink();
+    return current !== null && templateLinkIsRevoked(current) ? current : null;
+  };
+  const showTemplateLink = () => activeTemplateLink() !== null || revokedTemplateLink() !== null;
+
+  // A link that vanished (revoked from another client or a fresh read) closes
+  // an armed confirmation on this page instead of leaving it over nothing.
+  createEffect(
+    () => activeTemplateLink() === null,
+    (gone) => {
+      if (gone) {
+        setRevokeArmed(false);
+        setRevokeError(null);
+      }
+    },
+  );
+
+  // Revokes the public link, then re-reads the shared status so the Chat card
+  // and this panel move to Revoked together. A failure stays on the row.
+  async function revokeTemplateLink() {
+    const known = props.bot;
+    if (known === null || revoking()) return;
+    setRevoking(true);
+    setRevokeError(null);
+    try {
+      await botTemplateRevoke(props.commands, { bot: known.id });
+    } catch {
+      if (props.bot?.id === known.id) {
+        setRevoking(false);
+        setRevokeError(t("bot.template.link.revokeError"));
+      }
+      return;
+    }
+    try {
+      await props.onTemplateLinkChanged?.(known.id);
+    } catch {
+      if (props.bot?.id === known.id) {
+        setRevoking(false);
+        setRevokeError(t("bot.template.link.revokeError"));
+      }
+      setRevokeArmed(false);
+      return;
+    }
+    if (props.bot?.id === known.id) {
+      setRevoking(false);
+      setRevokeArmed(false);
+    }
+  }
+
   return (
     <section
       class="page bot-panel"
@@ -1698,6 +1785,105 @@ export default function BotPanel(props: BotPanelProps) {
                     </div>
                   </Show>
 
+                  {/* The live public link of this Bot's template: the owner
+                      copies it or shows its QR code, updates it through the
+                      curation flow, or revokes it in two steps. A Local or
+                      non-serving Space, another reader, and the Primary Bot
+                      never see it. */}
+                  <Show when={showTemplateLink()}>
+                    <div
+                      class="bot-settings__group bot-template-link-panel"
+                      data-bot-template-link={activeTemplateLink() ? "active" : "revoked"}
+                    >
+                      <Show
+                        when={activeTemplateLink()}
+                        fallback={
+                          <Show when={revokedTemplateLink()}>
+                            <div
+                              class="bot-template-link-panel__revoked"
+                              data-template-link-status="revoked"
+                            >
+                              <Icon name="link" size="lg" />
+                              <div class="bot-settings__stack">
+                                <span class="bot-settings__row-label">
+                                  {t("bot.template.link.title")}
+                                </span>
+                                <span class="bot-template-link-panel__status">
+                                  {t("bot.template.link.revoked")}
+                                </span>
+                                <p class="bot-settings__row-help">
+                                  {t("bot.template.link.revokedHint")}
+                                </p>
+                              </div>
+                            </div>
+                          </Show>
+                        }
+                      >
+                        {(current) => (
+                          <div
+                            class="bot-template-link-panel__active"
+                            data-template-link-status="active"
+                          >
+                            <div class="bot-template-link-panel__head">
+                              <Icon name="link" size="lg" />
+                              <div class="bot-settings__stack">
+                                <span class="bot-settings__row-label">
+                                  {t("bot.template.link.title")}
+                                </span>
+                                <p class="bot-settings__row-help">{t("bot.template.link.hint")}</p>
+                              </div>
+                            </div>
+                            <div class="bot-template-link-panel__body">
+                              <BotTemplateLink
+                                url={current().url ?? ""}
+                                publishedAt={current().published_at}
+                              />
+                              <div class="bot-template-link-panel__actions">
+                                <Show when={props.onShareAsTemplate}>
+                                  <Button
+                                    variant="quiet"
+                                    size="sm"
+                                    icon="share"
+                                    disabled={props.busy}
+                                    onClick={() => props.onShareAsTemplate?.(bot())}
+                                  >
+                                    {t("bot.template.link.update")}
+                                  </Button>
+                                </Show>
+                                <InlineConfirm
+                                  class="bot-template-link-panel__revoke"
+                                  armed={revokeArmed()}
+                                  label={t("bot.template.link.revoke")}
+                                  confirmLabel={t("bot.template.link.revokeConfirm")}
+                                  hint={t("bot.template.link.revokeHint")}
+                                  actionVariant="quiet"
+                                  actionSize="sm"
+                                  disabled={props.busy || revoking()}
+                                  working={revoking()}
+                                  onArm={() => setRevokeArmed(true)}
+                                  onCancel={() => setRevokeArmed(false)}
+                                  onConfirm={revokeTemplateLink}
+                                  fallback={() => root}
+                                />
+                              </div>
+                              <Show when={revokeError()}>
+                                {(message) => (
+                                  <p
+                                    class="field__error bot-template-link-panel__error"
+                                    role="alert"
+                                    data-template-link-error
+                                  >
+                                    {message()}
+                                  </p>
+                                )}
+                              </Show>
+                            </div>
+                          </div>
+                        )}
+                      </Show>
+                    </div>
+                  </Show>
+
                   <div class="bot-settings__group">
                     <div class="bot-settings__row bot-settings__row--switch">
                       <Icon name="bell" size="lg" />
@@ -2118,6 +2304,9 @@ export default function BotPanel(props: BotPanelProps) {
             onPrepareCopy={() => props.onShareAsTemplate?.(shown())}
             onOpenMemory={openMemoryFromShare}
             onSwitchModel={switchModelFromShare}
+            publicPagesEnabled={props.publicPagesEnabled}
+            templateLink={props.templateLink}
+            onTemplateLinkChanged={props.onTemplateLinkChanged}
             onClose={closeShare}
           />
         )}

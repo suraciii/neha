@@ -71,6 +71,16 @@ const MAX_DERIVED_NAME_BYTES: usize = 128;
 /// The prefix every public Page snapshot lives under.
 const PUBLIC_PAGES_PREFIX: &str = "public-pages/";
 
+/// The most bytes one public Bot template snapshot may hold.
+///
+/// A snapshot is one canonical `.neha-bot` document; 2 MiB matches the Bot
+/// template and public Page bounds and keeps the public prefix from becoming
+/// a store of arbitrary uploads.
+pub const MAX_PUBLIC_TEMPLATE_BYTES: usize = 2 * 1024 * 1024;
+
+/// The prefix every published Bot template snapshot lives under.
+pub const PUBLIC_TEMPLATES_PREFIX: &str = "public-templates/";
+
 /// The most bytes one Bot template file may hold.
 ///
 /// A template is one UTF-8 JSON snapshot of a Bot; 2 MiB matches the public
@@ -768,6 +778,89 @@ impl Blobs {
         let entries = self
             .operator
             .list_with(PUBLIC_PAGES_PREFIX)
+            .recursive(true)
+            .await
+            .map_err(BlobsError::Backend)?;
+        for entry in entries {
+            if !entry.metadata().is_file() {
+                continue;
+            }
+            let key = entry.path().trim_start_matches('/').to_owned();
+            self.operator
+                .delete(&key)
+                .await
+                .map_err(BlobsError::Backend)?;
+        }
+
+        Ok(())
+    }
+
+    /// Stores one public Bot template snapshot under the hash of its publish
+    /// token.
+    ///
+    /// The object is `public-templates/<token_hash>.json`: a named object,
+    /// not content-addressed, so updating the published template replaces the
+    /// previous snapshot in one step and a reader never sees a partial write.
+    /// A local store writes a scratch file and renames it into place; a remote
+    /// store writes the object. The hash must be a lowercase hex SHA-256 and
+    /// the bytes at most [`MAX_PUBLIC_TEMPLATE_BYTES`]; both are checked before
+    /// the store is touched.
+    pub async fn put_public_template(
+        &self,
+        token_hash: &str,
+        bytes: &[u8],
+    ) -> Result<(), BlobsError> {
+        if bytes.len() > MAX_PUBLIC_TEMPLATE_BYTES {
+            return Err(BlobsError::PublicTemplateTooLarge);
+        }
+        let key = public_template_key(token_hash)?;
+        match &self.backend {
+            Backend::Local { root, scratch } => {
+                local_replace(root, scratch, "public-template", &key, bytes).await
+            }
+            Backend::Remote => self
+                .operator
+                .write(&key, Bytes::copy_from_slice(bytes))
+                .await
+                .map(|_| ())
+                .map_err(BlobsError::Backend),
+        }
+    }
+
+    /// Reads one public Bot template snapshot, answering `Ok(None)` when it is
+    /// absent.
+    pub async fn get_public_template(
+        &self,
+        token_hash: &str,
+    ) -> Result<Option<Vec<u8>>, BlobsError> {
+        let key = public_template_key(token_hash)?;
+        match self.operator.read(&key).await {
+            Ok(buffer) => Ok(Some(buffer.to_vec())),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(BlobsError::Backend(error)),
+        }
+    }
+
+    /// Deletes one public Bot template snapshot. An already absent object is
+    /// the requested state.
+    pub async fn delete_public_template(&self, token_hash: &str) -> Result<(), BlobsError> {
+        let key = public_template_key(token_hash)?;
+        match self.operator.delete(&key).await {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(BlobsError::Backend(error)),
+        }
+    }
+
+    /// Removes every public Bot template snapshot under `public-templates/`.
+    ///
+    /// Each object is listed and deleted on its own, so the sweep works the
+    /// same on every S3-compatible store. Nothing outside the prefix is
+    /// touched, and an empty prefix is already the requested state.
+    pub async fn delete_all_public_templates(&self) -> Result<(), BlobsError> {
+        let entries = self
+            .operator
+            .list_with(PUBLIC_TEMPLATES_PREFIX)
             .recursive(true)
             .await
             .map_err(BlobsError::Backend)?;
@@ -1685,6 +1778,16 @@ fn public_page_key(token_hash: &str) -> Result<String, BlobsError> {
     Ok(format!("{PUBLIC_PAGES_PREFIX}{token_hash}.html"))
 }
 
+/// Returns where one public Bot template snapshot lives under its
+/// publish-token hash.
+fn public_template_key(token_hash: &str) -> Result<String, BlobsError> {
+    if !is_sha256(token_hash) {
+        return Err(BlobsError::MalformedDigest(token_hash.to_owned()));
+    }
+
+    Ok(format!("{PUBLIC_TEMPLATES_PREFIX}{token_hash}.json"))
+}
+
 /// Returns where one Bot template file lives under its SHA-256 digest.
 fn bot_template_key(digest: &str) -> Result<String, BlobsError> {
     if !is_sha256(digest) {
@@ -1745,6 +1848,9 @@ pub enum BlobsError {
     /// A public Page snapshot exceeds its fixed size limit.
     #[error("the public Page snapshot is larger than the allowed limit")]
     PublicPageTooLarge,
+    /// A public Bot template snapshot exceeds its fixed size limit.
+    #[error("the public Bot template snapshot is larger than the allowed limit")]
+    PublicTemplateTooLarge,
     /// A Bot template file exceeds its fixed size limit.
     #[error("the Bot template is larger than the allowed limit")]
     BotTemplateTooLarge,
@@ -1786,6 +1892,7 @@ impl BlobsError {
             Self::PluginArchiveTooLarge => "too_large",
             Self::FileTooLarge => "too_large",
             Self::PublicPageTooLarge => "too_large",
+            Self::PublicTemplateTooLarge => "too_large",
             Self::BotTemplateTooLarge => "too_large",
             Self::BotTemplateDigestMismatch => "digest_mismatch",
             Self::PluginArchiveIncomplete => "incomplete",
@@ -1810,6 +1917,7 @@ impl BlobsError {
             | Self::PluginArchiveTooLarge
             | Self::FileTooLarge
             | Self::PublicPageTooLarge
+            | Self::PublicTemplateTooLarge
             | Self::BotTemplateTooLarge
             | Self::BotTemplateDigestMismatch
             | Self::PluginArchiveIncomplete
@@ -1848,6 +1956,7 @@ impl BlobsError {
             Self::PluginArchiveTooLarge
                 | Self::FileTooLarge
                 | Self::PublicPageTooLarge
+                | Self::PublicTemplateTooLarge
                 | Self::BotTemplateTooLarge
         )
     }
@@ -3832,6 +3941,212 @@ mod tests {
                 "the sweep removes only the public-pages prefix"
             );
             blobs.delete_all_public_pages().await.unwrap();
+        });
+    }
+
+    #[tokio::test]
+    async fn public_template_snapshots_round_trip_replace_and_delete_under_their_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, blobs) = local_blobs(&dir);
+        let payload = br#"{"format":"neha-bot-template","version":1,"name":"Public"}"#;
+        assert_eq!(blobs.get_public_template(ABC).await.unwrap(), None);
+
+        blobs.put_public_template(ABC, payload).await.unwrap();
+        assert_eq!(
+            blobs.get_public_template(ABC).await.unwrap(),
+            Some(payload.to_vec())
+        );
+        let object = root.join("public-templates").join(format!("{ABC}.json"));
+        assert_eq!(std::fs::read(&object).unwrap(), payload);
+
+        // Publishing again replaces the snapshot in place; no second object
+        // and no scratch file remain.
+        blobs
+            .put_public_template(ABC, b"updated snapshot")
+            .await
+            .unwrap();
+        assert_eq!(
+            blobs.get_public_template(ABC).await.unwrap(),
+            Some(b"updated snapshot".to_vec())
+        );
+        assert_eq!(std::fs::read(&object).unwrap(), b"updated snapshot");
+        assert_eq!(
+            entries(&root.join("public-templates")),
+            [std::ffi::OsStr::new(&format!("{ABC}.json"))]
+        );
+        assert!(
+            std::fs::read_dir(root.join("tmp")).map_or(true, |mut names| names.next().is_none()),
+            "a stored template snapshot leaves no scratch file"
+        );
+
+        blobs.delete_public_template(ABC).await.unwrap();
+        assert_eq!(blobs.get_public_template(ABC).await.unwrap(), None);
+        blobs.delete_public_template(ABC).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn public_template_snapshots_refuse_other_hashes_and_oversized_bytes_before_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, blobs) = local_blobs(&dir);
+        for bad in [
+            String::new(),
+            "ab".to_owned(),
+            "AB".repeat(32),
+            "../x".to_owned(),
+            format!("{ABC}/x"),
+            format!("{ABC}.json"),
+        ] {
+            assert!(
+                matches!(
+                    blobs.put_public_template(&bad, b"template").await,
+                    Err(BlobsError::MalformedDigest(_))
+                ),
+                "put {bad:?}"
+            );
+            assert!(
+                matches!(
+                    blobs.get_public_template(&bad).await,
+                    Err(BlobsError::MalformedDigest(_))
+                ),
+                "get {bad:?}"
+            );
+            assert!(
+                matches!(
+                    blobs.delete_public_template(&bad).await,
+                    Err(BlobsError::MalformedDigest(_))
+                ),
+                "delete {bad:?}"
+            );
+        }
+        let error = blobs
+            .put_public_template(ABC, &vec![b'<'; super::MAX_PUBLIC_TEMPLATE_BYTES + 1])
+            .await
+            .expect_err("an oversized snapshot is refused");
+        assert!(
+            matches!(error, BlobsError::PublicTemplateTooLarge) && error.is_too_large(),
+            "{error}"
+        );
+        assert!(!error.is_unavailable());
+        assert!(
+            !root.join("public-templates").exists(),
+            "a refused snapshot writes nothing"
+        );
+
+        // Exactly the limit is accepted.
+        let largest = vec![b'y'; super::MAX_PUBLIC_TEMPLATE_BYTES];
+        blobs.put_public_template(ABC, &largest).await.unwrap();
+        assert_eq!(
+            blobs
+                .get_public_template(ABC)
+                .await
+                .unwrap()
+                .map(|bytes| bytes.len()),
+            Some(super::MAX_PUBLIC_TEMPLATE_BYTES)
+        );
+    }
+
+    #[tokio::test]
+    async fn deleting_every_public_template_leaves_the_rest_of_the_store_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, blobs) = local_blobs(&dir);
+        blobs.put_slice(b"abc").await.unwrap();
+        blobs
+            .put_derived(
+                DerivedKind::PagePreview,
+                "abc.png",
+                Bytes::from_static(b"png"),
+            )
+            .await
+            .unwrap();
+        blobs
+            .put_public_page(ABC, Bytes::from_static(b"<p>page</p>"))
+            .await
+            .unwrap();
+        let digest = neha::blob::digest(b"bot template");
+        blobs
+            .put_bot_template(&digest, b"bot template")
+            .await
+            .unwrap();
+        let other = "00".repeat(32);
+        blobs.put_public_template(ABC, b"one").await.unwrap();
+        blobs.put_public_template(&other, b"two").await.unwrap();
+
+        blobs.delete_all_public_templates().await.unwrap();
+
+        assert_eq!(blobs.get_public_template(ABC).await.unwrap(), None);
+        assert_eq!(blobs.get_public_template(&other).await.unwrap(), None);
+        assert!(
+            root.join("public-templates")
+                .read_dir()
+                .map_or(true, |mut entries| entries.next().is_none()),
+            "the sweep removes every public template snapshot"
+        );
+        assert_eq!(blobs.get(ABC).await.unwrap(), b"abc");
+        assert_eq!(
+            blobs
+                .get_derived(DerivedKind::PagePreview, "abc.png")
+                .await
+                .unwrap(),
+            Some(b"png".to_vec())
+        );
+        assert_eq!(
+            blobs.get_public_page(ABC).await.unwrap(),
+            Some(b"<p>page</p>".to_vec()),
+            "the sweep leaves public Page snapshots alone"
+        );
+        assert_eq!(
+            blobs.get_bot_template(&digest).await.unwrap(),
+            Some(b"bot template".to_vec()),
+            "the sweep leaves Bot template files alone"
+        );
+        // An empty prefix is already the requested state.
+        blobs.delete_all_public_templates().await.unwrap();
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn s3_public_template_snapshots_round_trip_and_the_sweep_spares_other_objects() {
+        test_s3::block_on(async {
+            let (_dir, blobs, store) = fake_s3_blobs("public-templates").await;
+            blobs.put_slice(b"abc").await.unwrap();
+            assert_eq!(blobs.get_public_template(ABC).await.unwrap(), None);
+            blobs.put_public_template(ABC, b"one").await.unwrap();
+            let other = "00".repeat(32);
+            blobs.put_public_template(&other, b"two").await.unwrap();
+            blobs
+                .put_public_page(ABC, Bytes::from_static(b"<p>page</p>"))
+                .await
+                .unwrap();
+            // Republishing replaces the one object instead of adding another.
+            blobs.put_public_template(ABC, b"three").await.unwrap();
+            assert_eq!(
+                blobs.get_public_template(ABC).await.unwrap(),
+                Some(b"three".to_vec())
+            );
+            let mut expected = vec![
+                format!("public-templates/{}/{}", &ABC[..2], ABC),
+                format!("public-templates/public-pages/{ABC}.html"),
+                format!("public-templates/public-templates/{other}.json"),
+                format!("public-templates/public-templates/{ABC}.json"),
+            ];
+            expected.sort();
+            assert_eq!(store_keys(&store), expected);
+
+            blobs.delete_public_template(&other).await.unwrap();
+            assert_eq!(blobs.get_public_template(&other).await.unwrap(), None);
+            blobs.delete_all_public_templates().await.unwrap();
+            assert_eq!(blobs.get_public_template(ABC).await.unwrap(), None);
+            let mut remaining = vec![
+                format!("public-templates/{}/{}", &ABC[..2], ABC),
+                format!("public-templates/public-pages/{ABC}.html"),
+            ];
+            remaining.sort();
+            assert_eq!(
+                store_keys(&store),
+                remaining,
+                "the sweep removes only the public-templates prefix"
+            );
+            blobs.delete_all_public_templates().await.unwrap();
         });
     }
 

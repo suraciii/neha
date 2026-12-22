@@ -2925,6 +2925,73 @@ fn public_pages_stay_off_until_a_hosted_deployment_names_an_origin() {
 }
 
 #[test]
+fn public_template_links_follow_the_public_pages_gate_and_route_shape() {
+    use super::{DeploymentMode, SpaceConfig};
+
+    let space_id = "01890a5d-ac96-774b-bcce-b302099a8057";
+    assert_eq!(
+        SpaceConfig::default().public_template_link(DeploymentMode::Standalone, space_id, "token"),
+        None,
+        "a Space without a public origin has no template link"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(dir.path()).unwrap();
+    let config = load_with_public_pages(
+        &home,
+        &[("NEHA_PUBLIC_PAGES_ORIGIN", "https://pages.example.com/")],
+    )
+    .unwrap();
+    let single = config.runtime(DeploymentPolicy::default());
+    assert_eq!(
+        single
+            .public_template_link(DeploymentMode::Standalone, "ignored", "token")
+            .as_deref(),
+        Some("https://pages.example.com/t/token"),
+        "the Standalone SingleOrigin template link stays /t/<token>"
+    );
+    for deployment in [DeploymentMode::Standalone, DeploymentMode::Cluster] {
+        let scoped = config.runtime(
+            DeploymentPolicy::resolve(
+                deployment,
+                true,
+                Some("neha.example.com"),
+                false,
+                false,
+                None,
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            scoped.public_template_link(deployment, space_id, "token"),
+            Some(format!("https://pages.example.com/t/{space_id}/token")),
+            "{deployment:?} routes a template link by Space id"
+        );
+    }
+    assert_eq!(
+        single.public_template_link(DeploymentMode::Local, space_id, "token"),
+        None,
+        "a Local deployment never serves a public template link"
+    );
+
+    let config = load_with_public_pages(
+        &home,
+        &[
+            ("NEHA_PUBLIC_PAGES_ORIGIN", "https://pages.example.com"),
+            ("NEHA_ALLOW_PUBLIC_PAGE_LINKS", "0"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        config
+            .runtime(DeploymentPolicy::default())
+            .public_template_link(DeploymentMode::Standalone, space_id, "token"),
+        None,
+        "the shared public-pages switch also gates template links"
+    );
+}
+
+#[test]
 fn a_deployment_public_pages_origin_must_stay_outside_its_domain_and_space_wildcard() {
     use super::DeploymentPlan;
 

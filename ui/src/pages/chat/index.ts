@@ -8,8 +8,11 @@ export {
   BOT_TEMPLATE_FILE_SUFFIX,
   BOT_TEMPLATE_MEDIA_TYPE,
   type BotTemplate,
+  type BotTemplateCardAction,
   type BotTemplateCardMode,
   type BotTemplateCardReference,
+  type BotTemplateCardState,
+  type BotTemplateCardStatus,
   type BotTemplateExportResult,
   type BotTemplateImportArgs,
   type BotTemplateImportResult,
@@ -17,16 +20,27 @@ export {
   type BotTemplatePluginState,
   type BotTemplatePluginStatus,
   type BotTemplatePreviewResult,
+  type BotTemplatePreviewSource,
+  type BotTemplatePublishResult,
+  type BotTemplateRevokeResult,
   type BotTemplateSkill,
+  type BotTemplateStatusResult,
   type BotTemplateSummary,
+  type BotTemplateUrlError,
   botTemplateCardReference,
   botTemplateExport,
   botTemplateImport,
+  botTemplatePublish,
+  botTemplateRevoke,
+  botTemplateStatus,
+  botTemplateUrlError,
   buildEditedBotTemplate,
   countTemplateScripts,
+  deriveBotTemplateCardState,
   downloadBotTemplateBytes,
   hardTemplateWarnings,
   installedTemplatePlugins,
+  latestDraftTemplateIsPublished,
   MAX_BOT_TEMPLATE_BYTES,
   parseBotTemplateBytes,
   parseBotTemplateValue,
@@ -37,6 +51,9 @@ export {
   softTemplateWarnings,
   type TemplateSecretHit,
   templateErrorText,
+  templateLinkIsActive,
+  templateLinkIsRevoked,
+  templateLinkKind,
   uploadBotTemplateBytes,
 } from "./model/botTemplate";
 export { DEFAULT_CARD_CSP, MAX_CARD_BYTES } from "./model/cards";
@@ -61,6 +78,11 @@ export type {
   ChatThreadRequest,
 } from "./model/surface";
 export { createChatPageSurface } from "./model/surface";
+export {
+  createTemplateLinks,
+  type TemplateLinks,
+  type TemplateLinksDeps,
+} from "./model/templateLinks";
 // The cold surfaces below load their views and styles when first opened.
 export const AutomationsPage = lazy(() => import("./ui/AutomationsPage"));
 export type { BotPanelEntry } from "./ui/BotPanel";

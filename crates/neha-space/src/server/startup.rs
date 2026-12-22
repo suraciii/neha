@@ -1814,6 +1814,19 @@ impl SpaceServer {
                 "/p/{space_id}/{token}",
                 get(public_pages::public_page_scoped),
             )
+            .route("/t/{token}", get(public_templates::public_template))
+            .route(
+                "/t/{space_id}/{token}",
+                get(public_templates::public_template_scoped),
+            )
+            .route(
+                "/t/{token}/download",
+                get(public_templates::public_template_download),
+            )
+            .route(
+                "/t/{space_id}/{token}/download",
+                get(public_templates::public_template_download_scoped),
+            )
             .route(
                 "/api/page-previews/pending",
                 get(crate::page_preview::pending),

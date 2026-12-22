@@ -138,6 +138,7 @@ mod tests {
             manage_bots: false,
             name: "ada".to_owned(),
             description: None,
+            starter_prompts: Vec::new(),
             instructions: None,
             computer: Id::new(),
             chat: Id::new(),

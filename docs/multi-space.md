@@ -76,8 +76,10 @@ throttling; without it every visitor shares the proxy's address.
 Public read-only Page links use a separate origin outside the deployment
 domain and its Space wildcard; set `NEHA_PUBLIC_PAGES_ORIGIN` on the
 deployment and point that host's TLS proxy at the same listener. The link is
-`/p/<space_id>/<token>`; [Pages](pages.md#public-read-only-link) and
-[Storage](storage.md#public-page-origin) cover the setup.
+`/p/<space_id>/<token>`. A public Bot template link uses the same origin under
+`/t/<space_id>/<token>`; [Pages](pages.md#public-read-only-link),
+[Bot templates](bot-templates.md), and [Storage](storage.md#public-page-origin)
+cover the setup.
 
 For local development, an HTTP origin works:
 

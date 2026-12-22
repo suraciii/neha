@@ -4627,6 +4627,65 @@ async fn a_public_pages_origin_routes_space_snapshots_by_space_id() {
     gateway.shutdown().await;
 }
 
+/// A dedicated public Pages origin forwards Space-scoped public template
+/// links, including their `/download` suffix, to the Space their id names.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_public_pages_origin_routes_public_template_links_by_space_id() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let state = Arc::clone(&requests);
+    let space = server(Router::new().fallback(move |request: Request<Body>| {
+        let state = Arc::clone(&state);
+        async move {
+            record(&state, request).await;
+            (StatusCode::OK, "public template")
+        }
+    }))
+    .await;
+    let active: Id = Id::new();
+    let inactive_id: Id = Id::new();
+    let mut inactive = placement(inactive_id, Some(space.addr));
+    inactive.active = false;
+    let snapshot = snapshot(
+        vec![node(space.addr, false)],
+        vec![placement(active, Some(space.addr)), inactive],
+    );
+    let mut config = base_config(Vec::new());
+    config.public_pages_origin = Some("https://pages.example.net".to_owned());
+    let (gateway, _directory) = gateway_with_config(config, snapshot).await;
+
+    for path in [
+        format!("/t/{active}/token-1"),
+        format!("/t/{active}/token-1/download"),
+    ] {
+        let (status, body) = get_response(gateway.addr, "pages.example.net", &path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert_eq!(body, "public template");
+        let recorded = requests.lock().unwrap();
+        let last = recorded.last().expect("the forwarded request");
+        assert_eq!(last.target, path);
+        assert_eq!(last.headers.get("host").unwrap(), "pages.example.net");
+    }
+
+    // A single-origin token shape, a disabled Space, an extra segment, and a
+    // foreign Host never reach a Space through the public origin.
+    let forwarded = requests.lock().unwrap().len();
+    for (host, path) in [
+        ("pages.example.net", "/t/token-1".to_owned()),
+        ("pages.example.net", format!("/t/{inactive_id}/token-1")),
+        ("pages.example.net", format!("/t/{active}/token-1/extra")),
+        (
+            "pages.example.net",
+            format!("/t/{active}/token-1/download/extra"),
+        ),
+        ("other.example.net", format!("/t/{active}/token-1")),
+    ] {
+        let (status, _) = get_response(gateway.addr, host, &path).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{host} {path}");
+    }
+    assert_eq!(requests.lock().unwrap().len(), forwarded);
+    gateway.shutdown().await;
+}
+
 async fn read_http_headers(stream: &mut tokio::net::TcpStream) {
     let mut request = Vec::new();
     loop {

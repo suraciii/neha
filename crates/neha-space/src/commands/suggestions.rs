@@ -15,6 +15,11 @@
 //! enters the result cache, and the raw Model reply never enters the shared
 //! assist cache, so a rejected answer is retried on the next open.
 //!
+//! A Bot imported from a template may carry its own starter prompts instead.
+//! They answer at once, in order, without building a context, touching the
+//! caches or flights, or calling a Model. This command carries no chat
+//! identifier: clients call it only for an empty one-to-one Chat.
+//!
 //! Validation is deterministic and lexical. Besides language, length,
 //! punctuation, forbidden vocabulary, new-Bot inducement, collaboration, and
 //! unavailable-capability checks, each of the three suggestions must start
@@ -764,6 +769,15 @@ pub(crate) async fn chat_suggestions(
         let solo_local = super::space_info::is_solo_local(context.deployment, &state);
         (bot_view, solo_local)
     };
+    // A Bot imported from a template answers with its own starter prompts
+    // immediately, without reading a redacted context or calling a Model.
+    if !bot_view.starter_prompts.is_empty() {
+        return answer(ChatSuggestionsResult {
+            suggestions: bot_view.starter_prompts.clone(),
+            from_model: false,
+            from_template: true,
+        });
+    }
     let mut suggestion_context =
         build_context(context, account, &bot_view, locale, solo_local).await?;
     let input = serialize_within_budget(&mut suggestion_context)?;
@@ -773,6 +787,7 @@ pub(crate) async fn chat_suggestions(
         return answer(ChatSuggestionsResult {
             suggestions,
             from_model: true,
+            from_template: false,
         });
     }
     // Concurrent opens of the same empty Chat share one Model call and its
@@ -785,10 +800,12 @@ pub(crate) async fn chat_suggestions(
             FlightOutcome::Suggestions(suggestions) => ChatSuggestionsResult {
                 suggestions,
                 from_model: true,
+                from_template: false,
             },
             FlightOutcome::Fallback => ChatSuggestionsResult {
                 suggestions: fallback_suggestions(locale),
                 from_model: false,
+                from_template: false,
             },
         });
     }
@@ -800,6 +817,7 @@ pub(crate) async fn chat_suggestions(
         return answer(ChatSuggestionsResult {
             suggestions,
             from_model: true,
+            from_template: false,
         });
     }
     if cache.cooling_down(account.id, fingerprint, Instant::now()) {
@@ -807,6 +825,7 @@ pub(crate) async fn chat_suggestions(
         return answer(ChatSuggestionsResult {
             suggestions: fallback_suggestions(locale),
             from_model: false,
+            from_template: false,
         });
     }
     let prompt = AssistPrompt::new(AssistKind::ChatSuggestions, SUGGESTION_SYSTEM, input)
@@ -829,6 +848,7 @@ pub(crate) async fn chat_suggestions(
             ChatSuggestionsResult {
                 suggestions,
                 from_model: true,
+                from_template: false,
             }
         }
         None => {
@@ -841,6 +861,7 @@ pub(crate) async fn chat_suggestions(
             ChatSuggestionsResult {
                 suggestions: fallback_suggestions(locale),
                 from_model: false,
+                from_template: false,
             }
         }
     };

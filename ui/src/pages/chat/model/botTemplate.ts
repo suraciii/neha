@@ -20,9 +20,15 @@ import {
   type BotTemplatePluginStatus,
   type BotTemplatePreview,
   type BotTemplatePreviewResult,
+  type BotTemplatePublish,
+  type BotTemplatePublishResult,
   type BotTemplateReference,
+  type BotTemplateRevoke,
+  type BotTemplateRevokeResult,
   type BotTemplateSkill,
   type BotTemplateSkillScript,
+  type BotTemplateStatus,
+  type BotTemplateStatusResult,
   type BotTemplateSummary,
   type Card,
   type Commands,
@@ -46,9 +52,15 @@ export type {
   BotTemplatePluginStatus,
   BotTemplatePreview,
   BotTemplatePreviewResult,
+  BotTemplatePublish,
+  BotTemplatePublishResult,
   BotTemplateReference,
+  BotTemplateRevoke,
+  BotTemplateRevokeResult,
   BotTemplateSkill,
   BotTemplateSkillScript,
+  BotTemplateStatus,
+  BotTemplateStatusResult,
   BotTemplateSummary,
   TemplateSecretHit,
   TemplateSecretRule,
@@ -57,9 +69,12 @@ export type {
 
 // The import arguments the drawer and the New Bot form build. Kept local so a
 // generated payload that marks `plugins` required or nullable never changes the
-// UI call sites; the helper always sends the explicit selection.
+// UI call sites; the helper always sends the explicit selection. Exactly one of
+// `file` or `url` names the template: the forms import the digest a preview
+// stored, while the API also accepts a public template link.
 export interface BotTemplateImportArgs {
-  file: string;
+  file?: string;
+  url?: string;
   name?: string;
   computer?: string;
   plugins?: string[];
@@ -509,6 +524,89 @@ export function latestDraftTemplateMessageId(
   return latest;
 }
 
+// Where a Bot's public template link stands, as the owner's status answer
+// tells it. `unknown` means no status was read (a Local or non-serving Space,
+// another reader, or a failed read), so the Card keeps its offline download.
+export type BotTemplateLinkKind = "active" | "revoked" | "none" | "unknown";
+
+export function templateLinkKind(
+  status: BotTemplateStatusResult | null | undefined,
+): BotTemplateLinkKind {
+  if (status === null || status === undefined) return "unknown";
+  // A revoked link keeps its timestamps but never a URL: it is a tombstone
+  // until the owner publishes again.
+  if (status.revoked_at != null) return "revoked";
+  if (status.url != null) return "active";
+  return "none";
+}
+
+export function templateLinkIsActive(status: BotTemplateStatusResult | null | undefined): boolean {
+  return templateLinkKind(status) === "active";
+}
+
+export function templateLinkIsRevoked(status: BotTemplateStatusResult | null | undefined): boolean {
+  return templateLinkKind(status) === "revoked";
+}
+
+// The Card's visible state. `published` and `revoked` join the PR1 draft,
+// replaced, and import states; a draft that has an active link with a
+// different snapshot stays a draft whose main action updates the link.
+export type BotTemplateCardStatus = "draft" | "replaced" | "import" | "published" | "revoked";
+
+// What a draft Card's main action does. A download is the offline PR1 action;
+// publish and update both open the review drawer, where the publish happens.
+export type BotTemplateCardAction = "download" | "publish" | "update";
+
+export interface BotTemplateCardState {
+  status: BotTemplateCardStatus;
+  action: BotTemplateCardAction;
+}
+
+export function deriveBotTemplateCardState(input: {
+  reference: BotTemplateCardReference;
+  latest: boolean;
+  publicPagesEnabled: boolean;
+  owned: boolean;
+  link?: BotTemplateStatusResult | null;
+}): BotTemplateCardState {
+  if (input.reference.mode === "import") return { status: "import", action: "download" };
+  // Only the newest draft in the Chat is actionable; every earlier draft is
+  // replaced whatever the Bot's link says.
+  if (!input.latest) return { status: "replaced", action: "download" };
+  // Without a link status the owner reads the Card as PR1 did: offline
+  // download. This covers a Local or non-serving Space, another reader, and a
+  // status read that has not landed or failed.
+  if (!input.publicPagesEnabled || !input.owned || input.link == null) {
+    return { status: "draft", action: "download" };
+  }
+  const kind = templateLinkKind(input.link);
+  if (kind === "active") {
+    return input.link.snapshot === input.reference.file
+      ? { status: "published", action: "download" }
+      : { status: "draft", action: "update" };
+  }
+  if (kind === "revoked") return { status: "revoked", action: "download" };
+  return { status: "draft", action: "publish" };
+}
+
+// Whether the Chat's newest draft Card is already the live public snapshot.
+// Such a draft does not block a fresh Share as template request: the owner is
+// updating the same link with a new draft, while an unpublished, revoked, or
+// out-of-date draft keeps PR1's protection against overwriting work.
+export function latestDraftTemplateIsPublished(input: {
+  messages: readonly { id: string; card?: Card | null }[];
+  publicPagesEnabled: boolean;
+  link?: BotTemplateStatusResult | null;
+}): boolean {
+  if (!input.publicPagesEnabled || input.link == null) return false;
+  const latest = latestDraftTemplateMessageId(input.messages);
+  if (latest === null) return false;
+  const message = input.messages.find((row) => row.id === latest);
+  const reference = botTemplateCardReference(message?.card);
+  if (reference === null) return false;
+  return templateLinkKind(input.link) === "active" && input.link.snapshot === reference.file;
+}
+
 // Whether a request to prepare a copy may send the curation prompt on its own:
 // the composer is empty, no Run is working, and no draft template Card already
 // waits for review in the Chat.
@@ -534,6 +632,36 @@ export function templateErrorText(reason: unknown): string {
   return invalidArgumentReason(reason) ?? messageFor(reason);
 }
 
+// How a URL-mode preview failure should read: a link that is gone has its own
+// sentence; a template the Space refused for its own contents keeps the
+// Space's sanitized sentence; every other fetch failure tells the reader to
+// download the file and upload it instead. File mode keeps the PR1 mapping.
+export type BotTemplateUrlError =
+  { kind: "unavailable" } | { kind: "invalid"; message: string } | { kind: "unreachable" };
+
+const TEMPLATE_URL_INVALID_PREFIXES = [
+  "the template carries credentials at ",
+  "the template is not valid: ",
+] as const;
+
+export function botTemplateUrlError(reason: unknown): BotTemplateUrlError {
+  const code =
+    reason !== null && typeof reason === "object" && "code" in reason
+      ? (reason as { code?: unknown }).code
+      : null;
+  if (code === "not_found") return { kind: "unavailable" };
+  if (code === "invalid_argument") {
+    const message = invalidArgumentReason(reason);
+    if (
+      message !== null &&
+      TEMPLATE_URL_INVALID_PREFIXES.some((prefix) => message.startsWith(prefix))
+    ) {
+      return { kind: "invalid", message };
+    }
+  }
+  return { kind: "unreachable" };
+}
+
 export function botTemplateExport(
   commands: Commands,
   args: { bot: string; file?: string; raw?: boolean },
@@ -546,11 +674,20 @@ export function botTemplateExport(
   return commands.command("bot_template_export", payload);
 }
 
+// The preview source is explicit: a stored digest or a public link. The older
+// string form still names a stored file, so existing callers keep working.
+export type BotTemplatePreviewSource = { file: string } | { url: string };
+
 export function previewBotTemplate(
   commands: Commands,
-  file: string,
+  source: string | BotTemplatePreviewSource,
 ): Promise<BotTemplatePreviewResult> {
-  const payload: BotTemplatePreview = { file };
+  const payload: BotTemplatePreview =
+    typeof source === "string"
+      ? { file: source }
+      : "file" in source
+        ? { file: source.file }
+        : { url: source.url };
   return commands.command("bot_template_preview", payload);
 }
 
@@ -562,12 +699,46 @@ export function botTemplateImport(
   // recommended plugin, which the Space distinguishes from an absent list
   // (none sent means enable the installed recommended plugins by default).
   const payload: BotTemplateImport = {
-    file: args.file,
+    ...(args.file === undefined || args.file === "" ? {} : { file: args.file }),
+    ...(args.url === undefined || args.url === "" ? {} : { url: args.url }),
     ...(args.name === undefined || args.name === "" ? {} : { name: args.name }),
     ...(args.computer === undefined || args.computer === "" ? {} : { computer: args.computer }),
     plugins: args.plugins ?? [],
   };
   return commands.command("bot_template_import", payload);
+}
+
+// Publishes one stored canonical template as the Bot's public snapshot. The
+// answer carries only the Bot: the owner reads the link through status, so a
+// token never travels in a command result. An active link keeps its address
+// and updates its snapshot in place.
+export function botTemplatePublish(
+  commands: Commands,
+  args: { bot: string; file: string },
+): Promise<BotTemplatePublishResult> {
+  const payload: BotTemplatePublish = { bot: args.bot, file: args.file };
+  return commands.command("bot_template_publish", payload);
+}
+
+// Reads the owner's view of one Bot's public template link. Every field but
+// the Bot is absent when it never published; a revoked link keeps its
+// timestamps without a URL or snapshot.
+export function botTemplateStatus(
+  commands: Commands,
+  args: { bot: string },
+): Promise<BotTemplateStatusResult> {
+  const payload: BotTemplateStatus = { bot: args.bot };
+  return commands.command("bot_template_status", payload);
+}
+
+// Revokes one Bot's public template link. A link that is already gone or
+// revoked answers `revoked: false` without changing anything.
+export function botTemplateRevoke(
+  commands: Commands,
+  args: { bot: string },
+): Promise<BotTemplateRevokeResult> {
+  const payload: BotTemplateRevoke = { bot: args.bot };
+  return commands.command("bot_template_revoke", payload);
 }
 
 export interface UploadedBotTemplate {

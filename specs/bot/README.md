@@ -24,6 +24,8 @@ A Bot is an intimate teammate close to the human. It remembers how the User work
 - **Protect human attention**: Pull the recorded context and proceed on a stated reasonable assumption. Interrupt the User only for a high-risk Approval, a critical decision that cannot be inferred, or a real failure.
 - **One digest, not a stream**: After an absence, the Primary Bot MAY summarize waiting requests and recent Task results in one collapsible card. It never writes per-event receipt Messages into the Chat, and fewer than two items stay silent.
 - **Per-container concurrency, exclusive Screen**: A Bot handles one active Run per Chat, Group, or Board; different conversations MAY run in parallel up to a per-Bot concurrency limit. Across concurrent Runs, a Screen MUST stay leased to one Run at a time.
+- **Templates are static, stripped snapshots**: A Bot template carries the Bot's instructions, Guidelines, Skills, recommended Plugins, setup notes, and starter prompts, never its Notes, Chats, Files, Pages, Vault, or authority. Importing it starts a fresh Bot without Grants, Approval rules, Automations, or script execution.
+- **Public Bot template links stay isolated**: A published link serves a read-only snapshot and reuses the Public Page isolation boundary without exposing the source Space. Its owner MAY update or revoke it, and fetching a template from a link follows the deployment's outbound access policy.
 
 ## Non-goals
 
@@ -31,7 +33,7 @@ A Bot is an intimate teammate close to the human. It remembers how the User work
 
 ## Gaps
 
-- Sharing a Bot template across Spaces and uploading or generating custom Bot pictures are not yet specified.
+- Uploading or generating custom Bot pictures is not yet specified.
 - A Watcher still compares output deterministically before waking the Bot; it cannot ask a Model to judge an unchanged check.
 - The Model cannot initiate a standalone Approval on its own; only built-in gates and Ask rules trigger Approvals.
 

@@ -121,6 +121,7 @@ pub const STRIPPED_TABLES: &[&str] = &[
     "active_run_entries",
     "run_continuations",
     "page_public_links",
+    "bot_template_links",
     "computer_codes",
     "computer_tokens",
     "computer_tickets",
@@ -1532,6 +1533,12 @@ mod tests {
     fn direct_peer_authority_is_never_exported_or_imported() {
         assert!(!super::EXPORT_TABLES.contains(&"p2p_peers"));
         assert!(super::STRIPPED_TABLES.contains(&"p2p_peers"));
+    }
+
+    #[test]
+    fn public_template_links_are_stripped_from_exports() {
+        assert!(!super::EXPORT_TABLES.contains(&"bot_template_links"));
+        assert!(super::STRIPPED_TABLES.contains(&"bot_template_links"));
     }
 
     use super::*;

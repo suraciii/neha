@@ -4629,6 +4629,283 @@ async fn page_public_links_follow_their_events_and_their_page<F: ContractFixture
     assert_eq!(rebuilt[0].token_hash, token('b'));
 }
 
+/// A seq0 replay projects `bot_template_links` from the template-link events
+/// alone, identically on SQLite and PostgreSQL: a publish creates or updates
+/// the active link while keeping its first publication time, a revoke keeps a
+/// tombstone (a revoke with no stored row creates none), a republish resets the
+/// publication time, batch events coalesce in record order, and deleting the
+/// Bot removes its row.
+async fn bot_template_links_follow_their_events_and_their_bot<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let member = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let token = |digit: char| digit.to_string().repeat(64);
+    let published = |token_hash: &str| {
+        EventDraft::new(
+            EventKind::BotTemplateLinkPublished,
+            Author::User(owner),
+            json!({"bot": bot, "token_hash": token_hash}),
+        )
+    };
+    let revoked = || {
+        EventDraft::new(
+            EventKind::BotTemplateLinkRevoked,
+            Author::User(owner),
+            json!({"bot": bot}),
+        )
+    };
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "template-links:seed",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(member),
+                    json!({"display_name": "Grace", "is_admin": false}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                        "sharing": "shared",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Cart",
+                        "computer": computer,
+                        "chat": Id::new(),
+                    }),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    let reader = fixture.store.reader();
+    let at = |seconds: i64| Timestamp::from_microseconds(seconds * 1_000_000).unwrap();
+    let append =
+        |command: &str, drafts: Vec<EventDraft>| AppendRequest::new(Id::new(), command, drafts);
+    let expected = |token_hash: Option<&str>,
+                    published_at: Timestamp,
+                    updated_at: Timestamp,
+                    revoked_at: Option<Timestamp>,
+                    seq: Seq| {
+        Some(neha_record::store::BotTemplateLinkRow {
+            bot,
+            token_hash: token_hash.map(str::to_owned),
+            published_at,
+            updated_at,
+            revoked_at,
+            seq,
+        })
+    };
+
+    fixture.rebuild_projections().await;
+    assert_eq!(
+        reader.bot_template_link(bot).await.unwrap(),
+        None,
+        "a Bot starts without a template link"
+    );
+
+    // 1. A revoke with no stored row is ignored and creates no tombstone.
+    fixture
+        .store
+        .append(append("template-links:revoke-none", vec![revoked()]).with_at(at(1)))
+        .await
+        .unwrap();
+    fixture.rebuild_projections().await;
+    assert_eq!(reader.bot_template_link(bot).await.unwrap(), None);
+
+    // 2. A publish writes the active link with the event's time and cursor.
+    fixture
+        .store
+        .append(append("template-links:publish", vec![published(&token('1'))]).with_at(at(2)))
+        .await
+        .unwrap();
+    fixture.rebuild_projections().await;
+    assert_eq!(
+        reader.bot_template_link(bot).await.unwrap(),
+        expected(
+            Some(&token('1')),
+            at(2),
+            at(2),
+            None,
+            Seq::from_i64(6).unwrap()
+        )
+    );
+
+    // 3. Publishing again updates the digest, update time, and cursor but
+    //    keeps the first publication time.
+    fixture
+        .store
+        .append(append("template-links:update", vec![published(&token('2'))]).with_at(at(3)))
+        .await
+        .unwrap();
+    fixture.rebuild_projections().await;
+    assert_eq!(
+        reader.bot_template_link(bot).await.unwrap(),
+        expected(
+            Some(&token('2')),
+            at(2),
+            at(3),
+            None,
+            Seq::from_i64(7).unwrap()
+        )
+    );
+
+    // 4. A revoke clears the digest and keeps a tombstone whose publication
+    //    time is unchanged; a second revoke refreshes the tombstone.
+    fixture
+        .store
+        .append(append("template-links:revoke", vec![revoked()]).with_at(at(4)))
+        .await
+        .unwrap();
+    fixture.rebuild_projections().await;
+    assert_eq!(
+        reader.bot_template_link(bot).await.unwrap(),
+        expected(None, at(2), at(4), Some(at(4)), Seq::from_i64(8).unwrap())
+    );
+    fixture.rebuild_projections().await;
+    assert_eq!(
+        reader.bot_template_link(bot).await.unwrap(),
+        expected(None, at(2), at(4), Some(at(4)), Seq::from_i64(8).unwrap()),
+        "a seq0 replay lands on the same tombstone"
+    );
+    fixture
+        .store
+        .append(append("template-links:revoke-again", vec![revoked()]).with_at(at(5)))
+        .await
+        .unwrap();
+    fixture.rebuild_projections().await;
+    assert_eq!(
+        reader.bot_template_link(bot).await.unwrap(),
+        expected(None, at(2), at(5), Some(at(5)), Seq::from_i64(9).unwrap())
+    );
+
+    // 5. Republishing a tombstone mints a fresh publication time.
+    fixture
+        .store
+        .append(append("template-links:republish", vec![published(&token('3'))]).with_at(at(6)))
+        .await
+        .unwrap();
+    fixture.rebuild_projections().await;
+    assert_eq!(
+        reader.bot_template_link(bot).await.unwrap(),
+        expected(
+            Some(&token('3')),
+            at(6),
+            at(6),
+            None,
+            Seq::from_i64(10).unwrap()
+        )
+    );
+
+    // 6. Batch events coalesce in record order. On an active link, publish
+    //    then revoke leaves a tombstone at the old publication time.
+    fixture
+        .store
+        .append(
+            append(
+                "template-links:batch-publish-revoke",
+                vec![published(&token('4')), revoked()],
+            )
+            .with_at(at(7)),
+        )
+        .await
+        .unwrap();
+    fixture.rebuild_projections().await;
+    assert_eq!(
+        reader.bot_template_link(bot).await.unwrap(),
+        expected(None, at(6), at(7), Some(at(7)), Seq::from_i64(12).unwrap())
+    );
+    //    A revoke then publish in one batch starts a fresh publication time.
+    fixture
+        .store
+        .append(
+            append(
+                "template-links:batch-revoke-publish",
+                vec![revoked(), published(&token('5'))],
+            )
+            .with_at(at(8)),
+        )
+        .await
+        .unwrap();
+    fixture.rebuild_projections().await;
+    assert_eq!(
+        reader.bot_template_link(bot).await.unwrap(),
+        expected(
+            Some(&token('5')),
+            at(8),
+            at(8),
+            None,
+            Seq::from_i64(14).unwrap()
+        )
+    );
+    //    Two publishes keep the first publication time and the last digest.
+    fixture
+        .store
+        .append(
+            append(
+                "template-links:batch-publish-publish",
+                vec![published(&token('6')), published(&token('7'))],
+            )
+            .with_at(at(9)),
+        )
+        .await
+        .unwrap();
+    fixture.rebuild_projections().await;
+    assert_eq!(
+        reader.bot_template_link(bot).await.unwrap(),
+        expected(
+            Some(&token('7')),
+            at(8),
+            at(9),
+            None,
+            Seq::from_i64(16).unwrap()
+        )
+    );
+
+    // 7. Deleting the Bot removes its template link row.
+    fixture
+        .store
+        .append(
+            append(
+                "template-links:delete-bot",
+                vec![EventDraft::new(
+                    EventKind::BotDeleted,
+                    Author::User(owner),
+                    json!({"bot": bot, "deleted_by": owner, "groups": []}),
+                )],
+            )
+            .with_at(at(10)),
+        )
+        .await
+        .unwrap();
+    fixture.rebuild_projections().await;
+    assert_eq!(reader.bot_template_link(bot).await.unwrap(), None);
+
+    // 8. A second replay from seq0 leaves no link behind.
+    fixture.rebuild_projections().await;
+    assert_eq!(reader.bot_template_link(bot).await.unwrap(), None);
+}
+
 /// A deleted Bot removes the writable Pages it hosts while its read-only
 /// archives survive. The deletion cold-reads the Bot's Pages as one snapshot
 /// (`sql_pages_by_bot`), and a Page archived in the same batch is kept by
@@ -12624,6 +12901,8 @@ macro_rules! contract_tests {
             contract_case!(projection_reads_serve_every_file_of_a_message);
 
             contract_case!(page_public_links_follow_their_events_and_their_page);
+
+            contract_case!(bot_template_links_follow_their_events_and_their_bot);
 
             contract_case!(bot_deletion_keeps_read_only_page_archives);
 

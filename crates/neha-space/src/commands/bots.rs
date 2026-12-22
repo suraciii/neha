@@ -1584,6 +1584,18 @@ pub(crate) async fn bot_delete_inner(
             super::page::delete_public_link_assets(context, *page, &link.token_hash).await?;
         }
     }
+    // A deleted Bot's public template link stops serving before the event
+    // commits; the sealed token and snapshot go with it, and the projection
+    // clears the row with the deletion.
+    if let Some(link) = context
+        .store
+        .reader()
+        .bot_template_link(bot)
+        .await
+        .map_err(store_error)?
+    {
+        super::bot_template_link::delete_template_link_assets(context, bot, &link).await?;
+    }
     let appended = append(
         context.store,
         command_id,

@@ -94,6 +94,43 @@ pub const MAX_TEMPLATE_SETUP_NOTE_CHARS: usize = 200;
 /// The longest skill description, in characters, matching a recorded skill.
 const MAX_TEMPLATE_SKILL_DESCRIPTION_CHARS: usize = 1024;
 
+/// Builds one safe `.neha-bot` file name from a template name.
+///
+/// ASCII letters, digits, `-`, and `_` stay; each run of other characters
+/// folds to one `-`. An empty stem becomes `bot-template`, and the whole name
+/// stays within 120 characters including the suffix. The result is one safe
+/// ASCII token for a `Content-Disposition` filename and never carries quotes,
+/// separators, or control characters.
+#[must_use]
+pub fn template_file_name(name: &str) -> String {
+    const MAX_FILE_NAME_CHARS: usize = 120;
+    let mut stem = String::new();
+    for character in name.trim().chars() {
+        if character.is_ascii_alphanumeric() || character == '-' || character == '_' {
+            stem.push(character);
+        } else if !stem.is_empty() && !stem.ends_with('-') {
+            stem.push('-');
+        }
+    }
+    let trimmed = stem.trim_matches('-');
+    let mut stem = if trimmed.is_empty() {
+        "bot-template".to_owned()
+    } else {
+        trimmed.to_owned()
+    };
+    let max_stem = MAX_FILE_NAME_CHARS.saturating_sub(BOT_TEMPLATE_FILE_SUFFIX.len());
+    if stem.len() > max_stem {
+        stem.truncate(max_stem);
+        let trimmed = stem.trim_end_matches('-');
+        stem = if trimmed.is_empty() {
+            "bot-template".to_owned()
+        } else {
+            trimmed.to_owned()
+        };
+    }
+    format!("{stem}{BOT_TEMPLATE_FILE_SUFFIX}")
+}
+
 /// The longest snippet a scan hit carries, in characters.
 const MAX_SNIPPET_CHARS: usize = 80;
 
@@ -696,7 +733,10 @@ fn validate_guidelines(guidelines: &[String]) -> Result<(), TemplateError> {
 }
 
 /// Checks starter prompts: count, per-entry text, and uniqueness.
-fn validate_starter_prompts(prompts: &[String]) -> Result<(), TemplateError> {
+///
+/// A Bot creation reuses this check so a template's starter prompts and a
+/// recorded Bot's starter prompts share one authority.
+pub fn validate_starter_prompts(prompts: &[String]) -> Result<(), TemplateError> {
     if prompts.len() > MAX_TEMPLATE_STARTER_PROMPTS {
         return Err(TemplateError::invalid(format!(
             "a Bot template holds at most {MAX_TEMPLATE_STARTER_PROMPTS} starter prompts"
@@ -2856,6 +2896,45 @@ mod tests {
             summary.description
         );
         summary.validate().unwrap();
+    }
+
+    #[test]
+    fn template_file_names_are_safe_ascii_and_bounded() {
+        for (name, expected) in [
+            ("Cart / Orders!", "Cart-Orders.neha-bot"),
+            ("购物助手", "bot-template.neha-bot"),
+            ("  ", "bot-template.neha-bot"),
+            ("-Cart-", "Cart.neha-bot"),
+            ("a\r\nb\"c;d\\e/f", "a-b-c-d-e-f.neha-bot"),
+        ] {
+            let file_name = template_file_name(name);
+            assert_eq!(file_name, expected, "{name:?}");
+            assert!(file_name.is_ascii(), "{file_name:?}");
+            assert!(file_name.bytes().all(|byte| byte.is_ascii_alphanumeric()
+                || byte == b'-'
+                || byte == b'_'
+                || byte == b'.'));
+            assert!(
+                file_name.ends_with(BOT_TEMPLATE_FILE_SUFFIX),
+                "{file_name:?}"
+            );
+            assert!(file_name.chars().count() <= 120, "{file_name:?}");
+        }
+
+        let long = "a".repeat(200);
+        let file_name = template_file_name(&long);
+        assert_eq!(file_name.chars().count(), 120);
+        assert!(file_name.ends_with(BOT_TEMPLATE_FILE_SUFFIX));
+
+        // Truncating a folded separator never leaves a trailing hyphen or a
+        // name that overflows the 120-character budget.
+        let folded = format!("{}/tail", "a".repeat(110));
+        let file_name = template_file_name(&folded);
+        assert_eq!(
+            file_name,
+            format!("{}{BOT_TEMPLATE_FILE_SUFFIX}", "a".repeat(110))
+        );
+        assert!(file_name.chars().count() <= 120);
     }
 }
 

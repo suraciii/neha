@@ -895,6 +895,7 @@ mod tests {
                 name: "Scout".to_owned(),
                 computer,
                 chat,
+                starter_prompts: Vec::new(),
                 created: neha::time::Timestamp::UNIX_EPOCH,
                 full_access: false,
                 grants: Vec::new(),

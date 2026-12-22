@@ -12,6 +12,7 @@ import type {
   BoardTaskOutcome,
   BoardView,
   Bot,
+  BotTemplateStatusResult,
   ChatStatus,
   Commands,
   Group,
@@ -74,6 +75,13 @@ export interface ChatShellPorts {
   // Whether the Space serves public Pages, so the Page viewer may offer an
   // owner a public read-only link. False until the Space's bootstrap says so.
   publicPagesEnabled: Accessor<boolean>;
+  // The owner's public template link status, shared by the Chat cards, the
+  // review drawer, and the Bot settings panel. Local, non-serving, non-owner,
+  // and Primary Bot cases read nothing.
+  templateLinks: {
+    statusOf: (bot: string) => BotTemplateStatusResult | undefined;
+    refresh: (bot: string) => Promise<void>;
+  };
   // Evaluated feature flags for the signed-in Account (e.g. `voice_realtime`).
   featureFlags?: Accessor<Record<string, boolean>>;
 

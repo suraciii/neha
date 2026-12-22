@@ -4,7 +4,7 @@
 // upload, export, and import; this dialog only holds the reader's choices.
 
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
-import type { Commands, Computer } from "@/shared/api";
+import type { BotTemplateStatusResult, Commands, Computer } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import DialogShell from "@/shared/ui/DialogShell";
 import {
@@ -40,6 +40,14 @@ export interface BotTemplateDrawerProps {
   commands: Commands;
   // The receiver's own Computers, so a new Bot may land on another one.
   computers?: Computer[];
+  // Whether the Space serves public template links. A Local or non-serving
+  // Space keeps only the offline save action.
+  publicPagesEnabled?: boolean;
+  // The owner's shared link status for this Bot; null when it is not loaded
+  // or this reader is not the owner.
+  templateLink?: BotTemplateStatusResult | null;
+  // Re-reads the shared link status after a publish.
+  onPublished?: () => Promise<void> | void;
   onClose: () => void;
   onImported?: (result: BotTemplateImportResult) => void;
 }
@@ -231,6 +239,10 @@ export default function BotTemplateDrawer(props: BotTemplateDrawerProps) {
                 instructionsOnly={loaded().instructionsOnly}
                 picture={props.reference.summary.picture}
                 onBusyChange={setWorking}
+                file={props.reference.file}
+                publicPagesEnabled={props.publicPagesEnabled}
+                templateLink={props.templateLink}
+                onPublished={props.onPublished}
               />
             )}
           </Show>

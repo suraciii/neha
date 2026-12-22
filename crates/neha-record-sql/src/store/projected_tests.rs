@@ -1377,6 +1377,7 @@ async fn standing_wakeup_from_the_plan_matches_the_full_state() {
             name: "Scout".to_owned(),
             computer: Id::new(),
             chat,
+            starter_prompts: Vec::new(),
             created: Timestamp::UNIX_EPOCH,
             full_access: false,
             grants: Vec::new(),
@@ -2715,6 +2716,186 @@ async fn page_public_links_follow_incremental_appends_cascades_and_a_rebuild() {
             .unwrap()
             .is_empty()
     );
+}
+
+/// Incremental appends project `bot_template_links` exactly as a seq0 rebuild
+/// does: publish keeps an active publication time, update replaces the digest,
+/// revoke leaves a tombstone, batch events coalesce in record order, deleting
+/// the Bot removes the row, and a rebuild lands on the same row.
+#[tokio::test]
+async fn bot_template_links_follow_incremental_appends_cascades_and_a_rebuild() {
+    let (_directory, record, projected) = sqlite_store().await;
+    let owner = Id::new();
+    let member = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let token = |digit: char| digit.to_string().repeat(64);
+    let published = |token_hash: &str| {
+        EventDraft::new(
+            EventKind::BotTemplateLinkPublished,
+            Author::User(owner),
+            json!({"bot": bot, "token_hash": token_hash}),
+        )
+    };
+    let revoked = || {
+        EventDraft::new(
+            EventKind::BotTemplateLinkRevoked,
+            Author::User(owner),
+            json!({"bot": bot}),
+        )
+    };
+    let at = |seconds: i64| Timestamp::from_microseconds(seconds * 1_000_000).unwrap();
+    let append = |command: &str, drafts: Vec<EventDraft>, at: Option<Timestamp>| {
+        let mut request = AppendRequest::new(Id::new(), command, drafts);
+        if let Some(at) = at {
+            request = request.with_at(at);
+        }
+        request
+    };
+
+    projected
+        .append(append(
+            "template-links:seed",
+            vec![
+                joined(owner, "Ada"),
+                joined(member, "Grace"),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                        "sharing": "shared",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Cart",
+                        "computer": computer,
+                        "chat": Id::new(),
+                    }),
+                ),
+            ],
+            None,
+        ))
+        .await
+        .unwrap();
+    let reader = projected.reader();
+    assert!(reader.bot_template_link(bot).await.unwrap().is_none());
+
+    projected
+        .append(append(
+            "template-links:publish",
+            vec![published(&token('1'))],
+            Some(at(2)),
+        ))
+        .await
+        .unwrap();
+    let row = reader
+        .bot_template_link(bot)
+        .await
+        .unwrap()
+        .expect("the published link");
+    assert_eq!(row.token_hash.as_deref(), Some(token('1').as_str()));
+    assert_eq!(row.published_at, at(2));
+    assert_eq!(row.updated_at, at(2));
+    assert_eq!(row.revoked_at, None);
+
+    projected
+        .append(append(
+            "template-links:update",
+            vec![published(&token('2'))],
+            Some(at(3)),
+        ))
+        .await
+        .unwrap();
+    let row = reader.bot_template_link(bot).await.unwrap().unwrap();
+    assert_eq!(row.token_hash.as_deref(), Some(token('2').as_str()));
+    assert_eq!(row.published_at, at(2), "an update keeps first publication");
+    assert_eq!(row.updated_at, at(3));
+    assert_eq!(row.revoked_at, None);
+
+    projected
+        .append(append(
+            "template-links:revoke",
+            vec![revoked()],
+            Some(at(4)),
+        ))
+        .await
+        .unwrap();
+    let row = reader.bot_template_link(bot).await.unwrap().unwrap();
+    assert_eq!(row.token_hash, None);
+    assert_eq!(row.published_at, at(2), "a tombstone keeps publication");
+    assert_eq!(row.updated_at, at(4));
+    assert_eq!(row.revoked_at, Some(at(4)));
+
+    // A publish then revoke in one batch leaves a tombstone at the batch's
+    // publication time when the base row was already a tombstone.
+    projected
+        .append(append(
+            "template-links:publish-revoke",
+            vec![published(&token('3')), revoked()],
+            Some(at(5)),
+        ))
+        .await
+        .unwrap();
+    let row = reader.bot_template_link(bot).await.unwrap().unwrap();
+    assert_eq!(row.token_hash, None);
+    assert_eq!(row.published_at, at(5));
+    assert_eq!(row.revoked_at, Some(at(5)));
+
+    // A revoke then publish in one batch starts a fresh publication time.
+    projected
+        .append(append(
+            "template-links:revoke-publish",
+            vec![revoked(), published(&token('4'))],
+            Some(at(6)),
+        ))
+        .await
+        .unwrap();
+    let row = reader.bot_template_link(bot).await.unwrap().unwrap();
+    assert_eq!(row.token_hash.as_deref(), Some(token('4').as_str()));
+    assert_eq!(row.published_at, at(6));
+    assert_eq!(row.updated_at, at(6));
+    assert_eq!(row.revoked_at, None);
+
+    // A seq0 rebuild lands on the same active row.
+    drop(projected);
+    record.rebuild_projections().await.unwrap();
+    let rebuilt = ProjectedStore::open(record.clone()).await.unwrap();
+    let reader = rebuilt.reader();
+    assert_eq!(
+        reader.bot_template_link(bot).await.unwrap(),
+        Some(neha_record::store::BotTemplateLinkRow {
+            bot,
+            token_hash: Some(token('4')),
+            published_at: at(6),
+            updated_at: at(6),
+            revoked_at: None,
+            seq: Seq::from_i64(11).unwrap(),
+        })
+    );
+
+    // Deleting the Bot removes its template link row.
+    rebuilt
+        .append(append(
+            "template-links:delete-bot",
+            vec![EventDraft::new(
+                EventKind::BotDeleted,
+                Author::User(owner),
+                json!({"bot": bot, "deleted_by": owner, "groups": []}),
+            )],
+            Some(at(7)),
+        ))
+        .await
+        .unwrap();
+    assert!(reader.bot_template_link(bot).await.unwrap().is_none());
 }
 
 /// Incremental appends project `approval_exceptions` exactly as a seq0 rebuild

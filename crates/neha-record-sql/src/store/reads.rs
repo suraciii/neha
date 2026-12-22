@@ -37,21 +37,21 @@ use neha_record::state::{
 use super::read::FromDbRow;
 use super::read::{
     ACTION_COLUMNS, ACTIVE_RUN_STATUSES, ActionImageRow, ActiveMainRun, ActiveSubagentRun,
-    BotReplyQuery, DeliveryContext, DeliveryContextQuery, FILE_COLUMNS, FileSearch,
-    FileSearchMatch, HandoffBudgetRequest, HistoryRequest, HistorySearchRequest, HistorySnapshot,
-    HistoryWindowRequest, LaneRunQuery, LaneRuns, MEMORY_COLUMNS, MESSAGE_COLUMNS, MessagePageRows,
-    MessageSearch, PAGE_COLUMNS, PAGE_PUBLIC_LINK_COLUMNS, PAGE_VERSION_COLUMNS, PageCursor,
-    PageLibraryRows, PagePublicLinkRow, PageVersionReadRow, PageWindow, PendingDeliveryQuery,
-    ProjectionMetrics, ProjectionRecentRun, PushMessage, PushNotificationRequest,
-    PushNotifications, PushRun, QUESTION_COLUMNS, QuestionReadRow, QueuePlaceQuery,
-    READ_BATCH_ROWS, ReadRequest, ReadResponse, RunActionTool, RunIdentityRow, RunListQuery,
-    RunReadRequest, RunReadRow, RunSnapshot, RunSnapshotBatch, RunStatusCounts,
-    StandingBaselineRequest, StandingHistoryRow, StandingOccurrence, SteerMessages, SubagentBatch,
-    SubagentQuery, SubagentReadRow, TASK_COLUMNS, TERMINAL_RUN_STATUSES, THREAD_COLUMNS,
-    TaskAssignment, ThreadActivity, ThreadActivityRequest, VAULT_REQUEST_COLUMNS, WakeupHydration,
-    WakeupHydrationRequest, WakeupQuietRun, history_list_limit, optional_id, ordered_events,
-    read_limit, run_status_count_from_row, scalar, search_like_pattern, sorted_unique_ids,
-    sqlite_fts_query, total, truncate_preview_text,
+    BOT_TEMPLATE_LINK_COLUMNS, BotReplyQuery, BotTemplateLinkRow, DeliveryContext,
+    DeliveryContextQuery, FILE_COLUMNS, FileSearch, FileSearchMatch, HandoffBudgetRequest,
+    HistoryRequest, HistorySearchRequest, HistorySnapshot, HistoryWindowRequest, LaneRunQuery,
+    LaneRuns, MEMORY_COLUMNS, MESSAGE_COLUMNS, MessagePageRows, MessageSearch, PAGE_COLUMNS,
+    PAGE_PUBLIC_LINK_COLUMNS, PAGE_VERSION_COLUMNS, PageCursor, PageLibraryRows, PagePublicLinkRow,
+    PageVersionReadRow, PageWindow, PendingDeliveryQuery, ProjectionMetrics, ProjectionRecentRun,
+    PushMessage, PushNotificationRequest, PushNotifications, PushRun, QUESTION_COLUMNS,
+    QuestionReadRow, QueuePlaceQuery, READ_BATCH_ROWS, ReadRequest, ReadResponse, RunActionTool,
+    RunIdentityRow, RunListQuery, RunReadRequest, RunReadRow, RunSnapshot, RunSnapshotBatch,
+    RunStatusCounts, StandingBaselineRequest, StandingHistoryRow, StandingOccurrence,
+    SteerMessages, SubagentBatch, SubagentQuery, SubagentReadRow, TASK_COLUMNS,
+    TERMINAL_RUN_STATUSES, THREAD_COLUMNS, TaskAssignment, ThreadActivity, ThreadActivityRequest,
+    VAULT_REQUEST_COLUMNS, WakeupHydration, WakeupHydrationRequest, WakeupQuietRun,
+    history_list_limit, optional_id, ordered_events, read_limit, run_status_count_from_row, scalar,
+    search_like_pattern, sorted_unique_ids, sqlite_fts_query, total, truncate_preview_text,
 };
 use super::rows::event_from_row;
 use super::sql_error::SqlError;
@@ -204,6 +204,19 @@ fn public_link_row(row: &DbRow) -> Result<PagePublicLinkRow, StoreError> {
         row.get_str("page_id")?,
         row.get_str("token_hash")?,
         row.get_i64("enabled_at")?,
+        row.get_i64("seq")?,
+    )?)
+}
+
+/// Decodes one `bot_template_links` row selected with
+/// [`BOT_TEMPLATE_LINK_COLUMNS`].
+fn bot_template_link_row(row: &DbRow) -> Result<BotTemplateLinkRow, StoreError> {
+    Ok(BotTemplateLinkRow::from_parts(
+        row.get_str("bot_id")?,
+        row.get_opt_str("token_hash")?,
+        row.get_i64("published_at")?,
+        row.get_i64("updated_at")?,
+        row.get_opt_i64("revoked_at")?,
         row.get_i64("seq")?,
     )?)
 }

@@ -374,14 +374,19 @@ async fn load_hot_runtime_entities(
     exec: &mut DbExec<'_>,
     rows: &mut HotProjectionRows,
 ) -> Result<(), StoreError> {
+    let has_starter_prompts = bots_have_starter_prompts_column(exec).await?;
     let mut bots_q = exec.sql();
-    bots_q
-        .push(
-            "SELECT bot_id, owner_id, access_json, manage_bots, name, description, \
+    bots_q.push(
+        "SELECT bot_id, owner_id, access_json, manage_bots, name, description, \
              instructions, workspace_dir, computer_id, chat_id, created, full_access, \
              grants_json, read_grants_json, computer_access_json, thinking, model_id, \
-             model_name, skills_json, mcps_json, picture_json, response_mode FROM bots",
-        )
+             model_name, skills_json, mcps_json, picture_json, response_mode",
+    );
+    if has_starter_prompts {
+        bots_q.push(", starter_prompts_json");
+    }
+    bots_q
+        .push(" FROM bots")
         .where_space_only()
         .push(" ORDER BY bot_id ASC");
     let bots = exec
@@ -412,6 +417,11 @@ async fn load_hot_runtime_entities(
                 mcps_json: row.get_str("mcps_json")?,
                 picture_json: row.get_opt_str("picture_json")?,
                 response_mode: row.get_str("response_mode")?,
+                starter_prompts_json: if has_starter_prompts {
+                    row.get_opt_str("starter_prompts_json")?
+                } else {
+                    None
+                },
             })
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
@@ -1232,6 +1242,31 @@ async fn load_hot_active_run_entities(
     Ok(())
 }
 
+/// Whether the canonical `bots` table carries the schema 65 additively added
+/// `starter_prompts_json` column.
+///
+/// A schema 64 SQLite source opened by the offline migrator predates that
+/// column; its Hot rows read as having no starter prompts and the target
+/// column keeps its default until new writes.
+async fn bots_have_starter_prompts_column(exec: &mut DbExec<'_>) -> Result<bool, StoreError> {
+    let mut q = exec.sql();
+    if exec.dialect().is_postgres() {
+        q.push(
+            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a \
+             JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = current_schema() AND c.relname = 'bots' \
+             AND a.attname = 'starter_prompts_json' AND NOT a.attisdropped)",
+        );
+    } else {
+        q.push(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('bots') \
+             WHERE name = 'starter_prompts_json')",
+        );
+    }
+    Ok(exec.fetch_bool(q).await?)
+}
+
 /// Reads the cursor, O(1) event-bound checks, trust markers, and required Hot
 /// DTO rows inside the caller's consistent read snapshot.
 ///
@@ -1243,10 +1278,15 @@ pub async fn read_projection_metadata(
     // A current SQLite Space must still carry its required auxiliary catalog.
     // Check it before reading trust markers so a missing table can never be
     // accepted as Fresh/Trusted or sign a manifest.
+    let mut sqlite_version = None;
     if let Some(connection) = exec.sqlite_conn_mut() {
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&mut *connection)
+            .await?;
         crate::schema::verify_current_sqlite_catalog(connection)
             .await
             .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+        sqlite_version = Some(version);
     }
     let last_seq = auxiliary::read_last_seq(exec).await?;
 
@@ -1326,7 +1366,15 @@ pub async fn read_projection_metadata(
         .into_iter()
         .map(|row| row.col_str(0))
         .collect::<Result<HashSet<String>, sqlx::Error>>()?;
-    if let Some(missing) = ProjectionTable::missing_core(|name| tables.contains(name)) {
+    // A current schema 65 Space requires every projection table. The offline
+    // migrator also reads trusted schema 64 SQLite sources, whose projections
+    // predate the additive schema 65 `bot_template_links` table: that table
+    // starts empty on the target and must not fail the source read.
+    let legacy_source = sqlite_version
+        .is_some_and(|version| version < neha::schema::BOT_TEMPLATE_LINKS_SCHEMA_VERSION);
+    if let Some(missing) = ProjectionTable::missing_core(|name| {
+        tables.contains(name) || (legacy_source && name == ProjectionTable::BotTemplateLinks.name())
+    }) {
         return Err(corrupt(format!(
             "the projection table {missing} is missing; this Space must be restored or rebuilt"
         )));

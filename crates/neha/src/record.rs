@@ -127,6 +127,10 @@ pub use card::{
     SettingsSection,
 };
 
+#[path = "record/data/bot_template.rs"]
+mod bot_template;
+pub use bot_template::{BotTemplateLinkError, BotTemplateLinkPublished, BotTemplateLinkRevoked};
+
 #[path = "record/data/view_card.rs"]
 mod view_card;
 pub use view_card::{
@@ -179,7 +183,12 @@ impl EventKind {
             // A public link lets anyone with it read a Page: a reader that
             // does not know the link cannot know who may read, so it must stop.
             | Self::PagePublicLinkEnabled
-            | Self::PagePublicLinkRevoked => EventClass::Authority,
+            | Self::PagePublicLinkRevoked
+            // A template link lets anyone with it read a Bot template: a
+            // reader that does not know the link cannot know who may read, so
+            // it must stop.
+            | Self::BotTemplateLinkPublished
+            | Self::BotTemplateLinkRevoked => EventClass::Authority,
             // Memory decides nothing about access or work either: a reader
             // that does not know an entry or an answer skips it and reads on.
             Self::MemoryAdded | Self::MemoryRemoved | Self::MemoryAnswered => {
@@ -797,6 +806,16 @@ impl EventKind {
                 data.validate()?;
                 EventData::PagePublicLinkRevoked(data)
             }
+            Self::BotTemplateLinkPublished => {
+                let data: BotTemplateLinkPublished = decode(data)?;
+                data.validate()?;
+                EventData::BotTemplateLinkPublished(data)
+            }
+            Self::BotTemplateLinkRevoked => {
+                let data: BotTemplateLinkRevoked = decode(data)?;
+                data.validate()?;
+                EventData::BotTemplateLinkRevoked(data)
+            }
             Self::RunQueued => EventData::RunQueued(decode(data)?),
             Self::RunStarted => EventData::RunStarted(decode(data)?),
             Self::RunContext => {
@@ -1163,7 +1182,9 @@ impl EventKind {
             | Self::PageTransferred
             | Self::PageArchived
             | Self::PagePublicLinkEnabled
-            | Self::PagePublicLinkRevoked => {
+            | Self::PagePublicLinkRevoked
+            | Self::BotTemplateLinkPublished
+            | Self::BotTemplateLinkRevoked => {
                 if !matches!(author, Author::User(_)) || acting.is_some() {
                     return Err(EventDataError::Author);
                 }
@@ -1788,6 +1809,9 @@ pub struct BotCreated {
     /// A one-line description of what it does; absent means none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// The starter prompts shown on the new Bot's empty Chat; absent means none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub starter_prompts: Vec<String>,
     /// The folder name it locks inside its Computer's Workspace; absent for a
     /// Bot recorded before names were locked, which keeps using its own id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1933,6 +1957,7 @@ impl BotCreated {
     pub fn validate(&self) -> Result<(), EventDataError> {
         validate_instructions(self.instructions.as_deref(), false)?;
         validate_description(self.description.as_deref(), false)?;
+        crate::template::validate_starter_prompts(&self.starter_prompts)?;
         if let Some(workspace_dir) = &self.workspace_dir
             && !crate::folder::is_safe_bot_folder_name(workspace_dir)
         {

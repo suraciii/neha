@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::extract::{Request, State};
-use axum::http::header::{HOST, ORIGIN};
+use axum::http::header::{CACHE_CONTROL, HOST, ORIGIN};
 use axum::http::{HeaderName, HeaderValue};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -158,8 +158,8 @@ pub(super) async fn guard(
         .map(str::to_owned);
     let Some(host) = host.as_deref() else {
         tracing::warn!(target: "neha::security", event = "security.reject", reason = "host", "a request named no valid Host");
-        if path.starts_with("/p/") {
-            return ApiError::not_found("no such route").into_response();
+        if is_public_snapshot_prefix(&path) {
+            return public_not_found();
         }
         return ApiError::forbidden("the Host header must name this Space").into_response();
     };
@@ -167,15 +167,16 @@ pub(super) async fn guard(
     // a Host it refuses is a request for another site.
     let Some(resolved) = resolve(&server, host) else {
         tracing::warn!(target: "neha::security", event = "security.reject", reason = "host", "a request named no valid Host");
-        if path.starts_with("/p/") {
-            return ApiError::not_found("no such route").into_response();
+        if is_public_snapshot_prefix(&path) {
+            return public_not_found();
         }
         return ApiError::forbidden("the Host header must name this Space").into_response();
     };
-    // The public-pages origin serves only token snapshots; no API, session,
-    // health check, or other Space route is reachable through it.
+    // The public-pages origin serves only Page and Bot template token
+    // snapshots; no API, session, health check, or other Space route is
+    // reachable through it.
     if resolved.kind == OriginKind::PublicPages && !is_public_snapshot_path(&path) {
-        return ApiError::not_found("no such route").into_response();
+        return public_not_found();
     }
     let origin = request
         .headers()
@@ -196,8 +197,8 @@ pub(super) async fn guard(
         let same_site = same_authority(origin, host, resolved.scheme);
         // Public snapshots are read-only, cookie-less responses served to
         // anyone holding the link, so another site's Origin cannot make them
-        // a cross-site state change. Every non-`/p/` route on that origin has
-        // already been refused above.
+        // a cross-site state change. Every non-snapshot route on that origin
+        // has already been refused above.
         if resolved.kind != OriginKind::PublicPages
             && (!same_site || !resolved.is_browser())
             && !bearer
@@ -223,11 +224,29 @@ pub(super) async fn guard(
     response
 }
 
-/// Whether one request path is exactly a public snapshot route: either the
-/// SingleOrigin `/p/<token>` or the Space-scoped `/p/<space_id>/<token>`.
-/// Every other path on that origin stays 404.
+/// Whether one request path is exactly a public snapshot route: a Page
+/// (`/p/`) or published Bot template (`/t/`) link, either SingleOrigin or
+/// Space-scoped, plus the template `/download` suffix. Every other path on
+/// that origin stays 404.
 fn is_public_snapshot_path(path: &str) -> bool {
     neha::routing::classify_public_snapshot_path(path).is_some()
+}
+
+/// Whether `path` starts under a public snapshot route prefix.
+///
+/// A malformed public snapshot path answers the same opaque 404 as an unknown
+/// snapshot rather than an origin error.
+fn is_public_snapshot_prefix(path: &str) -> bool {
+    path.starts_with("/p/") || path.starts_with("/t/")
+}
+
+/// The uniform 404 for a public snapshot path that names no serveable route.
+fn public_not_found() -> Response {
+    let mut response = ApiError::not_found("no such route").into_response();
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 /// Adds the headers every Space response uses, and HSTS on a public origin.

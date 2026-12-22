@@ -18,6 +18,7 @@ pub(super) use neha_record_sql::store::AppendRequest;
 pub(super) use serde_json::{Value, json};
 pub(super) use std::collections::HashMap;
 pub(super) use std::sync::Mutex;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 pub(super) fn event(
     kind: EventKind,
@@ -898,4 +899,127 @@ pub(super) async fn seed_group(
         .record(Id::new(), "seed-group", drafts, json!({}))
         .await;
     group
+}
+
+/// Admits loopback template fetches on one test Space.
+pub(super) fn allow_loopback_template_fetch(space: &mut TestSpace) {
+    space.update_config(|config| {
+        config.policy.security = crate::config::SecurityPolicy {
+            allow_private_endpoints: true,
+            ..crate::config::SecurityPolicy::default()
+        };
+    });
+}
+
+/// Returns the file names of the Bot template objects stored in a test Space.
+pub(super) fn stored_bot_templates(space: &TestSpace) -> Vec<String> {
+    let directory = space.home.blobs_dir().join("bot-templates");
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    let mut names = entries
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    names.sort();
+    names
+}
+
+/// A loopback HTTP origin that mimics one public Bot template endpoint.
+///
+/// It answers the configured status and body only to a request carrying the
+/// template `Accept` media type, records every requested path, and can close
+/// connections without answering to exercise an unreachable link.
+pub(super) struct FakeTemplateOrigin {
+    pub(super) origin: String,
+    requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for FakeTemplateOrigin {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+impl FakeTemplateOrigin {
+    pub(super) async fn start(
+        reply: impl Fn(&str) -> Option<(u16, Vec<u8>)> + Send + 'static,
+    ) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = std::sync::Arc::clone(&requests);
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut request = Vec::new();
+                let mut buffer = [0_u8; 1024];
+                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    let Ok(read) = socket.read(&mut buffer).await else {
+                        break;
+                    };
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&buffer[..read]);
+                }
+                let raw = String::from_utf8_lossy(&request);
+                let first = raw.lines().next().unwrap_or("");
+                let path = first.split_whitespace().nth(1).unwrap_or("/");
+                let path = path.split('?').next().unwrap_or(path);
+                recorded.lock().unwrap().push(path.to_owned());
+                let accepts = raw
+                    .to_ascii_lowercase()
+                    .contains("accept: application/vnd.neha.bot-template+json");
+                let answer = if accepts {
+                    reply(path)
+                } else {
+                    Some((406, Vec::new()))
+                };
+                let Some((status, body)) = answer else {
+                    drop(socket);
+                    continue;
+                };
+                let reason = match status {
+                    200 => "OK",
+                    404 => "Not Found",
+                    406 => "Not Acceptable",
+                    410 => "Gone",
+                    500 => "Internal Server Error",
+                    _ => "Status",
+                };
+                let mut response = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/vnd.neha.bot-template+json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .into_bytes();
+                response.extend_from_slice(&body);
+                let _ = socket.write_all(&response).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+        Self {
+            origin: format!("http://{address}"),
+            requests,
+            server,
+        }
+    }
+
+    pub(super) async fn serving(body: Vec<u8>) -> Self {
+        Self::start(move |_| Some((200, body.clone()))).await
+    }
+
+    pub(super) async fn status(status: u16) -> Self {
+        Self::start(move |_| Some((status, Vec::new()))).await
+    }
+
+    pub(super) async fn closing() -> Self {
+        Self::start(|_| None).await
+    }
+
+    pub(super) fn requests(&self) -> Vec<String> {
+        self.requests.lock().unwrap().clone()
+    }
 }

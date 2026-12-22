@@ -195,6 +195,10 @@ _Avoid_: admin Bot, chief Bot, autonomous Bot
 The built-in Bot every User in a Space has exactly one of. The Space offers it with the name Neha when the User joins, before any Provider exists. Its owner may customize all of it: name, picture, description, instructions, Model and thinking level, Home Computer and Computer Grants, Memory entries, Skills and MCP servers, Credential grants, and Automations. It cannot be deleted while its owner stays in the Space and cannot be switched for another Bot. It cannot be shared with another User or the whole Space and stays `OwnerOnly`; it may still join Groups and Boards. It pins first in the roster, opens its Chat, supplies `--bot` when omitted, and carries the owner's Space management.
 _Avoid_: main bot, default bot
 
+**Bot template**:
+A static, stripped snapshot of a Bot's name, description, picture, instructions, Guidelines, Skills, recommended Plugins, setup notes, and starter prompts that another User can import as a new Bot. It carries no Notes, Chats, Files, Pages, Vault entries, Grants, Approval rules, or Automations, and importing one never runs scripts or grants authority.
+_Avoid_: template copy, Bot copy, Bot backup, shared Bot
+
 **Computer**:
 Where a Bot's computer operations run, Hosted, Local, or SSH. A Bot's Record remains in its Space; only its computer operations run on its Computer. Every Bot has exactly one Home Computer, chosen by its owner. A Computer is either shared by several Bots or exclusive to one; a Computer's owner may also grant one of their Bots use of it beside that Bot's Home Computer.
 _Avoid_: host, sandbox (as the umbrella), VM, device
@@ -454,6 +458,10 @@ _Avoid_: page link, document card, preview
 **Public Page**:
 A read-only snapshot of one Page version that its owner publishes behind an unguessable link and can revoke; it is served from a separate public origin with no session or Space API, and it never exposes the Space.
 _Avoid_: public document, public site, shared link
+
+**Public Bot template link**:
+A read-only link on the separate public origin of a Public Page that serves one published Bot template snapshot without signing in or exposing the source Space. Its owner may replace the snapshot in place, revoke the link, or end it by deleting the Bot, and anyone with the link may read the page or download the Bot template file.
+_Avoid_: public template share, shared template link, template share link
 
 **Library**:
 A Bot's Library groups the Pages a reader can open and the Files they can download from that Bot; a Board's Library groups the reference Files uploaded to that Board alongside the Pages authored and Files delivered in it. Neither holds a second record of its own; a pin belongs to the viewer's Library.

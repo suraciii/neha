@@ -354,6 +354,105 @@ fn bot_import_parses_its_options() {
     assert_eq!(name, None);
     assert_eq!(computer, None);
     assert!(!yes);
+
+    let Top::Bot {
+        command:
+            super::bot::BotCommand::Import {
+                file,
+                name,
+                computer,
+                yes,
+            },
+    } = parse(&[
+        "bot",
+        "import",
+        "https://pages.example.com/t/token",
+        "--yes",
+    ])
+    else {
+        panic!("expected bot import from a URL");
+    };
+    assert_eq!(file, "https://pages.example.com/t/token");
+    assert_eq!(name, None);
+    assert_eq!(computer, None);
+    assert!(yes);
+}
+
+#[test]
+fn bot_template_link_commands_parse_their_arguments() {
+    let bot = Id::new();
+    let bot_text = bot.to_string();
+
+    let Top::Bot {
+        command:
+            super::bot::BotCommand::Template {
+                command: super::bot::TemplateCommand::Publish { bot: shown, file },
+            },
+    } = parse(&["bot", "template", "publish", &bot_text])
+    else {
+        panic!("expected bot template publish");
+    };
+    assert_eq!(shown, bot_text);
+    assert_eq!(file, None);
+
+    let Top::Bot {
+        command:
+            super::bot::BotCommand::Template {
+                command: super::bot::TemplateCommand::Publish { file, .. },
+            },
+    } = parse(&[
+        "bot",
+        "template",
+        "publish",
+        &bot_text,
+        "--file",
+        "cart.neha-bot",
+    ])
+    else {
+        panic!("expected bot template publish with a file");
+    };
+    assert_eq!(file, Some(std::path::PathBuf::from("cart.neha-bot")));
+
+    let Top::Bot {
+        command:
+            super::bot::BotCommand::Template {
+                command: super::bot::TemplateCommand::Status { bot: shown },
+            },
+    } = parse(&["bot", "template", "status", &bot_text])
+    else {
+        panic!("expected bot template status");
+    };
+    assert_eq!(shown, bot_text);
+
+    let Top::Bot {
+        command:
+            super::bot::BotCommand::Template {
+                command: super::bot::TemplateCommand::Revoke { bot: shown, yes },
+            },
+    } = parse(&["bot", "template", "revoke", &bot_text])
+    else {
+        panic!("expected bot template revoke");
+    };
+    assert_eq!(shown, bot_text);
+    assert!(!yes);
+    let Top::Bot {
+        command:
+            super::bot::BotCommand::Template {
+                command: super::bot::TemplateCommand::Revoke { yes, .. },
+            },
+    } = parse(&["bot", "template", "revoke", &bot_text, "--yes"])
+    else {
+        panic!("expected bot template revoke --yes");
+    };
+    assert!(yes);
+
+    for arguments in [
+        vec!["neha", "bot", "template", "publish"],
+        vec!["neha", "bot", "template", "status"],
+        vec!["neha", "bot", "template", "revoke"],
+    ] {
+        assert!(Cli::try_parse_from(arguments).is_err());
+    }
 }
 
 /// A card for one tool; absent Space fields exercise the local fallbacks.
@@ -4093,6 +4192,9 @@ fn cli_exposes_every_user_facing_command_call() {
             BotTemplateExport(_),
             BotTemplatePreview(_),
             BotTemplateImport(_),
+            BotTemplatePublish(_),
+            BotTemplateStatus(_),
+            BotTemplateRevoke(_),
             ChatList,
             ConversationList,
             GroupCreate(_),

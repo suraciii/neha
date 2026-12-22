@@ -4,46 +4,14 @@
 // not serve public Pages, and a one-person Local Deployment, never show it.
 // The client never builds the address: the Space names it when it answers.
 
-import qrcode from "qrcode-generator";
-import { createMemo, createSignal, createUniqueId, Show } from "solid-js";
+import { createSignal, createUniqueId, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import CopyButton from "@/shared/ui/CopyButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import LinkQr from "@/shared/ui/LinkQr";
 import type { PagePublicLink } from "./publicLink";
-
-// The code's own module grid, drawn as the account QR codes are: a light
-// ground with the quiet zone a scanner expects, so the modules stay crisp.
-function PublicLinkQr(props: { value: string; label: string }) {
-  const code = createMemo(() => {
-    const qr = qrcode(0, "M");
-    qr.addData(props.value);
-    qr.make();
-    const count = qr.getModuleCount();
-    const quiet = 4;
-    const modules: string[] = [];
-    for (let row = 0; row < count; row += 1) {
-      for (let col = 0; col < count; col += 1) {
-        if (qr.isDark(row, col)) modules.push(`M${col + quiet} ${row + quiet}h1v1h-1z`);
-      }
-    }
-    return { size: count + quiet * 2, path: modules.join("") };
-  });
-
-  return (
-    <svg
-      class="page-link__qr"
-      role="img"
-      aria-label={props.label}
-      viewBox={`0 0 ${code().size} ${code().size}`}
-      shape-rendering="crispEdges"
-    >
-      <rect class="page-link__qr-ground" width={code().size} height={code().size} />
-      <path class="page-link__qr-modules" d={code().path} />
-    </svg>
-  );
-}
 
 export interface PageLinkSectionProps {
   link: PagePublicLink | null;
@@ -101,7 +69,7 @@ export default function PageLinkSection(props: PageLinkSectionProps) {
                 fallbackElement={() => address}
               />
             </div>
-            <PublicLinkQr value={link().url} label={t("page.link.qr")} />
+            <LinkQr value={link().url} label={t("page.link.qr")} class="page-link__qr" />
             <InlineConfirm
               class="page-link__revoke"
               armed={armed()}

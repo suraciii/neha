@@ -348,6 +348,10 @@ name: string,
  */
 description?: string | null,
 /**
+ * The starter prompts shown on its empty Chat; absent means none.
+ */
+starter_prompts?: Array<string>,
+/**
  * The lasting instructions its owner gave it; absent means none.
  */
 instructions?: string | null,

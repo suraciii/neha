@@ -9,8 +9,9 @@ use sqlx::SqliteConnection;
 use sqlx::sqlite::{Sqlite, SqliteArguments};
 
 use super::{
-    HOT_STATE_MANIFEST_VERSION, MAX_AUTHORITY_KIND_VERSION, ProjectionKey, ProjectionMutation,
-    ProjectionRowData, ProjectionTable, ProjectionValue, RunScope,
+    BotTemplateLinkProjectionRow, HOT_STATE_MANIFEST_VERSION, MAX_AUTHORITY_KIND_VERSION,
+    ProjectionKey, ProjectionMutation, ProjectionRowData, ProjectionTable, ProjectionValue,
+    RunScope,
 };
 use crate::db::{DbExec, DbVal, Dialect, Sql, batch_chunks};
 use crate::store::auxiliary;
@@ -585,6 +586,31 @@ pub async fn write_projections(
                     .push(" AND screenshot_generation IS NOT NULL");
                 exec.execute(q).await?;
             }
+            ProjectionMutation::BotTemplateLinkUpsert {
+                row,
+                preserve_published_at,
+            } => {
+                write_bot_template_link(exec, row, *preserve_published_at).await?;
+            }
+            ProjectionMutation::BotTemplateLinkRevoke {
+                bot,
+                revoked_at,
+                updated_at,
+                seq,
+            } => {
+                let mut q = exec.sql();
+                q.push("UPDATE bot_template_links SET token_hash = NULL, revoked_at = ")
+                    .bind(*revoked_at)
+                    .push(", updated_at = ")
+                    .bind(*updated_at)
+                    .push(", seq = ")
+                    .bind(seq.as_i64())
+                    .push(" WHERE ")
+                    .where_space()
+                    .push("bot_id = ")
+                    .bind(*bot);
+                exec.execute(q).await?;
+            }
             _ => {}
         }
     }
@@ -1150,6 +1176,13 @@ async fn delete_one(
                 .push("scope_id = ")
                 .bind(*bot_id);
             exec.execute(pins).await?;
+            let mut links = exec.sql();
+            links
+                .push("DELETE FROM bot_template_links WHERE ")
+                .where_space()
+                .push("bot_id = ")
+                .bind(*bot_id);
+            exec.execute(links).await?;
             delete_by_primary_key(exec, mutation).await?;
         }
         ProjectionMutation::SpaceUserDelete(user_id) => {
@@ -1289,6 +1322,53 @@ async fn upsert_rows(
                 q.push(column).push(" = excluded.").push(column);
             }
         }
+    }
+    exec.execute(q).await?;
+    Ok(())
+}
+
+/// Writes one Bot template link row with its publication-time preservation.
+///
+/// An upsert keeps the stored `published_at` when it lands on an active link
+/// (or when a later tombstone in the batch follows one) and otherwise takes
+/// the row's own time. The SQL is shared by SQLite and PostgreSQL; the
+/// conflict target gains `space_id` on PostgreSQL through [`Sql::on_conflict`].
+async fn write_bot_template_link(
+    exec: &mut DbExec<'_>,
+    row: &BotTemplateLinkProjectionRow,
+    preserve_published_at: bool,
+) -> Result<(), StoreError> {
+    let mut q = exec.sql();
+    q.push("INSERT INTO bot_template_links (")
+        .push_space_col()
+        .push("bot_id, token_hash, published_at, updated_at, revoked_at, seq) VALUES (")
+        .bind_space_col()
+        .bind(row.bot_id.as_str())
+        .push(", ")
+        .bind(row.token_hash.as_deref())
+        .push(", ")
+        .bind(row.published_at)
+        .push(", ")
+        .bind(row.updated_at)
+        .push(", ")
+        .bind(row.revoked_at)
+        .push(", ")
+        .bind(row.seq)
+        .push(")")
+        .on_conflict(&["bot_id"])
+        .push(
+            " DO UPDATE SET token_hash = excluded.token_hash, \
+             updated_at = excluded.updated_at, revoked_at = excluded.revoked_at, \
+             seq = excluded.seq, published_at = ",
+        );
+    if preserve_published_at {
+        q.push(
+            "CASE WHEN bot_template_links.token_hash IS NOT NULL \
+             AND bot_template_links.revoked_at IS NULL \
+             THEN bot_template_links.published_at ELSE excluded.published_at END",
+        );
+    } else {
+        q.push("excluded.published_at");
     }
     exec.execute(q).await?;
     Ok(())

@@ -26,7 +26,9 @@ use crate::commands::responses::BotTemplateImportResult;
 use crate::error::ApiError;
 use crate::identity::Account;
 
-use super::bot_template::{read_template_file, refuse_hard_blocks};
+use super::bot_template::{
+    TemplateSource, read_template_file, read_template_link, refuse_hard_blocks, template_source,
+};
 use super::bots::{BotCreatePlan, BotCreatePlanInput, check_bot_create_fields, plan_bot_create};
 use super::plugins::{OfficialInstall, install_official, read_official_install};
 use super::{CommandContext, Outcome, append_with_secrets, json_error, replay_owned};
@@ -97,15 +99,18 @@ struct ImportDrafts {
     installed_any: bool,
 }
 
-/// Creates a new Bot from one stored `.neha-bot` template file.
+/// Creates a new Bot from one stored `.neha-bot` template file or public
+/// template link.
 ///
-/// The template is read, validated, and scanned before any lock; a hard-blocked
-/// credential refuses the import by field path. A selected plugin the template
-/// does not recommend refuses it too. The rest of the work runs under `roles`,
-/// `library`, `approvals`, and `computer_assignments` in the global lock order,
-/// and every event — official package installs, the Computer and Bot creation,
-/// owner guidelines, Bot skills, and component enablements — lands in one
-/// append.
+/// The template is read (or fetched under the Space's outbound access policy),
+/// validated, and scanned before any lock; a hard-blocked credential refuses
+/// the import by field path. A URL import uses the fetched canonical bytes
+/// directly and stores no extra `bot-templates/` object. A selected plugin the
+/// template does not recommend refuses it too. The rest of the work runs under
+/// `roles`, `library`, `approvals`, and `computer_assignments` in the global
+/// lock order, and every event — official package installs, the Computer and
+/// Bot creation, owner guidelines, Bot skills, and component enablements —
+/// lands in one append.
 pub(super) async fn bot_template_import(
     context: &CommandContext<'_>,
     account: &Account,
@@ -113,9 +118,20 @@ pub(super) async fn bot_template_import(
     fingerprint: String,
     arguments: BotTemplateImport,
 ) -> Result<Outcome, ApiError> {
-    let (template, _bytes) = read_template_file(context, &arguments.file).await?;
+    let BotTemplateImport {
+        file,
+        url,
+        name,
+        computer,
+        plugins,
+    } = arguments;
+    let source = template_source(file, url)?;
+    let template = match source {
+        TemplateSource::File(file) => read_template_file(context, &file).await?.0,
+        TemplateSource::Url(url) => read_template_link(context, &url).await?.0,
+    };
     let scan = refuse_hard_blocks(&template)?;
-    let name = match &arguments.name {
+    let name = match &name {
         Some(name) => check_import_name(name)?,
         None => template.name.trim().to_owned(),
     };
@@ -130,7 +146,7 @@ pub(super) async fn bot_template_import(
         (!text.is_empty()).then(|| text.to_owned())
     };
     let fields = check_bot_create_fields(&name, template.picture, instructions, description)?;
-    let selected = selected_plugins(&arguments, &template)?;
+    let selected = selected_plugins(&plugins, &template)?;
     if let Some(outcome) = replay_import(context, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -165,7 +181,7 @@ pub(super) async fn bot_template_import(
         account,
         BotCreatePlanInput {
             fields,
-            computer: arguments.computer.map(BotComputer::Id),
+            computer: computer.map(BotComputer::Id),
             model: None,
             thinking: None,
         },
@@ -242,10 +258,10 @@ fn check_import_name(raw: &str) -> Result<String, ApiError> {
 /// An explicit empty list selects no plugin: a person who unchecked every
 /// plugin keeps the import from enabling any.
 fn selected_plugins(
-    arguments: &BotTemplateImport,
+    plugins: &Option<Vec<String>>,
     template: &BotTemplate,
 ) -> Result<Option<Vec<String>>, ApiError> {
-    let Some(requested) = &arguments.plugins else {
+    let Some(requested) = plugins else {
         return Ok(None);
     };
     let mut selected: Vec<String> = Vec::new();
@@ -417,7 +433,13 @@ async fn build_import(
 ) -> Result<ImportDrafts, ApiError> {
     let plugins = apply_plugin_actions(context, account, actions).await?;
     let mut drafts = plugins.drafts;
-    drafts.extend(plan.drafts.iter().cloned());
+    for draft in &plan.drafts {
+        let mut draft = draft.clone();
+        if draft.kind == EventKind::BotCreated && !template.starter_prompts.is_empty() {
+            draft.data["starter_prompts"] = serde_json::json!(template.starter_prompts);
+        }
+        drafts.push(draft);
+    }
     for guideline in &template.guidelines {
         drafts.push(guideline_draft(
             account.id, command_id, plan.bot, guideline,

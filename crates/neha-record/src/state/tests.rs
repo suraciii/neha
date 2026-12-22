@@ -47,6 +47,7 @@ mod approvals;
 mod compaction;
 mod delta;
 
+mod bot_templates;
 mod bots;
 mod memory;
 
