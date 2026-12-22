@@ -81,7 +81,7 @@ const CHART_TOKENS = [
 ] as const;
 
 export const VISUAL_FONT_FAMILY =
-  '"Inter", "Neha Sans SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif';
+  '"Inter", "Neha Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif';
 
 export const VISUAL_MONO_FONT_FAMILY =
   '"Geist Mono", "SFMono-Regular", "Cascadia Code", Consolas, monospace';

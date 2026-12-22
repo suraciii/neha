@@ -50,8 +50,7 @@ body {
   box-sizing: border-box;
   background: var(--boot-ground);
   color: var(--boot-muted);
-  font-family:
-    "Inter", "Neha Sans SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-family: "Inter", "Neha Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
   text-align: center;
 }
 

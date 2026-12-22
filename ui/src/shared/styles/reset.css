@@ -113,6 +113,11 @@
     text-wrap: balance;
   }
 
+  strong,
+  b {
+    font-weight: 600;
+  }
+
   code,
   .mono {
     font-family: var(--font-mono);

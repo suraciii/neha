@@ -201,7 +201,7 @@ function createWindows({ ctx, electron, lib }) {
       padding: 24px;
       background: var(--err-ground);
       color: var(--err-ink);
-      font-family: "Inter", "Noto Sans SC", "PingFang SC", system-ui, sans-serif;
+      font-family: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
       line-height: 1.5;
     }
     main { max-width: 420px; }

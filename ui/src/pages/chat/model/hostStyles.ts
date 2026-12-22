@@ -103,7 +103,7 @@ export interface McpUiHostStyles {
   variables: Record<McpUiStyleVariableKey, string>;
 }
 
-// System stacks for the two family variables. Neha's own faces (Inter, Noto
+// System stacks for the two family variables. Neha's own faces (Inter, Neha
 // Sans SC, Geist Mono) live behind `/fonts/*.woff2` and `@font-face` rules,
 // neither of which an opaque-origin app frame can use; these stacks name the
 // platform faces and the CJK fallbacks the client already relies on.

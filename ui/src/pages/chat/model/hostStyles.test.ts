@@ -189,7 +189,7 @@ describe("the MCP Apps host styles", () => {
       const serialized = JSON.stringify(styles);
       expect(serialized).not.toMatch(/\/fonts\//);
       expect(serialized).not.toMatch(/woff2|@font-face|base64|data:/i);
-      expect(serialized).not.toMatch(/Inter|Geist|Noto|Neha Sans/i);
+      expect(serialized).not.toMatch(/Inter|Geist|IBM Plex|Noto|Neha Sans/i);
       // Nothing in the context can reference a font resource.
       expect(serialized).not.toMatch(/url\(/);
     }
