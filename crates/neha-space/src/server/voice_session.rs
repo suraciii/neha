@@ -731,6 +731,9 @@ fn waiting_run(waiting: &Waiting) -> Id {
 /// One sentence queued for speech.
 struct Pending {
     text: String,
+    /// The Run whose reply this sentence speaks; a Provider restart drops
+    /// only that Run's unsent sentences.
+    owner: Id,
     /// Whether a task started synthesizing it.
     started: bool,
     /// Audio the task sent before the sentence's turn came.
@@ -744,6 +747,8 @@ struct Pending {
 struct Head {
     seq: u32,
     text: String,
+    /// The Run whose reply this sentence speaks.
+    owner: Id,
     /// Whether the client was told the sentence started; a sentence that
     /// produced no audio never is.
     announced: bool,
@@ -778,13 +783,14 @@ impl Speech {
     }
 
     /// Queues one sentence for speech and returns its sequence number.
-    fn push(&mut self, text: String) -> u32 {
+    fn push(&mut self, text: String, owner: Id) -> u32 {
         let seq = self.next_seq;
         self.next_seq += 1;
         self.waiting.insert(
             seq,
             Pending {
                 text,
+                owner,
                 started: false,
                 chunks: VecDeque::new(),
                 done: false,
@@ -810,17 +816,22 @@ impl Speech {
         }
     }
 
-    /// Drops every sentence not being sent; the head keeps playing.
+    /// Drops the restarting Run's sentences that are not being sent; its
+    /// head keeps playing, and another Run's queued reply stays intact.
     ///
     /// Returns the dropped sequence numbers so their in-flight synthesis
     /// tasks can be aborted instead of finishing and billing after a restart.
-    fn drop_unsent(&mut self) -> Vec<u32> {
-        let head = self.head.as_ref().map(|head| head.seq);
+    fn drop_unsent_for(&mut self, owner: Id) -> Vec<u32> {
+        let head = self
+            .head
+            .as_ref()
+            .filter(|head| head.owner == owner)
+            .map(|head| head.seq);
         let unsent: Vec<u32> = self
             .waiting
-            .keys()
-            .copied()
-            .filter(|seq| Some(*seq) != head)
+            .iter()
+            .filter(|(seq, pending)| pending.owner == owner && Some(**seq) != head)
+            .map(|(seq, _)| *seq)
             .collect();
         for seq in &unsent {
             self.forget(*seq);
@@ -1461,11 +1472,11 @@ impl Conversation {
         }
         self.runs = merged;
         self.speak_run = self.choose_speaker(previous_speaker);
-        if previous_speaker.is_some() && previous_speaker != self.speak_run {
+        if let Some(owner) = previous_speaker.filter(|owner| Some(*owner) != self.speak_run) {
             // The speaker ended while the bus was lagging; finish the
             // sentence it had already streamed, then give the next Run a
             // fresh splitter.
-            self.flush_sentences();
+            self.flush_sentences(owner);
             self.splitter.reset();
         }
         let ended = previous_ids.iter().any(|run| !self.runs.contains_key(run));
@@ -1556,9 +1567,7 @@ impl Conversation {
     /// loop; the projected state is already current. Existing local waits are
     /// kept fail-closed and resolve through their own events.
     fn sync_safety_state(&mut self) -> Option<Vec<Value>> {
-        let Some((runs, waits)) = read_chat_state(&self.server, self.chat) else {
-            return None;
-        };
+        let (runs, waits) = read_chat_state(&self.server, self.chat)?;
         let previous_speaker = self.speak_run;
         for (run, track) in runs {
             let entry = self
@@ -1576,8 +1585,8 @@ impl Conversation {
         if !speaker_valid {
             self.speak_run = self.choose_speaker(None);
         }
-        if previous_speaker.is_some() && previous_speaker != self.speak_run {
-            self.flush_sentences();
+        if let Some(owner) = previous_speaker.filter(|owner| Some(*owner) != self.speak_run) {
+            self.flush_sentences(owner);
             self.splitter.reset();
         }
         let mut frames = Vec::new();
@@ -1614,7 +1623,7 @@ impl Conversation {
                 }
                 // A run waiting on the screen cannot stream; complete what it
                 // already said, then let another reply use the lane.
-                self.flush_sentences();
+                self.flush_sentences(run);
                 self.splitter.reset();
                 self.speak_run = None;
             } else {
@@ -1622,15 +1631,15 @@ impl Conversation {
             }
         }
         loop {
-            if let Some((_run, text)) = self.retired_replies.pop_front() {
+            if let Some((owner, text)) = self.retired_replies.pop_front() {
                 if !text.trim().is_empty() {
                     self.splitter.reset();
                     let sentences = self.splitter.push(&text);
                     for sentence in sentences {
-                        self.enqueue_sentence(sentence);
+                        self.enqueue_sentence(sentence, owner);
                     }
                     if let Some(rest) = self.splitter.finish() {
-                        self.enqueue_sentence(rest);
+                        self.enqueue_sentence(rest, owner);
                     }
                     self.splitter.reset();
                 }
@@ -1654,7 +1663,7 @@ impl Conversation {
             self.splitter.reset();
             let sentences = self.splitter.push(&text);
             for sentence in sentences {
-                self.enqueue_sentence(sentence);
+                self.enqueue_sentence(sentence, next);
             }
             self.speak_run = Some(next);
             break;
@@ -2531,7 +2540,7 @@ impl Conversation {
             self.working_tool = None;
             let sentences = self.splitter.push(text);
             for sentence in sentences {
-                self.enqueue_sentence(sentence);
+                self.enqueue_sentence(sentence, run);
             }
             self.pump();
             self.promote_speaker();
@@ -2557,7 +2566,7 @@ impl Conversation {
             return;
         }
         self.splitter.reset();
-        let dropped = self.speech.drop_unsent();
+        let dropped = self.speech.drop_unsent_for(run);
         for seq in dropped {
             if let Some(task) = self.tts_tasks.remove(&seq) {
                 task.abort();
@@ -2569,20 +2578,20 @@ impl Conversation {
     }
 
     /// Queues one sentence for speech after a light Markdown cleanup.
-    fn enqueue_sentence(&mut self, sentence: String) {
+    fn enqueue_sentence(&mut self, sentence: String, owner: Id) {
         let spoken = strip_inline(&sentence);
         let spoken = spoken.trim();
         if spoken.is_empty() {
             return;
         }
-        self.speech.push(spoken.to_owned());
+        self.speech.push(spoken.to_owned(), owner);
     }
 
     /// Speaks the sentence still buffering once the text before it is
     /// complete.
-    fn flush_sentences(&mut self) {
+    fn flush_sentences(&mut self, owner: Id) {
         if let Some(rest) = self.splitter.finish() {
-            self.enqueue_sentence(rest);
+            self.enqueue_sentence(rest, owner);
         }
         self.pump();
     }
@@ -2745,9 +2754,11 @@ impl Conversation {
                     continue;
                 }
                 // Not synthesized yet: its audio goes out as it arrives.
+                let owner = pending.owner;
                 self.speech.head = Some(Head {
                     seq: next,
                     text: pending.text,
+                    owner,
                     announced: false,
                 });
                 break;
@@ -2764,9 +2775,11 @@ impl Conversation {
                 }
                 self.speech.sent_upto = next;
             } else {
+                let owner = pending.owner;
                 self.speech.head = Some(Head {
                     seq: next,
                     text: pending.text,
+                    owner,
                     announced: true,
                 });
                 break;
@@ -2938,7 +2951,7 @@ impl Conversation {
             // A step that ends on tool calls, or a Run that ends, completes
             // the text before it: the unfinished sentence is spoken too.
             EventKind::RunStep if tracked && self.speak_run == Some(run) => {
-                self.flush_sentences();
+                self.flush_sentences(run);
             }
             EventKind::RunFinished => {
                 let Some(track) = self.runs.remove(&run) else {
@@ -2947,7 +2960,7 @@ impl Conversation {
                 let was_speaker = self.speak_run == Some(run);
                 if was_speaker {
                     self.speak_run = None;
-                    self.flush_sentences();
+                    self.flush_sentences(run);
                 }
                 if track.eligible && !track.quiet && !track.deferred_text.is_empty() {
                     self.retired_replies
@@ -2987,7 +3000,7 @@ impl Conversation {
                     }
                     self.settle().await;
                 } else {
-                    if !track.quiet {
+                    if track.eligible && !track.quiet {
                         match status {
                             Some(RunStatus::Failed) => {
                                 self.run_outcome = Some(RunStatus::Failed);
@@ -3449,8 +3462,8 @@ impl SentenceSplitter {
 #[cfg(test)]
 mod tests {
     use super::{
-        Id, MAX_SENTENCE_CHARS, PCM16_BYTES_PER_MS, SentenceSplitter, WaitSet, Waiting,
-        matching_option, retire_synthesis, wav,
+        Head, Id, MAX_SENTENCE_CHARS, PCM16_BYTES_PER_MS, SentenceSplitter, Speech, WaitSet,
+        Waiting, matching_option, retire_synthesis, wav,
     };
 
     #[test]
@@ -3653,5 +3666,33 @@ mod tests {
         assert_eq!(active, 0);
         assert!(retire_synthesis(true, &mut active));
         assert_eq!(active, 0, "the count never underflows");
+    }
+
+    #[test]
+    fn a_restart_drops_only_its_own_queued_sentences() {
+        let mut speech = Speech::new();
+        let first = Id::new();
+        let second = Id::new();
+        let head = speech.push("A head still playing.".to_owned(), first);
+        let other = speech.push("Another reply must survive.".to_owned(), second);
+        let tail = speech.push("A restarting tail.".to_owned(), first);
+        speech.head = Some(Head {
+            seq: head,
+            text: "A head still playing.".to_owned(),
+            owner: first,
+            announced: true,
+        });
+        speech.start(head);
+        speech.start(other);
+        speech.start(tail);
+
+        let dropped = speech.drop_unsent_for(first);
+        assert_eq!(dropped, vec![tail], "only the restarting Run's tail goes");
+        assert!(speech.waiting.contains_key(&head), "the head keeps playing");
+        assert!(
+            speech.waiting.contains_key(&other),
+            "another Run's queued reply survives the restart"
+        );
+        assert!(!speech.waiting.contains_key(&tail));
     }
 }

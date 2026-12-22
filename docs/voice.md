@@ -212,6 +212,9 @@ attempt failed or timed out), so speaking again quickly does not lose the
 words still being transcribed. An utterance that produces no words simply
 returns the Dock to listening. Only the Chat's spoken reply is read aloud;
 quiet background checks and Subagent work stay silent.
+When more than one main-lane reply runs at once, they are read one after
+another; a reply that finishes while another Run waits on screen is still
+read.
 
 When a Run waits for an Approval, a credential, or a takeover, the Dock only
 tells you that the card is waiting on screen; it never reviews or resolves that

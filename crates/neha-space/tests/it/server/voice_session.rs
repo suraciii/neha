@@ -2087,6 +2087,68 @@ async fn two_waiting_runs_resolve_independently_and_voice_stays_closed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_subagent_failure_does_not_fail_the_main_reply() {
+    let fixture = fixture(&["whisper-1"], &["tts-1"]).await;
+    let (mut voice, _) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+
+    use neha::record::{Author, Event, EventKind};
+    use neha::seq::Seq;
+    use neha::time::Timestamp;
+    let event = |offset: i64, kind: EventKind, data: Value| Event {
+        seq: Seq::from_i64(2_000_000 + offset).unwrap(),
+        kind,
+        version: 1,
+        at: Timestamp::now(),
+        author: Author::Bot(fixture.bot),
+        acting: None,
+        command: None,
+        data,
+    };
+    let subagent = Id::new();
+    let main = Id::new();
+    neha_space::test_support::server::broadcast(
+        &fixture.running,
+        &[
+            event(
+                1,
+                EventKind::RunQueued,
+                json!({
+                    "run": subagent,
+                    "chat": fixture.chat,
+                    "origin": "subagent",
+                    "subagent": Id::new(),
+                }),
+            ),
+            event(
+                2,
+                EventKind::RunQueued,
+                json!({"run": main, "chat": fixture.chat, "origin": "user"}),
+            ),
+            event(
+                3,
+                EventKind::RunFinished,
+                json!({"run": subagent, "chat": fixture.chat, "status": "failed"}),
+            ),
+            event(
+                4,
+                EventKind::RunFinished,
+                json!({"run": main, "chat": fixture.chat, "status": "succeeded"}),
+            ),
+        ],
+    );
+    let (_, seen) = voice.until("done").await;
+    assert!(
+        !seen
+            .iter()
+            .any(|frame| matches!(frame, Frame::Text(value) if value["type"] == "error")),
+        "a failed Subagent must not fail the successful main reply: {seen:?}"
+    );
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_live_only_transcription_model_never_falls_back_to_the_wav_endpoint() {
     let mut fixture = fixture(&["qwen3-asr-flash-realtime"], &["tts-1"]).await;
     fixture.upstream.refuse_realtime();
