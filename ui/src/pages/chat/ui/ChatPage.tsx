@@ -9,8 +9,6 @@ import {
   type BotTemplateCardReference,
   botTemplateCardReference,
   canShareTemplateNow,
-  downloadBotTemplateFile,
-  templateErrorText,
 } from "../model/botTemplate";
 import { computerCanControl } from "../model/computer";
 import { primaryBotChatId } from "../model/digest";
@@ -160,83 +158,59 @@ export default function ChatPage(props: ChatPageProps) {
     reference: BotTemplateCardReference;
     bot: string;
   } | null>(null);
-  const [templateHint, setTemplateHint] = createSignal<{
-    chat: string;
-    text: string;
-  } | null>(null);
+  const [templateHintChat, setTemplateHintChat] = createSignal<string | null>(null);
 
-  // A Share as template click opened this Chat and left one request. Send the
-  // curation prompt only when the composer is empty, no Run is active, and no
-  // draft template Card already waits in view; anything else keeps the reader's
-  // work and shows a quiet hint above the composer instead.
+  // Only the explicit prepare action may send a prompt. Check the destination
+  // again at dispatch, not just when the settings panel starts to close.
   createEffect(
     () => {
       const request = props.shell.navigate.templateSharePrompt();
+      if (request === null) return null;
       const active = chat.activeChat;
       return {
         request,
-        activeId: active?.id ?? null,
-        activeBot: active?.bot ?? null,
-        group: chat.activeGroup !== null,
+        matches: !chat.activeGroup && active?.id === request.chat && active.bot === request.bot,
         loaded: chat.conversationLoaded,
-        draft: request === null ? "" : (chat.drafts[request.chat] ?? ""),
-        messages: chat.messages,
-        busy: busyChat(),
       };
     },
     (state) => {
-      const request = state.request;
-      if (request === null) return;
-      // The reader moved to another Conversation before the request landed:
-      // forget it instead of sending later when they return here.
-      if (state.group || state.activeId !== request.chat || state.activeBot !== request.bot) {
-        props.shell.navigate.clearTemplateSharePrompt();
-        return;
-      }
-      if (!state.loaded) return;
-      const hasDraftTemplate = state.messages.some(
-        (message) => botTemplateCardReference(message.card)?.mode === "draft",
-      );
+      if (state === null || (state.matches && !state.loaded)) return;
       props.shell.navigate.clearTemplateSharePrompt();
-      if (
-        canShareTemplateNow({
-          draft: state.draft,
-          busy: state.busy,
-          hasDraftCard: hasDraftTemplate,
-        })
-      ) {
-        setTemplateHint(null);
-        queueMicrotask(() => {
-          void sendMessage(t("bot.template.sharePrompt"), [], undefined, undefined);
-        });
-        return;
-      }
-      setTemplateHint({ chat: request.chat, text: t("bot.template.shareBlocked") });
+      if (!state.matches) return;
+      const { request } = state;
+      queueMicrotask(() => {
+        const active = chat.activeChat;
+        if (
+          chat.activeGroup ||
+          active?.id !== request.chat ||
+          active.bot !== request.bot ||
+          !chat.conversationLoaded
+        )
+          return;
+        if (
+          !canShareTemplateNow({
+            draft: chat.drafts[request.chat] ?? "",
+            busy: busyChat(),
+            hasDraftCard: chat.messages.some(
+              (message) => botTemplateCardReference(message.card)?.mode === "draft",
+            ),
+          })
+        ) {
+          setTemplateHintChat(request.chat);
+          return;
+        }
+        setTemplateHintChat(null);
+        void sendMessage(t("bot.template.sharePrompt"), [], undefined, undefined);
+      });
     },
   );
 
   createEffect(
     () => chat.activeChat?.id ?? null,
     (id, previous) => {
-      if (previous !== undefined && previous !== id) setTemplateHint(null);
+      if (previous !== undefined && previous !== id) setTemplateHintChat(null);
     },
   );
-
-  async function downloadTemplateCard(
-    reference: BotTemplateCardReference,
-    botId: string,
-  ): Promise<string | null> {
-    if (reference.summary.soft_warnings > 0) {
-      setTemplateDrawer({ reference, bot: botId });
-      return null;
-    }
-    try {
-      await downloadBotTemplateFile(commands, botId, reference.file);
-      return null;
-    } catch (reason) {
-      return templateErrorText(reason);
-    }
-  }
 
   const [pairing, setPairing] = createSignal<{ computer: string; localId: string | null }>();
   const localComputerId = () => {
@@ -736,11 +710,10 @@ export default function ChatPage(props: ChatPageProps) {
                 onOpenTemplateCard={(reference, botId) =>
                   setTemplateDrawer({ reference, bot: botId })
                 }
-                onDownloadTemplateCard={downloadTemplateCard}
                 templateShareHint={
-                  templateHint()?.chat === pane.id ? (templateHint()?.text ?? null) : null
+                  templateHintChat() === pane.id ? t("bot.template.shareBlocked") : null
                 }
-                onDismissTemplateShareHint={() => setTemplateHint(null)}
+                onDismissTemplateShareHint={() => setTemplateHintChat(null)}
                 onOpenBoardTask={onOpenBoardTask}
                 onOpenRun={onOpenRun}
                 onOpenPlugins={onOpenPlugins}

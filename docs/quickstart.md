@@ -277,7 +277,7 @@ target/debug/neha bot create Runner --computer local
 
 Open **Bot settings** from the top of the overview or the Bot's roster menu. The owner can change the Bot's picture, name, description, and **Working instructions**. Select a row with a right arrow, such as **Memory**, to open it. **Model** and **Reading voice** have their own controls; the voice applies only to this device. Back returns one page at a time without losing your place in the list.
 
-**My notifications** controls your own alerts. In a personal Local Space, **Group response mode** changes how the Bot responds in Groups, not in your one-to-one Chat. Your Primary Bot has no **Who can use it** because it is never shared. **Automations** previews the Bot's Automations by name and state. To pause, run, delete, or check past runs, choose **Manage in Automations**. Expand **Tools & permissions** for **Run Computer**, **Tools & credentials**, and **Approval rules**. **Usage & runs** is available without expanding the list.
+**My notifications** controls your own alerts. **Group response mode** changes how the Bot responds in Groups, not in your one-to-one Chat. Your Primary Bot has no **Share** button. **Automations** previews the Bot's Automations by name and state. To pause, run, delete, or check past runs, choose **Manage in Automations**. Expand **Tools & permissions** for **Run Computer**, **Tools & credentials**, and **Approval rules**. **Usage & runs** is available without expanding the list.
 
 Choose another Model or thinking level in **Model** or from the Model control beside the message box. When the Bot follows the Space's default, hover over the control to see the Model and thinking level. Choosing a Model changes the Bot, not just the next Message. A Model that is no longer available stays named and marked. Move the Bot to another Computer you own from **Tools & permissions → Run Computer**.
 
@@ -342,7 +342,7 @@ target/debug/neha user role <name> admin
 
 ## Share a Bot with the new Member
 
-Only a Bot's owner shares it. In the browser, open the Bot's settings and choose **Who can use it**, then set who may use the Bot: only you, everyone in the Space, or the Users you pick. **Done** in the member picker fills the draft; **Save access** stores it, and a refused save keeps the draft for another try. The Group response mode below the divider saves at once. From the CLI:
+Open **Bot settings → Share → Use together** on a Bot you own. Select the new Member and confirm. To give them a separate Bot instead, [send a copy](users.md#send-a-copy). The following command shares the same Bot with everyone, including Members who join later:
 
 ```bash
 target/debug/neha bot share "$BOT_ID" --everyone

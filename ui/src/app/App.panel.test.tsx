@@ -170,7 +170,7 @@ describe("the Bot details panel", () => {
     await openBotPanel(view);
     expect(element(view, "[data-bot-advanced]").getAttribute("aria-expanded")).toBe("false");
     expect(element(view, '[data-bot-tab="memory"]')).toBeTruthy();
-    expect(element(view, '[data-bot-tab="share"]')).toBeTruthy();
+    expect(element(view, "[data-bot-share]").textContent).toContain("Share");
     expect(view.queryByText("Usage & runs")).toBeTruthy();
     expect(element(view, '[data-bot-tab="standing"]')).toBeTruthy();
     expect(view.container.querySelector(".bot-usage")).toBeNull();

@@ -11,29 +11,4 @@
     font-size: var(--text-md);
     line-height: 1.5;
   }
-
-  .bot-template-drawer__hint {
-    margin: 0;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    line-height: 1.45;
-  }
-
-  .bot-template-drawer__confirm {
-    align-items: flex-start;
-    width: 100%;
-    min-width: 0;
-  }
-
-  .bot-template-drawer__confirm > input {
-    margin-top: var(--sp-1);
-  }
-
-  .bot-template-drawer__done {
-    margin: 0;
-    color: var(--success);
-    font-size: var(--text-sm);
-    line-height: 1.45;
-    overflow-wrap: anywhere;
-  }
 }

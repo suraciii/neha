@@ -1,4 +1,4 @@
-import { createSignal, Show } from "solid-js";
+import { Show } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
 import type { Card } from "@/shared/api";
 import { t } from "@/shared/i18n";
@@ -6,10 +6,14 @@ import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
 import { CardPlaceholder } from "@/shared/ui/CardPlaceholder";
 import Icon from "@/shared/ui/Icon";
-import { type BotTemplateCardReference, botTemplateCardReference } from "../../model/botTemplate";
+import {
+  type BotTemplateCardReference,
+  botTemplateCardReference,
+  templateContents,
+} from "../../model/botTemplate";
 import "./BotTemplateCard.css";
 
-// Draft: the newest draft in the Chat, downloadable after review. Replaced: an
+// Draft: the newest draft in the Chat, reviewed before saving. Replaced: an
 // older draft a newer one superseded, shown quiet with only View details.
 // Import: the confirmation card the Primary Bot offers for an uploaded file.
 export type BotTemplateCardStatus = "draft" | "replaced" | "import";
@@ -18,47 +22,14 @@ export interface BotTemplateCardProps {
   card: Card;
   status: BotTemplateCardStatus;
   onViewDetails?: (reference: BotTemplateCardReference) => void;
-  onDownload?: (reference: BotTemplateCardReference) => Promise<string | null>;
-  onImport?: (reference: BotTemplateCardReference) => void;
 }
 
 // One Bot template Card: the Bot's identity, what the template carries, the
-// content left out, script and personal-detail warnings, and up to two actions.
-// The Card holds only a summary and file digest; the drawer reads the full
-// template and owns the review and download or import.
+// content left out, script and personal-detail warnings, and its review or
+// import action. The Card holds only a summary and file digest; the drawer
+// reads the full template and owns the review, save, or import.
 export default function BotTemplateCard(props: BotTemplateCardProps) {
   const reference = () => botTemplateCardReference(props.card);
-  const summary = () => reference()?.summary;
-  const [downloading, setDownloading] = createSignal(false);
-  const [downloadError, setDownloadError] = createSignal<string | null>(null);
-
-  function summaryLine(): string[] {
-    const value = summary();
-    if (!value) return [];
-    const parts = [t("bot.template.card.instructions")];
-    if (value.guidelines > 0) {
-      parts.push(
-        value.guidelines === 1
-          ? t("bot.template.card.guidelines.one")
-          : t("bot.template.card.guidelines.many", { count: value.guidelines }),
-      );
-    }
-    if (value.skills > 0) {
-      parts.push(
-        value.skills === 1
-          ? t("bot.template.card.skills.one")
-          : t("bot.template.card.skills.many", { count: value.skills }),
-      );
-    }
-    if (value.starter_prompts > 0) {
-      parts.push(
-        value.starter_prompts === 1
-          ? t("bot.template.card.starters.one")
-          : t("bot.template.card.starters.many", { count: value.starter_prompts }),
-      );
-    }
-    return parts;
-  }
 
   function excludedLine(): string {
     const value = reference();
@@ -72,39 +43,17 @@ export default function BotTemplateCard(props: BotTemplateCardProps) {
   }
 
   function statusLabel(): string {
-    if (props.status === "draft") return t("bot.template.card.draft");
     if (props.status === "replaced") return t("bot.template.card.replaced");
     return t("bot.template.card.template");
   }
 
-  function download(): void {
-    const current = reference();
-    if (!current || downloading() || !props.onDownload) return;
-    setDownloading(true);
-    setDownloadError(null);
-    void props
-      .onDownload(current)
-      .then((said) => {
-        setDownloading(false);
-        if (said !== null) setDownloadError(said);
-      })
-      .catch(() => {
-        setDownloading(false);
-        setDownloadError(t("error.generic"));
-      });
-  }
-
-  // A draft whose scan reported soft warnings is downloaded only after the
-  // review drawer confirms them for the current contents; the primary press
-  // opens that drawer instead of exporting the card's digest directly.
-  function onPrimaryAction(): void {
-    const current = reference();
-    if (!current) return;
-    if (current.summary.soft_warnings > 0) {
-      props.onViewDetails?.(current);
-      return;
-    }
-    download();
+  // A draft always opens its compact review: the reader sees and confirms the
+  // exact contents there before anything is exported or saved. A draft with
+  // soft warnings names the review action first.
+  function reviewLabel(value: BotTemplateCardReference): string {
+    return value.summary.soft_warnings > 0
+      ? t("bot.template.card.review")
+      : t("bot.template.card.share");
   }
 
   return (
@@ -121,9 +70,11 @@ export default function BotTemplateCard(props: BotTemplateCardProps) {
             <div class="bot-template-card__identity">
               <div class="bot-template-card__title-row">
                 <h3 class="bot-template-card__name">{parsed().summary.name}</h3>
-                <Badge tone={props.status === "replaced" ? "subtle" : "accent"}>
-                  {statusLabel()}
-                </Badge>
+                <Show when={props.status !== "draft"}>
+                  <Badge tone={props.status === "replaced" ? "subtle" : "accent"}>
+                    {statusLabel()}
+                  </Badge>
+                </Show>
               </div>
               <Show when={parsed().summary.description.trim() !== ""}>
                 <p class="bot-template-card__description">{parsed().summary.description}</p>
@@ -131,7 +82,7 @@ export default function BotTemplateCard(props: BotTemplateCardProps) {
             </div>
           </header>
 
-          <p class="bot-template-card__summary">{summaryLine().join(" · ")}</p>
+          <p class="bot-template-card__summary">{templateContents(parsed().summary, true)}</p>
           <p class="bot-template-card__excluded">{excludedLine()}</p>
 
           <Show when={parsed().summary.skill_scripts > 0}>
@@ -160,34 +111,26 @@ export default function BotTemplateCard(props: BotTemplateCardProps) {
           </Show>
 
           <div class="bot-template-card__actions">
-            <Button variant="quiet" size="sm" onClick={() => props.onViewDetails?.(parsed())}>
-              {t("bot.template.card.viewDetails")}
-            </Button>
-            <Show when={props.status === "draft"}>
-              <Button
-                variant="primary"
-                size="sm"
-                icon="download"
-                loading={downloading()}
-                disabled={downloading()}
-                onClick={onPrimaryAction}
-              >
-                {t("bot.template.card.download")}
-              </Button>
-            </Show>
-            <Show when={props.status === "import"}>
-              <Button variant="primary" size="sm" onClick={() => props.onImport?.(parsed())}>
-                {t("bot.template.card.import")}
+            <Show
+              when={props.status === "replaced"}
+              fallback={
+                <Button
+                  variant="primary"
+                  size="sm"
+                  class="bot-template-card__review"
+                  onClick={() => props.onViewDetails?.(parsed())}
+                >
+                  {props.status === "import"
+                    ? t("bot.template.card.import")
+                    : reviewLabel(parsed())}
+                </Button>
+              }
+            >
+              <Button variant="quiet" size="sm" onClick={() => props.onViewDetails?.(parsed())}>
+                {t("bot.template.card.viewDetails")}
               </Button>
             </Show>
           </div>
-          <Show when={downloadError()}>
-            {(said) => (
-              <p class="bot-template-card__error" role="alert">
-                {said()}
-              </p>
-            )}
-          </Show>
         </article>
       )}
     </Show>

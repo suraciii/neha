@@ -5,7 +5,7 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, api, type BoardView, type HostMe } from "@/shared/api";
+import { ApiError, api, type BoardView, type HostMe, ProtocolError } from "@/shared/api";
 import { createPasskey, passkeySupported } from "@/shared/lib/browser";
 import { fileOf, pageOf, space } from "@/test/fakeSpace";
 import {
@@ -264,9 +264,12 @@ describe("a personal Local Deployment", () => {
   it("moves the App-derived posture live when a Member joins and leaves", async () => {
     soloUsers();
     ordinaryBot();
+    space.refuse.bot_template_export = new ProtocolError("not_found", "No draft yet.");
     const view = await openLocal();
     await openBotPanel(view);
-    expect(view.container.querySelector('[data-bot-tab="share"]')).toBeNull();
+    flush(() => fireEvent.click(element(view, "[data-bot-share]")));
+    await waitFor(() => expect(element(view, "[data-bot-copy-prepare]")).toBeTruthy());
+    expect(view.baseElement.querySelector("[data-bot-share-tabs]")).toBeNull();
 
     // Another client adds a second Member: the People read refreshes on the
     // record event, and the Bot panel regains the collaboration surface without
@@ -279,15 +282,15 @@ describe("a personal Local Deployment", () => {
       { id: "u-grace", display_name: "Grace", role: "member", authenticator: false },
     ];
     record("neha.user.joined", { user: "u-grace" });
-    await waitFor(() =>
-      expect(view.container.querySelector('[data-bot-tab="share"]')).toBeTruthy(),
-    );
+    await waitFor(() => expect(element(view, "[data-bot-share-tabs]")).toBeTruthy());
 
     // That Member leaves again: the live member count returns to one and the
     // personal posture comes back.
     space.users = space.users.filter((user) => user.id !== "u-grace");
     record("neha.user.removed", { user: "u-grace" });
-    await waitFor(() => expect(view.container.querySelector('[data-bot-tab="share"]')).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector("[data-bot-share-tabs]")).toBeNull());
+    expect(view.baseElement.querySelector("[data-bot-share-save]")).toBeNull();
+    expect(space.sharings).toEqual([]);
   });
 
   it("keeps the New Group form to its name, description, and Bots", async () => {
@@ -466,8 +469,11 @@ describe("a personal Local Deployment", () => {
     await waitFor(() => expect(document.querySelector(".group-sheet")).toBeNull());
 
     await openBotPanel(view);
-    expect(view.container.querySelector('[data-bot-tab="share"]')).toBeTruthy();
-    expect(view.container.textContent).toContain("Who can use it");
+    flush(() => fireEvent.click(element(view, "[data-bot-share]")));
+    await waitFor(() =>
+      expect(element(view, "[data-bot-share-tabs]").textContent).toContain("Use together"),
+    );
+    expect(element(view, "[data-bot-share-tabs]").textContent).toContain("Send a copy");
   });
 });
 

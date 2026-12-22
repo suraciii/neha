@@ -152,7 +152,6 @@ type MessageTimelineProps = Pick<
   | "draft"
   | "onCreatedBot"
   | "onOpenTemplateCard"
-  | "onDownloadTemplateCard"
   | "onOpenRun"
   | "onOpenPlugins"
   | "onOpenModelsSettings"
@@ -2039,25 +2038,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                       : "replaced"
                                 }
                                 onViewDetails={(reference) =>
-                                  props.onOpenTemplateCard?.(
-                                    reference,
-                                    message.author.kind === "bot"
-                                      ? message.author.id
-                                      : (props.bot?.id ?? ""),
-                                  )
-                                }
-                                onDownload={
-                                  props.onDownloadTemplateCard
-                                    ? (reference) =>
-                                        props.onDownloadTemplateCard?.(
-                                          reference,
-                                          message.author.kind === "bot"
-                                            ? message.author.id
-                                            : (props.bot?.id ?? ""),
-                                        ) ?? Promise.resolve(null)
-                                    : undefined
-                                }
-                                onImport={(reference) =>
                                   props.onOpenTemplateCard?.(
                                     reference,
                                     message.author.kind === "bot"
