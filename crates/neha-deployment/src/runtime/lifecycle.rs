@@ -148,7 +148,8 @@ impl DeploymentRuntime {
                 .unload(neha_space::UnloadMode::Stop { passivate: false })
                 .await;
         }
-        let runtime = self.spaces.lock().await.remove(&id);
+        let runtime = self.spaces.write().await.remove(&id);
+        self.forget_member_cleanup_check(id);
         if let Some(runtime) = runtime {
             let _ = runtime
                 .unload(neha_space::UnloadMode::Stop { passivate: false })
@@ -807,22 +808,43 @@ impl DeploymentRuntime {
         self: &Arc<Self>,
         address: &str,
     ) -> Result<Arc<SpaceRuntime>, StatusCode> {
-        let runtime = self.open_runtime(address).await?;
-        let space = tokio::time::timeout(
-            BACKGROUND_STEP_TIMEOUT,
-            self.cp.store.space_by_address(address),
-        )
-        .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-        .ok_or(StatusCode::NOT_FOUND)?;
-        if let Ok(pending) = self.cp.store.pending_space_member_cleanups(space.id).await
+        let space = self.space_row_by_address(address).await?;
+        self.space_for(&space).await
+    }
+
+    /// Returns the running Space for an already-read Space row and finishes
+    /// any pending Member cleanup that is due a check.
+    pub(crate) async fn space_for(
+        self: &Arc<Self>,
+        space: &HostSpace,
+    ) -> Result<Arc<SpaceRuntime>, StatusCode> {
+        let runtime = self.open_runtime_for(space).await?;
+        if self.member_cleanup_check_due(space.id)
+            && let Ok(pending) = self.cp.store.pending_space_member_cleanups(space.id).await
             && !pending.is_empty()
         {
             self.start_pending_member_cleanup(space.id, Arc::clone(&runtime))
                 .await;
         }
         Ok(runtime)
+    }
+
+    /// Reads one Space row by address under the background step budget.
+    async fn space_row_by_address(&self, address: &str) -> Result<HostSpace, StatusCode> {
+        if !self.placement.hosts_spaces() {
+            return Err(StatusCode::MISDIRECTED_REQUEST);
+        }
+        if self.pod_is_fenced() {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        tokio::time::timeout(
+            BACKGROUND_STEP_TIMEOUT,
+            self.cp.store.space_by_address(address),
+        )
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .ok_or(StatusCode::NOT_FOUND)
     }
 
     /// Returns whether this Pod has self-fenced after missed heartbeats.
@@ -984,9 +1006,24 @@ impl DeploymentRuntime {
     }
 
     /// Opens or returns a Space runtime without running pending Member cleanup.
+    ///
+    /// Address-based convenience for tests and for callers that do not already
+    /// hold the Space row; request paths pass their read row to
+    /// [`Self::open_runtime_for`] instead of reading it again.
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
     pub(crate) async fn open_runtime(
         self: &Arc<Self>,
         address: &str,
+    ) -> Result<Arc<SpaceRuntime>, StatusCode> {
+        let space = self.space_row_by_address(address).await?;
+        self.open_runtime_for(&space).await
+    }
+
+    /// Opens or returns a Space runtime for an already-read Space row without
+    /// running pending Member cleanup.
+    pub(crate) async fn open_runtime_for(
+        self: &Arc<Self>,
+        space: &HostSpace,
     ) -> Result<Arc<SpaceRuntime>, StatusCode> {
         if !self.placement.hosts_spaces() {
             return Err(StatusCode::MISDIRECTED_REQUEST);
@@ -994,14 +1031,6 @@ impl DeploymentRuntime {
         if self.pod_is_fenced() {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         }
-        let space = tokio::time::timeout(
-            BACKGROUND_STEP_TIMEOUT,
-            self.cp.store.space_by_address(address),
-        )
-        .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-        .ok_or(StatusCode::NOT_FOUND)?;
         // A Space in another compute pool is served by that pool's Pods. Refuse
         // it before any lease claim, runtime open, or Supervisor call, and
         // answer the bare 421 that moves the request to its real owner.
@@ -1017,7 +1046,7 @@ impl DeploymentRuntime {
         // drained for the final checkpoint, wait for the close so the caller
         // gets `421` after the lease releases instead of a `503` from a closed
         // store.
-        let cached = self.spaces.lock().await.get(&space.id).cloned();
+        let cached = self.spaces.read().await.get(&space.id).cloned();
         if let Some(runtime) = cached {
             if runtime.is_draining_store_closed() {
                 return Err(self.wait_for_draining_close(&runtime).await);
@@ -1065,7 +1094,7 @@ impl DeploymentRuntime {
         let _gate = gate.read().await;
         // A concurrent open may have published while this request waited for
         // the shared gate; serve that runtime without another database read.
-        if let Some(runtime) = self.spaces.lock().await.get(&space.id).cloned() {
+        if let Some(runtime) = self.spaces.read().await.get(&space.id).cloned() {
             if runtime.is_draining_store_closed() {
                 return Err(self.wait_for_draining_close(&runtime).await);
             }
@@ -1110,7 +1139,7 @@ impl DeploymentRuntime {
                 }) {
                     return Err("the Space was deleted".to_owned());
                 }
-                self.open_space(&space)
+                self.open_space(space)
                     .await
                     .map_err(|error| error.to_string())
             })
@@ -1165,7 +1194,7 @@ impl DeploymentRuntime {
                 // The publication gate already serializes this insertion with
                 // orphan reclamation: a runtime inserted here is published and
                 // must never be aborted by reclamation.
-                let mut spaces = self.spaces.lock().await;
+                let mut spaces = self.spaces.write().await;
                 // Another request may have won the insertion while this one
                 // waited for the shared open: it is the serving runtime unless
                 // it has since died and this fresh runtime must replace it.
@@ -1181,7 +1210,7 @@ impl DeploymentRuntime {
                         return Ok(existing);
                     }
                     self.evict_dead_runtime(space.id, &existing).await;
-                    spaces = self.spaces.lock().await;
+                    spaces = self.spaces.write().await;
                 }
                 // A fence or a drain that began during the open must abort the
                 // runtime this request just built, before it can serve a
@@ -1285,7 +1314,7 @@ impl DeploymentRuntime {
         // a second runtime against the same home and lease.
         let still_cached = self
             .spaces
-            .lock()
+            .read()
             .await
             .get(&id)
             .is_some_and(|current| Arc::ptr_eq(current, stale));
@@ -1301,14 +1330,19 @@ impl DeploymentRuntime {
         let _ = runtime
             .unload_with_fence(mode, || self.pod_is_fenced())
             .await;
-        {
-            let mut spaces = self.spaces.lock().await;
+        let removed = {
+            let mut spaces = self.spaces.write().await;
             if spaces
                 .get(&id)
                 .is_some_and(|current| Arc::ptr_eq(current, &runtime))
             {
-                spaces.remove(&id);
+                spaces.remove(&id).is_some()
+            } else {
+                false
             }
+        };
+        if removed {
+            self.forget_member_cleanup_check(id);
         }
         {
             let mut opening = self.opening.lock().await;
@@ -1328,7 +1362,7 @@ impl DeploymentRuntime {
     /// leak until the Space is opened again.
     pub(super) async fn reclaim_orphaned_opening(self: &Arc<Self>) {
         let candidates = {
-            let published: HashSet<Id> = self.spaces.lock().await.keys().copied().collect();
+            let published: HashSet<Id> = self.spaces.read().await.keys().copied().collect();
             let opening = self.opening.lock().await;
             opening
                 .iter()
@@ -1351,7 +1385,7 @@ impl DeploymentRuntime {
             // `spaces` (or aborted); with the exclusive gate held no open can
             // publish, and a runtime that did reach the serving map must never
             // be aborted here.
-            if self.spaces.lock().await.contains_key(&id) {
+            if self.spaces.read().await.contains_key(&id) {
                 continue;
             }
             let current = {
@@ -1445,9 +1479,9 @@ impl DeploymentRuntime {
             let unload = async {
                 self.abort_all_background_wakes().await;
                 self.opening.lock().await.clear();
-                let spaces = self.spaces.lock().await.keys().copied().collect::<Vec<_>>();
+                let spaces = self.spaces.read().await.keys().copied().collect::<Vec<_>>();
                 for id in &spaces {
-                    if let Some(runtime) = self.spaces.lock().await.get(id) {
+                    if let Some(runtime) = self.spaces.read().await.get(id) {
                         runtime.close();
                     }
                 }
@@ -1478,7 +1512,7 @@ impl DeploymentRuntime {
             if self.cp.is_shutting_down() || node.is_draining() {
                 return Ok(());
             }
-            if !self.spaces.lock().await.is_empty() {
+            if !self.spaces.read().await.is_empty() {
                 return Ok(());
             }
             if !rejoin.ready(tokio::time::Instant::now()) {
@@ -1581,7 +1615,7 @@ impl DeploymentRuntime {
         }
         let closed = self
             .spaces
-            .lock()
+            .read()
             .await
             .iter()
             .filter(|(_, runtime)| runtime.is_closed_or_lost_ownership())
@@ -1602,7 +1636,7 @@ impl DeploymentRuntime {
             let idle_window = self.passivation_idle;
             let idle = self
                 .spaces
-                .lock()
+                .read()
                 .await
                 .iter()
                 .filter(|(_, runtime)| runtime.passivation_due(idle_window))
@@ -1657,7 +1691,7 @@ impl DeploymentRuntime {
         let shutdown = self.shutdown_lock(id).await;
         let _shutdown = shutdown.lock().await;
         let opening = self.opening.lock().await.remove(&id);
-        let runtime = self.spaces.lock().await.get(&id).cloned();
+        let runtime = self.spaces.read().await.get(&id).cloned();
         let runtime = match (runtime, opening) {
             (Some(runtime), _) => Some(runtime),
             (None, Some(cell)) => cell
@@ -1697,7 +1731,9 @@ impl DeploymentRuntime {
             }
             record_drain_step(id, "checkpoint");
         }
-        self.spaces.lock().await.remove(&id);
+        if self.spaces.write().await.remove(&id).is_some() {
+            self.forget_member_cleanup_check(id);
+        }
         #[cfg(test)]
         if drained {
             record_drain_step(id, "removed");
@@ -2057,7 +2093,7 @@ impl DeploymentRuntime {
         if space.compute_pool != self.compute_pool {
             return Err(HostingError::OwnerMoved);
         }
-        let runtime = self.open_runtime(&space.address).await.map_err(|status| {
+        let runtime = self.open_runtime_for(&space).await.map_err(|status| {
             if status == StatusCode::MISDIRECTED_REQUEST {
                 HostingError::OwnerMoved
             } else {
@@ -2087,7 +2123,7 @@ impl DeploymentRuntime {
         }
         #[cfg(any(test, feature = "test-support"))]
         let _done = UnfreezeDoneGuard(take_unfreeze_done(id));
-        let runtime = self.open_runtime(&space.address).await.map_err(|status| {
+        let runtime = self.open_runtime_for(&space).await.map_err(|status| {
             if status == StatusCode::MISDIRECTED_REQUEST {
                 HostingError::OwnerMoved
             } else {

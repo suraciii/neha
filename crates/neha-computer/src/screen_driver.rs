@@ -17,6 +17,10 @@ use crate::screen_backend::{InjectCancel, InjectOutcome};
 #[cfg(target_os = "linux")]
 use x11rb::connection::Connection as _;
 
+#[cfg(target_os = "linux")]
+use std::collections::HashMap;
+#[cfg(target_os = "linux")]
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 #[cfg(target_os = "linux")]
 use std::time::Instant;
@@ -491,6 +495,161 @@ pub struct ScreenDriver {
     spare_keycodes: Vec<u8>,
 }
 
+/// The keyboard map fields refreshed together on a `MappingNotify`.
+#[cfg(target_os = "linux")]
+struct KeyboardFields {
+    keysyms_per_keycode: usize,
+    by_keysym: std::collections::HashMap<u32, u8>,
+    key_strokes: std::collections::HashMap<u32, KeyStroke>,
+    shift_keycode: Option<u8>,
+    shift_keycodes: Vec<u8>,
+    spare_keycodes: Vec<u8>,
+}
+
+/// Reads the current keyboard mapping from one open X connection.
+#[cfg(target_os = "linux")]
+fn read_keyboard(
+    connection: &x11rb::rust_connection::RustConnection,
+) -> Result<KeyboardFields, DriverError> {
+    use x11rb::protocol::xproto::ConnectionExt as _;
+
+    let (min_keycode, max_keycode) = (
+        connection.setup().min_keycode,
+        connection.setup().max_keycode,
+    );
+    let count = u16::from(max_keycode - min_keycode) + 1;
+    let mapping = connection
+        .get_keyboard_mapping(min_keycode, count as u8)
+        .map_err(|error| DriverError::Refused(error.to_string()))?
+        .reply()
+        .map_err(|error| DriverError::Refused(error.to_string()))?;
+    let keysyms_per_keycode = usize::from(mapping.keysyms_per_keycode);
+    if keysyms_per_keycode == 0 {
+        return Err(DriverError::Unavailable(
+            "the display reports no keysyms per keycode".to_owned(),
+        ));
+    }
+    let layout = parse_keyboard_layout(min_keycode, keysyms_per_keycode, &mapping.keysyms);
+    Ok(KeyboardFields {
+        keysyms_per_keycode,
+        by_keysym: layout.by_keysym,
+        key_strokes: layout.key_strokes,
+        shift_keycode: layout.shift_keycode,
+        shift_keycodes: layout.shift_keycodes,
+        spare_keycodes: layout.spare_keycodes,
+    })
+}
+
+/// The X connections reused by every Local input and capture path.
+///
+/// Opening a connection and reading the shared keyboard map for every pointer
+/// event is far more work than the event itself, while the map only changes
+/// when the server sends `MappingNotify`. One connection per display is kept
+/// here and refreshed before each use; a closed connection is dropped and
+/// reopened on the next use.
+#[cfg(target_os = "linux")]
+static SHARED_DRIVERS: LazyLock<Mutex<HashMap<String, Arc<Mutex<ScreenDriver>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// How many displays keep a reused connection at once.
+///
+/// A Hosted Computer may start and stop screens over a long lifetime. Evicting
+/// an arbitrary idle entry when the table is full keeps stopped displays from
+/// retaining connections forever; the next use of an evicted display simply
+/// opens it again.
+#[cfg(target_os = "linux")]
+const MAX_SHARED_DRIVERS: usize = 16;
+
+/// Returns the cached connection for one display, opening it on first use.
+#[cfg(target_os = "linux")]
+fn shared_driver(display: &str) -> Result<Arc<Mutex<ScreenDriver>>, DriverError> {
+    if let Some(driver) = SHARED_DRIVERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(display)
+    {
+        return Ok(Arc::clone(driver));
+    }
+    let driver = Arc::new(Mutex::new(ScreenDriver::open(display)?));
+    let mut drivers = SHARED_DRIVERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    // Another thread may have opened the same display while this one was
+    // connecting; share its connection instead of keeping a duplicate.
+    if let Some(existing) = drivers.get(display) {
+        return Ok(Arc::clone(existing));
+    }
+    if drivers.len() >= MAX_SHARED_DRIVERS
+        && let Some(oldest) = drivers.keys().next().cloned()
+    {
+        drivers.remove(&oldest);
+    }
+    drivers.insert(display.to_owned(), Arc::clone(&driver));
+    Ok(driver)
+}
+
+/// Forgets one cached connection after it fails or closes.
+#[cfg(target_os = "linux")]
+fn forget_shared_driver(display: &str, driver: &Arc<Mutex<ScreenDriver>>) {
+    let mut drivers = SHARED_DRIVERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if drivers
+        .get(display)
+        .is_some_and(|cached| Arc::ptr_eq(cached, driver))
+    {
+        drivers.remove(display);
+    }
+}
+
+/// Runs one display operation on the reused connection for `display`.
+///
+/// A connection that closed since its last use is forgotten and reopened once;
+/// a refresh or open failure is mapped with `map_error`. The work itself runs
+/// at most once, so a failed input injection is never retried after it may
+/// have reached the display.
+#[cfg(target_os = "linux")]
+pub(crate) fn with_shared_driver<T, E>(
+    display: &str,
+    map_error: impl Fn(DriverError) -> E,
+    work: impl FnOnce(&ScreenDriver) -> Result<T, E>,
+) -> Result<T, E> {
+    let mut work = Some(work);
+    let mut attempts = 0u8;
+    loop {
+        let shared = match shared_driver(display) {
+            Ok(shared) => shared,
+            Err(error) => return Err(map_error(error)),
+        };
+        let mut driver = shared.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Err(error) = driver.prepare() {
+            drop(driver);
+            forget_shared_driver(display, &shared);
+            attempts += 1;
+            if attempts >= 2 {
+                return Err(map_error(error));
+            }
+            continue;
+        }
+        return (work.take().expect("the shared driver work runs once"))(&driver);
+    }
+}
+
+/// A machine without an X server opens no reused connection.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn with_shared_driver<T, E>(
+    display: &str,
+    map_error: impl Fn(DriverError) -> E,
+    _work: impl FnOnce(&ScreenDriver) -> Result<T, E>,
+) -> Result<T, E> {
+    match ScreenDriver::open(display) {
+        Ok(_) => Err(map_error(DriverError::Unavailable(
+            "this platform has no X server".to_owned(),
+        ))),
+        Err(error) => Err(map_error(error)),
+    }
+}
+
 /// Releases the server grab even when route verification or injection fails.
 #[cfg(target_os = "linux")]
 struct ServerGrab<'a>(&'a x11rb::rust_connection::RustConnection);
@@ -554,35 +713,62 @@ impl ScreenDriver {
             .map_err(|error| DriverError::Refused(error.to_string()))?
             .reply()
             .map_err(|error| DriverError::Refused(error.to_string()))?;
-        let (min_keycode, max_keycode) = (
-            connection.setup().min_keycode,
-            connection.setup().max_keycode,
-        );
-        let count = u16::from(max_keycode - min_keycode) + 1;
-        let mapping = connection
-            .get_keyboard_mapping(min_keycode, count as u8)
-            .map_err(|error| DriverError::Refused(error.to_string()))?
-            .reply()
-            .map_err(|error| DriverError::Refused(error.to_string()))?;
-        let keysyms_per_keycode = usize::from(mapping.keysyms_per_keycode);
-        if keysyms_per_keycode == 0 {
-            return Err(DriverError::Unavailable(
-                "the display reports no keysyms per keycode".to_owned(),
-            ));
-        }
-        let layout = parse_keyboard_layout(min_keycode, keysyms_per_keycode, &mapping.keysyms);
+        let keyboard = read_keyboard(&connection)?;
         Ok(Self {
             connection,
             root,
             width: geometry.width,
             height: geometry.height,
-            keysyms_per_keycode,
-            by_keysym: layout.by_keysym,
-            key_strokes: layout.key_strokes,
-            shift_keycode: layout.shift_keycode,
-            shift_keycodes: layout.shift_keycodes,
-            spare_keycodes: layout.spare_keycodes,
+            keysyms_per_keycode: keyboard.keysyms_per_keycode,
+            by_keysym: keyboard.by_keysym,
+            key_strokes: keyboard.key_strokes,
+            shift_keycode: keyboard.shift_keycode,
+            shift_keycodes: keyboard.shift_keycodes,
+            spare_keycodes: keyboard.spare_keycodes,
         })
+    }
+
+    /// Refreshes the geometry and, after a `MappingNotify`, the keyboard map
+    /// of this reused connection.
+    ///
+    /// The X server sends `MappingNotify` to every client when the shared
+    /// keyboard map changes, so draining pending events before each use keeps
+    /// a persistent connection's map as current as one opened per event.
+    fn prepare(&mut self) -> Result<(), DriverError> {
+        use x11rb::protocol::Event;
+        use x11rb::protocol::xproto::ConnectionExt as _;
+
+        let mut mapping_changed = false;
+        loop {
+            match self.connection.poll_for_event() {
+                Ok(Some(Event::MappingNotify(_))) => mapping_changed = true,
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(error) => {
+                    return Err(DriverError::Unavailable(format!(
+                        "the display connection closed: {error}"
+                    )));
+                }
+            }
+        }
+        let geometry = self
+            .connection
+            .get_geometry(self.root)
+            .map_err(|error| DriverError::Refused(error.to_string()))?
+            .reply()
+            .map_err(|error| DriverError::Refused(error.to_string()))?;
+        self.width = geometry.width;
+        self.height = geometry.height;
+        if mapping_changed {
+            let keyboard = read_keyboard(&self.connection)?;
+            self.keysyms_per_keycode = keyboard.keysyms_per_keycode;
+            self.by_keysym = keyboard.by_keysym;
+            self.key_strokes = keyboard.key_strokes;
+            self.shift_keycode = keyboard.shift_keycode;
+            self.shift_keycodes = keyboard.shift_keycodes;
+            self.spare_keycodes = keyboard.spare_keycodes;
+        }
+        Ok(())
     }
 
     /// Returns the display's size.
@@ -593,6 +779,15 @@ impl ScreenDriver {
 
     /// Reads the desktop's pixels as the JPEG a Model reads.
     pub fn picture(&self) -> Result<Picture, DriverError> {
+        let (rgb, width, height) = self.raw_rgb()?;
+        Ok(crate::picture::encode_picture_owned(rgb, width, height)?)
+    }
+
+    /// Reads the desktop's pixels as a tightly packed RGB frame.
+    ///
+    /// A caller that waits for painted pixels can inspect the raw frame before
+    /// deciding to encode it.
+    pub(crate) fn raw_rgb(&self) -> Result<(Vec<u8>, u32, u32), DriverError> {
         use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat};
 
         let reply = self
@@ -625,11 +820,17 @@ impl ScreenDriver {
             format.scanline_pad,
             self.connection.setup().image_byte_order,
         )?;
-        Ok(crate::picture::encode_picture(
-            &rgb,
-            u32::from(self.width),
-            u32::from(self.height),
-        )?)
+        Ok((rgb, u32::from(self.width), u32::from(self.height)))
+    }
+
+    /// The reused X connection this driver owns.
+    pub(crate) fn connection(&self) -> &x11rb::rust_connection::RustConnection {
+        &self.connection
+    }
+
+    /// The root window of this desktop.
+    pub(crate) fn root(&self) -> x11rb::protocol::xproto::Window {
+        self.root
     }
 
     /// Runs one pointer action, mapping its picture coordinates to the display.
@@ -1733,10 +1934,27 @@ pub async fn wait_for_window_manager(_display: &str, _limit: Duration) -> Result
 pub async fn picture_when_ready(display: &str, limit: Duration) -> Result<Picture, DriverError> {
     let deadline = Instant::now() + limit;
     wait_for_window(display, limit).await?;
+    let display = display.to_owned();
     loop {
-        let driver = ScreenDriver::open(display)?;
-        let picture = driver.picture()?;
-        if !crate::picture::is_blank(&picture) {
+        let display = display.clone();
+        // Reading the display and encoding a frame are both blocking CPU/I/O;
+        // a blank frame is refused from its raw pixels before any JPEG encode.
+        let picture =
+            tokio::task::spawn_blocking(move || -> Result<Option<Picture>, DriverError> {
+                let (rgb, width, height) =
+                    with_shared_driver(&display, |error| error, |driver| driver.raw_rgb())?;
+                if crate::picture::is_rgb_blank(&rgb) {
+                    return Ok(None);
+                }
+                Ok(Some(crate::picture::encode_picture_owned(
+                    rgb, width, height,
+                )?))
+            })
+            .await
+            .map_err(|error| {
+                DriverError::Refused(format!("the screen capture task did not finish: {error}"))
+            })??;
+        if let Some(picture) = picture {
             return Ok(picture);
         }
         if Instant::now() >= deadline {

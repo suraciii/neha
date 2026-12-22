@@ -571,7 +571,7 @@ pub(super) fn parse_tool(value: &Value) -> Option<McpToolInfo> {
 /// truncated on a character boundary with a note naming the omitted bytes,
 /// while decoded images in the same result are always kept. Truncating after
 /// redaction cannot leak a prefix of a configured secret.
-pub(super) fn parse_call_result(
+pub(super) async fn parse_call_result(
     config: &ServerConfig,
     result: &Value,
 ) -> Result<McpToolResult, String> {
@@ -646,16 +646,29 @@ pub(super) fn parse_call_result(
                     );
                     continue;
                 }
-                let data = block.get("data").and_then(Value::as_str).unwrap_or("");
-                match image_block(data) {
-                    Ok(picture) => {
+                let data = block
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                // Base64 decoding and JPEG re-encoding are CPU-bound; keep them
+                // on the blocking pool instead of a Tokio worker.
+                match tokio::task::spawn_blocking(move || image_block(&data)).await {
+                    Ok(Ok(picture)) => {
                         images += 1;
                         content.push(McpContentBlock::Image { picture });
                     }
-                    Err(reason) => push_text(
+                    Ok(Err(reason)) => push_text(
                         &mut content,
                         &mut text_bytes,
                         format!("[an image from the MCP server could not be used: {reason}]"),
+                    ),
+                    Err(error) => push_text(
+                        &mut content,
+                        &mut text_bytes,
+                        format!(
+                            "[an image from the MCP server could not be used: the image decoder did not finish: {error}]"
+                        ),
                     ),
                 }
             }
@@ -707,7 +720,7 @@ fn image_block(data: &str) -> Result<WirePicture, String> {
         .map_err(|_| "the image could not be decoded".to_owned())?;
     let rgb = decoded.to_rgb8();
     let (width, height) = (rgb.width(), rgb.height());
-    let picture = crate::picture::encode_picture(rgb.as_raw(), width, height)
+    let picture = crate::picture::encode_picture_owned(rgb.into_raw(), width, height)
         .map_err(|_| "the image could not be encoded within the picture bounds".to_owned())?;
     Ok(WirePicture {
         media_type: crate::picture::MEDIA_TYPE.to_owned(),

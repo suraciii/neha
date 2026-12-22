@@ -1973,14 +1973,20 @@ fn conversation_of_event(event: &Event, view: &Visibility) -> Option<Id> {
 /// The recorded event keeps the template alone; the projection fills the
 /// resolved schema when the event carries none.
 pub fn project_event(mut event: Event) -> Event {
+    project_event_in_place(&mut event);
+    event
+}
+
+/// Fills one event's derived Vault schema in place, returning whether it changed.
+fn project_event_in_place(event: &mut Event) -> bool {
     if event.kind != EventKind::VaultRequested {
-        return event;
+        return false;
     }
     let Some(data) = event.data.as_object_mut() else {
-        return event;
+        return false;
     };
     if data.get("schema").is_some_and(|schema| !schema.is_null()) {
-        return event;
+        return false;
     }
     let resolved = data
         .get("template")
@@ -1991,8 +1997,9 @@ pub fn project_event(mut event: Event) -> Event {
         && let Ok(value) = serde_json::to_value(schema)
     {
         data.insert("schema".to_owned(), value);
+        return true;
     }
-    event
+    false
 }
 
 /// Returns whether an Approval event's owner-local fields must be hidden from
@@ -2024,13 +2031,48 @@ fn hidden_event_summary(data: &Value) -> Value {
     ))
 }
 
-/// The minimal event one viewer receives, or `None` when it is not theirs.
+/// Whether a Run's local working directory must be hidden from `account`.
+fn hides_run_context(event: &Event, view: &Visibility, account: Id) -> bool {
+    match event_id(event, "run").and_then(|run| view.run_local_owners.get(&run).copied()) {
+        Some(Some(owner)) => owner != account,
+        Some(None) => false,
+        // The recorded Home Computer is unknown (an older record or a machine
+        // that left the record): fail closed for everyone but the Bot's own
+        // owner rather than fall back to the Bot's current machine.
+        None => match event.author {
+            Author::Bot(bot) => !view.owned_bots.contains(&bot),
+            _ => true,
+        },
+    }
+}
+
+/// What one viewer receives for a broadcast Event.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ProjectedEvent {
+    /// The broadcast Event is already exactly what this viewer receives.
+    ///
+    /// Its serialized frame is viewer-independent, so a live fanout may share
+    /// one serialized copy between every viewer whose projection is
+    /// `Unmodified`.
+    Unmodified,
+    /// The viewer receives this independently projected Event.
+    ///
+    /// The event carries viewer-specific redaction or redaction-derived data
+    /// (Run aggregation, shared Bot fields, local paths, Group Approvals,
+    /// Board audience), so its frame is serialized for this viewer alone and
+    /// never shared with another viewer.
+    Custom(Event),
+}
+
+/// The projection one viewer receives, or `None` when the event is not theirs.
 ///
 /// A Group reader who cannot read a Run's own stream receives the aggregate
 /// `GroupStateChanged` instead of the Run, a shared Bot User receives only a
 /// picture or description change, a deleted Board drops the audience it
 /// carried, and a Group Approval is redacted for everyone but the Acting User.
-pub fn project_for_viewer(account: Id, event: Event, view: &Visibility) -> Option<Event> {
+/// An event none of those rules change is [`ProjectedEvent::Unmodified`], so
+/// its serialized live frame may be shared between viewers.
+pub fn project_for_viewer(account: Id, event: &Event, view: &Visibility) -> Option<ProjectedEvent> {
     if matches!(
         event.kind,
         EventKind::RunQueued
@@ -2038,50 +2080,66 @@ pub fn project_for_viewer(account: Id, event: Event, view: &Visibility) -> Optio
             | EventKind::RunFinished
             | EventKind::RunWaiting
             | EventKind::RunResumed
-    ) && let Some(run) = event_id(&event, "run")
+    ) && let Some(run) = event_id(event, "run")
         && let Some(group) = view.run_conversations.get(&run).copied()
         && view.readable_groups.contains(&group)
         && !view.readable_runs.contains(&run)
     {
-        let mut projected = event;
+        let mut projected = event.clone();
         projected.kind = EventKind::GroupStateChanged;
         projected.data = serde_json::json!({"group": group});
         projected.acting = None;
-        return Some(projected);
+        return Some(ProjectedEvent::Custom(projected));
     }
-    if !visible_to(account, &event, view) {
+    if !visible_to(account, event, view) {
         return None;
     }
     // A shared Reader learns that a Bot's picture or description changed, but
     // none of the private settings that may share the same update. The owner
     // keeps the full event.
     let shared_bot_update = event.kind == EventKind::BotUpdated
-        && event_bot(&event).is_some_and(|bot| !view.owned_bots.contains(&bot));
-    let mut event = project_event(event);
-    if event.kind == EventKind::RunContext {
+        && event_bot(event).is_some_and(|bot| !view.owned_bots.contains(&bot));
+    let run_context_hides =
+        event.kind == EventKind::RunContext && hides_run_context(event, view, account);
+    let approval_hides =
+        event.kind == EventKind::ApprovalRequested && hides_approval_event(event, view, account);
+    let board_deleted = event.kind == EventKind::BoardDeleted;
+    let bot_deleted = event.kind == EventKind::BotDeleted
+        && event.data.get("groups").is_some_and(Value::is_array);
+    let group_approval = matches!(
+        event.kind,
+        EventKind::ApprovalRequested | EventKind::ApprovalDecided | EventKind::ApprovalExpired
+    ) && event.acting != Some(account)
+        && conversation_of_event(event, view)
+            .is_some_and(|conversation| view.knows_threaded(conversation));
+    let vault_projection = event.kind == EventKind::VaultRequested;
+    // Only a branch that can change the event clones it. An untouched event is
+    // `Unmodified`, so the live fanout can share its serialized frame.
+    if !(shared_bot_update
+        || run_context_hides
+        || approval_hides
+        || board_deleted
+        || bot_deleted
+        || group_approval
+        || vault_projection)
+    {
+        return Some(ProjectedEvent::Unmodified);
+    }
+
+    let mut projected = event.clone();
+    let mut modified = false;
+    if vault_projection {
+        modified |= project_event_in_place(&mut projected);
+    }
+    if run_context_hides && let Some(data) = projected.data.as_object_mut() {
         // A Run's working directory on a Local Computer belongs to the
         // machine's owner. Another User acting for a shared Bot receives the
         // event without the host path.
-        let hide = match event_id(&event, "run")
-            .and_then(|run| view.run_local_owners.get(&run).copied())
-        {
-            Some(Some(owner)) => owner != account,
-            Some(None) => false,
-            // The recorded Home Computer is unknown (an older record or a
-            // machine that left the record): fail closed for everyone but
-            // the Bot's own owner rather than fall back to the Bot's current
-            // machine.
-            None => match event.author {
-                Author::Bot(bot) => !view.owned_bots.contains(&bot),
-                _ => true,
-            },
-        };
-        if hide && let Some(data) = event.data.as_object_mut() {
-            data.remove("working_dir");
-            data.remove("cwd");
-        }
+        let mut removed = data.remove("working_dir").is_some();
+        removed |= data.remove("cwd").is_some();
+        modified |= removed;
     }
-    if shared_bot_update && let Some(data) = event.data.as_object_mut() {
+    if shared_bot_update && let Some(data) = projected.data.as_object_mut() {
         data.retain(|key, _| {
             matches!(
                 key.as_str(),
@@ -2093,44 +2151,46 @@ pub fn project_for_viewer(account: Id, event: Event, view: &Visibility) -> Optio
         if data.len() <= 1 {
             return None;
         }
+        modified = true;
     }
-    if event.kind == EventKind::ApprovalRequested {
+    if approval_hides {
         // Another User's Local Computer directory is never part of the card
         // an account receives, whether they act for the Run or only read the
         // shared thread. A recorded Computer the projection cannot resolve
         // (for example a deleted Local Computer) fails closed for everyone
         // but the Bot's owner, exactly like RunContext. The derived summary
         // drops the hidden directory too.
-        if hides_approval_event(&event, view, account) {
-            let summary = hidden_event_summary(&event.data);
-            if let Some(data) = event.data.as_object_mut() {
-                data.insert("cwd".to_owned(), Value::Null);
-                data.insert("summary".to_owned(), summary);
-                // A lasting scope or legacy folder grant may carry the same
-                // private Local directory: clear them with the cwd.
-                for key in [
-                    "lasting_scope",
-                    "lasting_scope_display",
-                    "grant_folder",
-                    "read_grant_folder",
-                ] {
-                    data.insert(key.to_owned(), Value::Null);
-                }
+        let summary = hidden_event_summary(&projected.data);
+        if let Some(data) = projected.data.as_object_mut() {
+            data.insert("cwd".to_owned(), Value::Null);
+            data.insert("summary".to_owned(), summary);
+            // A lasting scope or legacy folder grant may carry the same
+            // private Local directory: clear them with the cwd.
+            for key in [
+                "lasting_scope",
+                "lasting_scope_display",
+                "grant_folder",
+                "read_grant_folder",
+            ] {
+                data.insert(key.to_owned(), Value::Null);
             }
         }
+        modified = true;
     }
-    if event.kind == EventKind::BoardDeleted
-        && let Some(data) = event.data.as_object_mut()
-    {
+    if board_deleted && let Some(data) = projected.data.as_object_mut() {
         // The audience travels in the record so the server can filter the
         // event after the projection removed the Board; it is not client data.
         data.remove("owner");
         data.remove("groups");
         data.remove("members");
         data.remove("was_public");
+        modified = true;
     }
-    if event.kind == EventKind::BotDeleted
-        && let Some(groups) = event.data.get_mut("groups").and_then(Value::as_array_mut)
+    if bot_deleted
+        && let Some(groups) = projected
+            .data
+            .get_mut("groups")
+            .and_then(Value::as_array_mut)
     {
         groups.retain(|group| {
             group
@@ -2138,18 +2198,13 @@ pub fn project_for_viewer(account: Id, event: Event, view: &Visibility) -> Optio
                 .and_then(|group| group.parse::<Id>().ok())
                 .is_some_and(|group| view.reads_threaded(group))
         });
+        modified = true;
     }
-    if matches!(
-        event.kind,
-        EventKind::ApprovalRequested | EventKind::ApprovalDecided | EventKind::ApprovalExpired
-    ) && event.acting != Some(account)
-        && let Some(conversation) = conversation_of_event(&event, view)
-        && view.knows_threaded(conversation)
-    {
+    if group_approval && let Some(conversation) = conversation_of_event(&projected, view) {
         let management =
-            event.data.get("reason").and_then(Value::as_str) == Some("space_management");
+            projected.data.get("reason").and_then(Value::as_str) == Some("space_management");
         let id = |field: &str| {
-            event
+            projected
                 .data
                 .get(field)
                 .and_then(Value::as_str)
@@ -2158,7 +2213,7 @@ pub fn project_for_viewer(account: Id, event: Event, view: &Visibility) -> Optio
         let local_computer_owner = id("computer")
             .and_then(|computer| view.local_computer_owners.get(&computer))
             .flatten();
-        let hide_path = hides_approval_event(&event, view, account);
+        let hide_path = hides_approval_event(&projected, view, account);
         // The Group's own rule, built from the projection's snapshot exactly as
         // `State::approval_refusal` builds it from Hot state. A Bot removed from
         // the Group closes the answer here too.
@@ -2178,22 +2233,27 @@ pub fn project_for_viewer(account: Id, event: Event, view: &Visibility) -> Optio
             .is_none(),
             _ => false,
         };
-        let approval = event_id(&event, "approval");
-        let run = event_id(&event, "run")
+        let approval = event_id(&projected, "approval");
+        let run = event_id(&projected, "run")
             .or_else(|| approval.and_then(|approval| view.approval_runs.get(&approval).copied()));
         let title = run.and_then(|run| view.run_subagent_titles.get(&run));
         let thread = run.and_then(|run| view.run_threads.get(&run).copied().flatten());
-        event.data = approval_audience_data(
-            event.kind,
-            &event.data,
+        let data = approval_audience_data(
+            projected.kind,
+            &projected.data,
             conversation,
             can_answer,
             title.map(String::as_str),
             thread,
             hide_path,
         );
+        projected.data = data;
+        modified = true;
     }
-    Some(event)
+    if !modified {
+        return Some(ProjectedEvent::Unmodified);
+    }
+    Some(ProjectedEvent::Custom(projected))
 }
 
 /// The Approval shape a Group reader other than the Acting User receives.

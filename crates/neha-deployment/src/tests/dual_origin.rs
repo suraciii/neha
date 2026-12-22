@@ -1017,7 +1017,7 @@ async fn a_single_origin_space_settings_answer_names_no_loopback_url() {
         ._running
         .hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&space_id)
         .cloned()

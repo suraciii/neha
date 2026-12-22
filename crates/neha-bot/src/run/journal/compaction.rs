@@ -223,6 +223,7 @@ impl<'a> Compactor<'a> {
             cache_key: self.cache_key.clone(),
             budget: self.budget,
             abort: None,
+            abort_watch: None,
             meter: self.meter.clone(),
         };
         self.model_port.complete(&call, request).await

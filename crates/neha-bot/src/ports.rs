@@ -525,6 +525,12 @@ pub struct PrivateModelCall<'a> {
     pub budget: Option<&'a (dyn Fn() -> Result<(), String> + Send + Sync + 'a)>,
     /// The in-flight abort checked while a Provider attempt streams.
     pub abort: Option<&'a (dyn Fn() -> Result<(), String> + Send + Sync + 'a)>,
+    /// The cancellation channel behind `abort`, when the call has one.
+    ///
+    /// The Model client wakes an in-flight attempt as soon as this channel
+    /// changes instead of waiting for its guard poll; `abort` stays
+    /// authoritative for the outcome.
+    pub abort_watch: Option<tokio::sync::watch::Receiver<bool>>,
     /// The usage meter that gates and bills the call.
     pub meter: Option<Arc<dyn UsageMeter>>,
 }

@@ -800,7 +800,7 @@ async fn a_cold_space_public_page_host_is_checked_before_the_space_wakes() {
     )
     .unwrap();
     fixture._running.hosting.stop_space_runtime(space.id).await;
-    assert!(fixture._running.hosting.spaces.lock().await.is_empty());
+    assert!(fixture._running.hosting.spaces.read().await.is_empty());
 
     let unknown = fixture
         .client
@@ -811,7 +811,7 @@ async fn a_cold_space_public_page_host_is_checked_before_the_space_wakes() {
         .unwrap();
     assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
     assert!(
-        fixture._running.hosting.spaces.lock().await.is_empty(),
+        fixture._running.hosting.spaces.read().await.is_empty(),
         "an unknown public Host must not wake or populate the cold Space"
     );
 
@@ -829,7 +829,7 @@ async fn a_cold_space_public_page_host_is_checked_before_the_space_wakes() {
             ._running
             .hosting
             .spaces
-            .lock()
+            .read()
             .await
             .contains_key(&space.id)
     );
@@ -919,7 +919,7 @@ impl SingleFixture {
             ._running
             .hosting
             .spaces
-            .lock()
+            .read()
             .await
             .get(&space_id)
             .cloned()
@@ -958,7 +958,7 @@ async fn single_origin_role_and_transfer_sync_directory_and_move_operator() {
         ._running
         .hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&space_id)
         .cloned()
@@ -1373,7 +1373,7 @@ async fn failed_single_origin_transfer_reconciles_the_only_operator_offline_and_
         ._running
         .hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&space_id)
         .cloned()
@@ -1455,7 +1455,7 @@ async fn failed_single_origin_transfer_reconciles_the_only_operator_offline_and_
             ._running
             .hosting
             .spaces
-            .lock()
+            .write()
             .await
             .remove(&space_id),
     );
@@ -1564,7 +1564,7 @@ async fn paused_offline_refresh_cannot_overwrite_a_newer_transfer_or_restore_ope
         ._running
         .hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&space_id)
         .cloned()
@@ -1576,7 +1576,7 @@ async fn paused_offline_refresh_cannot_overwrite_a_newer_transfer_or_restore_ope
             ._running
             .hosting
             .spaces
-            .lock()
+            .write()
             .await
             .remove(&space_id),
     );
@@ -2530,7 +2530,7 @@ async fn single_origin_push_liveness_includes_every_members_host_sessions() {
         ._running
         .hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&space_id)
         .cloned()
@@ -2831,7 +2831,7 @@ async fn single_origin_default_space_creation_is_serialized_across_retries() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].status, "active");
     assert!(fixture._running.hosting.space_path(rows[0].id).is_dir());
-    assert_eq!(fixture._running.hosting.spaces.lock().await.len(), 1);
+    assert_eq!(fixture._running.hosting.spaces.read().await.len(), 1);
 }
 
 #[tokio::test]
@@ -2903,7 +2903,7 @@ async fn single_origin_start_recovers_a_missing_or_creating_default_space() {
         let runtime = running
             .hosting
             .spaces
-            .lock()
+            .read()
             .await
             .get(&space.id)
             .cloned()
@@ -2942,7 +2942,7 @@ async fn single_origin_deposed_owner_cannot_escalate_admin_routes_after_failed_t
         ._running
         .hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&space_id)
         .cloned()
@@ -3187,7 +3187,7 @@ async fn failed_record_directory_sync_converges_on_maintenance_round() {
         ._running
         .hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&space_id)
         .cloned()
@@ -3288,7 +3288,7 @@ async fn steady_state_sync_directory_performs_zero_redundant_writes() {
         ._running
         .hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&space_id)
         .cloned()

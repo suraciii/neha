@@ -967,3 +967,372 @@ fn a_vault_update_changes_what_the_user_reads_and_who_may_use_it() {
     }
     assert_eq!(state.vault_entry(entry).unwrap(), &before);
 }
+
+/// Applies one event that must advance the Vault redaction epoch.
+fn assert_advances_redaction_epoch(state: &mut ReplayState, event: Event) {
+    let before = state.vault_redaction_epoch();
+    state
+        .apply(&event)
+        .unwrap_or_else(|error| panic!("{} applies: {error}", event.kind.as_str()));
+    assert_eq!(
+        state.vault_redaction_epoch(),
+        before + 1,
+        "{} advances the Vault redaction epoch",
+        event.kind.as_str()
+    );
+}
+
+#[test]
+fn every_vault_event_and_run_end_advances_the_redaction_epoch() {
+    let (mut state, owner, bot, chat) = replay_vault_state();
+    let computer = state.bots[&bot].computer;
+    assert_eq!(
+        state.vault_redaction_epoch(),
+        0,
+        "a record without Vault changes starts at epoch zero"
+    );
+
+    let entry = Id::new();
+    let run = Id::new();
+    let request = Id::new();
+    queue_run(&mut state, owner, bot, chat, run, 4);
+    assert_eq!(
+        state.vault_redaction_epoch(),
+        0,
+        "an unrelated event leaves the epoch alone"
+    );
+
+    assert_advances_redaction_epoch(
+        &mut state,
+        acted_event(
+            EventKind::VaultRequested,
+            Author::Bot(bot),
+            owner,
+            vault_requested(request, run, chat, bot, owner, "site-api-key", None),
+            5,
+        ),
+    );
+    assert_advances_redaction_epoch(
+        &mut state,
+        event(
+            EventKind::VaultSaved,
+            Author::User(owner),
+            vault_saved(
+                entry,
+                owner,
+                "site-api-key",
+                VaultBots::Chosen(vec![bot]),
+                Some(request),
+                None,
+            ),
+            6,
+        ),
+    );
+    assert_advances_redaction_epoch(
+        &mut state,
+        acted_event(
+            EventKind::VaultAnswered,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "step": 1,
+                "call": "call-1",
+                "answer": "Saved the Vault entry \"site-api-key\".",
+            }),
+            7,
+        ),
+    );
+    assert_advances_redaction_epoch(
+        &mut state,
+        acted_event(
+            EventKind::VaultUsed,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({"entry": entry, "bot": bot, "computer": computer}),
+            8,
+        ),
+    );
+    assert_advances_redaction_epoch(
+        &mut state,
+        event(
+            EventKind::VaultUpdated,
+            Author::User(owner),
+            vault_updated(
+                entry,
+                owner,
+                "Rotated key",
+                "Use it for deploys.",
+                VaultBots::Chosen(vec![bot]),
+                true,
+                Some(Id::new()),
+            ),
+            9,
+        ),
+    );
+
+    // A second Run asks for an entry the owner already holds; a one-off grant
+    // admits it for that Run alone.
+    let existing = Id::new();
+    assert_advances_redaction_epoch(
+        &mut state,
+        event(
+            EventKind::VaultSaved,
+            Author::User(owner),
+            vault_saved(existing, owner, "other-key", VaultBots::All, None, None),
+            10,
+        ),
+    );
+    let run_two = Id::new();
+    let request_two = Id::new();
+    queue_run(&mut state, owner, bot, chat, run_two, 11);
+    assert_advances_redaction_epoch(
+        &mut state,
+        acted_event(
+            EventKind::VaultRequested,
+            Author::Bot(bot),
+            owner,
+            vault_requested(request_two, run_two, chat, bot, owner, "other-key", None),
+            12,
+        ),
+    );
+    assert_advances_redaction_epoch(
+        &mut state,
+        acted_event(
+            EventKind::VaultRequestGranted,
+            Author::User(owner),
+            owner,
+            serde_json::json!({
+                "request": request_two,
+                "run": run_two,
+                "entry": existing,
+                "bot": bot,
+                "persistent": false,
+            }),
+            13,
+        ),
+    );
+
+    // A declined request and an expired request both touch Vault state.
+    let run_three = Id::new();
+    let request_three = Id::new();
+    queue_run(&mut state, owner, bot, chat, run_three, 14);
+    assert_advances_redaction_epoch(
+        &mut state,
+        acted_event(
+            EventKind::VaultRequested,
+            Author::Bot(bot),
+            owner,
+            vault_requested(
+                request_three,
+                run_three,
+                chat,
+                bot,
+                owner,
+                "declined-key",
+                None,
+            ),
+            15,
+        ),
+    );
+    assert_advances_redaction_epoch(
+        &mut state,
+        acted_event(
+            EventKind::VaultDeclined,
+            Author::User(owner),
+            owner,
+            serde_json::json!({
+                "request": request_three,
+                "run": run_three,
+                "user": owner,
+            }),
+            16,
+        ),
+    );
+    let run_four = Id::new();
+    let request_four = Id::new();
+    queue_run(&mut state, owner, bot, chat, run_four, 17);
+    assert_advances_redaction_epoch(
+        &mut state,
+        acted_event(
+            EventKind::VaultRequested,
+            Author::Bot(bot),
+            owner,
+            vault_requested(
+                request_four,
+                run_four,
+                chat,
+                bot,
+                owner,
+                "expired-key",
+                None,
+            ),
+            18,
+        ),
+    );
+    assert_advances_redaction_epoch(
+        &mut state,
+        acted_event(
+            EventKind::CredentialExpired,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({"request": request_four, "run": run_four}),
+            19,
+        ),
+    );
+    assert_advances_redaction_epoch(
+        &mut state,
+        event(
+            EventKind::VaultRemoved,
+            Author::User(owner),
+            serde_json::json!({"entry": existing}),
+            20,
+        ),
+    );
+    // A Run end drops the Run's one-off grants and entries.
+    assert_advances_redaction_epoch(
+        &mut state,
+        acted_event(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({"run": run_two, "status": "succeeded"}),
+            21,
+        ),
+    );
+}
+
+#[test]
+fn bot_deletion_and_user_removal_advance_the_redaction_epoch() {
+    // A Bot deletion narrows every Vault entry that named the Bot.
+    let (mut state, owner, bot, _chat) = replay_vault_state();
+    let entry = Id::new();
+    assert_advances_redaction_epoch(
+        &mut state,
+        event(
+            EventKind::VaultSaved,
+            Author::User(owner),
+            vault_saved(
+                entry,
+                owner,
+                "site-api-key",
+                VaultBots::Chosen(vec![bot]),
+                None,
+                None,
+            ),
+            4,
+        ),
+    );
+    assert_advances_redaction_epoch(
+        &mut state,
+        event(
+            EventKind::BotDeleted,
+            Author::User(owner),
+            serde_json::json!({"bot": bot, "deleted_by": owner, "groups": []}),
+            5,
+        ),
+    );
+
+    // A User removal discards that User's Runs and one-off grants.
+    let mut state = State::default();
+    let owner = Id::new();
+    let member = Id::new();
+    for (user, admin, seq) in [(owner, true, 1), (member, false, 2)] {
+        state
+            .apply(&event(
+                EventKind::UserJoined,
+                Author::User(user),
+                serde_json::json!({"display_name": user.to_string(), "is_admin": admin}),
+                seq,
+            ))
+            .unwrap();
+    }
+    assert_eq!(state.vault_redaction_epoch(), 0);
+    let before = state.vault_redaction_epoch();
+    state
+        .apply(&event(
+            EventKind::UserRemoved,
+            Author::User(member),
+            serde_json::json!({"user": member, "owner": owner}),
+            3,
+        ))
+        .unwrap();
+    assert_eq!(
+        state.vault_redaction_epoch(),
+        before + 1,
+        "a User removal advances the Vault redaction epoch"
+    );
+}
+
+#[test]
+fn a_rejected_vault_event_and_an_unrelated_event_leave_the_epoch_alone() {
+    let (mut state, owner, bot, chat) = replay_vault_state();
+    let entry = Id::new();
+    state
+        .apply(&event(
+            EventKind::VaultSaved,
+            Author::User(owner),
+            vault_saved(entry, owner, "site-api-key", VaultBots::All, None, None),
+            4,
+        ))
+        .unwrap();
+    let before = state.vault_redaction_epoch();
+    assert!(
+        state
+            .apply(&event(
+                EventKind::VaultRemoved,
+                Author::User(owner),
+                serde_json::json!({"entry": Id::new()}),
+                5,
+            ))
+            .is_err(),
+        "a removal of an unknown entry is refused"
+    );
+    assert_eq!(
+        state.vault_redaction_epoch(),
+        before,
+        "a rejected event never moves the epoch"
+    );
+    let run = Id::new();
+    queue_run(&mut state, owner, bot, chat, run, 6);
+    assert_eq!(state.vault_redaction_epoch(), before);
+}
+
+#[test]
+fn the_redaction_epoch_is_in_memory_and_travels_through_a_delta() {
+    let (replayed, owner, _bot, _chat) = replay_vault_state();
+    let base = replayed.hot().clone();
+    let entry = Id::new();
+    let mut overlay = OverlayState::new(&base);
+    apply_event(
+        &mut overlay,
+        &mut ColdStore::complete(),
+        &event(
+            EventKind::VaultSaved,
+            Author::User(owner),
+            vault_saved(entry, owner, "site-api-key", VaultBots::All, None, None),
+            4,
+        ),
+    )
+    .unwrap();
+    let delta = overlay.into_delta();
+    let mut applied = base.clone();
+    delta.apply_to(&mut applied);
+    assert_eq!(
+        applied.vault_redaction_epoch(),
+        base.vault_redaction_epoch() + 1,
+        "an overlay event carries its epoch change in the delta"
+    );
+
+    let encoded = serde_json::to_value(&applied).unwrap();
+    assert!(
+        encoded.get("vault_redaction_epoch").is_none(),
+        "the epoch is process-local and never persisted"
+    );
+    let restored: State = serde_json::from_value(encoded).unwrap();
+    assert_eq!(
+        restored.vault_redaction_epoch(),
+        0,
+        "a restored State never matches an older cache entry"
+    );
+}

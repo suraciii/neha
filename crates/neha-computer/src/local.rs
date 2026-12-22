@@ -1225,7 +1225,7 @@ impl ComputerRuntime for LocalRuntime {
             self.clear_picture();
             match action {
                 Action::Shell { command } => self.shell(&command).await,
-                Action::ReadFile { path } => self.read_file(&path),
+                Action::ReadFile { path } => self.read_file(&path).await,
                 Action::WriteFile { path, content } => self.write_file(&path, &content, false),
                 Action::AppendFile { path, content } => self.write_file(&path, &content, true),
                 Action::ListFiles { path } => self.list_files(&path),

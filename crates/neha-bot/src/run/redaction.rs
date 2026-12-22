@@ -7,6 +7,8 @@
 //! share also live here, so the Run runtime and the process wake path agree on
 //! one rule.
 
+use std::sync::Arc;
+
 use neha::computer::{ActionResult, ActionStatus, ToolOutput};
 use neha::id::Id;
 use neha::record::{APP_CARD_KIND, CardData};
@@ -45,33 +47,46 @@ const REASONING_TAIL_BYTES: usize = 48 * 1024;
 /// Thin Run-side adapter over [`SecretSet`]: compiles the run token and Vault
 /// values once and scrubs recovered actions and streamed process windows.
 pub struct Scrubbed {
-    secrets: SecretSet,
+    secrets: Arc<SecretSet>,
 }
 
 impl Scrubbed {
     /// Returns an empty scrubber that matches nothing.
     pub fn empty() -> Self {
         Self {
-            secrets: SecretSet::empty(),
+            secrets: Arc::new(SecretSet::empty()),
         }
     }
 
     /// Compiles one scrubber for the run token and Vault values in scope.
     ///
     /// Both the run token (`NEHA_BOT_TOKEN`) and every Vault value receive
-    /// full treatment through [`SecretSet`].
+    /// full treatment through [`SecretSet`]. The set carries the streaming
+    /// prefix/suffix index because tests pass this scrubber to
+    /// [`ProcessSessions::windowed`](crate::process_sessions::ProcessSessions::windowed).
     #[cfg(any(test, feature = "test-support"))]
     pub fn new(token: Option<&str>, values: &[String]) -> Self {
-        Self {
-            secrets: neha_vault::run_scope(token, values),
-        }
+        Self::streaming_from_values(token, values)
     }
 
     /// Compiles one scrubber for already clearing secret values.
+    ///
+    /// The default set carries only the automatons; process output windows
+    /// use [`process_scrubber`], which builds the streaming variant.
     pub fn from_secret_values(token: Option<&str>, values: &[SecretString]) -> Self {
         Self {
-            secrets: neha_vault::run_scope(token, values),
+            secrets: Arc::new(neha_vault::run_scope(token, values)),
         }
+    }
+
+    /// Wraps an already compiled set, sharing it without cloning an automaton.
+    ///
+    /// A caller that caches a compiled set across calls (a Vault reasoning
+    /// scrubber bound to the state's redaction epoch) wraps it here. The set
+    /// is used for whole-text scrubbing only; a set built without
+    /// `build_streaming` must never be passed to a process window.
+    pub fn from_shared(secrets: Arc<SecretSet>) -> Self {
+        Self { secrets }
     }
 
     /// Compiles one scrubber with extra borrowed secret values kept in a
@@ -85,13 +100,22 @@ impl Scrubbed {
         neha_vault::add_run(&mut builder, token, values);
         builder.extend_secrets(extra.iter().copied());
         Self {
-            secrets: builder.build(),
+            secrets: Arc::new(builder.build()),
+        }
+    }
+
+    /// Compiles a set with the streaming prefix/suffix index.
+    fn streaming_from_values(token: Option<&str>, values: &[impl AsRef<str>]) -> Self {
+        let mut builder = SecretSet::builder();
+        neha_vault::add_run(&mut builder, token, values);
+        Self {
+            secrets: Arc::new(builder.build_streaming()),
         }
     }
 
     /// Returns the underlying compiled [`SecretSet`].
     pub fn as_secret_set(&self) -> &SecretSet {
-        &self.secrets
+        self.secrets.as_ref()
     }
 
     /// Returns `text` with every secret removed in one pass.
@@ -230,7 +254,7 @@ pub fn process_scrubber(
     {
         values.push(token.clone());
     }
-    Scrubbed::from_secret_values(secret, &values)
+    Scrubbed::streaming_from_values(secret, &values)
 }
 
 /// Resolves the scrubber one client's read of a recorded process uses.
@@ -702,7 +726,7 @@ pub fn scrubbed_app_card(
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_REASONING_BYTES, REASONING_HEAD_BYTES, REASONING_TAIL_BYTES, Scrubbed,
+        Arc, MAX_REASONING_BYTES, REASONING_HEAD_BYTES, REASONING_TAIL_BYTES, Scrubbed,
         reasoning_preview, reasoning_row, reasoning_row_with, sanitize_summary, truncate_reasoning,
     };
     use crate::process_sessions::{MAX_WITHHELD_BYTES, ProcessSessions};
@@ -1556,7 +1580,7 @@ mod tests {
         let mut builder = neha::redact::SecretSetBuilder::new();
         builder.add_plain_only(&secret);
         let scrubber = Scrubbed {
-            secrets: builder.build(),
+            secrets: Arc::new(builder.build_streaming()),
         };
         let sessions = crate::process_sessions::ProcessSessions::default();
         let computer = Id::new();

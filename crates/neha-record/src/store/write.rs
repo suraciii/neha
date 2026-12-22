@@ -594,7 +594,13 @@ pub struct PlannedAppend {
     pub plan: Option<CommitPlan>,
 }
 
-/// Builds a commit plan after the backend allocates the batch's sequences.
+/// Builds or hands back a commit plan after the backend allocates the batch's
+/// sequences.
+///
+/// The live projection precomputes its plan before opening the backend write
+/// transaction and uses this hook only to verify the record cursor and return
+/// the prebuilt plan; other callers (tests and raw fixtures) may still build a
+/// plan inside the transaction.
 pub type AppendPlanner =
     Box<dyn FnOnce(Seq, &[Event], neha::time::Timestamp) -> Result<CommitPlan, StoreError> + Send>;
 

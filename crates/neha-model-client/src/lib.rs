@@ -10,8 +10,10 @@ use std::time::Duration;
 const MAX_ATTEMPTS: u32 = 5;
 const BASE_DELAY: Duration = Duration::from_millis(500);
 const MAX_DELAY: Duration = Duration::from_secs(10);
-/// How often an in-flight attempt or retry wait asks the Run guard whether the
-/// Run was stopped, its budget spent, or the Pod is draining.
+/// How often a guard without an event signal is polled while an attempt
+/// streams or a retry wait sleeps. A caller-supplied cancellation watch wakes
+/// an in-flight attempt and a retry wait instead of waiting for this tick;
+/// the poll stays for closure-only guards and for the wall-clock budget.
 const GUARD_POLL: Duration = Duration::from_millis(50);
 
 /// The longest one Model attempt may take: the client timeout of a single
@@ -598,7 +600,8 @@ impl ModelClient {
     /// jittered exponential backoff, honoring `Retry-After` when it is in
     /// range. A rejected or oversized request is not retried.
     pub async fn chat(&self, request: ChatRequest<'_>) -> Result<ChatReply, ModelError> {
-        self.chat_instrumented(request, None, None, None).await
+        self.chat_instrumented(request, None, None, None, None)
+            .await
     }
 
     /// Sends a request while checking a Run budget before every Provider attempt.
@@ -607,7 +610,7 @@ impl ModelClient {
         request: ChatRequest<'_>,
         guard: &(dyn Fn() -> Result<(), String> + Send + Sync),
     ) -> Result<ChatReply, ModelError> {
-        self.chat_instrumented(request, Some(guard), Some(guard), None)
+        self.chat_instrumented(request, Some(guard), Some(guard), None, None)
             .await
     }
 
@@ -620,7 +623,8 @@ impl ModelClient {
         guard: Option<&(dyn Fn() -> Result<(), String> + Send + Sync)>,
         meter: Option<&dyn neha::billing::UsageMeter>,
     ) -> Result<ChatReply, ModelError> {
-        self.chat_instrumented(request, guard, guard, meter).await
+        self.chat_instrumented(request, guard, guard, None, meter)
+            .await
     }
 
     /// Sends a request with separate guards for the boundaries between
@@ -637,7 +641,30 @@ impl ModelClient {
         abort: Option<&(dyn Fn() -> Result<(), String> + Send + Sync)>,
         meter: Option<&dyn neha::billing::UsageMeter>,
     ) -> Result<ChatReply, ModelError> {
-        self.chat_instrumented(request, guard, abort, meter).await
+        self.chat_instrumented(request, guard, abort, None, meter)
+            .await
+    }
+
+    /// Sends a request with separate guards for the boundaries between
+    /// attempts and the in-flight stream, plus an event-driven abort signal.
+    ///
+    /// `abort_watch` carries the caller's cancellation signal (for example a
+    /// Run's cancellation channel). When it signals, an in-flight attempt
+    /// ends as soon as the signal changes instead of waiting for a guard
+    /// poll; `abort` stays authoritative for the outcome. A channel that
+    /// closes, `abort` being `None`, or `None` for the watch falls back to
+    /// the guard poll: with `abort` absent, `guard` is checked in flight by
+    /// that poll, exactly as [`Self::chat_with_controls_and_abort`] does.
+    pub async fn chat_with_controls_and_abort_watch(
+        &self,
+        request: ChatRequest<'_>,
+        guard: Option<&(dyn Fn() -> Result<(), String> + Send + Sync)>,
+        abort: Option<&(dyn Fn() -> Result<(), String> + Send + Sync)>,
+        abort_watch: Option<tokio::sync::watch::Receiver<bool>>,
+        meter: Option<&dyn neha::billing::UsageMeter>,
+    ) -> Result<ChatReply, ModelError> {
+        self.chat_instrumented(request, guard, abort, abort_watch, meter)
+            .await
     }
 
     async fn chat_instrumented(
@@ -645,6 +672,7 @@ impl ModelClient {
         request: ChatRequest<'_>,
         guard: Option<&(dyn Fn() -> Result<(), String> + Send + Sync)>,
         abort: Option<&(dyn Fn() -> Result<(), String> + Send + Sync)>,
+        abort_watch: Option<tokio::sync::watch::Receiver<bool>>,
         meter: Option<&dyn neha::billing::UsageMeter>,
     ) -> Result<ChatReply, ModelError> {
         use tracing::Instrument as _;
@@ -659,7 +687,7 @@ impl ModelClient {
         );
         let started = std::time::Instant::now();
         let result = self
-            .chat_inner(&request, guard, abort, meter)
+            .chat_inner(&request, guard, abort, abort_watch, meter)
             .instrument(span.clone())
             .await;
         let elapsed = started.elapsed();
@@ -668,13 +696,10 @@ impl ModelClient {
         let metrics = neha_telemetry::metrics::install();
         // The log carries only classification, never the Provider body: an
         // error body can quote an API key, an org id, or a billing balance.
-        let key_secrets = if request.api_key.is_empty() {
-            neha::redact::SecretSet::empty()
-        } else {
-            neha::redact::SecretSet::single(request.api_key)
-        };
-        let provider_host = log_safe(
-            &key_secrets,
+        // An ordinary call's host carries no secret, so the probe avoids
+        // compiling a secret set on every successful Model call.
+        let provider_host = log_safe_key(
+            request.api_key,
             reqwest::Url::parse(request.base_url)
                 .ok()
                 .and_then(|url| url.host_str().map(str::to_owned))
@@ -738,6 +763,7 @@ impl ModelClient {
         request: &ChatRequest<'_>,
         guard: Option<&(dyn Fn() -> Result<(), String> + Send + Sync)>,
         abort: Option<&(dyn Fn() -> Result<(), String> + Send + Sync)>,
+        abort_watch: Option<tokio::sync::watch::Receiver<bool>>,
         meter: Option<&dyn neha::billing::UsageMeter>,
     ) -> Result<ChatReply, ModelError> {
         let mut attempt = 0_u32;
@@ -815,9 +841,13 @@ impl ModelClient {
                         contained(|| sink(delta));
                     });
                     let observed = request.with_text_delta(observed);
-                    self.guarded_attempt(&observed, abort.or(guard)).await
+                    self.guarded_attempt(&observed, abort.or(guard), abort.and(abort_watch.clone()))
+                        .await
                 }
-                None => self.guarded_attempt(request, abort.or(guard)).await,
+                None => {
+                    self.guarded_attempt(request, abort.or(guard), abort.and(abort_watch.clone()))
+                        .await
+                }
             };
             match outcome {
                 Ok(mut reply) => {
@@ -873,15 +903,36 @@ impl ModelClient {
                             contained(|| restart());
                         }
                         let delay = error.retry_after().unwrap_or_else(|| self.backoff(attempt));
-                        let mut remaining = delay.min(self.policy.max_delay);
+                        let remaining = delay.min(self.policy.max_delay);
                         if let Some(guard) = guard {
                             // Poll the guard during long retry backoffs (such as
                             // Retry-After) so a Pod drain or spent budget stops
                             // waiting instead of sleeping out the whole delay.
-                            while !remaining.is_zero() {
-                                let step = remaining.min(GUARD_POLL);
-                                tokio::time::sleep(step).await;
-                                remaining = remaining.saturating_sub(step);
+                            // The abort signal wakes the wait early on a stop;
+                            // the wall-clock budget still needs the poll because
+                            // it has no event source of its own.
+                            let deadline = tokio::time::Instant::now() + remaining;
+                            let mut watch = abort_watch.clone();
+                            loop {
+                                let now = tokio::time::Instant::now();
+                                if now >= deadline {
+                                    break;
+                                }
+                                let step = (deadline - now).min(GUARD_POLL);
+                                let mut closed = false;
+                                if let Some(receiver) = watch.as_mut() {
+                                    tokio::select! {
+                                        _ = tokio::time::sleep(step) => {}
+                                        changed = receiver.changed() => {
+                                            closed = changed.is_err();
+                                        }
+                                    }
+                                } else {
+                                    tokio::time::sleep(step).await;
+                                }
+                                if closed {
+                                    watch = None;
+                                }
                                 if let Err(message) = guard() {
                                     let error = ModelError::BudgetExceeded(message);
                                     return Err(if reported == Usage::default() {
@@ -924,18 +975,44 @@ impl ModelClient {
         base.mul_f64(factor).min(self.policy.max_delay)
     }
 
-    /// Runs one Provider attempt while polling `abort`, so an in-flight stop
+    /// Runs one Provider attempt while watching `abort`, so an in-flight stop
     /// ends the stream promptly instead of holding the Bot's lane until the
-    /// attempt ends. `None` lets the attempt run to its own end.
+    /// attempt ends. A cancellation watch wakes the attempt on its signal
+    /// without polling; without one, or once its channel closes, `abort` is
+    /// polled every [`GUARD_POLL`]. `None` lets the attempt run to its own end.
     async fn guarded_attempt(
         &self,
         request: &ChatRequest<'_>,
         abort: Option<&(dyn Fn() -> Result<(), String> + Send + Sync)>,
+        abort_watch: Option<tokio::sync::watch::Receiver<bool>>,
     ) -> Result<ChatReply, ModelError> {
         let Some(abort) = abort else {
             return self.attempt(request).await;
         };
         let mut attempt = Box::pin(self.attempt(request));
+        if let Some(mut watch) = abort_watch {
+            // The caller's signal ends the attempt as soon as it changes. The
+            // abort closure still decides the outcome, so the same check runs
+            // once before waiting (a cancellation that predates this call)
+            // and a closed channel falls back to the guard poll below.
+            if let Err(message) = abort() {
+                return Err(ModelError::BudgetExceeded(message));
+            }
+            loop {
+                tokio::select! {
+                    biased;
+                    result = attempt.as_mut() => return result,
+                    changed = watch.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                        if let Err(message) = abort() {
+                            return Err(ModelError::BudgetExceeded(message));
+                        }
+                    }
+                }
+            }
+        }
         loop {
             tokio::select! {
                 biased;
@@ -1186,6 +1263,34 @@ fn log_safe(secrets: &neha::redact::SecretSet, text: String) -> String {
     } else {
         scrubbed
     }
+}
+
+/// Scrub one log-only value against `api_key`, compiling the secret set only
+/// when the value could carry the key.
+fn log_safe_key(api_key: &str, text: String) -> String {
+    if !neha::redact::might_contain_secret(api_key, &text) {
+        return text;
+    }
+    let secrets = if api_key.is_empty() {
+        neha::redact::SecretSet::empty()
+    } else {
+        neha::redact::SecretSet::single(api_key)
+    };
+    log_safe(&secrets, text)
+}
+
+/// Deserializes an optional field while distinguishing an absent field from a
+/// present JSON `null`.
+///
+/// `None` means the field was absent; `Some(None)` means it was present as
+/// `null`; `Some(Some(value))` means it held `value`. Typed stream events use
+/// this where the former `Value`-based reader told absence and `null` apart.
+pub(crate) fn present_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 /// The delay an HTTP response names, when it names one this client honors.
@@ -2101,6 +2206,30 @@ mod tests {
     }
 
     #[test]
+    fn a_log_only_host_scrubs_a_key_it_carries_and_skips_a_plain_host() {
+        use base64::Engine as _;
+
+        let key = "sk-log-only-secret-key-123";
+        assert!(!neha::redact::might_contain_secret(key, "api.example.com"));
+        assert_eq!(
+            super::log_safe_key(key, "api.example.com".to_owned()),
+            "api.example.com",
+            "a host that cannot carry the key is logged unchanged"
+        );
+        assert_eq!(
+            super::log_safe_key(key, format!("{key}.example.com")),
+            "[redacted].example.com",
+            "a host naming the raw key is scrubbed"
+        );
+        let encoded = base64::engine::general_purpose::STANDARD.encode(key);
+        assert_eq!(
+            super::log_safe_key(key, format!("{encoded}.example.com")),
+            "[redacted].example.com",
+            "a host naming an encoded key is scrubbed"
+        );
+    }
+
+    #[test]
     fn two_policies_in_one_process_keep_their_own_egress_rules() {
         let local = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
         let strict = ModelClient::new(neha_net::net::SecurityPolicy {
@@ -2620,6 +2749,140 @@ mod tests {
             .expect("an in-flight stop aborts promptly")
             .expect_err("the abort guard ends the call");
         assert!(error.is_budget_exceeded());
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_watched_abort_ends_a_pending_stream_without_a_poll_tick() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let arrived = Arc::new(tokio::sync::Notify::new());
+        let seen = Arc::clone(&arrived);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                let seen = Arc::clone(&seen);
+                async move {
+                    seen.notify_one();
+                    Response::builder()
+                        .header(CONTENT_TYPE, "text/event-stream")
+                        .body(Body::from_stream(futures_util::stream::pending::<
+                            Result<axum::body::Bytes, std::io::Error>,
+                        >()))
+                        .unwrap()
+                }
+            }),
+        );
+        let (base, task) = provider(app).await;
+        let client = ModelClient::fast_retry().unwrap();
+        let refused = Arc::new(AtomicBool::new(false));
+        let refused_in_guard = Arc::clone(&refused);
+        let abort = move || {
+            if refused_in_guard.load(Ordering::SeqCst) {
+                Err("the Run was stopped".to_owned())
+            } else {
+                Ok(())
+            }
+        };
+        let guard = || Ok(());
+        let (sender, receiver) = tokio::sync::watch::channel(false);
+        let mut chat = Box::pin(client.chat_with_controls_and_abort_watch(
+            request(&base, "sk-test"),
+            Some(&guard),
+            Some(&abort),
+            Some(receiver),
+            None,
+        ));
+        tokio::select! {
+            _ = chat.as_mut() => panic!("the stream stays open until the signal changes"),
+            _ = arrived.notified() => {}
+        }
+        // With the clock paused, a poll-based abort has to advance a full
+        // GUARD_POLL tick before it can notice; the watch must wake the
+        // attempt without advancing the clock at all.
+        let started = tokio::time::Instant::now();
+        refused.store(true, Ordering::SeqCst);
+        sender.send_replace(true);
+        let error = chat.await.expect_err("the cancellation ends the call");
+        assert!(
+            error.is_budget_exceeded(),
+            "the stop is the call's outcome: {error}"
+        );
+        assert!(
+            started.elapsed() < super::GUARD_POLL,
+            "the watched abort waits for no poll tick: {:?}",
+            started.elapsed()
+        );
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_watched_stop_ends_a_retry_wait_without_a_poll_tick() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&attempts);
+        let (sender, receiver) = tokio::sync::watch::channel(false);
+        let sender = Arc::new(sender);
+        let sender_in_handler = Arc::clone(&sender);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                let seen = Arc::clone(&seen);
+                let sender = Arc::clone(&sender_in_handler);
+                async move {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    sender.send_replace(true);
+                    Response::builder()
+                        .status(StatusCode::TOO_MANY_REQUESTS)
+                        .header(reqwest::header::RETRY_AFTER, "30")
+                        .body(Body::from("slow down"))
+                        .unwrap()
+                }
+            }),
+        );
+        let (base, task) = provider(app).await;
+        let mut client = ModelClient::fast_retry().unwrap();
+        client.policy.max_delay = Duration::from_secs(30);
+        client.policy.base_delay = Duration::from_secs(30);
+        // The first three checks are the attempt boundary, the pre-attempt
+        // check, and the post-attempt refusal check; the fourth is the first
+        // wait iteration. Returning Ok for the first three lets the retry wait
+        // start, and the watched stop must end that wait without a poll.
+        let guard_calls = Arc::new(AtomicUsize::new(0));
+        let calls_in_guard = Arc::clone(&guard_calls);
+        let guard = move || {
+            if calls_in_guard.fetch_add(1, Ordering::SeqCst) < 3 {
+                Ok(())
+            } else {
+                Err("the Run was stopped".to_owned())
+            }
+        };
+        let abort = || Ok(());
+        let started = tokio::time::Instant::now();
+        let error = client
+            .chat_with_controls_and_abort_watch(
+                request(&base, "sk-test"),
+                Some(&guard),
+                Some(&abort),
+                Some(receiver.clone()),
+                None,
+            )
+            .await
+            .expect_err("the stop ends the retry wait");
+        assert!(
+            error.is_budget_exceeded(),
+            "the stop is the call's outcome: {error}"
+        );
+        assert!(
+            started.elapsed() < super::GUARD_POLL,
+            "the watched stop waits for no poll tick: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        assert_eq!(guard_calls.load(Ordering::SeqCst), 4);
         task.abort();
     }
 

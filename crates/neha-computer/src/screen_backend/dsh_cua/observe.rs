@@ -210,8 +210,8 @@ where
         }
     }
     state.retain_live_apps(&live_selectors);
-    // One process snapshot covers every application so a large inventory does
-    // not scan the whole process table once per app.
+    // Linux and macOS verify each application by walking its parent chain, so
+    // the inventory never takes a full process-table snapshot.
     let processes = crate::screen_backend::local::processes();
     let mut records = Vec::new();
     let mut seen_windows = std::collections::HashSet::new();
@@ -2181,7 +2181,7 @@ where
                     Err(error) => {
                         text.push_str(&format!("Screenshot failed: {}\n", error.to_message()));
                     }
-                    Ok(value) => match decode_screenshot(&value, &window) {
+                    Ok(value) => match decode_screenshot(&value, &window).await {
                         Ok(decoded) => {
                             state.coordinates.screenshot(
                                 &app_handle,
@@ -2227,10 +2227,18 @@ struct DecodedScreenshot {
     bounds_height: f64,
 }
 
-fn decode_screenshot(
+/// One validated screenshot answer whose pixels are still encoded.
+struct ScreenshotAnswer {
+    data: String,
+    pixel_width: u32,
+    pixel_height: u32,
+    bounds: Bounds,
+}
+
+fn validate_screenshot(
     value: &Value,
     expected_window: &str,
-) -> Result<DecodedScreenshot, NativeError> {
+) -> Result<ScreenshotAnswer, NativeError> {
     let Some(object) = value.as_object() else {
         return Err(NativeError::refused(
             "NATIVE_PROTOCOL",
@@ -2283,6 +2291,23 @@ fn decode_screenshot(
             "the native screenshot carries no image data",
         ));
     };
+    Ok(ScreenshotAnswer {
+        data: data.to_owned(),
+        pixel_width,
+        pixel_height,
+        bounds,
+    })
+}
+
+/// Decodes the native screenshot's PNG bytes and encodes the bounded picture.
+///
+/// Runs on the blocking pool: decoding a screenshot and encoding a JPEG are
+/// CPU-bound and must not hold a Tokio worker.
+fn decode_screenshot_png(
+    data: &str,
+    pixel_width: u32,
+    pixel_height: u32,
+) -> Result<crate::picture::Picture, NativeError> {
     let max_base64 = MAX_SCREENSHOT_PNG_BYTES.div_ceil(3) * 4;
     if data.len() > max_base64 {
         return Err(NativeError::refused(
@@ -2324,14 +2349,36 @@ fn decode_screenshot(
         ));
     }
     let rgb = decoded.to_rgb8();
-    let picture = crate::picture::encode_picture(rgb.as_raw(), pixel_width, pixel_height).map_err(
+    crate::picture::encode_picture_owned(rgb.into_raw(), pixel_width, pixel_height).map_err(
         |error| {
             NativeError::refused(
                 "SCREENSHOT_IMAGE_FAILED",
                 format!("the native screenshot could not be encoded: {error}"),
             )
         },
-    )?;
+    )
+}
+
+async fn decode_screenshot(
+    value: &Value,
+    expected_window: &str,
+) -> Result<DecodedScreenshot, NativeError> {
+    let ScreenshotAnswer {
+        data,
+        pixel_width,
+        pixel_height,
+        bounds,
+    } = validate_screenshot(value, expected_window)?;
+    let picture = tokio::task::spawn_blocking(move || {
+        decode_screenshot_png(&data, pixel_width, pixel_height)
+    })
+    .await
+    .map_err(|error| {
+        NativeError::refused(
+            "SCREENSHOT_IMAGE_FAILED",
+            format!("the native screenshot decoder did not finish: {error}"),
+        )
+    })??;
     Ok(DecodedScreenshot {
         picture,
         bounds_width: bounds.width,

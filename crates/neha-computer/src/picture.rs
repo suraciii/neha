@@ -53,7 +53,8 @@ pub enum PictureError {
 /// A sender copies the fields from a picture it made; a media type this
 /// build does not make, a declared size outside the picture bounds, or
 /// bytes that do not decode as a bounded JPEG are not pictures the loop can
-/// read, so they yield `None`.
+/// read, so they yield `None`. Validating the whole JPEG is CPU-bound; async
+/// callers run this on `spawn_blocking`.
 #[must_use]
 pub fn from_encoded(
     media_type: &str,
@@ -87,7 +88,8 @@ pub fn from_encoded(
 ///
 /// A record names a picture by its digest and keeps no declared size, so
 /// the decoded size is the picture's size. The decode is bounded like the
-/// wire's: bytes a Computer could not have sent are not a picture.
+/// wire's: bytes a Computer could not have sent are not a picture. Validating
+/// the whole JPEG is CPU-bound; async callers run this on `spawn_blocking`.
 #[must_use]
 pub fn from_jpeg(bytes: Vec<u8>) -> Option<Picture> {
     let (width, height) = decoded_jpeg_size(&bytes)?;
@@ -113,7 +115,7 @@ pub fn is_black(picture: &Picture) -> bool {
     else {
         return true;
     };
-    decoded.to_rgb8().pixels().all(|pixel| pixel.0 == [0, 0, 0])
+    is_rgb_black(decoded.to_rgb8().as_raw())
 }
 
 /// Whether every pixel is the same color.
@@ -127,12 +129,43 @@ pub fn is_blank(picture: &Picture) -> bool {
     else {
         return true;
     };
-    let pixels = decoded.to_rgb8();
-    let mut pixels = pixels.pixels();
-    let Some(first) = pixels.next() else {
+    is_rgb_blank(decoded.to_rgb8().as_raw())
+}
+
+/// Whether every pixel of a tightly packed RGB frame is black.
+///
+/// This is the pre-encoding half of [`is_black`]: a capture can refuse a
+/// locked or unpainted screen before spending time on a JPEG encode. A frame
+/// with no pixels, or one whose length is not a whole number of pixels, fails
+/// closed as black. The scan stops at the first pixel that is not black.
+#[must_use]
+pub fn is_rgb_black(rgb: &[u8]) -> bool {
+    if !rgb.len().is_multiple_of(3) {
+        return true;
+    }
+    rgb.as_chunks::<3>()
+        .0
+        .iter()
+        .all(|pixel| pixel == &[0, 0, 0])
+}
+
+/// Whether every pixel of a tightly packed RGB frame is the same color.
+///
+/// This is the pre-encoding half of [`is_blank`]: a caller waiting for the
+/// first painted frame checks the raw pixels instead of encoding a JPEG and
+/// decoding it again. A frame with no pixels, or one whose length is not a
+/// whole number of pixels, fails closed as blank. The scan stops at the first
+/// pixel that differs from the first.
+#[must_use]
+pub fn is_rgb_blank(rgb: &[u8]) -> bool {
+    if !rgb.len().is_multiple_of(3) {
+        return true;
+    }
+    let (pixels, _) = rgb.as_chunks::<3>();
+    let Some((first, rest)) = pixels.split_first() else {
         return true;
     };
-    pixels.all(|pixel| pixel.0 == first.0)
+    rest.iter().all(|pixel| pixel == first)
 }
 
 /// Returns the size of the bounded JPEG these bytes hold, when they decode.
@@ -142,6 +175,10 @@ pub fn is_blank(picture: &Picture) -> bool {
 /// on each side and a bounded allocation, so a malformed or enormous image can
 /// neither be huge nor take long. Only a JPEG is a picture: the media type
 /// names one, and bytes another format happens to encode are not it.
+///
+/// The whole JPEG is decoded as validation. Callers on a Tokio worker run the
+/// call through `tokio::task::spawn_blocking` rather than downgrading it to a
+/// header check.
 fn decoded_jpeg_size(bytes: &[u8]) -> Option<(u32, u32)> {
     if bytes.is_empty() || bytes.len() > MAX_PICTURE_BYTES {
         return None;
@@ -172,12 +209,31 @@ pub fn encode_picture(rgb: &[u8], width: u32, height: u32) -> Result<Picture, Pi
     if rgb.len() != expected {
         return Err(PictureError::Pixels(rgb.len(), expected));
     }
+    encode_picture_owned(rgb.to_vec(), width, height)
+}
+
+/// Encodes one screen's pixels as the JPEG a Model reads, taking ownership of
+/// the frame.
+///
+/// This is [`encode_picture`] without the copy of the whole RGB frame into the
+/// encoder: a caller that built `rgb` for this capture hands it over. The
+/// output is byte-for-byte the same JPEG as [`encode_picture`] for the same
+/// pixels and size.
+pub fn encode_picture_owned(
+    rgb: Vec<u8>,
+    width: u32,
+    height: u32,
+) -> Result<Picture, PictureError> {
+    let expected = width as usize * height as usize * 3;
+    if rgb.len() != expected {
+        return Err(PictureError::Pixels(rgb.len(), expected));
+    }
     if width == 0 || height == 0 {
         return Err(PictureError::Encoding(
             "the screen has no pixels".to_owned(),
         ));
     }
-    let frame = image::RgbImage::from_raw(width, height, rgb.to_vec()).ok_or_else(|| {
+    let frame = image::RgbImage::from_raw(width, height, rgb).ok_or_else(|| {
         PictureError::Encoding("the screen's pixels do not fit its size".to_owned())
     })?;
     let (target_width, target_height) = fit(width, height);
@@ -221,6 +277,32 @@ pub fn encode_picture(rgb: &[u8], width: u32, height: u32) -> Result<Picture, Pi
     })
 }
 
+/// One encoded picture and whether its raw pixels were black.
+///
+/// A caller that needs [`is_black`] checks the raw RGB frame before encoding,
+/// instead of decoding the whole JPEG afterwards.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CapturedPicture {
+    /// The bounded JPEG picture made from the pixels.
+    pub(crate) picture: Picture,
+    /// Every raw pixel was black before encoding.
+    pub(crate) black: bool,
+}
+
+/// Encodes a captured RGB frame and records whether its raw pixels were black.
+///
+/// The raw check reads the pixels in place before [`encode_picture_owned`]
+/// consumes the frame.
+pub(crate) fn encode_captured(
+    rgb: Vec<u8>,
+    width: u32,
+    height: u32,
+) -> Result<CapturedPicture, PictureError> {
+    let black = is_rgb_black(&rgb);
+    let picture = encode_picture_owned(rgb, width, height)?;
+    Ok(CapturedPicture { picture, black })
+}
+
 /// Decodes one workspace image and encodes it through the same bounded JPEG
 /// pipeline as a screenshot.
 ///
@@ -253,7 +335,7 @@ pub fn encode_image(
     let width = decoded.width();
     let height = decoded.height();
     let rgb = decoded.to_rgb8();
-    encode_picture(rgb.as_raw(), width, height).map_err(|error| match error {
+    encode_picture_owned(rgb.into_raw(), width, height).map_err(|error| match error {
         PictureError::TooLarge { size, limit } => {
             format!("the image's picture is {size} bytes, larger than {limit}")
         }
@@ -590,8 +672,9 @@ mod tests {
 
     use super::{
         MAX_EDGE, MAX_PICTURE_BYTES, Picture, VISION_MAX_EDGE, VISION_MAX_PICTURE_BYTES,
-        encode_picture, encode_vision, fit, from_encoded, from_jpeg, is_black, is_blank,
-        vision_from_jpeg, vision_from_jpeg_header,
+        encode_captured, encode_picture, encode_picture_owned, encode_vision, fit, from_encoded,
+        from_jpeg, is_black, is_blank, is_rgb_black, is_rgb_blank, vision_from_jpeg,
+        vision_from_jpeg_header,
     };
 
     /// A display's pixels with one red pixel at `(x, y)` and black elsewhere.
@@ -690,6 +773,71 @@ mod tests {
     }
 
     #[test]
+    fn raw_rgb_predicates_match_the_decoded_picture_predicates() {
+        // Every fixture is a frame whose uniform or clearly painted pixels
+        // survive JPEG encoding, so the pre-encoding and post-decoding checks
+        // must agree on both predicates.
+        let frames = [
+            (vec![0; 12], 2, 2),
+            (vec![255; 12], 2, 2),
+            ([10, 80, 200].repeat(4), 2, 2),
+            (with_red_square(4, 4, 2, 2, 2), 4, 4),
+            (with_red_pixel(2, 2, 1, 1), 2, 2),
+        ];
+        for (rgb, width, height) in frames {
+            let picture = encode_picture(&rgb, width, height).expect("a picture is made");
+            assert_eq!(
+                is_rgb_blank(&rgb),
+                is_blank(&picture),
+                "blank agrees for {width}x{height} {rgb:?}"
+            );
+            assert_eq!(
+                is_rgb_black(&rgb),
+                is_black(&picture),
+                "black agrees for {width}x{height} {rgb:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn raw_rgb_predicates_scan_every_pixel_and_fail_closed() {
+        assert!(is_rgb_blank(&[]));
+        assert!(is_rgb_black(&[]));
+        // A frame whose byte length is not whole pixels fails closed.
+        assert!(is_rgb_blank(&[1, 2]));
+        assert!(is_rgb_black(&[0, 0]));
+
+        let mut uniform = vec![10u8; 3 * 100];
+        assert!(is_rgb_blank(&uniform));
+        assert!(!is_rgb_black(&uniform));
+        // The last pixel still decides blankness.
+        uniform[3 * 100 - 1] = 11;
+        assert!(!is_rgb_blank(&uniform));
+
+        let mut black = vec![0u8; 3 * 100];
+        assert!(is_rgb_black(&black));
+        // The last pixel still decides blackness.
+        black[3 * 100 - 1] = 1;
+        assert!(!is_rgb_black(&black));
+    }
+
+    #[test]
+    fn owned_encoding_preserves_the_borrowed_output_and_raw_predicates() {
+        let rgb = noisy_rgb(64, 32);
+        let borrowed = encode_picture(&rgb, 64, 32).expect("a picture is made");
+        let captured = encode_captured(rgb.clone(), 64, 32).expect("a picture is made");
+        assert_eq!(
+            borrowed, captured.picture,
+            "taking ownership produces the same JPEG and sizes"
+        );
+        assert_eq!(captured.black, is_rgb_black(&rgb));
+        assert!(!captured.black);
+
+        let owned = encode_picture_owned(rgb, 64, 32).expect("a picture is made");
+        assert_eq!(owned, borrowed);
+    }
+
+    #[test]
     fn only_a_bounded_decodable_jpeg_is_a_picture() {
         let picture = encode_picture(&with_red_pixel(2, 2, 1, 1), 2, 2).expect("a picture");
         let accepted = from_encoded(
@@ -721,6 +869,31 @@ mod tests {
         assert!(
             from_encoded("image/jpeg", picture.bytes, 0, 0, 2, 2).is_none(),
             "a picture with no pixels is refused"
+        );
+    }
+
+    #[test]
+    fn a_jpeg_without_complete_pixels_is_still_refused() {
+        // The headers decode to the declared size, but the Huffman tables the
+        // scan needs are absent. The full decode validation must still refuse
+        // it instead of trusting the headers' dimensions.
+        let complete = encode_picture(&noisy_rgb(64, 32), 64, 32).expect("a picture");
+        let corrupt = jpeg_without_huffman_tables(&complete.bytes);
+        let reader = image::ImageReader::new(std::io::Cursor::new(&corrupt))
+            .with_guessed_format()
+            .expect("a JPEG reader");
+        assert_eq!(
+            reader.into_dimensions().expect("the headers decode"),
+            (64, 32),
+            "a header-only reader accepts the declared size"
+        );
+        assert!(
+            from_encoded("image/jpeg", corrupt.clone(), 64, 32, 64, 32).is_none(),
+            "a JPEG whose scan data does not decode is refused"
+        );
+        assert!(
+            from_jpeg(corrupt).is_none(),
+            "a recorded picture is refused when its pixels do not decode"
         );
     }
 
@@ -804,6 +977,30 @@ mod tests {
             at += 2 + u16::from_be_bytes([jpeg[at + 2], jpeg[at + 3]]) as usize;
         }
         panic!("a JPEG start-of-scan header");
+    }
+
+    /// Keeps a JPEG's headers and scan, but drops every Huffman table segment.
+    fn jpeg_without_huffman_tables(jpeg: &[u8]) -> Vec<u8> {
+        let mut bytes = jpeg[..2].to_vec();
+        let mut at = 2;
+        while at + 4 <= jpeg.len() {
+            if jpeg[at] != 0xff {
+                at += 1;
+                continue;
+            }
+            let marker = jpeg[at + 1];
+            if marker == 0xda {
+                bytes.extend_from_slice(&jpeg[at..]);
+                return bytes;
+            }
+            let length = u16::from_be_bytes([jpeg[at + 2], jpeg[at + 3]]) as usize;
+            let end = at + 2 + length;
+            if marker != 0xc4 {
+                bytes.extend_from_slice(&jpeg[at..end]);
+            }
+            at = end;
+        }
+        panic!("a JPEG start-of-scan marker");
     }
 
     #[test]

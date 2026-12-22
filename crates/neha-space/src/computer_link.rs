@@ -736,6 +736,9 @@ pub struct PictureBytes {
 impl PictureBytes {
     /// The picture as the loop reads it, when its media type is one this build
     /// makes and its bytes decode as a bounded JPEG.
+    ///
+    /// The bytes are decoded in full to refuse malformed or oversized JPEGs,
+    /// which is CPU-bound; async callers run this on `spawn_blocking`.
     pub fn into_picture(self) -> Option<neha_computer::Picture> {
         neha_computer::picture::from_encoded(
             &self.media_type,

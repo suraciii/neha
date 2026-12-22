@@ -548,6 +548,73 @@ pub(super) async fn search_conversation_history(
     request: HistorySearchRequest,
 ) -> Result<Vec<MessageView>, StoreError> {
     let limit = read_limit(Some(request.limit))?.expect("a history search limit");
+    if !exec.dialect().is_postgres() && !request.terms.is_empty() {
+        // SQLite keeps the message branch and the File-name branch in
+        // separate compound arms. An `OR EXISTS(...)` around the FTS5 probe
+        // lets the planner start from the Conversation scan and only probe
+        // `messages_fts` as a list subquery; a UNION lets the left arm drive
+        // from `messages_fts` (CROSS JOIN pins that order) and look up each
+        // matching Message by rowid, while the right arm probes `file_scopes`
+        // per carried Message. The compound ORDER BY/LIMIT still returns one
+        // newest-first page.
+        let mut q = exec.sql();
+        // One trigram phrase prefilters the rows before the exact per-word
+        // `instr` checks; a word shorter than three characters cannot be a
+        // trigram and is left to `instr` alone.
+        let fts_term = request
+            .terms
+            .iter()
+            .filter(|term| term.chars().count() >= 3)
+            .max_by_key(|term| term.chars().count());
+        q.non_persistent().push("SELECT m.* FROM ");
+        if let Some(term) = fts_term {
+            q.push(
+                "messages_fts f CROSS JOIN messages m ON m.rowid = f.rowid \
+                 WHERE f.chat_id = ",
+            )
+            .bind(request.chat)
+            .push(" AND f.messages_fts MATCH ")
+            .bind(sqlite_fts_query(term))
+            .push(" AND ");
+        } else {
+            q.push("messages m WHERE m.chat_id = ")
+                .bind(request.chat)
+                .push(" AND ");
+        }
+        for (index, term) in request.terms.iter().enumerate() {
+            if index > 0 {
+                q.push(" AND ");
+            }
+            q.push("instr(m.text_folded, ")
+                .bind(term.as_str())
+                .push(") > 0");
+        }
+        q.push(" AND m.chat_id = ").bind(request.chat);
+        push_history_search_tail(&mut q, &request, Dialect::Sqlite, "m.");
+        q.push(" UNION SELECT m.* FROM messages m WHERE m.chat_id = ")
+            .bind(request.chat)
+            .push(
+                " AND EXISTS (SELECT 1 FROM file_scopes f \
+                 WHERE f.chat_id = m.chat_id \
+                 AND (f.file_id = m.file_id OR EXISTS \
+                 (SELECT 1 FROM json_each(m.files_json) AS attachment \
+                 WHERE attachment.value = f.file_id))",
+            );
+        for term in &request.terms {
+            q.push(" AND instr(f.name_folded, ")
+                .bind(term.as_str())
+                .push(") > 0");
+        }
+        q.push(")");
+        push_history_search_tail(&mut q, &request, Dialect::Sqlite, "m.");
+        q.push(" ORDER BY seq DESC LIMIT ").bind(limit);
+        let rows = exec.fetch_all(q).await?;
+        return rows
+            .iter()
+            .map(|row| MessageRow::from_db_row(row)?.into_view())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(StoreError::from);
+    }
     let mut q = exec.sql();
     q.non_persistent()
         .push("SELECT ")
@@ -665,6 +732,58 @@ pub(super) async fn search_conversation_history(
         .map(|row| MessageRow::from_db_row(row)?.into_view())
         .collect::<Result<Vec<_>, _>>()
         .map_err(StoreError::from)
+}
+
+/// Appends the Message filters and cursor bounds shared by both compound arms
+/// of a history search.
+fn push_history_search_tail(
+    q: &mut Sql<'_>,
+    request: &HistorySearchRequest,
+    dialect: Dialect,
+    prefix: &'static str,
+) {
+    if let Some(thread) = request.thread {
+        q.push(" AND ")
+            .push(prefix)
+            .push("thread_id = ")
+            .bind(thread);
+    }
+    if let Some(author) = request.author {
+        // The tag is one of two SQL constants, never a bound value.
+        match dialect {
+            Dialect::Sqlite => {
+                q.push(" AND instr(")
+                    .push(prefix)
+                    .push("author, '")
+                    .push(author.tag())
+                    .push("') > 0");
+            }
+            #[cfg(feature = "postgres")]
+            Dialect::Postgres => {
+                q.push(" AND position('")
+                    .push(author.tag())
+                    .push("' in ")
+                    .push(prefix)
+                    .push("author) > 0");
+            }
+        }
+    }
+    if let Some(since) = request.since {
+        q.push(" AND ").push(prefix).push("at >= ").bind(since);
+    }
+    if let Some(until) = request.until {
+        q.push(" AND ").push(prefix).push("at <= ").bind(until);
+    }
+    q.push(" AND ")
+        .push(prefix)
+        .push("seq <= ")
+        .bind(request.max_seq.as_i64());
+    if let Some(before_seq) = request.before_seq {
+        q.push(" AND ")
+            .push(prefix)
+            .push("seq < ")
+            .bind(before_seq.as_i64());
+    }
 }
 
 pub(super) async fn read_group_thread_activity(

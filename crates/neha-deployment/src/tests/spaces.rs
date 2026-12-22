@@ -23,7 +23,7 @@ fn multi_space_s3_uploads_are_isolated_by_space_prefix() {
                 ._running
                 .hosting
                 .spaces
-                .lock()
+                .read()
                 .await
                 .get(&id)
                 .cloned()
@@ -362,7 +362,7 @@ async fn disabling_a_space_closes_it_and_restore_reopens_without_changing_quota(
             ._running
             .hosting
             .spaces
-            .lock()
+            .read()
             .await
             .get(&space_id)
             .is_none()
@@ -662,7 +662,7 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
         ._running
         .hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&space.id)
         .cloned()
@@ -1025,7 +1025,7 @@ async fn deleting_a_space_stops_it_hides_it_and_releases_quota_immediately() {
             ._running
             .hosting
             .spaces
-            .lock()
+            .read()
             .await
             .get(&space_id)
             .is_none()
@@ -1211,7 +1211,7 @@ async fn deleting_a_space_checks_the_name_before_stopping_its_runtime_and_runs()
         ._running
         .hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&space_id)
         .cloned()
@@ -1324,7 +1324,7 @@ async fn deleting_a_space_while_it_opens_shuts_down_the_late_runtime() {
         .get(&space_id)
         .cloned()
         .expect("the opening cell");
-    let spaces = hosting.spaces.lock().await;
+    let spaces = hosting.spaces.read().await;
     open_release.notify_one();
     let runtime = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -1405,7 +1405,7 @@ async fn deleting_a_space_while_it_opens_shuts_down_the_late_runtime() {
         neha_space::server::test_support::active_run_for_test(&runtime.server, bot),
         None
     );
-    assert!(!hosting.spaces.lock().await.contains_key(&space_id));
+    assert!(!hosting.spaces.read().await.contains_key(&space_id));
     assert!(!hosting.opening.lock().await.contains_key(&space_id));
     release.notify_one();
 }
@@ -1506,7 +1506,7 @@ async fn restoring_a_deleted_space_invalidates_only_its_old_credentials_without_
             ._running
             .hosting
             .spaces
-            .lock()
+            .read()
             .await
             .get(&space_id)
             .is_none(),
@@ -2305,7 +2305,7 @@ fn expired_space_purge_removes_only_its_s3_objects() {
                 ._running
                 .hosting
                 .spaces
-                .lock()
+                .read()
                 .await
                 .get(&id)
                 .cloned()
@@ -2595,7 +2595,7 @@ async fn host_spaces_batch_syncs_only_drifted_spaces_and_skips_watermark_clean_s
         ._running
         .hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&beta_id)
         .cloned()
@@ -2874,7 +2874,7 @@ async fn a_standalone_drain_stops_hosted_workers_and_a_handoff_leaves_them() {
         .expect("a Space");
     let restart_runtime = hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&restart.id)
         .cloned()
@@ -2901,7 +2901,7 @@ async fn a_standalone_drain_stops_hosted_workers_and_a_handoff_leaves_them() {
         .expect("a second Space");
     let handoff_runtime = hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&handoff.id)
         .cloned()

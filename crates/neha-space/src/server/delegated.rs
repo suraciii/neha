@@ -159,6 +159,10 @@ impl SpaceServer {
         &self,
         token: &str,
     ) -> Result<Option<Authenticated>, ApiError> {
+        // `resolve_token` must only return an identity whose credential, root
+        // Host Session, Membership, and Space are all live (see the seam
+        // contract). Re-checking liveness here would double every request's
+        // database work for no security gain; nothing caches this decision.
         let Some(identity) = self
             .authority
             .resolve_token(&self.space_id, token)
@@ -175,19 +179,6 @@ impl SpaceServer {
         else {
             return Ok(None);
         };
-        if !self
-            .authority
-            .space_session_active(
-                &self.space_id,
-                &identity.subject,
-                identity.host_session_id,
-                identity.credential_source,
-            )
-            .await
-            .map_err(delegated_error)?
-        {
-            return Ok(None);
-        }
         let _ = self.authority.touch_session(identity.host_session_id).await;
         Ok(Some(Authenticated {
             account,
@@ -209,15 +200,6 @@ impl SpaceServer {
     pub async fn session_exists(&self, account: Id, session: Id) -> Result<bool, ApiError> {
         self.host_session_active(account, session, DelegatedCredentialSource::HostSession)
             .await
-    }
-
-    /// Returns whether the exact credential that admitted a Session is live.
-    pub(crate) async fn session_exists_with_source(
-        &self,
-        account: Id,
-        session: &Session,
-    ) -> Result<bool, ApiError> {
-        self.host_session_active_source(account, session).await
     }
 
     /// Extends the host session when a Space connection uses it.

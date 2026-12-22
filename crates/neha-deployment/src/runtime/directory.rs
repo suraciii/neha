@@ -344,7 +344,7 @@ impl Hosting {
         if members.is_empty() {
             return Ok(Vec::new());
         }
-        let runtime = self.spaces.lock().await.get(&space_id).cloned();
+        let runtime = self.spaces.read().await.get(&space_id).cloned();
         let Some(runtime) = runtime else {
             return Err(SpaceDirectoryError::unavailable(
                 "the Space directory is unavailable; try again",
@@ -404,7 +404,7 @@ impl Hosting {
         space_id: Id,
         account_id: Id,
     ) -> Result<Option<Account>, SpaceDirectoryError> {
-        let runtime = self.spaces.lock().await.get(&space_id).cloned();
+        let runtime = self.spaces.read().await.get(&space_id).cloned();
         let Some(runtime) = runtime else {
             return Err(SpaceDirectoryError::unavailable(
                 "the Space directory is unavailable; try again",
@@ -433,7 +433,7 @@ impl Hosting {
     /// the view, so it does not turn a committed create into a retry that would
     /// make a second invitation.
     pub(super) async fn record_invitation_changed(&self, space_id: Id, caller: Id, command: &str) {
-        let Some(runtime) = self.spaces.lock().await.get(&space_id).cloned() else {
+        let Some(runtime) = self.spaces.read().await.get(&space_id).cloned() else {
             self.mark_invitation_refresh(space_id);
             if self.placement.is_cluster() {
                 // The state is already committed. A remote Owner receives a

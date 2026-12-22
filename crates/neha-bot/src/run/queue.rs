@@ -342,6 +342,16 @@ impl RunCancel {
         *self.state.borrow()
     }
 
+    /// Returns the cancellation channel's receiver, for an event-driven waiter.
+    ///
+    /// A waiter selects on [`watch::Receiver::changed`] and then asks
+    /// [`Self::is_cancelled`]; the receiver is a cheap clone that observes
+    /// every later change of this Run's cancellation channel.
+    #[must_use]
+    pub fn watch(&self) -> watch::Receiver<bool> {
+        self.state.clone()
+    }
+
     /// Resolves when the Run is cancelled, or when its channel closes.
     pub async fn cancelled(&mut self) {
         if self.is_cancelled() {

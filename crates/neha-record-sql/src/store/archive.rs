@@ -465,7 +465,39 @@ pub async fn delete_computer_workspace_archive(
     Ok(exec.execute(q).await? == 1)
 }
 
-/// Returns the earliest archive deadline across this Space's archive ledger.
+/// One archive ledger row that can contribute a wakeup deadline.
+///
+/// Only `active`, `archiving`, and `restoring` rows participate; `archived`
+/// rows wait for a user action or wake and are deliberately excluded so the
+/// wake scanner never loops on them.
+#[derive(Clone, Debug)]
+pub(super) struct ArchiveWakeupRow {
+    state: WorkspaceArchiveState,
+    last_awake_at: i64,
+    unassigned_since: Option<i64>,
+}
+
+/// Reads the archive ledger rows that can contribute a wakeup deadline.
+pub(super) async fn archive_wakeup_rows(
+    exec: &mut DbExec<'_>,
+) -> Result<Vec<ArchiveWakeupRow>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT state, last_awake_at, unassigned_since FROM computer_workspace_archives WHERE ")
+        .where_space()
+        .push("state IN ('active', 'archiving', 'restoring')");
+    let rows = exec.fetch_all(q).await?;
+    let mut wakeup_rows = Vec::with_capacity(rows.len());
+    for row in rows {
+        wakeup_rows.push(ArchiveWakeupRow {
+            state: row.get_str("state")?.parse()?,
+            last_awake_at: row.get_i64("last_awake_at")?,
+            unassigned_since: row.get_opt_i64("unassigned_since")?,
+        });
+    }
+    Ok(wakeup_rows)
+}
+
+/// Returns the earliest archive deadline across already-loaded ledger rows.
 ///
 /// An `active` row contributes `min(last_awake_at + idle_days,
 /// unassigned_since)` only while the policy is active; an `archiving` or
@@ -477,26 +509,18 @@ pub async fn delete_computer_workspace_archive(
 /// active candidates but must not abandon a transfer already in flight. An
 /// `archived` row contributes nothing: it waits for a user action or wake, and
 /// scheduling it would create a needless scan loop.
-pub async fn earliest_archive_due(
-    exec: &mut DbExec<'_>,
+pub(super) fn earliest_archive_due_from_rows(
+    rows: &[ArchiveWakeupRow],
     policy: WorkspaceArchivePolicy,
     now: Timestamp,
-) -> Result<Option<Timestamp>, StoreError> {
+) -> Option<Timestamp> {
     let resume_due = archive_resume_deadline(now).as_microseconds();
-    let mut q = exec.sql();
-    q.push("SELECT state, last_awake_at, unassigned_since FROM computer_workspace_archives WHERE ")
-        .where_space()
-        .push("state IN ('active', 'archiving', 'restoring')");
-    let rows = exec.fetch_all(q).await?;
     let mut earliest: Option<i64> = None;
     for row in rows {
-        let state: WorkspaceArchiveState = row.get_str("state")?.parse()?;
-        let due = match state {
-            WorkspaceArchiveState::Active if policy.is_active() => archive_due_micros(
-                row.get_i64("last_awake_at")?,
-                row.get_opt_i64("unassigned_since")?,
-                policy.idle_days,
-            ),
+        let due = match row.state {
+            WorkspaceArchiveState::Active if policy.is_active() => {
+                archive_due_micros(row.last_awake_at, row.unassigned_since, policy.idle_days)
+            }
             WorkspaceArchiveState::Active => None,
             WorkspaceArchiveState::Archiving | WorkspaceArchiveState::Restoring => Some(resume_due),
             WorkspaceArchiveState::Archived => None,
@@ -505,5 +529,17 @@ pub async fn earliest_archive_due(
             earliest = Some(earliest.map_or(due, |current| current.min(due)));
         }
     }
-    Ok(earliest.and_then(Timestamp::from_microseconds))
+    earliest.and_then(Timestamp::from_microseconds)
+}
+
+/// Returns the earliest archive deadline across this Space's archive ledger.
+///
+/// See [`earliest_archive_due_from_rows`] for the deadline rules.
+pub async fn earliest_archive_due(
+    exec: &mut DbExec<'_>,
+    policy: WorkspaceArchivePolicy,
+    now: Timestamp,
+) -> Result<Option<Timestamp>, StoreError> {
+    let rows = archive_wakeup_rows(exec).await?;
+    Ok(earliest_archive_due_from_rows(&rows, policy, now))
 }

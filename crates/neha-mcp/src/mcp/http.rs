@@ -7,9 +7,12 @@
 //! that handshake. One client shares a connection pool and request-id sequence.
 //!
 //! The request timeout covers the whole exchange, including reading an event
-//! stream. A failed exchange is returned once: this layer adds no retry. The
-//! parent module owns the protocol types, pagination, and answer decoding.
+//! stream. A failed exchange is returned once, except an expired HTTP session:
+//! a request carrying a session id that the server answers 404 is re-handshaken
+//! and retried once. The parent module owns the protocol types, pagination,
+//! and answer decoding.
 
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
@@ -80,15 +83,17 @@ pub struct OpenDetails {
 
 /// One MCP server the Space may call.
 ///
-/// A client is one use: [`McpClient::open`] performs the handshake, and
-/// [`McpClient::tools`] and [`McpClient::call`] work only after it.
+/// [`McpClient::open`] performs the handshake, and [`McpClient::tools`] and
+/// [`McpClient::call`] work only after it. A server that forgot the session is
+/// re-handshaken transparently on the next request.
 pub struct McpClient {
     /// The server's address: HTTPS anywhere, or HTTP on a loopback address.
     url: reqwest::Url,
     /// The bearer token the server requires, when the Space has one.
     credential: Option<String>,
-    /// The one connection pool every request of this use shares.
-    http: reqwest::Client,
+    /// The connection pool every request of this client shares, reused across
+    /// clients under the same deployment policy.
+    http: Arc<reqwest::Client>,
     /// The next JSON-RPC request id.
     next_id: u64,
     /// The session the server named in its `initialize` answer.
@@ -105,9 +110,9 @@ pub struct McpClient {
     timeout: Duration,
     /// Fixed headers a package configures for this server.
     headers: reqwest::header::HeaderMap,
-    /// Precompiled scrubber covering the bearer token, server URL, and
-    /// configured headers.
-    scrubber: crate::redact::SecretSet,
+    /// The scrubber covering the bearer token, server URL, and configured
+    /// headers, built at most once on first redaction.
+    scrubber: OnceLock<crate::redact::SecretSet>,
 }
 
 impl McpClient {
@@ -126,38 +131,36 @@ impl McpClient {
         credential: Option<&str>,
         security: crate::SecurityPolicy,
     ) -> Result<Self, McpError> {
-        let url = reqwest::Url::parse(url.trim())
-            .map_err(|_| protocol_error("the MCP server URL is not valid"))?;
-        let allowed = match url.scheme() {
-            "https" => url.has_host(),
-            "http" => url_is_loopback(&url),
-            _ => false,
-        };
-        // reqwest connects IP literals without calling the DNS resolver.
-        if !allowed
-            || !endpoint_is_allowed(&security, url.host_str().unwrap_or_default(), false)
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.fragment().is_some()
-        {
-            return Err(protocol_error(
-                "the MCP server URL must be https://, or http:// on a loopback address, and carry no credentials or fragment",
-            ));
-        }
-        let builder = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            // A redirect could leave the address rule behind; a server answers
-            // where it was connected.
-            .redirect(reqwest::redirect::Policy::none());
-        let http = apply_outbound_policy(builder, &security, false)
-            .and_then(reqwest::ClientBuilder::build)
-            .map_err(|_| unreachable_error("the HTTP client could not be built"))?;
+        let (url, credential) = validate_endpoint(url, credential, &security)?;
+        let http = shared_http_client(&security)?;
 
-        let credential = credential
-            .filter(|token| !token.is_empty())
-            .map(str::to_owned);
-        let scrubber = build_http_scrubber(credential.as_deref(), url.as_str(), &HeaderMap::new());
-        Ok(Self {
+        Ok(Self::assemble(url, credential, http))
+    }
+
+    /// Builds a client for one server address around an existing HTTP pool.
+    ///
+    /// The pool must keep the MCP transport's rules: no redirects, and only
+    /// addresses the deployment's outbound policy admits. Sharing one pool
+    /// across calls lets their TCP/TLS connections be reused.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`McpError::Protocol`] when the address is empty, invalid, or
+    /// does not meet that rule.
+    pub fn with_http_client(
+        url: &str,
+        credential: Option<&str>,
+        security: crate::SecurityPolicy,
+        http: Arc<reqwest::Client>,
+    ) -> Result<Self, McpError> {
+        let (url, credential) = validate_endpoint(url, credential, &security)?;
+
+        Ok(Self::assemble(url, credential, http))
+    }
+
+    /// Assembles one client around a validated address and HTTP pool.
+    fn assemble(url: reqwest::Url, credential: Option<String>, http: Arc<reqwest::Client>) -> Self {
+        Self {
             url,
             credential,
             http,
@@ -169,8 +172,8 @@ impl McpClient {
             server_info: None,
             timeout: REQUEST_TIMEOUT,
             headers: reqwest::header::HeaderMap::new(),
-            scrubber,
-        })
+            scrubber: OnceLock::new(),
+        }
     }
 
     /// Adds the fixed headers a package configures.
@@ -192,8 +195,9 @@ impl McpClient {
                 self.headers.insert(name, value);
             }
         }
-        self.scrubber =
-            build_http_scrubber(self.credential.as_deref(), self.url.as_str(), &self.headers);
+        // The scrubber covers the configured headers and is built lazily on
+        // the first redaction; drop any earlier build so it sees these.
+        self.scrubber = OnceLock::new();
         self
     }
 
@@ -236,6 +240,13 @@ impl McpClient {
     #[doc(hidden)]
     pub fn request_headers_for_test(&self) -> HeaderMap {
         self.request_headers()
+    }
+
+    /// Returns the HTTP pool one client uses, for connection-reuse tests.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn http_client_for_test(&self) -> &Arc<reqwest::Client> {
+        &self.http
     }
 
     /// Uses another request timeout, for a caller that shows a status rather
@@ -388,9 +399,12 @@ impl McpClient {
     }
 
     /// Sends one JSON-RPC request and returns the answer to its id.
+    ///
+    /// A server that answered HTTP 404 to a request carrying a session id has
+    /// forgotten that session. The client clears what the old handshake
+    /// negotiated, opens a fresh session, and retries the request once under
+    /// the new id, so a cached session survives a server restart transparently.
     async fn rpc(&mut self, method: &str, params: Option<Value>) -> Result<Reply, McpError> {
-        let id = self.next_id;
-        self.next_id = self.next_id.saturating_add(1);
         let span = tracing::info_span!(
             target: "neha::mcp",
             "mcp.call",
@@ -398,18 +412,25 @@ impl McpClient {
             transport = "http",
             otel.kind = "client",
         );
-        let mut message = json!({"jsonrpc": "2.0", "id": id, "method": method});
-        if let Some(mut params) = params {
-            span.in_scope(|| crate::telemetry::inject_json_meta(&mut params));
-            message["params"] = params;
-        }
-
-        let result = match tokio::time::timeout(self.timeout, self.exchange(&message, id))
-            .instrument(span.clone())
-            .await
+        let mut outcome = self.rpc_attempt(method, params.as_ref(), &span).await;
+        if self.session_id.is_some()
+            && method != "initialize"
+            && matches!(&outcome, Err(ExchangeError::SessionExpired))
         {
-            Ok(answer) => answer,
-            Err(_) => Err(unreachable_error("the server did not answer in time")),
+            self.reset_session();
+            // The handshake sends its own `initialize` through `rpc`, so box
+            // this rare re-handshake to keep the async future sized.
+            outcome = match Box::pin(self.open_details()).await {
+                Ok(_) => self.rpc_attempt(method, params.as_ref(), &span).await,
+                Err(error) => Err(ExchangeError::Failed(error)),
+            };
+        }
+        let result = match outcome {
+            Ok(reply) => Ok(reply),
+            Err(ExchangeError::SessionExpired) => {
+                Err(protocol_error("the MCP server answered with HTTP 404"))
+            }
+            Err(ExchangeError::Failed(error)) => Err(error),
         };
         crate::telemetry::record_mcp_call(if result.is_ok() { "ok" } else { "failed" });
         span.in_scope(|| match &result {
@@ -417,6 +438,41 @@ impl McpClient {
             Err(error) => tracing::warn!(target: "neha::mcp", event = "mcp.call", outcome = "failed", error_kind = mcp_error_kind(error), "an MCP call failed"),
         });
         result
+    }
+
+    /// Sends one JSON-RPC request once, numbering it for this attempt.
+    async fn rpc_attempt(
+        &mut self,
+        method: &str,
+        params: Option<&Value>,
+        span: &tracing::Span,
+    ) -> Result<Reply, ExchangeError> {
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        let mut message = json!({"jsonrpc": "2.0", "id": id, "method": method});
+        if let Some(params) = params {
+            let mut params = params.clone();
+            span.in_scope(|| crate::telemetry::inject_json_meta(&mut params));
+            message["params"] = params;
+        }
+        match tokio::time::timeout(self.timeout, self.exchange(&message, id))
+            .instrument(span.clone())
+            .await
+        {
+            Ok(result) => result,
+            Err(_) => Err(ExchangeError::Failed(unreachable_error(
+                "the server did not answer in time",
+            ))),
+        }
+    }
+
+    /// Clears the handshake state so the next open starts a new session.
+    fn reset_session(&mut self) {
+        self.session_id = None;
+        self.protocol_version = None;
+        self.tools_supported = false;
+        self.opened = false;
+        self.server_info = None;
     }
 
     /// Sends one JSON-RPC notification and accepts any success status.
@@ -450,15 +506,20 @@ impl McpClient {
     }
 
     /// Sends one request and reads the answer to its id.
-    async fn exchange(&self, message: &Value, id: u64) -> Result<Reply, McpError> {
-        let response = self.send(message).await?;
-        ensure_success(response.status().as_u16())?;
+    async fn exchange(&self, message: &Value, id: u64) -> Result<Reply, ExchangeError> {
+        let response = self.send(message).await.map_err(ExchangeError::Failed)?;
+        let status = response.status().as_u16();
+        if status == 404 {
+            return Err(ExchangeError::SessionExpired);
+        }
+        ensure_success(status).map_err(ExchangeError::Failed)?;
         // Read the headers before the body consumes the response.
         let session_id = header(&response, SESSION_ID_HEADER);
         let content_type = header(&response, CONTENT_TYPE);
         let result = self
             .read_answer(response, content_type.as_deref(), id)
-            .await?;
+            .await
+            .map_err(ExchangeError::Failed)?;
 
         Ok(Reply { session_id, result })
     }
@@ -552,13 +613,97 @@ impl McpClient {
     /// Removes the credential, URL, and configured headers from text a server
     /// supplied.
     fn redact(&self, text: &str) -> String {
-        let scrubbed = self.scrubber.scrub_text(text);
-        if self.scrubber.contains_unredacted_in_text(&scrubbed) {
+        let scrubber = self.scrubber.get_or_init(|| {
+            build_http_scrubber(self.credential.as_deref(), self.url.as_str(), &self.headers)
+        });
+        let scrubbed = scrubber.scrub_text(text);
+        if scrubber.contains_unredacted_in_text(&scrubbed) {
             crate::redact::REDACTED.to_owned()
         } else {
             scrubbed
         }
     }
+}
+
+/// Validates one server address under the deployment's outbound policy.
+///
+/// The address is HTTPS, or HTTP on a loopback address: a server on the
+/// Space's own machine needs no certificate, and any other server is called
+/// over HTTPS. Returns the parsed URL and the credential the client sends.
+fn validate_endpoint(
+    url: &str,
+    credential: Option<&str>,
+    security: &crate::SecurityPolicy,
+) -> Result<(reqwest::Url, Option<String>), McpError> {
+    let url = reqwest::Url::parse(url.trim())
+        .map_err(|_| protocol_error("the MCP server URL is not valid"))?;
+    let allowed = match url.scheme() {
+        "https" => url.has_host(),
+        "http" => url_is_loopback(&url),
+        _ => false,
+    };
+    // reqwest connects IP literals without calling the DNS resolver.
+    if !allowed
+        || !endpoint_is_allowed(security, url.host_str().unwrap_or_default(), false)
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(protocol_error(
+            "the MCP server URL must be https://, or http:// on a loopback address, and carry no credentials or fragment",
+        ));
+    }
+    let credential = credential
+        .filter(|token| !token.is_empty())
+        .map(str::to_owned);
+
+    Ok((url, credential))
+}
+
+/// One MCP HTTP pool and the outbound policy it was built for.
+type SharedClient = (crate::SecurityPolicy, Arc<reqwest::Client>);
+
+/// Returns the process-shared MCP HTTP pool for one outbound policy.
+///
+/// One pool serves every MCP client under the same [`crate::SecurityPolicy`],
+/// so consecutive tool calls reuse TCP/TLS connections. The client keeps the
+/// MCP transport's rules: redirects are never followed, and DNS answers are
+/// filtered by the deployment's egress policy.
+pub(super) fn shared_http_client(
+    security: &crate::SecurityPolicy,
+) -> Result<Arc<reqwest::Client>, McpError> {
+    static CLIENTS: OnceLock<Mutex<Vec<SharedClient>>> = OnceLock::new();
+    let clients = CLIENTS.get_or_init(|| Mutex::new(Vec::new()));
+    {
+        let clients = clients.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some((_, client)) = clients.iter().find(|(policy, _)| policy == security) {
+            return Ok(Arc::clone(client));
+        }
+    }
+    let client = build_shared_http_client(security)?;
+    let mut clients = clients.lock().unwrap_or_else(|error| error.into_inner());
+    // Another thread may have built the pool while the lock was released.
+    if let Some((_, existing)) = clients.iter().find(|(policy, _)| policy == security) {
+        return Ok(Arc::clone(existing));
+    }
+    clients.push((security.clone(), Arc::clone(&client)));
+
+    Ok(client)
+}
+
+/// Builds the HTTP pool one outbound policy shares.
+fn build_shared_http_client(
+    security: &crate::SecurityPolicy,
+) -> Result<Arc<reqwest::Client>, McpError> {
+    let builder = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        // A redirect could leave the address rule behind; a server answers
+        // where it was connected.
+        .redirect(reqwest::redirect::Policy::none());
+    apply_outbound_policy(builder, security, false)
+        .and_then(reqwest::ClientBuilder::build)
+        .map(Arc::new)
+        .map_err(|_| unreachable_error("the HTTP client could not be built"))
 }
 
 fn build_http_scrubber(
@@ -629,6 +774,15 @@ fn server_info_from(result: &Value) -> ServerInfo {
         website_url: text("websiteUrl").or_else(|| text("website_url")),
         icons,
     }
+}
+
+/// One exchange failure, keeping an expired HTTP session apart so a cached
+/// session can be re-established transparently.
+enum ExchangeError {
+    /// The server answered HTTP 404: the session the request carried is gone.
+    SessionExpired,
+    /// Any other failure the caller reports.
+    Failed(McpError),
 }
 
 /// The answer to one JSON-RPC request.

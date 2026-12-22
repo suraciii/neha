@@ -2212,7 +2212,7 @@ async fn mark_reauth(spec: &PollSpec) -> Result<(), String> {
     if let Some(hosting) = spec.hosting.upgrade() {
         let server = hosting
             .spaces
-            .lock()
+            .read()
             .await
             .get(&spec.space)
             .map(|runtime| std::sync::Arc::clone(&runtime.server));
@@ -2249,7 +2249,7 @@ async fn pause_connection(spec: &PollSpec, reason: &str) -> Result<(), String> {
     if let Some(hosting) = spec.hosting.upgrade() {
         let server = hosting
             .spaces
-            .lock()
+            .read()
             .await
             .get(&spec.space)
             .map(|runtime| std::sync::Arc::clone(&runtime.server));
@@ -2458,7 +2458,7 @@ impl DeploymentRuntime {
         // a skipped identity lookup falls back to a directory that may not name
         // this Account. Drop the map guard before awaiting the identity read.
         let runtime = {
-            let spaces = self.spaces.lock().await;
+            let spaces = self.spaces.read().await;
             spaces.get(&space).cloned()
         };
         if let Some(runtime) = runtime
@@ -2486,7 +2486,7 @@ impl DeploymentRuntime {
         // The lock is entered normally: `try_lock` silently skipped an open
         // Space whenever a reconciliation held the map, leaving its in-memory
         // token live after the database row was revoked.
-        let runtime = self.spaces.lock().await.get(&space).cloned();
+        let runtime = self.spaces.read().await.get(&space).cloned();
         if let Some(runtime) = runtime {
             runtime
                 .server
@@ -2544,7 +2544,7 @@ impl DeploymentRuntime {
         };
         // Enter the map lock normally: a frozen Account's live token must be
         // revoked in the open Space as well as in the Record.
-        let runtime = self.spaces.lock().await.get(&space).cloned();
+        let runtime = self.spaces.read().await.get(&space).cloned();
         if let Some(runtime) = runtime {
             runtime
                 .server
@@ -2590,7 +2590,7 @@ impl DeploymentRuntime {
         space: Id,
         inbound: ChannelInbound,
     ) -> Result<(), HostingError> {
-        let mut runtime = self.spaces.lock().await.get(&space).cloned();
+        let mut runtime = self.spaces.read().await.get(&space).cloned();
         // A runtime whose store failed or whose lease moved ownership is dead
         // even while it lingers in the serving map. Drop this reference and
         // take the normal wake path, whose `open_runtime` evicts the dead
@@ -2622,7 +2622,7 @@ impl DeploymentRuntime {
                 }
                 Err(error) => return Err(error),
             }
-            runtime = self.spaces.lock().await.get(&space).cloned();
+            runtime = self.spaces.read().await.get(&space).cloned();
         }
         let Some(runtime) = runtime else {
             return Err(HostingError::Unavailable(
@@ -3095,7 +3095,7 @@ mod tests {
             .expect("the Space is active");
 
         let runtime = hosting
-            .open_runtime(&space.address)
+            .open_runtime_for(&space)
             .await
             .expect("the Space opens");
         let user = {
@@ -3298,7 +3298,7 @@ mod tests {
         // Seed an active channel connection for one User, then reopen
         // once so the Space's Channels cache loads the connection.
         let runtime = hosting
-            .open_runtime(&space.address)
+            .open_runtime_for(&space)
             .await
             .expect("the Space opens");
         let user = {
@@ -3342,7 +3342,7 @@ mod tests {
         drop(runtime);
         hosting.stop_space_runtime(space.id).await;
         let dead = hosting
-            .open_runtime(&space.address)
+            .open_runtime_for(&space)
             .await
             .expect("the Space reopens");
         assert!(
@@ -3395,7 +3395,7 @@ mod tests {
 
         let current = hosting
             .spaces
-            .lock()
+            .read()
             .await
             .get(&space.id)
             .cloned()
@@ -3475,7 +3475,7 @@ mod tests {
             .expect("the Space is active");
 
         let runtime = hosting
-            .open_runtime(&space.address)
+            .open_runtime_for(&space)
             .await
             .expect("the Space opens");
         let user = {

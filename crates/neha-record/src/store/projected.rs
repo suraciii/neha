@@ -1178,48 +1178,67 @@ impl ProjectedStoreInner {
         let repair_workspace_dirs = !self
             .workspace_dirs_repaired_since_open
             .load(Ordering::SeqCst);
-        let state = self.state.clone();
-        let cache = Arc::clone(&self.cache);
-        let appended = self
-            .record
-            .append_planned(
-                request,
-                Box::new(move |expected_seq, events, now| {
-                    let state = state.read().map_err(|_| {
-                        StoreError::FatalProjection("the Space state is locked".to_owned())
-                    })?;
-                    let mut cache = cache.lock().map_err(|_| {
-                        StoreError::FatalProjection("the projection cache is locked".to_owned())
-                    })?;
-                    if !cache.valid {
-                        return Err(StoreError::FatalProjection(
-                            "the live projection is invalid".to_owned(),
-                        ));
-                    }
-                    if cache.seq != expected_seq {
-                        return Err(StoreError::ProjectionRejected(format!(
-                            "the record cursor is {expected_seq} but the projection is at {}",
-                            cache.seq
-                        )));
-                    }
-                    if cache.wakeup_dirty {
-                        cache.wakeup = WakeupState::from_state(&state, &ColdStore::complete()).map_err(|error| {
+        // Build the commit plan before the backend opens its write
+        // transaction. The projection write lock is still held, so the cached
+        // cursor and wakeup state cannot move underneath this batch; the
+        // backend transaction only has to re-check that the record cursor still
+        // equals the expected cursor before writing the prebuilt plan.
+        let at = request.at.unwrap_or_else(Timestamp::now);
+        request.at = Some(at);
+        let (expected_seq, planned) = {
+            let state = self
+                .state
+                .read()
+                .map_err(|_| StoreError::FatalProjection("the Space state is locked".to_owned()))?;
+            let mut cache = self.cache.lock().map_err(|_| {
+                StoreError::FatalProjection("the projection cache is locked".to_owned())
+            })?;
+            if !cache.valid {
+                return Err(StoreError::FatalProjection(
+                    "the live projection is invalid".to_owned(),
+                ));
+            }
+            let expected_seq = cache.seq;
+            let planned = (|| {
+                if cache.wakeup_dirty {
+                    cache.wakeup = WakeupState::from_state(&state, &ColdStore::complete())
+                        .map_err(|error| {
                             StoreError::ProjectionRejected(format!(
                                 "the wakeup cache could not follow synthetic record events: {error}"
                             ))
                         })?;
-                        cache.wakeup_dirty = false;
+                    cache.wakeup_dirty = false;
+                }
+                let events = super::append_rules::event_batch(&request, expected_seq.as_i64(), at)
+                    .map_err(|error| StoreError::ProjectionRejected(error.to_string()))?;
+                CommitPlan::build_live_with_cold_read(
+                    &state,
+                    expected_seq,
+                    events,
+                    &cache.wakeup,
+                    at,
+                    cold_read_batch,
+                    repair_workspace_dirs,
+                )
+                .map_err(|error| StoreError::ProjectionRejected(error.to_string()))
+            })();
+            (expected_seq, planned)
+        };
+        let appended = self
+            .record
+            .append_planned(
+                request,
+                Box::new(move |db_seq, _events, _at| {
+                    // Idempotent replay returns before this planner is invoked.
+                    // A new append must prove the record cursor still matches
+                    // the cursor the plan was built at; the plan itself was
+                    // computed outside this write transaction.
+                    if db_seq != expected_seq {
+                        return Err(StoreError::ProjectionRejected(format!(
+                            "the record cursor is {db_seq} but the projection is at {expected_seq}"
+                        )));
                     }
-                    CommitPlan::build_live_with_cold_read(
-                        &state,
-                        expected_seq,
-                        events.to_vec(),
-                        &cache.wakeup,
-                        now,
-                        cold_read_batch,
-                        repair_workspace_dirs,
-                    )
-                    .map_err(|error| StoreError::ProjectionRejected(error.to_string()))
+                    planned
                 }),
             )
             .await;

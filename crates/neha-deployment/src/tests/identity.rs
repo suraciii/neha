@@ -393,7 +393,7 @@ async fn password_reset_is_uniform_and_revokes_root_and_space_sessions() {
         ._running
         .hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&quiet_space_id)
         .cloned()

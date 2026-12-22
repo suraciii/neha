@@ -1241,6 +1241,7 @@ async fn bot_library_usable(exec: &mut DbExec<'_>, bot: Id, user: Id) -> Result<
     Ok(exec.fetch_bool(query).await?)
 }
 
+#[derive(Clone)]
 struct PageLibraryItem {
     chat: Id,
     owner: Id,
@@ -1268,23 +1269,7 @@ async fn page_item(exec: &mut DbExec<'_>, page: Id) -> Result<Option<PageLibrary
     }))
 }
 
-async fn page_readable(
-    exec: &mut DbExec<'_>,
-    page: &PageLibraryItem,
-    user: Id,
-) -> Result<bool, StoreError> {
-    if page.owner == user {
-        return Ok(true);
-    }
-    match &page.access {
-        PageAccess::OwnerOnly => Ok(false),
-        PageAccess::People { users } => Ok(users.contains(&user)),
-        PageAccess::Space => Ok(true),
-        PageAccess::Group => group_reads(exec, page.chat, user).await,
-        PageAccess::Board => board_reads(exec, page.chat, user).await,
-    }
-}
-
+#[derive(Clone)]
 struct FileLibraryItem {
     chat: Id,
     author: Author,
@@ -1340,84 +1325,218 @@ async fn pin_scope(
     Ok(Some(PinScope::Bot))
 }
 
-/// Whether one stored pin is still among the items its User sees in `scope`.
+/// Per-cleanup memo shared across one `prune_pin_rows` pass.
 ///
-/// Mirrors `page_library`, `board_library`, and `pins_among`: the item must
-/// still live in the scope and remain readable through its own ACL.
-async fn library_pin_visible_in(
-    exec: &mut DbExec<'_>,
-    pin: &LibraryPinRow,
-    scope: PinScope,
-) -> Result<bool, StoreError> {
-    match scope {
-        PinScope::Board => match pin.kind {
-            LibraryPinKind::Page => {
-                let Some(page) = page_item(exec, pin.item).await? else {
-                    return Ok(false);
-                };
-                if page.chat != pin.scope {
-                    return Ok(false);
+/// A cleanup pass usually evaluates many pins that name the same scope, User,
+/// Page, File, or container. Memoizing those reads here turns the old per-pin
+/// lookup storm into one lookup per distinct key, while keeping the
+/// authoritative visibility rules in the helpers below.
+#[derive(Default)]
+struct PinVisibilityCache {
+    scopes: HashMap<(Id, Id), Option<PinScope>>,
+    pages: HashMap<Id, Option<PageLibraryItem>>,
+    files: HashMap<Id, Option<FileLibraryItem>>,
+    groups: HashMap<(Id, Id), bool>,
+    boards: HashMap<(Id, Id), bool>,
+    containers: HashMap<(Id, Id), bool>,
+}
+
+impl PinVisibilityCache {
+    async fn scope(
+        &mut self,
+        exec: &mut DbExec<'_>,
+        scope: Id,
+        user: Id,
+    ) -> Result<Option<PinScope>, StoreError> {
+        let key = (scope, user);
+        if let Some(cached) = self.scopes.get(&key) {
+            return Ok(*cached);
+        }
+        let resolved = pin_scope(exec, scope, user).await?;
+        self.scopes.insert(key, resolved);
+        Ok(resolved)
+    }
+
+    async fn page_item(
+        &mut self,
+        exec: &mut DbExec<'_>,
+        page: Id,
+    ) -> Result<Option<PageLibraryItem>, StoreError> {
+        if let Some(cached) = self.pages.get(&page) {
+            return Ok(cached.clone());
+        }
+        let item = page_item(exec, page).await?;
+        self.pages.insert(page, item.clone());
+        Ok(item)
+    }
+
+    async fn file_item(
+        &mut self,
+        exec: &mut DbExec<'_>,
+        file: Id,
+    ) -> Result<Option<FileLibraryItem>, StoreError> {
+        if let Some(cached) = self.files.get(&file) {
+            return Ok(cached.clone());
+        }
+        let item = file_item(exec, file).await?;
+        self.files.insert(file, item.clone());
+        Ok(item)
+    }
+
+    async fn group_reads(
+        &mut self,
+        exec: &mut DbExec<'_>,
+        group: Id,
+        user: Id,
+    ) -> Result<bool, StoreError> {
+        let key = (group, user);
+        if let Some(cached) = self.groups.get(&key) {
+            return Ok(*cached);
+        }
+        let readable = super::auxiliary::group_reads(exec, group, user).await?;
+        self.groups.insert(key, readable);
+        Ok(readable)
+    }
+
+    async fn board_reads(
+        &mut self,
+        exec: &mut DbExec<'_>,
+        board: Id,
+        user: Id,
+    ) -> Result<bool, StoreError> {
+        let key = (board, user);
+        if let Some(cached) = self.boards.get(&key) {
+            return Ok(*cached);
+        }
+        let readable = super::auxiliary::board_reads(exec, board, user).await?;
+        self.boards.insert(key, readable);
+        Ok(readable)
+    }
+
+    async fn container_reads(
+        &mut self,
+        exec: &mut DbExec<'_>,
+        chat: Id,
+        user: Id,
+    ) -> Result<bool, StoreError> {
+        let key = (chat, user);
+        if let Some(cached) = self.containers.get(&key) {
+            return Ok(*cached);
+        }
+        let readable = super::auxiliary::container_reads(exec, chat, user).await?;
+        self.containers.insert(key, readable);
+        Ok(readable)
+    }
+
+    async fn page_readable(
+        &mut self,
+        exec: &mut DbExec<'_>,
+        page: &PageLibraryItem,
+        user: Id,
+    ) -> Result<bool, StoreError> {
+        if page.owner == user {
+            return Ok(true);
+        }
+        match &page.access {
+            PageAccess::OwnerOnly => Ok(false),
+            PageAccess::People { users } => Ok(users.contains(&user)),
+            PageAccess::Space => Ok(true),
+            PageAccess::Group => self.group_reads(exec, page.chat, user).await,
+            PageAccess::Board => self.board_reads(exec, page.chat, user).await,
+        }
+    }
+
+    async fn visible_in(
+        &mut self,
+        exec: &mut DbExec<'_>,
+        pin: &LibraryPinRow,
+        scope: PinScope,
+    ) -> Result<bool, StoreError> {
+        match scope {
+            PinScope::Board => match pin.kind {
+                LibraryPinKind::Page => {
+                    let Some(page) = self.page_item(exec, pin.item).await? else {
+                        return Ok(false);
+                    };
+                    if page.chat != pin.scope {
+                        return Ok(false);
+                    }
+                    self.page_readable(exec, &page, pin.user).await
                 }
-                page_readable(exec, &page, pin.user).await
-            }
-            LibraryPinKind::File => {
-                let Some(file) = file_item(exec, pin.item).await? else {
-                    return Ok(false);
-                };
-                if file.chat != pin.scope {
-                    return Ok(false);
+                LibraryPinKind::File => {
+                    let Some(file) = self.file_item(exec, pin.item).await? else {
+                        return Ok(false);
+                    };
+                    if file.chat != pin.scope {
+                        return Ok(false);
+                    }
+                    self.container_reads(exec, file.chat, pin.user).await
                 }
-                container_reads(exec, file.chat, pin.user).await
-            }
-        },
-        PinScope::Bot => match pin.kind {
-            LibraryPinKind::Page => {
-                let Some(page) = page_item(exec, pin.item).await? else {
-                    return Ok(false);
-                };
-                if page.bot != pin.scope {
-                    return Ok(false);
+            },
+            PinScope::Bot => match pin.kind {
+                LibraryPinKind::Page => {
+                    let Some(page) = self.page_item(exec, pin.item).await? else {
+                        return Ok(false);
+                    };
+                    if page.bot != pin.scope {
+                        return Ok(false);
+                    }
+                    self.page_readable(exec, &page, pin.user).await
                 }
-                page_readable(exec, &page, pin.user).await
-            }
-            LibraryPinKind::File => {
-                let Some(file) = file_item(exec, pin.item).await? else {
-                    return Ok(false);
-                };
-                if file.author != Author::Bot(pin.scope) {
-                    return Ok(false);
+                LibraryPinKind::File => {
+                    let Some(file) = self.file_item(exec, pin.item).await? else {
+                        return Ok(false);
+                    };
+                    if file.author != Author::Bot(pin.scope) {
+                        return Ok(false);
+                    }
+                    self.container_reads(exec, file.chat, pin.user).await
                 }
-                container_reads(exec, file.chat, pin.user).await
-            }
-        },
+            },
+        }
+    }
+
+    async fn visible(
+        &mut self,
+        exec: &mut DbExec<'_>,
+        pin: &LibraryPinRow,
+    ) -> Result<bool, StoreError> {
+        let Some(scope) = self.scope(exec, pin.scope, pin.user).await? else {
+            return Ok(false);
+        };
+        self.visible_in(exec, pin, scope).await
     }
 }
 
-async fn library_pin_visible(
-    exec: &mut DbExec<'_>,
-    pin: &LibraryPinRow,
-) -> Result<bool, StoreError> {
-    let Some(scope) = pin_scope(exec, pin.scope, pin.user).await? else {
-        return Ok(false);
-    };
-    library_pin_visible_in(exec, pin, scope).await
-}
-
-async fn delete_pin_row(exec: &mut DbExec<'_>, pin: &LibraryPinRow) -> Result<(), StoreError> {
-    let mut query = exec.sql();
-    query
-        .push("DELETE FROM library_pins WHERE ")
-        .where_space()
-        .push("user_id = ")
-        .bind(pin.user)
-        .push(" AND scope_id = ")
-        .bind(pin.scope)
-        .push(" AND item_kind = ")
-        .bind(pin.kind.as_str())
-        .push(" AND item_id = ")
-        .bind(pin.item);
-    exec.execute(query).await?;
-    Ok(())
+/// Deletes stored pins in bounded tuple batches.
+async fn delete_pin_rows(exec: &mut DbExec<'_>, pins: &[LibraryPinRow]) -> Result<u64, StoreError> {
+    const DELETE_BATCH: usize = 128;
+    let mut deleted = 0;
+    for chunk in pins.chunks(DELETE_BATCH) {
+        let mut query = exec.sql();
+        query
+            .push("DELETE FROM library_pins WHERE ")
+            .where_space()
+            .push("(user_id, scope_id, item_kind, item_id) IN (");
+        for (index, pin) in chunk.iter().enumerate() {
+            if index > 0 {
+                query.push(", ");
+            }
+            query
+                .push("(")
+                .bind(pin.user)
+                .push(", ")
+                .bind(pin.scope)
+                .push(", ")
+                .bind(pin.kind.as_str())
+                .push(", ")
+                .bind(pin.item)
+                .push(")");
+        }
+        query.push(")");
+        deleted += exec.execute(query).await?;
+    }
+    Ok(deleted)
 }
 
 /// Deletes the stored pins whose item or scope is no longer visible.
@@ -1425,15 +1544,14 @@ async fn prune_pin_rows(
     exec: &mut DbExec<'_>,
     rows: Vec<LibraryPinRow>,
 ) -> Result<u64, StoreError> {
-    let mut deleted = 0;
+    let mut cache = PinVisibilityCache::default();
+    let mut doomed = Vec::new();
     for pin in rows {
-        if library_pin_visible(exec, &pin).await? {
-            continue;
+        if !cache.visible(exec, &pin).await? {
+            doomed.push(pin);
         }
-        delete_pin_row(exec, &pin).await?;
-        deleted += 1;
     }
-    Ok(deleted)
+    delete_pin_rows(exec, &doomed).await
 }
 
 /// Releases a User's pins in one Library scope whose item still exists but is
@@ -1462,18 +1580,18 @@ async fn prune_dead_library_pins_for_scope(
         return Ok(0);
     }
     let scope = pin_scope(exec, scope, user).await?;
-    let mut deleted = 0;
+    let mut cache = PinVisibilityCache::default();
+    let mut doomed = Vec::new();
     for pin in rows {
         let visible = match scope {
-            Some(scope) => library_pin_visible_in(exec, &pin, scope).await?,
+            Some(scope) => cache.visible_in(exec, &pin, scope).await?,
             None => false,
         };
         if !visible {
-            delete_pin_row(exec, &pin).await?;
-            deleted += 1;
+            doomed.push(pin);
         }
     }
-    Ok(deleted)
+    delete_pin_rows(exec, &doomed).await
 }
 
 /// Cleans pins referencing a Page after its ACL moved away from someone.
@@ -2210,4 +2328,80 @@ pub async fn invalidate_restored_credentials_in(exec: &mut DbExec<'_>) -> Result
     }
     delete_secrets(exec, "worker:").await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod pin_prune_tests {
+    use neha::id::Id;
+    use sqlx::sqlite::SqliteConnectOptions;
+    use sqlx::{Connection as _, SqliteConnection};
+
+    use crate::db::DbExec;
+
+    #[tokio::test]
+    async fn pruning_invisible_pins_deletes_every_doomed_row_and_keeps_visible_ones() {
+        let mut connection =
+            SqliteConnection::connect_with(&SqliteConnectOptions::new().in_memory(true))
+                .await
+                .unwrap();
+        crate::schema::migrate(&mut connection).await.unwrap();
+        let board = Id::new();
+        let owner = Id::new();
+        let member = Id::new();
+        let other_member = Id::new();
+        let page = Id::new();
+        let bot = Id::new();
+        sqlx::query(
+            "INSERT INTO boards \
+             (board_id, owner_id, name, description, claimants_json, tags_json, created, \
+              standalone, everyone_role, archived, canvas_json, deleted_bots_json, failed) \
+             VALUES (?, ?, 'Board', NULL, '[]', '[]', 0, 1, NULL, 0, NULL, '[]', 0)",
+        )
+        .bind(board.to_string())
+        .bind(owner.to_string())
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO pages \
+             (page_id, chat_id, owner_id, bot_id, title, access, read_only, current_version, \
+              media_type, size, sha256, created, updated, seq) \
+             VALUES (?, ?, ?, ?, 'Private', '{\"kind\":\"owner_only\"}', 0, 1, \
+                     'text/markdown', 0, 'sha', 0, 0, 1)",
+        )
+        .bind(page.to_string())
+        .bind(board.to_string())
+        .bind(owner.to_string())
+        .bind(bot.to_string())
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        for (user, pinned_at) in [(owner, 1), (member, 2), (other_member, 3)] {
+            sqlx::query(
+                "INSERT INTO library_pins \
+                 (user_id, scope_id, item_kind, item_id, pinned_at) VALUES (?, ?, 'page', ?, ?)",
+            )
+            .bind(user.to_string())
+            .bind(board.to_string())
+            .bind(page.to_string())
+            .bind(pinned_at)
+            .execute(&mut connection)
+            .await
+            .unwrap();
+        }
+
+        let deleted = {
+            let mut exec = DbExec::Sqlite(&mut connection);
+            super::prune_invisible_library_pins_for_page(&mut exec, page)
+                .await
+                .unwrap()
+        };
+        assert_eq!(deleted, 2, "both members lose their pin in one batch");
+        let remaining: Vec<String> =
+            sqlx::query_scalar("SELECT user_id FROM library_pins ORDER BY pinned_at")
+                .fetch_all(&mut connection)
+                .await
+                .unwrap();
+        assert_eq!(remaining, vec![owner.to_string()]);
+    }
 }

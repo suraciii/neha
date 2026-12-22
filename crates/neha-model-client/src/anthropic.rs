@@ -12,8 +12,8 @@ use serde_json::Value;
 
 use super::{
     ChatMessage, ChatReply, ChatRequest, ChatRole, ChatToolCall, ModelClient, ModelError,
-    ProviderProtocol, Reasoning, ReasoningCapture, Usage, carries_tool_round, protocol_wire,
-    provider_error, refuses_parameter, rejects_named_field, rejects_tool_choice,
+    ProviderProtocol, Reasoning, ReasoningCapture, Usage, carries_tool_round, present_option,
+    protocol_wire, provider_error, refuses_parameter, rejects_named_field, rejects_tool_choice,
     says_input_too_long, send,
 };
 
@@ -344,74 +344,48 @@ struct AnthropicBlock {
 }
 
 impl AnthropicBlock {
-    fn start(block: &Value) -> Self {
+    fn start(block: Option<AnthropicBlockStart>) -> Self {
+        let block = block.unwrap_or_default();
         Self {
-            kind: block
-                .get("type")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-            text: block
-                .get("text")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-            thinking: block
-                .get("thinking")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-            id: block
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-            name: block
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-            input: block
-                .get("input")
-                .cloned()
-                .unwrap_or_else(|| Value::Object(serde_json::Map::new())),
+            kind: block.kind.unwrap_or_default(),
+            text: block.text.unwrap_or_default(),
+            thinking: block.thinking.unwrap_or_default(),
+            id: block.id.unwrap_or_default(),
+            name: block.name.unwrap_or_default(),
+            input: match block.input {
+                None => Value::Object(serde_json::Map::new()),
+                Some(None) => Value::Null,
+                Some(Some(input)) => input,
+            },
             signature: String::new(),
-            data: block
-                .get("data")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
+            data: block.data.unwrap_or_default(),
             partial_json: String::new(),
         }
     }
 
     /// Appends one content delta; the text it appended, if it was a text
     /// delta, is returned for the reply's streaming sink.
-    fn push_delta<'a>(&mut self, delta: &'a Value) -> Option<&'a str> {
-        match delta
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-        {
+    fn push_delta<'a>(&mut self, delta: &'a AnthropicDelta) -> Option<&'a str> {
+        match delta.kind.as_deref().unwrap_or_default() {
             "text_delta" => {
-                let text = delta.get("text").and_then(Value::as_str)?;
+                let text = delta.text.as_deref()?;
                 self.text.push_str(text);
                 Some(text)
             }
             "thinking_delta" => {
-                if let Some(thinking) = delta.get("thinking").and_then(Value::as_str) {
+                if let Some(thinking) = delta.thinking.as_deref() {
                     self.thinking.push_str(thinking);
                 }
                 None
             }
             "signature_delta" => {
-                if let Some(signature) = delta.get("signature").and_then(Value::as_str) {
+                if let Some(signature) = delta.signature.as_deref() {
                     self.signature.push_str(signature);
                 }
                 None
             }
             "input_json_delta" => {
-                if let Some(partial) = delta.get("partial_json").and_then(Value::as_str) {
+                if let Some(partial) = delta.partial_json.as_deref() {
                     self.partial_json.push_str(partial);
                 }
                 None
@@ -799,6 +773,109 @@ fn stored_anthropic_budget(request: &ChatRequest<'_>) -> Option<u32> {
         .and_then(|budget| u32::try_from(budget).ok())
 }
 
+/// One content block as it starts inside an Anthropic Messages stream.
+#[derive(Deserialize, Default)]
+struct AnthropicBlockStart {
+    #[serde(rename = "type", default)]
+    kind: Option<String>,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    thinking: Option<String>,
+    #[serde(default)]
+    data: Option<String>,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    /// `None` means the field was absent; `Some(None)` means it was `null`.
+    #[serde(default, deserialize_with = "present_option")]
+    input: Option<Option<Value>>,
+}
+
+/// One content delta inside an Anthropic Messages stream.
+#[derive(Deserialize, Default)]
+struct AnthropicDelta {
+    #[serde(rename = "type", default)]
+    kind: Option<String>,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    thinking: Option<String>,
+    #[serde(default)]
+    signature: Option<String>,
+    #[serde(default)]
+    partial_json: Option<String>,
+    #[serde(default)]
+    stop_reason: Option<String>,
+}
+
+/// One Anthropic Messages stream event, decoded without an intermediate JSON
+/// tree per token.
+///
+/// Every field is optional because event names and shapes vary; the reducer
+/// below decides what each event kind requires, exactly as the former
+/// `Value`-based reader did. Unknown fields are skipped without allocating,
+/// and unknown event kinds fall through to an empty arm.
+#[derive(Deserialize, Default)]
+struct AnthropicStreamEvent {
+    #[serde(rename = "type", default)]
+    kind: Option<String>,
+    #[serde(default)]
+    index: Option<u64>,
+    /// The `message_start` envelope; parsed as `Value` because it arrives once
+    /// per stream and its usage is the only part this adapter reads.
+    #[serde(default)]
+    message: Option<Value>,
+    /// `None` means the field was absent; `Some(None)` means it was `null`.
+    #[serde(default, deserialize_with = "present_option")]
+    content_block: Option<Option<AnthropicBlockStart>>,
+    /// `None` means the field was absent; `Some(None)` means it was `null`.
+    #[serde(default, deserialize_with = "present_option")]
+    delta: Option<Option<AnthropicDelta>>,
+    /// `None` means the field was absent; `Some(None)` means it was `null`.
+    #[serde(default, deserialize_with = "present_option")]
+    usage: Option<Option<Value>>,
+}
+
+/// Returns whether `kind` names an Anthropic stream event this adapter reads.
+fn is_known_anthropic_event(kind: &str) -> bool {
+    matches!(
+        kind,
+        "message_start"
+            | "content_block_start"
+            | "content_block_delta"
+            | "content_block_stop"
+            | "message_delta"
+            | "message_stop"
+            | "error"
+    )
+}
+
+/// Classifies one Anthropic `error` event payload.
+///
+/// Error payloads keep the payload-level classification the shared helpers
+/// read: an over-long prompt is the context limit, and the Provider's own
+/// retryability decides whether the attempt is retried.
+fn anthropic_stream_error(
+    value: &Value,
+    data: &str,
+    usage: Usage,
+    reported_cost_micro_usd: Option<u64>,
+) -> ModelError {
+    // An Anthropic error names an over-long prompt in its own `error.message`;
+    // that is the context limit, not a fault.
+    if says_input_too_long(value) {
+        return ModelError::ContextTooLarge;
+    }
+    ModelError::ProviderStream {
+        message: provider_error(value, data),
+        usage,
+        reported_cost_micro_usd,
+        retryable: anthropic_error_retryable(value),
+    }
+}
+
 /// Reads one Anthropic Messages stream into the shared reply vocabulary.
 async fn read_anthropic_stream(
     response: reqwest::Response,
@@ -818,20 +895,56 @@ async fn read_anthropic_stream(
     while let Some(event) = events.next().await {
         let event = event.map_err(super::stream_transport_error)?;
         let data = event.data.trim();
+        let sse_event = event.event.as_str();
         if data.is_empty() {
             continue;
         }
-        let value: Value = serde_json::from_str(data).map_err(|_| ModelError::Protocol {
-            usage,
-            reported_cost_micro_usd,
-        })?;
-        let kind = value
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or(event.event.as_str());
+        let event = match serde_json::from_str::<AnthropicStreamEvent>(data) {
+            Ok(event) => event,
+            Err(_) => {
+                // A payload whose JSON has no string `type` still dispatches by
+                // its SSE event name; anything else that fails typed decoding
+                // is a malformed known event (or an unknown kind to ignore).
+                let value: Value =
+                    serde_json::from_str(data).map_err(|_| ModelError::Protocol {
+                        usage,
+                        reported_cost_micro_usd,
+                    })?;
+                let declared = value.get("type").and_then(Value::as_str).map(str::to_owned);
+                let kind = declared.as_deref().unwrap_or(sse_event);
+                if kind == "error" {
+                    return Err(anthropic_stream_error(
+                        &value,
+                        data,
+                        usage,
+                        reported_cost_micro_usd,
+                    ));
+                }
+                if !is_known_anthropic_event(kind) {
+                    continue;
+                }
+                if declared.is_some() {
+                    return Err(ModelError::Protocol {
+                        usage,
+                        reported_cost_micro_usd,
+                    });
+                }
+                let mut value = value;
+                if let Value::Object(object) = &mut value {
+                    object.insert("type".to_owned(), Value::String(kind.to_owned()));
+                }
+                serde_json::from_value::<AnthropicStreamEvent>(value).map_err(|_| {
+                    ModelError::Protocol {
+                        usage,
+                        reported_cost_micro_usd,
+                    }
+                })?
+            }
+        };
+        let kind = event.kind.as_deref().unwrap_or(sse_event);
         match kind {
             "message_start" => {
-                let Some(message) = value.get("message") else {
+                let Some(message) = event.message else {
                     return Err(ModelError::Protocol {
                         usage,
                         reported_cost_micro_usd,
@@ -847,50 +960,52 @@ async fn read_anthropic_stream(
                 }
             }
             "content_block_start" => {
-                let index =
-                    value
-                        .get("index")
-                        .and_then(Value::as_u64)
-                        .ok_or(ModelError::Protocol {
-                            usage,
-                            reported_cost_micro_usd,
-                        })?;
-                let Some(block) = value.get("content_block") else {
+                let Some(index) = event.index else {
                     return Err(ModelError::Protocol {
                         usage,
                         reported_cost_micro_usd,
                     });
                 };
-                blocks.insert(index, AnthropicBlock::start(block));
+                let Some(content_block) = event.content_block else {
+                    return Err(ModelError::Protocol {
+                        usage,
+                        reported_cost_micro_usd,
+                    });
+                };
+                // A `content_block` field present as `null` still starts a
+                // nameless block, as the former reader did; an absent one was
+                // refused above.
+                blocks.insert(index, AnthropicBlock::start(content_block));
             }
             "content_block_delta" => {
-                let index =
-                    value
-                        .get("index")
-                        .and_then(Value::as_u64)
-                        .ok_or(ModelError::Protocol {
-                            usage,
-                            reported_cost_micro_usd,
-                        })?;
-                let Some(delta) = value.get("delta") else {
+                let Some(index) = event.index else {
                     return Err(ModelError::Protocol {
                         usage,
                         reported_cost_micro_usd,
                     });
                 };
-                if let Some(text) = blocks.entry(index).or_default().push_delta(delta) {
+                let delta = match event.delta {
+                    Some(Some(delta)) => delta,
+                    // A `delta` present as `null` carries no content.
+                    Some(None) => continue,
+                    None => {
+                        return Err(ModelError::Protocol {
+                            usage,
+                            reported_cost_micro_usd,
+                        });
+                    }
+                };
+                if let Some(text) = blocks.entry(index).or_default().push_delta(&delta) {
                     request.emit_text_delta(text);
                 }
             }
             "content_block_stop" => {
-                let index =
-                    value
-                        .get("index")
-                        .and_then(Value::as_u64)
-                        .ok_or(ModelError::Protocol {
-                            usage,
-                            reported_cost_micro_usd,
-                        })?;
+                let Some(index) = event.index else {
+                    return Err(ModelError::Protocol {
+                        usage,
+                        reported_cost_micro_usd,
+                    });
+                };
                 if let Some(block) = blocks.get(&index)
                     && let Some(finished) = block.finish()
                 {
@@ -898,31 +1013,44 @@ async fn read_anthropic_stream(
                 }
             }
             "message_delta" => {
-                if let Some(reason) = value.pointer("/delta/stop_reason").and_then(Value::as_str) {
-                    stop_reason = Some(reason.to_owned());
+                if let Some(Some(delta)) = event.delta
+                    && let Some(reason) = delta.stop_reason
+                {
+                    stop_reason = Some(reason);
                 }
-                if let Some(reported) = value.get("usage") {
-                    let reported: AnthropicUsage = serde_json::from_value(reported.clone())
-                        .map_err(|_| ModelError::Protocol {
+                match event.usage {
+                    None => {}
+                    Some(None) => {
+                        return Err(ModelError::Protocol {
                             usage,
                             reported_cost_micro_usd,
-                        })?;
-                    reported.apply(&mut usage, &mut reported_cost_micro_usd);
+                        });
+                    }
+                    Some(Some(reported)) => {
+                        let reported: AnthropicUsage =
+                            serde_json::from_value(reported).map_err(|_| ModelError::Protocol {
+                                usage,
+                                reported_cost_micro_usd,
+                            })?;
+                        reported.apply(&mut usage, &mut reported_cost_micro_usd);
+                    }
                 }
             }
             "message_stop" => finished = true,
             "error" => {
-                // An Anthropic error names an over-long prompt in its own
-                // `error.message`; that is the context limit, not a fault.
-                if says_input_too_long(&value) {
-                    return Err(ModelError::ContextTooLarge);
-                }
-                return Err(ModelError::ProviderStream {
-                    message: provider_error(&value, data),
+                // Error payloads are rare terminal events; classify them
+                // through the same helpers the other protocol paths use.
+                let value: Value =
+                    serde_json::from_str(data).map_err(|_| ModelError::Protocol {
+                        usage,
+                        reported_cost_micro_usd,
+                    })?;
+                return Err(anthropic_stream_error(
+                    &value,
+                    data,
                     usage,
                     reported_cost_micro_usd,
-                    retryable: anthropic_error_retryable(&value),
-                });
+                ));
             }
             _ => {}
         }

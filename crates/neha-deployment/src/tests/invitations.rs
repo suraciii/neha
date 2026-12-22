@@ -1023,7 +1023,7 @@ async fn a_space_invitation_can_retry_after_opening_the_space_fails() {
             ._running
             .hosting
             .spaces
-            .lock()
+            .write()
             .await
             .remove(&space_key),
     );
@@ -1720,7 +1720,7 @@ async fn a_space_invitation_registration_recovers_after_the_space_fails_to_open(
             ._running
             .hosting
             .spaces
-            .lock()
+            .write()
             .await
             .remove(&space_key),
     );
@@ -3738,7 +3738,7 @@ async fn received_direct_invitations_filter_member_state_and_emit_decline_events
         ._running
         .hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&space_key)
         .cloned()

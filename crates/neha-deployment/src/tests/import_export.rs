@@ -106,7 +106,7 @@ async fn source_archive_with_group_message(text: &str) -> (Vec<u8>, Id, Id) {
         ._running
         .hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&source_id)
         .cloned()
@@ -199,7 +199,7 @@ async fn source_archive_with_blobs() -> PortableBlobArchive {
         ._running
         .hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&source_id)
         .cloned()
@@ -351,7 +351,7 @@ async fn sqlite_local_import_activates_and_opens_a_fresh_space() {
 
     let runtime = hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&new_id)
         .cloned()
@@ -765,7 +765,7 @@ async fn postgres_import_activates_an_imported_space_and_cleans_failed_imports()
     );
     let runtime = hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&new_id)
         .cloned()
@@ -988,7 +988,7 @@ async fn postgres_cluster_stateless_host_import_activates_for_a_space_pod() {
             .await
             .unwrap()
     );
-    assert!(host.hosting.spaces.lock().await.is_empty());
+    assert!(host.hosting.spaces.read().await.is_empty());
 
     let entered = client
         .post(format!("{base}/api/host/spaces/{new_id}/enter"))
@@ -1269,7 +1269,7 @@ async fn postgres_s3_import_export_round_trip_and_blob_cleanup() {
     );
     let runtime = hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&new_id)
         .cloned()

@@ -81,7 +81,7 @@ async fn open_landing_space(
         ._running
         .hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&space_key)
         .cloned()
@@ -2004,7 +2004,7 @@ async fn demoted_creator_keeps_invitation_control_while_role_authority_follows_s
         ._running
         .hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&other_key)
         .cloned()
@@ -2124,7 +2124,7 @@ async fn cluster_owner_remote_landing_forwards_through_owner_pod() {
         .await
         .expect("Cluster Space created");
     assert!(
-        host.hosting.spaces.lock().await.is_empty(),
+        host.hosting.spaces.read().await.is_empty(),
         "stateless Host holds no local runtime"
     );
 

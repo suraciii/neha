@@ -31,6 +31,8 @@ pub struct SpaceModel<'a> {
     reads_images: bool,
     budget: Option<&'a (dyn Fn() -> Result<(), String> + Send + Sync + 'a)>,
     abort: Option<&'a (dyn Fn() -> Result<(), String> + Send + Sync + 'a)>,
+    /// The caller's cancellation signal behind `abort`, when it has one.
+    abort_watch: Option<tokio::sync::watch::Receiver<bool>>,
     meter: Option<Arc<dyn UsageMeter>>,
     /// The stable cache-affinity key this Conversation sends.
     cache_key: Option<String>,
@@ -68,6 +70,7 @@ impl<'a> SpaceModel<'a> {
             reads_images: true,
             budget: None,
             abort: None,
+            abort_watch: None,
             meter: None,
             cache_key: None,
             text_delta: None,
@@ -125,6 +128,17 @@ impl<'a> SpaceModel<'a> {
         guard: &'a (dyn Fn() -> Result<(), String> + Send + Sync + 'a),
     ) -> Self {
         self.abort = Some(guard);
+        self
+    }
+
+    /// Supplies the cancellation signal behind the abort guard.
+    ///
+    /// The abort guard stays authoritative for the outcome; the signal only
+    /// wakes an in-flight attempt as soon as the caller cancels instead of
+    /// waiting for the guard poll.
+    #[must_use]
+    pub fn with_abort_watch(mut self, watch: tokio::sync::watch::Receiver<bool>) -> Self {
+        self.abort_watch = Some(watch);
         self
     }
 
@@ -312,7 +326,13 @@ impl neha::model::Model for SpaceModel<'_> {
             let meter_ref = self.meter.as_deref();
             let outcome = self
                 .client
-                .chat_with_controls_and_abort(request, self.budget, self.abort, meter_ref)
+                .chat_with_controls_and_abort_watch(
+                    request,
+                    self.budget,
+                    self.abort,
+                    self.abort_watch.clone(),
+                    meter_ref,
+                )
                 .await;
             let reply = match outcome {
                 Ok(reply) => reply,

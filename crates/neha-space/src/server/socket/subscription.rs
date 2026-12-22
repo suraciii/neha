@@ -16,17 +16,104 @@ use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 
 use neha_record::audience::{
-    self, AudienceContext, HotPresence, RoutingAuthority, Visibility, project_for_viewer,
+    self, AudienceContext, HotPresence, ProjectedEvent, RoutingAuthority, Visibility,
+    project_for_viewer,
 };
 use neha_record::state::SharedState;
 use neha_record_sql::store::StoreReader;
 
-use super::{SpaceServer, send};
-use crate::fanout::{LiveEvent, SubscriptionQueue};
+use super::{OutboundFrame, SpaceServer, send};
+use crate::fanout::{BroadcastEvent, LiveEvent, SubscriptionQueue};
 
 pub(super) const HEARTBEAT: Duration = Duration::from_secs(30);
 /// Upper bound of random jitter before a lagged connection hits the Record.
 const RECOVERY_JITTER_MAX_MS: u64 = 50;
+/// Room kept under [`MAX_FRAME_BYTES`] for protocol overhead.
+const FRAME_HEADROOM: usize = 4096;
+
+/// Where one subscription forwarder writes its frames.
+///
+/// Production connections own an [`OutboundFrame`] channel so each frame is
+/// serialized once; the historical test seam still writes [`ServerFrame`]s
+/// directly.
+#[derive(Clone, Copy)]
+enum Out<'a> {
+    /// The historical test seam, kept so tests can inspect [`ServerFrame`]s
+    /// directly; production sockets always use [`Out::Outbound`].
+    #[allow(dead_code)]
+    Frames(&'a mpsc::Sender<ServerFrame>),
+    Outbound(&'a mpsc::Sender<OutboundFrame>),
+}
+
+/// One frame ready to hand to a consumer.
+enum Delivery {
+    Frame(ServerFrame),
+    Snapshot {
+        cursor: neha::seq::Seq,
+        events: Vec<neha::record::Event>,
+        /// Present only for a production socket, which sends it verbatim.
+        encoded: Option<Arc<str>>,
+    },
+}
+
+fn encode_frame(frame: &ServerFrame) -> Result<Arc<str>, ()> {
+    serde_json::to_string(frame).map(Arc::from).map_err(|_| ())
+}
+
+fn frame_text_fits(text: &str) -> bool {
+    text.len() + FRAME_HEADROOM <= MAX_FRAME_BYTES
+}
+
+/// Serializes one live Event frame for one viewer.
+fn encode_event_frame(event: &neha::record::Event) -> Result<Arc<str>, ()> {
+    encode_frame(&ServerFrame::Event {
+        event: event.clone(),
+    })
+}
+
+/// Returns the shared serialized frame for one broadcast event.
+///
+/// Only a viewer whose projection is [`ProjectedEvent::Unmodified`] calls
+/// this, so the cached bytes are the same for every viewer that may reuse
+/// them. A viewer-specific projection serializes its own frame and never reads
+/// this cache.
+fn shared_event_frame(event: &BroadcastEvent) -> Option<Arc<str>> {
+    let encoded = event.encoded.get_or_init(|| {
+        serde_json::to_string(&ServerFrame::Event {
+            event: event.event.clone(),
+        })
+        .map_or_else(|_| Arc::from(""), Arc::from)
+    });
+    (!encoded.is_empty()).then(|| Arc::clone(encoded))
+}
+
+/// Builds one Snapshot frame from already serialized events.
+///
+/// The empty frame stays the single authoritative `ServerFrame` serialization;
+/// only the event array is spliced so each event is serialized once.
+fn snapshot_text(cursor: neha::seq::Seq, encoded_events: &[String]) -> Result<Arc<str>, ()> {
+    let base = serde_json::to_string(&ServerFrame::Snapshot {
+        cursor,
+        events: Vec::new(),
+    })
+    .map_err(|_| ())?;
+    let prefix = base.strip_suffix("]}").ok_or(())?;
+    let mut text = String::with_capacity(
+        prefix.len()
+            + encoded_events.iter().map(String::len).sum::<usize>()
+            + encoded_events.len().saturating_sub(1)
+            + 2,
+    );
+    text.push_str(prefix);
+    for (index, event) in encoded_events.iter().enumerate() {
+        if index > 0 {
+            text.push(',');
+        }
+        text.push_str(event);
+    }
+    text.push_str("]}");
+    Ok(Arc::from(text))
+}
 
 #[cfg(any(test, feature = "test-support"))]
 type LivePause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
@@ -176,7 +263,7 @@ pub(super) enum ForwarderEnd {
 
 struct CatchUp<'a> {
     reader: &'a StoreReader,
-    out: &'a mpsc::Sender<ServerFrame>,
+    out: Out<'a>,
     server: &'a SpaceServer,
     session: &'a crate::identity::Session,
     limit: Option<usize>,
@@ -196,7 +283,7 @@ pub(super) async fn send_heartbeat(
     server: &SpaceServer,
     account: Id,
     session: &crate::identity::Session,
-    out: &mpsc::Sender<ServerFrame>,
+    out: &mpsc::Sender<OutboundFrame>,
 ) -> Result<(), ()> {
     match server.session_is_live_with_source(account, session).await {
         Ok(true) => {}
@@ -227,7 +314,7 @@ pub(super) async fn send_heartbeat(
 pub(super) fn spawn_forwarder(
     mut queue: SubscriptionQueue,
     server: Arc<SpaceServer>,
-    out: mpsc::Sender<ServerFrame>,
+    out: mpsc::Sender<OutboundFrame>,
     request: SubscriptionRequest,
     (account, session): (Id, crate::identity::Session),
 ) -> JoinHandle<ForwarderEnd> {
@@ -248,7 +335,7 @@ pub(super) fn spawn_forwarder(
         let reader = server.store.reader();
         let context = CatchUp {
             reader: &reader,
-            out: &out,
+            out: Out::Outbound(&out),
             server: &server,
             session: &session,
             limit,
@@ -267,7 +354,7 @@ pub(super) fn spawn_forwarder(
             Ok(Some(cursor)) => cursor,
             Ok(None) => return ForwarderEnd::Completed,
             Err(StreamError::Oversized(event)) => {
-                let _ = out.send(oversized_event_frame(event)).await;
+                let _ = send(&out, oversized_event_frame(event)).await;
                 return ForwarderEnd::Completed;
             }
             Err(StreamError::Closed | StreamError::CursorExpired) => {
@@ -295,7 +382,7 @@ pub(super) fn spawn_forwarder(
                     Ok(Some(next)) => cursor = next,
                     Ok(None) => return ForwarderEnd::Completed,
                     Err(StreamError::Oversized(event)) => {
-                        let _ = out.send(oversized_event_frame(event)).await;
+                        let _ = send(&out, oversized_event_frame(event)).await;
                         return ForwarderEnd::Completed;
                     }
                     Err(StreamError::Store) => return ForwarderEnd::StoreFailed,
@@ -318,7 +405,7 @@ pub(super) fn spawn_forwarder(
                     Ok(Some(next)) => cursor = next,
                     Ok(None) => return ForwarderEnd::Completed,
                     Err(StreamError::Oversized(event)) => {
-                        let _ = out.send(oversized_event_frame(event)).await;
+                        let _ = send(&out, oversized_event_frame(event)).await;
                         return ForwarderEnd::Completed;
                     }
                     Err(StreamError::Store) => return ForwarderEnd::StoreFailed,
@@ -390,7 +477,7 @@ pub(super) fn spawn_forwarder(
                             Ok(Some(next)) => cursor = next,
                             Ok(None) => return ForwarderEnd::Completed,
                             Err(StreamError::Oversized(event)) => {
-                                let _ = out.send(oversized_event_frame(event)).await;
+                                let _ = send(&out, oversized_event_frame(event)).await;
                                 return ForwarderEnd::Completed;
                             }
                             Err(StreamError::Store) => return ForwarderEnd::StoreFailed,
@@ -404,16 +491,13 @@ pub(super) fn spawn_forwarder(
                         continue;
                     }
                     let seq = event.seq;
-                    let fresh_page_routing = match refresh_live_page_routing(
-                        &server,
-                        event.as_ref(),
-                        routing.as_deref(),
-                    )
-                    .await
-                    {
-                        Ok(updated) => updated,
-                        Err(_) => return ForwarderEnd::StoreFailed,
-                    };
+                    let fresh_page_routing =
+                        match refresh_live_page_routing(&server, &event.event, routing.as_deref())
+                            .await
+                        {
+                            Ok(updated) => updated,
+                            Err(_) => return ForwarderEnd::StoreFailed,
+                        };
                     // A client sees its own events and the Space-wide ones;
                     // a skipped event still advances the cursor, so a later
                     // reconnect neither repeats nor misses it.
@@ -424,22 +508,31 @@ pub(super) fn spawn_forwarder(
                                 routing: fresh_page_routing.as_ref().or(routing.as_deref()),
                             },
                             account,
-                            std::slice::from_ref(event.as_ref()),
+                            std::slice::from_ref(&event.event),
                         ),
                         // A poisoned Hot state is fatal and already closing the
                         // Space; this connection must not keep judging events.
                         Err(_) => return ForwarderEnd::Failed,
                     };
-                    let Some(event) = project_for_viewer(account, (*event).clone(), &view) else {
+                    let Some(projected) = project_for_viewer(account, &event.event, &view) else {
                         cursor = seq;
                         continue;
                     };
-                    let frame = ServerFrame::Event { event };
-                    if !frame_fits(&frame) {
-                        let _ = out.send(oversized_event_frame(seq)).await;
+                    let encoded = match projected {
+                        ProjectedEvent::Unmodified => match shared_event_frame(&event) {
+                            Some(encoded) => encoded,
+                            None => return ForwarderEnd::Completed,
+                        },
+                        ProjectedEvent::Custom(custom) => match encode_event_frame(&custom) {
+                            Ok(encoded) => encoded,
+                            Err(_) => return ForwarderEnd::Completed,
+                        },
+                    };
+                    if !frame_text_fits(&encoded) {
+                        let _ = send(&out, oversized_event_frame(seq)).await;
                         return ForwarderEnd::Completed;
                     }
-                    if out.send(frame).await.is_err() {
+                    if out.send(OutboundFrame::Encoded(encoded)).await.is_err() {
                         return ForwarderEnd::Completed;
                     }
                     cursor = seq;
@@ -450,9 +543,16 @@ pub(super) fn spawn_forwarder(
     })
 }
 
-/// Re-reads the live SQL Page ACL for queued Page content events so a
-/// `PageAccessChanged` or `PageDeleted` committed between live enqueue and
-/// dequeue takes effect immediately because Hot State keeps no Page ACLs.
+/// Resolves the current Page ACL for a queued Page content event.
+///
+/// Hot State keeps no Page ACLs, so a `PageAccessChanged` or `PageDeleted`
+/// committed between live enqueue and dequeue must still take effect. The
+/// publisher records every Page event's resulting ACL (or absence) in the
+/// fanout's shared Page routing cache before any subscriber dequeues it, so
+/// this lookup is shared instead of one SQL read per connection. A cache miss
+/// (a cascade invalidation, or a test publisher without routing metadata)
+/// reads SQL once and records the result unless a newer publish superseded
+/// it.
 async fn refresh_live_page_routing(
     server: &SpaceServer,
     event: &neha::record::Event,
@@ -474,22 +574,32 @@ async fn refresh_live_page_routing(
         .and_then(|value| value.as_str())
         .and_then(|text| text.parse::<Id>().ok())
     {
-        match server.store.reader().page_by_id(page_id).await {
-            Ok(Some(row)) => {
-                meta.pages.insert(
-                    page_id,
-                    neha_record::commit::PageRoutingMeta {
+        let page_routing = server.fanout.page_routing();
+        let (generation, cached) = page_routing.get(page_id);
+        match cached {
+            Some(Some(route)) => {
+                meta.pages.insert(page_id, route);
+            }
+            Some(None) => {
+                meta.pages.remove(&page_id);
+            }
+            None => match server.store.reader().page_by_id(page_id).await {
+                Ok(Some(row)) => {
+                    let route = neha_record::commit::PageRoutingMeta {
                         owner: row.owner,
                         access: row.access,
                         source_chat: row.chat,
                         read_only: row.read_only,
-                    },
-                );
-            }
-            Ok(None) => {
-                meta.pages.remove(&page_id);
-            }
-            Err(_) => return Err(StreamError::Store),
+                    };
+                    page_routing.insert_if_generation(generation, page_id, Some(route.clone()));
+                    meta.pages.insert(page_id, route);
+                }
+                Ok(None) => {
+                    page_routing.insert_if_generation(generation, page_id, None);
+                    meta.pages.remove(&page_id);
+                }
+                Err(_) => return Err(StreamError::Store),
+            },
         }
     }
     Ok(Some(meta))
@@ -531,8 +641,8 @@ async fn record_last_seq(
 type LiveSession<'a> = (&'a SpaceServer, Id, &'a crate::identity::Session);
 
 async fn send_checked(
-    out: &mpsc::Sender<ServerFrame>,
-    frame: ServerFrame,
+    out: Out<'_>,
+    delivery: Delivery,
     live: Option<LiveSession<'_>>,
 ) -> Result<(), StreamError> {
     #[cfg(any(test, feature = "test-support"))]
@@ -550,23 +660,42 @@ async fn send_checked(
             Err(_) => return Err(StreamError::Store),
         }
     }
-    out.send(frame).await.map_err(|_| StreamError::Closed)
+    match (out, delivery) {
+        (Out::Frames(sender), Delivery::Frame(frame)) => {
+            sender.send(frame).await.map_err(|_| StreamError::Closed)
+        }
+        (Out::Frames(sender), Delivery::Snapshot { cursor, events, .. }) => sender
+            .send(ServerFrame::Snapshot { cursor, events })
+            .await
+            .map_err(|_| StreamError::Closed),
+        (Out::Outbound(sender), Delivery::Frame(frame)) => {
+            let text = encode_frame(&frame).map_err(|_| StreamError::Closed)?;
+            if !frame_text_fits(&text) {
+                return Err(StreamError::Closed);
+            }
+            sender
+                .send(OutboundFrame::Encoded(text))
+                .await
+                .map_err(|_| StreamError::Closed)
+        }
+        (Out::Outbound(sender), Delivery::Snapshot { encoded, .. }) => {
+            let Some(encoded) = encoded else {
+                return Err(StreamError::Closed);
+            };
+            sender
+                .send(OutboundFrame::Encoded(encoded))
+                .await
+                .map_err(|_| StreamError::Closed)
+        }
+    }
 }
 
 async fn send_tail(
-    out: &mpsc::Sender<ServerFrame>,
+    out: Out<'_>,
     last_seq: neha::seq::Seq,
     live: Option<LiveSession<'_>>,
 ) -> Result<neha::seq::Seq, StreamError> {
-    send_checked(
-        out,
-        ServerFrame::Snapshot {
-            cursor: last_seq,
-            events: Vec::new(),
-        },
-        live,
-    )
-    .await?;
+    send_snapshot(out, last_seq, Vec::new(), &[], live).await?;
     Ok(last_seq)
 }
 
@@ -673,12 +802,12 @@ async fn recover_at(
             Err(StreamError::CursorExpired) => {
                 send_checked(
                     context.out,
-                    ServerFrame::Error {
+                    Delivery::Frame(ServerFrame::Error {
                         id: None,
                         code: ErrorCode::CursorExpired,
                         message: "the subscription cursor was pruned; resync from snapshot"
                             .to_owned(),
-                    },
+                    }),
                     Some((context.server, context.account, context.session)),
                 )
                 .await?;
@@ -696,13 +825,13 @@ async fn recover_at(
         Recovery::Expired => {
             send_checked(
                 context.out,
-                ServerFrame::Error {
+                Delivery::Frame(ServerFrame::Error {
                     id: None,
                     code: ErrorCode::CursorExpired,
                     message: format!(
                         "the subscription cursor is more than {MAX_CATCHUP} events behind"
                     ),
-                },
+                }),
                 Some((context.server, context.account, context.session)),
             )
             .await?;
@@ -790,10 +919,6 @@ pub(crate) enum StreamError {
     SessionGone,
 }
 
-fn frame_fits(frame: &ServerFrame) -> bool {
-    serde_json::to_vec(frame).is_ok_and(|bytes| bytes.len() + 4096 <= MAX_FRAME_BYTES)
-}
-
 /// Builds the protocol error for one event too large to fit a frame.
 fn oversized_event_frame(event: impl std::fmt::Display) -> ServerFrame {
     ServerFrame::ProtocolError {
@@ -801,6 +926,32 @@ fn oversized_event_frame(event: impl std::fmt::Display) -> ServerFrame {
         code: None,
         release: None,
     }
+}
+
+/// Sends one Snapshot frame, serializing each event at most once.
+async fn send_snapshot(
+    out: Out<'_>,
+    cursor: neha::seq::Seq,
+    events: Vec<neha::record::Event>,
+    encoded_events: &[String],
+    live: Option<LiveSession<'_>>,
+) -> Result<(), StreamError> {
+    let encoded = match out {
+        Out::Outbound(_) => {
+            Some(snapshot_text(cursor, encoded_events).map_err(|_| StreamError::Store)?)
+        }
+        Out::Frames(_) => None,
+    };
+    send_checked(
+        out,
+        Delivery::Snapshot {
+            cursor,
+            events,
+            encoded,
+        },
+        live,
+    )
+    .await
 }
 
 /// Sends every recorded page that fits a frame, then returns the cursor.
@@ -815,7 +966,7 @@ pub(crate) async fn catch_up(
 ) -> Result<neha::seq::Seq, StreamError> {
     catch_up_checked(
         reader,
-        out,
+        Out::Frames(out),
         cursor,
         limit,
         account,
@@ -839,7 +990,7 @@ pub(crate) async fn catch_up_with_state(
 ) -> Result<neha::seq::Seq, StreamError> {
     catch_up_checked(
         reader,
-        out,
+        Out::Frames(out),
         cursor,
         limit,
         account,
@@ -854,7 +1005,7 @@ pub(crate) async fn catch_up_with_state(
 #[allow(clippy::too_many_arguments)]
 async fn catch_up_checked(
     reader: &StoreReader,
-    out: &mpsc::Sender<ServerFrame>,
+    out: Out<'_>,
     cursor: neha::seq::Seq,
     limit: Option<usize>,
     account: Id,
@@ -915,20 +1066,11 @@ async fn catch_up_checked(
                 continue;
             }
             if !sent {
-                send_checked(
-                    out,
-                    ServerFrame::Snapshot {
-                        cursor,
-                        events: Vec::new(),
-                    },
-                    live,
-                )
-                .await?;
+                send_snapshot(out, cursor, Vec::new(), &[], live).await?;
             }
             return Ok(cursor);
         }
         let full_page = page.events.len() == page_size;
-        let first = page.events[0].seq;
         let page_next = page.next;
         // Only the account's own events and the Space-wide ones go into a
         // snapshot; a filtered event still counts as scanned, so the cursor
@@ -941,8 +1083,10 @@ async fn catch_up_checked(
             if audience::changes_audience(event.kind) {
                 view = visibility.view(account, &page.events, routing.as_ref())?;
             }
-            if let Some(event) = project_for_viewer(account, event.clone(), &view) {
-                events.push(event);
+            match project_for_viewer(account, event, &view) {
+                Some(ProjectedEvent::Unmodified) => events.push(event.clone()),
+                Some(ProjectedEvent::Custom(custom)) => events.push(custom),
+                None => {}
             }
         }
         if events.is_empty() {
@@ -951,60 +1095,82 @@ async fn catch_up_checked(
                 continue;
             }
             if !sent {
-                send_checked(
-                    out,
-                    ServerFrame::Snapshot {
-                        cursor,
-                        events: Vec::new(),
-                    },
-                    live,
-                )
-                .await?;
+                send_snapshot(out, cursor, Vec::new(), &[], live).await?;
             }
             return Ok(cursor);
         }
-        let complete = events.len();
-        while !events.is_empty() {
-            let candidate = if events.len() == complete {
-                page_next
-            } else {
-                events.last().map(|event| event.seq).unwrap_or(cursor)
-            };
-            let frame = ServerFrame::Snapshot {
-                cursor: candidate,
-                events: events.clone(),
-            };
-            if frame_fits(&frame) {
+        // Pack one page's projected events greedily into frames that fit the
+        // frame limit. Every event is serialized once here and each frame is
+        // assembled from those serializations, so a page larger than 1 MiB is
+        // split in one O(N) pass instead of cloning and re-serializing a
+        // shrinking prefix per popped event.
+        let base_len = serde_json::to_string(&ServerFrame::Snapshot {
+            cursor: page_next,
+            events: Vec::new(),
+        })
+        .map_err(|_| StreamError::Store)?
+        .len();
+        let budget = MAX_FRAME_BYTES.saturating_sub(FRAME_HEADROOM);
+        let mut chunks: Vec<(neha::seq::Seq, Vec<neha::record::Event>, Vec<String>)> = Vec::new();
+        let mut chunk_events: Vec<neha::record::Event> = Vec::new();
+        let mut chunk_json: Vec<String> = Vec::new();
+        let mut added = 0usize;
+        let mut oversized = None;
+        for event in events {
+            let encoded =
+                serde_json::to_string(&event).map_err(|_| StreamError::Oversized(event.seq))?;
+            let extra = encoded.len() + usize::from(!chunk_json.is_empty());
+            if base_len + added + extra > budget {
+                if chunk_json.is_empty() {
+                    oversized = Some(event.seq);
+                    break;
+                }
+                let chunk_cursor = chunk_events
+                    .last()
+                    .map(|last: &neha::record::Event| last.seq)
+                    .unwrap_or(page_next);
+                chunks.push((
+                    chunk_cursor,
+                    std::mem::take(&mut chunk_events),
+                    std::mem::take(&mut chunk_json),
+                ));
+                added = 0;
+            }
+            let extra = encoded.len() + usize::from(!chunk_json.is_empty());
+            if base_len + added + extra > budget {
+                // This event cannot fit any frame; the prefix already packed
+                // is delivered first, exactly like a trimmed page used to be.
+                oversized = Some(event.seq);
                 break;
             }
-            events.pop();
+            added += extra;
+            chunk_json.push(encoded);
+            chunk_events.push(event);
         }
-        if events.is_empty() {
-            return Err(StreamError::Oversized(first));
+        if !chunk_json.is_empty() {
+            // The final chunk contains every remaining event of the page, or
+            // ends where an oversized event stopped the scan.
+            let chunk_cursor = if oversized.is_some() {
+                chunk_events
+                    .last()
+                    .map(|last: &neha::record::Event| last.seq)
+                    .unwrap_or(page_next)
+            } else {
+                page_next
+            };
+            chunks.push((chunk_cursor, chunk_events, chunk_json));
         }
-        let next = events.last().map(|event| event.seq).unwrap_or(page_next);
-        // The chunk's cursor is where scanning resumes: the whole page when
-        // its events fit, otherwise the last event the chunk holds.
-        let next = if complete == events.len() {
-            page_next
-        } else {
-            next
-        };
-        send_checked(
-            out,
-            ServerFrame::Snapshot {
-                cursor: next,
-                events,
-            },
-            live,
-        )
-        .await?;
-        sent = true;
-        // A full page or a trimmed page leaves more to read.
-        if !full_page && next >= page_next {
-            return Ok(next);
+        for (chunk_cursor, events, encoded_events) in chunks {
+            send_snapshot(out, chunk_cursor, events, &encoded_events, live).await?;
+            sent = true;
         }
-        cursor = next;
+        if let Some(seq) = oversized {
+            return Err(StreamError::Oversized(seq));
+        }
+        if !full_page {
+            return Ok(page_next);
+        }
+        cursor = page_next;
     }
 }
 
@@ -1113,8 +1279,10 @@ mod tests {
 
     use super::*;
     use crate::commit::CommitRoutingMeta;
-    use crate::fanout::{ConnectionId, FanoutRouter, LiveEvent, publish_with_routing};
-    use neha_record::audience::{AudienceContext, Visibility, project_for_viewer};
+    use crate::fanout::{
+        BroadcastEvent, ConnectionId, FanoutRouter, LiveEvent, publish_with_routing,
+    };
+    use neha_record::audience::{AudienceContext, ProjectedEvent, Visibility, project_for_viewer};
     use neha_record::state::{
         ApprovalView, BoardView, BotView, ChatView, ColdAccess as _, ColdSnapshot, FatalHandlers,
         GroupView, Lookup, PageAcl, PageRecord, QuestionView, ReplayState, RunView, SharedState,
@@ -1124,6 +1292,16 @@ mod tests {
         ApprovalRouting, EventPage, PageRouting, Routing, RoutingIds, RunRouting, StoreError,
         TaskRouting,
     };
+
+    /// Decodes one frame produced by the production writer path.
+    fn decode_outbound(frame: OutboundFrame) -> ServerFrame {
+        match frame {
+            OutboundFrame::Frame(frame) => frame,
+            OutboundFrame::Encoded(text) => {
+                serde_json::from_str(&text).expect("a serialized frame")
+            }
+        }
+    }
 
     /// An event written by the kind's author, with the data a test names.
     fn event(kind: EventKind, author: Author, data: Value) -> Event {
@@ -1151,13 +1329,21 @@ mod tests {
         )
     }
 
+    /// The event one viewer receives, whichever projection kind produced it.
+    fn shown(account: Id, event: &Event, view: &Visibility) -> Option<Event> {
+        match project_for_viewer(account, event, view)? {
+            ProjectedEvent::Unmodified => Some(event.clone()),
+            ProjectedEvent::Custom(event) => Some(event),
+        }
+    }
+
     fn full_projection(
         state: &dyn neha_record::audience::AudienceState,
         account: Id,
         event: Event,
     ) -> Option<Event> {
         let view = full_view(state, account, &event);
-        project_for_viewer(account, event, &view)
+        shown(account, &event, &view)
     }
 
     fn every_event_kind() -> &'static [EventKind] {
@@ -1846,10 +2032,10 @@ mod tests {
                             routing: routing.as_deref(),
                         },
                         account,
-                        std::slice::from_ref(&event),
+                        std::slice::from_ref(&event.event),
                     )
                 };
-                project_for_viewer(account, (*event).clone(), &view)
+                shown(account, &event.event, &view)
             }
             Err(mpsc::error::TryRecvError::Empty) => None,
             Err(mpsc::error::TryRecvError::Disconnected) => {
@@ -2072,7 +2258,7 @@ mod tests {
                     let full = full_visibility(&fixture.state, account);
                     let expected = events
                         .iter()
-                        .filter_map(|event| project_for_viewer(account, event.clone(), &full))
+                        .filter_map(|event| shown(account, event, &full))
                         .collect::<Vec<_>>();
                     let (reader, backend) = routed_reader(events.clone(), routing.clone(), false);
                     let (cursor, actual) = captured_events(&state, &reader, account).await;
@@ -2657,7 +2843,10 @@ mod tests {
         let (sender, mut receiver) = mpsc::channel(1);
         sender
             .try_send(LiveEvent {
-                event: Arc::new(saved.clone()),
+                event: Arc::new(BroadcastEvent {
+                    event: saved.clone(),
+                    encoded: std::sync::OnceLock::new(),
+                }),
                 routing: None,
                 contiguous_from: saved.seq,
             })
@@ -2683,10 +2872,10 @@ mod tests {
         let view = Visibility::for_events(
             &AudienceContext::FullState(&fixture.state),
             fixture.member,
-            std::slice::from_ref(&saved),
+            std::slice::from_ref(&saved.event),
         );
         assert!(!view.readable_pages.contains(&fixture.page));
-        assert!(project_for_viewer(fixture.member, (*saved).clone(), &view).is_none());
+        assert!(project_for_viewer(fixture.member, &saved.event, &view).is_none());
     }
 
     #[cfg(feature = "test-support")]
@@ -2742,7 +2931,7 @@ mod tests {
         };
         let context = CatchUp {
             reader: &reader,
-            out: &out,
+            out: Out::Frames(&out),
             server: &running.server,
             session: &session,
             limit: Some(256),
@@ -2797,7 +2986,7 @@ mod tests {
             .fanout
             .register(connection, account.id, session.id);
         let queue = running.server.fanout.subscribe(connection).unwrap();
-        let (out, mut frames) = mpsc::channel(1_024);
+        let (out, mut frames) = mpsc::channel::<OutboundFrame>(1_024);
         let (live_reached, live_release) = pause_live_for_test(account.id);
         let forwarder = spawn_forwarder(
             queue,
@@ -2872,7 +3061,8 @@ mod tests {
 
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                let frame = frames.recv().await.expect("the subscription send closed");
+                let frame =
+                    decode_outbound(frames.recv().await.expect("the subscription send closed"));
                 match frame {
                     ServerFrame::Event { event } => {
                         assert_eq!(event.seq, appended.events[0].seq);
@@ -3096,7 +3286,7 @@ mod tests {
             .fanout
             .register(conn_b, account_b.id, session_b_id);
         let queue_b = running.server.fanout.subscribe(conn_b).unwrap();
-        let (out, mut frames) = mpsc::channel(16);
+        let (out, mut frames) = mpsc::channel::<OutboundFrame>(16);
         let forwarder = spawn_forwarder(
             queue_b,
             Arc::clone(&running.server),
@@ -3108,10 +3298,12 @@ mod tests {
             },
             (account_b.id, session_b),
         );
-        let initial = tokio::time::timeout(Duration::from_secs(5), frames.recv())
-            .await
-            .expect("initial snapshot")
-            .expect("frame");
+        let initial = decode_outbound(
+            tokio::time::timeout(Duration::from_secs(5), frames.recv())
+                .await
+                .expect("initial snapshot")
+                .expect("frame"),
+        );
         assert!(matches!(initial, ServerFrame::Snapshot { .. }));
 
         // Publish 500 admin-only events (visible only to Owner A, not Member B)
@@ -3138,10 +3330,12 @@ mod tests {
             .unwrap();
         let final_seq = appended.events.last().unwrap().seq;
 
-        let delivered = tokio::time::timeout(Duration::from_secs(5), frames.recv())
-            .await
-            .expect("user B receives the visible event")
-            .expect("frame");
+        let delivered = decode_outbound(
+            tokio::time::timeout(Duration::from_secs(5), frames.recv())
+                .await
+                .expect("user B receives the visible event")
+                .expect("frame"),
+        );
         assert!(
             matches!(delivered, ServerFrame::Event { ref event } if event.seq == final_seq),
             "expected live Event at {final_seq}, got {delivered:?}"
@@ -3219,7 +3413,7 @@ mod tests {
             let reader = server.store.reader();
             let context = CatchUp {
                 reader: &reader,
-                out: &out,
+                out: Out::Frames(&out),
                 server: &server,
                 session: &session,
                 limit: Some(256),
@@ -3324,7 +3518,7 @@ mod tests {
         let reader = running.server.store.reader();
         let context = CatchUp {
             reader: &reader,
-            out: &out,
+            out: Out::Frames(&out),
             server: &running.server,
             session: &session,
             limit: Some(256),
@@ -3358,7 +3552,7 @@ mod tests {
         let (out, mut frames) = mpsc::channel(8);
         let context = CatchUp {
             reader: &reader,
-            out: &out,
+            out: Out::Frames(&out),
             server: &running.server,
             session: &session,
             limit: Some(256),
@@ -3530,7 +3724,7 @@ mod tests {
                 std::slice::from_ref(&saved_event),
             );
             assert!(
-                project_for_viewer(member, saved_event.clone(), &view).is_some(),
+                shown(member, &saved_event, &view).is_some(),
                 "member sees PageSaved while People ACL includes them"
             );
         }
@@ -3554,6 +3748,13 @@ mod tests {
             ))
             .await
             .unwrap();
+        assert!(
+            matches!(
+                running.server.fanout.page_routing().get(page).1,
+                Some(Some(route)) if route.access == PageAccess::OwnerOnly
+            ),
+            "the publisher must store the revoked Page ACL before any subscriber dequeues"
+        );
 
         let after_revoke =
             refresh_live_page_routing(&running.server, &saved_event, Some(stale_routing.as_ref()))
@@ -3570,8 +3771,8 @@ mod tests {
                 std::slice::from_ref(&saved_event),
             );
             assert!(
-                project_for_viewer(member, saved_event.clone(), &view).is_none(),
-                "revoked PageSaved must be dropped at live dequeue by re-checking SQL pages"
+                shown(member, &saved_event, &view).is_none(),
+                "revoked PageSaved must be dropped at live dequeue by the published Page ACL"
             );
         }
 
@@ -3613,10 +3814,95 @@ mod tests {
                 std::slice::from_ref(&saved_event),
             );
             assert!(
-                project_for_viewer(owner, saved_event.clone(), &view).is_none(),
+                shown(owner, &saved_event, &view).is_none(),
                 "deleted PageSaved must be dropped even for owner once removed from pages"
             );
         }
         running.shutdown().await;
+    }
+
+    #[test]
+    fn unmodified_frames_share_one_serialization_while_custom_frames_stay_independent() {
+        let fixture = fixture();
+        let update = event(
+            EventKind::BotUpdated,
+            Author::User(fixture.owner),
+            json!({"bot": fixture.bot, "description": "New", "network": "private"}),
+        );
+        let broadcast = Arc::new(BroadcastEvent {
+            event: update.clone(),
+            encoded: std::sync::OnceLock::new(),
+        });
+
+        // A shared Bot reader's projection is Custom: it serializes its own
+        // frame and never touches the broadcast frame cache.
+        let member_view = full_view(&fixture.state, fixture.member, &update);
+        let custom = match project_for_viewer(fixture.member, &update, &member_view) {
+            Some(ProjectedEvent::Custom(event)) => event,
+            other => panic!("a shared Bot update must be Custom, got {other:?}"),
+        };
+        assert!(custom.data.get("network").is_none());
+        let custom_frame = encode_event_frame(&custom).expect("the custom frame serializes");
+        assert!(
+            broadcast.encoded.get().is_none(),
+            "a Custom projection must never initialize the shared broadcast frame"
+        );
+
+        // The owner's projection is Unmodified: its frame is serialized once
+        // and the same allocation is reused for every later viewer.
+        let owner_view = full_view(&fixture.state, fixture.owner, &update);
+        assert_eq!(
+            project_for_viewer(fixture.owner, &update, &owner_view),
+            Some(ProjectedEvent::Unmodified)
+        );
+        let first = shared_event_frame(&broadcast).expect("the shared frame");
+        let second = shared_event_frame(&broadcast).expect("the cached frame");
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "an Unmodified frame is serialized once and shared"
+        );
+        let decoded: ServerFrame = serde_json::from_str(&first).expect("the shared frame decodes");
+        assert_eq!(
+            decoded,
+            ServerFrame::Event {
+                event: update.clone()
+            }
+        );
+        assert_ne!(
+            first.as_ref(),
+            custom_frame.as_ref(),
+            "a cropped viewer's frame is not the broadcast frame"
+        );
+
+        // Two cropped viewers of the same restricted Run event each serialize
+        // their own aggregate frame; neither touches the shared broadcast cache.
+        let run = event(
+            EventKind::RunStarted,
+            Author::Bot(fixture.bot),
+            json!({"run": fixture.group_run, "chat": fixture.group}),
+        );
+        let broadcast_run = Arc::new(BroadcastEvent {
+            event: run.clone(),
+            encoded: std::sync::OnceLock::new(),
+        });
+        let cropped = |account: Id| {
+            let view = full_view(&fixture.state, account, &run);
+            match project_for_viewer(account, &run, &view) {
+                Some(ProjectedEvent::Custom(event)) => event,
+                other => panic!("a cropped Run event must be Custom, got {other:?}"),
+            }
+        };
+        let admin_frame =
+            encode_event_frame(&cropped(fixture.admin)).expect("the admin frame serializes");
+        let owner_frame =
+            encode_event_frame(&cropped(fixture.owner)).expect("the owner frame serializes");
+        assert!(
+            !Arc::ptr_eq(&admin_frame, &owner_frame),
+            "different cropped viewers must serialize independent frames"
+        );
+        assert!(
+            broadcast_run.encoded.get().is_none(),
+            "no cropped viewer may initialize the shared broadcast frame"
+        );
     }
 }

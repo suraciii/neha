@@ -24,7 +24,7 @@ async fn delegated_member_provisioning_is_idempotent_and_repairs_a_missing_join(
         ._running
         .hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&space_key)
         .cloned()
@@ -147,7 +147,7 @@ async fn delegated_space_settings_include_hosting_and_keep_general_updates() {
         ._running
         .hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&space_key)
         .cloned()
@@ -252,7 +252,7 @@ async fn delegated_spaces_apply_role_and_ownership_and_sync_host_directory() {
         ._running
         .hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&space_key)
         .cloned()
@@ -837,7 +837,7 @@ async fn concurrent_removals_are_safe_and_revoke_access_before_cleanup_finishes(
             ._running
             .hosting
             .spaces
-            .lock()
+            .read()
             .await
             .get(&space_key)
             .cloned()
@@ -1290,7 +1290,7 @@ async fn a_member_leaves_one_space_without_revoking_other_spaces() {
             ._running
             .hosting
             .spaces
-            .lock()
+            .read()
             .await
             .get(&first_key)
             .cloned()
@@ -1358,7 +1358,7 @@ async fn a_member_leaves_one_space_without_revoking_other_spaces() {
         ._running
         .hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&first_key)
         .cloned()
@@ -1412,7 +1412,7 @@ async fn an_unreadable_space_directory_refuses_leave_without_revoking_membership
             ._running
             .hosting
             .spaces
-            .lock()
+            .write()
             .await
             .remove(&space_key),
     );
@@ -1589,7 +1589,7 @@ async fn leaving_a_disabled_space_defers_cleanup_without_starting_it() {
             ._running
             .hosting
             .spaces
-            .lock()
+            .read()
             .await
             .get(&space_key)
             .cloned()
@@ -1650,7 +1650,7 @@ async fn leaving_a_disabled_space_defers_cleanup_without_starting_it() {
             ._running
             .hosting
             .spaces
-            .lock()
+            .read()
             .await
             .contains_key(&space_key)
     );
@@ -1674,7 +1674,7 @@ async fn leaving_a_disabled_space_defers_cleanup_without_starting_it() {
             ._running
             .hosting
             .spaces
-            .lock()
+            .read()
             .await
             .contains_key(&space_key)
     );
@@ -1702,7 +1702,7 @@ async fn leaving_a_disabled_space_defers_cleanup_without_starting_it() {
         ._running
         .hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&space_key)
         .cloned()
@@ -1753,7 +1753,7 @@ async fn a_page_made_private_during_leave_is_not_transferred() {
         ._running
         .hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&space_key)
         .cloned()
@@ -1882,7 +1882,7 @@ async fn departure_previews_count_the_members_resources_without_names() {
         ._running
         .hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&space_key)
         .cloned()
@@ -2163,7 +2163,7 @@ async fn a_left_members_existing_computer_channel_stops_on_its_next_frame() {
             ._running
             .hosting
             .spaces
-            .lock()
+            .read()
             .await
             .get(&space_key)
             .cloned()
@@ -2318,7 +2318,7 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
             ._running
             .hosting
             .spaces
-            .lock()
+            .read()
             .await
             .get(&space_key)
             .cloned()
@@ -2511,7 +2511,7 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
                 ._running
                 .hosting
                 .spaces
-                .lock()
+                .read()
                 .await
                 .get(&space_key)
                 .cloned()
@@ -2535,7 +2535,7 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
         ._running
         .hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&space_key)
         .cloned()
@@ -2622,7 +2622,7 @@ async fn leaving_cancels_a_shared_bots_started_run_before_resource_cleanup() {
             ._running
             .hosting
             .spaces
-            .lock()
+            .read()
             .await
             .get(&space_key)
             .cloned()
@@ -2783,7 +2783,7 @@ async fn leaving_cancels_a_shared_bots_started_run_before_resource_cleanup() {
             ._running
             .hosting
             .spaces
-            .lock()
+            .read()
             .await
             .get(&space_key)
             .cloned()

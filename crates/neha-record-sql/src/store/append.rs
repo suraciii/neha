@@ -102,6 +102,11 @@ pub async fn append_in_tx(
     let events = append_rules::event_batch(&request, expected_seq.as_i64(), at)?;
     let last_seq = append_rules::last_seq(&events);
     let drafts = request.events;
+    // The planner runs after the marker gate and after the backend has read
+    // the authoritative cursor. The live projection prebuilds its `CommitPlan`
+    // before this transaction and the planner only checks that `expected_seq`
+    // still matches, so no reducer or projection CPU runs while the write
+    // transaction is open.
     let plan = if let Some(planner) = planner {
         Some(planner(expected_seq, &events, at)?)
     } else {

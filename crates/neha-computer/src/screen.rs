@@ -790,6 +790,7 @@ impl Desktops {
             {
                 desktop.browser_pipe = Some(pipe);
             }
+            #[allow(clippy::let_unit_value)]
             #[cfg(not(feature = "daemon"))]
             let _ = pipe;
             restarted = true;
@@ -1419,6 +1420,7 @@ impl Desktops {
         // after a bounded wait: a screenshot waits for the window itself.
         match settle_browser(&display, &mut browser).await {
             Ok(()) => {
+                #[allow(clippy::let_unit_value)]
                 #[cfg(not(feature = "daemon"))]
                 let _ = browser_pipe;
                 guard.disarm();
@@ -1436,6 +1438,7 @@ impl Desktops {
                 })
             }
             Err(error) => {
+                #[allow(clippy::let_unit_value)]
                 #[cfg(not(feature = "daemon"))]
                 let _ = browser_pipe;
                 let mut children = vec![x_server, manager, browser];

@@ -3104,7 +3104,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn schema_sixty_two_source_is_refused_and_schema_sixty_three_rebuilds_when_public_links_missing()
+    async fn schema_sixty_two_and_sixty_three_sources_are_refused_and_schema_sixty_four_rebuilds_when_public_links_missing()
      {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
@@ -3129,99 +3129,39 @@ mod tests {
         store.close().await.unwrap();
 
         let db_path = dir.path().join("db").join(DATABASE_FILE);
-        let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
-            .await
-            .unwrap();
 
-        // 1. A schema 62 source is older than the supported source floor (63)
-        //    and must be refused.
-        for sql in [
-            "PRAGMA user_version = 62",
-            "UPDATE meta SET value = '62' WHERE key = 'min_reader_version'",
-        ] {
-            sqlx::query(sql).execute(&mut conn).await.unwrap();
+        // 1. Schema 62 and 63 sources are older than the supported source floor
+        //    (schema 64) and must be refused.
+        for (version, expected) in [(62_i64, "schema version 62"), (63_i64, "schema version 63")] {
+            let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
+                .await
+                .unwrap();
+            for sql in [
+                format!("PRAGMA user_version = {version}"),
+                format!("UPDATE meta SET value = '{version}' WHERE key = 'min_reader_version'"),
+            ] {
+                sqlx::query(sqlx::AssertSqlSafe(sql))
+                    .execute(&mut conn)
+                    .await
+                    .unwrap();
+            }
+            conn.close().await.unwrap();
+            let refused = match SourceSpace::load(dir.path(), None).await {
+                Ok(_) => panic!("a schema {version} source must be refused"),
+                Err(error) => error.to_string(),
+            };
+            assert!(refused.contains(expected), "unexpected refusal: {refused}");
         }
-        conn.close().await.unwrap();
-        let refused = match SourceSpace::load(dir.path(), None).await {
-            Ok(_) => panic!("a schema 62 source must be refused once the floor is 63"),
-            Err(error) => error.to_string(),
-        };
-        assert!(
-            refused.contains("schema version 62"),
-            "unexpected schema 62 refusal: {refused}"
-        );
 
-        // 2. An authentic N-2 schema 63 source (without the additive schema 64
-        //    p2p_peers table, schema 65 bot_template_links table, or
-        //    bots.starter_prompts_json column) loads cleanly without rebuilding.
-        let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
-            .await
-            .unwrap();
-        for sql in [
-            "DROP TABLE IF EXISTS p2p_peers",
-            "DROP TABLE IF EXISTS bot_template_links",
-            "ALTER TABLE bots DROP COLUMN starter_prompts_json",
-            "PRAGMA user_version = 63",
-            "UPDATE meta SET value = '63' WHERE key = 'min_reader_version'",
-        ] {
-            sqlx::query(sql).execute(&mut conn).await.unwrap();
-        }
-        conn.close().await.unwrap();
-
-        let source = SourceSpace::load(dir.path(), None)
-            .await
-            .expect("a certified N-2 schema 63 source loads");
-        assert_eq!(source.schema_version, 63);
-        assert!(
-            !source.rebuild_projections,
-            "certified N-2 schema 63 source copies directly without rebuild"
-        );
-        assert!(
-            source
-                .columns
-                .get("runs")
-                .is_some_and(|cols| cols.contains("finished_at")),
-            "v63 source keeps runs.finished_at"
-        );
-        assert!(
-            source.can_copy_v63(),
-            "a schema 63 source carries digest_watermarks"
-        );
-        assert!(
-            !source.can_copy_v64(),
-            "a schema 63 source predates p2p_peers"
-        );
-        assert!(
-            !source.can_copy_v65(),
-            "a schema 63 source predates bot_template_links"
-        );
-        assert!(!source.columns.contains_key("p2p_peers"));
-        assert!(!source.columns.contains_key("bot_template_links"));
-        assert!(
-            !source
-                .columns
-                .get("bots")
-                .is_some_and(|cols| cols.contains("starter_prompts_json")),
-            "a schema 63 source predates bots.starter_prompts_json"
-        );
-        let mut report = String::new();
-        source.render_source_only(&mut report);
-        assert!(
-            report.contains("p2p_peers: 0 -> -"),
-            "the dry run lists the optional schema 64 table: {report}"
-        );
-        assert!(
-            report.contains("bot_template_links: 0 -> -"),
-            "the dry run lists the optional schema 65 table: {report}"
-        );
-
-        // 2b. An N-1 schema 64 source without bot_template_links or
-        //     bots.starter_prompts_json also loads directly without rebuilding.
+        // 2. A certified N-2 schema 64 source (without the additive schema 65
+        //    bot_template_links table or bots.starter_prompts_json column)
+        //    loads cleanly without rebuilding; p2p_peers is part of schema 64.
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
             .unwrap();
         for sql in [
             "DROP TABLE IF EXISTS bot_template_links",
+            "ALTER TABLE bots DROP COLUMN starter_prompts_json",
             "PRAGMA user_version = 64",
             "UPDATE meta SET value = '64' WHERE key = 'min_reader_version'",
         ] {
@@ -3229,24 +3169,47 @@ mod tests {
         }
         conn.close().await.unwrap();
 
-        let baseline = SourceSpace::load(dir.path(), None)
+        let source = SourceSpace::load(dir.path(), None)
             .await
-            .expect("the schema 64 source without schema 65 objects loads");
-        assert_eq!(baseline.schema_version, 64);
+            .expect("a certified N-2 schema 64 source loads");
+        assert_eq!(source.schema_version, 64);
         assert!(
-            !baseline.rebuild_projections,
-            "schema 64 source copies directly without rebuild"
+            !source.rebuild_projections,
+            "certified N-2 schema 64 source copies directly without rebuild"
         );
-        assert!(baseline.can_copy_v63());
-        assert!(baseline.can_copy_v64());
-        assert!(!baseline.can_copy_v65());
-        assert!(!baseline.columns.contains_key("bot_template_links"));
         assert!(
-            !baseline
+            source
+                .columns
+                .get("runs")
+                .is_some_and(|cols| cols.contains("finished_at")),
+            "v64 source keeps runs.finished_at"
+        );
+        assert!(
+            source.can_copy_v63(),
+            "a schema 64 source carries digest_watermarks"
+        );
+        assert!(
+            source.can_copy_v64(),
+            "a schema 64 source carries p2p_peers"
+        );
+        assert!(
+            !source.can_copy_v65(),
+            "a schema 64 source predates bot_template_links"
+        );
+        assert!(source.columns.contains_key("p2p_peers"));
+        assert!(!source.columns.contains_key("bot_template_links"));
+        assert!(
+            !source
                 .columns
                 .get("bots")
                 .is_some_and(|cols| cols.contains("starter_prompts_json")),
-            "the missing bots.starter_prompts_json column is optional"
+            "a schema 64 source predates bots.starter_prompts_json"
+        );
+        let mut report = String::new();
+        source.render_source_only(&mut report);
+        assert!(
+            report.contains("bot_template_links: 0 -> -"),
+            "the dry run lists the optional schema 65 table: {report}"
         );
 
         // 3. A schema 64 source missing `page_public_links` triggers projection
@@ -3280,7 +3243,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_schema_sixty_three_source_without_newer_optional_tables_copies_directly() {
+    async fn a_schema_sixty_four_source_without_newer_optional_tables_copies_directly() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
         let store = neha_record_sql::store::Store::open(&home).await.unwrap();
@@ -3291,7 +3254,7 @@ mod tests {
         projected
             .append(neha_record_sql::store::AppendRequest::new(
                 Id::new(),
-                "v63-peers-optional".to_owned(),
+                "v64-peers-optional".to_owned(),
                 vec![neha::record::EventDraft::new(
                     neha::record::EventKind::UserJoined,
                     neha::record::Author::User(owner),
@@ -3303,20 +3266,18 @@ mod tests {
         drop(projected);
         store.close().await.unwrap();
 
-        // A stopped schema 63 Space predates the schema 64 p2p_peers table,
-        // the schema 65 bot_template_links table, and the schema 65
-        // bots.starter_prompts_json column: the target starts them empty and
-        // the certified markers still copy directly.
+        // A stopped schema 64 Space predates the schema 65 bot_template_links
+        // table and the schema 65 bots.starter_prompts_json column: the target
+        // starts them empty and the certified markers still copy directly.
         let db_path = dir.path().join("db").join(DATABASE_FILE);
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
             .unwrap();
         for sql in [
-            "DROP TABLE p2p_peers",
             "DROP TABLE bot_template_links",
             "ALTER TABLE bots DROP COLUMN starter_prompts_json",
-            "PRAGMA user_version = 63",
-            "UPDATE meta SET value = '63' WHERE key = 'min_reader_version'",
+            "PRAGMA user_version = 64",
+            "UPDATE meta SET value = '64' WHERE key = 'min_reader_version'",
         ] {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
@@ -3324,23 +3285,23 @@ mod tests {
 
         let source = SourceSpace::load(dir.path(), None)
             .await
-            .expect("a schema 63 source without newer optional objects loads");
-        assert_eq!(source.schema_version, 63);
+            .expect("a schema 64 source without newer optional objects loads");
+        assert_eq!(source.schema_version, 64);
         assert!(
             !source.rebuild_projections,
-            "the missing schema 64 table is treated as empty instead of forcing a rebuild"
+            "the missing schema 65 table is treated as empty instead of forcing a rebuild"
         );
         assert!(
-            !source.columns.contains_key("p2p_peers"),
-            "the absent table is not inspected"
+            source.columns.contains_key("p2p_peers"),
+            "schema 64 carries p2p_peers"
         );
         assert!(
             source.can_copy_v63(),
-            "a schema 63 source still carries digest_watermarks"
+            "a schema 64 source still carries digest_watermarks"
         );
         assert!(
-            !source.can_copy_v64(),
-            "a source that predates schema 64 has no P2P peers to copy"
+            source.can_copy_v64(),
+            "a schema 64 source carries P2P peers"
         );
         assert!(
             !source.can_copy_v65(),
@@ -3355,10 +3316,6 @@ mod tests {
         );
         let mut report = String::new();
         source.render_source_only(&mut report);
-        assert!(
-            report.contains("p2p_peers: 0 -> -"),
-            "the dry run lists the optional table: {report}"
-        );
         assert!(
             report.contains("bot_template_links: 0 -> -"),
             "the dry run lists the optional table: {report}"

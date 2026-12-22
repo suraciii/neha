@@ -793,6 +793,20 @@ pub struct SpaceSession {
     pub host_session_id: Id,
 }
 
+/// One live Space credential resolved with its Host Session and Account.
+///
+/// This is the single JOIN resolution [`HostStore::resolve_space_session_full`]
+/// returns: every liveness condition (Space active and undeleted, Membership
+/// present, Host Session live, Account active) is part of the same query, so
+/// callers never assemble a partial answer from separate reads.
+#[derive(Clone, Debug)]
+pub struct ResolvedSpaceSession {
+    /// The live Host Account the credential signs in.
+    pub account: HostAccount,
+    /// The live Host Session that admitted the Space credential.
+    pub session: HostSession,
+}
+
 /// The Sessions and derived Space credentials one revocation transaction closed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionRevocation {
@@ -977,6 +991,9 @@ pub struct HostStore {
     schema_version: i64,
     /// Bounded in-memory memo of recent Host Session touches.
     touch_cache: std::sync::Mutex<sessions::TouchCache>,
+    /// Read transactions opened since the last reset, for query-count tests.
+    #[cfg(any(test, feature = "test-support"))]
+    read_count: std::sync::atomic::AtomicUsize,
 }
 
 /// Verifies the Host schema baseline version bounds before opening a store.
@@ -1047,11 +1064,27 @@ impl HostStore {
     }
 
     pub async fn begin_read(&self) -> Result<DbRead, HostError> {
+        #[cfg(any(test, feature = "test-support"))]
+        self.read_count
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         match &self.pool {
             StorePool::Sqlite(pool) => Ok(DbRead::acquire_sqlite(pool).await?),
             #[cfg(feature = "postgres")]
             StorePool::Postgres { pool, .. } => Ok(DbRead::acquire_postgres(pool).await?),
         }
+    }
+
+    /// Resets the read-transaction counter used by query-count tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn reset_read_count_for_test(&self) {
+        self.read_count
+            .store(0, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Returns the read transactions opened since the last reset.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn read_count_for_test(&self) -> usize {
+        self.read_count.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub(super) async fn begin_repeatable_read(&self) -> Result<DbTx, HostError> {
@@ -1111,6 +1144,8 @@ impl HostStore {
             subject_key: RwLock::new(None),
             schema_version,
             touch_cache: std::sync::Mutex::new(sessions::TouchCache::default()),
+            #[cfg(any(test, feature = "test-support"))]
+            read_count: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -1161,6 +1196,8 @@ impl HostStore {
             subject_key: RwLock::new(None),
             schema_version: SCHEMA_VERSION,
             touch_cache: std::sync::Mutex::new(sessions::TouchCache::default()),
+            #[cfg(any(test, feature = "test-support"))]
+            read_count: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -1177,6 +1214,8 @@ impl HostStore {
             subject_key: RwLock::new(None),
             schema_version,
             touch_cache: std::sync::Mutex::new(sessions::TouchCache::default()),
+            #[cfg(any(test, feature = "test-support"))]
+            read_count: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 

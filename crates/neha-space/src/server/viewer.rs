@@ -1500,14 +1500,19 @@ impl ViewerSession {
     }
 }
 
-/// Reads whether the Session still exists without extending it.
+/// Reads whether the Session still exists, reusing the bounded positive
+/// liveness cache on the high-frequency pointer path.
+///
+/// Every revocation evicts the matching entry immediately, and the watch loop
+/// also closes on the revocation broadcast and the periodic uncached check, so
+/// a cached hit never extends a removed Session's watch.
 async fn viewer_session_alive(
     server: &SpaceServer,
     account: Id,
     login: &crate::identity::Session,
 ) -> bool {
     server
-        .session_exists_with_source(account, login)
+        .session_is_live_cached(account, login)
         .await
         .unwrap_or(false)
 }

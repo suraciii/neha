@@ -338,12 +338,16 @@ async fn handle_socket(
     let wants_computer_changes = capabilities.contains(COMPUTER_CHANGES_CAPABILITY);
     let mut background_changes = server.links.background_changes();
     let wants_background_changes = capabilities.contains(BACKGROUND_PROCESSES_CAPABILITY);
-    let (out, mut pending) = mpsc::channel::<ServerFrame>(128);
+    let (out, mut pending) = mpsc::channel::<OutboundFrame>(128);
     let close_server = Arc::clone(&server);
     let writer = tokio::spawn(async move {
         while let Some(frame) = pending.recv().await {
-            let Ok(text) = serde_json::to_string(&frame) else {
-                break;
+            let text: Arc<str> = match frame {
+                OutboundFrame::Encoded(text) => text,
+                OutboundFrame::Frame(frame) => match serde_json::to_string(&frame) {
+                    Ok(text) => Arc::from(text),
+                    Err(_) => break,
+                },
             };
             if text.len() > MAX_FRAME_BYTES {
                 let notice = ServerFrame::ProtocolError {
@@ -356,7 +360,11 @@ async fn handle_socket(
                 }
                 break;
             }
-            if sink.send(Message::Text(text.into())).await.is_err() {
+            if sink
+                .send(Message::Text(text.as_ref().into()))
+                .await
+                .is_err()
+            {
                 break;
             }
         }
@@ -772,8 +780,20 @@ async fn send_raw(socket: &mut WebSocket, frame: ServerFrame) -> Result<(), ()> 
         .map_err(|_| ())
 }
 
-async fn send(out: &mpsc::Sender<ServerFrame>, frame: ServerFrame) -> Result<(), ()> {
-    out.send(frame).await.map_err(|_| ())
+/// One frame queued for the socket writer.
+///
+/// `Encoded` frames were serialized once by the producer, so the writer sends
+/// them without a second serialization. Only frames whose bytes are not
+/// viewer-specific may be encoded this way; a per-viewer projection always
+/// serializes its own frame.
+#[derive(Clone, Debug)]
+pub(super) enum OutboundFrame {
+    Encoded(Arc<str>),
+    Frame(ServerFrame),
+}
+
+async fn send(out: &mpsc::Sender<OutboundFrame>, frame: ServerFrame) -> Result<(), ()> {
+    out.send(OutboundFrame::Frame(frame)).await.map_err(|_| ())
 }
 
 /// Whether one connection must re-read after a background-process change.

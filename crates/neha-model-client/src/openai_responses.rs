@@ -11,9 +11,9 @@ use serde_json::Value;
 
 use super::{
     ChatReply, ChatRequest, ChatRole, ChatToolCall, ModelClient, ModelError, ProviderProtocol,
-    Reasoning, ReasoningCapture, Usage, carries_tool_round, image_data_url, protocol_wire,
-    provider_error, refuses_parameter, rejects_named_field, rejects_parameter, rejects_tool_choice,
-    says_input_too_long, send_response,
+    Reasoning, ReasoningCapture, Usage, carries_tool_round, image_data_url, present_option,
+    protocol_wire, provider_error, refuses_parameter, rejects_named_field, rejects_parameter,
+    rejects_tool_choice, says_input_too_long, send_response,
 };
 
 pub(super) async fn openai_responses(
@@ -410,6 +410,78 @@ fn responses_continuation(request: &ChatRequest<'_>) -> Option<Vec<Value>> {
         .cloned()
 }
 
+/// One OpenAI Responses stream event, decoded without an intermediate JSON tree
+/// per token.
+///
+/// Every field is optional because the stream carries many event kinds; the
+/// reducer below decides what each kind requires. Unknown fields are skipped
+/// without allocating, and unknown event kinds fall through to an empty arm.
+#[derive(Deserialize, Default)]
+struct ResponsesStreamEvent {
+    #[serde(rename = "type", default)]
+    kind: Option<String>,
+    #[serde(default)]
+    delta: Option<String>,
+    #[serde(default)]
+    item_id: Option<String>,
+    #[serde(default)]
+    item: Option<Value>,
+    /// `None` means the field was absent; `Some(None)` means it was `null`.
+    #[serde(default, deserialize_with = "present_option")]
+    response: Option<Option<Value>>,
+}
+
+/// Returns whether `kind` names an OpenAI Responses stream event this adapter
+/// reads.
+fn is_known_responses_event(kind: &str) -> bool {
+    matches!(
+        kind,
+        "response.output_text.delta"
+            | "response.function_call_arguments.delta"
+            | "response.output_item.done"
+            | "response.completed"
+            | "response.incomplete"
+            | "response.failed"
+            | "error"
+    )
+}
+
+/// Classifies one failed OpenAI Responses event payload.
+///
+/// Failure payloads keep the payload-level classification the shared helpers
+/// read: an over-long input is the context limit, a `response.usage` beside
+/// the failure is kept, and the Provider's own retryability decides whether
+/// the attempt is retried.
+fn responses_stream_error(
+    value: &Value,
+    data: &str,
+    usage: Usage,
+    reported_cost_micro_usd: Option<u64>,
+) -> ModelError {
+    let message = provider_error(value, data);
+    // A failed response whose own error fields name an over-long input is the
+    // context limit, not a Provider fault.
+    if says_input_too_long(value) {
+        return ModelError::ContextTooLarge;
+    }
+    let (usage, reported_cost_micro_usd) = value
+        .pointer("/response/usage")
+        .and_then(|reported| serde_json::from_value::<ResponsesUsage>(reported.clone()).ok())
+        .map_or((usage, reported_cost_micro_usd), |parsed| {
+            let cost = parsed
+                .cost
+                .and_then(neha::usage::usd_f64_to_micro_usd)
+                .or(reported_cost_micro_usd);
+            (parsed.normalize(), cost)
+        });
+    ModelError::ProviderStream {
+        message,
+        usage,
+        reported_cost_micro_usd,
+        retryable: responses_error_retryable(value),
+    }
+}
+
 /// Reads one OpenAI Responses stream into the shared reply vocabulary.
 async fn read_responses_stream(
     response: reqwest::Response,
@@ -429,53 +501,82 @@ async fn read_responses_stream(
     while let Some(event) = events.next().await {
         let event = event.map_err(super::stream_transport_error)?;
         let data = event.data.trim();
+        let sse_event = event.event.as_str();
         if data.is_empty() {
             continue;
         }
         if data == "[DONE]" {
             break;
         }
-        let value: Value = serde_json::from_str(data).map_err(|_| ModelError::Protocol {
-            usage,
-            reported_cost_micro_usd,
-        })?;
-        let kind = value
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or(event.event.as_str());
+        let event = match serde_json::from_str::<ResponsesStreamEvent>(data) {
+            Ok(event) => event,
+            Err(_) => {
+                // A payload whose JSON has no string `type` still dispatches by
+                // its SSE event name; anything else that fails typed decoding
+                // is a malformed known event (or an unknown kind to ignore).
+                let value: Value =
+                    serde_json::from_str(data).map_err(|_| ModelError::Protocol {
+                        usage,
+                        reported_cost_micro_usd,
+                    })?;
+                let declared = value.get("type").and_then(Value::as_str).map(str::to_owned);
+                let kind = declared.as_deref().unwrap_or(sse_event);
+                if matches!(kind, "response.failed" | "error") {
+                    return Err(responses_stream_error(
+                        &value,
+                        data,
+                        usage,
+                        reported_cost_micro_usd,
+                    ));
+                }
+                if !is_known_responses_event(kind) {
+                    continue;
+                }
+                if declared.is_some() {
+                    return Err(ModelError::Protocol {
+                        usage,
+                        reported_cost_micro_usd,
+                    });
+                }
+                let mut value = value;
+                if let Value::Object(object) = &mut value {
+                    object.insert("type".to_owned(), Value::String(kind.to_owned()));
+                }
+                serde_json::from_value::<ResponsesStreamEvent>(value).map_err(|_| {
+                    ModelError::Protocol {
+                        usage,
+                        reported_cost_micro_usd,
+                    }
+                })?
+            }
+        };
+        let kind = event.kind.as_deref().unwrap_or(sse_event);
         match kind {
             "response.output_text.delta" => {
-                if let Some(delta) = value.get("delta").and_then(Value::as_str) {
-                    text.push_str(delta);
-                    request.emit_text_delta(delta);
+                if let Some(delta) = event.delta {
+                    text.push_str(&delta);
+                    request.emit_text_delta(&delta);
                 }
             }
             "response.function_call_arguments.delta" => {
-                if let (Some(item_id), Some(delta)) = (
-                    value.get("item_id").and_then(Value::as_str),
-                    value.get("delta").and_then(Value::as_str),
-                ) {
-                    arguments
-                        .entry(item_id.to_owned())
-                        .or_default()
-                        .push_str(delta);
+                if let (Some(item_id), Some(delta)) = (event.item_id, event.delta) {
+                    arguments.entry(item_id).or_default().push_str(&delta);
                 }
             }
             "response.output_item.done" => {
-                if let Some(item) = value.get("item")
-                    && !item.is_null()
-                {
-                    items.push(item.clone());
+                if let Some(item) = event.item {
+                    items.push(item);
                 }
             }
             "response.completed" | "response.incomplete" => {
                 completed = true;
-                let Some(report) = value.get("response") else {
+                let Some(response) = event.response else {
                     return Err(ModelError::Protocol {
                         usage,
                         reported_cost_micro_usd,
                     });
                 };
+                let report = response.unwrap_or(Value::Null);
                 if let Some(reported) = report.get("usage") {
                     let parsed = serde_json::from_value::<ResponsesUsage>(reported.clone())
                         .map_err(|_| ModelError::Protocol {
@@ -498,30 +599,19 @@ async fn read_responses_stream(
                 }
             }
             "response.failed" | "error" => {
-                let message = provider_error(&value, data);
-                // A failed response whose own error fields name an over-long
-                // input is the context limit, not a Provider fault.
-                if says_input_too_long(&value) {
-                    return Err(ModelError::ContextTooLarge);
-                }
-                let (usage, reported_cost_micro_usd) = value
-                    .pointer("/response/usage")
-                    .and_then(|reported| {
-                        serde_json::from_value::<ResponsesUsage>(reported.clone()).ok()
-                    })
-                    .map_or((usage, reported_cost_micro_usd), |parsed| {
-                        let cost = parsed
-                            .cost
-                            .and_then(neha::usage::usd_f64_to_micro_usd)
-                            .or(reported_cost_micro_usd);
-                        (parsed.normalize(), cost)
-                    });
-                return Err(ModelError::ProviderStream {
-                    message,
+                // Failure payloads are rare terminal events; classify them
+                // through the same helpers every other protocol path uses.
+                let value: Value =
+                    serde_json::from_str(data).map_err(|_| ModelError::Protocol {
+                        usage,
+                        reported_cost_micro_usd,
+                    })?;
+                return Err(responses_stream_error(
+                    &value,
+                    data,
                     usage,
                     reported_cost_micro_usd,
-                    retryable: responses_error_retryable(&value),
-                });
+                ));
             }
             _ => {}
         }

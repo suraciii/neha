@@ -1356,3 +1356,39 @@ async fn a_sink_hears_the_output_text_deltas_and_nothing_else() {
     );
     task.abort();
 }
+
+#[tokio::test]
+async fn responses_typed_stream_ignores_unknown_events_and_dispatches_by_sse_name() {
+    // A payload without a JSON `type` still dispatches by its SSE event name;
+    // unknown events, including one whose `delta` is not a string, are ignored.
+    let body = concat!(
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hel\"}\n\n",
+        "event: response.output_text.delta\ndata: {\"delta\":\"lo\"}\n\n",
+        "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r1\"}}\n\n",
+        "data: {\"type\":\"response.future.event\",\"delta\":{\"unexpected\":true}}\n\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":3,\"output_tokens\":1}}}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let app = sse_reply(
+        Router::new(),
+        ProviderProtocol::OpenAiResponses,
+        body.to_owned(),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let reply = client.chat(responses_request(&base)).await.unwrap();
+
+    assert_eq!(reply.text, "Hello");
+    assert_eq!(
+        reply.usage,
+        Usage {
+            uncached_input: 3,
+            cache_read: 0,
+            cache_write: 0,
+            output: 1,
+            reasoning: 0,
+        }
+    );
+    task.abort();
+}

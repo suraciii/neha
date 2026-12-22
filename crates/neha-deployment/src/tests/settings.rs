@@ -86,7 +86,7 @@ async fn open_runtime(fixture: &Fixture, space_id: Id) -> Arc<crate::runtime::Sp
         ._running
         .hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&space_id)
         .cloned()
@@ -1169,7 +1169,7 @@ async fn offline_invitation_create_and_revoke_each_emit_a_refresh_when_the_space
             ._running
             .hosting
             .spaces
-            .lock()
+            .write()
             .await
             .remove(&space_key),
     );
@@ -1210,7 +1210,7 @@ async fn offline_invitation_create_and_revoke_each_emit_a_refresh_when_the_space
             ._running
             .hosting
             .spaces
-            .lock()
+            .write()
             .await
             .remove(&space_key),
     );
@@ -1760,7 +1760,7 @@ mod remote_refresh_tests {
             .running
             .hosting
             .spaces
-            .lock()
+            .read()
             .await
             .get(&space_key)
             .cloned()
@@ -1823,7 +1823,7 @@ mod remote_refresh_tests {
                 .running
                 .hosting
                 .spaces
-                .lock()
+                .read()
                 .await
                 .contains_key(&space_key)
         );

@@ -72,7 +72,7 @@ fn check_session() -> io::Result<()> {
     Err(io::Error::other("the screen is locked or unavailable"))
 }
 
-pub(super) fn capture() -> io::Result<crate::Picture> {
+pub(super) fn capture() -> io::Result<crate::picture::CapturedPicture> {
     check_session()?;
     // CGMainDisplayID takes no arguments; SCDisplay uses the same display ID.
     let main = unsafe { CGMainDisplayID() };
@@ -97,12 +97,11 @@ pub(super) fn capture() -> io::Result<crate::Picture> {
         .with_height(height);
     let image = SCScreenshotManager::capture_image(&filter, &config).map_err(io::Error::other)?;
     check_session()?;
-    let rgb: Vec<u8> = image
-        .rgba_data()
-        .map_err(io::Error::other)?
-        .chunks_exact(4)
-        .flat_map(|p| [p[0], p[1], p[2]])
-        .collect();
-    crate::picture::encode_picture(&rgb, image.width() as u32, image.height() as u32)
-        .map_err(io::Error::other)
+    let (width, height) = (image.width() as u32, image.height() as u32);
+    let rgba = image.rgba_data().map_err(io::Error::other)?;
+    let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
+    for pixel in rgba.chunks_exact(4) {
+        rgb.extend_from_slice(&[pixel[0], pixel[1], pixel[2]]);
+    }
+    crate::picture::encode_captured(rgb, width, height).map_err(io::Error::other)
 }

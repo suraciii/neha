@@ -399,10 +399,66 @@ async fn served_index(ui: &Path) -> Option<PathBuf> {
 
 impl SpaceServer {
     /// Reads the build identity in the client entry point currently served.
+    ///
+    /// The resolved entry path and parsed identity are cached until the file's
+    /// mtime or length changes, so the WS Hello path does not canonicalize the
+    /// UI root twice and read `index.html` on every request.
     pub(crate) async fn client_release(&self) -> Option<String> {
-        let index = served_index(self.ui.as_deref()?).await?;
-        let html = tokio::fs::read_to_string(index).await.ok()?;
-        release_from_html(&html)
+        let ui = self.ui.as_deref()?;
+        let mut cache = self.client_release_cache.lock().await;
+        cache.read(ui).await
+    }
+}
+
+/// Caches the served entry point's build identity by mtime and length.
+#[derive(Default)]
+pub(super) struct ClientReleaseCache {
+    entry: Option<ClientReleaseEntry>,
+}
+
+struct ClientReleaseEntry {
+    index: PathBuf,
+    modified: Option<std::time::SystemTime>,
+    len: u64,
+    release: Option<String>,
+}
+
+impl ClientReleaseCache {
+    /// Reads the current entry point's build identity, reusing the cached
+    /// answer while the resolved file still has the same mtime and length.
+    pub(super) async fn read(&mut self, ui: &Path) -> Option<String> {
+        if let Some(entry) = &self.entry
+            && let Ok(metadata) = tokio::fs::metadata(&entry.index).await
+            && metadata.is_file()
+            && metadata.modified().ok() == entry.modified
+            && metadata.len() == entry.len
+        {
+            return entry.release.clone();
+        }
+        let Some(index) = served_index(ui).await else {
+            self.entry = None;
+            return None;
+        };
+        let Ok(metadata) = tokio::fs::metadata(&index).await else {
+            self.entry = None;
+            return None;
+        };
+        if !metadata.is_file() {
+            self.entry = None;
+            return None;
+        }
+        let Ok(html) = tokio::fs::read_to_string(&index).await else {
+            self.entry = None;
+            return None;
+        };
+        let release = release_from_html(&html);
+        self.entry = Some(ClientReleaseEntry {
+            index,
+            modified: metadata.modified().ok(),
+            len: metadata.len(),
+            release: release.clone(),
+        });
+        release
     }
 }
 
@@ -600,7 +656,7 @@ pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{pwa_named_manifest, pwa_titled_html, release_from_html};
+    use super::{ClientReleaseCache, pwa_named_manifest, pwa_titled_html, release_from_html};
 
     #[test]
     fn pwa_titled_html_replaces_only_the_title_meta_and_title() {
@@ -702,6 +758,40 @@ mod tests {
         assert_eq!(
             release_from_html(r##"<meta name="theme-color" content="#ffffff">"##),
             None
+        );
+    }
+
+    #[tokio::test]
+    async fn client_release_cache_refreshes_when_the_entry_point_changes() {
+        let ui = tempfile::tempdir().unwrap();
+        let index = ui.path().join("index.html");
+        std::fs::write(
+            &index,
+            r#"<!doctype html><meta name="neha-build" content="build-one">"#,
+        )
+        .unwrap();
+        let mut cache = ClientReleaseCache::default();
+        assert_eq!(cache.read(ui.path()).await.as_deref(), Some("build-one"));
+        assert_eq!(
+            cache.read(ui.path()).await.as_deref(),
+            Some("build-one"),
+            "an unchanged entry point keeps the cached identity"
+        );
+        std::fs::write(
+            &index,
+            r#"<!doctype html><meta name="neha-build" content="build-two-longer">"#,
+        )
+        .unwrap();
+        assert_eq!(
+            cache.read(ui.path()).await.as_deref(),
+            Some("build-two-longer"),
+            "a changed entry point refreshes the cached identity"
+        );
+        std::fs::remove_file(&index).unwrap();
+        assert_eq!(
+            cache.read(ui.path()).await,
+            None,
+            "a missing entry point clears the cache"
         );
     }
 

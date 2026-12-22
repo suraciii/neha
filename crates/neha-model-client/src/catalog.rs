@@ -170,12 +170,12 @@ impl CatalogStore {
     ///
     /// The parsed catalog is kept in memory, so later calls are cheap.
     pub async fn catalog(&self) -> Result<Arc<Catalog>, CatalogError> {
-        Ok(self.current().catalog.clone())
+        Ok(self.current().await.catalog.clone())
     }
 
     /// Returns the cache state and how many Providers and Models the catalog has.
     pub async fn status(&self) -> Result<CatalogStatus, CatalogError> {
-        Ok(self.status_now())
+        Ok(self.status_now().await)
     }
 
     /// Returns how many hours the cache stays fresh; 0 disables background refresh.
@@ -201,7 +201,7 @@ impl CatalogStore {
 
     async fn refresh_inner(&self) -> Result<CatalogRefresh, CatalogError> {
         let _fetching = self.fetching.lock().await;
-        let loaded = self.current();
+        let loaded = self.current().await;
         let known_etag = loaded
             .cache
             .as_ref()
@@ -238,7 +238,7 @@ impl CatalogStore {
         })?;
         let status = response.status();
         if status == StatusCode::NOT_MODIFIED {
-            return self.confirm(loaded);
+            return self.confirm(loaded).await;
         }
         if !status.is_success() {
             return Err(CatalogError::Invalid {
@@ -270,14 +270,14 @@ impl CatalogStore {
             checked_at: now,
             source: self.config.url.clone(),
         };
-        self.write_cache(&catalog, &metadata)?;
+        self.write_cache(&catalog, &metadata).await?;
         self.remember(Loaded {
             catalog: Arc::new(catalog),
             cache: Some(metadata),
         });
 
         Ok(CatalogRefresh {
-            status: self.status_now(),
+            status: self.status_now().await,
             changed: true,
         })
     }
@@ -294,7 +294,7 @@ impl CatalogStore {
             if !path.is_file() {
                 return;
             }
-            let loaded = self.current();
+            let loaded = self.current().await;
             let Some(metadata) = loaded.cache.as_ref() else {
                 return;
             };
@@ -314,7 +314,7 @@ impl CatalogStore {
     }
 
     /// Handles a 304 answer: the cached catalog is still current.
-    fn confirm(&self, loaded: Arc<Loaded>) -> Result<CatalogRefresh, CatalogError> {
+    async fn confirm(&self, loaded: Arc<Loaded>) -> Result<CatalogRefresh, CatalogError> {
         let Some(metadata) = loaded.cache.as_ref() else {
             return Err(CatalogError::Invalid {
                 url: self.config.url.clone(),
@@ -326,21 +326,21 @@ impl CatalogStore {
             checked_at: unix_now(),
             ..metadata.clone()
         };
-        self.write_cache(&loaded.catalog, &metadata)?;
+        self.write_cache(&loaded.catalog, &metadata).await?;
         self.remember(Loaded {
             catalog: loaded.catalog.clone(),
             cache: Some(metadata),
         });
 
         Ok(CatalogRefresh {
-            status: self.status_now(),
+            status: self.status_now().await,
             changed: false,
         })
     }
 
     /// Returns the cache state without fetching anything.
-    fn status_now(&self) -> CatalogStatus {
-        let loaded = self.current();
+    async fn status_now(&self) -> CatalogStatus {
+        let loaded = self.current().await;
         let now = unix_now();
         let (source, builtin, etag, fetched_at, checked_at, stale) = match &loaded.cache {
             Some(metadata) => (
@@ -377,11 +377,11 @@ impl CatalogStore {
     }
 
     /// Returns the loaded catalog, reading the cache or the seed once.
-    fn current(&self) -> Arc<Loaded> {
+    async fn current(&self) -> Arc<Loaded> {
         if let Some(loaded) = self.memory() {
             return loaded;
         }
-        let loaded = Arc::new(self.load());
+        let loaded = Arc::new(self.load().await);
         let mut memory = self.loaded.lock().unwrap_or_else(|poisoned| {
             // The catalog lock holds no value that a panic could corrupt.
             poisoned.into_inner()
@@ -406,8 +406,12 @@ impl CatalogStore {
     }
 
     /// Reads the cache; anything unusable falls back to the seed.
-    fn load(&self) -> Loaded {
-        match self.read_cache() {
+    ///
+    /// The file read, seed decompression, and JSON parsing all run on a
+    /// blocking worker so they never hold a Tokio worker thread.
+    async fn load(&self) -> Loaded {
+        let cache = self.cache.clone();
+        match tokio::task::spawn_blocking(move || match read_cache(&cache) {
             Some((catalog, metadata)) => Loaded {
                 catalog: Arc::new(catalog),
                 cache: Some(metadata),
@@ -416,42 +420,27 @@ impl CatalogStore {
                 catalog: seed(),
                 cache: None,
             },
+        })
+        .await
+        {
+            Ok(loaded) => loaded,
+            Err(error) => std::panic::resume_unwind(error.into_panic()),
         }
-    }
-
-    /// Returns the cached catalog and its metadata when the cache is usable.
-    fn read_cache(&self) -> Option<(Catalog, CacheMetadata)> {
-        let bytes = std::fs::read(self.cache.path()?).ok()?;
-        let envelope: CacheEnvelope = serde_json::from_slice(&bytes).ok()?;
-        if envelope.version != CACHE_VERSION {
-            return None;
-        }
-        if envelope.catalog.providers.is_empty() || envelope.catalog.model_count() == 0 {
-            return None;
-        }
-
-        Some((
-            envelope.catalog,
-            CacheMetadata {
-                etag: envelope.etag,
-                fetched_at: envelope.fetched_at,
-                checked_at: envelope.checked_at,
-                source: envelope.source,
-            },
-        ))
     }
 
     /// Writes the cache atomically through a temporary file in the same directory.
-    fn write_cache(&self, catalog: &Catalog, metadata: &CacheMetadata) -> Result<(), CatalogError> {
+    ///
+    /// Serialization and the filesystem write run on a blocking worker so the
+    /// Tokio worker is never held for disk I/O.
+    async fn write_cache(
+        &self,
+        catalog: &Catalog,
+        metadata: &CacheMetadata,
+    ) -> Result<(), CatalogError> {
         let Some(path) = self.cache.path() else {
             return Ok(());
         };
-        let directory = path.parent().unwrap_or(path).to_path_buf();
-        std::fs::create_dir_all(&directory).map_err(|error| CatalogError::Cache {
-            path: directory.clone(),
-            message: error.to_string(),
-        })?;
-
+        let path = path.to_path_buf();
         let envelope = CacheEnvelope {
             version: CACHE_VERSION,
             etag: metadata.etag.clone(),
@@ -460,23 +449,62 @@ impl CatalogStore {
             source: metadata.source.clone(),
             catalog: catalog.clone(),
         };
-        let bytes = serde_json::to_vec(&envelope).map_err(|error| CatalogError::Cache {
+        match tokio::task::spawn_blocking(move || write_cache_file(&path, &envelope)).await {
+            Ok(result) => result,
+            Err(error) => std::panic::resume_unwind(error.into_panic()),
+        }
+    }
+}
+
+/// Returns the cached catalog and its metadata when the cache is usable.
+///
+/// Runs on a blocking worker: the file read and JSON parse are blocking work.
+fn read_cache(cache: &CatalogCache) -> Option<(Catalog, CacheMetadata)> {
+    let bytes = std::fs::read(cache.path()?).ok()?;
+    let envelope: CacheEnvelope = serde_json::from_slice(&bytes).ok()?;
+    if envelope.version != CACHE_VERSION {
+        return None;
+    }
+    if envelope.catalog.providers.is_empty() || envelope.catalog.model_count() == 0 {
+        return None;
+    }
+
+    Some((
+        envelope.catalog,
+        CacheMetadata {
+            etag: envelope.etag,
+            fetched_at: envelope.fetched_at,
+            checked_at: envelope.checked_at,
+            source: envelope.source,
+        },
+    ))
+}
+
+/// Writes one cache envelope to `path` atomically through a sibling temporary file.
+///
+/// Runs on a blocking worker: it serializes the catalog and writes the file.
+fn write_cache_file(path: &Path, envelope: &CacheEnvelope) -> Result<(), CatalogError> {
+    let directory = path.parent().unwrap_or(path);
+    std::fs::create_dir_all(directory).map_err(|error| CatalogError::Cache {
+        path: directory.to_path_buf(),
+        message: error.to_string(),
+    })?;
+    let bytes = serde_json::to_vec(envelope).map_err(|error| CatalogError::Cache {
+        path: path.to_path_buf(),
+        message: error.to_string(),
+    })?;
+    let temporary = path.with_file_name(format!("{CACHE_FILE}.tmp"));
+    if let Err(error) =
+        std::fs::write(&temporary, &bytes).and_then(|()| std::fs::rename(&temporary, path))
+    {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(CatalogError::Cache {
             path: path.to_path_buf(),
             message: error.to_string(),
-        })?;
-        let temporary = path.with_file_name(format!("{CACHE_FILE}.tmp"));
-        if let Err(error) =
-            std::fs::write(&temporary, &bytes).and_then(|()| std::fs::rename(&temporary, path))
-        {
-            let _ = std::fs::remove_file(&temporary);
-            return Err(CatalogError::Cache {
-                path: path.to_path_buf(),
-                message: error.to_string(),
-            });
-        }
-
-        Ok(())
+        });
     }
+
+    Ok(())
 }
 
 /// Builds the catalog pool with the standalone refresh policy.

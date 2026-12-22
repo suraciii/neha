@@ -811,7 +811,7 @@ impl Hosting {
                 // this Pod still has the Space open. A failure propagates so the
                 // retry does not mark the Account cleanup complete.
                 self.disable_user_channels(space_id, *account_id).await?;
-                if !self.placement.is_cluster() && self.spaces.lock().await.get(&space_id).is_none()
+                if !self.placement.is_cluster() && self.spaces.read().await.get(&space_id).is_none()
                 {
                     return Ok(StatusCode::NO_CONTENT);
                 }
@@ -829,7 +829,7 @@ impl Hosting {
                 stop_work,
                 ..
             } => {
-                let runtime = self.spaces.lock().await.get(&space_id).cloned();
+                let runtime = self.spaces.read().await.get(&space_id).cloned();
                 if let Some(runtime) = runtime {
                     runtime.server.end_delegated_session(*session_id).await;
                     if *stop_work {
@@ -849,7 +849,7 @@ impl Hosting {
                 Ok(StatusCode::NO_CONTENT)
             }
             ControlRequest::ComputePolicyChanged { .. } => {
-                let runtime = self.spaces.lock().await.get(&space_id).cloned();
+                let runtime = self.spaces.read().await.get(&space_id).cloned();
                 if let Some(runtime) = runtime {
                     runtime.notify_compute_policy_changed();
                 }
@@ -860,7 +860,7 @@ impl Hosting {
 
     async fn local_runtime(&self, space_id: Id) -> Result<Arc<SpaceRuntime>, HostingError> {
         self.spaces
-            .lock()
+            .read()
             .await
             .get(&space_id)
             .cloned()
@@ -893,7 +893,7 @@ impl Hosting {
             return;
         }
         if !self.placement.is_cluster() {
-            let spaces = self.spaces.lock().await;
+            let spaces = self.spaces.read().await;
             for space_id in space_ids {
                 if let Some(runtime) = spaces.get(space_id) {
                     runtime.notify_compute_policy_changed();
@@ -902,7 +902,7 @@ impl Hosting {
             return;
         }
         let remote: Vec<Id> = {
-            let spaces = self.spaces.lock().await;
+            let spaces = self.spaces.read().await;
             let mut remote = Vec::new();
             for &space_id in space_ids {
                 if let Some(runtime) = spaces.get(&space_id) {

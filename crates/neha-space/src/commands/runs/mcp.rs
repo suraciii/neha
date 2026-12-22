@@ -189,6 +189,7 @@ impl RedactingRuntime<'_> {
                     return ActionResult::failed("the MCP server is not connected");
                 };
                 let first = open_http_call(
+                    self.run,
                     url,
                     credential.token(),
                     &server.headers,
@@ -197,7 +198,7 @@ impl RedactingRuntime<'_> {
                     arguments,
                 )
                 .await;
-                let (client, answer) = match first {
+                let (answer, client) = match first {
                     Ok(result) => result,
                     // A token the server refused before its recorded expiry may
                     // be revoked: refresh once and retry the call once.
@@ -217,6 +218,7 @@ impl RedactingRuntime<'_> {
                             }
                         };
                         match open_http_call(
+                            self.run,
                             url,
                             credential.token(),
                             &server.headers,
@@ -764,23 +766,34 @@ fn stored_credential_error(error: crate::secrets::SecretsError) -> McpCredential
     }
 }
 
-/// Opens one HTTP MCP client and calls one tool with a credential.
+/// Opens or reuses one Run's HTTP MCP session and calls one tool through it.
 ///
-/// The helper exists for the one retry a refused credential gets: the second
-/// attempt opens a fresh client with the renewed token rather than reusing the
-/// spent one.
+/// The session is cached per Run and server identity (URL, credential digest,
+/// headers), so consecutive calls in one Run reuse the handshake and the
+/// transport pool. A refresh after a 401 names a different credential digest
+/// and therefore opens a fresh session with the renewed token; a server that
+/// forgot the cached session is re-handshaken transparently on the 404 retry.
+#[allow(clippy::too_many_arguments)]
 async fn open_http_call(
+    run: Id,
     url: &str,
     credential: Option<&str>,
     headers: &std::collections::BTreeMap<String, String>,
     security: crate::config::SecurityPolicy,
     identity: &str,
     arguments: &Value,
-) -> Result<(crate::mcp::McpClient, crate::mcp::McpAnswer), crate::mcp::McpError> {
-    let mut client = crate::mcp::McpClient::new(url, credential, security)?.with_headers(headers);
+) -> Result<
+    (
+        crate::mcp::McpAnswer,
+        tokio::sync::OwnedMutexGuard<crate::mcp::McpClient>,
+    ),
+    crate::mcp::McpError,
+> {
+    let session = crate::mcp::session_client(run, url, credential, headers, security)?;
+    let mut client = session.lock_owned().await;
     client.open().await?;
     let answer = client.call(identity, arguments).await?;
-    Ok((client, answer))
+    Ok((answer, client))
 }
 
 #[cfg(test)]

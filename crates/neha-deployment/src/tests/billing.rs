@@ -1264,7 +1264,7 @@ async fn stopping_and_draining_a_space_flush_its_live_compute_session() {
                 .await;
         }
         assert!(
-            !hosting.spaces.lock().await.contains_key(&space_id),
+            !hosting.spaces.read().await.contains_key(&space_id),
             "the Space runtime was removed (stop={stop})"
         );
         let rows = hosting

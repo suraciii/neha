@@ -48,6 +48,11 @@ pub const MAX_WITHHELD_BYTES: usize = 512 * 1024;
 struct Window {
     /// Raw output the Computer sent that the Model has not been answered.
     raw: String,
+    /// The byte offset in `raw` where the unanswered output starts.
+    ///
+    /// Advancing it is O(1); [`Window::push`] moves the live tail back to the
+    /// front before a consumed prefix can outgrow it.
+    start: usize,
     /// The Computer's cursor for the next request.
     computer: u64,
     /// The raw-stream cursor the Model was last told.
@@ -61,6 +66,66 @@ struct Window {
     /// loss or a cursor that no longer names a real byte.
     gap: u64,
 }
+
+impl Window {
+    /// Returns the raw output the Model has not been answered yet.
+    fn pending(&self) -> &str {
+        &self.raw[self.start..]
+    }
+
+    /// Forgets the pending output, keeping the buffer's allocation.
+    fn clear(&mut self) {
+        self.raw.clear();
+        self.start = 0;
+    }
+
+    /// Appends new raw output after the pending tail.
+    ///
+    /// A consumed prefix at least as long as the live tail is compacted away
+    /// first, so the buffer never holds more than twice the pending output.
+    fn push(&mut self, text: &str) {
+        if self.start > 0 && self.start >= self.raw.len() - self.start {
+            self.compact();
+        }
+        self.raw.push_str(text);
+    }
+
+    /// Drops `count` answered bytes from the front of the pending output.
+    fn consume(&mut self, count: usize) {
+        self.start += count;
+        debug_assert!(self.start <= self.raw.len());
+        if self.start == self.raw.len() {
+            self.clear();
+        }
+    }
+
+    /// Moves the pending tail to the front of the buffer.
+    fn compact(&mut self) {
+        if self.start == 0 {
+            return;
+        }
+        self.raw = self.raw.split_off(self.start);
+        self.start = 0;
+    }
+}
+
+/// One session's withheld output for both streams.
+///
+/// Both streams share one lock so a read validates and commits them
+/// atomically, while unrelated sessions answer in parallel.
+#[derive(Default)]
+struct SessionWindows {
+    /// The standard output, or whole terminal stream, window.
+    stdout: Option<Window>,
+    /// The standard error window.
+    stderr: Option<Window>,
+}
+
+/// The lock over one session's withheld output.
+type SessionWindowLock = Arc<Mutex<SessionWindows>>;
+
+/// The per-session withheld-output locks, keyed by Computer and session id.
+type SessionWindowLocks = Mutex<HashMap<(Id, String), SessionWindowLock>>;
 
 /// The redaction rules one session started under.
 ///
@@ -192,8 +257,11 @@ pub struct ProcessSessions {
     sessions: Mutex<HashMap<String, Entry>>,
     /// Every Computer (and owning Bot) a Run started a session on.
     runs: Mutex<HashMap<Id, TrackedRun>>,
-    /// The withheld output tail per session and stream.
-    windows: Mutex<HashMap<(Id, String, Stream), Window>>,
+    /// The withheld output tail per session, each behind its own lock.
+    ///
+    /// The map lock only guards the lookup and creation of a session's lock,
+    /// so one slow or busy session never blocks another's reads.
+    windows: SessionWindowLocks,
     /// The managers of Computers this process runs itself.
     managers: Mutex<HashMap<Id, Arc<dyn BotProcessManager>>>,
     /// The factory that builds the manager of one local Computer.
@@ -858,12 +926,10 @@ impl ProcessSessions {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(session);
-        let mut windows = self
-            .windows
+        self.windows
             .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        windows.remove(&(computer, session.to_owned(), Stream::Stdout));
-        windows.remove(&(computer, session.to_owned(), Stream::Stderr));
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&(computer, session.to_owned()));
     }
 
     /// Forgets one background session and its read window.
@@ -1000,11 +1066,10 @@ impl ProcessSessions {
                 // replaced Run-bound connection's does not.
                 ended.run.is_none() || !stale(&ended.connection)
             });
-        let mut windows = self
-            .windows
+        self.windows
             .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        windows.retain(|(owner, session, _), _| *owner != computer || !removed.contains(session));
+            .unwrap_or_else(|error| error.into_inner())
+            .retain(|(owner, session), _| *owner != computer || !removed.contains(session));
     }
 
     /// Returns every session still counted as active work, by owner.
@@ -1190,22 +1255,27 @@ impl ProcessSessions {
         }
     }
 
+    /// Returns one session's window lock, without creating it.
+    fn session_windows(&self, computer: Id, session: &str) -> Option<SessionWindowLock> {
+        self.windows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&(computer, session.to_owned()))
+            .map(Arc::clone)
+    }
+
     /// Returns the Computer cursors one session's next stop must name.
     ///
     /// The Model never sees the Computer's cursors: the withheld tail is the
     /// Space's own. A stop still asks the Computer for output from where the
     /// Space stopped reading, so the last bytes reach the Model.
     pub fn cursors(&self, computer: Id, session: &str) -> (u64, u64) {
-        let windows = self
-            .windows
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let stdout = windows
-            .get(&(computer, session.to_owned(), Stream::Stdout))
-            .map_or(0, |window| window.computer);
-        let stderr = windows
-            .get(&(computer, session.to_owned(), Stream::Stderr))
-            .map_or(0, |window| window.computer);
+        let Some(windows) = self.session_windows(computer, session) else {
+            return (0, 0);
+        };
+        let windows = windows.lock().unwrap_or_else(|error| error.into_inner());
+        let stdout = windows.stdout.as_ref().map_or(0, |window| window.computer);
+        let stderr = windows.stderr.as_ref().map_or(0, |window| window.computer);
         (stdout, stderr)
     }
 
@@ -1233,173 +1303,35 @@ impl ProcessSessions {
         if reply.screen.is_some() {
             return Ok(reply);
         }
-        let mut windows = self
+        let key = (computer, reply.session.clone());
+        // Look up the session's lock without creating one: a rejected answer
+        // must leave no window entry behind.
+        let existing = self
+            .windows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&key)
+            .map(Arc::clone);
+        if let Some(windows) = existing {
+            let mut windows = windows.lock().unwrap_or_else(|error| error.into_inner());
+            return windowed_answer(&mut windows, expected, reply, scrubber);
+        }
+        // First read of this session: hold the map lock while validating and
+        // committing so two concurrent first reads cannot both answer from an
+        // empty window, and a rejected answer inserts nothing.
+        let mut map = self
             .windows
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let mut reply = reply;
-        let keys = [
-            (
-                Stream::Stdout,
-                (computer, reply.session.clone(), Stream::Stdout),
-            ),
-            (
-                Stream::Stderr,
-                (computer, reply.session.clone(), Stream::Stderr),
-            ),
-        ];
-        // Validate every stream against the window it continues before any
-        // window is changed. A rejected answer must leave both as they were.
-        // A window re-aligned from a reconnect starts at the Computer's cursor
-        // with no withheld bytes. A Model that asks from an earlier cursor (a
-        // wake Run whose context predates the restart) is answered with those
-        // bytes counted as lost instead of an error it could never satisfy.
-        let mut model_gaps = [0_u64; 2];
-        for (index, (stream, key)) in keys.iter().enumerate() {
-            let (chunk, window) = match stream {
-                Stream::Stdout => (&reply.stdout, windows.get(key)),
-                Stream::Stderr => (&reply.stderr, windows.get(key)),
-            };
-            let computer_cursor = window.map_or(0, |window| window.computer);
-            if chunk.cursor != computer_cursor {
-                return Err(format!(
-                    "this session's Computer cursor is out of date: the Computer answered from byte {} but the Space stopped at byte {computer_cursor}",
-                    chunk.cursor
-                ));
-            }
-            if let Some((stdout, stderr)) = expected {
-                let model_cursor = window.map_or(0, |window| window.model);
-                let asked = if *stream == Stream::Stdout {
-                    stdout
-                } else {
-                    stderr
-                };
-                if asked != model_cursor {
-                    if asked < model_cursor && window.is_some_and(|window| window.after_gap) {
-                        model_gaps[index] = model_cursor - asked;
-                    } else {
-                        return Err(format!(
-                            "this session's read cursor is out of date: the Model asked for byte {asked} but the Space is at byte {model_cursor}. Read the session again from its start"
-                        ));
-                    }
-                }
-            }
+        if let Some(windows) = map.get(&key).map(Arc::clone) {
+            drop(map);
+            let mut windows = windows.lock().unwrap_or_else(|error| error.into_inner());
+            return windowed_answer(&mut windows, expected, reply, scrubber);
         }
-        // Commit both streams. The answer's byte budget is shared: stdout is
-        // read first, exactly as the Computer orders its own increments.
-        let mut budget = neha::computer::MAX_PROCESS_READ_BYTES;
-        for (index, (stream, key)) in keys.iter().enumerate() {
-            let chunk = match stream {
-                Stream::Stdout => &mut reply.stdout,
-                Stream::Stderr => &mut reply.stderr,
-            };
-            let window = windows.entry(key.clone()).or_default();
-            let pending_gap = window.gap;
-            window.gap = 0;
-            if chunk.lost_bytes > 0 {
-                // The Computer dropped bytes nobody read. A match could have
-                // crossed the gap, so the withheld tail can never be answered:
-                // it is dropped with the gap and both count as lost output.
-                let dropped = window.raw.len() as u64;
-                window.raw.clear();
-                window.model += chunk.lost_bytes + dropped;
-                chunk.lost_bytes += dropped;
-                window.after_gap = true;
-            }
-            window.computer = chunk.next_cursor;
-            window.raw.push_str(&chunk.text);
-            let mut waiting_post_gap = false;
-            if window.after_gap {
-                // The bytes immediately following an eviction gap may be the
-                // trailing suffix (or a short leading slice of that suffix) of
-                // a secret whose start was dropped. Hold output only while the
-                // buffer could still grow into a proper suffix (or a full match
-                // straddling it), so short ordinary output after a gap answers
-                // immediately while split or overlapping secret tails never leak.
-                let needs_more = !chunk.at_end && scrubber.needs_more_post_gap(&window.raw);
-                if needs_more && window.raw.len() < MAX_WITHHELD_BYTES {
-                    waiting_post_gap = true;
-                } else {
-                    let mut trimmed = false;
-                    // Repeat stripping if a cut severed the start of an
-                    // overlapping secret (e.g. `s...s` concatenated with itself).
-                    while !window.raw.is_empty() {
-                        let leading = scrubber.leading_partial_len(&window.raw);
-                        if leading == 0 {
-                            break;
-                        }
-                        let cut = scrubber.trim_point(&window.raw, leading);
-                        if cut == 0 {
-                            break;
-                        }
-                        window.raw.drain(..cut);
-                        window.model += cut as u64;
-                        chunk.lost_bytes += cut as u64;
-                        trimmed = true;
-                    }
-                    // If `MAX_WITHHELD_BYTES` forced a trim while a trailing
-                    // partial match still straddled the cut, keep `after_gap`
-                    // armed for the next chunk.
-                    window.after_gap = needs_more && trimmed;
-                }
-            }
-            if window.raw.len() > MAX_WITHHELD_BYTES {
-                // A session whose reader stops asking must not grow the
-                // Space's memory without bound: keep the newest tail. The cut
-                // is lost output the Model hears about, and it lands before a
-                // whole match, never inside one.
-                let cut = scrubber.trim_point(&window.raw, window.raw.len() - MAX_WITHHELD_BYTES);
-                window.raw.drain(..cut);
-                window.model += cut as u64;
-                chunk.lost_bytes += cut as u64;
-            }
-            // Bytes the realigned window never held are lost output from the
-            // Model's earlier cursor, reported without moving the window past
-            // the answer it is about to give.
-            chunk.lost_bytes += model_gaps[index];
-            // A stream withholds only the suffix that could still grow into a
-            // match; a short prompt is answered at once. Only the Computer's
-            // end marker proves no more output can arrive: an ended process
-            // may still have pages unread, and flushing those early would let
-            // a secret escape in halves.
-            let safe = if waiting_post_gap {
-                0
-            } else {
-                let withheld = if chunk.at_end {
-                    0
-                } else {
-                    scrubber.partial_suffix_len(&window.raw)
-                };
-                floor_char_boundary(&window.raw, window.raw.len().saturating_sub(withheld))
-            };
-            let (text, covered) = scrubber.scrub_prefix(&window.raw, safe, budget);
-            debug_assert!(
-                covered > 0
-                    || window.raw.is_empty()
-                    || safe == 0
-                    || safe < window.raw.len()
-                    || budget < neha_vault::REDACTED.len(),
-                "a read with room for a marker must answer something or wait for a secret's rest"
-            );
-            window.raw.drain(..covered);
-            let start = window.model;
-            window.model += covered as u64;
-            if pending_gap > 0 {
-                // The window already skipped the gap when the reconnect moved
-                // it to the Computer's boundary; the next answer reports it so
-                // the loss is visible instead of silent.
-                chunk.lost_bytes += pending_gap;
-            }
-            budget = budget.saturating_sub(text.len());
-            // The end marker belongs to the Space's own retention: the
-            // Computer may be done, but a tail the budget left behind is not
-            // the end of what the Model can still read.
-            chunk.at_end = chunk.at_end && window.raw.is_empty();
-            chunk.cursor = start;
-            chunk.next_cursor = window.model;
-            chunk.text = text;
-        }
-        Ok(reply)
+        let mut windows = SessionWindows::default();
+        let answer = windowed_answer(&mut windows, expected, reply, scrubber)?;
+        map.insert(key, Arc::new(Mutex::new(windows)));
+        Ok(answer)
     }
 
     /// Returns the model-side cursors one session's next read must name.
@@ -1408,16 +1340,12 @@ impl ProcessSessions {
     /// Space's own. A listing answers these so a Model that starts a fresh Run
     /// after a Space restart can resume the stream it was already shown.
     pub fn model_cursors(&self, computer: Id, session: &str) -> (u64, u64) {
-        let windows = self
-            .windows
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let stdout = windows
-            .get(&(computer, session.to_owned(), Stream::Stdout))
-            .map_or(0, |window| window.model);
-        let stderr = windows
-            .get(&(computer, session.to_owned(), Stream::Stderr))
-            .map_or(0, |window| window.model);
+        let Some(windows) = self.session_windows(computer, session) else {
+            return (0, 0);
+        };
+        let windows = windows.lock().unwrap_or_else(|error| error.into_inner());
+        let stdout = windows.stdout.as_ref().map_or(0, |window| window.model);
+        let stderr = windows.stderr.as_ref().map_or(0, |window| window.model);
         (stdout, stderr)
     }
 
@@ -1493,49 +1421,21 @@ impl ProcessSessions {
     /// Space restart (or a session never read here), where nothing can be
     /// preserved and the window starts at the Computer's boundary.
     ///
-    /// The whole decision and update happen under one lock: a concurrent read
-    /// must never have its window cleared after it appended withheld bytes.
+    /// The whole decision and update happen under the session's lock: a
+    /// concurrent read must never have its window cleared after it appended
+    /// withheld bytes.
     pub fn reconcile_window(&self, computer: Id, session: &str, stdout: u64, stderr: u64) {
-        let mut windows = self
-            .windows
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        for (stream, cursor) in [(Stream::Stdout, stdout), (Stream::Stderr, stderr)] {
-            match windows.get_mut(&(computer, session.to_owned(), stream)) {
-                Some(window) => {
-                    if cursor > window.computer {
-                        // The old read answer was lost after the Computer
-                        // committed it. The withheld tail can no longer be
-                        // proven to be ordinary text: a fragment may be the
-                        // leading part of a secret whose rest was dropped, so
-                        // it is reported lost with the gap instead of being
-                        // answered as plain output.
-                        window.gap += cursor - window.model;
-                        window.model = cursor;
-                        window.computer = cursor;
-                        window.raw.clear();
-                        window.after_gap = true;
-                    } else if cursor < window.computer {
-                        // The Computer is behind this window; keep the
-                        // boundary and let the next read report a gap rather
-                        // than pretend continuity.
-                        window.after_gap = true;
-                    }
-                }
-                None => {
-                    windows.insert(
-                        (computer, session.to_owned(), stream),
-                        Window {
-                            raw: String::new(),
-                            computer: cursor,
-                            model: cursor,
-                            after_gap: true,
-                            gap: 0,
-                        },
-                    );
-                }
-            }
-        }
+        let windows = {
+            let mut map = self
+                .windows
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let windows = map.entry((computer, session.to_owned())).or_default();
+            Arc::clone(windows)
+        };
+        let mut windows = windows.lock().unwrap_or_else(|error| error.into_inner());
+        reconcile_one_window(&mut windows.stdout, stdout);
+        reconcile_one_window(&mut windows.stderr, stderr);
     }
 
     /// Corrects the background sessions one owner holds on one Computer.
@@ -1629,15 +1529,218 @@ impl ProcessSessions {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .retain(|ended| ended.run != Some(run));
-        let mut windows = self
-            .windows
+        self.windows
             .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        windows.retain(|(_, session, _), _| sessions.contains_key(session));
-        drop(windows);
+            .unwrap_or_else(|error| error.into_inner())
+            .retain(|(_, session), _| sessions.contains_key(session));
         drop(sessions);
         computers.into_iter().collect()
     }
+}
+
+/// Reconciles one stream's window with the Computer's cursor.
+fn reconcile_one_window(slot: &mut Option<Window>, cursor: u64) {
+    match slot {
+        Some(window) => {
+            if cursor > window.computer {
+                // The old read answer was lost after the Computer committed
+                // it. The withheld tail can no longer be proven to be
+                // ordinary text: a fragment may be the leading part of a
+                // secret whose rest was dropped, so it is reported lost with
+                // the gap instead of being answered as plain output.
+                window.gap += cursor - window.model;
+                window.model = cursor;
+                window.computer = cursor;
+                window.clear();
+                window.after_gap = true;
+            } else if cursor < window.computer {
+                // The Computer is behind this window; keep the boundary and
+                // let the next read report a gap rather than pretend
+                // continuity.
+                window.after_gap = true;
+            }
+        }
+        None => {
+            *slot = Some(Window {
+                computer: cursor,
+                model: cursor,
+                after_gap: true,
+                ..Window::default()
+            });
+        }
+    }
+}
+
+/// Answers one Computer reply through one session's windows.
+///
+/// The caller holds the session's lock for the whole validate-and-commit, so
+/// both streams move together and an unrelated session never waits on it.
+fn windowed_answer(
+    windows: &mut SessionWindows,
+    expected: Option<(u64, u64)>,
+    mut reply: ProcessReply,
+    scrubber: &crate::run::redaction::Scrubbed,
+) -> Result<ProcessReply, String> {
+    // Validate every stream against the window it continues before any
+    // window is changed. A rejected answer must leave both as they were.
+    // A window re-aligned from a reconnect starts at the Computer's cursor
+    // with no withheld bytes. A Model that asks from an earlier cursor (a
+    // wake Run whose context predates the restart) is answered with those
+    // bytes counted as lost instead of an error it could never satisfy.
+    let mut model_gaps = [0_u64; 2];
+    for (index, stream) in [Stream::Stdout, Stream::Stderr].iter().enumerate() {
+        let (chunk, window) = match stream {
+            Stream::Stdout => (&reply.stdout, windows.stdout.as_ref()),
+            Stream::Stderr => (&reply.stderr, windows.stderr.as_ref()),
+        };
+        let computer_cursor = window.map_or(0, |window| window.computer);
+        if chunk.cursor != computer_cursor {
+            return Err(format!(
+                "this session's Computer cursor is out of date: the Computer answered from byte {} but the Space stopped at byte {computer_cursor}",
+                chunk.cursor
+            ));
+        }
+        if let Some((stdout, stderr)) = expected {
+            let model_cursor = window.map_or(0, |window| window.model);
+            let asked = if *stream == Stream::Stdout {
+                stdout
+            } else {
+                stderr
+            };
+            if asked != model_cursor {
+                if asked < model_cursor && window.is_some_and(|window| window.after_gap) {
+                    model_gaps[index] = model_cursor - asked;
+                } else {
+                    return Err(format!(
+                        "this session's read cursor is out of date: the Model asked for byte {asked} but the Space is at byte {model_cursor}. Read the session again from its start"
+                    ));
+                }
+            }
+        }
+    }
+    // Commit both streams. The answer's byte budget is shared: stdout is
+    // read first, exactly as the Computer orders its own increments.
+    let mut budget = neha::computer::MAX_PROCESS_READ_BYTES;
+    for (index, stream) in [Stream::Stdout, Stream::Stderr].iter().enumerate() {
+        let chunk = match stream {
+            Stream::Stdout => &mut reply.stdout,
+            Stream::Stderr => &mut reply.stderr,
+        };
+        let window = match stream {
+            Stream::Stdout => windows.stdout.get_or_insert_with(Window::default),
+            Stream::Stderr => windows.stderr.get_or_insert_with(Window::default),
+        };
+        let pending_gap = window.gap;
+        window.gap = 0;
+        if chunk.lost_bytes > 0 {
+            // The Computer dropped bytes nobody read. A match could have
+            // crossed the gap, so the withheld tail can never be answered:
+            // it is dropped with the gap and both count as lost output.
+            let dropped = window.pending().len() as u64;
+            window.clear();
+            window.model += chunk.lost_bytes + dropped;
+            chunk.lost_bytes += dropped;
+            window.after_gap = true;
+        }
+        window.computer = chunk.next_cursor;
+        window.push(&chunk.text);
+        let mut waiting_post_gap = false;
+        if window.after_gap {
+            // The bytes immediately following an eviction gap may be the
+            // trailing suffix (or a short leading slice of that suffix) of
+            // a secret whose start was dropped. Hold output only while the
+            // buffer could still grow into a proper suffix (or a full match
+            // straddling it), so short ordinary output after a gap answers
+            // immediately while split or overlapping secret tails never leak.
+            let needs_more = !chunk.at_end && scrubber.needs_more_post_gap(window.pending());
+            if needs_more && window.pending().len() < MAX_WITHHELD_BYTES {
+                waiting_post_gap = true;
+            } else {
+                let mut trimmed = false;
+                // Repeat stripping if a cut severed the start of an
+                // overlapping secret (e.g. `s...s` concatenated with itself).
+                while !window.pending().is_empty() {
+                    let leading = scrubber.leading_partial_len(window.pending());
+                    if leading == 0 {
+                        break;
+                    }
+                    let cut = scrubber.trim_point(window.pending(), leading);
+                    if cut == 0 {
+                        break;
+                    }
+                    window.consume(cut);
+                    window.model += cut as u64;
+                    chunk.lost_bytes += cut as u64;
+                    trimmed = true;
+                }
+                // If `MAX_WITHHELD_BYTES` forced a trim while a trailing
+                // partial match still straddled the cut, keep `after_gap`
+                // armed for the next chunk.
+                window.after_gap = needs_more && trimmed;
+            }
+        }
+        let cut = {
+            let pending = window.pending();
+            (pending.len() > MAX_WITHHELD_BYTES)
+                .then(|| scrubber.trim_point(pending, pending.len() - MAX_WITHHELD_BYTES))
+        };
+        if let Some(cut) = cut {
+            // A session whose reader stops asking must not grow the
+            // Space's memory without bound: keep the newest tail. The cut
+            // is lost output the Model hears about, and it lands before a
+            // whole match, never inside one.
+            window.consume(cut);
+            window.model += cut as u64;
+            chunk.lost_bytes += cut as u64;
+        }
+        // Bytes the realigned window never held are lost output from the
+        // Model's earlier cursor, reported without moving the window past
+        // the answer it is about to give.
+        chunk.lost_bytes += model_gaps[index];
+        // A stream withholds only the suffix that could still grow into a
+        // match; a short prompt is answered at once. Only the Computer's
+        // end marker proves no more output can arrive: an ended process
+        // may still have pages unread, and flushing those early would let
+        // a secret escape in halves.
+        let safe = if waiting_post_gap {
+            0
+        } else {
+            let pending = window.pending();
+            let withheld = if chunk.at_end {
+                0
+            } else {
+                scrubber.partial_suffix_len(pending)
+            };
+            floor_char_boundary(pending, pending.len().saturating_sub(withheld))
+        };
+        let (text, covered) = scrubber.scrub_prefix(window.pending(), safe, budget);
+        debug_assert!(
+            covered > 0
+                || window.pending().is_empty()
+                || safe == 0
+                || safe < window.pending().len()
+                || budget < neha_vault::REDACTED.len(),
+            "a read with room for a marker must answer something or wait for a secret's rest"
+        );
+        window.consume(covered);
+        let start = window.model;
+        window.model += covered as u64;
+        if pending_gap > 0 {
+            // The window already skipped the gap when the reconnect moved
+            // it to the Computer's boundary; the next answer reports it so
+            // the loss is visible instead of silent.
+            chunk.lost_bytes += pending_gap;
+        }
+        budget = budget.saturating_sub(text.len());
+        // The end marker belongs to the Space's own retention: the
+        // Computer may be done, but a tail the budget left behind is not
+        // the end of what the Model can still read.
+        chunk.at_end = chunk.at_end && window.pending().is_empty();
+        chunk.cursor = start;
+        chunk.next_cursor = window.model;
+        chunk.text = text;
+    }
+    Ok(reply)
 }
 
 /// Cuts `limit` down to the nearest character boundary of `text`.
@@ -2917,6 +3020,140 @@ mod tests {
             after_gap.stdout.next_cursor,
             after_gap.stdout.cursor + after_gap.stdout.text.len() as u64,
             "the cursor counts exactly the bytes the answer carries"
+        );
+    }
+
+    #[test]
+    fn the_window_cursor_slides_and_compacts_without_rewriting_the_tail() {
+        let mut window = super::Window::default();
+        window.push("abcdef");
+        window.consume(2);
+        assert_eq!(window.pending(), "cdef");
+        window.push("ghij");
+        assert_eq!(window.pending(), "cdefghij");
+        window.consume(6);
+        assert_eq!(window.pending(), "ij");
+        // The consumed prefix is compacted before a push that would let it
+        // outgrow the live tail.
+        window.push("klmnopqrst");
+        assert_eq!(window.pending(), "ijklmnopqrst");
+        assert_eq!(window.start, 0);
+        window.consume(12);
+        assert!(window.pending().is_empty());
+        assert_eq!(window.raw.len(), 0);
+        assert_eq!(window.start, 0);
+    }
+
+    #[test]
+    fn each_session_owns_its_window_lock() {
+        use neha::computer::{Chunk, ProcessReply};
+
+        let sessions = ProcessSessions::default();
+        let computer = Id::new();
+        let scrubber = crate::run::redaction::Scrubbed::empty();
+        let reply = |session: &str| ProcessReply {
+            watch_id: None,
+            session: session.to_owned(),
+            stdout: Chunk {
+                cursor: 0,
+                next_cursor: 2,
+                text: "ok".to_owned(),
+                lost_bytes: 0,
+                at_end: false,
+            },
+            stderr: Chunk::default(),
+            exited: false,
+            exit_code: None,
+            signal: None,
+            pty: false,
+            screen: None,
+            written: 0,
+            note: None,
+        };
+        for session in ["session-a", "session-b"] {
+            sessions
+                .windowed(computer, Some((0, 0)), reply(session), &scrubber)
+                .expect("a fresh session answers");
+        }
+        let windows = sessions.windows.lock().unwrap();
+        let a = windows
+            .get(&(computer, "session-a".to_owned()))
+            .expect("session a has a lock");
+        let b = windows
+            .get(&(computer, "session-b".to_owned()))
+            .expect("session b has a lock");
+        assert!(
+            !std::sync::Arc::ptr_eq(a, b),
+            "each session has its own window lock"
+        );
+        assert!(
+            std::sync::Arc::ptr_eq(
+                a,
+                windows
+                    .get(&(computer, "session-a".to_owned()))
+                    .expect("session a keeps its lock")
+            ),
+            "the same session always uses the same lock"
+        );
+    }
+
+    #[test]
+    fn a_long_stream_slides_its_window_without_dropping_or_reordering_bytes() {
+        use neha::computer::{Chunk, ProcessReply};
+
+        let secret = "vault-stream-secret-0987654321";
+        let scrubber = crate::run::redaction::Scrubbed::new(None, &[secret.to_owned()]);
+        let sessions = ProcessSessions::default();
+        let computer = Id::new();
+        let session = "long-stream";
+        let mut full = String::new();
+        let mut output = String::new();
+        let mut computer_cursor = 0_u64;
+        let mut model_cursor = 0_u64;
+        for index in 0..400 {
+            let piece = if index % 37 == 36 {
+                secret
+            } else {
+                "abcdefghij"
+            };
+            full.push_str(piece);
+            let end = computer_cursor + piece.len() as u64;
+            let reply = ProcessReply {
+                watch_id: None,
+                session: session.to_owned(),
+                stdout: Chunk {
+                    cursor: computer_cursor,
+                    next_cursor: end,
+                    text: piece.to_owned(),
+                    lost_bytes: 0,
+                    at_end: index == 399,
+                },
+                stderr: Chunk::default(),
+                exited: index == 399,
+                exit_code: (index == 399).then_some(0),
+                signal: None,
+                pty: false,
+                screen: None,
+                written: 0,
+                note: None,
+            };
+            let answer = sessions
+                .windowed(computer, Some((model_cursor, 0)), reply, &scrubber)
+                .expect("every chunk continues the stream");
+            output.push_str(&answer.stdout.text);
+            model_cursor = answer.stdout.next_cursor;
+            computer_cursor = end;
+        }
+
+        assert_eq!(
+            output,
+            scrubber.text(&full),
+            "a chunked stream answers the same scrubbed bytes as a whole-result scrub"
+        );
+        assert_eq!(
+            sessions.model_cursors(computer, session),
+            (computer_cursor, 0),
+            "the final cursor accounts for every raw byte exactly once"
         );
     }
 }

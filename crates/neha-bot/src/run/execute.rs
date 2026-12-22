@@ -1732,6 +1732,7 @@ pub async fn execute_run<R: RunActionRuntime>(
         cache_key: cache_key.clone(),
         budget: Some(&budget),
         abort: Some(&abort),
+        abort_watch: Some(cancel.watch()),
         meter: step_meter,
     };
     let space_model = PortedModel {

@@ -1152,6 +1152,19 @@ pub struct State {
     /// run's pairs.
     #[serde(default)]
     pub vault_run_grants: HashSet<(Id, Id)>,
+    /// The Vault redaction epoch, advanced by every event that can change
+    /// what a Vault scrubber must match.
+    ///
+    /// A scrubber cache compares this value: every Vault save, update,
+    /// request, answer, decline, expiry, grant, use, or removal advances it,
+    /// and so does a Run end (which drops one-off entries and grants), a Bot
+    /// deletion (which narrows entries' shared Bots), and a User removal
+    /// (which discards that User's Runs and their one-off grants). It is
+    /// derived from the record on replay and is not persisted; a cache is
+    /// bound to the State it was built from, so a rehydrated State never
+    /// matches an older cache entry.
+    #[serde(skip)]
+    pub vault_redaction_epoch: u64,
     /// The pending or active-Run Questions, by identifier.
     ///
     /// A Question whose Run finished leaves this map at the end event; its
@@ -2040,6 +2053,14 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
             }
         }
         settle_terminal_runs(state, cold);
+        // Every event that can change which Vault values a scrubber must
+        // match advances the redaction epoch, inside the event transaction so
+        // a rejected event never moves it. The check is by event kind so a
+        // new Vault mutation branch cannot forget it.
+        if changes_vault_redaction(event.kind) {
+            let next = state.vault_redaction_epoch().wrapping_add(1);
+            state.set_vault_redaction_epoch(next);
+        }
         Ok(())
     })();
     if result.is_err() {
@@ -2050,6 +2071,32 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
         cold.commit_event();
     }
     result
+}
+
+/// Returns whether an event can change what a Vault scrubber must match.
+///
+/// The whole Vault event family advances the redaction epoch: a value
+/// rotation or grant lands through it, and extra invalidation can only make a
+/// scrubber rebuild sooner, never miss a secret. A Run end removes its
+/// one-off entries and grants, a Bot deletion narrows every entry's chosen
+/// Bots, and a User removal discards that User's Runs and their one-off
+/// grants.
+fn changes_vault_redaction(kind: EventKind) -> bool {
+    matches!(
+        kind,
+        EventKind::VaultRequested
+            | EventKind::VaultSaved
+            | EventKind::VaultAnswered
+            | EventKind::VaultDeclined
+            | EventKind::CredentialExpired
+            | EventKind::VaultRemoved
+            | EventKind::VaultUsed
+            | EventKind::VaultUpdated
+            | EventKind::VaultRequestGranted
+            | EventKind::RunFinished
+            | EventKind::BotDeleted
+            | EventKind::UserRemoved
+    )
 }
 
 #[cfg(test)]
