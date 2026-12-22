@@ -5,6 +5,7 @@ import type {
   Bot,
   BotAccess,
   BotTemplateStatusResult,
+  ChannelSummary,
   Commands,
   Computer,
   MemoryList,
@@ -12,7 +13,7 @@ import type {
   ResponseMode,
   User,
 } from "@/shared/api";
-import { ProtocolError } from "@/shared/api";
+import { api, ProtocolError } from "@/shared/api";
 import { botVoiceChoice, SPEECH_VOICES, setBotVoiceChoice } from "@/shared/audio";
 import { setLocale, t } from "@/shared/i18n";
 import type { WriteOutcome } from "@/shared/lib/errors";
@@ -49,6 +50,8 @@ interface Options {
   templateLink?: BotTemplateStatusResult | null | (() => BotTemplateStatusResult | null);
   onTemplateLinkChanged?: (bot: string) => Promise<void> | void;
   standingSupported?: boolean;
+  channelsEnabled?: boolean;
+  onOpenChannels?: () => void;
 }
 
 const TEMPLATE_FILE = "a".repeat(64);
@@ -72,6 +75,22 @@ function revokedTemplateLink(): BotTemplateStatusResult {
     published_at: "2026-01-02T03:04:00.000Z",
     updated_at: "2026-01-03T03:04:00.000Z",
     revoked_at: "2026-01-03T03:04:00.000Z",
+  };
+}
+
+function channel(overrides: Partial<ChannelSummary> = {}): ChannelSummary {
+  return {
+    kind: "weixin",
+    connected: true,
+    status: "active",
+    sync_mode: "smart",
+    target_bot_id: space.bot.id,
+    target_bot_name: space.bot.name,
+    target_follows_primary: false,
+    proactive_window_active: true,
+    last_inbound_at: null,
+    last_error: null,
+    ...overrides,
   };
 }
 
@@ -122,6 +141,8 @@ function renderPanel(options: Options = {}) {
       publicPagesEnabled={options.publicPagesEnabled}
       templateLink={templateLink()}
       onTemplateLinkChanged={options.onTemplateLinkChanged}
+      channelsEnabled={options.channelsEnabled}
+      onOpenChannels={options.onOpenChannels}
       onModel={answer}
       onGrantAdd={() => {}}
       onGrantRemove={() => {}}
@@ -310,6 +331,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   forgetShortcutLayers();
   history.replaceState(null, "", "/");
 });
@@ -347,6 +369,113 @@ describe("the Bot settings home", () => {
     expect(view.container.textContent).toContain("Usage & runs");
     expect(view.container.textContent).toContain("Approval rules");
     expect(view.container.textContent).toContain("Automations");
+  });
+
+  describe("message channel discovery", () => {
+    it("keeps the Primary Bot's channel row before a connection exists and opens Settings", async () => {
+      const read = vi.spyOn(api, "channels").mockResolvedValue({ enabled: true, channels: [] });
+      const open = vi.fn();
+      const view = renderPanel({
+        bot: { ...space.bot, primary: true },
+        channelsEnabled: true,
+        onOpenChannels: open,
+      });
+
+      const row = view.container.querySelector<HTMLButtonElement>('[data-bot-row="channels"]');
+      expect(row?.textContent).toContain("Channels");
+      expect(row?.textContent).toContain(t("bot.settings.channels.connect"));
+      await waitFor(() => expect(read).toHaveBeenCalledOnce());
+      if (!row) throw new Error("no Primary Bot channel row");
+      flush(() => fireEvent.click(row));
+      expect(open).toHaveBeenCalledOnce();
+    });
+
+    it("names every connected channel instead of assuming WeChat", async () => {
+      vi.spyOn(api, "channels").mockResolvedValue({
+        enabled: true,
+        channels: [channel({ kind: "telegram", target_bot_name: space.bot.name }), channel()],
+      });
+      const view = renderPanel({
+        bot: { ...space.bot, primary: true },
+        channelsEnabled: true,
+        onOpenChannels: vi.fn(),
+      });
+
+      await waitFor(() =>
+        expect(view.container.querySelector('[data-bot-row="channels"]')?.textContent).toContain(
+          "Connected to WeChat · Telegram",
+        ),
+      );
+    });
+
+    it.each([
+      ["reauth_required", "settings.channels.state.reauth"],
+      ["paused", "settings.channels.state.paused"],
+    ] as const)("surfaces a channel's %s state", async (status, key) => {
+      const label = t(key);
+      vi.spyOn(api, "channels").mockResolvedValue({
+        enabled: true,
+        channels: [channel({ status })],
+      });
+      const view = renderPanel({
+        bot: { ...space.bot, primary: true },
+        channelsEnabled: true,
+        onOpenChannels: vi.fn(),
+      });
+
+      await waitFor(() =>
+        expect(view.container.querySelector('[data-bot-row="channels"]')?.textContent).toContain(
+          `${label} · WeChat`,
+        ),
+      );
+    });
+
+    it("keeps an ordinary Bot quiet until a channel points to it", async () => {
+      const read = vi.spyOn(api, "channels").mockResolvedValue({ enabled: true, channels: [] });
+      const quiet = renderPanel({
+        bot: { ...space.bot, primary: false },
+        channelsEnabled: true,
+        onOpenChannels: vi.fn(),
+      });
+      await waitFor(() => expect(read).toHaveBeenCalledOnce());
+      expect(quiet.container.querySelector('[data-bot-row="channels"]')).toBeNull();
+      quiet.unmount();
+
+      read.mockResolvedValue({ enabled: true, channels: [channel()] });
+      const connected = renderPanel({
+        bot: { ...space.bot, primary: false },
+        channelsEnabled: true,
+        onOpenChannels: vi.fn(),
+      });
+      await waitFor(() =>
+        expect(
+          connected.container.querySelector('[data-bot-row="channels"]')?.textContent,
+        ).toContain("Connected to WeChat"),
+      );
+    });
+
+    it("hides the row and skips the channel read when both channel flags are off", () => {
+      const read = vi.spyOn(api, "channels");
+      const view = renderPanel({
+        bot: { ...space.bot, primary: true },
+        channelsEnabled: false,
+        onOpenChannels: vi.fn(),
+      });
+
+      expect(view.container.querySelector('[data-bot-row="channels"]')).toBeNull();
+      expect(read).not.toHaveBeenCalled();
+    });
+
+    it("renders no dead channel row without a Settings route", () => {
+      const read = vi.spyOn(api, "channels");
+      const view = renderPanel({
+        bot: { ...space.bot, primary: true },
+        channelsEnabled: true,
+      });
+
+      expect(view.container.querySelector('[data-bot-row="channels"]')).toBeNull();
+      expect(read).not.toHaveBeenCalled();
+    });
   });
 
   it("keeps Advanced folded after returning from Usage & runs or Automations", async () => {

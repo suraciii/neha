@@ -2471,14 +2471,6 @@ type FloorException = {
 // the element box is smaller.
 const TOUCH_FLOOR_EXCEPTIONS: readonly FloorException[] = [
   {
-    path: "pages/console/ui/ConsoleApp.css",
-    selector: ".host__plugins-segmented .segmented__item",
-    prop: "min-height",
-    value: "calc(var(--h-ctl-md) - var(--sp-1))",
-    media: ["(max-width: 900px)"],
-    reason: "PR5 Console exception: the item sits inside the 40px segmented shell",
-  },
-  {
     path: "shared/ui/SearchInput/SearchInput.css",
     selector: ".search-input__clear",
     prop: "width",

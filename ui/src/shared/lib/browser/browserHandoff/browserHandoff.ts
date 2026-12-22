@@ -5,7 +5,7 @@
 // response sets the ordinary HttpOnly Host Session cookie. A failed redemption
 // leaves the normal signed-out page instead of keeping the code in the URL.
 
-import { browserLocation } from "../../navigation";
+import { browserLocation } from "../../navigation/navigation";
 import { clearPwaShellCache } from "../pwa/shellCache";
 
 const HANDOFF_KEY = "browser-handoff";

@@ -98,6 +98,34 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+function usageSummary(scope: "me" | "space"): UsageSummaryResult {
+  return {
+    scope,
+    period: "month",
+    total_cost_micro_usd: 0,
+    model_cost_micro_usd: 0,
+    compute_cost_micro_usd: 0,
+    compute_seconds: 0,
+    compute_sessions: 0,
+    compute_rate_micro_usd_per_hour: 0,
+    hosted_compute_paused: false,
+    cache_savings_micro_usd: 0,
+    usage: { uncached_input: 0, cache_read: 0, cache_write: 0, output: 0, reasoning: 0 },
+    run_count: 0,
+    call_count: 0,
+    unpriced_calls: 0,
+    space_provided_cost_micro_usd: 0,
+    space_owned_cost_micro_usd: 0,
+    deployment_cost_micro_usd: 0,
+    personal_cost_micro_usd: 0,
+    daily: [],
+    by_model: [],
+    by_bot: [],
+    by_origin: [],
+    by_computer: [],
+  };
+}
+
 const disposers: (() => void)[] = [];
 afterEach(() => {
   for (const dispose of disposers.splice(0)) dispose();
@@ -144,6 +172,8 @@ function harness(
   const [sectionSignal, setSection] = createSignal<SettingsSection | null>(null);
   const [soloSignal, setSolo] = createSignal(options.soloLocal === true);
   const [ruleEventsSignal, setRuleEvents] = createSignal(0);
+  const [computerEventsSignal, setComputerEvents] = createSignal(0);
+  const loadMutes = vi.fn(async () => {});
   const readInFlightMode = vi.fn(async () => {});
   const readApprovalMode = vi.fn(async () => {});
   let settings!: ReturnType<typeof createSettings>;
@@ -158,9 +188,9 @@ function harness(
       onComputerUpdated,
       setProvidersModels: vi.fn(),
       refreshVault: vi.fn(async () => "ready" as const),
-      computerEvents: () => 0,
+      computerEvents: computerEventsSignal,
       ruleEvents: ruleEventsSignal,
-      loadMutes: vi.fn(async () => {}),
+      loadMutes,
       readInFlightMode,
       writeInFlightMode: vi.fn(async () => {}),
       readApprovalMode,
@@ -189,6 +219,8 @@ function harness(
     setSection,
     setSolo,
     setRuleEvents,
+    setComputerEvents,
+    loadMutes,
   };
 }
 
@@ -270,34 +302,6 @@ describe("Solo Local settings section authority", () => {
 });
 
 describe("Usage reads", () => {
-  function usageSummary(scope: "me" | "space"): UsageSummaryResult {
-    return {
-      scope,
-      period: "month",
-      total_cost_micro_usd: 0,
-      model_cost_micro_usd: 0,
-      compute_cost_micro_usd: 0,
-      compute_seconds: 0,
-      compute_sessions: 0,
-      compute_rate_micro_usd_per_hour: 0,
-      hosted_compute_paused: false,
-      cache_savings_micro_usd: 0,
-      usage: { uncached_input: 0, cache_read: 0, cache_write: 0, output: 0, reasoning: 0 },
-      run_count: 0,
-      call_count: 0,
-      unpriced_calls: 0,
-      space_provided_cost_micro_usd: 0,
-      space_owned_cost_micro_usd: 0,
-      deployment_cost_micro_usd: 0,
-      personal_cost_micro_usd: 0,
-      daily: [],
-      by_model: [],
-      by_bot: [],
-      by_origin: [],
-      by_computer: [],
-    };
-  }
-
   it("leaves the family off an All read but sends the chosen one", async () => {
     const seen: unknown[] = [];
     const { settings } = harness(account, config, (name, args) => {
@@ -1551,5 +1555,160 @@ describe("Approval exceptions and deterministic rule creation", () => {
     expect(state.rules).toEqual([]);
     expect(state.managing).toBe(false);
     expect(state.manageError).toBeInstanceOf(Error);
+  });
+});
+
+describe("Unified Computers and Usage workbench reads", () => {
+  const inventory = {
+    id: "a1",
+    owner: "u1",
+    owner_name: "Ada",
+    name: "Ada Box",
+    space: false,
+    online: true,
+    screen: false,
+    asleep: false,
+    starting: false,
+    bots: [],
+  };
+  function count(h: ReturnType<typeof harness>, name: string): number {
+    return h.command.mock.calls.filter(([called]) => called === name).length;
+  }
+
+  it("reads the Admin Computer inventory on the unified Computers page and follows Computer events", async () => {
+    vi.spyOn(api, "spaceMembers").mockResolvedValue([]);
+    vi.spyOn(api, "spaceInvitations").mockResolvedValue([]);
+    const h = harness(
+      account,
+      config,
+      (name) => {
+        if (name === "computer_list") return [];
+        if (name === "computer_admin_inventory") return { computers: [inventory] };
+        return undefined;
+      },
+      undefined,
+      { reactiveRoute: true },
+    );
+    h.setOpen(true);
+    h.setSection("computers");
+    flush();
+    await vi.waitFor(() => expect(count(h, "computer_admin_inventory")).toBe(1));
+    expect(count(h, "computer_list")).toBe(1);
+
+    // Both lists follow another client's Computer change on the unified page.
+    h.setComputerEvents(1);
+    flush();
+    await vi.waitFor(() => expect(count(h, "computer_list")).toBe(2));
+    await vi.waitFor(() => expect(count(h, "computer_admin_inventory")).toBe(2));
+
+    // A direct Space address already has its inventory; its events refresh the
+    // inventory alone.
+    h.setSection("space-computers");
+    flush();
+    await Promise.resolve();
+    expect(count(h, "computer_admin_inventory")).toBe(2);
+
+    h.setComputerEvents(2);
+    flush();
+    await vi.waitFor(() => expect(count(h, "computer_admin_inventory")).toBe(3));
+    expect(count(h, "computer_list")).toBe(2);
+
+    // Another section's event leaves both lists alone.
+    h.setSection("models");
+    flush();
+    h.setComputerEvents(3);
+    flush();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(count(h, "computer_admin_inventory")).toBe(3);
+    expect(count(h, "computer_list")).toBe(2);
+  });
+
+  it("keeps the Admin inventory out of a Member's Computers page", async () => {
+    vi.spyOn(api, "spaceMembers").mockResolvedValue([]);
+    vi.spyOn(api, "spaceInvitations").mockResolvedValue([]);
+    const member: Account = { ...account, is_admin: false, role: "member" };
+    const h = harness(
+      member,
+      config,
+      (name) => (name === "computer_list" ? [] : undefined),
+      undefined,
+      { reactiveRoute: true },
+    );
+    h.setOpen(true);
+    h.setSection("computers");
+    flush();
+    await vi.waitFor(() => expect(count(h, "computer_list")).toBe(1));
+    h.setComputerEvents(1);
+    flush();
+    await vi.waitFor(() => expect(count(h, "computer_list")).toBe(2));
+    expect(count(h, "computer_admin_inventory")).toBe(0);
+  });
+
+  it("reads the reader's own usage for both Usage addresses and the Space bill only for the direct Space address", async () => {
+    vi.spyOn(api, "spaceMembers").mockResolvedValue([]);
+    vi.spyOn(api, "spaceInvitations").mockResolvedValue([]);
+    const h = harness(
+      account,
+      config,
+      (name, args) => {
+        if (name === "usage_summary") {
+          const scope = (args as { scope?: string } | undefined)?.scope;
+          return usageSummary(scope === "space" ? "space" : "me");
+        }
+        if (name === "space_quota_get") {
+          return { month_key: "2026-12", default_monthly_limit_micro_usd: null, members: [] };
+        }
+        return undefined;
+      },
+      undefined,
+      { reactiveRoute: true },
+    );
+    const usageScopes = () =>
+      h.command.mock.calls
+        .filter(([name]) => name === "usage_summary")
+        .map(([, args]) => (args as { scope?: string } | undefined)?.scope);
+
+    // The unified Usage page opens on the reader's own bill and leaves the
+    // Space bill to the Workbench's scope switch.
+    h.setOpen(true);
+    h.setSection("usage");
+    flush();
+    await vi.waitFor(() => expect(usageScopes()).toEqual(["me"]));
+    expect(count(h, "space_quota_get")).toBe(0);
+
+    // A direct Space address reads both, so switching back has its answer.
+    h.setSection("space-usage");
+    flush();
+    await vi.waitFor(() => expect(usageScopes()).toEqual(["me", "space"]));
+    expect(count(h, "space_quota_get")).toBe(1);
+  });
+
+  it("reads the Space mute with Preferences and keeps the legacy Notifications address", async () => {
+    vi.spyOn(api, "spaceMembers").mockResolvedValue([]);
+    vi.spyOn(api, "spaceInvitations").mockResolvedValue([]);
+    const h = harness(account, config, undefined, undefined, { reactiveRoute: true });
+    h.setOpen(true);
+    h.setSection("preferences");
+    flush();
+    await vi.waitFor(() => expect(h.loadMutes).toHaveBeenCalledTimes(1));
+
+    h.setSection("approvals");
+    flush();
+    await Promise.resolve();
+    expect(h.loadMutes).toHaveBeenCalledTimes(1);
+
+    h.setSection("notifications");
+    flush();
+    await vi.waitFor(() => expect(h.loadMutes).toHaveBeenCalledTimes(2));
+
+    h.setSection("models");
+    flush();
+    await Promise.resolve();
+    expect(h.loadMutes).toHaveBeenCalledTimes(2);
+
+    h.setSection("preferences");
+    flush();
+    await vi.waitFor(() => expect(h.loadMutes).toHaveBeenCalledTimes(3));
   });
 });

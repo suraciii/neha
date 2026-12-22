@@ -14,6 +14,7 @@ import { space } from "@/test/fakeSpace";
 import {
   anyPanelText,
   button,
+  chooseSettingsScope,
   drain,
   element,
   maybeButton,
@@ -350,6 +351,7 @@ export async function openBotLoading(): Promise<View> {
 export async function openSettings(section = "Models", id?: string): Promise<View> {
   const view = renderApp();
   if (id === "computers") await openComputers(view);
+  else if (id === "space-computers") await openSpaceComputers(view);
   else await openSettingsSection(view, section, id);
   await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
   return view;
@@ -359,8 +361,17 @@ export async function openSettings(section = "Models", id?: string): Promise<Vie
 // mark every state of that page draws (loading, empty, or filled).
 export async function openComputers(view: View): Promise<void> {
   await openSettingsSurface(view);
-  flush(() => fireEvent.click(settingsSection(view, "Personal Computers", "computers")));
+  flush(() => fireEvent.click(settingsSection(view, "Computers", "computers")));
   await waitFor(() => expect(element(view, ".computers-add-trigger")).toBeTruthy());
+  await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+}
+
+// The unified Computers page carries the Space's Hosted Computers behind its
+// top scope switch, which only an Admin of a Space with Hosted Computers sees.
+export async function openSpaceComputers(view: View): Promise<void> {
+  await openComputers(view);
+  chooseSettingsScope(view, "Space computers");
+  await waitFor(() => expect(element(view, ".settings-space-computers")).toBeTruthy());
   await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
 }
 
@@ -469,6 +480,7 @@ export function memoryRow(view: View, text: string): HTMLElement {
 export {
   anyPanelText,
   button,
+  chooseSettingsScope,
   drain,
   element,
   maybeButton,

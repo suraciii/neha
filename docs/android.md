@@ -49,8 +49,9 @@ another form or a Remove confirmation returns to the list first.
 
 An Android browser can connect without typing the Space's address. Scan the QR
 code that **Account & security** → **Connect phone** shows—in the Console on a
-Hosted Deployment, or under Settings → Personal on a Local Deployment—or open
-the external `https://` address and choose **Request a connection to this
+Hosted Deployment, or under **Settings → Account & security** on a Local
+Deployment (**Settings → Devices & security** in a personal Local Space)—or
+open the external `https://` address and choose **Request a connection to this
 device**. The page shows an eight-character code; approve it on the computer.
 
 The Neha Android app scans that code for you. Open the app, choose **Scan QR

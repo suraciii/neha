@@ -6,6 +6,7 @@ import { mobile, openChat, openSettingsSection, renderApp } from "@/test/view";
 import {
   anyPanelText,
   button,
+  chooseSettingsScope,
   computerRow,
   drain,
   element,
@@ -131,7 +132,7 @@ describe("App computer management", () => {
 
   it("lists each current machine once, with its state and a way in", async () => {
     space.computersCapability.desktops = true;
-    const view = await openSettings("Personal Computers", "computers");
+    const view = await openSettings("Computers", "computers");
 
     await waitFor(() => expect(listRows(view)).toHaveLength(3));
     expect(
@@ -152,20 +153,20 @@ describe("App computer management", () => {
     // An offline machine with a pairing credential is still one the owner can
     // reach; a record whose pairing was withdrawn is not offered at all.
     space.otherComputer.paired = true;
-    const view = await openSettings("Personal Computers", "computers");
+    const view = await openSettings("Computers", "computers");
     await waitFor(() => expect(listRows(view)).toHaveLength(2));
     expect(listRows(view).map((row) => row.dataset.computer)).toEqual(["p1", "p9"]);
     expect(computerRow(view, "p9").getAttribute("aria-label")).toBe("Open Laptop, Offline");
 
     cleanup();
     space.otherComputer.paired = false;
-    const hidden = await openSettings("Personal Computers", "computers");
+    const hidden = await openSettings("Computers", "computers");
     await waitFor(() => expect(listRows(hidden)).toHaveLength(1));
     expect(listRows(hidden)[0]?.dataset.computer).toBe("p1");
   });
 
   it("opens a machine's details and returns the keyboard to its row", async () => {
-    const view = await openSettings("Personal Computers", "computers");
+    const view = await openSettings("Computers", "computers");
     await openComputer(view, "p1");
 
     // The page is one machine: its name first, then the facts and controls the
@@ -192,7 +193,7 @@ describe("App computer management", () => {
     flush(() => fireEvent.click(back));
     await waitFor(() => expect(view.baseElement.querySelector(".computers-detail")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(computerRow(view, "p1")));
-    expect(element(view, ".settings__heading").textContent).toBe("Personal Computers");
+    expect(element(view, ".settings__heading").textContent).toBe("Computers");
     expect(view.baseElement.querySelectorAll(".computers-list .computers-row")).toHaveLength(2);
   });
 
@@ -221,7 +222,7 @@ describe("App computer management", () => {
   });
 
   it("saves a Computer MCP server from Settings and shows it on the Bot's Tools page", async () => {
-    const view = await openSettings("Personal Computers", "computers");
+    const view = await openSettings("Computers", "computers");
     await openComputer(view, "p1");
     const detailNow = () => element<HTMLElement>(view, ".computers-detail");
     expect(detailNow().querySelector(".computer-mcp")).toBeNull();
@@ -258,7 +259,7 @@ describe("App computer management", () => {
     const view = renderApp();
     await openComputers(view);
     await waitFor(() => expect(listRows(view)).toHaveLength(2));
-    expect(element(view, ".dialog__title").textContent).toBe("Personal Computers");
+    expect(element(view, ".dialog__title").textContent).toBe("Computers");
     expect(sheetBack(view).getAttribute("aria-label")).toBe("Back to Settings");
 
     await openComputer(view, "p1");
@@ -273,7 +274,7 @@ describe("App computer management", () => {
     flush(() => fireEvent.keyDown(document, { key: "Escape" }));
     await waitFor(() => expect(view.baseElement.querySelector(".computers-detail")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(computerRow(view, "p1")));
-    expect(element(view, ".dialog__title").textContent).toBe("Personal Computers");
+    expect(element(view, ".dialog__title").textContent).toBe("Computers");
 
     // The head's Back does the same and leaves the keyboard on the row.
     await openComputer(view, "p1");
@@ -286,7 +287,7 @@ describe("App computer management", () => {
     flush(() => fireEvent.click(sheetBack(view)));
     await waitFor(() => expect(element(view, ".settings__nav")).toBeTruthy());
     await waitFor(() =>
-      expect(document.activeElement).toBe(settingsSection(view, "Personal Computers", "computers")),
+      expect(document.activeElement).toBe(settingsSection(view, "Computers", "computers")),
     );
   });
 
@@ -295,7 +296,7 @@ describe("App computer management", () => {
     // known about its machine, so the summary asks rather than claiming either
     // a fence or the machine user's own rights.
     space.computer.sandboxed = null;
-    const view = await openSettings("Personal Computers", "computers");
+    const view = await openSettings("Computers", "computers");
     await openComputer(view, "p1");
 
     expect(detailText(view)).toContain("Not yet confirmed");
@@ -311,7 +312,7 @@ describe("App computer management", () => {
     space.computer.sandboxed = false;
     space.computer.supports_grants = false;
     space.computer.supports_full_access = false;
-    const view = await openSettings("Personal Computers", "computers");
+    const view = await openSettings("Computers", "computers");
     await openComputer(view, "p1");
 
     expect(detailText(view)).toContain("Shell runs as the machine user");
@@ -359,7 +360,7 @@ describe("App computer management", () => {
   });
 
   it("changes a Local Computer's working directory and says where new files go", async () => {
-    const view = await openSettings("Personal Computers", "computers");
+    const view = await openSettings("Computers", "computers");
     await openComputer(view, "p1");
     // The detail page shows the Computer's path with one change control.
     expect(detailText(view)).toContain("/w");
@@ -382,7 +383,7 @@ describe("App computer management", () => {
 
   it("creates a shared Hosted Computer and opens its details", async () => {
     space.computersCapability.desktops = true;
-    const view = await openSettings("Personal Computers", "computers");
+    const view = await openSettings("Computers", "computers");
 
     // The form asks for a name and who may use it, and waits for the name.
     openHostedCreate(view);
@@ -424,7 +425,7 @@ describe("App computer management", () => {
 
   it("hides Hosted Computer creation when this Space runs no managed Hosted Computers", async () => {
     space.computers = [space.hostedComputer];
-    const view = await openSettings("Personal Computers", "computers");
+    const view = await openSettings("Computers", "computers");
 
     await waitFor(() => expect(view.baseElement.textContent).toContain("No Computer added yet"));
     expect(view.baseElement.querySelector('[name="pairing_code"]')).toBeNull();
@@ -441,15 +442,8 @@ describe("App computer management", () => {
   });
 
   it("opens the new Computer without granting access to the Primary Bot", async () => {
-    const view = await openSettings("Personal Computers", "computers");
-    openAdd(view);
-    flush(() =>
-      fireEvent.click(
-        within(view.baseElement).getByRole("button", {
-          name: "Pair via command line",
-        }),
-      ),
-    );
+    const view = await openSettings("Computers", "computers");
+    openAddChoice(view, "Pair via command line");
     flush(() =>
       fireEvent.input(field<HTMLInputElement>(view, "pairing_code"), {
         target: { value: "ABCD-2345" },
@@ -543,20 +537,20 @@ describe("App computer management", () => {
       space_used: 0,
       always_on: false,
     };
-    const view = await openSettings("Personal Computers", "computers");
+    const view = await openSettings("Computers", "computers");
 
     openHostedCreate(view);
     await waitFor(() =>
-      expect(anyPanelText(view, "Personal Computers")).toContain("0 of 3 Hosted Computers used"),
+      expect(anyPanelText(view, "Computers")).toContain("0 of 3 Hosted Computers used"),
     );
     expect(view.baseElement.textContent).not.toContain("Hosted Computer limits");
     expect(view.baseElement.textContent).not.toContain("Change limits");
     expect(view.baseElement.querySelector(".admin-computers")).toBeNull();
-    // A Member reads Personal Computers, not Space Computers or its inventory.
-    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(9);
-    expect(
-      settingsSection(view, "Personal Computers", "computers").getAttribute("aria-current"),
-    ).toBe("page");
+    // A Member reads their own Computers, not the Space's inventory.
+    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(8);
+    expect(settingsSection(view, "Computers", "computers").getAttribute("aria-current")).toBe(
+      "page",
+    );
     expect(
       view.baseElement.querySelector('.settings__item[data-section="space-computers"]'),
     ).toBeNull();
@@ -633,7 +627,7 @@ describe("App computer management", () => {
     );
   });
 
-  it("refreshes the Admin inventory when Space Computers reopens after personal writes", async () => {
+  it("refreshes the Admin inventory alongside the personal list on the unified Computers page", async () => {
     space.computersCapability = {
       desktops: true,
       limit: 3,
@@ -643,14 +637,15 @@ describe("App computer management", () => {
       always_on: false,
     };
     space.adminComputers = [];
-    const view = await openSettings("Personal Computers", "computers");
+    const view = await openSettings("Computers", "computers");
 
-    expect(space.asked).not.toContain("computer_admin_inventory");
-    openHostedCreate(view);
-    type(view, "computer_name", "Work");
     const inventoryReads = () =>
       space.asked.filter((name) => name === "computer_admin_inventory").length;
-    const beforeCreate = inventoryReads();
+    // The unified page reads the Admin inventory up front so it knows whether
+    // the Space has Hosted Computers to switch to.
+    await waitFor(() => expect(inventoryReads()).toBeGreaterThan(0));
+    openHostedCreate(view);
+    type(view, "computer_name", "Work");
     press(view, "Create Hosted Computer");
     await waitFor(() =>
       expect(space.computerCreates).toEqual([{ name: "Work", sharing: "exclusive" }]),
@@ -658,12 +653,11 @@ describe("App computer management", () => {
     await waitFor(() =>
       expect(element(view, ".dialog__note").textContent).toBe("Hosted Computer created"),
     );
-    expect(inventoryReads()).toBe(beforeCreate);
-    flush(() => fireEvent.click(settingsSection(view, "Space Computers", "space-computers")));
+    chooseSettingsScope(view, "Space computers");
     await waitFor(() =>
       expect(view.baseElement.querySelector(".admin-computers")?.textContent).toContain("Work"),
     );
-    flush(() => fireEvent.click(settingsSection(view, "Personal Computers", "computers")));
+    chooseSettingsScope(view, "My computers");
     const work = await waitFor(() => {
       const found = listRows(view).find(
         (row) => row.querySelector(".computers-row__name")?.textContent === "Work",
@@ -673,7 +667,6 @@ describe("App computer management", () => {
     });
     await openComputer(view, work.dataset.computer as string);
 
-    const beforeDelete = inventoryReads();
     flush(() => fireEvent.click(removalButton(view, /^Delete Work$/)));
     await waitFor(() => expect(button(view, "Delete Work?")).toBeTruthy());
     press(view, "Delete Work?");
@@ -681,8 +674,7 @@ describe("App computer management", () => {
     await waitFor(() =>
       expect(element(view, ".dialog__note").textContent).toBe("Hosted Computer deleted"),
     );
-    expect(inventoryReads()).toBe(beforeDelete);
-    flush(() => fireEvent.click(settingsSection(view, "Space Computers", "space-computers")));
+    chooseSettingsScope(view, "Space computers");
     await waitFor(() =>
       expect(view.baseElement.querySelector(".admin-computers")?.textContent).toContain(
         "No managed Computers yet.",
@@ -762,7 +754,9 @@ describe("App computer management", () => {
         bots: [],
       },
     ];
-    flush(() => fireEvent.click(settingsSection(view, "Space Computers", "space-computers")));
+    flush(() => fireEvent.click(settingsSection(view, "Computers", "computers")));
+    await waitFor(() => expect(view.baseElement.querySelector(".computers")).toBeTruthy());
+    chooseSettingsScope(view, "Space computers");
     await waitFor(() =>
       expect(view.baseElement.querySelector(".admin-computers")?.textContent).toContain(
         "Switched Box",
@@ -790,7 +784,7 @@ describe("App computer management", () => {
       space_used: 0,
       always_on: false,
     };
-    const view = await openSettings("Personal Computers", "computers");
+    const view = await openSettings("Computers", "computers");
     await openComputer(view, "d1");
 
     await waitFor(() => expect(detailText(view)).toContain("Asleep"));
@@ -825,7 +819,7 @@ describe("App computer management", () => {
   it("keeps the Computer menu keyboard focus inside Settings", async () => {
     space.hostedComputer.space = false;
     space.hostedComputer.name = "Build Box";
-    const view = await openSettings("Personal Computers", "computers");
+    const view = await openSettings("Computers", "computers");
     await openComputer(view, "p5");
     const trigger = await openComputerMenu(view);
     const items = Array.from(
@@ -862,7 +856,7 @@ describe("App computer management", () => {
       space_used: 0,
       always_on: false,
     };
-    const view = await openSettings("Personal Computers", "computers");
+    const view = await openSettings("Computers", "computers");
     await openComputer(view, "d4");
 
     await openComputerMenu(view);
@@ -919,7 +913,7 @@ describe("App computer management", () => {
       space_used: 0,
       always_on: false,
     };
-    const view = await openSettings("Personal Computers", "computers");
+    const view = await openSettings("Computers", "computers");
     await openComputer(view, "d5");
 
     const trigger = await openComputerMenu(view);
@@ -950,7 +944,7 @@ describe("App computer management", () => {
       space_used: 0,
       always_on: false,
     };
-    const view = await openSettings("Personal Computers", "computers");
+    const view = await openSettings("Computers", "computers");
     await openComputer(view, "p5");
 
     flush(() =>
@@ -969,7 +963,7 @@ describe("App computer management", () => {
   it("makes an exclusive Hosted Computer shared", async () => {
     space.hostedComputer.space = false;
     space.hostedComputer.sharing = "exclusive";
-    const view = await openSettings("Personal Computers", "computers");
+    const view = await openSettings("Computers", "computers");
     await openComputer(view, "p5");
 
     expect(detailText(view)).toContain("Hosted Computer");
@@ -1001,7 +995,7 @@ describe("App computer management", () => {
     // row is a blank, and its details still say what it is.
     space.computer.workspace = "";
     space.otherComputer.workspace = "";
-    const view = await openSettings("Personal Computers", "computers");
+    const view = await openSettings("Computers", "computers");
 
     await waitFor(() => expect(listRows(view)).toHaveLength(2));
     expect(
@@ -1024,7 +1018,7 @@ describe("App computer management", () => {
   it("resets a Hosted Computer from its details", async () => {
     space.bot.computer = "p1";
     space.hostedComputer.space = false;
-    const view = await openSettings("Personal Computers", "computers");
+    const view = await openSettings("Computers", "computers");
 
     // Only a Hosted Computer offers a reset: a Local one belongs to its machine.
     await openComputer(view, "p1");
@@ -1084,7 +1078,7 @@ describe("App computer management", () => {
   });
 
   it("renames a Local Computer across the Space, never as a browser-only note", async () => {
-    const view = await openSettings("Personal Computers", "computers");
+    const view = await openSettings("Computers", "computers");
     await openComputer(view, "p1");
     await openComputerMenu(view);
     flush(() => fireEvent.click(menuButton("Rename")));

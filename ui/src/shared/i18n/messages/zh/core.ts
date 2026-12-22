@@ -722,6 +722,7 @@ const core: Record<CoreKey, string> = {
   "settings.account.phone.approved": "手机已连接",
   "settings.account.phone.approved.hint": "手机已登录，可在「登录会话」中查看。",
   "settings.account.phone.cantScan": "无法扫码？",
+  "channels.openChat": "在微信或 Telegram 中对话",
   "settings.account.phone.directCheckFailed": "暂时无法确认设备是否已连接，正在重试。",
   "settings.account.phone.directConnected": "设备已连接",
   "settings.account.phone.directConnected.hint": "现在可以在 Neha 应用中打开这个 Space。",

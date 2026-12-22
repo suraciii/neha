@@ -125,8 +125,6 @@ export default function ComputerAddGuide(props: { ctx: ComputersViewContext }) {
   const sectionProps = ctx.props;
   const spaceName = ctx.model.currentSpaceName;
   const origin = () => remoteSpaceOrigin(sectionProps.externalOrigin);
-  const computersLabel = () =>
-    sectionProps.soloLocal ? t("settings.solo.computers") : t("settings.section.computers");
   return (
     <section class="computer-guide" aria-labelledby="computer-guide-title">
       <ComputerArrival ctx={ctx} />
@@ -157,7 +155,7 @@ export default function ComputerAddGuide(props: { ctx: ComputersViewContext }) {
             <div class="computer-guide__path">
               <span>{t("settings.title")}</span>
               <Icon name="chevron-right" size="sm" class="computer-guide__pathChevron" />
-              <span>{computersLabel()}</span>
+              <span>{t("settings.section.computers")}</span>
               <Icon name="chevron-right" size="sm" class="computer-guide__pathChevron" />
               <span class="computer-guide__pathEnd">{t("settings.computers.setup.add")}</span>
             </div>

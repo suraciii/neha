@@ -8,13 +8,11 @@ import {
   openBotPanel,
   openChat,
   openPlugins,
-  openSettingsSection,
   openSettingsSurface,
   panelText,
   record,
   renderApp,
   rosterRow,
-  settingsSection,
   useView,
 } from "@/test/view";
 
@@ -223,7 +221,8 @@ describe("notification mutes", () => {
     const view = await openChat();
     space.storedNotificationMutes = [{ scope: { kind: "space" }, muted: true }];
     const listed = space.asked.filter((name) => name === "notification_list").length;
-    await openSettingsSection(view, "Notifications");
+    // Notifications live in the Preferences page, the one Settings opens on.
+    await openSettingsSurface(view);
     await waitFor(() =>
       expect(space.asked.filter((name) => name === "notification_list").length).toBeGreaterThan(
         listed,
@@ -231,7 +230,7 @@ describe("notification mutes", () => {
     );
     const toggle = element<HTMLInputElement>(view, '[name="space_notifications"]');
     await waitFor(() => expect(toggle.checked).toBe(false));
-    expect(panelText(view, "Notifications")).toContain(
+    expect(element(view, '[data-preferences-anchor="notifications"]').textContent).toContain(
       "All Bots, Groups, and Boards in this Space, on every device.",
     );
 
@@ -264,7 +263,7 @@ describe("notification mutes", () => {
     space.refuse.notification_mute = new Error("the Space said no");
     const release = space.holdCommand("notification_mute");
     const view = await openChat();
-    await openSettingsSection(view, "Notifications");
+    await openSettingsSurface(view);
     const toggle = element<HTMLInputElement>(view, '[name="space_notifications"]');
     await waitFor(() => expect(toggle.checked).toBe(false));
 
@@ -287,9 +286,6 @@ describe("notification mutes", () => {
   it("shows the device push state inline and offers no refused enable control", async () => {
     const view = await openChat();
     await openSettingsSurface(view);
-    expect(view.container.querySelector(".settings-notifications__device")).toBeNull();
-
-    flush(() => fireEvent.click(settingsSection(view, "Notifications")));
     await waitFor(() => expect(element(view, ".settings-notifications__device")).toBeTruthy());
     const device = element(view, ".settings-notifications__device");
     expect(device.textContent).toContain("Push on this device");
@@ -299,18 +295,18 @@ describe("notification mutes", () => {
     expect(device.querySelector('[role="dialog"]')).toBeNull();
     expect(element(view, '[name="space_notifications"]')).toBeTruthy();
 
-    const notifications = panelText(view, "Notifications");
+    const preferences = panelText(view, "Preferences");
     // The two switches and the device reason are the whole section; no help
     // prose repeats them.
-    expect(notifications).not.toContain("Not receiving notifications?");
-    expect(notifications).not.toContain("Use the Notifications control in the roster");
+    expect(preferences).not.toContain("Not receiving notifications?");
+    expect(preferences).not.toContain("Use the Notifications control in the roster");
   });
 
   it("lists a muted Group in Settings and unmutes it through the shared store", async () => {
     space.groups = [groupFixture()];
     space.storedNotificationMutes = [{ scope: { kind: "group", group: "g1" }, muted: true }];
     const view = await openChat();
-    await openSettingsSection(view, "Notifications");
+    await openSettingsSurface(view);
 
     const row = await waitFor(() => {
       const found = Array.from(
@@ -533,9 +529,10 @@ describe("the signed-in page's push lifecycle", () => {
     );
     expect(view.container.querySelector(".settings")).toBeNull();
 
-    // Opening Settings -> Notifications reuses the confirmed startup sync
-    // instead of sending a duplicate subscribe POST for the same subscription.
-    await openSettingsSection(view, "Notifications");
+    // Opening Settings lands on Preferences, where the Notifications group
+    // reuses the confirmed startup sync instead of sending a duplicate
+    // subscribe POST for the same subscription.
+    await openSettingsSurface(view);
     await waitFor(() => {
       const toggle = view.baseElement.querySelector<HTMLInputElement>(
         '.settings-notifications__device input[role="switch"]',

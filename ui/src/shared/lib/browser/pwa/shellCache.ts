@@ -3,7 +3,7 @@
 // so signing in, renaming the Space, or signing out drops them before the next
 // navigation can read a stale name.
 
-import { browserLocation } from "../../navigation";
+import { browserLocation } from "../../navigation/navigation";
 
 /** The worker's shell cache name prefix. */
 export const SHELL_CACHE_PREFIX = "neha-shell-";

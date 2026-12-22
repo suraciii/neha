@@ -1351,7 +1351,7 @@
     }
 
     .host__plugins-segmented .segmented__item {
-      min-height: calc(var(--h-ctl-md) - var(--sp-1));
+      min-height: var(--h-ctl-md);
     }
   }
 
