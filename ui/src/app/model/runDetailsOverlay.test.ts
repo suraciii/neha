@@ -69,7 +69,7 @@ it("reopening the open Run with a new action moves the reader without stacking a
   flush(() => overlay.open("run-1", second, "act-2"));
   expect(overlay.run()).toBe("run-1");
   expect(overlay.focusAction()).toBe("act-2");
-  // One layer remains, so one Back leaves the reader entirely.
+  // One layer remains, so one Close leaves the reader entirely.
   flush(() => overlay.close());
   expect(overlay.run()).toBeNull();
   expect(overlay.focusAction()).toBeNull();
@@ -78,7 +78,7 @@ it("reopening the open Run with a new action moves the reader without stacking a
   second.remove();
 });
 
-it("returns from a child Run to the parent's Run and its action", () => {
+it("steps back from a child Run to the parent's Run and its action", () => {
   const trigger = document.createElement("button");
   document.body.append(trigger);
   let overlay!: ReturnType<typeof createRunDetailsOverlay>;
@@ -88,15 +88,92 @@ it("returns from a child Run to the parent's Run and its action", () => {
     overlay = createRunDetailsOverlay({ isMobile: () => false });
   });
   flush(() => overlay.open("parent", trigger, "act-parent"));
+  expect(overlay.hasParent()).toBe(false);
   flush(() => overlay.open("child", trigger));
   expect(overlay.run()).toBe("child");
   expect(overlay.focusAction()).toBeNull();
-  flush(() => overlay.close());
+  expect(overlay.hasParent()).toBe(true);
+  flush(() => overlay.back());
   expect(overlay.run()).toBe("parent");
   expect(overlay.focusAction()).toBe("act-parent");
+  expect(overlay.hasParent()).toBe(false);
+  // Back at the root is a no-op; Close dismisses the whole card.
+  flush(() => overlay.back());
+  expect(overlay.run()).toBe("parent");
   flush(() => overlay.close());
   expect(overlay.run()).toBeNull();
   expect(overlay.focusAction()).toBeNull();
+  dispose();
+  trigger.remove();
+});
+
+it("remembers the parent's scroll position when a child opens and restores it on Back", () => {
+  const trigger = document.createElement("button");
+  const body = document.createElement("div");
+  body.className = "run-details__body";
+  document.body.append(trigger, body);
+  body.scrollTop = 180;
+  let overlay!: ReturnType<typeof createRunDetailsOverlay>;
+  let dispose!: () => void;
+  createRoot((stop) => {
+    dispose = stop;
+    overlay = createRunDetailsOverlay({ isMobile: () => false });
+  });
+  flush(() => overlay.open("parent", trigger));
+  flush(() => overlay.open("child", trigger));
+  expect(overlay.restoreScroll()).toBeNull();
+  flush(() => overlay.back());
+  expect(overlay.run()).toBe("parent");
+  expect(overlay.restoreScroll()).toBe(180);
+  dispose();
+  trigger.remove();
+  body.remove();
+});
+
+it("closes the whole card from a child Run on a phone with one history step", async () => {
+  history.replaceState({}, "");
+  const trigger = document.createElement("button");
+  document.body.append(trigger);
+  let overlay!: ReturnType<typeof createRunDetailsOverlay>;
+  let dispose!: () => void;
+  createRoot((stop) => {
+    dispose = stop;
+    overlay = createRunDetailsOverlay({ isMobile: () => true });
+  });
+  flush(() => overlay.open("parent", trigger));
+  flush(() => overlay.open("child", trigger));
+  expect(overlay.hasParent()).toBe(true);
+  expect((history.state as { nehaRunDetails?: string }).nehaRunDetails).toBe("child");
+  const popped = new Promise<void>((resolve) => {
+    window.addEventListener("popstate", () => resolve(), { once: true });
+  });
+  flush(() => overlay.close());
+  await popped;
+  expect(overlay.run()).toBeNull();
+  expect(overlay.hasParent()).toBe(false);
+  expect(overlay.focusAction()).toBeNull();
+  expect((history.state as { nehaRunDetails?: string }).nehaRunDetails).toBeUndefined();
+  dispose();
+  trigger.remove();
+});
+
+it("dismisses the whole stack, including a child Run, from Close", () => {
+  const trigger = document.createElement("button");
+  document.body.append(trigger);
+  trigger.focus();
+  let overlay!: ReturnType<typeof createRunDetailsOverlay>;
+  let dispose!: () => void;
+  createRoot((stop) => {
+    dispose = stop;
+    overlay = createRunDetailsOverlay({ isMobile: () => false });
+  });
+  flush(() => overlay.open("parent", trigger, "act-parent"));
+  flush(() => overlay.open("child", trigger));
+  expect(overlay.hasParent()).toBe(true);
+  flush(() => overlay.close());
+  expect(overlay.run()).toBeNull();
+  expect(overlay.focusAction()).toBeNull();
+  expect(overlay.hasParent()).toBe(false);
   dispose();
   trigger.remove();
 });

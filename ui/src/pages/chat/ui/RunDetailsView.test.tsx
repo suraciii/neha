@@ -129,6 +129,7 @@ function setup(
   known: Computer[] = [],
   focusAction: string | null = null,
   bots: { id: string; name: string }[] = [],
+  initialScrollTop: number | null = null,
 ) {
   const calls: Array<{ name: string; args: unknown }> = [];
   const command = vi.fn(async (name: string, args?: object) => {
@@ -152,6 +153,7 @@ function setup(
     <RunDetailsView
       run="r1"
       focusAction={focusAction}
+      initialScrollTop={initialScrollTop}
       commands={commands}
       computers={known}
       bots={bots}
@@ -428,7 +430,7 @@ describe("RunDetailsView", () => {
     );
   });
 
-  it("opens failed actions, caches their large fields, and retries a failed read", async () => {
+  it("keeps failed and timed-out actions folded until asked, then caches and retries", async () => {
     const first = action({
       action: "a1",
       status: "failed",
@@ -476,45 +478,53 @@ describe("RunDetailsView", () => {
       } satisfies RunItemDetailResult;
     });
 
-    await waitFor(() => expect(h.view.baseElement.textContent).toContain("first full output"));
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector('[data-action="a2"]')).toBeTruthy(),
+    );
+    const detailCount = (actionId: string) =>
+      detailCalls(h.calls).filter(
+        (call) => call.target.kind === "action" && call.target.action === actionId,
+      ).length;
+    // Every Step starts folded, including a failed or timed-out call: no
+    // detail is fetched until the reader opens that row.
+    expect(detailCalls(h.calls)).toEqual([]);
+    expect(h.view.baseElement.textContent).not.toContain("first full output");
+    expect(h.view.baseElement.textContent).not.toContain("second full output");
     const firstRow = element<HTMLElement>(h.view.baseElement, '[data-action="a1"]');
     const firstToggle = element<HTMLButtonElement>(firstRow, "button");
-    expect(firstToggle.getAttribute("aria-expanded")).toBe("true");
-    expect(
-      detailCalls(h.calls).filter(
-        (call) => call.target.kind === "action" && call.target.action === "a1",
-      ),
-    ).toHaveLength(1);
+    expect(firstToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(firstRow.textContent).toContain("Failed");
 
     fireEvent.click(firstToggle);
-    fireEvent.click(firstToggle);
-    await waitFor(() => expect(h.view.baseElement.textContent).toContain("first full output"));
-    expect(
-      detailCalls(h.calls).filter(
-        (call) => call.target.kind === "action" && call.target.action === "a1",
+    await waitFor(() => expect(firstRow.textContent).toContain("first full output"));
+    expect(firstToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(detailCount("a1")).toBe(1);
+
+    fireEvent.click(element<HTMLButtonElement>(firstRow, "button"));
+    await waitFor(() =>
+      expect(element<HTMLButtonElement>(firstRow, "button").getAttribute("aria-expanded")).toBe(
+        "false",
       ),
-    ).toHaveLength(1);
+    );
+    fireEvent.click(element<HTMLButtonElement>(firstRow, "button"));
+    await waitFor(() => expect(h.view.baseElement.textContent).toContain("first full output"));
+    expect(detailCount("a1")).toBe(1);
 
     const secondRow = element<HTMLElement>(h.view.baseElement, '[data-action="a2"]');
+    const secondToggle = element<HTMLButtonElement>(secondRow, "button");
+    expect(secondToggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(secondToggle);
     await waitFor(() =>
       expect(secondRow.textContent).toContain("The action details could not be loaded."),
     );
+    expect(detailCount("a2")).toBe(1);
     fireEvent.click(button(secondRow, "Try again"));
     await waitFor(() => expect(secondRow.textContent).toContain("second full output"));
-    expect(
-      detailCalls(h.calls).filter(
-        (call) => call.target.kind === "action" && call.target.action === "a2",
-      ),
-    ).toHaveLength(2);
+    expect(detailCount("a2")).toBe(2);
 
-    const secondToggle = element<HTMLButtonElement>(secondRow, "button");
     fireEvent.click(secondToggle);
     fireEvent.click(secondToggle);
-    expect(
-      detailCalls(h.calls).filter(
-        (call) => call.target.kind === "action" && call.target.action === "a2",
-      ),
-    ).toHaveLength(2);
+    expect(detailCount("a2")).toBe(2);
   });
 
   it("loads earlier steps from the smallest Step and restores the viewport anchor", async () => {
@@ -987,7 +997,7 @@ describe("RunDetailsView", () => {
     ]);
   });
 
-  it("localizes the title, thinking level, and duration and closes from Back and Escape", async () => {
+  it("localizes the title, thinking level, and duration and closes from Close and Escape", async () => {
     setLocale("zh-CN");
     const h = setup(
       trace({
@@ -1015,14 +1025,71 @@ describe("RunDetailsView", () => {
     expect(element<HTMLElement>(h.view.baseElement, ".run-details__tech").textContent).toContain(
       "关闭",
     );
-    const back = element<HTMLButtonElement>(h.view.baseElement, ".run-details__back");
-    expect(back.getAttribute("aria-label")).toBe("返回");
-    expect(back.hasAttribute("data-run-details-back")).toBe(true);
-    await waitFor(() => expect(document.activeElement).toBe(back));
-    fireEvent.click(back);
+    // A root card has no Back control: Close is the stable keyboard target.
+    expect(h.view.baseElement.querySelector(".run-details__back")).toBeNull();
+    const close = element<HTMLButtonElement>(h.view.baseElement, ".run-details__close");
+    expect(close.getAttribute("aria-label")).toBe("关闭");
+    expect(close.hasAttribute("data-run-details-close")).toBe(true);
+    const dialog = element<HTMLElement>(h.view.baseElement, ".run-details");
+    expect(dialog.getAttribute("role")).toBe("dialog");
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    expect(dialog.getAttribute("aria-labelledby")).toBe(
+      element<HTMLElement>(h.view.baseElement, ".run-details__title").id,
+    );
+    await waitFor(() => expect(document.activeElement).toBe(close));
+    fireEvent.click(close);
     expect(h.onClose).toHaveBeenCalledTimes(1);
     fireEvent.keyDown(document, { key: "Escape" });
     expect(h.onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps header controls out of the Step action list and restores a recorded scroll", async () => {
+    const initial = trace({
+      steps: [
+        step({
+          actions: [action({ action: "a1" }), action({ action: "a2", summary: "printf second" })],
+        }),
+      ],
+    });
+    const h = setup(initial, undefined, undefined, undefined, [], null, [], 180);
+    await waitFor(() => expect(element(h.view.baseElement, '[data-action="a2"]')).toBeTruthy());
+    const headActions = element<HTMLElement>(
+      h.view.baseElement,
+      ".dialog__head > .run-details__head-actions",
+    );
+    expect(headActions.classList.contains("run-details__actions")).toBe(false);
+    expect(headActions.contains(element(h.view.baseElement, ".run-details__close"))).toBe(true);
+    const list = element<HTMLOListElement>(
+      h.view.baseElement,
+      ".run-details__steps .run-details__actions",
+    );
+    expect(list.tagName).toBe("OL");
+    expect(list.querySelectorAll(":scope > .run-details__action")).toHaveLength(2);
+    await waitFor(() =>
+      expect(element<HTMLElement>(h.view.baseElement, ".run-details__body").scrollTop).toBe(180),
+    );
+  });
+
+  it("shows Back only for a child Run and keeps Close as the dismissal", async () => {
+    const onBack = vi.fn();
+    const onClose = vi.fn();
+    const initial = trace({ steps: [step({ actions: [action()] })] });
+    const commands = {
+      command: vi.fn(async () => initial as never),
+    } as unknown as Commands;
+    const view = render(() => (
+      <RunDetailsView run="r1" commands={commands} hasParent onBack={onBack} onClose={onClose} />
+    ));
+    await waitFor(() => expect(view.baseElement.querySelector('[data-action="a1"]')).toBeTruthy());
+    const back = element<HTMLButtonElement>(view.baseElement, ".run-details__back");
+    expect(back.getAttribute("aria-label")).toBe("Back");
+    expect(back.hasAttribute("data-run-details-back")).toBe(true);
+    await waitFor(() => expect(document.activeElement).toBe(back));
+    fireEvent.click(back);
+    expect(onBack).toHaveBeenCalledOnce();
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(element(view.baseElement, ".run-details__close"));
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it("shows a real Run title and names the Bot, start time, and status shape in the meta", async () => {
@@ -1281,8 +1348,9 @@ describe("RunDetailsView", () => {
       "7 tokens",
       "0 tokens",
     ]);
-    const head = element<HTMLElement>(h.view.baseElement, ".run-details__head");
+    const head = element<HTMLElement>(h.view.baseElement, ".dialog__head");
     expect(head.querySelector(".run-details__tech")).toBeNull();
+    expect(element(h.view.baseElement, ".run-details__body").contains(fold)).toBe(true);
     fireEvent.click(trigger);
     await waitFor(() => expect(fold.open).toBe(true));
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
@@ -1321,13 +1389,18 @@ describe("RunDetailsView", () => {
       expect(h.view.baseElement.querySelector(".run-details__stop")).toBeTruthy(),
     );
     const stop = element<HTMLButtonElement>(h.view.baseElement, ".run-details__stop");
+    // Icon-only Stop: the shared icon button carries the accessible name and
+    // the filled square reads as the control.
     expect(stop.classList.contains("icon-btn")).toBe(true);
+    expect(stop.textContent).toBe("");
     expect(stop.getAttribute("aria-label")).toBe("Stop");
+    expect(stop.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-stop");
     fireEvent.click(stop);
     await waitFor(() => expect(h.command).toHaveBeenCalledWith("run_stop", { run: "r1" }));
     expect(stop.disabled).toBe(true);
     expect(stop.getAttribute("aria-label")).toBe("Stopping…");
     expect(stop.getAttribute("aria-busy")).toBe("true");
+    expect(stop.querySelector(".spinner")).toBeTruthy();
     expect(h.calls.filter((call) => call.name === "run_stop")).toHaveLength(1);
     releaseStop({ run: "r1", status: "cancelled" });
     await waitFor(() => expect(h.view.baseElement.querySelector(".run-details__stop")).toBeNull());
@@ -1357,7 +1430,7 @@ describe("RunDetailsView", () => {
     );
     const error = element<HTMLElement>(h.view.baseElement, ".run-details__stop-error");
     const tray = element<HTMLElement>(h.view.baseElement, ".run-details__head-tray");
-    expect(element(h.view.baseElement, ".run-details__head").contains(error)).toBe(false);
+    expect(element(h.view.baseElement, ".dialog__head").contains(error)).toBe(false);
     expect(h.view.baseElement.querySelector(".page__titles .run-details__stop-error")).toBeNull();
     expect(tray.contains(error)).toBe(true);
     expect(tray.getAttribute("data-error")).toBe("true");

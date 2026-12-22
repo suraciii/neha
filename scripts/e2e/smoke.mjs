@@ -568,7 +568,7 @@ async function withBrowser(options, mock, home, username, password) {
     await page.getByRole("menuitem", { name: "Copy message" }).waitFor();
     await page.getByRole("menuitem", { name: /View process.*1 action\b/i }).click();
     await reader.getByText(/smoke\.txt/i).first().waitFor();
-    await reader.getByRole("button", { name: "Back" }).click();
+    await reader.getByRole("button", { name: "Close" }).click();
     await reader.waitFor({ state: "hidden" });
     if (desktop) await page.setViewportSize(desktop);
     assertSmokeFile(home, "before the restart");

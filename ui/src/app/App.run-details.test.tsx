@@ -130,7 +130,7 @@ describe("App Run details", () => {
       { name: "run_trace", args: { run: "r1", direction: "backward", limit: 20 } },
     ]);
 
-    flush(() => fireEvent.click(element(view, ".run-details__back")));
+    flush(() => fireEvent.click(element(view, ".run-details__close")));
     await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeNull());
     expect(document.activeElement).toBe(trigger);
   });
@@ -195,7 +195,7 @@ describe("App Run details", () => {
     await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeTruthy());
     expect(view.baseElement.querySelector(".bot-panel")).toBeTruthy();
     expect(view.baseElement.querySelector(".bot-recent-runs")).toBeTruthy();
-    flush(() => fireEvent.click(element(view, ".run-details__back")));
+    flush(() => fireEvent.click(element(view, ".run-details__close")));
     await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeNull());
     expect(document.activeElement).toBe(trigger);
   });
@@ -265,7 +265,7 @@ describe("App Run details", () => {
     expect(view.baseElement.querySelector(".bot-recent-runs__error")).toBeNull();
   });
 
-  it("keeps the Chat's scroll and restores focus after Back", async () => {
+  it("keeps the Chat's scroll and restores focus after Close", async () => {
     space.messages = [reply()];
     space.runTraces.r1 = runTraceResult(runListItem());
     const view = await openChat();
@@ -277,28 +277,33 @@ describe("App Run details", () => {
     flush(() => fireEvent.click(trigger));
     await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeTruthy());
     expect(history.length).toBe(historyLength);
-    flush(() => fireEvent.click(element(view, ".run-details__back")));
+    flush(() => fireEvent.click(element(view, ".run-details__close")));
     await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeNull());
     expect(element(view, ".chat__stream")).toBe(stream);
     expect(stream.scrollTop).toBe(240);
     expect(document.activeElement).toBe(trigger);
   });
 
-  it("opens inside the main area so the roster stays beside the reader", async () => {
+  it("opens as a modal card over the whole app and leaves the covered app inert", async () => {
     space.messages = [reply()];
     space.runTraces.r1 = runTraceResult(runListItem());
     space.extraBots.push(space.otherBot);
     const view = await openChat();
     flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".chat__run-action")));
     await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeTruthy());
-    // The reader covers the main area only; the roster is still the app's
-    // navigation and keeps the reader inside the Chat's column.
-    expect(element(view, ".main").contains(element(view, ".run-details"))).toBe(true);
+    // The card is portaled over the whole app, with a full-window scrim; the
+    // Chat and the Roster stay mounted beneath it but take no keyboard.
+    const card = element<HTMLElement>(view, ".run-details");
+    expect(card.closest(".run-details-layer")).toBeTruthy();
+    expect(element(view, ".main").contains(card)).toBe(false);
     expect(element(view, ".roster")).toBeTruthy();
     expect(element(view, ".chat__run-action")).toBeTruthy();
-    // The covered Chat is inert; the Roster beside the reader is not.
-    expect(element(view, ".main").querySelector("[inert]")).toBeTruthy();
-    expect(element(view, ".roster").hasAttribute("inert")).toBe(false);
+    // The whole rendered app (Chat and Roster together) sits inside the inert
+    // container beneath the portal layer.
+    expect(view.container.inert).toBe(true);
+    flush(() => fireEvent.click(element(view, ".run-details__close")));
+    await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeNull());
+    expect(view.container.inert).toBe(false);
   });
 
   it("dismisses the old reader when the Roster opens another Chat", async () => {
@@ -354,7 +359,7 @@ describe("App Run details", () => {
     history.forward();
     await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeTruthy());
     expect(history.length).toBe(before + 1);
-    flush(() => fireEvent.click(element(view, ".run-details__back")));
+    flush(() => fireEvent.click(element(view, ".run-details__close")));
     await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeNull());
     expect(history.state?.nehaRunDetails).toBeUndefined();
   });
@@ -371,12 +376,17 @@ describe("App Run details", () => {
       expect(inspectionFrames().filter((frame) => frame.name === "run_trace")).toHaveLength(2),
     );
     expect(view.baseElement.querySelector('[data-run-details-subagent="r2"]')).toBeNull();
-    flush(() => fireEvent.click(element(view, "[data-run-details-back]")));
+    // The child Run offers Back to its parent; the root card does not.
+    const childBack = element<HTMLButtonElement>(view, "[data-run-details-back]");
+    expect(childBack.getAttribute("aria-label")).toBe("Back");
+    flush(() => fireEvent.click(childBack));
     await waitFor(() => expect(element(view, '[data-run-details-subagent="r2"]')).toBeTruthy());
-    // The parent remounts, so its stable Back is the focus fallback for the
+    expect(view.baseElement.querySelector("[data-run-details-back]")).toBeNull();
+    // The parent remounts, so its stable Close is the focus fallback for the
     // child row's disconnected node.
-    expect(document.activeElement).toBe(element(view, "[data-run-details-back]"));
-    flush(() => fireEvent.click(element(view, "[data-run-details-back]")));
+    const parentClose = element(view, ".run-details__close");
+    expect(document.activeElement).toBe(parentClose);
+    flush(() => fireEvent.click(parentClose));
     await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeNull());
     expect(document.activeElement).toBe(trigger);
   });
@@ -469,7 +479,7 @@ describe("App Run details", () => {
     expect(element(view, ".run-details").getAttribute("data-run-details")).toBe("r1");
     expect(history.length).toBe(historyLength);
 
-    flush(() => fireEvent.click(element(view, ".run-details__back")));
+    flush(() => fireEvent.click(element(view, ".run-details__close")));
     await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeNull());
     expect(view.baseElement.querySelector(".computer")).toBe(sidebar);
     expect(view.baseElement.querySelector(".computer__ongoing")).toBeTruthy();

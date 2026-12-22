@@ -1,6 +1,6 @@
-// One Run as a quiet reading surface: its status, reasoning, and merged tool
-// calls. Large fields arrive only when a row opens; the Chat and Bot panel stay
-// mounted behind this overlay.
+// One Run as a quiet card over the mounted Chat: its status, reasoning, and
+// merged tool calls. Every Step starts folded and its large fields arrive only
+// when the reader opens that row.
 
 import {
   createEffect,
@@ -9,9 +9,7 @@ import {
   createUniqueId,
   For,
   onCleanup,
-  onSettled,
   Show,
-  untrack,
 } from "solid-js";
 import type {
   ActionDetail,
@@ -30,16 +28,15 @@ import { t } from "@/shared/i18n";
 import { computerNameOf } from "@/shared/lib/computers";
 import { failureLooksLikeModel } from "@/shared/lib/errors";
 import { dateTimeLabel, durationLabel, escapeControls, tokenCount } from "@/shared/lib/format";
-import { createNarrowViewport, holdFocusIn, openCoveredLayer } from "@/shared/lib/interaction";
 import { actionSummary, toolDisplayName } from "@/shared/lib/tools";
 import { formatRunCost } from "@/shared/lib/usage";
 import Button from "@/shared/ui/Button";
 import CodeBlock from "@/shared/ui/CodeBlock";
+import DialogShell from "@/shared/ui/DialogShell";
 import Disclosure from "@/shared/ui/Disclosure";
 import FileLightbox from "@/shared/ui/FileLightbox";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
-import PageHeader from "@/shared/ui/PageHeader";
 import { LoadingState } from "@/shared/ui/Spinner";
 import UsageCounts from "@/shared/ui/UsageCounts";
 import { localizeResultHint, localizeScreenActFallback } from "../model/actionIntent";
@@ -52,7 +49,13 @@ interface RunDetailsViewProps {
   // Run from its start.
   focusAction?: string | null;
   commands: Commands;
+  // Dismisses the whole card. Escape, the scrim, and Close all take this path.
   onClose: () => void;
+  // Returns from a child Run to the parent card; absent when this is the root.
+  onBack?: () => void;
+  hasParent?: boolean;
+  // The parent card's body scroll recorded before a child Run opened over it.
+  initialScrollTop?: number | null;
   onOpenRun?: (run: string, trigger: HTMLElement, focusAction?: string) => void;
   // Opens Settings → Models. A Run that failed on a Model or Provider uses it
   // to reach the place its Provider is repaired.
@@ -592,9 +595,10 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
   const [stopping, setStopping] = createSignal(false);
   const [stopError, setStopError] = createSignal(false);
 
-  let root: HTMLDivElement | undefined;
   let body: HTMLDivElement | undefined;
-  let back: HTMLButtonElement | undefined;
+  let restoredScroll = false;
+  let backButton: HTMLButtonElement | undefined;
+  let closeButton: HTMLButtonElement | undefined;
   let generation = 0;
   const reasoningPending = new Set<number>();
   const actionPending = new Set<string>();
@@ -730,6 +734,23 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     },
   );
 
+  // Stepping back from a child Run remounts this card: put the body back where
+  // the reader left it once the parent trace has rendered.
+  createEffect(
+    () => ({
+      ready: !loading() && trace() !== null,
+      target: props.initialScrollTop ?? null,
+    }),
+    ({ ready, target }) => {
+      if (restoredScroll || !ready || target === null) return;
+      restoredScroll = true;
+      queueMicrotask(() => {
+        if (!body?.isConnected) return;
+        body.scrollTop = Math.max(0, target);
+      });
+    },
+  );
+
   async function loadReasoning(step: TraceStep) {
     if (
       reasoningPending.has(step.step) ||
@@ -798,31 +819,12 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     }
   }
 
-  // Failed and timed-out calls open themselves. Their large fields follow the
-  // same lazy path as a call the reader opens, without waiting for a click.
-  createEffect(
-    () => trace(),
-    (current) => {
-      if (!current) return;
-      for (const step of current.steps) {
-        for (const action of step.actions) {
-          if (action.status === "failed" || action.status === "timed_out") {
-            void untrack(() => loadAction(action));
-          }
-        }
-      }
-    },
-  );
-
   function reasoningOpen(step: TraceStep): boolean {
     return reasoningExpanded()[step.step] ?? false;
   }
 
   function actionOpen(action: TraceAction): boolean {
-    return (
-      actionExpanded()[action.action] ??
-      (action.status === "failed" || action.status === "timed_out")
-    );
+    return actionExpanded()[action.action] ?? false;
   }
 
   function toggleReasoning(step: TraceStep) {
@@ -1044,78 +1046,46 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     return null;
   };
 
-  onSettled(() => {
-    back?.focus();
-    return openCoveredLayer({ id: "run-details", close: props.onClose }, root);
-  });
-  // A phone sheet is modal; the desktop reader covers only `.main`, so the
-  // Roster beside it keeps the keyboard.
-  const modal = createNarrowViewport();
-  createEffect(
-    () => modal(),
-    (narrow) => {
-      if (!narrow) return;
-      return holdFocusIn({ panel: () => root, fallback: () => back });
-    },
-  );
-  // Returning from a Subagent run remounts this reader: the child row that
-  // held focus is gone, so the stable Back control takes it back.
-  let shownRun: string | undefined;
-  createEffect(
-    () => props.run,
-    (run) => {
-      if (shownRun !== undefined && run !== shownRun) {
-        queueMicrotask(() => {
-          if (!root || root.contains(document.activeElement)) return;
-          back?.focus();
-        });
-      }
-      shownRun = run;
-    },
-  );
   onCleanup(() => {
     generation += 1;
   });
 
+  const title = () => run()?.title?.trim() || t("runDetails.title");
+
   return (
-    <div
+    <DialogShell
       class="run-details"
-      ref={root}
-      role="dialog"
-      aria-modal={modal() ? "true" : undefined}
-      aria-labelledby={titleId}
+      layerClass="run-details-layer"
+      rawBody
+      hideClose
+      inertSiblings
+      labelledBy={titleId}
+      closeLabel={t("common.close")}
       data-run-details={props.run}
-    >
-      <PageHeader
-        class="run-details__head"
-        measure="read"
-        backClass="run-details__back"
-        backDataAttr="data-run-details-back"
-        backLabel={t("common.back")}
-        backRef={(element) => {
-          back = element;
-        }}
-        onBack={props.onClose}
-        title={run()?.title?.trim() || t("runDetails.title")}
-        titleId={titleId}
-        titleClass="run-details__title"
-        actions={
-          <Show when={runActive()}>
-            <IconButton
-              variant="quiet"
-              class="run-details__stop"
-              icon="stop"
-              label={stopping() ? t("chat.stopping") : t("chat.stop")}
-              loading={stopping()}
-              disabled={stopping()}
-              onClick={() => void stopRun()}
-            />
-          </Show>
-        }
-        sub={
+      title={title()}
+      initialFocus={() => (props.hasParent ? backButton : closeButton) ?? closeButton}
+      headerStart={
+        <Show when={props.hasParent && props.onBack}>
+          <IconButton
+            class="run-details__back"
+            data-run-details-back
+            icon="chevron-left"
+            label={t("common.back")}
+            ref={(element) => {
+              backButton = element;
+            }}
+            onClick={() => props.onBack?.()}
+          />
+        </Show>
+      }
+      headerContent={() => (
+        <div class="run-details__titles">
+          <h2 class="run-details__title" id={titleId}>
+            {title()}
+          </h2>
           <Show when={run()}>
             {(current) => (
-              <span class="run-details__meta">
+              <div class="run-details__meta">
                 <span class="run-details__meta-group run-details__meta-group--lead">
                   <span class="run-details__meta-part">
                     <RunStatusMark status={current().status} class="run-details__run-mark" />
@@ -1132,12 +1102,39 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                     )}
                   </For>
                 </span>
-              </span>
+              </div>
             )}
           </Show>
-        }
-      />
-
+        </div>
+      )}
+      headerActions={
+        <div class="run-details__head-actions">
+          <Show when={runActive()}>
+            <IconButton
+              class="run-details__stop"
+              variant="soft"
+              shape="circle"
+              icon="stop"
+              label={stopping() ? t("chat.stopping") : t("chat.stop")}
+              loading={stopping()}
+              disabled={stopping()}
+              onClick={() => void stopRun()}
+            />
+          </Show>
+          <IconButton
+            class="run-details__close"
+            data-run-details-close
+            icon="x"
+            label={t("common.close")}
+            ref={(element) => {
+              closeButton = element;
+            }}
+            onClick={props.onClose}
+          />
+        </div>
+      }
+      onClose={props.onClose}
+    >
       <div class="run-details__head-tray" data-error={stopError() ? "true" : undefined}>
         <div class="run-details__head-tray-inner">
           <Show when={stopError()}>
@@ -1152,20 +1149,26 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
         <div class="run-details__column">
           <Show
             when={!loading()}
-            fallback={<LoadingState class="run-details__state" label={t("common.loading")} />}
+            fallback={
+              <div class="run-details__page-shell">
+                <LoadingState class="run-details__state" label={t("common.loading")} />
+              </div>
+            }
           >
             <Show
               when={trace()}
               fallback={
-                <div class="run-details__load-error" role="alert">
-                  <p>{t("runDetails.loadFailed")}</p>
-                  <Button
-                    variant="ghost"
-                    class="run-details__retry"
-                    onClick={() => void loadInitial()}
-                  >
-                    {t("runDetails.retry")}
-                  </Button>
+                <div class="run-details__page-shell">
+                  <div class="run-details__load-error" role="alert">
+                    <p>{t("runDetails.loadFailed")}</p>
+                    <Button
+                      variant="ghost"
+                      class="run-details__retry"
+                      onClick={() => void loadInitial()}
+                    >
+                      {t("runDetails.retry")}
+                    </Button>
+                  </div>
                 </div>
               }
             >
@@ -1238,7 +1241,11 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                   </Show>
                   <Show
                     when={contentSteps().length > 0}
-                    fallback={<p class="run-details__state">{t("runDetails.empty")}</p>}
+                    fallback={
+                      <div class="run-details__page-shell">
+                        <p class="run-details__state">{t("runDetails.empty")}</p>
+                      </div>
+                    }
                   >
                     <ol class="run-details__steps">
                       <For each={contentSteps()}>
@@ -1431,6 +1438,6 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
           />
         )}
       </Show>
-    </div>
+    </DialogShell>
   );
 }

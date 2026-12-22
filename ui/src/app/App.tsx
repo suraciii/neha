@@ -1873,6 +1873,9 @@ export default function App() {
                                     computers={chatState.computers}
                                     bots={chatState.bots}
                                     onClose={runDetails.close}
+                                    onBack={runDetails.back}
+                                    hasParent={runDetails.hasParent()}
+                                    initialScrollTop={runDetails.restoreScroll()}
                                     onOpenRun={runDetails.open}
                                     onOpenSettingsModels={openModelsSettings}
                                   />
