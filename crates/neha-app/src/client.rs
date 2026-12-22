@@ -13,10 +13,7 @@ use neha::file::MAX_FILE_BYTES;
 use neha::id::Id;
 use neha::record::RunStatus;
 use neha::surface::MessageSendResult;
-use neha::surface::{
-    BACKGROUND_PROCESSES_CAPABILITY, COMPUTER_CHANGES_CAPABILITY, ClientFrame, CommandCall,
-    FileSummary, PROTOCOL_VERSION, ServerFrame,
-};
+use neha::surface::{ClientFrame, CommandCall, FileSummary, PROTOCOL_VERSION, ServerFrame};
 use neha_space::channel::api::{
     ChannelAuthPoll, ChannelAuthStarted, ChannelSummary, ChannelsResponse, TelegramAuthStarted,
 };
@@ -2018,15 +2015,11 @@ pub mod test_support {
 
 /// The capabilities the CLI names when it opens its command socket.
 ///
-/// Only the push opt-ins are named: the CLI sends one command per connection
-/// and reads its answer, so it never needs unsolicited change frames from
-/// another surface. The Space tolerates capability strings it does not know,
-/// so a newer or older CLI's list never refuses the handshake.
+/// The CLI sends one command per connection and reads its answer, so it omits
+/// the push opt-ins and never receives unsolicited change frames from another
+/// surface.
 fn hello_capabilities() -> Vec<String> {
-    vec![
-        BACKGROUND_PROCESSES_CAPABILITY.to_owned(),
-        COMPUTER_CHANGES_CAPABILITY.to_owned(),
-    ]
+    Vec::new()
 }
 
 #[cfg(test)]
@@ -2168,14 +2161,18 @@ mod tests {
     }
 
     #[test]
-    fn the_cli_hello_names_the_push_opt_in_capabilities() {
+    fn the_cli_hello_omits_push_opt_in_capabilities() {
         let capabilities = hello_capabilities();
-        assert_eq!(
-            capabilities,
-            vec![
-                neha::surface::BACKGROUND_PROCESSES_CAPABILITY.to_owned(),
-                neha::surface::COMPUTER_CHANGES_CAPABILITY.to_owned(),
-            ]
+        assert!(capabilities.is_empty(), "{capabilities:?}");
+        assert!(
+            !capabilities
+                .iter()
+                .any(|cap| cap == neha::surface::BACKGROUND_PROCESSES_CAPABILITY)
+        );
+        assert!(
+            !capabilities
+                .iter()
+                .any(|cap| cap == neha::surface::COMPUTER_CHANGES_CAPABILITY)
         );
     }
 

@@ -18,7 +18,7 @@ RETIRED_SURFACES = (
     (r"\bstanding-work\b", "retired standing-work alias"),
     (r"\bvault\s+set\s+(?:secret|login)\b", "retired two-argument vault set"),
     (
-        r"\bprovider\s+add\b[^\n]*--(?:context-limit|max-output)\b",
+        r"\bprovider\s+add\b[^\n]*--(?:context-limit|max-output|no-images|no-tools|thinks)\b",
         "retired provider add capability flags",
     ),
 )

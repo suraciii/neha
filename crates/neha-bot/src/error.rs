@@ -137,7 +137,7 @@ impl BotError {
         Ok(())
     }
 
-    /// Appends one command's events, result, and confirmation.
+    /// Appends one command's events and optional result.
     pub async fn append(
         store: &ProjectedStore,
         command: Id,

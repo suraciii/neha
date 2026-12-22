@@ -194,10 +194,9 @@ async fn read_cold_rows(
     }
 
     // Load requested Vault requests first so their Run IDs chase into
-    // `all_sql_runs` and `tasks_by_active_run` inside the same snapshot.
+    // `all_sql_runs` inside the same snapshot.
     let mut vault_requests: HashMap<Id, VaultRequestView> = HashMap::new();
     let mut all_sql_runs = request.sql_runs.clone();
-    let mut tasks_by_active_run = request.sql_tasks_by_active_run.clone();
     let vault_req_list: Vec<Id> = request.sql_vault_requests.iter().copied().collect();
     for chunk in vault_req_list.chunks(COLD_READ_CHUNK) {
         let ids = id_strings(chunk);
@@ -213,7 +212,6 @@ async fn read_cold_rows(
             request.read_set.insert_vault_request(view.request);
             request.read_set.insert_terminal_run(view.run);
             all_sql_runs.insert(view.run);
-            tasks_by_active_run.insert(view.run);
             vault_requests.insert(view.request, view);
         }
     }
@@ -236,7 +234,6 @@ async fn read_cold_rows(
             request.read_set.insert_vault_request(view.request);
             request.read_set.insert_terminal_run(view.run);
             all_sql_runs.insert(view.run);
-            tasks_by_active_run.insert(view.run);
             vault_requests.insert(view.request, view);
         }
     }
@@ -554,7 +551,7 @@ async fn read_cold_rows(
     // Load the Tasks bound to requested Active Runs (`active_run_id = run`),
     // for the N-1 expiry replay compatibility rule. The Tasks map
     // deduplicates by Task ID against the explicit initial loads above.
-    let active_run_list: Vec<Id> = tasks_by_active_run.into_iter().collect();
+    let active_run_list: Vec<Id> = request.sql_tasks_by_active_run.iter().copied().collect();
     for chunk in active_run_list.chunks(COLD_READ_CHUNK) {
         let ids = id_strings(chunk);
         let mut q = exec.sql();

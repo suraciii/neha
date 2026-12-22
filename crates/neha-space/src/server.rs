@@ -804,9 +804,11 @@ pub mod test_support {
     use axum::http::{HeaderMap, Method, Uri};
     use tokio::sync::Notify;
 
+    #[cfg(feature = "postgres")]
+    use super::ServerError;
     use super::{
         ApiError, BoxFuture, DelegatedIdentity, HostedComputePricing, PairingAttempts, Running,
-        ServerError, SpaceServer, StreamError,
+        SpaceServer, StreamError,
     };
     use crate::catalog::CatalogStore;
     use crate::computer_link::ComputerLinks;

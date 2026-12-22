@@ -528,20 +528,6 @@ impl RecordBackend for SqliteStore {
         true
     }
 
-    fn background_processes_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        // One process owns the SQLite database, so there is no mixed-version
-        // reader to hold back: a Space that opened this build can use the
-        // table the same build just created.
-        Box::pin(async { Ok(true) })
-    }
-
-    fn workspace_archives_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        // One process owns the SQLite database, so there is no mixed-version
-        // reader to hold back: a Space that opened this build can use the
-        // archive table the same build just created.
-        Box::pin(async { Ok(true) })
-    }
-
     fn upsert_workspace_archive(
         &self,
         row: WorkspaceArchiveRow,
