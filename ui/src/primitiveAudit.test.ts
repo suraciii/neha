@@ -105,6 +105,10 @@ const NATIVE_ROLE_EXCEPTIONS = new Set([
   "shared/ui/Banner/Banner.tsx|div|resolvedRole()",
   'shared/ui/DialogShell/DialogShell.tsx|div|props.role ?? "dialog"',
   "shared/ui/Popover/Popover.tsx|div|props.role",
+  // A checked MenuItem is a menuitemradio; the choice is between those two
+  // roles, never switch. Menu.test.tsx asserts both ARIA roles.
+  "shared/ui/Menu/MenuItem.tsx|button|role()",
+  "shared/ui/Menu/MenuItem.tsx|a|role()",
 ]);
 
 const MODIFIER = /(?<![\w-])((?:btn|badge|banner)--[a-z0-9_-]+)/g;

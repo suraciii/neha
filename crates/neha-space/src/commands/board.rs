@@ -1659,15 +1659,17 @@ async fn board_grant_inner(
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = managed_board(&state, board, actor)?;
         was_shared = view.grants().is_shared();
-        if let Some(invitee) = landing_invitee {
-            if view.archived {
-                return Err(ApiError::conflict("the Board is archived"));
-            }
-            if view.owner == invitee || view.grants().can_post(invitee) {
-                return Err(ApiError::conflict(
-                    "the invitee already holds this Board's Post role or higher",
-                ));
-            }
+        // An archived Board still accepts revocations, but not new Grants or
+        // role changes; the guard sits under the same locks as the write.
+        if view.archived && role.is_some() {
+            return Err(ApiError::conflict("the Board is archived"));
+        }
+        if let Some(invitee) = landing_invitee
+            && (view.owner == invitee || view.grants().can_post(invitee))
+        {
+            return Err(ApiError::conflict(
+                "the invitee already holds this Board's Post role or higher",
+            ));
         }
         if principal == (GroupPrincipal::User { id: view.owner }) {
             return Err(ApiError::invalid_argument(

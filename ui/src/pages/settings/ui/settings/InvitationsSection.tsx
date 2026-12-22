@@ -147,6 +147,10 @@ export default function InvitationsSection(
   let recipientInput: HTMLInputElement | undefined;
   let startButton: HTMLButtonElement | undefined;
   let doneButton: HTMLButtonElement | undefined;
+  let resultRoot: HTMLElement | undefined;
+  let resultOwnsFocus = false;
+  let listRoot: HTMLElement | undefined;
+  let revokeReturnIndex = 0;
   // Direct invitations need an explicit capability from the Deployment. An
   // N-1 answer that omits it keeps only the shareable link: offering a direct
   // mode the backend may refuse (Local, or Hosted without email verification)
@@ -196,8 +200,22 @@ export default function InvitationsSection(
   createEffect(
     () => created(),
     (answer) => {
-      if (answer === null) return;
+      if (answer === null) {
+        resultOwnsFocus = false;
+        return;
+      }
+      // The list update can unmount the result before the stale-answer effect
+      // runs. Remember the last focus transition so that effect still knows
+      // whether the disappearing result owned the keyboard.
+      const trackFocus = () => {
+        const active = document.activeElement;
+        resultOwnsFocus =
+          active === doneButton || (active !== null && resultRoot?.contains(active) === true);
+      };
+      document.addEventListener("focusin", trackFocus);
+      trackFocus();
       queueMicrotask(() => doneButton?.focus());
+      return () => document.removeEventListener("focusin", trackFocus);
     },
   );
 
@@ -216,8 +234,14 @@ export default function InvitationsSection(
     },
     (staleId) => {
       if (staleId === null) return;
+      const returnFocus = resultOwnsFocus;
       setCreated(null);
       setArmedRevoke((current) => (current === staleId ? null : current));
+      if (returnFocus) {
+        const focusEntry = () => startButton?.focus();
+        if (typeof requestAnimationFrame === "function") requestAnimationFrame(focusEntry);
+        else setTimeout(focusEntry, 0);
+      }
     },
   );
 
@@ -505,6 +529,29 @@ export default function InvitationsSection(
     }
   }
 
+  function armListRevoke(invitation: string) {
+    revokeReturnIndex = Math.max(
+      0,
+      listed().findIndex((known) => known.id === invitation),
+    );
+    setArmedRevoke(invitation);
+  }
+
+  // A removed row gives up the keyboard. Prefer the next remaining revoke
+  // trigger, then the previous one, and finally the stable invitation entry.
+  function nextRevokeTrigger(): HTMLElement | null {
+    const rows = Array.from(listRoot?.querySelectorAll<HTMLElement>(".row.settings-invite") ?? []);
+    const ordered = [
+      ...rows.slice(revokeReturnIndex),
+      ...rows.slice(0, revokeReturnIndex).reverse(),
+    ];
+    for (const row of ordered) {
+      const trigger = row.querySelector<HTMLButtonElement>("button");
+      if (trigger?.isConnected && !trigger.disabled) return trigger;
+    }
+    return startButton ?? null;
+  }
+
   return (
     <Show when={props.shown}>
       <Show when={!props.onHead}>
@@ -618,6 +665,7 @@ export default function InvitationsSection(
                   value={inviteLabel()}
                   placeholder={t("settings.people.invite.placeholder")}
                   autocomplete="off"
+                  disabled={props.busy}
                   onInput={(event) => setInviteLabel(event.currentTarget.value)}
                 />
               </Field>
@@ -648,7 +696,11 @@ export default function InvitationsSection(
             {(link) => (
               <Show when={createdInvitation()}>
                 {(known) => (
-                  <section class="invite" aria-label={t("settings.people.invite.created")}>
+                  <section
+                    class="invite"
+                    aria-label={t("settings.people.invite.created")}
+                    ref={(element) => (resultRoot = element)}
+                  >
                     <div class="invite__details">
                       <div class="settings-invites__result-head">
                         <span class="settings-invites__result-icon">
@@ -701,6 +753,7 @@ export default function InvitationsSection(
                           onArm={() => setArmedRevoke(known().id)}
                           onCancel={() => setArmedRevoke(null)}
                           onConfirm={() => revoke(known().id)}
+                          fallback={() => startButton}
                         />
                       </div>
                     </div>
@@ -713,7 +766,11 @@ export default function InvitationsSection(
 
           <Show when={createdDirect()}>
             {(invitation) => (
-              <section class="invite" aria-label={t("settings.people.invite.sent.title")}>
+              <section
+                class="invite"
+                aria-label={t("settings.people.invite.sent.title")}
+                ref={(element) => (resultRoot = element)}
+              >
                 <div class="invite__details">
                   <div class="settings-invites__result-head">
                     <span class="settings-invites__result-icon">
@@ -734,7 +791,7 @@ export default function InvitationsSection(
           </Show>
 
           <Show when={!composing() && created() === null && listed().length > 0}>
-            <div class="rows">
+            <div class="rows" ref={(element) => (listRoot = element)}>
               <For each={listed()}>
                 {(invitation) => {
                   const direct = () => invitationKind(invitation) === "direct";
@@ -761,9 +818,10 @@ export default function InvitationsSection(
                               : t("settings.people.revoke.named.hint", { name: name() })
                           }
                           disabled={props.busy}
-                          onArm={() => setArmedRevoke(invitation.id)}
+                          onArm={() => armListRevoke(invitation.id)}
                           onCancel={() => setArmedRevoke(null)}
                           onConfirm={() => revoke(invitation.id)}
+                          fallback={nextRevokeTrigger}
                         />
                       </Show>
                     </div>

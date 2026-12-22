@@ -124,17 +124,32 @@ function cloneBotAccess(access: BotAccess): BotAccess {
 // One comparable form of an access: the owner is never named, ids are sorted,
 // and duplicates collapse by account id — not by a display name two Users can
 // share.
-function canonicalBotAccess(access: BotAccess, owner: string | undefined): BotAccess {
+function canonicalBotAccess(
+  access: BotAccess,
+  owner: string | undefined,
+  knownUsers?: ReadonlySet<string>,
+): BotAccess {
   if (access.kind !== "named") return { kind: access.kind };
   return {
     kind: "named",
-    users: [...new Set(access.users.filter((id) => id !== owner))].sort(),
+    users: [
+      ...new Set(
+        access.users.filter(
+          (id) => id !== owner && (knownUsers === undefined || knownUsers.has(id)),
+        ),
+      ),
+    ].sort(),
   };
 }
 
-function sameBotAccess(left: BotAccess, right: BotAccess, owner: string | undefined): boolean {
-  const a = canonicalBotAccess(left, owner);
-  const b = canonicalBotAccess(right, owner);
+function sameBotAccess(
+  left: BotAccess,
+  right: BotAccess,
+  owner: string | undefined,
+  knownUsers?: ReadonlySet<string>,
+): boolean {
+  const a = canonicalBotAccess(left, owner, knownUsers);
+  const b = canonicalBotAccess(right, owner, knownUsers);
   if (a.kind !== b.kind) return false;
   if (a.kind !== "named" || b.kind !== "named") return true;
   return a.users.length === b.users.length && a.users.every((id, at) => id === b.users[at]);
@@ -223,7 +238,7 @@ interface BotPanelProps {
   onPicture: (picture: BotPicture) => Promise<boolean>;
   // Changes who else may use the Bot. Only the owner's page offers it.
   // False, or a rejected promise, means the Space refused the change.
-  onAccess: (access: BotAccess) => unknown;
+  onAccess: (access: BotAccess) => boolean | Promise<boolean>;
   onResponseMode: (mode: ResponseMode) => Promise<boolean>;
   onManagePlugins: () => void;
   onRequestDelete: () => void;
@@ -483,6 +498,14 @@ export default function BotPanel(props: BotPanelProps) {
   const [pickerOpen, setPickerOpen] = createSignal(false);
   const [pickerQuery, setPickerQuery] = createSignal("");
   const [pickerSelected, setPickerSelected] = createSignal<string[]>([]);
+  // The authoritative range the open picker started from. Done may only commit
+  // while that range is still current; a read that landed first invalidates the
+  // old choice instead of letting it overwrite the Space's newer answer.
+  let pickerAccess: BotAccess | null = null;
+  let pickerBotId: string | null = null;
+  // A named draft that predates an authoritative range change is kept, but the
+  // owner reopens the picker and presses Done before it can replace that range.
+  const [namedAccessStale, setNamedAccessStale] = createSignal(false);
   let pickerSearch: HTMLInputElement | undefined;
   onCleanup(() => {
     accessRequest += 1;
@@ -502,6 +525,9 @@ export default function BotPanel(props: BotPanelProps) {
     setPickerOpen(false);
     setPickerQuery("");
     setPickerSelected([]);
+    pickerAccess = null;
+    pickerBotId = null;
+    setNamedAccessStale(false);
     lastNamedUsers = null;
     accessBaseline = cloneBotAccess(props.bot?.access ?? { kind: "owner_only" });
     responseBaseline = props.bot?.response_mode ?? "mentions";
@@ -664,10 +690,14 @@ export default function BotPanel(props: BotPanelProps) {
   // the Bot is shared with reads the same page read-only.
   const isOwner = () => props.bot !== null && props.bot.owner === props.account.id;
 
-  // The name the Space gives one User, falling back to the identifier when the
-  // User is no longer listed.
+  // The name the Space gives one User. The signed-in Account still names itself
+  // when the People list is unavailable; only another unknown User falls back
+  // to an identifier.
   function userName(id: string): string {
-    return props.users.find((known) => known.id === id)?.display_name ?? id;
+    return (
+      props.users.find((known) => known.id === id)?.display_name ??
+      (id === props.account.id ? props.account.display_name : id)
+    );
   }
 
   // The bare scope of an access, for a row whose sibling names the Members.
@@ -753,12 +783,18 @@ export default function BotPanel(props: BotPanelProps) {
     return users;
   };
 
-  // The named Users the Space holds, as returned: a shared reader sees them
-  // even when a Member has left, with the identifier standing in for a name.
+  // The named Users the Space holds and this page can still name. A shared
+  // reader keeps their own row even when the People list is unavailable, but a
+  // departed Member's bare identifier is not shown as if it were a name.
   function effectiveNamedIds(access: BotAccess): string[] {
     if (access.kind !== "named") return [];
     const owner = props.bot?.owner;
-    return [...new Set(access.users.filter((id) => id !== owner))];
+    const valid = nameableIds();
+    return [
+      ...new Set(
+        access.users.filter((id) => id !== owner && (id === props.account.id || valid.has(id))),
+      ),
+    ];
   }
 
   // The summary on the Named Users row: who is picked, or what to do when the
@@ -785,7 +821,7 @@ export default function BotPanel(props: BotPanelProps) {
   // Whether the draft names a different access from the one the Space holds.
   function accessChanged(): boolean {
     const held = props.bot?.access ?? { kind: "owner_only" as const };
-    return !sameBotAccess(chosenAccess(), held, props.bot?.owner);
+    return !sameBotAccess(chosenAccess(), held, props.bot?.owner, nameableIds());
   }
 
   // Whether the draft is still the range the Space accepted from this page and
@@ -859,7 +895,12 @@ export default function BotPanel(props: BotPanelProps) {
 
   function setAccess(kind: BotAccess["kind"]) {
     if (props.busy || kind === draft().access.kind) return;
-    if (draft().access.kind === "named") lastNamedUsers = namedUsers();
+    if (draft().access.kind === "named") {
+      // A selection that predates an authoritative change is not a shortcut
+      // back to Named. Switching scopes must not launder it past the fresh Done
+      // confirmation that the newer range requires.
+      lastNamedUsers = namedAccessStale() ? null : namedUsers();
+    }
     if (kind === "named") {
       const held = props.bot?.access;
       const preferred =
@@ -871,17 +912,22 @@ export default function BotPanel(props: BotPanelProps) {
       patch({ access: { kind: "named", users } });
       return;
     }
+    setNamedAccessStale(false);
     patch({ access: { kind } });
   }
 
   function openPicker() {
     if (props.busy) return;
+    pickerAccess = cloneBotAccess(props.bot?.access ?? { kind: "owner_only" });
+    pickerBotId = props.bot?.id ?? null;
     setPickerQuery("");
     setPickerSelected(namedUsers());
     setPickerOpen(true);
   }
 
   function closePicker() {
+    pickerAccess = null;
+    pickerBotId = null;
     setPickerOpen(false);
     setPickerQuery("");
     setPickerSelected([]);
@@ -922,8 +968,18 @@ export default function BotPanel(props: BotPanelProps) {
   // Done writes the picker's choice into the draft only; saving the range is a
   // separate press. Closing or cancelling leaves the draft as it was.
   function commitPicker() {
+    const held = props.bot?.access ?? { kind: "owner_only" as const };
+    if (
+      pickerAccess === null ||
+      pickerBotId !== (props.bot?.id ?? null) ||
+      !sameBotAccess(held, pickerAccess, props.bot?.owner)
+    ) {
+      closePicker();
+      return;
+    }
     const ids = pickedIds();
     if (ids.length === 0) return;
+    setNamedAccessStale(false);
     patch({ access: { kind: "named", users: ids } });
     closePicker();
   }
@@ -934,6 +990,7 @@ export default function BotPanel(props: BotPanelProps) {
       accessPending() ||
       !accessChanged() ||
       accessSavedShown() ||
+      namedAccessStale() ||
       personalModelConflict()
     ) {
       return;
@@ -944,6 +1001,7 @@ export default function BotPanel(props: BotPanelProps) {
     if (access.kind === "named" && access.users.length === 0) return;
     const owner = props.bot?.owner;
     const heldBefore = cloneBotAccess(props.bot?.access ?? { kind: "owner_only" as const });
+    const botAtStart = props.bot;
     const botId = props.bot?.id;
     const request = ++accessRequest;
     setAccessError(false);
@@ -951,7 +1009,7 @@ export default function BotPanel(props: BotPanelProps) {
     setAccessPending(true);
     let saved = false;
     try {
-      saved = (await props.onAccess(access)) !== false;
+      saved = (await props.onAccess(access)) === true;
     } catch {
       saved = false;
     }
@@ -965,6 +1023,12 @@ export default function BotPanel(props: BotPanelProps) {
     // way. Only the range saved or a range the page knew before the save can
     // have the read that follows the write still on its way or failed.
     const held = props.bot?.access ?? { kind: "owner_only" as const };
+    if (sameBotAccess(held, heldBefore, owner) && props.bot !== botAtStart) {
+      // A fresh page answer arrived while the write was pending and still says
+      // the old range. That is the Space's current word, not a failed read.
+      setSavedAccess(null);
+      return;
+    }
     if (!sameBotAccess(held, access, owner) && !sameBotAccess(held, heldBefore, owner)) {
       setSavedAccess(null);
       return;
@@ -1020,14 +1084,28 @@ export default function BotPanel(props: BotPanelProps) {
       access: cloneBotAccess(props.bot?.access ?? { kind: "owner_only" as const }),
       responseMode: props.bot?.response_mode ?? ("mentions" as ResponseMode),
       error: accessError(),
+      draftAccess: cloneBotAccess(draft().access),
+      validUsers: nameableIds(),
     }),
-    ({ id, owner, access, responseMode, error }) => {
+    ({ id, owner, access, responseMode, error, draftAccess, validUsers }) => {
       if (!id || id !== shown) return;
       if (!sameBotAccess(access, accessBaseline, owner)) {
         const previous = accessBaseline;
+        const current = draftAccess;
+        const valid = validUsers;
+        const clean = sameBotAccess(current, previous, owner, valid);
         accessBaseline = cloneBotAccess(access);
-        if (untrack(() => sameBotAccess(draft().access, previous, owner))) {
+        // An uncommitted pick belongs to the range the owner opened. A newer
+        // authoritative answer closes it rather than letting Done write that
+        // old selection over the Space.
+        closePicker();
+        if (clean) {
           patch({ access: cloneBotAccess(access) });
+          setNamedAccessStale(false);
+        } else {
+          setNamedAccessStale(
+            current.kind === "named" && !sameBotAccess(current, access, owner, valid),
+          );
         }
         if (error) setAccessError(false);
         // A range the Space moved to elsewhere is no longer the saved one.
@@ -1038,6 +1116,15 @@ export default function BotPanel(props: BotPanelProps) {
         const previous = responseBaseline;
         responseBaseline = responseMode;
         if (untrack(() => draft().responseMode) === previous) patch({ responseMode });
+      }
+      // A Users read can prune the last departed id from a named draft. If that
+      // leaves it matching the authoritative range again, no old pick remains
+      // to confirm.
+      if (
+        untrack(namedAccessStale) &&
+        (draftAccess.kind !== "named" || sameBotAccess(draftAccess, access, owner, validUsers))
+      ) {
+        setNamedAccessStale(false);
       }
     },
   );
@@ -2148,6 +2235,7 @@ export default function BotPanel(props: BotPanelProps) {
                                 accessPending() ||
                                 !accessChanged() ||
                                 accessSavedShown() ||
+                                namedAccessStale() ||
                                 personalModelConflict() ||
                                 (draft().access.kind === "named" && namedUsers().length === 0)
                               }

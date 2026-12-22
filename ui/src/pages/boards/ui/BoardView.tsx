@@ -48,7 +48,7 @@ import PageHeader from "@/shared/ui/PageHeader";
 import { LoadingState } from "@/shared/ui/Spinner";
 import TabBar, { Tab } from "@/shared/ui/TabBar";
 import TaskFormSheet from "@/shared/ui/TaskFormSheet";
-import { BoardTaskFilter, BoardTaskLanes } from "@/shared/ui/TaskList";
+import { BoardTaskFilter, BoardTaskLanes, focusTaskFilterAfterClear } from "@/shared/ui/TaskList";
 import { boardCommandError } from "../model/errors";
 import BoardCanvas from "./BoardCanvas";
 import BoardLibrary from "./BoardLibrary";
@@ -156,6 +156,8 @@ export default function BoardView(props: BoardViewProps) {
   let taskGeneration = 0;
   let moreTrigger: HTMLButtonElement | undefined;
   let bodyElement: HTMLDivElement | undefined;
+  let filterTrigger: HTMLButtonElement | undefined;
+  let filterPanel: HTMLDivElement | undefined;
   let returnScroll = 0;
   let returnBoard: string | null = null;
 
@@ -163,6 +165,7 @@ export default function BoardView(props: BoardViewProps) {
   const post = () => board() !== null && canPostBoard(board(), props.account);
   const owner = () => board()?.owner === props.account.id;
   const archived = () => board()?.archived === true;
+  const focusAfterFilterCleared = () => focusTaskFilterAfterClear(filterPanel, filterTrigger);
   const boardRequests = createMemo(() =>
     board() === null ? [] : boardRequestsFor(props.attention ?? [], board(), props.account),
   );
@@ -1000,6 +1003,9 @@ export default function BoardView(props: BoardViewProps) {
                       taskFilterActive(taskFilter()) || filtersOpen() ? " is-active" : ""
                     }`}
                     type="button"
+                    ref={(element) => {
+                      filterTrigger = element;
+                    }}
                     aria-label={
                       taskFilterActive(taskFilter())
                         ? t("task.filter.active")
@@ -1056,6 +1062,10 @@ export default function BoardView(props: BoardViewProps) {
                   open={filtersOpen()}
                   onOpenChange={setFiltersOpen}
                   onFilterChange={setTaskFilter}
+                  onFilterCleared={focusAfterFilterCleared}
+                  panelRef={(element) => {
+                    filterPanel = element;
+                  }}
                 />
               </Show>
             </div>
@@ -1119,6 +1129,7 @@ export default function BoardView(props: BoardViewProps) {
                       dependentsByTask={dependentsByTask()}
                       attachmentOf={(task) => attachmentByTask()[task.task] ?? null}
                       onFilterChange={(filter) => setTaskFilter(filter)}
+                      onFilterCleared={focusAfterFilterCleared}
                       onOpen={(task) => presentTask(task, { origin: "board" })}
                       restoreFocus={returnFocus()}
                       onFocusRestored={() => setReturnFocus(null)}

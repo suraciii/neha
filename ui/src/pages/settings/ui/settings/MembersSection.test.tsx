@@ -9,6 +9,7 @@ import type {
   SpaceMember,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
 import MembersSection from "./MembersSection";
 import { createInvitationsSectionState, createMembersSectionState } from "./sectionState";
 
@@ -115,6 +116,7 @@ beforeEach(() => setLocale("en-US"));
 
 afterEach(() => {
   cleanup();
+  forgetShortcutLayers();
   vi.restoreAllMocks();
 });
 
@@ -191,6 +193,15 @@ describe("MembersSection", () => {
     expect(
       view.getByText(/This cannot be undone\. Their account and other Spaces are unaffected\./),
     ).toBeTruthy();
+    for (const name of ["Cancel", "Confirm remove"]) {
+      const ids =
+        view.getByRole("button", { name }).getAttribute("aria-describedby")?.split(" ") ?? [];
+      expect(ids).toHaveLength(2);
+      expect(document.getElementById(ids[0] ?? "")?.textContent).toContain("Remove Grace");
+      expect(document.getElementById(ids[1] ?? "")?.textContent).toContain(
+        "This cannot be undone.",
+      );
+    }
 
     flush(() => fireEvent.click(view.getByRole("button", { name: "Confirm remove" })));
     await waitFor(() => expect(onRemove).toHaveBeenCalledWith("u2"));
@@ -434,7 +445,7 @@ describe("MembersSection", () => {
     });
     flush(() => fireEvent.click(view.getByRole("button", { name: "Leave Space" })));
     await waitFor(() => expect(view.getByRole("button", { name: "Confirm leave" })).toBeTruthy());
-    fireEvent.keyDown(view.getByRole("button", { name: "Cancel" }), { key: "Escape" });
+    expect(closeShortcutLayer()).toBe(true);
     await waitFor(() => expect(view.queryByRole("button", { name: "Confirm leave" })).toBeNull());
     expect(onLeave).not.toHaveBeenCalled();
   });
@@ -548,6 +559,10 @@ describe("MembersSection", () => {
     await waitFor(() =>
       expect(view.getByText(/Could not load what removing Grace will clean up/)).toBeTruthy(),
     );
+    const alert = view.getByRole("alert");
+    expect(alert.tagName).toBe("SPAN");
+    expect(alert.closest("legend")?.getAttribute("role")).toBeNull();
+    expect(view.getByRole("group", { name: /Could not load what removing Grace/ })).toBeTruthy();
     expect(view.queryByRole("button", { name: "Confirm remove" })).toBeNull();
     expect(onRemove).not.toHaveBeenCalled();
     expect(
@@ -619,6 +634,15 @@ describe("MembersSection", () => {
     expect(
       view.getByText(/This cannot be undone\. Your account and other Spaces are unaffected\./),
     ).toBeTruthy();
+    for (const name of ["Cancel", "Confirm leave"]) {
+      const ids =
+        view.getByRole("button", { name }).getAttribute("aria-describedby")?.split(" ") ?? [];
+      expect(ids).toHaveLength(2);
+      expect(document.getElementById(ids[0] ?? "")?.textContent).toContain("Leave “English Team”");
+      expect(document.getElementById(ids[1] ?? "")?.textContent).toContain(
+        "This cannot be undone.",
+      );
+    }
 
     flush(() => fireEvent.click(view.getByRole("button", { name: "Confirm leave" })));
     await waitFor(() => expect(onLeaveSpace).toHaveBeenCalledWith("left"));
@@ -754,6 +778,7 @@ describe("MembersSection", () => {
     flush(() => fireEvent.click(view.getByRole("button", { name: "Confirm remove" })));
     await waitFor(() => expect(onRemove).toHaveBeenCalledWith("u2"));
     expect(onNote).toHaveBeenLastCalledWith("settings.members.remove.pending");
+    await waitFor(() => expect(view.getByText("Left · Cleaning up")).toBeTruthy());
 
     await openManage(view, "Grace");
     expect(screen.queryByRole("menuitem", { name: "Remove from Space Grace" })).toBeNull();

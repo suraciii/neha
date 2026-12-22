@@ -22,7 +22,9 @@ export function useMenu(): MenuContextValue {
   return menu;
 }
 
-const ENABLED = "[role='menuitem']:not(:disabled):not([aria-disabled='true'])";
+const ENABLED =
+  "[role='menuitem']:not(:disabled):not([aria-disabled='true']), " +
+  "[role='menuitemradio']:not(:disabled):not([aria-disabled='true'])";
 
 function enabledItems(panel: HTMLElement | undefined): HTMLElement[] {
   return Array.from(panel?.querySelectorAll<HTMLElement>(ENABLED) ?? []);

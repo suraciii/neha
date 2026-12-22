@@ -2293,7 +2293,7 @@ describe("ComputersSection Computer Grants", () => {
 
     const cancel = within(row).getByRole("button", { name: "Cancel" });
     await waitFor(() => expect(document.activeElement).toBe(cancel));
-    fireEvent.keyDown(cancel, { key: "Escape" });
+    expect(closeShortcutLayer()).toBe(true);
 
     // Escape cancels the confirmation in place; it never reaches Settings and
     // the keyboard lands back on the Revoke trigger.

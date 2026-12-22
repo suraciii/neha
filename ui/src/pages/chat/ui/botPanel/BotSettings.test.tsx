@@ -36,7 +36,7 @@ interface Options {
   onRename?: (name: string) => Promise<boolean>;
   onInstructions?: (text: string) => Promise<boolean>;
   onRequestDelete?: () => void;
-  onAccess?: (access: BotAccess) => unknown;
+  onAccess?: (access: BotAccess) => boolean | Promise<boolean>;
   onOpenComputerSettings?: (computer: string) => void;
   onResponseMode?: (mode: ResponseMode) => Promise<boolean>;
   standingSupported?: boolean;
@@ -77,7 +77,7 @@ function renderPanel(options: Options = {}) {
       onDescription={answer}
       onInstructions={options.onInstructions ?? answer}
       onPicture={answer}
-      onAccess={options.onAccess ?? (() => {})}
+      onAccess={options.onAccess ?? answer}
       onResponseMode={options.onResponseMode ?? answer}
       onManagePlugins={() => {}}
       onOpenComputerSettings={options.onOpenComputerSettings}
@@ -688,7 +688,7 @@ describe("the Bot settings home", () => {
   });
 
   it("offers to take back an earlier share on the Primary Bot in one press", async () => {
-    const onAccess = vi.fn(async () => {});
+    const onAccess = vi.fn(async () => true);
     const view = renderPanel({
       bot: {
         ...space.bot,
@@ -907,6 +907,26 @@ describe("the Bot's Home Computer", () => {
 });
 
 describe("sharing a Bot with Named Users", () => {
+  it("does not treat a missing access result as an accepted save", async () => {
+    // JavaScript callers can still return nothing; only an explicit true is
+    // the write result the panel may call saved.
+    const onAccess = vi.fn(() => undefined as unknown as boolean);
+    const view = renderPanel({
+      initialTab: "share",
+      users: spaceUsers(member("u2", "Grace")),
+      onAccess,
+    });
+    flush(() => fireEvent.click(accessRadio(view, "everyone")));
+    await waitFor(() => expect(saveAccessButton(view).disabled).toBe(false));
+    flush(() => fireEvent.click(saveAccessButton(view)));
+
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-bot-access-error]")).toBeTruthy(),
+    );
+    expect(onAccess).toHaveBeenCalledWith({ kind: "everyone" });
+    expect(view.container.querySelector("[data-bot-access-saved]")).toBeNull();
+  });
+
   it("keeps picker changes in the draft until Done and only saves after acceptance", async () => {
     const live = renderLive({
       users: spaceUsers(member("u2", "Grace"), member("u3", "Linus")),
@@ -1041,12 +1061,14 @@ describe("sharing a Bot with Named Users", () => {
     expect(live.view.container.querySelector("[data-bot-access-pick]")?.textContent).toContain(
       "Grace",
     );
-    // The server still holds the Member who left, so the recalculated list is a
-    // change the owner can save.
-    expect(saveAccessButton(live.view).disabled).toBe(false);
-    flush(() => fireEvent.click(saveAccessButton(live.view)));
-    await waitFor(() => expect(live.accesses).toEqual([{ kind: "named", users: ["u2"] }]));
-    await waitFor(() => expect(live.bot().access).toEqual({ kind: "named", users: ["u2"] }));
+    // The server still holds the departed id, but it is not a current Member:
+    // pruning the draft does not create a change the owner needs to save.
+    expect(saveAccessButton(live.view).disabled).toBe(true);
+    expect(live.accesses).toEqual([]);
+    openPicker(live.view);
+    expect(document.querySelector('input[name="access_user_u2"]')).toBeTruthy();
+    expect(document.querySelector('input[name="access_user_u3"]')).toBeNull();
+    flush(() => fireEvent.click(pickerButton(t("common.cancel"))));
   });
 
   it("keeps the draft and names the server range when saving fails, then retries", async () => {
@@ -1129,7 +1151,113 @@ describe("sharing a Bot with Named Users", () => {
     expect(live.view.container.querySelector("[data-bot-access-pick]")?.textContent).toContain(
       "Grace",
     );
+    // The kept selection predates the Space's newer range. It stays visible,
+    // but Done must confirm it again before it may replace that range.
+    expect(saveAccessButton(live.view).disabled).toBe(true);
+  });
+
+  it("closes an open picker and discards its uncommitted choice when access changes", async () => {
+    const live = renderLive({
+      bot: { ...space.bot, access: { kind: "named", users: ["u2"] } },
+      users: spaceUsers(member("u2", "Grace"), member("u3", "Linus")),
+    });
+    openPicker(live.view);
+    flush(() => fireEvent.click(pickerCheckbox("u3")));
+    expect(picker().textContent).toContain(t("bot.access.picker.selected", { count: 2 }));
+
+    live.setBot((known) => ({ ...known, access: { kind: "owner_only" } }));
+    await waitFor(() => expect(document.querySelector(".bot-picker")).toBeNull());
+    expect(accessRadio(live.view, "owner_only").checked).toBe(true);
+    expect(saveAccessButton(live.view).disabled).toBe(true);
+    expect(live.accesses).toEqual([]);
+  });
+
+  it("keeps a dirty named draft but requires a fresh Done before replacing a newer range", async () => {
+    const live = renderLive({ users: spaceUsers(member("u2", "Grace"), member("u3", "Linus")) });
+    flush(() => fireEvent.click(accessRadio(live.view, "named")));
+    pickMembers(live.view, ["u2"]);
+    await waitFor(() => expect(document.querySelector(".bot-picker")).toBeNull());
+
+    openPicker(live.view);
+    flush(() => fireEvent.click(pickerCheckbox("u3")));
+    live.setBot((known) => ({ ...known, access: { kind: "everyone" } }));
+    await waitFor(() => expect(document.querySelector(".bot-picker")).toBeNull());
+    expect(accessRadio(live.view, "named").checked).toBe(true);
+    expect(live.view.container.querySelector("[data-bot-access-pick]")?.textContent).toContain(
+      "Grace",
+    );
+    expect(live.view.container.querySelector("[data-bot-access-pick]")?.textContent).not.toContain(
+      "Linus",
+    );
+    expect(saveAccessButton(live.view).disabled).toBe(true);
+    expect(live.accesses).toEqual([]);
+
+    // Reopening shows the kept draft, not the discarded pick. Done is the
+    // explicit confirmation that this older selection may replace the new range.
+    openPicker(live.view);
+    expect(pickerCheckbox("u2").checked).toBe(true);
+    expect(pickerCheckbox("u3").checked).toBe(false);
+    flush(() => fireEvent.click(pickerButton(t("bot.access.picker.done"))));
+    await waitFor(() => expect(document.querySelector(".bot-picker")).toBeNull());
     expect(saveAccessButton(live.view).disabled).toBe(false);
+    flush(() => fireEvent.click(saveAccessButton(live.view)));
+    await waitFor(() => expect(live.accesses).toEqual([{ kind: "named", users: ["u2"] }]));
+  });
+
+  it("does not revive a stale named selection by switching scopes", async () => {
+    const live = renderLive({ users: spaceUsers(member("u2", "Grace"), member("u3", "Linus")) });
+    flush(() => fireEvent.click(accessRadio(live.view, "named")));
+    pickMembers(live.view, ["u2"]);
+    await waitFor(() => expect(document.querySelector(".bot-picker")).toBeNull());
+
+    // Without an external change, crossing scopes still keeps the owner's pick.
+    flush(() => fireEvent.click(accessRadio(live.view, "owner_only")));
+    flush(() => fireEvent.click(accessRadio(live.view, "named")));
+    expect(live.view.container.querySelector("[data-bot-access-pick]")?.textContent).toContain(
+      "Grace",
+    );
+    expect(saveAccessButton(live.view).disabled).toBe(false);
+
+    // The Space moves elsewhere while that named draft is dirty. It now needs
+    // a fresh pick, and crossing scopes must not restore the old selection.
+    live.setBot((known) => ({ ...known, access: { kind: "everyone" } }));
+    await waitFor(() => expect(saveAccessButton(live.view).disabled).toBe(true));
+    flush(() => fireEvent.click(accessRadio(live.view, "owner_only")));
+    flush(() => fireEvent.click(accessRadio(live.view, "named")));
+    expect(live.view.container.querySelector("[data-bot-access-pick]")?.textContent).toContain(
+      t("bot.access.named.choose"),
+    );
+    expect(saveAccessButton(live.view).disabled).toBe(true);
+    expect(live.accesses).toEqual([]);
+
+    openPicker(live.view);
+    flush(() => fireEvent.click(pickerCheckbox("u2")));
+    flush(() => fireEvent.click(pickerButton(t("bot.access.picker.done"))));
+    await waitFor(() => expect(document.querySelector(".bot-picker")).toBeNull());
+    expect(saveAccessButton(live.view).disabled).toBe(false);
+  });
+
+  it("does not let same-turn Done bypass reconfirmation after an authoritative change", async () => {
+    const live = renderLive({ users: spaceUsers(member("u2", "Grace")) });
+    flush(() => fireEvent.click(accessRadio(live.view, "named")));
+    openPicker(live.view);
+    flush(() => fireEvent.click(pickerCheckbox("u2")));
+    const done = pickerButton(t("bot.access.picker.done"));
+
+    // The read and the old button's event share a flush scope, before the
+    // authority effect can close the dialog. The kept draft still cannot save.
+    flush(() => {
+      live.setBot((known) => ({ ...known, access: { kind: "everyone" } }));
+      fireEvent.click(done);
+    });
+
+    await waitFor(() => expect(document.querySelector(".bot-picker")).toBeNull());
+    expect(accessRadio(live.view, "named").checked).toBe(true);
+    expect(live.view.container.querySelector("[data-bot-access-pick]")?.textContent).toContain(
+      "Grace",
+    );
+    expect(saveAccessButton(live.view).disabled).toBe(true);
+    expect(live.accesses).toEqual([]);
   });
 
   it("starts over with the new Bot's range, error, and closed picker", async () => {
@@ -1196,7 +1324,7 @@ describe("sharing a Bot with Named Users", () => {
       bot: {
         ...space.bot,
         owner: "u2",
-        access: { kind: "named", users: ["u1", "u3"] },
+        access: { kind: "named", users: ["u1", "u3", "former-member"] },
         owner_memory_count: 3,
         uses_personal_model: true,
         response_mode: "all",
@@ -1210,6 +1338,14 @@ describe("sharing a Bot with Named Users", () => {
     expect(view.container.querySelector("[data-bot-access-members]")?.textContent).toContain(
       "Linus",
     );
+    expect(view.container.querySelector("[data-bot-access-members]")?.textContent).not.toContain(
+      "former-member",
+    );
+    expect(
+      [...view.container.querySelectorAll("[data-bot-access-member]")].map((row) =>
+        row.getAttribute("data-bot-access-member"),
+      ),
+    ).toEqual(["u1", "u3"]);
     expect(view.container.textContent).toContain("Grace");
     expect(view.container.textContent).toContain(t("bot.response.all"));
     expect(view.container.querySelector("[data-bot-access-pick]")).toBeNull();
@@ -1220,6 +1356,22 @@ describe("sharing a Bot with Named Users", () => {
     expect(view.container.querySelector("[data-sharing-risk-note]")).toBeNull();
     expect(view.container.querySelector("fieldset")).toBeNull();
     expect(view.container.querySelector("[data-bot-access-error]")).toBeNull();
+  });
+
+  it("names the shared reader when the People list does not include them", () => {
+    const view = renderPanel({
+      bot: {
+        ...space.bot,
+        owner: "u2",
+        access: { kind: "named", users: ["u1", "u3"] },
+      },
+      users: [member("u2", "Grace", "owner"), member("u3", "Linus")],
+      initialTab: "share",
+    });
+    const members = view.container.querySelector("[data-bot-access-members]");
+    expect(members?.textContent).toContain(t("bot.access.member.you", { name: "Ada" }));
+    expect(members?.textContent).toContain("Linus");
+    expect(members?.textContent).not.toContain("u1");
   });
 
   it("blocks a Personal Model share and still lets the owner return to only themselves", async () => {
@@ -1354,6 +1506,56 @@ describe("sharing a Bot with Named Users", () => {
       expect(saveAccessButton(live.view).textContent).toBe(t("bot.access.saved"));
       expect(saveAccessButton(live.view).disabled).toBe(true);
     });
+  });
+
+  it("does not claim Saved when a fresh old-range read arrives while the write is pending", async () => {
+    const live = renderLive({
+      users: spaceUsers(member("u2", "Grace")),
+      holdAccess: 1,
+      syncAccess: false,
+    });
+    const botAtStart = live.bot();
+    flush(() => fireEvent.click(accessRadio(live.view, "everyone")));
+    await waitFor(() => expect(saveAccessButton(live.view).disabled).toBe(false));
+    flush(() => fireEvent.click(saveAccessButton(live.view)));
+    await waitFor(() => expect(live.accesses).toEqual([{ kind: "everyone" }]));
+
+    // A real page answer is a new Bot object even though its range is still the
+    // old one. It must win over the accepted write's unconfirmed Saved note.
+    live.setBot((known) => ({ ...known, name: "Fresh name" }));
+    flush();
+    expect(live.bot()).not.toBe(botAtStart);
+    live.releaseAccess();
+
+    await waitFor(() => expect(saveAccessButton(live.view).textContent).toBe(t("bot.access.save")));
+    expect(live.view.container.querySelector("[data-bot-access-saved]")).toBeNull();
+    expect(live.view.container.querySelector("[data-bot-access-error]")).toBeNull();
+    expect(live.bot().access).toEqual({ kind: "owner_only" });
+    expect(saveAccessButton(live.view).disabled).toBe(false);
+  });
+
+  it("still confirms Saved when a fresh read returns the accepted range while the write is pending", async () => {
+    const live = renderLive({
+      users: spaceUsers(member("u2", "Grace")),
+      holdAccess: 1,
+      syncAccess: false,
+    });
+    flush(() => fireEvent.click(accessRadio(live.view, "everyone")));
+    await waitFor(() => expect(saveAccessButton(live.view).disabled).toBe(false));
+    flush(() => fireEvent.click(saveAccessButton(live.view)));
+    await waitFor(() => expect(live.accesses).toEqual([{ kind: "everyone" }]));
+
+    live.setBot((known) => ({ ...known, access: { kind: "everyone" } }));
+    await waitFor(() => expect(live.bot().access).toEqual({ kind: "everyone" }));
+    live.releaseAccess();
+
+    await waitFor(() =>
+      expect(live.view.container.querySelector("[data-bot-access-saved]")?.textContent).toBe(
+        t("bot.access.saved.everyone"),
+      ),
+    );
+    expect(saveAccessButton(live.view).textContent).toBe(t("bot.access.saved"));
+    expect(saveAccessButton(live.view).disabled).toBe(true);
   });
 
   it("does not claim a saved range the Space moved to while the save was on its way", async () => {

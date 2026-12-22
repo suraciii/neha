@@ -214,6 +214,7 @@ export default function MembersSection(
   let removeFailureCancel: HTMLButtonElement | undefined;
   let leaveFailureCancel: HTMLButtonElement | undefined;
   let sectionRoot: HTMLElement | undefined;
+  let membersListTitle: HTMLHeadingElement | undefined;
   // One token orders the asynchronous impact previews: a preview that settles
   // after the User moved on, or after the member stopped being removable, must
   // not arm a confirmation over the new state.
@@ -715,7 +716,7 @@ export default function MembersSection(
       if (current.invalidTransfer) {
         current.state.setArmedTransfer(null);
         setTransferGuard(null);
-        restoreFocusIfLost(() => transferTrigger());
+        restoreFocusIfLost(() => (owns() ? transferTrigger() : membersListTitle));
       }
       if (current.invalidLeave) {
         current.state.setArmedLeave(false);
@@ -811,7 +812,9 @@ export default function MembersSection(
         </Show>
 
         <div class="settings-members__head">
-          <h3 class="panel__subtitle">{t("settings.members.list")}</h3>
+          <h3 class="panel__subtitle" tabindex="-1" ref={(element) => (membersListTitle = element)}>
+            {t("settings.members.list")}
+          </h3>
           <Show when={props.members.length > 0}>
             <span class="settings-members__count">{countLabel(props.members.length)}</span>
           </Show>
@@ -841,6 +844,9 @@ export default function MembersSection(
                       </span>
                       <Show when={handle()}>
                         {(value) => <span class="row__meta">{value()}</span>}
+                      </Show>
+                      <Show when={pendingCleanup()[entry.local_user_id] === true}>
+                        <span class="row__meta">{t("settings.members.cleanupPending")}</span>
                       </Show>
                     </span>
                     <span class="settings-member__role">
@@ -903,8 +909,10 @@ export default function MembersSection(
                 class="inline-confirm inline-confirm--neutral settings-members__preview-failed"
                 aria-busy={removePreviewing() ? "true" : undefined}
               >
-                <legend class="inline-confirm__hint" role="alert">
-                  {t("settings.members.remove.preview.failed", { name: entry().display_name })}
+                <legend class="inline-confirm__hint">
+                  <span role="alert">
+                    {t("settings.members.remove.preview.failed", { name: entry().display_name })}
+                  </span>
                 </legend>
                 <div class="inline-confirm__actions">
                   <Button
@@ -1030,6 +1038,7 @@ export default function MembersSection(
                           setTransferGuard(null);
                         }}
                         onConfirm={transfer}
+                        fallback={() => membersListTitle}
                       />
                     </div>
                   )}
@@ -1065,8 +1074,8 @@ export default function MembersSection(
                 class="inline-confirm inline-confirm--neutral settings-members__preview-failed"
                 aria-busy={leavePreviewing() ? "true" : undefined}
               >
-                <legend class="inline-confirm__hint" role="alert">
-                  {t("settings.members.leave.preview.failed")}
+                <legend class="inline-confirm__hint">
+                  <span role="alert">{t("settings.members.leave.preview.failed")}</span>
                 </legend>
                 <div class="inline-confirm__actions">
                   <Button

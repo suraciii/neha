@@ -131,6 +131,14 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
   return { promise, resolve };
 }
 
+async function nextAnimationFrame(): Promise<void> {
+  await new Promise<void>((resolve) => {
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => resolve());
+    else setTimeout(resolve, 0);
+  });
+  flush();
+}
+
 function mockLifecycle(options: {
   current: HostAccount | null;
   initialized?: boolean;
@@ -741,6 +749,163 @@ describe("ConsoleApp account lifecycle", () => {
       expect(view.getByText("Too many sign-in attempts. Wait a few minutes.")).toBeTruthy(),
     );
     expect(within(group).queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps focus in the Sessions group across a Hosted sign-out refresh, then moves it to the next client", async () => {
+    window.history.replaceState(null, "", "/console/account");
+    const gate = deferred();
+    mockLifecycle({
+      current: member,
+      sessions: [
+        sessionFixture("host-current", { name: "This browser", current: true }),
+        sessionFixture("host-laptop", {
+          name: "laptop",
+          kind: "cli",
+          lastSeen: 1_700_000_300_000_000,
+        }),
+        sessionFixture("host-studio", {
+          name: "studio",
+          kind: "cli",
+          lastSeen: 1_700_000_200_000_000,
+        }),
+        sessionFixture("host-tablet", {
+          name: "tablet",
+          kind: "browser",
+          lastSeen: 1_700_000_100_000_000,
+        }),
+      ],
+      sessionsGate: (read) => (read === 2 ? gate.promise : undefined),
+    });
+    const view = render(() => <ConsoleApp />);
+    const group = await waitFor(() => sessionsGroup(view));
+    const studio = await waitFor(() =>
+      within(group).getByRole("button", { name: "Session actions for studio" }),
+    );
+    expect(studio.closest("[data-session-id]")?.getAttribute("data-session-id")).toBe(
+      "host-studio",
+    );
+
+    flush(() => fireEvent.click(studio));
+    const item = await screen.findByRole("menuitem", { name: "Sign out studio" });
+    flush(() => fireEvent.click(item));
+    await waitFor(() =>
+      expect(within(sessionsGroup(view)).getByText("Loading sessions…")).toBeTruthy(),
+    );
+    expect(document.activeElement).toBe(
+      within(sessionsGroup(view)).getByRole("heading", { level: 3, name: "Sessions" }),
+    );
+
+    gate.resolve();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(sessionsGroup(view)).getByRole("button", {
+          name: "Session actions for tablet",
+        }),
+      ),
+    );
+    expect(within(sessionsGroup(view)).getByRole("status").textContent).toBe("Signed out studio");
+  });
+
+  it("lands on the Other sessions heading when the last Hosted other session signs out", async () => {
+    window.history.replaceState(null, "", "/console/account");
+    const gate = deferred();
+    mockLifecycle({
+      current: member,
+      sessions: [
+        sessionFixture("host-current", { name: "This browser", current: true }),
+        sessionFixture("host-laptop", { name: "laptop", kind: "cli" }),
+      ],
+      sessionsGate: (read) => (read === 2 ? gate.promise : undefined),
+    });
+    const view = render(() => <ConsoleApp />);
+    const group = await waitFor(() => sessionsGroup(view));
+    const laptop = await waitFor(() =>
+      within(group).getByRole("button", { name: "Session actions for laptop" }),
+    );
+    flush(() => fireEvent.click(laptop));
+    const item = await screen.findByRole("menuitem", { name: "Sign out laptop" });
+    flush(() => fireEvent.click(item));
+    await waitFor(() =>
+      expect(within(sessionsGroup(view)).getByText("Loading sessions…")).toBeTruthy(),
+    );
+    expect(document.activeElement).toBe(
+      within(sessionsGroup(view)).getByRole("heading", { level: 3, name: "Sessions" }),
+    );
+
+    gate.resolve();
+    await waitFor(() => {
+      const heading = view.container.querySelector<HTMLElement>("#settings-account-other-sessions");
+      expect(heading?.getAttribute("tabindex")).toBe("-1");
+      expect(document.activeElement).toBe(heading);
+    });
+    expect(within(sessionsGroup(view)).getByText("No other sessions.")).toBeTruthy();
+  });
+
+  it("focuses Try again when the refresh after a Hosted sign-out fails", async () => {
+    window.history.replaceState(null, "", "/console/account");
+    mockLifecycle({
+      current: member,
+      sessions: [
+        sessionFixture("host-current", { name: "This browser", current: true }),
+        sessionFixture("host-laptop", { name: "laptop", kind: "cli" }),
+        sessionFixture("host-studio", { name: "studio", kind: "cli" }),
+      ],
+      sessionsReadStatus: (read) => (read === 2 ? 500 : undefined),
+    });
+    const view = render(() => <ConsoleApp />);
+    const group = await waitFor(() => sessionsGroup(view));
+    const studio = await waitFor(() =>
+      within(group).getByRole("button", { name: "Session actions for studio" }),
+    );
+    flush(() => fireEvent.click(studio));
+    const item = await screen.findByRole("menuitem", { name: "Sign out studio" });
+    flush(() => fireEvent.click(item));
+
+    const retry = await waitFor(() =>
+      within(sessionsGroup(view)).getByRole("button", { name: "Try again" }),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(retry));
+    expect(within(sessionsGroup(view)).getByRole("alert").textContent).toContain(
+      "Sessions could not be read.",
+    );
+  });
+
+  it("does not steal focus the User moved during a Hosted sign-out refresh", async () => {
+    window.history.replaceState(null, "", "/console/account");
+    const gate = deferred();
+    mockLifecycle({
+      current: member,
+      sessions: [
+        sessionFixture("host-current", { name: "This browser", current: true }),
+        sessionFixture("host-laptop", { name: "laptop", kind: "cli" }),
+        sessionFixture("host-studio", { name: "studio", kind: "cli" }),
+      ],
+      sessionsGate: (read) => (read === 2 ? gate.promise : undefined),
+    });
+    const view = render(() => <ConsoleApp />);
+    const group = await waitFor(() => sessionsGroup(view));
+    const studio = await waitFor(() =>
+      within(group).getByRole("button", { name: "Session actions for studio" }),
+    );
+    flush(() => fireEvent.click(studio));
+    const item = await screen.findByRole("menuitem", { name: "Sign out studio" });
+    flush(() => fireEvent.click(item));
+    await waitFor(() =>
+      expect(within(sessionsGroup(view)).getByText("Loading sessions…")).toBeTruthy(),
+    );
+
+    const signOutClient = within(sessionsGroup(view)).getByRole("button", {
+      name: "Sign out this client",
+    });
+    signOutClient.focus();
+    gate.resolve();
+    await waitFor(() =>
+      expect(
+        within(sessionsGroup(view)).getByRole("button", { name: "Session actions for laptop" }),
+      ).toBeTruthy(),
+    );
+    await nextAnimationFrame();
+    expect(document.activeElement).toBe(signOutClient);
   });
 
   it("ignores a late Sessions read failure that answers after a newer read", async () => {

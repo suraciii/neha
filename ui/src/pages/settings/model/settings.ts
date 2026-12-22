@@ -1008,11 +1008,12 @@ export function createSettings(deps: SettingsDeps) {
   }
 
   async function memberRemoveImpact(localUserId: string): Promise<DepartureImpact | null> {
-    const fail = beginWrite();
+    // The preview is a read with its own inline failure. Keep the pane busy,
+    // but do not clear or replace another operation's management error.
+    patch({ managing: true });
     try {
       return await api.memberRemoveImpact(localUserId);
-    } catch (reason) {
-      fail(reason);
+    } catch {
       return null;
     } finally {
       patch({ managing: false });
@@ -1042,11 +1043,10 @@ export function createSettings(deps: SettingsDeps) {
   }
 
   async function leaveImpact(): Promise<DepartureImpact | null> {
-    const fail = beginWrite();
+    patch({ managing: true });
     try {
       return await api.leaveImpact();
-    } catch (reason) {
-      fail(reason);
+    } catch {
       return null;
     } finally {
       patch({ managing: false });

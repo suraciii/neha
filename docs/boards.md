@@ -109,4 +109,4 @@ neha board list --archived
 neha board restore "$BOARD"
 ```
 
-Archiving stops current Runs and pauses scheduling. You can still read and search the Board. The Owner or a `manage` member can still change its Grants or name, and restore it. Only the Owner may delete a Board with `neha board delete "$BOARD"`.
+Archiving stops current Runs and pauses scheduling. You can still read and search the Board. The Owner or a `manage` member can still rename it, revoke its Grants, and restore it; an archived Board cannot receive new Grants or role changes. Only the Owner may delete a Board with `neha board delete "$BOARD"`.

@@ -1006,6 +1006,166 @@ fn a_bot_access_change_projects_and_only_its_owner_writes_it() {
 }
 
 #[test]
+fn user_removal_cleans_named_bot_access_and_replays_idempotently() {
+    let owner = Id::new();
+    let departing = Id::new();
+    let remaining = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::UserJoined,
+            Author::User(owner),
+            serde_json::json!({"display_name": "Owner", "is_admin": true}),
+            1,
+        ))
+        .unwrap();
+    a_user(&mut state, departing, 2);
+    a_user(&mut state, remaining, 3);
+    let shared = a_bot(&mut state, owner, 4);
+    let last = a_bot(&mut state, owner, 6);
+    let untouched = a_bot(&mut state, owner, 8);
+    for (bot, users, seq) in [
+        (shared, vec![remaining, departing], 10),
+        (last, vec![departing], 11),
+        (untouched, vec![remaining], 12),
+    ] {
+        state
+            .apply(&event(
+                EventKind::BotAccessChanged,
+                Author::User(owner),
+                serde_json::json!({"bot": bot, "access": {"kind": "named", "users": users}}),
+                seq,
+            ))
+            .unwrap();
+    }
+    let untouched_before = state.bots[&untouched].clone();
+    let before_removal = state.clone();
+    let removal = event(
+        EventKind::UserRemoved,
+        Author::User(departing),
+        serde_json::json!({"user": departing, "owner": owner}),
+        13,
+    );
+
+    state.apply(&removal).unwrap();
+
+    assert_eq!(
+        state.bots[&shared].access,
+        BotAccess::Named {
+            users: vec![remaining]
+        }
+    );
+    assert_eq!(state.bots[&last].access, BotAccess::OwnerOnly);
+    assert_eq!(state.bots[&untouched], untouched_before);
+    assert!(!state.users.contains_key(&departing));
+    assert!(state.can_use_bot(shared, departing).is_none());
+
+    let mut replayed = before_removal;
+    replayed.apply(&removal).unwrap();
+    assert_eq!(
+        state, replayed,
+        "the same removal replays deterministically"
+    );
+
+    let after_removal = state.clone();
+    assert!(
+        state
+            .apply(&event(
+                EventKind::UserRemoved,
+                Author::User(departing),
+                serde_json::json!({"user": departing, "owner": owner}),
+                14,
+            ))
+            .is_err()
+    );
+    assert_eq!(state, after_removal, "a repeated removal changes nothing");
+}
+
+#[test]
+fn stale_bot_access_changes_drop_departed_users_and_empty_access_becomes_owner_only() {
+    let owner = Id::new();
+    let first = Id::new();
+    let second = Id::new();
+    let departing = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::UserJoined,
+            Author::User(owner),
+            serde_json::json!({"display_name": "Owner", "is_admin": true}),
+            1,
+        ))
+        .unwrap();
+    a_user(&mut state, first, 2);
+    a_user(&mut state, second, 3);
+    a_user(&mut state, departing, 4);
+    let bot = a_bot(&mut state, owner, 5);
+    state
+        .apply(&event(
+            EventKind::BotAccessChanged,
+            Author::User(owner),
+            serde_json::json!({
+                "bot": bot,
+                "access": {"kind": "named", "users": [second, departing, first]}
+            }),
+            7,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::UserRemoved,
+            Author::User(departing),
+            serde_json::json!({"user": departing, "owner": owner}),
+            8,
+        ))
+        .unwrap();
+    assert_eq!(
+        state.bots[&bot].access,
+        BotAccess::Named {
+            users: vec![second, first]
+        },
+        "departure removes a named User from the middle without reordering"
+    );
+    let stale = event(
+        EventKind::BotAccessChanged,
+        Author::User(owner),
+        serde_json::json!({
+            "bot": bot,
+            "access": {"kind": "named", "users": [second, departing, first]}
+        }),
+        9,
+    );
+
+    state.apply(&stale).unwrap();
+    assert_eq!(
+        state.bots[&bot].access,
+        BotAccess::Named {
+            users: vec![second, first]
+        },
+        "a stale share cannot restore the departed User or reorder the survivors"
+    );
+
+    let empty = event(
+        EventKind::BotAccessChanged,
+        Author::User(owner),
+        serde_json::json!({
+            "bot": bot,
+            "access": {"kind": "named", "users": [departing]}
+        }),
+        10,
+    );
+    state.apply(&empty).unwrap();
+    assert_eq!(state.bots[&bot].access, BotAccess::OwnerOnly);
+    assert!(state.can_use_bot(bot, owner).is_some());
+    assert!(state.can_use_bot(bot, departing).is_none());
+    assert!(state.can_use_bot(bot, first).is_none());
+
+    let after_empty = state.clone();
+    state.apply(&empty).unwrap();
+    assert_eq!(state, after_empty, "repeating the stale share is stable");
+}
+
+#[test]
 fn a_chat_with_a_shared_bot_belongs_to_the_allowed_user_only() {
     let (mut state, owner, bot, _chat) = bot_state(1);
     let member = Id::new();

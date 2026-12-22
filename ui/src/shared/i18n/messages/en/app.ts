@@ -2625,6 +2625,7 @@ const app = {
   "settings.invitations.status.used": "Used",
   "settings.members.count": "{count} people",
   "settings.members.count.one": "{count} person",
+  "settings.members.cleanupPending": "Left · Cleaning up",
   "settings.members.impact.groups": "Groups needing a new owner",
   "settings.members.impact.groups.many": "{count} Groups",
   "settings.members.impact.groups.one": "1 Group",
@@ -2782,7 +2783,7 @@ const app = {
   "settings.people.invite.email": "Email address",
   "settings.people.invite.email.placeholder": "name@example.com",
   "settings.people.invite.email.required": "Enter an email address.",
-  "settings.people.invite.join": "They join this Space as a Member.",
+  "settings.people.invite.join": "The invitee joins this Space as a Member.",
   "settings.people.invite.link": "Invitation link",
   "settings.people.invite.local":
     "A Local Space's link works only from a device that can reach this machine.",

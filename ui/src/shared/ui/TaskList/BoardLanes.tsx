@@ -62,6 +62,9 @@ interface BoardTaskLanesProps {
   emptyTitle?: string;
   emptyDescription?: string;
   onFilterChange: (filter: TaskFilter) => void;
+  // The page owns the Filter trigger above the lanes. Clearing from the empty
+  // result returns the keyboard there, or to a control in the still-open panel.
+  onFilterCleared?: () => void;
   onOpen: (task: TaskView) => void;
   // The Task the reader came back from. Focus lands on its card, or on the
   // list itself when the Task left the lanes.
@@ -84,6 +87,8 @@ export interface BoardTaskFilterProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onFilterChange: (filter: TaskFilter) => void;
+  onFilterCleared?: () => void;
+  panelRef?: (element: HTMLDivElement | undefined) => void;
 }
 
 // The lanes stack when the Board's content area is this narrow. It is the
@@ -111,6 +116,25 @@ const LANE_LABELS: Record<BoardTaskLane, MessageKey> = {
 // finished: the same projection as the wide columns, only reordered for
 // reading. Canceled work stays folded below in both.
 const STACKED_ORDER: BoardTaskLane[] = ["attention", "doing", "todo", "done"];
+
+function firstFilterControl(panel: HTMLElement | undefined): HTMLElement | undefined {
+  return (
+    panel?.querySelector<HTMLElement>(
+      ".chip:not(:disabled), select:not(:disabled), input:not(:disabled)",
+    ) ?? undefined
+  );
+}
+
+// A clear removes the control that was pressed. The page keeps its Filter
+// trigger, while an open panel keeps its choices; focus one of those surviving
+// controls instead of letting the keyboard fall to the document body.
+export function focusTaskFilterAfterClear(
+  panel: HTMLDivElement | undefined,
+  trigger: HTMLButtonElement | undefined,
+): void {
+  const target = panel?.isConnected ? firstFilterControl(panel) : undefined;
+  (target ?? (trigger?.isConnected ? trigger : undefined))?.focus();
+}
 
 interface TaskReason {
   text: string;
@@ -182,6 +206,7 @@ export function BoardTaskFilter(props: BoardTaskFilterProps) {
 
   function clearFilters() {
     props.onFilterChange({ tags: [], assignee: null });
+    props.onFilterCleared?.();
   }
 
   // The summary disappears when it opens the panel, so the keyboard moves to
@@ -211,7 +236,11 @@ export function BoardTaskFilter(props: BoardTaskFilterProps) {
       >
         <div class="task-filter__inner">
           <Show when={props.open}>
-            <div class="board-lanes__filter-panel" id="board-task-filter-panel">
+            <div
+              class="board-lanes__filter-panel"
+              id="board-task-filter-panel"
+              ref={(element) => props.panelRef?.(element)}
+            >
               <Show when={tags().length > 0}>
                 <fieldset class="board-lanes__tags" aria-label={t("task.filter.tags")}>
                   <FilterChip
@@ -319,6 +348,14 @@ function atScrollEnd(host: HTMLElement | Window): boolean {
   return scrollHeight > height + 1 && window.scrollY + height >= scrollHeight - 2;
 }
 
+function canScroll(host: HTMLElement | Window): boolean {
+  if (host instanceof HTMLElement) return host.scrollHeight > host.clientHeight + 1;
+  const doc = document.documentElement;
+  const height = window.innerHeight || doc.clientHeight;
+  const scrollHeight = Math.max(doc.scrollHeight, document.body?.scrollHeight ?? 0);
+  return scrollHeight > height + 1;
+}
+
 function nextFrame(callback: () => void): number {
   if (typeof requestAnimationFrame === "function") return requestAnimationFrame(() => callback());
   return window.setTimeout(callback, 0) as unknown as number;
@@ -335,6 +372,15 @@ interface LaneGeometry {
   bottom: number;
   height: number;
   heading: HTMLElement;
+}
+
+interface PendingJump {
+  lane: BoardTaskLane;
+  token: number;
+  element: HTMLElement;
+  lastTop: number | null;
+  lastBottom: number | null;
+  stableFrames: number;
 }
 
 // A Board's own Task rows, grouped into four reading lanes. A Task has one
@@ -354,12 +400,17 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
   let stopListening: (() => void) | undefined;
   let lastRestored: string | null = null;
   let pendingFocus: string | null = null;
+  let pendingJump: PendingJump | null = null;
+  let jumpToken = 0;
+  let focusInLanes = false;
   const laneElements = new Map<BoardTaskLane, HTMLElement>();
 
   onCleanup(() => {
     stopListening?.();
     if (frame !== 0) cancelFrame(frame);
     frame = 0;
+    pendingJump = null;
+    jumpToken += 1;
   });
 
   onSettled(() => {
@@ -369,11 +420,74 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
     const onScroll = () => scheduleMeasure();
     const onResize = () => scheduleMeasure();
     const onFonts = () => scheduleMeasure();
+    const onLaneFocusIn = () => {
+      focusInLanes = true;
+    };
+    const onLaneFocusOut = (event: FocusEvent) => {
+      const next = event.relatedTarget;
+      // A null related target is how jsdom and browsers report the focused
+      // node itself being removed. Preserve the fact that focus belonged to
+      // the lanes so the layout change can move it to the list fallback.
+      if (next instanceof Node && next !== root?.ownerDocument.body) {
+        focusInLanes = root?.contains(next) === true;
+      }
+    };
+    const onDocumentFocusIn = (event: FocusEvent) => {
+      if (event.target instanceof Node && !root?.contains(event.target)) focusInLanes = false;
+    };
+    const cancelForUserScroll = () => {
+      if (pendingJump === null) return;
+      const restoreFocus = root?.contains(document.activeElement) === true;
+      cancelPendingJump();
+      measure();
+      if (restoreFocus) restoreCurrentLaneFocus();
+    };
+    const onScrollKeyDown = (event: KeyboardEvent) => {
+      if (!["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) {
+        return;
+      }
+      const target = event.target;
+      if (target instanceof HTMLElement) {
+        // Space activates a focused button; arrows change a native select.
+        // Neither is the reader scrolling the lane list.
+        if (event.key === " " && target.closest("button, a, [role='menuitem']")) return;
+        if (
+          event.key !== " " &&
+          target.closest("input, select, textarea, [contenteditable='true']")
+        ) {
+          return;
+        }
+      }
+      cancelForUserScroll();
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (pendingJump === null) return;
+      if (event.target instanceof Node && !root?.contains(event.target)) focusInLanes = false;
+      // A pointer press is also a reader's request to stop the animation. A
+      // same-position instant scroll cancels the browser's smooth scroll too.
+      if (scrollHost instanceof HTMLElement) {
+        scrollHost.scrollTo?.({
+          top: scrollHost.scrollTop,
+          left: scrollHost.scrollLeft,
+          behavior: "auto",
+        });
+      } else {
+        window.scrollTo?.({ top: window.scrollY, left: window.scrollX, behavior: "auto" });
+      }
+      cancelForUserScroll();
+    };
     scrollHost.addEventListener("scroll", onScroll, { passive: true });
     // A scroll event does not bubble, so a capture listener on the document
     // hears every ancestor that scrolls, even one whose overflow style is not
     // observable from here.
     doc.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    doc.addEventListener("wheel", cancelForUserScroll, { capture: true, passive: true });
+    doc.addEventListener("touchmove", cancelForUserScroll, { capture: true, passive: true });
+    doc.addEventListener("keydown", onScrollKeyDown, { capture: true });
+    doc.addEventListener("pointerdown", onPointerDown, { capture: true });
+    root.addEventListener("focusin", onLaneFocusIn);
+    root.addEventListener("focusout", onLaneFocusOut);
+    doc.addEventListener("focusin", onDocumentFocusIn);
     window.addEventListener("resize", onResize);
     window.addEventListener("orientationchange", onResize);
     doc.fonts?.addEventListener?.("loadingdone", onFonts);
@@ -388,6 +502,13 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
       observer?.disconnect();
       scrollHost.removeEventListener("scroll", onScroll);
       doc.removeEventListener("scroll", onScroll, { capture: true });
+      doc.removeEventListener("wheel", cancelForUserScroll, { capture: true });
+      doc.removeEventListener("touchmove", cancelForUserScroll, { capture: true });
+      doc.removeEventListener("keydown", onScrollKeyDown, { capture: true });
+      doc.removeEventListener("pointerdown", onPointerDown, { capture: true });
+      root.removeEventListener("focusin", onLaneFocusIn);
+      root.removeEventListener("focusout", onLaneFocusOut);
+      doc.removeEventListener("focusin", onDocumentFocusIn);
       window.removeEventListener("resize", onResize);
       window.removeEventListener("orientationchange", onResize);
       doc.fonts?.removeEventListener?.("loadingdone", onFonts);
@@ -485,6 +606,66 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
     entry.heading.style.setProperty("--board-lane-shift", `${rounded}px`);
   }
 
+  function cancelPendingJump(): boolean {
+    if (pendingJump === null) return false;
+    pendingJump = null;
+    jumpToken += 1;
+    return root?.isConnected === true && (focusInLanes || root.contains(document.activeElement));
+  }
+
+  function focusCurrentLane(): void {
+    if (!root?.isConnected) return;
+    const lane = currentLane();
+    const control =
+      lane === null
+        ? undefined
+        : laneElements.get(lane)?.querySelector<HTMLButtonElement>(".board-lanes__jump-control");
+    if (control?.isConnected) control.focus({ preventScroll: true });
+    else root.focus({ preventScroll: true });
+  }
+
+  function restoreCurrentLaneFocus(): void {
+    queueMicrotask(() => {
+      if (!root?.isConnected) return;
+      const doc = root.ownerDocument;
+      const active = doc.activeElement;
+      if (active !== null && active !== doc.body && !root.contains(active)) return;
+      focusCurrentLane();
+    });
+  }
+
+  function completePendingJump(jump: PendingJump): void {
+    if (pendingJump !== jump) return;
+    pendingJump = null;
+    setCurrent(jump.lane);
+    setJumpOpen(false);
+    queueMicrotask(() => {
+      if (jumpToken !== jump.token || !root?.isConnected) return;
+      const doc = root.ownerDocument;
+      const active = doc.activeElement;
+      // A reader who moved the keyboard elsewhere while the list was scrolling
+      // keeps it there; only a trigger still inside the lanes hands focus over.
+      if (active !== null && active !== doc.body && active !== root && !root.contains(active)) {
+        return;
+      }
+      const control = jump.element.querySelector<HTMLButtonElement>(".board-lanes__jump-control");
+      if (control?.isConnected) control.focus({ preventScroll: true });
+      else root.focus({ preventScroll: true });
+    });
+  }
+
+  function stableJumpFrames(jump: PendingJump, target: LaneGeometry): number {
+    const stable =
+      jump.lastTop !== null &&
+      jump.lastBottom !== null &&
+      Math.abs(target.top - jump.lastTop) <= 1 &&
+      Math.abs(target.bottom - jump.lastBottom) <= 1;
+    jump.stableFrames = stable ? jump.stableFrames + 1 : 1;
+    jump.lastTop = target.top;
+    jump.lastBottom = target.bottom;
+    return jump.stableFrames;
+  }
+
   function computeLanes(): void {
     if (!root?.isConnected) return;
     const list = lanes();
@@ -492,7 +673,9 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
       for (const heading of root.querySelectorAll<HTMLElement>(".board-lanes__lane-title")) {
         heading.style.removeProperty("--board-lane-shift");
       }
+      const restoreFocus = cancelPendingJump();
       setCurrent(null);
+      if (restoreFocus) restoreCurrentLaneFocus();
       return;
     }
     const hostRect = scrollHost instanceof HTMLElement ? scrollHost.getBoundingClientRect() : null;
@@ -513,7 +696,9 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
       });
     }
     if (entries.length === 0) {
+      const restoreFocus = cancelPendingJump();
       setCurrent(list[0] ?? null);
+      if (restoreFocus) restoreCurrentLaneFocus();
       return;
     }
     // A test DOM without layout reports every rect as zero; the first lane is
@@ -523,21 +708,58 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
       (hostRect !== null && hostRect.height > 0);
     if (!laidOut) {
       for (const entry of entries) entry.heading.style.removeProperty("--board-lane-shift");
-      setCurrent(list[0] ?? null);
+      const jump = pendingJump;
+      if (jump !== null) completePendingJump(jump);
+      else setCurrent(list[0] ?? null);
       return;
     }
     let pinned: BoardTaskLane | null = null;
     for (const entry of entries) {
       if (entry.top <= entry.height) pinned = entry.lane;
     }
-    const nextCurrent = atScrollEnd(scrollHost)
+    currentShifts(entries);
+    const atEnd = atScrollEnd(scrollHost);
+    const nextCurrent = atEnd
       ? (list[list.length - 1] ?? list[0] ?? null)
       : (pinned ?? list[0] ?? null);
-    currentShifts(entries);
+    let restoreFocus = false;
+    const jump = pendingJump;
+    if (jump !== null) {
+      const target = entries.find((entry) => entry.lane === jump.lane);
+      const active = current();
+      if (
+        !jump.element.isConnected ||
+        !jumpable() ||
+        !list.includes(jump.lane) ||
+        (active !== null && !list.includes(active)) ||
+        count(jump.lane) === 0 ||
+        target === undefined
+      ) {
+        restoreFocus = cancelPendingJump();
+      } else if (atEnd && jump.lane !== list[list.length - 1]) {
+        // The target can no longer become the last group at this scroll end.
+        restoreFocus = cancelPendingJump();
+      } else if (
+        (atEnd && jump.lane === list[list.length - 1]) ||
+        (pinned === jump.lane && stableJumpFrames(jump, target) >= 2) ||
+        !canScroll(scrollHost)
+      ) {
+        completePendingJump(jump);
+        return;
+      } else {
+        if (pinned !== jump.lane) jump.stableFrames = 0;
+        // Smooth scrolling emits a final scroll event before its last frame.
+        // Keep measuring until the target is stable instead of waiting for an
+        // event that may never follow.
+        scheduleMeasure();
+        return;
+      }
+    }
     if (nextCurrent !== current()) {
       setCurrent(nextCurrent);
       if (jumpOpen()) setJumpOpen(false);
     }
+    if (restoreFocus) restoreCurrentLaneFocus();
   }
 
   function measure(): void {
@@ -649,6 +871,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
 
   function clearFilters() {
     props.onFilterChange({ tags: [], assignee: null });
+    props.onFilterCleared?.();
   }
 
   // A card that left the lanes cannot take focus back; the list does instead.
@@ -735,23 +958,35 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
     props.tasks.every((task) => boardTaskLane(task.state) === "todo") &&
     !stacked();
 
-  // "Jump to group" only scrolls: the current group is recomputed from the
-  // measured scroll position, so an earlier jump never stays highlighted.
+  // A smooth jump keeps the trigger that opened it mounted and focused while
+  // the browser scrolls. The measured target, not the menu choice, commits the
+  // new current group; a newer jump invalidates this one's token.
   function jumpTo(lane: BoardTaskLane): void {
-    if (!lanes().includes(lane)) return;
-    setCurrent(lane);
+    if (!jumpable() || !lanes().includes(lane)) return;
     const element = laneElements.get(lane);
-    element?.scrollIntoView?.({
+    if (!element?.isConnected || count(lane) === 0) return;
+    const jump: PendingJump = {
+      lane,
+      token: ++jumpToken,
+      element,
+      lastTop: null,
+      lastBottom: null,
+      stableFrames: 0,
+    };
+    pendingJump = jump;
+    setJumpOpen(false);
+    const behavior = reducedMotion() ? "auto" : "smooth";
+    element.scrollIntoView?.({
       block: "start",
-      behavior: reducedMotion() ? "auto" : "smooth",
+      behavior,
     });
-    queueMicrotask(() => {
-      if (!root?.isConnected) return;
-      const active = document.activeElement;
-      if (active !== null && active !== document.body && !root.contains(active)) return;
-      const button = element?.querySelector<HTMLButtonElement>(".board-lanes__jump-control");
-      button?.focus({ preventScroll: true });
-    });
+    // Reduced motion (or a DOM without scrollIntoView) has no animation to
+    // wait for, but still moves focus to the chosen group's control.
+    if (behavior === "auto" || typeof element.scrollIntoView !== "function") {
+      completePendingJump(jump);
+    } else {
+      scheduleMeasure();
+    }
   }
 
   // One Task's Bot: the one working it, then the assignment; an ID this page
@@ -891,58 +1126,61 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
         <Show when={!onlyCanceled()}>
           <div class="board-lanes__lanes">
             <For each={lanes()}>
-              {(lane) => (
-                <section
-                  class="board-lanes__lane"
-                  aria-labelledby={`board-lane-${lane}`}
-                  data-lane={lane}
-                  ref={(element) => {
-                    laneElements.set(lane, element);
-                  }}
-                >
-                  <h2
-                    class={`board-lanes__lane-title${currentLane() === lane ? " is-current" : ""}`}
-                    id={`board-lane-${lane}`}
-                    data-current={currentLane() === lane ? "true" : undefined}
+              {(lane) => {
+                onCleanup(() => laneElements.delete(lane));
+                return (
+                  <section
+                    class="board-lanes__lane"
+                    aria-labelledby={`board-lane-${lane}`}
+                    data-lane={lane}
+                    ref={(element) => {
+                      laneElements.set(lane, element);
+                    }}
                   >
-                    <Show
-                      when={jumpable() && currentLane() === lane}
-                      fallback={
-                        <span class="board-lanes__lane-heading">
-                          <LaneHeading lane={lane} />
-                        </span>
-                      }
+                    <h2
+                      class={`board-lanes__lane-title${currentLane() === lane ? " is-current" : ""}`}
+                      id={`board-lane-${lane}`}
+                      data-current={currentLane() === lane ? "true" : undefined}
                     >
-                      <button
-                        type="button"
-                        class="board-lanes__jump-control"
-                        aria-haspopup="menu"
-                        aria-expanded={jumpOpen() ? "true" : "false"}
-                        aria-label={t("boards.lanes.jumpTo", {
-                          lane: t(LANE_LABELS[lane]),
-                          count: count(lane),
-                        })}
-                        onClick={(event) => {
-                          setJumpAnchor(event.currentTarget);
-                          setJumpOpen((open) => !open);
-                        }}
+                      <Show
+                        when={jumpable() && currentLane() === lane}
+                        fallback={
+                          <span class="board-lanes__lane-heading">
+                            <LaneHeading lane={lane} />
+                          </span>
+                        }
                       >
-                        <LaneHeading lane={lane} />
-                        <Icon name="chevron-down" size="sm" />
-                      </button>
-                    </Show>
-                  </h2>
-                  <ul class="board-lanes__stack">
-                    <For each={laneTasks().get(lane) ?? []}>
-                      {(task) => (
-                        <li>
-                          <Card task={task} />
-                        </li>
-                      )}
-                    </For>
-                  </ul>
-                </section>
-              )}
+                        <button
+                          type="button"
+                          class="board-lanes__jump-control"
+                          aria-haspopup="menu"
+                          aria-expanded={jumpOpen() ? "true" : "false"}
+                          aria-label={t("boards.lanes.jumpTo", {
+                            lane: t(LANE_LABELS[lane]),
+                            count: count(lane),
+                          })}
+                          onClick={(event) => {
+                            setJumpAnchor(event.currentTarget);
+                            setJumpOpen((open) => !open);
+                          }}
+                        >
+                          <LaneHeading lane={lane} />
+                          <Icon name="chevron-down" size="sm" />
+                        </button>
+                      </Show>
+                    </h2>
+                    <ul class="board-lanes__stack">
+                      <For each={laneTasks().get(lane) ?? []}>
+                        {(task) => (
+                          <li>
+                            <Card task={task} />
+                          </li>
+                        )}
+                      </For>
+                    </ul>
+                  </section>
+                );
+              }}
             </For>
           </div>
         </Show>

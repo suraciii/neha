@@ -156,6 +156,78 @@ describe("the menu panel", () => {
     expect(activeLabel()).toBe("Docs");
   });
 
+  it("announces a checked choice as a radio menuitem and keeps ordinary items menuitems", async () => {
+    const chosen = vi.fn();
+    const [checked, setChecked] = createSignal(true);
+    render(() => (
+      <MenuPanel open={true} label="Roles" onClose={() => undefined}>
+        <MenuItem
+          label="Read"
+          ariaLabel="Read access"
+          checked={checked()}
+          iconEnd="check"
+          onSelect={chosen}
+        />
+        <MenuItem label="Post" checked={false} onSelect={chosen} />
+        <MenuItem label="Rename" onSelect={chosen} />
+      </MenuPanel>
+    ));
+    await settle();
+    const items = [...document.querySelectorAll<HTMLElement>(".action-menu__item")];
+    const read = items.find((item) => item.textContent === "Read");
+    const post = items.find((item) => item.textContent === "Post");
+    const rename = items.find((item) => item.textContent === "Rename");
+    if (!read || !post || !rename) throw new Error("missing menu item");
+    expect(read.getAttribute("role")).toBe("menuitemradio");
+    expect(read.getAttribute("aria-checked")).toBe("true");
+    expect(read.getAttribute("aria-label")).toBe("Read access");
+    expect(read.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+    expect(read.querySelector("svg use")?.getAttribute("href")).toBe("/sprite.svg#i-check");
+    expect(post.getAttribute("role")).toBe("menuitemradio");
+    expect(post.getAttribute("aria-checked")).toBe("false");
+    expect(post.querySelector("svg use")).toBeNull();
+    expect(rename.getAttribute("role")).toBe("menuitem");
+    expect(rename.hasAttribute("aria-checked")).toBe(false);
+
+    setChecked(false);
+    flush();
+    expect(read.getAttribute("role")).toBe("menuitemradio");
+    expect(read.getAttribute("aria-checked")).toBe("false");
+
+    // The keyboard opens on the first radio choice and selects it.
+    expect(activeLabel()).toBe("Read");
+    fireEvent.keyDown(document.activeElement as Element, { key: "ArrowDown" });
+    expect(activeLabel()).toBe("Post");
+    fireEvent.click(document.activeElement as Element);
+    expect(chosen).toHaveBeenCalledTimes(1);
+  });
+
+  it("walks enabled radio choices beside ordinary menu items", async () => {
+    render(() => (
+      <MenuPanel open={true} label="Roles" onClose={() => undefined}>
+        <MenuItem label="Rename" />
+        <MenuItem label="Read" checked />
+        <MenuItem label="Locked" checked={false} disabled />
+        <MenuItem label="Post" checked={false} />
+        <MenuItem label="Delete" disabled />
+      </MenuPanel>
+    ));
+    await settle();
+    expect(activeLabel()).toBe("Rename");
+    fireEvent.keyDown(document.activeElement as Element, { key: "ArrowDown" });
+    expect(activeLabel()).toBe("Read");
+    fireEvent.keyDown(document.activeElement as Element, { key: "ArrowDown" });
+    expect(activeLabel()).toBe("Post");
+    fireEvent.keyDown(document.activeElement as Element, { key: "ArrowDown" });
+    expect(activeLabel()).toBe("Rename");
+    fireEvent.keyDown(document.activeElement as Element, { key: "End" });
+    expect(activeLabel()).toBe("Post");
+    fireEvent.keyDown(document.activeElement as Element, { key: "Home" });
+    expect(activeLabel()).toBe("Rename");
+    fireEvent.keyDown(document.activeElement as Element, { key: "ArrowUp" });
+    expect(activeLabel()).toBe("Post");
+  });
+
   it("closes before it gives the keyboard back on Escape", async () => {
     const { trigger, closed, focusSeen } = openMenu();
     await settle();

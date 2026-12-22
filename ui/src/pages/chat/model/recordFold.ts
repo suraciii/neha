@@ -238,6 +238,16 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       host.refreshFeatureFlags();
     }
     host.setPeopleEvents((count) => count + 1);
+    if (event.kind === "neha.user.removed") {
+      // A departed User can still be named by a Bot until the Space's cleanup
+      // reaches it. The roster and an open Bot page both read the authoritative
+      // access and Users again; the page read also replaces `pageUsers`, which
+      // is what the sharing editor uses to prune a departed pick.
+      void host.bots.refreshBots().then(() => {
+        const opened = host.pageBotId();
+        if (opened) void host.botPage.reloadPageBot(opened);
+      });
+    }
     return;
   }
   // Another Admin created or revoked a pending invitation: the People section

@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import {
   type Account,
   type AuthenticatorSetup,
@@ -71,6 +71,26 @@ function sessionNameKey(name: string): string {
 function sessionStamp(microseconds: number): string {
   return dateTimeLabel(new Date(Math.floor(microseconds / 1_000)).toISOString());
 }
+
+// What the Space has confirmed about the credential factors that make signing
+// out this client safe. Unknown is kept distinct from a confirmed absence so
+// the self-lockout note never tells a User who already has a password to set
+// one.
+function signOutFactorState(identity: HostMe | null): "present" | "absent" | "unknown" {
+  if (identity === null) return "unknown";
+  if (identity.has_password === true || identity.has_passkey === true) return "present";
+  if (identity.has_password === false && identity.has_passkey === false) return "absent";
+  return "unknown";
+}
+
+type RevokeFocus = {
+  generation: number;
+  restoreIds: string[];
+  owned: boolean;
+  parked: HTMLElement | null;
+  settled: boolean;
+  revoked: boolean;
+};
 
 // The Settings dialog's head protocol, matched structurally by SettingsDialog:
 // a pane subview names its own title and the Back that leaves it.
@@ -284,6 +304,17 @@ export default function AccountSection(props: {
       hasPasskey: hostIdentity()?.has_passkey,
     });
   const needsCurrentPassword = () => hostIdentity()?.has_password !== false;
+  // A confirmed factor restores the sign-out controls even when the shell's
+  // coarse locked-out flag has not caught up; an unconfirmed identity stays
+  // fail-closed but gets its own copy instead of claiming no factor exists.
+  const lockedOutNotice = () => {
+    if (!lockedOut()) return null;
+    const factors = signOutFactorState(hostIdentity());
+    if (factors === "present") return null;
+    return factors === "absent"
+      ? t("settings.account.signOut.lockedOut")
+      : t("settings.account.signOut.lockedOutUnknown");
+  };
   const [verifyRequested, setVerifyRequested] = createSignal(false);
   const [verifyCode, setVerifyCode] = createSignal("");
   const [verifyError, setVerifyError] = createSignal<string | null>(null);
@@ -317,6 +348,12 @@ export default function AccountSection(props: {
       if (failed) setSessionsNote(null);
     },
   );
+  // A Session row leaves the list while its sign-out refreshes the list, so
+  // the keyboard is parked in the stable Sessions group and then handed to the
+  // next remaining client, or to the group itself when nothing is left.
+  let revokeFocusGeneration = 0;
+  let pendingRevokeFocus: RevokeFocus | null = null;
+  let cancelRevokeFocusFrame: (() => void) | null = null;
   // A Hosted Deployment names its Accounts by email, so this is where the
   // address changes. A Local Deployment has no address.
   const canChangeEmail = () =>
@@ -556,16 +593,202 @@ export default function AccountSection(props: {
     }
   }
   // Use the ID shown on this row, never its position after a refresh.
+  const sessionsStatusNow = () => props.sessionsStatus;
   async function revokeSession(session: string) {
     const target = otherSessions().find((known) => known.id === session);
     if (props.busy || props.sessionsStatus !== "ready" || !target) return;
     const name = sessionNames().get(session) ?? sessionLabel(target);
     props.onNote(null);
     setSessionsNote(null);
-    if (await props.onRevokeSession(session)) {
-      setSessionsNote(t("settings.account.session.signOut.done", { name }));
+    const pending = beginRevokeFocus(session);
+    let revoked = false;
+    try {
+      revoked = await props.onRevokeSession(session);
+    } catch (reason) {
+      settleRevokeFocus(pending, false);
+      throw reason;
+    }
+    if (revoked) {
+      setSessionsNote(
+        sessionsStatusNow() === "error"
+          ? null
+          : t("settings.account.session.signOut.done", { name }),
+      );
+    }
+    settleRevokeFocus(pending, revoked);
+  }
+
+  function sessionsSection(): HTMLElement | undefined {
+    return (
+      accountRoot?.querySelector<HTMLElement>(
+        'section[aria-labelledby="settings-account-sessions"]',
+      ) ?? undefined
+    );
+  }
+
+  function sessionsHeading(): HTMLElement | undefined {
+    return accountRoot?.querySelector<HTMLElement>("#settings-account-sessions") ?? undefined;
+  }
+
+  function otherSessionsHeading(): HTMLElement | undefined {
+    return (
+      accountRoot?.querySelector<HTMLElement>("#settings-account-other-sessions") ??
+      sessionsHeading()
+    );
+  }
+
+  function sessionsRetry(): HTMLButtonElement | undefined {
+    return (
+      sessionsSection()?.querySelector<HTMLButtonElement>(".banner--error button") ?? undefined
+    );
+  }
+
+  function sessionRowElement(session: string): HTMLElement | undefined {
+    return Array.from(accountRoot?.querySelectorAll<HTMLElement>("[data-session-id]") ?? []).find(
+      (row) => row.dataset.sessionId === session,
+    );
+  }
+
+  function sessionActionTrigger(session: string): HTMLButtonElement | undefined {
+    const trigger = sessionRowElement(session)?.querySelector<HTMLButtonElement>("button");
+    return trigger && !trigger.disabled ? trigger : undefined;
+  }
+
+  function cancelRevokeFocus(): void {
+    revokeFocusGeneration += 1;
+    pendingRevokeFocus = null;
+    cancelRevokeFocusFrame?.();
+    cancelRevokeFocusFrame = null;
+  }
+
+  function scheduleAfterRender(run: () => void): void {
+    if (typeof requestAnimationFrame === "function") {
+      const frame = requestAnimationFrame(() => {
+        cancelRevokeFocusFrame = null;
+        run();
+      });
+      cancelRevokeFocusFrame = () => {
+        if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame);
+      };
+    } else {
+      const timer = setTimeout(() => {
+        cancelRevokeFocusFrame = null;
+        run();
+      }, 0);
+      cancelRevokeFocusFrame = () => clearTimeout(timer);
     }
   }
+
+  function focusStillParked(pending: RevokeFocus): boolean {
+    const active = document.activeElement;
+    if (pending.parked?.isConnected && active === pending.parked) return true;
+    return active === null || active === document.body;
+  }
+
+  function beginRevokeFocus(session: string): RevokeFocus | null {
+    const active = document.activeElement;
+    const row = sessionRowElement(session);
+    const owned =
+      active === null ||
+      active === document.body ||
+      (row !== undefined && active !== null && row.contains(active));
+    if (!owned) {
+      cancelRevokeFocus();
+      return null;
+    }
+    const ordered = otherSessions().map((known) => known.id);
+    const index = ordered.indexOf(session);
+    const restoreIds = Array.from(
+      new Set(
+        [ordered[index + 1], ordered[index - 1]].filter((id): id is string => id !== undefined),
+      ),
+    );
+    cancelRevokeFocus();
+    const park = sessionsHeading();
+    const pending: RevokeFocus = {
+      generation: revokeFocusGeneration,
+      restoreIds,
+      owned: true,
+      parked: park ?? null,
+      settled: false,
+      revoked: false,
+    };
+    pendingRevokeFocus = pending;
+    park?.focus({ preventScroll: true });
+    return pending;
+  }
+
+  function focusAfterRevoke(pending: RevokeFocus): HTMLElement | undefined {
+    for (const id of pending.restoreIds) {
+      const trigger = sessionActionTrigger(id);
+      if (trigger) return trigger;
+    }
+    const first = otherSessions()[0]?.id;
+    if (first) {
+      const trigger = sessionActionTrigger(first);
+      if (trigger) return trigger;
+    }
+    return otherSessionsHeading() ?? sessionsHeading();
+  }
+
+  function focusAfterSessionError(): HTMLElement | undefined {
+    const retry = sessionsRetry();
+    if (retry && !retry.disabled && retry.isConnected) return retry;
+    return sessionsHeading() ?? otherSessionsHeading();
+  }
+
+  function scheduleRevokeOutcome(pending: RevokeFocus, pick: () => HTMLElement | undefined): void {
+    if (pendingRevokeFocus?.generation !== pending.generation) return;
+    pendingRevokeFocus = null;
+    cancelRevokeFocusFrame?.();
+    cancelRevokeFocusFrame = null;
+    if (!pending.owned) return;
+    const generation = pending.generation;
+    scheduleAfterRender(() => {
+      if (generation !== revokeFocusGeneration) return;
+      if (!focusStillParked(pending)) return;
+      pick()?.focus({ preventScroll: true });
+    });
+  }
+
+  function settleRevokeFocus(pending: RevokeFocus | null, revoked: boolean): void {
+    if (!pending || pendingRevokeFocus?.generation !== pending.generation) return;
+    pending.settled = true;
+    pending.revoked = revoked;
+    if (!revoked) {
+      scheduleRevokeOutcome(pending, focusAfterSessionError);
+      return;
+    }
+    if (props.sessionsStatus === "error") {
+      if (!props.busy) scheduleRevokeOutcome(pending, focusAfterSessionError);
+      return;
+    }
+    if (props.sessionsStatus === "ready") {
+      scheduleRevokeOutcome(pending, () => focusAfterRevoke(pending));
+    }
+  }
+
+  createEffect(
+    () => ({ status: props.sessionsStatus, busy: props.busy }),
+    ({ status, busy }) => {
+      const pending = pendingRevokeFocus;
+      if (!pending?.settled) return;
+      if (status === "error") {
+        if (busy) return;
+        scheduleRevokeOutcome(pending, focusAfterSessionError);
+      } else if (status === "ready" && pending.revoked) {
+        scheduleRevokeOutcome(pending, () => focusAfterRevoke(pending));
+      }
+    },
+  );
+
+  createEffect(
+    () => props.shown,
+    (shown) => {
+      if (!shown) cancelRevokeFocus();
+    },
+  );
+  onCleanup(() => cancelRevokeFocus());
 
   async function revokeOthers() {
     if (props.busy || !canRevokeOthers()) return;
@@ -708,7 +931,7 @@ export default function AccountSection(props: {
     const signedIn = () =>
       t("settings.account.session.signedIn", { time: sessionStamp(session.createdAt) });
     return (
-      <div class="row settings-account__session">
+      <div class="row settings-account__session" data-session-id={session.id}>
         <Icon name={session.kind === "cli" ? "terminal" : "monitor"} size="sm" />
         <span class="row__text">
           <span class="row__name">{name()}</span>
@@ -1247,7 +1470,11 @@ export default function AccountSection(props: {
             </Show>
 
             <section class="settings-account__group" aria-labelledby="settings-account-sessions">
-              <h3 id="settings-account-sessions" class="settings-account__group-title">
+              <h3
+                id="settings-account-sessions"
+                class="settings-account__group-title"
+                tabindex="-1"
+              >
                 {t("settings.account.sessions")}
               </h3>
               <div
@@ -1312,7 +1539,11 @@ export default function AccountSection(props: {
                       class="settings-account__sessions-block"
                       aria-labelledby="settings-account-other-sessions"
                     >
-                      <h4 id="settings-account-other-sessions" class="settings-account__subhead">
+                      <h4
+                        id="settings-account-other-sessions"
+                        class="settings-account__subhead"
+                        tabindex="-1"
+                      >
                         {t("settings.account.session.others")}{" "}
                         <span class="settings-account__count">{otherSessions().length}</span>
                       </h4>
@@ -1363,10 +1594,10 @@ export default function AccountSection(props: {
                 </Show>
                 <div class="settings-account__signout">
                   <Show
-                    when={!lockedOut()}
+                    when={lockedOutNotice() === null}
                     fallback={
                       <p class="settings-account__session-locked panel__note">
-                        {t("settings.account.signOut.lockedOut")}
+                        {lockedOutNotice()}
                       </p>
                     }
                   >

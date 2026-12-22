@@ -17,7 +17,7 @@ import IconButton from "@/shared/ui/IconButton";
 import PageHeader from "@/shared/ui/PageHeader";
 import { LoadingState } from "@/shared/ui/Spinner";
 import TaskFormSheet from "@/shared/ui/TaskFormSheet";
-import { BoardTaskFilter, BoardTaskLanes } from "@/shared/ui/TaskList";
+import { BoardTaskFilter, BoardTaskLanes, focusTaskFilterAfterClear } from "@/shared/ui/TaskList";
 import {
   type AllTasksSource,
   dependentCounts,
@@ -45,6 +45,8 @@ export default function AllTasksView(props: AllTasksViewProps) {
   const [restoreFocus, setRestoreFocus] = createSignal<string | null>(null);
   const [creating, setCreating] = createSignal(false);
   let generation = 0;
+  let filterTrigger: HTMLButtonElement | undefined;
+  let filterPanel: HTMLDivElement | undefined;
 
   onCleanup(() => {
     generation += 1;
@@ -55,6 +57,7 @@ export default function AllTasksView(props: AllTasksViewProps) {
   const targets = createMemo(() => overviewTargetBoards(props.boards, props.account));
   const activeFilterCount = () => filter().tags.length + (filter().assignee === null ? 0 : 1);
   const filterActive = () => taskFilterActive(filter());
+  const focusAfterFilterCleared = () => focusTaskFilterAfterClear(filterPanel, filterTrigger);
 
   // A Task's source is resolved from the readable records the page holds; a
   // container neither list names stays unnamed rather than guessed.
@@ -161,6 +164,9 @@ export default function AllTasksView(props: AllTasksViewProps) {
               aria-expanded={filtersOpen() ? "true" : "false"}
               aria-controls="board-task-filter-panel"
               data-all-filter=""
+              ref={(element) => {
+                filterTrigger = element;
+              }}
               onClick={() => setFiltersOpen((open) => !open)}
             >
               <Icon name="filter" size="sm" />
@@ -211,6 +217,10 @@ export default function AllTasksView(props: AllTasksViewProps) {
         open={filtersOpen()}
         onOpenChange={setFiltersOpen}
         onFilterChange={setFilter}
+        onFilterCleared={focusAfterFilterCleared}
+        panelRef={(element) => {
+          filterPanel = element;
+        }}
       />
       <div class="all-tasks__body">
         <Show when={error()}>
@@ -248,6 +258,7 @@ export default function AllTasksView(props: AllTasksViewProps) {
             emptyTitle={t("all.empty")}
             emptyDescription={t("all.empty.text")}
             onFilterChange={setFilter}
+            onFilterCleared={focusAfterFilterCleared}
             onOpen={openTask}
             restoreFocus={restoreFocus()}
             onFocusRestored={() => setRestoreFocus(null)}

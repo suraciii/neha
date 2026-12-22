@@ -831,9 +831,9 @@ describe("App Groups", () => {
     if (!linus) throw new Error("no Linus role control");
     flush(() => fireEvent.click(linus));
     const manage = await waitFor(() => {
-      const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((known) =>
-        known.textContent?.startsWith("Manage"),
-      );
+      const item = [
+        ...document.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemradio"]'),
+      ].find((known) => known.textContent?.startsWith("Manage"));
       if (!item) throw new Error("no Manage role item");
       return item;
     });

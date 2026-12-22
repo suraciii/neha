@@ -302,12 +302,18 @@ where
         return Err("a Bot's access must be authored by a User".to_owned());
     };
     let bot = state
-        .bot_mut(&data.bot)
+        .bot(&data.bot)
         .ok_or("a Bot whose access changed must exist")?;
     if author != bot.owner {
         return Err("only a Bot's owner changes its access".to_owned());
     }
-    bot.access = data.access;
+    // A stale writer may append a share after its named Member left. Replay
+    // must not put that identifier back, and an empty list is owner-only.
+    let access = data.access.normalized(|user| state.user(&user).is_some());
+    state
+        .bot_mut(&data.bot)
+        .expect("the Bot was checked above")
+        .access = access;
     Ok(())
 }
 

@@ -394,6 +394,7 @@ describe("a standalone Board", () => {
       expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(2),
     );
     expect(element(view, ".board-lanes__filter-toggle").textContent).toContain("Filter");
+    expect(document.activeElement).toBe(element(view, ".board-lanes__filter-panel .chip"));
     flush(() => fireEvent.click(button(view, "New Task")));
     const form = document.querySelector<HTMLElement>(".task-form");
     if (!form) throw new Error("no Task form");
@@ -842,16 +843,9 @@ describe("a standalone Board", () => {
       if (!found) throw new Error(`no ${name} Grant row`);
       return found;
     };
-    // A User row is a role menu on newer builds and a select on older ones; the
-    // suite drives whichever control this build renders so a Board settings
-    // change can land without leaving this file pointing at a removed select.
+    // A named User row is a role menu; Everyone below keeps its native Select.
     const setRole = async (name: string, role: "read" | "post" | "manage"): Promise<void> => {
       const row = rowNamed(name);
-      const select = row.querySelector<HTMLSelectElement>("select");
-      if (select) {
-        flush(() => fireEvent.change(select, { target: { value: role } }));
-        return;
-      }
       const trigger = within(row).getByRole<HTMLButtonElement>("button", {
         name: t("boards.grants.roleFor", { name }),
       });
@@ -864,9 +858,9 @@ describe("a standalone Board", () => {
             ? t("group.role.read")
             : t("group.role.post");
       const item = await waitFor(() => {
-        const found = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
-          (known) => known.textContent?.startsWith(roleLabel),
-        );
+        const found = [
+          ...document.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemradio"]'),
+        ].find((known) => known.textContent?.startsWith(roleLabel));
         if (!found) throw new Error(`no ${roleLabel} role item`);
         return found;
       });
@@ -1994,12 +1988,43 @@ describe("a standalone Board", () => {
 
   it("opens an All Tasks Board Task card without leaving All Tasks, then jumps to its Board", async () => {
     space.boards = [boardFixture()];
-    space.groupMessages = [messageFixture("m1", "Prep launch")];
+    space.groupMessages = [messageFixture("m1", "Prep launch"), messageFixture("m2", "Ship it")];
     space.groupThreads = space.groupMessages.map(threadFixture);
-    space.tasks = [taskFixture("t1", "m1", "ready")];
+    space.tasks = [
+      taskFixture("t1", "m1", "ready", { tags: ["design"] }),
+      taskFixture("t2", "m2", "ready", { tags: ["ops"] }),
+    ];
     const view = await openChat();
     await chooseWorkspace(view, "All Tasks");
-    await waitFor(() => expect(element(view, ".board-lanes__card")).toBeTruthy());
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(2),
+    );
+
+    // Clearing the collapsed All Tasks summary returns focus to this view's
+    // own Filter trigger, not the document body.
+    flush(() => fireEvent.click(element(view, "[data-all-filter]")));
+    await waitFor(() =>
+      expect(view.container.querySelector(".board-lanes__filter-panel")).toBeTruthy(),
+    );
+    const design = [...view.container.querySelectorAll<HTMLButtonElement>(".chip")].find(
+      (chip) => chip.textContent?.trim() === "design",
+    );
+    flush(() => fireEvent.click(design!));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(1),
+    );
+    const filterTrigger = element<HTMLButtonElement>(view, "[data-all-filter]");
+    filterTrigger.focus();
+    flush(() => fireEvent.click(filterTrigger));
+    await waitFor(() => expect(view.container.querySelector(".task-filter__open")).toBeTruthy());
+    flush(() =>
+      fireEvent.click(view.container.querySelector<HTMLButtonElement>(".task-filter__clear")!),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(2),
+    );
+    expect(document.activeElement).toBe(filterTrigger);
+
     flush(() => fireEvent.click(element(view, '[data-task="t1"]')));
     await waitFor(() =>
       expect(element(view, ".task-dialog__title").textContent).toBe("Prep launch"),

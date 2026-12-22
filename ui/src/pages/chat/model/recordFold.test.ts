@@ -15,9 +15,10 @@ function bot(description: string): Bot {
   } as unknown as Bot;
 }
 
-function host(known: Bot) {
+function host(known: Bot, opened: string | null = null) {
   const updateChat = vi.fn((patch: Partial<ChatState>) => patch);
   const refreshBots = vi.fn(() => Promise.resolve());
+  const reloadPageBot = vi.fn(() => Promise.resolve());
   const refreshRules = vi.fn();
   const setRuleEvents = vi.fn();
   const setPeopleEvents = vi.fn();
@@ -27,12 +28,12 @@ function host(known: Bot) {
     notifications: { applyEvent: () => false },
     desktop: { notify: vi.fn() },
     bots: { refreshBots },
-    botPage: { reloadPageBot: vi.fn(), refreshRules },
+    botPage: { reloadPageBot, refreshRules },
     computers: { refreshComputers: vi.fn() },
     scheduler: { queueAttentionRefresh: vi.fn() },
     chat: { bots: [known], activeBot: known, pageBot: known },
     accountId: () => "u1",
-    pageBotId: () => null,
+    pageBotId: () => opened,
     updateChat,
     setRuleEvents,
     setPeopleEvents,
@@ -43,6 +44,7 @@ function host(known: Bot) {
     host: stub,
     updateChat,
     refreshBots,
+    reloadPageBot,
     refreshRules,
     setRuleEvents,
     setPeopleEvents,
@@ -151,6 +153,41 @@ describe("Bot update events", () => {
     expect(patched?.description).toBeUndefined();
     expect(patch?.activeBot?.description).toBeUndefined();
     expect(patch?.pageBot?.description).toBeUndefined();
+  });
+});
+
+describe("User removal events", () => {
+  it("refreshes the Bot roster and an open Bot page after a Member leaves", async () => {
+    const world = host(bot("Old"), "b1");
+    handleRecordEvent(world.host, {
+      seq: "7",
+      kind: "neha.user.removed",
+      version: 1,
+      at: "2026-01-02T10:00:00.000Z",
+      author: { kind: "user", id: "u1" },
+      data: { user: "u3" },
+    } as unknown as RecordEvent);
+
+    expect(world.setPeopleEvents).toHaveBeenCalledTimes(1);
+    expect(world.refreshBots).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(world.reloadPageBot).toHaveBeenCalledWith("b1"));
+  });
+
+  it("refreshes the roster without reloading when no Bot page is open", async () => {
+    const world = host(bot("Old"));
+    handleRecordEvent(world.host, {
+      seq: "7",
+      kind: "neha.user.removed",
+      version: 1,
+      at: "2026-01-02T10:00:00.000Z",
+      author: { kind: "user", id: "u1" },
+      data: { user: "u1" },
+    } as unknown as RecordEvent);
+
+    expect(world.setPeopleEvents).toHaveBeenCalledTimes(1);
+    expect(world.refreshBots).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
+    expect(world.reloadPageBot).not.toHaveBeenCalled();
   });
 });
 
