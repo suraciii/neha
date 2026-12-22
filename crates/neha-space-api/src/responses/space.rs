@@ -1,0 +1,396 @@
+use crate::state::{ApprovalExceptionView, StandingWorkView, UserView};
+use neha::deployment::DeploymentMode;
+use neha::flags::{FlagReason, FlagStage, LabsScope};
+use neha::id::Id;
+use neha::record::{InFlightMode, NotificationScope, StandingOutcome};
+use neha::surface::ThinkingLevel;
+use neha::time::Timestamp;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use ts_rs::TS;
+
+/// One notification mute row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct NotificationMuteEntry {
+    /// The Space, Group, or Bot the mute covers.
+    pub scope: NotificationScope,
+    /// Whether notifications for the scope are muted.
+    pub muted: bool,
+}
+
+/// The caller's notification mutes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct NotificationListResult {
+    /// Every mute the caller recorded.
+    pub mutes: Vec<NotificationMuteEntry>,
+}
+
+/// The mute a `notification_mute` changed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct NotificationMuteResult {
+    /// The Space, Group, or Bot the mute covers.
+    pub scope: NotificationScope,
+    /// Whether notifications for the scope are now muted.
+    pub muted: bool,
+}
+
+/// The caller's recorded sending preferences.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct PreferenceListResult {
+    /// How the caller's next Message behaves while its Bot works.
+    pub in_flight_mode: InFlightMode,
+    /// How often the caller's Bots ask before acting.
+    pub approval_mode: neha::record::ApprovalMode,
+    /// Whether Auto review has an effective Model whose key or runtime it can call.
+    pub auto_review_available: bool,
+    /// The Space's explicit review Model choice, when one was recorded.
+    ///
+    /// A choice whose Model no longer resolves is still reported here.
+    #[serde(default)]
+    pub review_model_configured: Option<Id>,
+    /// The Model Auto review selects and where that choice came from.
+    ///
+    /// It can be present while `auto_review_available` is false, when the
+    /// selected Model's Provider key or runtime is unavailable.
+    #[serde(default)]
+    pub review_model_effective: Option<EffectiveReviewModel>,
+    /// The caller's effective approval exceptions, the built-in payment
+    /// exception first.
+    #[serde(default)]
+    pub approval_exceptions: Vec<ApprovalExceptionView>,
+}
+
+/// The Model Auto review uses and where that choice came from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct EffectiveReviewModel {
+    /// The Model.
+    pub id: Id,
+    /// The Model's name.
+    pub name: String,
+    /// Where the choice came from.
+    pub source: ReviewModelSource,
+}
+
+/// Where Auto review's effective Model came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewModelSource {
+    /// The Space's explicit recorded choice.
+    Space,
+    /// The deployment's configured review Model.
+    Config,
+    /// The Space's or Deployment's default Model.
+    Default,
+    /// The acting User's own Personal Model.
+    Personal,
+}
+
+/// What a `space_review_model_set` chose.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct SpaceReviewModelSetResult {
+    /// The recorded choice, or null when the Space follows the automatic
+    /// resolution again.
+    pub model: Option<Id>,
+}
+
+/// The preference a `preference_set` changed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct PreferenceSetResult {
+    /// The User whose preference changed.
+    pub user: Id,
+    /// The new mode.
+    pub in_flight_mode: InFlightMode,
+}
+
+/// The approval preference a `preference_approval_mode_set` changed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct PreferenceApprovalModeSetResult {
+    /// The User whose preference changed.
+    pub user: Id,
+    /// The new mode.
+    pub approval_mode: neha::record::ApprovalMode,
+}
+
+/// The caller's effective approval exceptions after a change.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct ApprovalExceptionsResult {
+    /// The caller's effective approval exceptions, the built-in payment
+    /// exception first.
+    pub approval_exceptions: Vec<ApprovalExceptionView>,
+}
+
+/// The empty answer of a presence report.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct PresenceReportResult {}
+
+/// The Standing Work a creation added.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct StandingWorkCreateResult {
+    /// The User who created the Standing Work.
+    pub user: Id,
+    /// The created Standing Work identifier.
+    pub work: Id,
+    /// When the Standing Work is next due, or null when none is scheduled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub next_due: Option<Timestamp>,
+    /// Present and true when the Space currently has all Automations paused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub space_paused: Option<bool>,
+    /// Optional Hosted Compute billing notice for a Watcher.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub notice: Option<String>,
+}
+
+/// The Standing Work an update changed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct StandingWorkUpdateResult {
+    /// The User whose Standing Work changed.
+    pub user: Id,
+    /// The changed Standing Work.
+    pub work: StandingWorkView,
+}
+
+/// The Standing Work a removal ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct StandingWorkRemoveResult {
+    /// The User whose Standing Work was removed.
+    pub user: Id,
+    /// The removed Standing Work.
+    pub work: Id,
+    /// Always true; present so the answer states what happened.
+    pub removed: bool,
+}
+
+/// What a `standing_work_run` did.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+#[serde(untagged)]
+pub enum StandingWorkRunResult {
+    /// The occurrence fired or was skipped.
+    Fired {
+        /// The User who asked.
+        user: Id,
+        /// The Standing Work that ran.
+        work: Id,
+        /// What the occurrence did.
+        outcome: StandingOutcome,
+    },
+    /// A Watcher queued its quiet check.
+    Checking {
+        /// The User who asked.
+        user: Id,
+        /// The Standing Work that ran.
+        work: Id,
+        /// The quiet check Run.
+        run: Id,
+        /// Always `checking`.
+        status: String,
+    },
+}
+
+/// The Space settings a client may see.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct SpaceSettings {
+    /// Whether a Bot answers a new Space's first Message.
+    pub welcome_bot: bool,
+    /// Whether Standing Work is paused.
+    pub standing_work_paused: bool,
+    /// Whether Members may connect Personal Providers.
+    pub allow_personal_providers: bool,
+    /// The thinking level a Bot runs at when it follows the Space default.
+    pub default_thinking: Option<ThinkingLevel>,
+    /// The thinking level the Space records as its preference.
+    pub default_thinking_preference: Option<ThinkingLevel>,
+    /// Whether this Space runs on a Control Plane.
+    pub hosted: bool,
+    /// The address of the Space directory, when there is one.
+    pub your_spaces_url: Option<String>,
+    /// The directory's name for this Space.
+    pub space_name: Option<String>,
+    /// The deployment's Space identifier, when the client already knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub space_id: Option<String>,
+    /// Whether this is a Local Space with at most one Member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub solo_local: Option<bool>,
+}
+
+/// What a Space reports about itself and the Computers it supports.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct SpaceInfoResult {
+    /// The Space's name in the directory, when it has one.
+    pub name: Option<String>,
+    /// The authoritative origin a Computer pairs through, with no trailing slash.
+    pub origin: String,
+    /// Which kinds of Computer this Space supports.
+    pub computers: SpaceInfoComputers,
+    /// The deployment topology this Space runs under.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub deployment_mode: Option<DeploymentMode>,
+    /// Whether this is a Local Space with at most one member, run for one person.
+    ///
+    /// `serde(default)` with `skip_serializing_if` makes ts-rs emit the field
+    /// optional, so a reader treats an older server's absence as `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub solo_local: bool,
+}
+
+/// The Computer kinds one Space supports.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct SpaceInfoComputers {
+    /// Whether this Space can create Hosted Computers right now.
+    pub hosted: bool,
+    /// Whether a Local Computer can pair; pairing is always available.
+    pub local: bool,
+    /// Where SSH Computers stand under this deployment's policy.
+    pub ssh: SpaceInfoSsh,
+}
+
+/// Whether an SSH Computer may connect and why it may not.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct SpaceInfoSsh {
+    /// Whether this deployment can dial an SSH host.
+    pub available: bool,
+    /// Whether only public hosts are reachable.
+    pub public_hosts_only: bool,
+    /// Why an SSH dial is refused, when a deployment policy refuses it.
+    pub refusal_reason: Option<String>,
+}
+
+/// The caller's evaluated feature flags and visible experimental features.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct FeatureFlagsResult {
+    /// Monotonic revision of the deployment flag ruleset (`0` for static seeds).
+    pub revision: u64,
+    /// Resolved boolean values for active `Wip` flags plus all `Ops` and `Labs`
+    /// flags. Disabled `Wip` keys are intentionally omitted.
+    #[serde(default)]
+    pub flags: BTreeMap<String, bool>,
+    /// Experimental (`Labs`) features exposed to Settings and CLI.
+    #[serde(default)]
+    pub labs: Vec<LabFlagView>,
+    /// Detailed evaluation rows for every key present in `flags`, used by CLI
+    /// inspection (`neha feature list --all`). Disabled `Wip` flags are omitted.
+    #[serde(default)]
+    pub details: Vec<FeatureFlagDetailView>,
+}
+
+/// One experimental (`Labs`) feature as Settings and CLI display it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct LabFlagView {
+    /// Canonical flag key.
+    pub key: String,
+    /// Whether the toggle is per-User or Space-wide.
+    pub scope: LabsScope,
+    /// Effective boolean state for this caller.
+    pub enabled: bool,
+    /// Deployment-layer base state before any persisted Labs override.
+    pub base_enabled: bool,
+    /// Persisted override in the Space Record, when explicitly set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub override_enabled: Option<bool>,
+    /// Whether this caller holds authority to modify this toggle.
+    pub can_edit: bool,
+    /// Whether deployment `ForceOff` locked this feature off.
+    pub locked_off: bool,
+    /// Why the feature evaluated to `enabled`.
+    pub reason: FlagReason,
+}
+
+/// One visible feature flag evaluation entry for CLI diagnostics (`--all`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct FeatureFlagDetailView {
+    /// Canonical flag key.
+    pub key: String,
+    /// Lifecycle stage (`ops`, `wip`, or `labs`).
+    pub stage: FlagStage,
+    /// Effective boolean state.
+    pub enabled: bool,
+    /// Whether deployment `ForceOff` locked this feature off.
+    pub locked_off: bool,
+    /// Why the feature evaluated to `enabled`.
+    pub reason: FlagReason,
+}
+
+/// The public answer of `labs_set`: the updated experimental feature view plus
+/// the deployment ruleset revision it was evaluated against.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct LabsSetResult {
+    /// Deployment ruleset revision at the time of the write.
+    pub revision: u64,
+    /// Updated view of the modified experimental feature.
+    pub lab: LabFlagView,
+}
+
+/// The Space settings an update changed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct SpaceUpdateResult {
+    /// Whether a Bot answers a new Space's first Message.
+    pub welcome_bot: bool,
+    /// Whether Standing Work is paused.
+    pub standing_work_paused: bool,
+    /// Whether Members may connect Personal Providers.
+    pub allow_personal_providers: bool,
+    /// The User who asked.
+    pub user: Id,
+}
+
+/// The Desktop quotas an update recorded.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct SpaceQuotasUpdateResult {
+    /// How many Desktops one User may create.
+    pub desktops_per_user: u32,
+    /// How many the Space may create.
+    pub desktops_per_space: u32,
+    /// The deployment's maximum per-User Desktop quota, when configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub max_desktops_per_user: Option<u32>,
+    /// The deployment's maximum per-Space Desktop quota, when configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub max_desktops_per_space: Option<u32>,
+    /// The User who asked.
+    pub user: Id,
+}
+
+/// The Users a role change or transfer read.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct UserRoleResult {
+    /// The User whose command it was.
+    pub user: Id,
+    /// Every User with their current roles.
+    pub users: Vec<UserView>,
+}

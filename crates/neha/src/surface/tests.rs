@@ -2,9 +2,10 @@ use super::{
     BotComputer, BotCreate, BotPicture, BotPictureColour, BotTemplateExport, BotTemplateImport,
     BotTemplatePreview, BotTemplatePublish, BotTemplateRevoke, BotTemplateStatus, BotUpdate,
     CatCoatsId, CatEarsId, ClientFrame, CommandCall, GrokbotGaze, GrokbotShape, GummyMaterial,
-    McpAdd, MessageSend, PixelGuildCompanion, PixelGuildVariant, ProcessSessionInspect,
-    ProcessSessionList, ProcessSessionStop, ProviderProtocol, ServerFrame, Thinking, ThinkingApi,
-    ThinkingLevel, VaultSecret, VaultSet, VaultSubmission, VaultUpdate, parse_client_frame,
+    MIN_PROTOCOL_VERSION, McpAdd, MessageSend, PROTOCOL_VERSION, PixelGuildCompanion,
+    PixelGuildVariant, ProcessSessionInspect, ProcessSessionList, ProcessSessionStop,
+    ProviderProtocol, ServerFrame, Thinking, ThinkingApi, ThinkingLevel, VaultSecret, VaultSet,
+    VaultSubmission, VaultUpdate, parse_client_frame, protocol_version_supported,
 };
 use crate::id::Id;
 
@@ -1674,4 +1675,41 @@ fn computer_mcp_config_commands_carry_the_complete_owner_table() {
         serde_json::from_value::<CommandCall>(misspelled).is_err(),
         "a misspelled request field must not clear the stored environment"
     );
+}
+
+#[test]
+fn this_build_speaks_only_the_current_protocol() {
+    // The pre-release window is closed: pin both ends so a new command or
+    // closed-enum value cannot ship without moving the protocol version
+    // and the client's handshake.
+    assert_eq!(PROTOCOL_VERSION, 44);
+    assert_eq!(MIN_PROTOCOL_VERSION, PROTOCOL_VERSION);
+}
+
+#[test]
+fn a_protocol_window_accepts_its_bounds_and_refuses_what_surrounds_them() {
+    // The bounds are arguments, so the mechanism stays proven for the
+    // wider window a later release ships once the previous reader can
+    // read its payloads.
+    assert!(protocol_version_supported(27, 27, 28));
+    assert!(protocol_version_supported(28, 27, 28));
+    assert!(!protocol_version_supported(26, 27, 28));
+    assert!(!protocol_version_supported(29, 27, 28));
+
+    // This build ships a closed window: only its own version is accepted.
+    assert!(protocol_version_supported(
+        MIN_PROTOCOL_VERSION,
+        MIN_PROTOCOL_VERSION,
+        PROTOCOL_VERSION
+    ));
+    assert!(protocol_version_supported(
+        PROTOCOL_VERSION,
+        MIN_PROTOCOL_VERSION,
+        PROTOCOL_VERSION
+    ));
+    assert!(!protocol_version_supported(
+        MIN_PROTOCOL_VERSION - 1,
+        MIN_PROTOCOL_VERSION,
+        PROTOCOL_VERSION
+    ));
 }
