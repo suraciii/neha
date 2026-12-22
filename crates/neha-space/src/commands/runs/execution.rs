@@ -1384,10 +1384,11 @@ pub(crate) fn offer_subagent_tools(
     origin: neha::record::RunOrigin,
 ) {
     if subagent.is_some() {
-        // A Subagent never reaches a built-in group: its loader, when it keeps
-        // one for an on-demand MCP catalog, reaches only MCP.
+        // A Subagent never reaches a built-in group or any interactive UI
+        // surface (screen, browser, desktop app, or takeover).
         offered.mcp.remove_neha_group();
         offered.mcp.remove_automation_group();
+        offered.screens = neha_bot::run::ScreenOffer::None;
         offered.tools.retain(|tool| match tool.name.as_str() {
             neha_loop::tools::ASK_USER
             | neha_loop::tools::HANDOFF_TO_BOT

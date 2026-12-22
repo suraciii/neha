@@ -362,7 +362,7 @@ pub fn plan_remember_with_entries(
         return MemoryWrite::Nothing(format!(
             "the memory write changed nothing: one note entry may be at most {} characters \
              (got {chars}); keep each note concise and atomic, and put long notes or \
-             project docs in a Canvas or Page instead",
+             project docs in a file, Canvas, or Page instead",
             neha::memory::MAX_NOTE_ENTRY_CHARS
         ));
     }
