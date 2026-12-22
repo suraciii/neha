@@ -323,9 +323,10 @@ keeps the default `deploy/Caddyfile`. Without the wildcard certificate,
 browsers cannot reach individual Spaces.
 
 The deployment's `NEHA_MAX_SPACES` caps how many active Spaces the whole
-deployment holds, separately from each Account's Space quota. It is read by
-`neha-host`; `0` or unset means no deployment-wide cap, so a P1 production
-deployment should set a concrete value such as `100`. The Supervisor
+deployment holds, separately from each Account's Space quota. `neha-host`
+enforces it for Space creation and Space import alike, while the shared config
+parses it for every role; `0` or unset means no deployment-wide cap, so a P1
+production deployment should set a concrete value such as `100`. The Supervisor
 must mount `data/spaces` at `/spaces` read-only and set
 `NEHA_CONTAINER_SPACES_DIR=/spaces`; `deploy/compose.yml` does both. The
 Supervisor is trusted deployment infrastructure: its read-only mount can see

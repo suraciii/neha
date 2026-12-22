@@ -777,24 +777,48 @@ const app = {
     "There is not enough quota to call the Model. Adjust the limit, ask your Space Owner or Admin, or switch models.",
   "chat.failure.quota.member_limit":
     "Your monthly Space spending limit is used up. Ask a Space Admin to adjust it, or switch models.",
+  "chat.failure.quota.member_limit_admin":
+    "Your monthly Space spending limit is used up. Adjust it in the Space's Usage & Limits settings, or switch models.",
+  "chat.failure.quota.member_limit_other_admin":
+    "The monthly Space spending limit was reached. Adjust it in the Space's Usage & Limits settings, or switch models.",
+  "chat.failure.quota.member_limit_other_member":
+    "The monthly Space spending limit was reached. Ask a Space Admin to adjust it, or switch models.",
   "chat.failure.quota.deployment_credit_admin":
-    "Space Deployment credit is used up. Request more credit, or switch models.",
+    "Space Deployment credit is used up. Ask your Deployment Operator for more credit, or switch models.",
   "chat.failure.quota.deployment_credit_member":
     "Deployment credit for this Space is used up. Contact the Space Owner.",
   "chat.failure.quota.deployment_paused_admin":
     "Deployment Models are paused by the deployment Operator.",
   "chat.failure.quota.deployment_paused_member":
     "Deployment Models for this Space are paused. Contact the Space Owner.",
+  "chat.failure.quota.deployment_suspended_admin":
+    "Deployment Models for this Space are suspended by the deployment Operator. Switch models or contact your Operator.",
+  "chat.failure.quota.deployment_suspended_member":
+    "Deployment Models for this Space are suspended. Contact the Space Owner.",
+  "chat.failure.quota.deployment_unavailable":
+    "The Space spending quota cannot be verified right now. Try again shortly.",
   "chat.failure.quota.compute_member_limit":
     "Your monthly Space spending limit is used up, so the Hosted Computer stopped. Files in its working directory are kept; after a Space Admin raises the limit, send a message to resume.",
+  "chat.failure.quota.compute_member_limit_admin":
+    "Your monthly Space spending limit is used up, so the Hosted Computer stopped. Files in its working directory are kept; adjust the limit in the Space's Usage & Limits settings, then send a message to resume.",
+  "chat.failure.quota.compute_owner_limit_admin":
+    "This Bot's Hosted Computer has reached its owner's monthly Space spending limit. Files in its working directory are kept; adjust the owner's limit in the Space's Usage & Limits settings, then send a message to resume.",
+  "chat.failure.quota.compute_owner_limit_member":
+    "This Bot's Hosted Computer has reached its owner's monthly Space spending limit. Files in its working directory are kept; ask the Computer's owner or a Space Admin to raise the limit.",
   "chat.failure.quota.compute_credit_admin":
-    "Deployment Hosted Compute credit is used up, so the Hosted Computer stopped. Files in its working directory are kept; request more credit, then send a message to resume.",
+    "Deployment Hosted Compute credit is used up, so the Hosted Computer stopped. Files in its working directory are kept; ask your Deployment Operator for more credit, then send a message to resume.",
   "chat.failure.quota.compute_credit_member":
     "Deployment Hosted Compute credit for this Space is used up, so the Hosted Computer stopped. Files in its working directory are kept; contact the Space Owner.",
   "chat.failure.quota.compute_paused_admin":
     "Hosted Compute is paused by the deployment Operator. The Hosted Computer cannot wake; files in its working directory are kept.",
   "chat.failure.quota.compute_paused_member":
     "Hosted Compute for this Space is paused. The Hosted Computer cannot wake; files in its working directory are kept. Contact the Space Owner.",
+  "chat.failure.quota.compute_suspended_admin":
+    "Deployment Hosted Compute access for this Space is suspended by the deployment Operator. The Hosted Computer cannot wake; files in its working directory are kept.",
+  "chat.failure.quota.compute_suspended_member":
+    "Hosted Compute for this Space is suspended. The Hosted Computer cannot wake; files in its working directory are kept. Contact the Space Owner.",
+  "chat.failure.quota.compute_unavailable":
+    "The Hosted Compute spending quota cannot be verified right now. Try again shortly.",
   "chat.failure.rate_limited":
     "The Provider is rate-limiting requests. Wait a moment and try again.",
   "chat.failure.request_rejected":
@@ -1122,16 +1146,22 @@ const app = {
   "chat.queue.waiting.many": "Waiting behind {count} requests",
   "chat.queue.waiting.one": "Waiting behind 1 request",
   "chat.quotaBanner.creditExhaustedAdmin":
-    "Space Deployment credit is used up. Request more credit, or switch models.",
+    "Space Deployment credit is used up. Ask your Deployment Operator for more credit, or switch models.",
   "chat.quotaBanner.creditExhaustedMember":
     "Deployment credit for this Space is used up. Contact the Space Owner.",
+  "chat.quotaBanner.creditSuspendedAdmin":
+    "Deployment hosted access is suspended by the deployment Operator.",
+  "chat.quotaBanner.creditSuspendedMember":
+    "Deployment hosted access for this Space is suspended. Contact the Space Owner.",
   "chat.quotaBanner.creditLow":
     "Space Deployment credit is low: {remaining} remaining of {granted}. Deployment Models and billed Hosted Computers stop at zero.",
   "chat.quotaBanner.creditPausedAdmin": "Deployment Models are paused by the deployment Operator.",
   "chat.quotaBanner.creditPausedMember":
     "Deployment Models for this Space are paused. Contact the Space Owner.",
   "chat.quotaBanner.computeOwnerLimit":
-    "This Hosted Computer stopped because the Space's quota is used up. Files in its working directory are kept; after more quota is added, send a message to resume.",
+    "This Hosted Computer is stopping because its owner's monthly Space spending limit is used up. Files in its working directory are kept; after the limit is raised or resets, send a message to resume.",
+  "chat.quotaBanner.computeUnavailable":
+    "Neha cannot verify this Hosted Computer's spending quota right now, so it is stopping. Files in its working directory are kept; try again shortly.",
   "chat.quotaBanner.computeFilesKept":
     "The Hosted Computer stopped; files in its working directory are kept. After more quota is added, send a message to resume.",
   "chat.quotaBanner.computePaused":
@@ -1140,8 +1170,12 @@ const app = {
   "chat.quotaBanner.personalModelHint": "You can also switch to your own model.",
   "chat.quotaBanner.memberExhausted":
     "Monthly Space quota reached ({spent} of {limit}). Models and Hosted Computers stop; ask a Space Admin for more room.",
+  "chat.quotaBanner.memberExhaustedAdmin":
+    "Your monthly Space limit is reached ({spent} of {limit}). Models and Hosted Computers stop; raise it in the Space's Usage & Limits settings.",
   "chat.quotaBanner.memberLow":
     "Monthly Space quota is low: {spent} of {limit} used ({month}). Models and Hosted Computers stop at the limit.",
+  "chat.quotaBanner.memberLowAdmin":
+    "Your monthly Space limit is low: {spent} of {limit} used ({month}). Models and Hosted Computers stop at the limit.",
   "chat.screen": "Screen",
   "chat.screen.hide": "Hide the screen",
   "chat.screen.hideReadOnly": "Hide read-only screen",
@@ -1193,6 +1227,7 @@ const app = {
   "common.add": "Add",
   "common.remove": "Remove",
   "credit.requestMore": "Request more credit",
+  "credit.contactOperator": "Contact Operator",
   "collaboration.localBotNote":
     "This Bot runs on a local computer; other members' requests won't run there automatically. A Hosted Computer is recommended for collaboration.",
   "computer.appControl.access": "Access",

@@ -29,6 +29,7 @@ import {
   quotaFailureKey,
   quotaFailureOf,
   quotaFailureOffersSupport,
+  quotaSupportLabelKey,
 } from "@/shared/lib/errors";
 import { createNarrowViewport } from "@/shared/lib/interaction";
 import { toolDisplayName } from "@/shared/lib/tools";
@@ -341,14 +342,15 @@ export default function ActivityCard(props: ActivityCardProps) {
     if (code === "truncated" && props.hasReply) return t("chat.failure.truncated.partial");
     return t(failureKey(code));
   };
-  const quotaSupportUrl = () => {
+  const quotaSupport = () => {
     const why = failure();
     if (!why) return null;
     const quota = quotaFailureOf(props.activity.errorCode, why);
     if (quota === null || !quotaFailureOffersSupport(quota, props.viewerIsAdmin === true)) {
       return null;
     }
-    return props.billingSupportUrl ?? null;
+    const href = props.billingSupportUrl ?? null;
+    return href === null ? null : { href, label: t(quotaSupportLabelKey(quota)) };
   };
   // Only a failure that names the Model or Provider layer sends the reader to
   // Settings → Models; a failed tool has its own explanation here.
@@ -922,7 +924,9 @@ export default function ActivityCard(props: ActivityCardProps) {
               </p>
             )}
           </Show>
-          <Show when={quotaSupportUrl()}>{(url) => <CreditSupportLink href={url()} />}</Show>
+          <Show when={quotaSupport()}>
+            {(support) => <CreditSupportLink href={support().href} label={support().label} />}
+          </Show>
           <Show when={props.failed && props.onContinue && !isOfflineComputerFailure()}>
             <Button
               variant="ghost"

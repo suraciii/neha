@@ -111,7 +111,8 @@ spec:
               value: 10.42.0.0/16
             - name: NEHA_REGISTRATION_MODE
               value: "invite_only"
-            # This cap is read by neha-host, not by neha-space. Zero means no
+            # neha-host enforces this cap for Space creation and Space import;
+            # the shared config parses it for every role. Zero means no
             # deployment-wide cap; a P1 production deployment must set a
             # concrete limit, for example "100".
             - name: NEHA_MAX_SPACES

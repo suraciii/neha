@@ -301,7 +301,7 @@ const console: Record<ConsoleKey, string> = {
   "console.create.address_hint": "留空会自动分配；创建后不可更改。",
   "console.create.address_hyphens": "连字符不能连续出现。",
   "console.create.address_length": "请输入 3 到 48 个字符。",
-  "console.create.address_placeholder": "留空自动分配",
+  "console.create.address_placeholder": "your-space",
   "console.create.address_reserved": "这个地址不可用，请换一个。",
   "console.create.address_start": "请以字母或数字开头。",
   "console.create.address_taken": "这个地址已被使用，请换一个。",

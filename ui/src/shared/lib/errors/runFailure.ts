@@ -29,11 +29,17 @@ export type RunFailureCode =
  */
 export type QuotaFailureKind =
   | "member_limit"
+  | "member_limit_other"
   | "deployment_credit"
   | "deployment_paused"
+  | "deployment_suspended"
+  | "deployment_unavailable"
   | "compute_member_limit"
+  | "compute_owner_limit"
   | "compute_credit"
-  | "compute_paused";
+  | "compute_paused"
+  | "compute_suspended"
+  | "compute_unavailable";
 
 const KNOWN_FAILURE_CODES: readonly RunFailureCode[] = [
   "truncated",
@@ -209,16 +215,21 @@ function quotaFailureKindInText(text: string): QuotaFailureKind | null {
       "this Bot's Hosted Computer has reached its owner's monthly Space spending limit",
     )
   ) {
-    return "compute_member_limit";
+    return "compute_owner_limit";
+  }
+  if (text.startsWith("this Space's Deployment Hosted Compute credit is exhausted (")) {
+    return "compute_credit";
   }
   if (
-    text.startsWith("this Space's Deployment Hosted Compute credit is exhausted (") ||
     text.startsWith("this Space's Deployment Hosted Compute access is suspended by the Operator")
   ) {
-    return "compute_credit";
+    return "compute_suspended";
   }
   if (text.startsWith("Hosted Computers are paused by the Deployment Operator")) {
     return "compute_paused";
+  }
+  if (text === "cannot verify Hosted Compute spending quota right now; please try again") {
+    return "compute_unavailable";
   }
   if (
     text ===
@@ -230,7 +241,10 @@ function quotaFailureKindInText(text: string): QuotaFailureKind | null {
     text ===
     "this Space's Deployment hosted Model access is suspended by the Operator; switch to a Space or Personal Model or contact your Operator"
   ) {
-    return "deployment_credit";
+    return "deployment_suspended";
+  }
+  if (text === "cannot verify Space spending quota right now; please try again") {
+    return "deployment_unavailable";
   }
   const ownerAdmin =
     "; ask a Space Admin to adjust your limit or switch a private Bot to a Personal Model";
@@ -253,7 +267,7 @@ function quotaFailureKindInText(text: string): QuotaFailureKind | null {
   if (text.startsWith(otherLimit)) {
     const date = takeDate(text.slice(otherLimit.length));
     return date !== null && date.startsWith(")") && date.slice(1) === memberAdmin
-      ? "member_limit"
+      ? "member_limit_other"
       : null;
   }
   const creditLead = "this Space's Deployment hosted Model credit is exhausted (";
@@ -315,7 +329,13 @@ export function quotaFailureOf(
 export function quotaFailureKey(kind: QuotaFailureKind, viewerIsAdmin: boolean): MessageKey {
   switch (kind) {
     case "member_limit":
-      return "chat.failure.quota.member_limit";
+      return viewerIsAdmin
+        ? "chat.failure.quota.member_limit_admin"
+        : "chat.failure.quota.member_limit";
+    case "member_limit_other":
+      return viewerIsAdmin
+        ? "chat.failure.quota.member_limit_other_admin"
+        : "chat.failure.quota.member_limit_other_member";
     case "deployment_credit":
       return viewerIsAdmin
         ? "chat.failure.quota.deployment_credit_admin"
@@ -324,8 +344,20 @@ export function quotaFailureKey(kind: QuotaFailureKind, viewerIsAdmin: boolean):
       return viewerIsAdmin
         ? "chat.failure.quota.deployment_paused_admin"
         : "chat.failure.quota.deployment_paused_member";
+    case "deployment_suspended":
+      return viewerIsAdmin
+        ? "chat.failure.quota.deployment_suspended_admin"
+        : "chat.failure.quota.deployment_suspended_member";
+    case "deployment_unavailable":
+      return "chat.failure.quota.deployment_unavailable";
     case "compute_member_limit":
-      return "chat.failure.quota.compute_member_limit";
+      return viewerIsAdmin
+        ? "chat.failure.quota.compute_member_limit_admin"
+        : "chat.failure.quota.compute_member_limit";
+    case "compute_owner_limit":
+      return viewerIsAdmin
+        ? "chat.failure.quota.compute_owner_limit_admin"
+        : "chat.failure.quota.compute_owner_limit_member";
     case "compute_credit":
       return viewerIsAdmin
         ? "chat.failure.quota.compute_credit_admin"
@@ -334,6 +366,12 @@ export function quotaFailureKey(kind: QuotaFailureKind, viewerIsAdmin: boolean):
       return viewerIsAdmin
         ? "chat.failure.quota.compute_paused_admin"
         : "chat.failure.quota.compute_paused_member";
+    case "compute_suspended":
+      return viewerIsAdmin
+        ? "chat.failure.quota.compute_suspended_admin"
+        : "chat.failure.quota.compute_suspended_member";
+    case "compute_unavailable":
+      return "chat.failure.quota.compute_unavailable";
   }
 }
 
@@ -343,9 +381,24 @@ export function quotaFailureOffersSupport(kind: QuotaFailureKind, viewerIsAdmin:
     viewerIsAdmin &&
     (kind === "deployment_credit" ||
       kind === "deployment_paused" ||
+      kind === "deployment_suspended" ||
       kind === "compute_credit" ||
-      kind === "compute_paused")
+      kind === "compute_paused" ||
+      kind === "compute_suspended")
   );
+}
+
+/** Which action the shared support link performs for one quota refusal. */
+export function quotaSupportLabelKey(kind: QuotaFailureKind): MessageKey {
+  switch (kind) {
+    case "deployment_paused":
+    case "deployment_suspended":
+    case "compute_paused":
+    case "compute_suspended":
+      return "credit.contactOperator";
+    default:
+      return "credit.requestMore";
+  }
 }
 
 function legacyFailureCode(failure: string): RunFailureCode | null {

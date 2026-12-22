@@ -1760,6 +1760,46 @@ describe("ActivityCard failure codes", () => {
     expect(view.container.querySelector(".activity a")).toBeTruthy();
   });
 
+  it("names another owner's spending limit without calling it the reader's own", () => {
+    const raw =
+      "this Bot's Hosted Computer has reached its owner's monthly Space spending limit; ask the Computer's owner or a Space Admin";
+    const { view } = renderCard(activity({ error: raw }), {
+      failed: true,
+      expanded: true,
+      viewerIsAdmin: false,
+    });
+    const reason = view.container.querySelector(".activity__reason")?.textContent ?? "";
+    expect(reason).toBe(
+      t("chat.activity.reason", {
+        reason: t("chat.failure.quota.compute_owner_limit_member"),
+      }),
+    );
+    expect(reason).toContain("owner's monthly Space spending limit");
+    expect(reason).not.toContain("Your monthly");
+    expect(view.container.querySelector(".activity a")).toBeNull();
+  });
+
+  it("explains suspended hosted compute and labels the support link as contacting the Operator", () => {
+    const raw =
+      "this Space's Deployment Hosted Compute access is suspended by the Operator; ask your Deployment Operator or run the Bot on a Local Computer";
+    const { view } = renderCard(activity({ error: raw }), {
+      failed: true,
+      expanded: true,
+      viewerIsAdmin: true,
+      billingSupportUrl: "https://example.com/credits",
+    });
+    const reason = view.container.querySelector(".activity__reason")?.textContent ?? "";
+    expect(reason).toBe(
+      t("chat.activity.reason", {
+        reason: t("chat.failure.quota.compute_suspended_admin"),
+      }),
+    );
+    expect(reason).not.toContain("credit is used up");
+    const link = view.container.querySelector<HTMLAnchorElement>(".activity a");
+    expect(link?.textContent).toBe("Contact Operator");
+    expect(link?.getAttribute("href")).toBe("https://example.com/credits");
+  });
+
   it("offers a Continue shortcut on failed Runs except when this local Computer is offline", async () => {
     useLocale("zh-CN");
     let resolveContinue: (() => void) | undefined;

@@ -95,6 +95,18 @@ POOL_CLUSTER_POD_CIDR = "10.244.0.0/16"
 EDGE_POOL_GATEWAY_PORT = 443
 POOL_GATEWAY_PORT = 7337
 COMPUTE_POOL_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+# The public Ingress split. Ordinary traffic is buffered and capped at 36 MiB
+# on every host, while the exact Operator-only import rule streams without a
+# body cap on the root host only. cluster-single must not render the import
+# Ingress because SingleOrigin rejects every Space import.
+PUBLIC_INGRESS = "neha-gateway"
+IMPORT_INGRESS = "neha-gateway-import"
+IMPORT_PATH = "/api/host/admin/spaces/import"
+ROOT_HOST = "neha.example.com"
+WILDCARD_HOST = "*.neha.example.com"
+GATEWAY_TLS_SECRET = "neha-gateway-tls"
+PUBLIC_GATEWAY_PORT = 7337
+NGINX_ANNOTATION = "nginx.ingress.kubernetes.io/"
 # The optional cross-cluster overlays must never leak compute_pool into the
 # wire types, the browser/desktop/android client sources, or generated types.
 CLIENT_SURFACE_ROOTS = (
@@ -5724,6 +5736,212 @@ def audit_single_origin(cluster: list[dict[str, Any]]) -> None:
     assert certificate["spec"]["dnsNames"] == ["neha.example.com"]
 
 
+def validate_public_ingress_split(
+    documents: list[dict[str, Any]], label: str, *, multi_space: bool
+) -> None:
+    """Checks the public Ingresses one Cluster render exposes.
+
+    `neha-gateway` carries ordinary buffered traffic under a 36 MiB body cap
+    on every public host. The multi-Space Cluster also renders the exact
+    Operator-only import rule, which streams without a body cap on the root
+    host only and never on the wildcard; cluster-single must not render it.
+    """
+    ingresses = {
+        document["metadata"]["name"]: document
+        for document in documents
+        if document["kind"] == "Ingress"
+        and document["metadata"].get("namespace") == SYSTEM
+    }
+    expected = {PUBLIC_INGRESS, IMPORT_INGRESS} if multi_space else {PUBLIC_INGRESS}
+    assert set(ingresses) == expected, (
+        f"{label}: {SYSTEM} must render exactly the public Ingresses "
+        f"{sorted(expected)}, found {sorted(ingresses)}"
+    )
+    hosts = (ROOT_HOST, WILDCARD_HOST) if multi_space else (ROOT_HOST,)
+    prefix_path = {
+        "path": "/",
+        "pathType": "Prefix",
+        "backend": {
+            "service": {"name": PUBLIC_INGRESS, "port": {"number": PUBLIC_GATEWAY_PORT}}
+        },
+    }
+    gateway = ingresses[PUBLIC_INGRESS]
+    annotations = gateway["metadata"]["annotations"]
+    for key, expected_value in (
+        ("proxy-body-size", "36m"),
+        ("proxy-read-timeout", "3600"),
+        ("proxy-send-timeout", "3600"),
+    ):
+        assert annotations.get(NGINX_ANNOTATION + key) == expected_value, (
+            f"{label}: {PUBLIC_INGRESS} must annotate {key}={expected_value!r}, "
+            f"found {annotations.get(NGINX_ANNOTATION + key)!r}"
+        )
+    assert gateway["spec"]["rules"] == [
+        {"host": host, "http": {"paths": [prefix_path]}} for host in hosts
+    ], (
+        f"{label}: {PUBLIC_INGRESS} must route / as Prefix on {list(hosts)} to "
+        f"{PUBLIC_INGRESS}:{PUBLIC_GATEWAY_PORT}"
+    )
+    assert gateway["spec"]["tls"] == [
+        {"hosts": list(hosts), "secretName": GATEWAY_TLS_SECRET}
+    ], f"{label}: {PUBLIC_INGRESS} TLS must cover {list(hosts)} with {GATEWAY_TLS_SECRET}"
+    if not multi_space:
+        return
+    importer = ingresses[IMPORT_INGRESS]
+    annotations = importer["metadata"]["annotations"]
+    for key, expected_value in (
+        ("proxy-body-size", "0"),
+        ("proxy-request-buffering", "off"),
+        ("proxy-read-timeout", "3600"),
+        ("proxy-send-timeout", "3600"),
+        ("ssl-redirect", "true"),
+    ):
+        assert annotations.get(NGINX_ANNOTATION + key) == expected_value, (
+            f"{label}: {IMPORT_INGRESS} must annotate {key}={expected_value!r}, "
+            f"found {annotations.get(NGINX_ANNOTATION + key)!r}"
+        )
+    assert importer["spec"]["rules"] == [
+        {
+            "host": ROOT_HOST,
+            "http": {
+                "paths": [
+                    {
+                        "path": IMPORT_PATH,
+                        "pathType": "Exact",
+                        "backend": {
+                            "service": {
+                                "name": PUBLIC_INGRESS,
+                                "port": {"number": PUBLIC_GATEWAY_PORT},
+                            }
+                        },
+                    }
+                ]
+            },
+        }
+    ], (
+        f"{label}: {IMPORT_INGRESS} must route only {IMPORT_PATH} as Exact on "
+        f"{ROOT_HOST} to {PUBLIC_INGRESS}:{PUBLIC_GATEWAY_PORT}"
+    )
+    assert importer["spec"]["tls"] == [
+        {"hosts": [ROOT_HOST], "secretName": GATEWAY_TLS_SECRET}
+    ], f"{label}: {IMPORT_INGRESS} TLS must cover only {ROOT_HOST} with {GATEWAY_TLS_SECRET}"
+
+
+def audit_public_ingress_negative_controls(
+    cluster: list[dict[str, Any]], cluster_single: list[dict[str, Any]]
+) -> None:
+    """Proves the Ingress split check rejects realistic regressions."""
+
+    def rejects(
+        label: str,
+        documents: list[dict[str, Any]],
+        mutator: Any,
+        *,
+        multi_space: bool,
+    ) -> None:
+        mutated = copy.deepcopy(documents)
+        mutator(mutated)
+        assert_rejected(
+            label,
+            lambda: validate_public_ingress_split(
+                mutated, "control", multi_space=multi_space
+            ),
+        )
+
+    def import_annotations(documents: list[dict[str, Any]]) -> dict[str, Any]:
+        return one(documents, "Ingress", IMPORT_INGRESS, SYSTEM)["metadata"]["annotations"]
+
+    def import_rules(documents: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return one(documents, "Ingress", IMPORT_INGRESS, SYSTEM)["spec"]["rules"]
+
+    def wildcard_import(documents: list[dict[str, Any]]) -> None:
+        rules = import_rules(documents)
+        rules.append({**copy.deepcopy(rules[0]), "host": WILDCARD_HOST})
+
+    rejects(
+        "import Ingress also serving the wildcard host",
+        cluster,
+        wildcard_import,
+        multi_space=True,
+    )
+
+    def prefix_import(documents: list[dict[str, Any]]) -> None:
+        import_rules(documents)[0]["http"]["paths"][0]["pathType"] = "Prefix"
+
+    rejects("import Ingress with pathType Prefix", cluster, prefix_import, multi_space=True)
+
+    def second_import_path(documents: list[dict[str, Any]]) -> None:
+        paths = import_rules(documents)[0]["http"]["paths"]
+        paths.append({**copy.deepcopy(paths[0]), "path": "/api/host/admin/spaces"})
+
+    rejects(
+        "import Ingress with a second path",
+        cluster,
+        second_import_path,
+        multi_space=True,
+    )
+
+    def wrong_import_annotation(key: str, value: str) -> Any:
+        def mutate(documents: list[dict[str, Any]]) -> None:
+            import_annotations(documents)[NGINX_ANNOTATION + key] = value
+
+        return mutate
+
+    rejects(
+        "import Ingress capped at 36 MiB",
+        cluster,
+        wrong_import_annotation("proxy-body-size", "36m"),
+        multi_space=True,
+    )
+    rejects(
+        "import Ingress with request buffering on",
+        cluster,
+        wrong_import_annotation("proxy-request-buffering", "on"),
+        multi_space=True,
+    )
+
+    def missing_import(documents: list[dict[str, Any]]) -> None:
+        documents[:] = [
+            document
+            for document in documents
+            if not (
+                document["kind"] == "Ingress"
+                and document["metadata"]["name"] == IMPORT_INGRESS
+            )
+        ]
+
+    rejects(
+        "multi-Space Cluster without the import Ingress",
+        cluster,
+        missing_import,
+        multi_space=True,
+    )
+
+    def import_in_single(documents: list[dict[str, Any]]) -> None:
+        documents.append(copy.deepcopy(one(cluster, "Ingress", IMPORT_INGRESS, SYSTEM)))
+
+    rejects(
+        "cluster-single rendering the import Ingress",
+        cluster_single,
+        import_in_single,
+        multi_space=False,
+    )
+
+
+def audit_public_ingress_split(
+    cluster: list[dict[str, Any]], cluster_single: list[dict[str, Any]]
+) -> None:
+    """Audits the ordinary/import Ingress split of both Cluster renders."""
+    validate_public_ingress_split(cluster, "cluster", multi_space=True)
+    validate_public_ingress_split(cluster_single, "cluster-single", multi_space=False)
+    audit_public_ingress_negative_controls(cluster, cluster_single)
+    print(
+        "Public Ingress audit passed: buffered 36 MiB neha-gateway on every "
+        "host, the exact uncapped root-host import rule in the multi-Space "
+        "Cluster only, and no import Ingress in cluster-single."
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -5775,6 +5993,7 @@ def main() -> None:
     audit(cluster, [*expand, *contract], "1")
     audit(cluster_single, [*expand, *contract], "0")
     audit_single_origin(cluster_single)
+    audit_public_ingress_split(cluster, cluster_single)
     audit_saas_host_egress(cluster, cluster_single)
     audit_worker_egress_proxy(egress)
     audit_worker_egress_proxy_configuration(cluster, [*expand, *contract], egress)

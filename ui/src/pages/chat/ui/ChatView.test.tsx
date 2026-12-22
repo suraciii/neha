@@ -4104,18 +4104,72 @@ describe("ChatView", () => {
         ...computer,
         kind: "hosted",
         owner: "u2",
-        draining_reason: "this Bot's Hosted Computer reached its owner's monthly Space limit",
+        draining_reason:
+          "this Bot's Hosted Computer has reached its owner's monthly Space spending limit; ask the Computer's owner or a Space Admin",
       },
     });
     await waitFor(() =>
       expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
-        "This Hosted Computer stopped because the Space's quota is used up",
+        t("chat.quotaBanner.computeOwnerLimit"),
       ),
     );
     const banner = screen.container.querySelector(".chat__quota-banner")?.textContent ?? "";
     expect(banner).toContain("Files in its working directory are kept");
     expect(banner).not.toContain("$9.00");
     expect(banner).not.toContain("Monthly Space quota is low");
+  });
+
+  it("does not report an unverifiable Hosted Compute quota as the owner's limit", async () => {
+    const commands = {
+      command: vi.fn(async (name: string) => {
+        if (name === "quota_status") {
+          return {
+            member: {
+              month_key: "2026-12",
+              spent_micro_usd: 0,
+              limit_micro_usd: 10_000_000,
+              mode: "default",
+              resets_at: "2027-01-01T00:00:00Z",
+              low_quota: false,
+              exhausted: false,
+            },
+            allow_personal_providers: true,
+            hosted_compute_paused: false,
+          };
+        }
+        if (name === "computer_capabilities") {
+          return {
+            desktops: true,
+            limit: 3,
+            used: 1,
+            space_limit: 5,
+            space_used: 1,
+            always_on: false,
+            compute_supported: true,
+            compute_rate_micro_usd_per_hour: 60_000,
+            compute_paused: false,
+          };
+        }
+        return {};
+      }),
+    } as unknown as Commands;
+    const screen = view({
+      commands,
+      computer: {
+        ...computer,
+        kind: "hosted",
+        owner: "u2",
+        draining_reason: "cannot verify Hosted Compute spending quota right now; please try again",
+      },
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
+        t("chat.quotaBanner.computeUnavailable"),
+      ),
+    );
+    expect(screen.container.querySelector(".chat__quota-banner")?.textContent).not.toContain(
+      "owner's monthly Space spending limit",
+    );
   });
 
   it("shows the owner their own amount on their billed Computer", async () => {
@@ -4158,10 +4212,28 @@ describe("ChatView", () => {
     });
     await waitFor(() =>
       expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
-        "Monthly Space quota reached",
+        t("chat.quotaBanner.memberExhaustedAdmin", {
+          spent: "$10.00",
+          limit: "$10.00",
+        }),
       ),
     );
     expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain("$10.00");
+    cleanup();
+
+    const memberScreen = view({
+      commands,
+      account: { ...account, is_admin: false, role: "member" },
+      computer: { ...computer, kind: "hosted" },
+    });
+    await waitFor(() =>
+      expect(memberScreen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
+        t("chat.quotaBanner.memberExhausted", {
+          spent: "$10.00",
+          limit: "$10.00",
+        }),
+      ),
+    );
   });
 
   it("keeps a billed Computer's Chat quiet when only managed Models are paused", async () => {
@@ -4287,6 +4359,7 @@ describe("ChatView", () => {
       "The Hosted Computer stopped; files in its working directory are kept",
     );
     expect(banner).not.toContain("Space Admin");
+    expect(banner).toContain("Ask your Deployment Operator for more credit");
     expect(screen.container.querySelector(".chat__quota-banner a")).toBeNull();
   });
 
@@ -4462,13 +4535,13 @@ describe("ChatView", () => {
     });
     await waitFor(() =>
       expect(ownerView.container.textContent).toContain(
-        "Space Deployment credit is used up. Request more credit, or switch models.",
+        t("chat.failure.quota.deployment_credit_admin"),
       ),
     );
     expect(ownerView.container.textContent).not.toContain("Space Admin");
   });
 
-  it("still names suspended credit alongside a Model pause", async () => {
+  it("names suspended access instead of spent credit alongside a Model pause", async () => {
     const commands = {
       command: vi.fn(async (name: string) => {
         if (name === "quota_status") {
@@ -4494,6 +4567,7 @@ describe("ChatView", () => {
               global_paused: true,
               low_credit: false,
               exhausted: true,
+              billing_support_url: "https://example.com/credits",
             },
           };
         }
@@ -4520,9 +4594,14 @@ describe("ChatView", () => {
     });
     await waitFor(() =>
       expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
-        "Space Deployment credit is used up",
+        t("chat.quotaBanner.creditSuspendedAdmin"),
       ),
     );
+    const banner = screen.container.querySelector(".chat__quota-banner");
+    expect(banner?.textContent).not.toContain("credit is used up");
+    const link = banner?.querySelector<HTMLAnchorElement>(".banner__action a");
+    expect(link?.textContent).toBe("Contact Operator");
+    expect(link?.getAttribute("href")).toBe("https://example.com/credits");
   });
 
   it("names only managed Models when a Deployment Model is paused", async () => {
@@ -4614,7 +4693,10 @@ describe("ChatView", () => {
       });
       await waitFor(() =>
         expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
-          "Monthly Space quota reached",
+          t("chat.quotaBanner.memberExhaustedAdmin", {
+            spent: "$10.00",
+            limit: "$10.00",
+          }),
         ),
       );
       expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(

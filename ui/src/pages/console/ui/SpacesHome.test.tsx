@@ -60,7 +60,7 @@ function props(
     actions,
     refs: { setSpacesHeading: () => {}, setEmailCodeInput: () => {} },
     domain: "example.test",
-    origin: window.location.origin,
+    origin: "https://example.test",
   };
 }
 
@@ -266,6 +266,47 @@ describe("first Space creation", () => {
     expect(document.getElementById(describedBy)?.textContent).toContain(message);
     expect(document.activeElement).toBe(address);
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("previews the full Space URL with the deployment's scheme and port", async () => {
+    const actions = spaceActions();
+    const view = render(() => (
+      <SpacesHome
+        {...props(spacesHomeActions(actions), {
+          spaces: [],
+          spacesLoaded: true,
+          spaceName: actions.spaceName(),
+          spaceAddress: actions.spaceAddress(),
+          spaceAddressError: actions.spaceAddressError(),
+        })}
+        domain="localhost"
+        origin="http://localhost:7357"
+      />
+    ));
+    const address = view.getByLabelText<HTMLInputElement>("Address");
+    flush(() => fireEvent.input(address, { target: { value: "Casey" } }));
+    await waitFor(() => expect(address.value).toBe("casey"));
+    expect(view.getByText("http://casey.localhost:7357")).toBeTruthy();
+  });
+
+  it("keeps a long display name's prefilled Space name within the server limit", async () => {
+    const actions = spaceActions();
+    const view = render(() => (
+      <SpacesHome
+        {...props(spacesHomeActions(actions), {
+          account: { ...account, display_name: "A".repeat(64) },
+          spaces: [],
+          spacesLoaded: true,
+          spaceName: actions.spaceName(),
+          spaceAddress: actions.spaceAddress(),
+          spaceAddressError: actions.spaceAddressError(),
+        })}
+      />
+    ));
+    const name = await waitFor(() => view.getByLabelText<HTMLInputElement>("Name"));
+    await waitFor(() => expect(name.value).toBe(`${"A".repeat(56)}'s Space`));
+    expect(name.value).toHaveLength(64);
+    expect(name.getAttribute("maxlength")).toBe("64");
   });
 
   it("keeps the existing join empty state when the Account has no quota", () => {

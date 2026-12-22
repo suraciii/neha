@@ -545,6 +545,16 @@ describe("the default Model card", () => {
       },
     });
     expect(unconfigured.container.querySelector(".model-credit a")).toBeNull();
+    cleanup();
+
+    const paused = renderSection({
+      deploymentCredit: {
+        ...credit,
+        exhausted: true,
+        global_paused: true,
+      },
+    });
+    expect(paused.container.querySelector(".model-credit a")?.textContent).toBe("Contact Operator");
   });
 });
 

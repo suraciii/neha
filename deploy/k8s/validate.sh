@@ -960,13 +960,19 @@ assert single_space["spec"]["strategy"]["rollingUpdate"] == {
 }
 single_ingress = one(cluster_single, "Ingress", "neha-gateway", "neha-system")
 assert {rule["host"] for rule in single_ingress["spec"]["rules"]} == {"neha.example.com"}
-assert single_ingress["spec"]["tls"][0]["hosts"] == ["neha.example.com"]
-single_import = one(cluster_single, "Ingress", "neha-gateway-import", "neha-system")
-assert [rule["host"] for rule in single_import["spec"]["rules"]] == ["neha.example.com"]
-assert (
-    single_import["metadata"]["annotations"]["nginx.ingress.kubernetes.io/proxy-body-size"]
-    == "0"
-)
+assert single_ingress["spec"]["tls"] == [
+    {"hosts": ["neha.example.com"], "secretName": "neha-gateway-tls"}
+]
+assert [
+    document["metadata"]["name"]
+    for document in cluster_single
+    if document["kind"] == "Ingress"
+] == ["neha-gateway"], "cluster-single must render only the neha-gateway Ingress"
+assert not any(
+    document["kind"] == "Ingress"
+    and document["metadata"]["name"] == "neha-gateway-import"
+    for document in cluster_single
+), "cluster-single must not render the import Ingress; SingleOrigin rejects imports"
 single_certificate = one(cluster_single, "Certificate", "neha-gateway", "neha-system")
 assert single_certificate["spec"]["dnsNames"] == ["neha.example.com"]
 assert {
