@@ -660,6 +660,7 @@ mod tests {
                 granted: Mutex::new(HashMap::new()),
                 last: Mutex::new(None),
                 mcp_picture: Mutex::new(None),
+                mcp_file_reservations: Mutex::new(Vec::new()),
                 plane: Some(&self.space.plane),
             }
         }
