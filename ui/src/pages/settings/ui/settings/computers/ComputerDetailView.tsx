@@ -18,6 +18,7 @@ import SubpageFormFoot from "@/shared/ui/SubpageFormFoot";
 import ComputerBotsSection from "./ComputerBotsSection";
 import ComputerInfoSection from "./ComputerInfoSection";
 import ComputerPermissionSection from "./ComputerPermissionSection";
+import ComputerRecoverySection from "./ComputerRecoverySection";
 import ComputerRuntimeSection from "./ComputerRuntimeSection";
 import ComputerWorkspaceSection from "./ComputerWorkspaceSection";
 import { kindOf, rowActionLabel, sharingOf, sshAddress, testSshConnection } from "./presentation";
@@ -401,19 +402,6 @@ export default function ComputerDetailView(props: {
     );
   }
 
-  // The pair's Next step, shared by the add form and an offline Local
-  // Computer's detail page. The commands stay code literals, never catalog
-  // copy, so the same words reach every locale.
-  function onlineCommands(before: string) {
-    return (
-      <>
-        {before} <code class="mono">neha computer service install</code>{" "}
-        {t("settings.computers.pair.next.linux")} <code class="mono">neha computer run</code>{" "}
-        {t("settings.computers.pair.next.after")}
-      </>
-    );
-  }
-
   function menuItems(target: Computer) {
     const name = displayName(target);
     return [
@@ -508,6 +496,19 @@ export default function ComputerDetailView(props: {
   const updateStatus = () => computer().update_status;
   const updateBlocked = () =>
     updateStatus() === "update_required" || updateStatus() === "space_outdated";
+  // Another paired Local Computer may run the desktop app or the CLI on any
+  // OS, and its record cannot tell which. Opening Neha is the plain path, and
+  // the terminal commands stay folded away. Only a record that says it is
+  // paired and owned earns a command; an update-blocked machine gets only its
+  // update guidance.
+  const showOfflineRecovery = () =>
+    computer().kind === "local" &&
+    computer().owner === sectionProps.account.id &&
+    computer().paired === true &&
+    !computer().online &&
+    !isThisComputer(computer()) &&
+    !localSpaceOwn(computer()) &&
+    !updateBlocked();
   const missingCapabilities = () => computer().missing_capabilities ?? [];
   // Why an update state stops this Computer, in the reader's language.
   const updateReason = (): string | null => {
@@ -613,19 +614,6 @@ export default function ComputerDetailView(props: {
               <Badge>{t("settings.computers.thisComputer")}</Badge>
             </Show>
           </div>
-          <Show
-            when={
-              computer().kind === "local" &&
-              !computer().online &&
-              !localSpaceOwn(computer()) &&
-              !isThisComputer(computer()) &&
-              !updateBlocked()
-            }
-          >
-            <p class="row__meta computer-device__meta">
-              {onlineCommands(t("settings.computers.detail.offline.before"))}
-            </p>
-          </Show>
           <p class="row__meta computer-device__meta">
             {kindOf(computer())} · {sharingOf(computer())}
           </p>
@@ -685,6 +673,10 @@ export default function ComputerDetailView(props: {
       {renderRenameEditor(computer)}
 
       {renderUpdateSection()}
+
+      <Show when={showOfflineRecovery()}>
+        <ComputerRecoverySection name={displayName(computer())} />
+      </Show>
 
       <Show when={computer().kind === "ssh"}>
         <SshUpgradeSection

@@ -189,6 +189,12 @@ pub enum CommandCall {
     ComputerAdd {
         /// The pairing code the machine showed.
         code: String,
+        /// Whether to grant the caller's existing Primary Bot access. Settings
+        /// pairs without an implicit grant and chooses a Bot afterward; an
+        /// omitted field keeps the grant for older callers.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        grant_primary: Option<bool>,
     },
     /// Lists the caller's Computers.
     ComputerList,

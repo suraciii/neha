@@ -117,7 +117,9 @@ neha chat send "Hello! Summarize what you can do."
 
 ## 让 Bot 在本地电脑上工作
 
-在 Neha 桌面端中，本机会自动配对为本地电脑。在 Linux 或远程机器上通过 CLI 配对与运行：
+Neha 桌面版会自动配对运行本地 Space 的这台电脑。要添加另一台电脑，打开**设置 → 电脑**，选择**添加自己的电脑**或 **+**。在要添加的电脑上打开 Neha 桌面版，登录同一个 Space，确认**添加这台电脑**。服务器可以使用[命令行配对](../computer.md#pair-another-machine)。在设置中配对不会自动授权给已有的 Bot；配对后可在电脑详情中**选择 Bot**。
+
+在 Linux 上，运行以下命令与本机的 Space 配对，然后保持终端打开：
 
 ```bash
 neha computer pair

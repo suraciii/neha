@@ -2127,13 +2127,16 @@ async fn a_primary_bot_claims_and_moves_itself_off_its_home() {
     );
 
     let computers = command(&mut local.socket, Id::new(), CommandCall::ComputerList).await;
-    assert!(
-        computers
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|row| { row["kind"] == json!("local") && row["name"] == json!("Design Studio") }),
-        "the approved claim created the Local Computer: {computers}"
+    let claimed = computers
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == json!("local") && row["name"] == json!("Design Studio"))
+        .expect("the approved claim created the Local Computer");
+    assert_eq!(
+        claimed["granted_bots"],
+        json!([local.bot]),
+        "the management tool still grants the acting Primary Bot"
     );
     let shown = command(
         &mut local.socket,

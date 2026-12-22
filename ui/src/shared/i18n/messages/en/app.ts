@@ -2560,16 +2560,26 @@ const app = {
   "settings.computers.access.none": "Only its working directory",
   "settings.computers.access.unknown": "Not yet confirmed",
   "settings.computers.add.action": "Add computer",
-  "settings.computers.add.code": "Pairing code",
+  "settings.computers.add.arrived": "Open newly added computer: {name}",
   "settings.computers.add.done": "Computer added",
+  "settings.computers.add.guide.app": "Neha Desktop",
+  "settings.computers.add.guide.install": "Install and sign in",
+  "settings.computers.add.guide.installDirect":
+    "In Neha Desktop on the computer running this Space, choose “Remote access” → “Connect a device”. Use that connection code on the new computer.",
+  "settings.computers.add.guide.installHint":
+    "Choose “Connect to Neha remotely” and sign in at this address.",
+  "settings.computers.add.guide.pairNote": "Computer or server",
+  "settings.computers.add.guide.sshNote": "No install",
+  "settings.computers.add.guide.subtitle":
+    "Bots you allow can find files and organize photos on this computer.",
+  "settings.computers.add.guide.title": "Add your computer to “{space}”",
+  "settings.computers.add.guide.titleNoSpace": "Add your computer to this Space",
+  "settings.computers.add.guide.installHosted":
+    "In Neha Desktop, sign in using this Space’s HTTPS address.",
   "settings.computers.add.hosted": "Create a Hosted Computer",
-  "settings.computers.add.option.pair": "Add another computer or server (command line)",
+  "settings.computers.add.option.pair": "Pair via command line",
   "settings.computers.add.option.ssh": "Connect over SSH",
-  "settings.computers.add.pair.title": "Add another computer or server",
-  "settings.computers.add.placeholder": "XXXX-XXXX",
-  "settings.computers.add.thisComputer": "Add this computer (recommended)",
-  "settings.computers.add.thisComputer.desc":
-    "Download and open the Neha desktop app to add this computer in one click, no command line needed.",
+  "settings.computers.add.own": "Add your own computer",
   "settings.computers.add.thisComputer.download": "Download Neha for desktop",
   "settings.computers.add.title": "Add a computer",
   "settings.computers.admin.alwaysOn": "This Space keeps Hosted Computers awake; Stop is off.",
@@ -2586,13 +2596,13 @@ const app = {
   "settings.computers.admin.title": "Hosted Computers",
   "settings.computers.advanced": "Advanced",
   "settings.computers.backToComputers": "Back to Computers",
-  "settings.computers.bots.authorize": "Authorize a Bot",
+  "settings.computers.bots.authorize": "Choose a Bot",
   "settings.computers.bot.fullAccess": "This Bot may read and write anywhere this Computer allows.",
   "settings.computers.bot.hide": "Hide what {name} can access",
   "settings.computers.bot.openScreen": "Open {name}'s screen",
   "settings.computers.bot.show": "Show what {name} can access",
   "settings.computers.bots.none": "No Bot runs here",
-  "settings.computers.bots.title": "Bots that can use this computer",
+  "settings.computers.bots.title": "Which Bots can use this computer?",
   "settings.computers.compute.free": "Hosted Compute: Free ($0/hr)",
   "settings.computers.compute.draining": "Draining: {reason}",
   "settings.computers.compute.paused": "Hosted Compute: Paused",
@@ -2636,7 +2646,6 @@ const app = {
   "settings.computers.desktop.userFull": "You have reached your Hosted Computer limit.",
   "settings.computers.desktop.wake": "Wake",
   "settings.computers.detail.title": "Computer details",
-  "settings.computers.detail.offline.before": "This computer is offline. On that machine, run",
   "settings.computers.details": "Details",
   "settings.computers.device.count": "{count} permissions granted",
   "settings.computers.device.denied": "Some permissions denied",
@@ -2686,57 +2695,63 @@ const app = {
   "settings.computers.mcp.toolsUnknown": "Tool count unavailable",
   "settings.computers.mcp.unknown":
     "Not reported. This Computer may be offline, use an older Neha version, run inside the Space, or belong to another owner. Update Neha on the Computer to change its MCP servers.",
+  "settings.computers.detail.recovery.title": "Bring {name} online",
+  "settings.computers.detail.recovery.desktop":
+    "If you paired in Neha Desktop, open it on that computer and leave it running.",
+  "settings.computers.detail.recovery.cli": "Using the command line",
+  "settings.computers.detail.recovery.run":
+    "Run in a terminal. Closing it takes this computer offline.",
+  "settings.computers.detail.recovery.service": "Linux background service (requires systemd)",
   "settings.computers.device.unknownBoundary":
     "This Computer has not reported how it isolates Bots yet.",
   "settings.computers.empty.title": "No Computer added yet",
   "settings.computers.empty.body": "Add a computer to let your Bots run there.",
-  "settings.computers.intro":
-    "Choose a Computer for a Bot: Hosted runs in a Space-managed sandbox; Local runs on a machine you control and pair (this computer or a dev server), with full tools and background terminals; SSH runs remote commands without installing anything, but has no background terminal.",
   "settings.computers.makeExclusive": "Make exclusive (one Bot only)",
   "settings.computers.makeExclusive.done": "This Computer now takes one Bot only",
-  "settings.computers.pair.commandHint":
-    "Run this command on the computer or server you want to add.",
-  "settings.computers.pair.installCli": "Download Neha CLI",
-  "settings.computers.pair.linuxOneStep.after":
-    "to install and start the background service automatically.",
-  "settings.computers.pair.linuxOneStep.before": "On a Linux server, add",
   "settings.computers.pair.address": "Space address",
   "settings.computers.pair.addressCopied": "Space address copied",
   "settings.computers.pair.addressCopyFailed":
     "The Space address could not be copied. Select it and copy it yourself.",
+  "settings.computers.pair.code.error":
+    "That pairing code did not work. Check the code and try again.",
+  "settings.computers.pair.code.expiry": "Valid for 15 min",
+  "settings.computers.pair.code.invalid":
+    "Enter the 8-character code from the terminal. It never contains I, O, 0, or 1.",
+  "settings.computers.pair.code.terminal": "Code from the terminal",
+  "settings.computers.pair.code.use": "Enter a pairing code",
+  "settings.computers.pair.command.title": "Run on the target computer",
   "settings.computers.pair.copyAddress": "Copy Space address",
-  "settings.computers.pair.next.after": "to bring it online.",
-  "settings.computers.pair.next.before": "After pairing, on the target machine run",
-  "settings.computers.pair.next.linux": "(Linux), or",
-  "settings.computers.pair.code.hint":
-    "Run this command on the machine to get a code, then enter the code here.",
-  "settings.computers.pair.code.title": "Use an 8-character pairing code",
-  "settings.computers.pair.direct.generate": "Generate direct code",
-  "settings.computers.pair.direct.label": "Direct code",
-  "settings.computers.pair.direct.copy": "Copy direct code",
   "settings.computers.pair.direct.copied": "Copied",
+  "settings.computers.pair.direct.copy": "Copy direct code",
   "settings.computers.pair.direct.copyFailed": "Could not copy",
-  "settings.computers.pair.direct.expiry":
-    "This code works once and expires in {minutes} minutes. On the other computer, run the command and paste it.",
-  "settings.computers.pair.direct.commandHint":
-    "On the other computer, run this and paste the direct code when asked.",
   "settings.computers.pair.direct.error": "Direct access is not available for this Space.",
-  "settings.computers.pair.token.after":
-    "After the machine pairs, the new Computer appears in the list.",
-  "settings.computers.pair.token.commandHint":
-    "Run this on the computer or server you want to add, then paste the token when it asks.",
+  "settings.computers.pair.direct.generate": "Generate direct code",
+  "settings.computers.pair.direct.hide": "Hide direct code",
+  "settings.computers.pair.direct.label": "Direct code",
+  "settings.computers.pair.direct.regenerate": "Generate a new code",
+  "settings.computers.pair.direct.show": "Show direct code",
+  "settings.computers.pair.direct.use": "Use a direct code",
+  "settings.computers.pair.installCli": "Download Neha CLI",
+  "settings.computers.pair.localOnly":
+    "To copy a command for another computer, open this Space over HTTPS.",
+  "settings.computers.pair.secret.expired": "Expired",
+  "settings.computers.pair.secret.expires": "Expires in {time}",
+  "settings.computers.pair.secret.paste": "Paste once at the terminal prompt.",
+  "settings.computers.pair.service": "Install the Linux background service",
+  "settings.computers.pair.service.about": "About the Linux background service",
+  "settings.computers.pair.service.help":
+    "Uses a systemd user service. Enable lingering to keep it running after you sign out.",
   "settings.computers.pair.token.copied": "Pairing token copied",
   "settings.computers.pair.token.copy": "Copy pairing token",
   "settings.computers.pair.token.copyFailed":
     "The pairing token could not be copied. Select it and copy it yourself.",
   "settings.computers.pair.token.error": "A pairing token could not be generated. Try again.",
-  "settings.computers.pair.token.expiry":
-    "This pairing token works once and expires in {minutes} minutes.",
   "settings.computers.pair.token.generate": "Generate pairing token",
-  "settings.computers.pair.token.intro":
-    "Generate a one-time pairing token, then run the command on the computer or server you want to add and paste the token when it asks.",
+  "settings.computers.pair.token.hide": "Hide pairing token",
   "settings.computers.pair.token.label": "Pairing token",
   "settings.computers.pair.token.regenerate": "Generate a new token",
+  "settings.computers.pair.token.show": "Show pairing token",
+  "settings.computers.pair.token.use": "Use a one-time token",
   "settings.computers.policy.allow": "Run directly",
   "settings.computers.policy.allow.hint":
     "Runs your actions directly in private Chats and solo Groups or Boards; Auto review still checks changes after reading external content.",
@@ -2799,6 +2814,7 @@ const app = {
   "settings.computers.setup.add": "Add this computer",
   "settings.computers.setup.addTo": "Add this computer to {space}",
   "settings.computers.setup.space": "Space: {space}",
+  "settings.computers.setup.purpose": "You can let Bots use this computer’s files and apps.",
   "settings.computers.setup.title": "This computer",
   "settings.computers.share": "Share with my Bots",
   "settings.computers.share.done": "This Computer now takes any of your Bots",

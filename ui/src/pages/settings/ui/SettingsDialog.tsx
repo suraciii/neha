@@ -1235,6 +1235,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 mobile={props.mobile}
                 onHead={setComputersHead}
                 spaceName={props.state.deployment?.space_name ?? null}
+                externalOrigin={props.state.deployment?.external_origin}
                 computers={props.state.computers}
                 bots={props.state.bots}
                 computersCapability={props.state.computersCapability}

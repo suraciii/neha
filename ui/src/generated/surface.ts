@@ -567,7 +567,13 @@ fields?: Array<ModelOverrideField>, } } | { "name": "provider_preview", "args": 
 /**
  * The pairing code the machine showed.
  */
-code: string, } } | { "name": "computer_list" } | { "name": "process_session_list", "args": ProcessSessionList } | { "name": "process_session_inspect", "args": ProcessSessionInspect } | { "name": "process_session_stop", "args": ProcessSessionStop } | { "name": "computer_create", "args": ComputerCreate } | { "name": "computer_update", "args": ComputerUpdate } | { "name": "computer_execution_policy_set", "args": {
+code: string,
+/**
+ * Whether to grant the caller's existing Primary Bot access. Settings
+ * pairs without an implicit grant and chooses a Bot afterward; an
+ * omitted field keeps the grant for older callers.
+ */
+grant_primary?: boolean, } } | { "name": "computer_list" } | { "name": "process_session_list", "args": ProcessSessionList } | { "name": "process_session_inspect", "args": ProcessSessionInspect } | { "name": "process_session_stop", "args": ProcessSessionStop } | { "name": "computer_create", "args": ComputerCreate } | { "name": "computer_update", "args": ComputerUpdate } | { "name": "computer_execution_policy_set", "args": {
 /**
  * The Local Computer whose policy changes.
  */

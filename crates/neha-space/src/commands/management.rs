@@ -1038,6 +1038,7 @@ async fn run_add_computer(
         step_command(action, "add"),
         fingerprint.to_owned(),
         arguments.code.clone(),
+        true,
     )
     .await
     {

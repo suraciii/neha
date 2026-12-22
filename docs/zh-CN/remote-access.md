@@ -30,7 +30,7 @@ neha connect-qr                 # QR and link or direct code; --watch waits
 neha login --connect            # or: neha login --connect-stdin < code.txt
 ```
 
-该命令会完成本机配对，保存稳定的对等源地址及其直连目标，此后每条 CLI 命令都会自动拉起私有本地桥接。如需添加一台远程的本地电脑，请先用 `neha computer pair-token --direct`（或在 Space 的添加其他电脑页面点击生成直连码）生成直连码，然后在目标电脑上运行 `neha computer pair --connect`；详见[电脑环境](../computer.md#pair-over-encrypted-direct-access)。
+该命令会完成本机配对，保存稳定的对等源地址及其直连目标，此后每条 CLI 命令都会自动拉起私有本地桥接。如需添加另一台本地电脑，运行 `neha computer pair-token --direct`，或在**添加自己的电脑 → 命令行配对**中选择**生成直连码**。然后在目标电脑上运行 `neha computer pair --connect`，详见[电脑环境](../computer.md#pair-over-encrypted-direct-access)。
 
 ### 用于直连访问的自托管中继
 

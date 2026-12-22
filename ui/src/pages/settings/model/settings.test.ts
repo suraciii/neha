@@ -822,7 +822,7 @@ describe("Adding and renaming a Computer", () => {
     expect(await settings.addComputer("ABCD-2345")).toBe("paired");
     expect(command.mock.calls.find(([name]) => name === "computer_add")).toEqual([
       "computer_add",
-      { code: "ABCD-2345" },
+      { code: "ABCD-2345", grant_primary: false },
     ]);
     expect(command.mock.calls.filter(([name]) => name === "computer_list")).toHaveLength(1);
     expect(setComputers).toHaveBeenCalledWith([added]);

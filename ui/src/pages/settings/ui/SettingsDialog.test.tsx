@@ -775,9 +775,14 @@ describe("SettingsDialog section boundaries", () => {
   });
 
   it("keeps Personal and Space Computer drafts separate and disarms both on navigation", () => {
-    const view = renderDialog("computers", { state: { adminComputers: [adminComputer] } });
+    const view = renderDialog("computers", {
+      state: {
+        adminComputers: [adminComputer],
+        deployment: { ...deployment, external_origin: "https://home.example.test" },
+      },
+    });
     const add = () =>
-      flush(() => fireEvent.click(screen.getByRole("button", { name: "Add a computer" })));
+      flush(() => fireEvent.click(screen.getByRole("button", { name: "Add your own computer" })));
     const select = (label: RegExp) =>
       flush(() => fireEvent.click(screen.getByRole("button", { name: label })));
     const scope = (name: string) =>
@@ -789,6 +794,7 @@ describe("SettingsDialog section boundaries", () => {
     type(field(view.baseElement, "computer_name"), "Personal Desktop");
     previous();
     select(/command line/i);
+    expect(screen.getByText("neha computer pair --space https://home.example.test")).toBeTruthy();
     type(field(view.baseElement, "pairing_code"), "ABCD-2345");
     previous();
     previous();

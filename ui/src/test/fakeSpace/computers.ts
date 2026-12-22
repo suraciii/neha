@@ -35,7 +35,7 @@ export function computersState() {
     // The Hosted Computers the Space was asked to create, and the sharing
     // changes it was asked to make.
     computerCreates: [] as { name: string; sharing: Computer["sharing"] }[],
-    computerAdds: [] as { code: string }[],
+    computerAdds: [] as { code: string; grant_primary?: boolean }[],
     computerRenames: [] as { computer: string; name: string }[],
     spaceQuotasUpdates: [] as {
       desktops_per_user: number;
@@ -441,11 +441,11 @@ export function computersCommand(ctx: FakeContext, name: string, args: unknown):
       return { ...created } satisfies CommandResultMap["computer_create"];
     }
     case "computer_add": {
-      // A paired Local Computer joins the list offline until its daemon
-      // answers; the owner's Primary Bot is granted in the same step.
-      const asked = args as { code: string };
+      // The computer appears before its daemon answers. Settings leaves access
+      // for the owner to grant separately; older callers grant their Primary Bot.
+      const asked = args as (typeof space.computerAdds)[number];
       space.computerAdds.push(asked);
-      const primary = primaryBotId();
+      const primary = asked.grant_primary === false ? null : primaryBotId();
       const id = `p${space.computers.length + 20}`;
       const created: Computer = {
         id,
