@@ -203,6 +203,9 @@ function createSpaceMonitor({ ctx, electron, lib }) {
     const map = new Map();
     const remotes = Array.isArray(ctx.model?.remotes) ? ctx.model.remotes : [];
     for (const remote of remotes) {
+      // A direct Space is only reachable through its running bridge; the
+      // monitor's saved-origin poll would wait on an unroutable peer name.
+      if (remote?.direct) continue;
       const key = selection.originKey(remote?.url);
       if (key === null || key === selection.LOCAL_KEY) continue;
       if (ctx.spaces.has(key)) continue;
@@ -258,6 +261,15 @@ function createSpaceMonitor({ ctx, electron, lib }) {
    */
   function seedEvicted(key, waiting) {
     if (key === selection.LOCAL_KEY) return;
+    if (
+      Array.isArray(ctx.model?.remotes) &&
+      ctx.model.remotes.some(
+        (/** @type {{ url: string, direct?: unknown }} */ remote) =>
+          selection.originKey(remote.url) === key && remote.direct !== undefined,
+      )
+    ) {
+      return;
+    }
     const origin = selection.originKey(key);
     if (origin === null) return;
     const count = Math.max(0, Math.floor(Number(waiting) || 0));

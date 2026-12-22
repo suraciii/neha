@@ -1225,6 +1225,39 @@ impl RecordBackend for Store {
     ) -> BoxFuture<'_, Result<crate::store::DigestWatermark, StoreError>> {
         self.backend.set_digest_watermark(user, seq, at)
     }
+    fn upsert_p2p_peer(
+        &self,
+        peer: crate::store::P2pPeer,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        self.backend.upsert_p2p_peer(peer)
+    }
+    fn p2p_peers(&self) -> BoxFuture<'_, Result<Vec<crate::store::P2pPeer>, StoreError>> {
+        self.backend.p2p_peers()
+    }
+    fn active_p2p_peers(&self) -> BoxFuture<'_, Result<Vec<crate::store::P2pPeer>, StoreError>> {
+        self.backend.active_p2p_peers()
+    }
+    fn revoke_p2p_peers_for_session(
+        &self,
+        session: Id,
+        now: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<Vec<String>, StoreError>> {
+        self.backend.revoke_p2p_peers_for_session(session, now)
+    }
+    fn revoke_p2p_peers_for_computer(
+        &self,
+        computer: Id,
+        now: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<Vec<String>, StoreError>> {
+        self.backend.revoke_p2p_peers_for_computer(computer, now)
+    }
+    fn revoke_p2p_peers_for_owner(
+        &self,
+        owner: Id,
+        now: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<Vec<String>, StoreError>> {
+        self.backend.revoke_p2p_peers_for_owner(owner, now)
+    }
     fn continuation(
         &self,
         run: Id,

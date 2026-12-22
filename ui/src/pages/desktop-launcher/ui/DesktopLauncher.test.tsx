@@ -280,7 +280,9 @@ describe("DesktopLauncher", () => {
         "Remote access",
       ),
     );
-    expect(viewWithLocal.container.querySelector(".desktop__nav-status")?.textContent).toBe("Off");
+    expect(viewWithLocal.container.querySelector(".desktop__nav-status")?.textContent).toBe(
+      "Direct",
+    );
   });
 
   it("lets the User correct an invalid address and retry a refused connection", async () => {
@@ -315,6 +317,33 @@ describe("DesktopLauncher", () => {
     flush(() => fireEvent.click(connect()));
     expect(shell.connectRemote).toHaveBeenLastCalledWith(acme.key);
     await view.findByText(acme.label);
+  });
+
+  it("connects a direct Space from a connect code or a link carrying #p2p= without a browser wait", async () => {
+    const shell = bridges();
+    const code = "neha-connect/1:AQDtSSjGKNHCxurpAziQWZVhKVknOlxj-TY2wUYUrIc30QE";
+    const link = `https://space.example.com/#p2p=${encodeURIComponent(code)}`;
+    shell.connectRemote.mockResolvedValue({ ok: true });
+    const view = render(() => <DesktopLauncher />);
+    const remote = await view.findByRole("button", { name: t("desktop.remote.title") });
+    flush(() => fireEvent.click(remote));
+    const input = field(view);
+    const connect = () => button(view, t("spaces.add.connect"));
+
+    flush(() => fireEvent.input(input, { target: { value: ` ${code} ` } }));
+    flush(() => fireEvent.click(connect()));
+    await waitFor(() => expect(shell.connectRemote).toHaveBeenCalledWith(code));
+    expect(shell.waitRemoteLogin).not.toHaveBeenCalled();
+
+    const again = await view.findByRole("button", { name: t("desktop.remote.title") });
+    await waitFor(() => expect((again as HTMLButtonElement).disabled).toBe(false));
+    flush(() => fireEvent.click(again));
+    await waitFor(() => expect(field(view)).toBeTruthy());
+    const inputAgain = field(view);
+    flush(() => fireEvent.input(inputAgain, { target: { value: link } }));
+    flush(() => fireEvent.click(connect()));
+    await waitFor(() => expect(shell.connectRemote).toHaveBeenLastCalledWith(link));
+    expect(shell.waitRemoteLogin).not.toHaveBeenCalled();
   });
 
   it("waits in place while the browser finishes a remote sign-in", async () => {
@@ -594,6 +623,44 @@ describe("DesktopLauncher", () => {
     expect(button(view, "Relay service").getAttribute("aria-pressed")).toBe("true");
     expect(remoteField(view, "remote_access_relay_url").value).toBe("relay.example.com");
     expect(shell.setRemoteAccess).not.toHaveBeenCalled();
+  });
+
+  it("keeps Direct access on by default and saves turning it off while Remote Access stays off", async () => {
+    const shell = remoteBridges({ enabled: false }, [local]);
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+
+    const direct = view.getByRole("checkbox", { name: "Direct access" }) as HTMLInputElement;
+    expect(direct.checked).toBe(true);
+    // Direct is a saved default: opening the view alone has no Save action.
+    expect(view.container.querySelector('button[type="submit"]')).toBeNull();
+    expect(view.container.querySelector('input[name="remote_access_relay_url"]')).toBeNull();
+
+    flush(() => fireEvent.click(direct));
+    const save = button(view, "Save Remote Access");
+    flush(() => fireEvent.click(save));
+    await waitFor(() =>
+      expect(shell.setRemoteAccess).toHaveBeenCalledWith(
+        expect.objectContaining({ direct: false, enabled: false, mode: "relay" }),
+      ),
+    );
+  });
+
+  it("folds web and relay settings behind the optional disclosure and keeps Save reachable", async () => {
+    remoteBridges({ enabled: true, mode: "proxy", externalOrigin: "https://pc.example" }, [local]);
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+    const disclosure = () => button(view, t("desktop.remoteAccess.web.title")) as HTMLButtonElement;
+
+    expect(disclosure().getAttribute("aria-expanded")).toBe("true");
+    expect(view.container.querySelector('input[name="remote_access_origin"]')).toBeTruthy();
+    flush(() => fireEvent.click(disclosure()));
+    expect(disclosure().getAttribute("aria-expanded")).toBe("false");
+    expect(view.container.querySelector('input[name="remote_access_origin"]')).toBeNull();
+    expect(button(view, "Save Remote Access")).toBeTruthy();
+    flush(() => fireEvent.click(disclosure()));
+    expect(disclosure().getAttribute("aria-expanded")).toBe("true");
+    expect(view.container.querySelector('input[name="remote_access_origin"]')).toBeTruthy();
   });
 
   it("starts a saved relay config without a prefilled address or retired tunnel paths", async () => {
@@ -976,6 +1043,8 @@ describe("DesktopLauncher", () => {
     flush(() => fireEvent.click(button(view, "Clear saved invite token")));
     await waitFor(() =>
       expect(shell.setRemoteAccess).toHaveBeenCalledWith({
+        direct: true,
+        directRelayUrl: "",
         enabled: false,
         mode: "relay",
         relayUrl: "https://relay.example.com",
@@ -1308,6 +1377,8 @@ describe("DesktopLauncher", () => {
     flush(() => fireEvent.click(button(view, "Save Remote Access")));
     await waitFor(() =>
       expect(shell.setRemoteAccess).toHaveBeenCalledWith({
+        direct: true,
+        directRelayUrl: "",
         enabled: false,
         mode: "relay",
         relayUrl: "https://relay.example.com",
@@ -2112,9 +2183,9 @@ describe("DesktopLauncher", () => {
     // tray or menu's broadcast.
     flush(() => shell.push({ ...shell.current, enabled: false }));
     await waitFor(() =>
-      expect(view.container.querySelector(".desktop__nav-status")?.textContent).toBe("Off"),
+      expect(view.container.querySelector(".desktop__nav-status")?.textContent).toBe("Direct"),
     );
-    expect(view.container.querySelector(".desktop__nav-status--on")).toBeNull();
+    expect(view.container.querySelector(".desktop__nav-status--on")).toBeTruthy();
   });
 
   it("shows the relay host in the chooser's summary row", async () => {

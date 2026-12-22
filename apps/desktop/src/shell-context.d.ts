@@ -91,6 +91,10 @@ export interface RemoteAccessView {
   port: number;
   preventSleep: boolean;
   trustedProxies: string;
+  /** Direct access is on by default; an older shell omits the field. */
+  direct?: boolean;
+  /** Optional self-hosted relay origin for direct access. */
+  directRelayUrl?: string;
   localOrigin: string | null;
   running: boolean;
   quitOnClose: boolean;
@@ -290,6 +294,7 @@ export interface ShellContext {
     listening: string | undefined;
     setup: string | undefined;
     browser: string | undefined;
+    directSlug?: string;
   }>;
   stopSpace: () => Promise<void>;
   waitForChildClose: (child: SpaceChild | null | undefined) => Promise<void>;
@@ -493,6 +498,23 @@ export interface ShellContext {
   }>;
   waitRemoteLogin: () => Promise<{ status: string; message?: string }>;
   cancelRemoteLogin: (token?: unknown) => { status: string };
+
+  // --- Direct (self-hosted P2P) Spaces (direct.js) ------------------------
+  directSessionFor: (
+    direct: import("./selection").DirectEntry | null | undefined,
+  ) => import("electron").Session | null;
+  ensureDirectSpace: (key: string) => Promise<{ key: string; url: string } | null>;
+  hasDirectBridges: () => boolean;
+  pairDirectSpace: (
+    input: unknown,
+    stillWanted?: (() => boolean) | null,
+  ) => Promise<{ ok: boolean; key?: string; url?: string }>;
+  removeDirectSpace: (key: string) => Promise<{ ok: boolean }>;
+  stopAllDirectBridges: () => Promise<void>;
+  /** Tests shorten the bridge waits through these optional overrides. */
+  DIRECT_BRIDGE_TIMEOUT_MS?: number;
+  DIRECT_DESCRIPTOR_POLL_MS?: number;
+  DIRECT_STOP_TIMEOUT_MS?: number;
 
   // --- Native menu, tray, and updater (tray.js) ---------------------------
   broadcastUpdaterState: () => void;

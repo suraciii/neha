@@ -404,6 +404,10 @@ impl SpaceServer {
 
     /// Ends the host session behind one of this Space's sessions.
     pub(crate) async fn revoke_host_session(&self, session: Id) -> Result<(), ApiError> {
+        // Withdraw transport authority before the Session authority: even a
+        // failed database stamp cannot leave an active P2P peer behind, and a
+        // retry after a failed revoke cannot be mistaken for success.
+        self.revoke_p2p_peers_for_session(session).await?;
         self.authority
             .revoke_session(session)
             .await
@@ -415,6 +419,7 @@ impl SpaceServer {
     /// Ends one host session's credentials in this Space without signing the
     /// Account out of the deployment or any other Space.
     pub(crate) async fn revoke_space_session(&self, session: Id) -> Result<(), ApiError> {
+        self.revoke_p2p_peers_for_session(session).await?;
         self.authority
             .revoke_space_session(&self.space_id, session)
             .await
@@ -431,8 +436,23 @@ impl SpaceServer {
         caller: Id,
     ) -> Result<(), ApiError> {
         match self.authority.revoke_all(subject, caller).await {
-            Ok(Some(_)) => {
+            Ok(Some(sessions)) => {
                 self.session_liveness.clear();
+                // `revoke_all` returns every Session it removed. Withdraw the
+                // P2P peers bound to each one and tell every live reader to
+                // stop; otherwise a full sign-out would leave a paired device
+                // admitted on the transport.
+                for session in sessions {
+                    if let Err(error) = self.revoke_p2p_peers_for_session(session).await {
+                        tracing::warn!(
+                            target: "neha::p2p",
+                            event = "p2p.peers.revoke_session.failed",
+                            error_message = error.message(),
+                            "a sign-out Session could not stamp its direct peers; the transport ledger still withdraws them"
+                        );
+                    }
+                    let _ = self.revocations.send(session);
+                }
                 Ok(())
             }
             Ok(None) => {
@@ -452,6 +472,7 @@ impl SpaceServer {
     #[doc(hidden)]
     pub async fn end_delegated_session(&self, session: Id) {
         self.session_liveness.evict_session(session);
+        let _ = self.revoke_p2p_peers_for_session(session).await;
         let _ = self.revocations.send(session);
     }
 
@@ -463,9 +484,14 @@ impl SpaceServer {
         // Revoke command sockets before any cleanup that can wait on a screen
         // guard or a Record append. A stalled release must not leave a departed
         // Member's command socket usable while cleanup is pending.
+        // A paired Client may never have opened a socket and therefore never
+        // entered the session fanout. Withdraw every peer owned by the Account
+        // first; the ledger also covers a failed database stamp.
+        self.revoke_p2p_peers_for_owner(account).await?;
         self.session_liveness.evict_account(account);
         let sessions = self.fanout.sessions_for_account(account);
         for session in sessions {
+            let _ = self.revoke_p2p_peers_for_session(session).await;
             let _ = self.revocations.send(session);
         }
         // Screen readers do not register in the command fanout. Cancel their

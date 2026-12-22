@@ -1,8 +1,9 @@
 use super::{
-    BASELINE_V61_STATEMENTS, REQUIRED_AUXILIARY_COLUMNS, REQUIRED_AUXILIARY_INDEXES,
+    BASELINE_V62_STATEMENTS, REQUIRED_AUXILIARY_COLUMNS, REQUIRED_AUXILIARY_INDEXES,
     REQUIRED_AUXILIARY_TABLES, RETIRED_V39_TABLES, SCHEMA_VERSION, SchemaError, V37_TABLES,
     V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES, V44_TABLES, V45_TABLES, V50_TABLES,
     V51_TABLES, V52_TABLES, V56_TABLES, V58_TABLES, V59_TABLES, V60_TABLES, V61_TABLES, V63_TABLES,
+    V64_TABLES, VERSION_SIXTY_FOUR_STATEMENTS, VERSION_SIXTY_THREE_STATEMENTS,
     build_schema_version, migrate, parse_schema_build_label, schema_build_label,
     verify_current_reader,
 };
@@ -56,7 +57,7 @@ async fn index_exists(connection: &mut SqliteConnection, name: &str) -> bool {
 }
 
 #[tokio::test]
-async fn a_fresh_database_creates_the_schema_sixty_one_baseline_and_additive_objects() {
+async fn a_fresh_database_creates_the_schema_sixty_two_baseline_and_additive_objects() {
     let mut connection = connection().await;
 
     migrate(&mut connection).await.unwrap();
@@ -87,13 +88,17 @@ async fn a_fresh_database_creates_the_schema_sixty_one_baseline_and_additive_obj
         .chain(V60_TABLES)
         .chain(V61_TABLES)
         .chain(V63_TABLES)
+        .chain(V64_TABLES)
     {
         assert!(table_exists(&mut connection, table).await, "{table}");
     }
     assert!(table_exists(&mut connection, "messages_fts").await);
     assert!(index_exists(&mut connection, "runs_active_bot_chat").await);
     assert!(index_exists(&mut connection, "accounts_name_lower").await);
+    assert!(index_exists(&mut connection, "p2p_peers_session").await);
+    assert!(index_exists(&mut connection, "p2p_peers_computer").await);
     assert_digest_watermark_shape(&mut connection).await;
+    assert_p2p_peer_shape(&mut connection).await;
     for retired in RETIRED_V39_TABLES.into_iter().chain([
         "space_entities",
         "proj_message_cursors",
@@ -135,25 +140,55 @@ async fn assert_digest_watermark_shape(connection: &mut SqliteConnection) {
     );
 }
 
+async fn assert_p2p_peer_shape(connection: &mut SqliteConnection) {
+    let columns: Vec<(String, String, i64, i64)> = sqlx::query_as(
+        "SELECT name, type, \"notnull\", pk FROM pragma_table_info('p2p_peers') \
+         ORDER BY cid",
+    )
+    .fetch_all(&mut *connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        columns,
+        vec![
+            ("peer_endpoint_id".to_owned(), "TEXT".to_owned(), 1, 1),
+            ("kind".to_owned(), "TEXT".to_owned(), 1, 0),
+            ("owner_user_id".to_owned(), "TEXT".to_owned(), 1, 0),
+            ("session_id".to_owned(), "TEXT".to_owned(), 0, 0),
+            ("computer_id".to_owned(), "TEXT".to_owned(), 0, 0),
+            ("device_name".to_owned(), "TEXT".to_owned(), 1, 0),
+            ("created_at".to_owned(), "BIGINT".to_owned(), 1, 0),
+            ("revoked_at".to_owned(), "BIGINT".to_owned(), 0, 0),
+        ],
+        "a fresh schema carries the p2p_peers auxiliary table"
+    );
+    let ddl: String = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'p2p_peers'",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .unwrap();
+    assert!(
+        !ddl.to_ascii_uppercase().contains("WITHOUT ROWID"),
+        "p2p_peers keeps the standard rowid so the offline migrator can page it: {ddl}"
+    );
+}
+
 #[tokio::test]
-async fn upgrades_a_schema_sixty_one_database_through_sixty_two_and_sixty_three() {
+async fn upgrades_a_schema_sixty_two_database_through_sixty_three_and_sixty_four() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
-    for table in V63_TABLES {
+    for table in V63_TABLES.into_iter().chain(V64_TABLES) {
         sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
             .execute(&mut connection)
             .await
             .unwrap();
     }
-    sqlx::query("DROP INDEX runs_active_bot_chat")
+    sqlx::query("PRAGMA user_version = 62")
         .execute(&mut connection)
         .await
         .unwrap();
-    sqlx::query("PRAGMA user_version = 61")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE meta SET value = '61' WHERE key = 'min_reader_version'")
+    sqlx::query("UPDATE meta SET value = '62' WHERE key = 'min_reader_version'")
         .execute(&mut connection)
         .await
         .unwrap();
@@ -170,8 +205,12 @@ async fn upgrades_a_schema_sixty_one_database_through_sixty_two_and_sixty_three(
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
     assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
     assert!(table_exists(&mut connection, "digest_watermarks").await);
+    assert!(table_exists(&mut connection, "p2p_peers").await);
     assert_digest_watermark_shape(&mut connection).await;
+    assert_p2p_peer_shape(&mut connection).await;
     assert!(index_exists(&mut connection, "runs_active_bot_chat").await);
+    assert!(index_exists(&mut connection, "p2p_peers_session").await);
+    assert!(index_exists(&mut connection, "p2p_peers_computer").await);
     let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts WHERE id = 'kept'")
         .fetch_one(&mut connection)
         .await
@@ -180,18 +219,22 @@ async fn upgrades_a_schema_sixty_one_database_through_sixty_two_and_sixty_three(
 }
 
 #[tokio::test]
-async fn upgrades_a_schema_sixty_two_database_to_sixty_three_and_adds_digest_watermarks() {
+async fn upgrades_a_schema_sixty_three_database_to_sixty_four_and_adds_p2p_peers() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
-    sqlx::query("DROP TABLE digest_watermarks")
+    sqlx::query("DROP TABLE p2p_peers")
         .execute(&mut connection)
         .await
         .unwrap();
-    sqlx::query("PRAGMA user_version = 62")
+    sqlx::query("INSERT INTO digest_watermarks (user_id, seen_seq, seen_at) VALUES ('u1', 5, 100)")
         .execute(&mut connection)
         .await
         .unwrap();
-    sqlx::query("UPDATE meta SET value = '62' WHERE key = 'min_reader_version'")
+    sqlx::query("PRAGMA user_version = 63")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '63' WHERE key = 'min_reader_version'")
         .execute(&mut connection)
         .await
         .unwrap();
@@ -209,36 +252,59 @@ async fn upgrades_a_schema_sixty_two_database_to_sixty_three_and_adds_digest_wat
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
     assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
     assert_digest_watermark_shape(&mut connection).await;
+    assert_p2p_peer_shape(&mut connection).await;
+    assert!(index_exists(&mut connection, "p2p_peers_session").await);
+    assert!(index_exists(&mut connection, "p2p_peers_computer").await);
     assert!(index_exists(&mut connection, "runs_active_bot_chat").await);
     let rowid: i64 = sqlx::query_scalar(
-        "INSERT INTO digest_watermarks (user_id, seen_seq, seen_at) \
-         VALUES ('u1', 5, 100) RETURNING rowid",
+        "INSERT INTO p2p_peers \
+         (peer_endpoint_id, kind, owner_user_id, session_id, computer_id, device_name, created_at) \
+         VALUES ('endpoint-a', 'client', 'owner-1', 'session-1', NULL, 'Laptop', 100) \
+         RETURNING rowid",
     )
     .fetch_one(&mut connection)
     .await
     .unwrap();
-    assert!(rowid > 0, "digest_watermarks keeps a standard rowid");
+    assert!(rowid > 0, "p2p_peers keeps a standard rowid");
     assert!(
         sqlx::query(
-            "INSERT INTO digest_watermarks (user_id, seen_seq, seen_at) VALUES ('u1', 6, 200)"
+            "INSERT INTO p2p_peers \
+             (peer_endpoint_id, kind, owner_user_id, device_name, created_at) \
+             VALUES ('endpoint-a', 'client', 'owner-1', 'Other', 200)"
         )
         .execute(&mut connection)
         .await
         .is_err(),
-        "one watermark row per User"
+        "one row per peer endpoint"
+    );
+    assert!(
+        sqlx::query(
+            "INSERT INTO p2p_peers \
+             (peer_endpoint_id, kind, owner_user_id, device_name, created_at) \
+             VALUES ('endpoint-b', 'tablet', 'owner-1', 'Tablet', 200)"
+        )
+        .execute(&mut connection)
+        .await
+        .is_err(),
+        "p2p_peers accepts only the client and computer kinds"
     );
     let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts WHERE id = 'kept'")
         .fetch_one(&mut connection)
         .await
         .unwrap();
     assert_eq!(kept, 1, "upgrade preserves existing rows");
-    // Re-running is idempotent and preserves stored watermarks.
+    // Re-running is idempotent and preserves the stored watermark and peers.
     migrate(&mut connection).await.unwrap();
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM digest_watermarks")
+    let watermarks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM digest_watermarks")
         .fetch_one(&mut connection)
         .await
         .unwrap();
-    assert_eq!(count, 1);
+    assert_eq!(watermarks, 1);
+    let peers: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM p2p_peers")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(peers, 1);
 }
 
 #[tokio::test]
@@ -293,6 +359,7 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
     // both the read-only verification and migrate instead of opening trust.
     for (needle, statement) in [
         ("digest_watermarks", "DROP TABLE digest_watermarks"),
+        ("p2p_peers", "DROP TABLE p2p_peers"),
         ("user_locales", "DROP TABLE user_locales"),
         ("library_pins", "DROP TABLE library_pins"),
         ("approval_exceptions", "DROP TABLE approval_exceptions"),
@@ -318,6 +385,12 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
             "ALTER TABLE runs DROP COLUMN finished_at",
         ),
         ("runs_active_bot_chat", "DROP INDEX runs_active_bot_chat"),
+        ("p2p_peers_session", "DROP INDEX p2p_peers_session"),
+        ("p2p_peers_computer", "DROP INDEX p2p_peers_computer"),
+        (
+            "p2p_peers.device_name",
+            "ALTER TABLE p2p_peers DROP COLUMN device_name",
+        ),
         (
             "page_public_links_token",
             "DROP INDEX page_public_links_token",
@@ -406,11 +479,11 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
     );
 
     // An upgrade that would advance a schema 62 database with a missing
-    // baseline table is rolled back instead of committing schema 63 over
+    // baseline table is rolled back instead of committing schema 63/64 over
     // damage.
     let mut opened = connection().await;
     migrate(&mut opened).await.unwrap();
-    for table in ["user_locales", "digest_watermarks"] {
+    for table in ["user_locales", "digest_watermarks", "p2p_peers"] {
         sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
             .execute(&mut opened)
             .await
@@ -431,6 +504,10 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
     assert!(
         !table_exists(&mut opened, "digest_watermarks").await,
         "the rolled-back upgrade must not keep the additive schema 63 table"
+    );
+    assert!(
+        !table_exists(&mut opened, "p2p_peers").await,
+        "the rolled-back upgrade must not keep the additive schema 64 table"
     );
 
     // Projection tables are not part of the auxiliary catalog: a missing
@@ -453,9 +530,9 @@ async fn required_auxiliary_catalog_matches_the_fresh_schema_and_old_repairs() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
 
-    // Every static index in the folded schema 61 baseline and the additive
-    // schema 62 step must be in the required catalog (and no stale entry may
-    // remain), so adding an index to the baseline DDL without extending the
+    // Every static index in the folded schema 62 baseline and the additive
+    // schema 63/64 steps must be in the required catalog (and no stale entry
+    // may remain), so adding an index to the baseline DDL without extending the
     // catalog fails this test.
     let actual_indexes: Vec<(String, String)> = sqlx::query_as(
         "SELECT name, tbl_name FROM sqlite_master \
@@ -465,10 +542,11 @@ async fn required_auxiliary_catalog_matches_the_fresh_schema_and_old_repairs() {
     .fetch_all(&mut connection)
     .await
     .unwrap();
-    let baseline_statements = BASELINE_V61_STATEMENTS
+    let baseline_statements = BASELINE_V62_STATEMENTS
         .iter()
         .copied()
-        .chain(std::iter::once(super::V62_ACTIVE_BOT_CHAT_INDEX));
+        .chain(VERSION_SIXTY_THREE_STATEMENTS.iter().copied())
+        .chain(VERSION_SIXTY_FOUR_STATEMENTS.iter().copied());
     let mut baseline_indexes = BTreeSet::new();
     for statement in baseline_statements {
         let lower = statement.to_ascii_lowercase();
@@ -497,7 +575,7 @@ async fn required_auxiliary_catalog_matches_the_fresh_schema_and_old_repairs() {
     );
     assert_eq!(
         actual_names, required_names,
-        "the required catalog must cover every baseline and schema 62 static index"
+        "the required catalog must cover every baseline and schema 63/64 static index"
     );
     for (name, table) in &actual_indexes {
         let required_table = REQUIRED_AUXILIARY_INDEXES

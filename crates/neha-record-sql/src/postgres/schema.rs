@@ -15,7 +15,7 @@ use crate::schema::{
     EVENT_RETENTION_SCHEMA_VERSION, RETIRED_V39_TABLES, SCHEMA_VERSION, SchemaError, V37_TABLES,
     V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES, V44_TABLES, V45_TABLES, V50_TABLES,
     V51_TABLES, V52_TABLES, V54_TABLE_RENAMES, V56_TABLES, V58_TABLES, V59_TABLES, V60_TABLES,
-    V61_TABLES, V63_TABLES,
+    V61_TABLES, V63_TABLES, V64_TABLES,
 };
 
 /// Canonical PostgreSQL `to_regprocedure` signatures of the owner-owned
@@ -53,9 +53,9 @@ pub const CROSS_SPACE_SCAN_FUNCTIONS: [&str; 3] = [
 /// rolling `--expand`/`--contract`.
 ///
 /// The supported rollout window is N-2: every supported baseline already
-/// contains the contracted schema-61 tables, so only the additive schema 62
-/// index and the schema 63 `digest_watermarks` table are installed by
-/// `--expand`.
+/// contains the contracted schema 62 tables and index, so only the additive
+/// schema 63 `digest_watermarks` and schema 64 `p2p_peers` tables are installed
+/// by `--expand`.
 pub const OLDEST_SUPPORTED_SPACE_VERSION: i64 = SCHEMA_VERSION - 2;
 
 /// Every retired Space table that may still exist on pre-contract databases.
@@ -129,6 +129,7 @@ const SPACE_TABLE_COUNT: usize = BASELINE_V36_TABLE_NAMES.len()
     + V60_TABLES.len()
     + V61_TABLES.len()
     + V63_TABLES.len()
+    + V64_TABLES.len()
     + 1;
 
 const fn all_space_tables() -> [&'static str; SPACE_TABLE_COUNT] {
@@ -228,6 +229,12 @@ const fn all_space_tables() -> [&'static str; SPACE_TABLE_COUNT] {
     let mut index = v63_base;
     while index < v63_base + V63_TABLES.len() {
         tables[index] = V63_TABLES[index - v63_base];
+        index += 1;
+    }
+    let v64_base = v63_base + V63_TABLES.len();
+    let mut index = v64_base;
+    while index < v64_base + V64_TABLES.len() {
+        tables[index] = V64_TABLES[index - v64_base];
         index += 1;
     }
     tables[tables.len() - 1] = "space_worker_cleanups";
@@ -583,12 +590,26 @@ static V61_SCHEMA: &[&str] = &[
 const V63_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS digest_watermarks (space_id UUID NOT NULL, user_id TEXT NOT NULL, seen_seq BIGINT NOT NULL, seen_at BIGINT NOT NULL, PRIMARY KEY(space_id, user_id))",
 ];
-/// Every baseline DDL group installed by a fresh Space schema at the oldest
-/// supported baseline (schema 61).
+
+/// The additive schema 64 `p2p_peers` auxiliary table and lookup indexes, also
+/// used by `--expand`.
 ///
-/// The schema 62 `runs_active_bot_chat` index and the schema 63
-/// `digest_watermarks` table stay additive so `--expand` can install them on
-/// an N-1/N-2 database.
+/// One row per paired direct-access P2P peer endpoint: the base64url endpoint
+/// identifier, its Client or Computer kind, the owning User, any bound session
+/// or Computer, the device name, and the creation and revocation instants.
+/// Peers are written directly beside the record, never projected from events,
+/// so no rebuild touches them. Forced RLS, the runtime grants, and the
+/// cold-Space purge follow from [`SPACE_TABLES`].
+const V64_SCHEMA: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS p2p_peers (space_id UUID NOT NULL, peer_endpoint_id TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('client', 'computer')), owner_user_id TEXT NOT NULL, session_id TEXT, computer_id TEXT, device_name TEXT NOT NULL, created_at BIGINT NOT NULL, revoked_at BIGINT, PRIMARY KEY(space_id, peer_endpoint_id))",
+    "CREATE INDEX IF NOT EXISTS p2p_peers_session ON p2p_peers(space_id, session_id)",
+    "CREATE INDEX IF NOT EXISTS p2p_peers_computer ON p2p_peers(space_id, computer_id)",
+];
+/// Every baseline DDL group installed by a fresh Space schema at the oldest
+/// supported baseline (schema 62).
+///
+/// The schema 63 `digest_watermarks` and schema 64 `p2p_peers` tables stay
+/// additive so `--expand` can install them on an N-1/N-2 database.
 static BASELINE_SPACE_DDL: &[&[&str]] = &[
     SPACE_SCHEMA,
     V37_SCHEMA,
@@ -1173,6 +1194,9 @@ static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         }
     }
     for statement in V63_SCHEMA {
+        push(statement);
+    }
+    for statement in V64_SCHEMA {
         push(statement);
     }
     for statement in BASELINE_SPACE_INDEXES {
@@ -1804,11 +1828,14 @@ pub async fn verify_existing_space_objects_in_tx(
     space: i64,
 ) -> Result<(), SchemaError> {
     verify_space_baseline_objects_in_tx(connection, space).await?;
-    if !v63_schema_present(connection).await? || !clean_space_indexes_valid(connection).await? {
+    if !v63_schema_present(connection).await?
+        || !v64_schema_present(connection).await?
+        || !clean_space_indexes_valid(connection).await?
+    {
         return Err(SchemaError::Database(
             sqlx::Error::Configuration(
                 format!(
-                    "the PostgreSQL schema {space} baseline is missing schema 63 objects or valid clean indexes; run migrate-schema --expand before startup"
+                    "the PostgreSQL schema {space} baseline is missing schema 63/64 objects or valid clean indexes; run migrate-schema --expand before startup"
                 )
                 .into(),
             )
@@ -1824,6 +1851,7 @@ pub async fn upgrade_space_tables_in_tx(connection: &mut PgConnection) -> Result
     ensure_cluster_schema(connection).await?;
     ensure_v62_schema(connection).await?;
     ensure_v63_schema(connection).await?;
+    ensure_v64_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -1847,6 +1875,7 @@ pub async fn expand_space_in_tx(connection: &mut PgConnection) -> Result<(), Sch
     ensure_cluster_schema(connection).await?;
     ensure_v62_schema(connection).await?;
     ensure_v63_schema(connection).await?;
+    ensure_v64_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -1868,6 +1897,7 @@ pub async fn converge_space_tables_in_tx(connection: &mut PgConnection) -> Resul
     }
     ensure_v62_schema(connection).await?;
     ensure_v63_schema(connection).await?;
+    ensure_v64_schema(connection).await?;
     for statement in BASELINE_SPACE_INDEXES {
         sqlx::query(statement)
             .execute(&mut *connection)
@@ -2584,20 +2614,21 @@ pub async fn table_version(
 /// Checks that every baseline Space table (plus `cluster_nodes`) exists and is
 /// visible to `current_user` in `current_schema()`.
 ///
-/// The additive schema 63 `digest_watermarks` table is gated separately by
-/// [`v63_schema_present`] so unexpanded N-1/N-2 databases report the exact
-/// rollout requirement.
+/// The additive schema 63 `digest_watermarks` and schema 64 `p2p_peers` tables
+/// are gated separately by [`v63_schema_present`] and [`v64_schema_present`] so
+/// unexpanded N-1/N-2 databases report the exact rollout requirement.
 pub async fn space_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
     let mut required: Vec<&str> = SPACE_TABLES
         .iter()
         .copied()
-        .filter(|table| !V63_TABLES.contains(table))
+        .filter(|table| !V63_TABLES.contains(table) && !V64_TABLES.contains(table))
         .collect();
     required.push("cluster_nodes");
     Ok(existing_table_count(connection, &required).await? == required.len())
 }
 
-/// Checks the schema 61 baseline catalog additions that are not covered by
+/// Checks the schema 62 baseline catalog additions folded with the schema 61
+/// layout that are not covered by
 /// table presence alone: the channel/locale auxiliary tables and their columns,
 /// `runs.finished_at`, the `page_public_links` token index, and the columns of
 /// `library_pins`, `approval_exceptions`, and `labs_overrides`.
@@ -2803,6 +2834,46 @@ pub async fn v63_schema_present(connection: &mut PgConnection) -> Result<bool, S
     )
     .await?
         == 4)
+}
+
+/// Creates the additive schema 64 `p2p_peers` auxiliary table and its indexes
+/// without changing the baseline.
+pub(super) async fn ensure_v64_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if !table_exists(connection, "events").await? {
+        return Ok(());
+    }
+    for statement in V64_SCHEMA {
+        sqlx::query(*statement)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    Ok(())
+}
+
+/// Checks whether the schema 64 `p2p_peers` auxiliary table and all its columns
+/// are present and accessible to the active role.
+pub async fn v64_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    if existing_table_count(connection, &V64_TABLES).await? != V64_TABLES.len() {
+        return Ok(false);
+    }
+    Ok(existing_column_count(
+        connection,
+        "p2p_peers",
+        &[
+            "space_id",
+            "peer_endpoint_id",
+            "kind",
+            "owner_user_id",
+            "session_id",
+            "computer_id",
+            "device_name",
+            "created_at",
+            "revoked_at",
+        ],
+    )
+    .await?
+        == 9)
 }
 pub async fn check_version(
     connection: &mut PgConnection,
@@ -3638,7 +3709,7 @@ mod tests {
         V45_SCHEMA, V46_APPROVALS_RUN_INDEX, V46_FILE_SCOPES_NAME_TRGM_INDEX,
         V46_FILES_NAME_TRGM_INDEX, V46_MESSAGES_TEXT_TRGM_INDEX, V46_RUNS_CHAT_THREAD_INDEX,
         V46_RUNS_SUBAGENT_PARENT_INDEX, V50_SCHEMA, V51_SCHEMA, V52_SCHEMA, V56_SCHEMA, V58_SCHEMA,
-        V59_SCHEMA, V60_SCHEMA, V61_SCHEMA, V63_SCHEMA,
+        V59_SCHEMA, V60_SCHEMA, V61_SCHEMA, V63_SCHEMA, V64_SCHEMA,
     };
 
     type RlsSnapshotRow = (String, String, String, bool, bool, String, String, String);
@@ -3654,7 +3725,7 @@ mod tests {
     use crate::schema::{
         V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES, V44_TABLES,
         V45_TABLES, V50_TABLES, V51_TABLES, V52_TABLES, V56_TABLES, V58_TABLES, V59_TABLES,
-        V60_TABLES, V61_TABLES, V63_TABLES,
+        V60_TABLES, V61_TABLES, V63_TABLES, V64_TABLES,
     };
 
     async fn assert_search_indexes(connection: &mut sqlx::postgres::PgConnection) {
@@ -3683,7 +3754,7 @@ mod tests {
     /// One isolated schema verifies fresh-baseline RLS/retirement invariants
     /// and confirms that an unexpanded oldest-supported baseline refuses
     /// startup until `expand_space_in_tx` installs the missing schema 62 index
-    /// and schema 63 table.
+    /// and schema 63/64 tables.
     #[tokio::test]
     async fn postgres_version_contracts_guard_expand_and_preserve_legacy_baselines() {
         let Some(url) = crate::postgres::test_database_url() else {
@@ -3754,6 +3825,7 @@ mod tests {
         let v60_start = v59_start + V59_TABLES.len();
         let v61_start = v60_start + V60_TABLES.len();
         let v63_start = v61_start + V61_TABLES.len();
+        let v64_start = v63_start + V63_TABLES.len();
         assert_eq!(&SPACE_TABLES[v44_start..v45_start], V44_TABLES);
         assert_eq!(&SPACE_TABLES[v45_start..v50_start], V45_TABLES);
         assert_eq!(&SPACE_TABLES[v50_start..v51_start], V50_TABLES);
@@ -3764,7 +3836,8 @@ mod tests {
         assert_eq!(&SPACE_TABLES[v59_start..v60_start], V59_TABLES);
         assert_eq!(&SPACE_TABLES[v60_start..v61_start], V60_TABLES);
         assert_eq!(&SPACE_TABLES[v61_start..v63_start], V61_TABLES);
-        assert_eq!(&SPACE_TABLES[v63_start..SPACE_TABLES.len() - 1], V63_TABLES);
+        assert_eq!(&SPACE_TABLES[v63_start..v64_start], V63_TABLES);
+        assert_eq!(&SPACE_TABLES[v64_start..SPACE_TABLES.len() - 1], V64_TABLES);
         assert!(
             SPACE_SCHEMA
                 .iter()
@@ -3788,6 +3861,7 @@ mod tests {
                 .chain(V60_SCHEMA)
                 .chain(V61_SCHEMA)
                 .chain(V63_SCHEMA)
+                .chain(V64_SCHEMA)
                 .find(|statement| {
                     let prefix = format!("CREATE TABLE IF NOT EXISTS {table} (");
                     statement.starts_with(&prefix)
@@ -3941,6 +4015,7 @@ mod tests {
             .chain(V60_SCHEMA)
             .chain(V61_SCHEMA)
             .chain(V63_SCHEMA)
+            .chain(V64_SCHEMA)
             .copied()
             .collect();
         let mut postgres_space_tables = postgres_tables(&pg_table_statements);
@@ -4184,7 +4259,7 @@ mod tests {
             .execute(&mut *connection)
             .await
             .unwrap();
-        for table in V63_TABLES {
+        for table in V63_TABLES.into_iter().chain(V64_TABLES) {
             sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
                 .execute(&mut *connection)
                 .await
@@ -4210,17 +4285,21 @@ mod tests {
         let mut connection = admin.acquire().await.unwrap();
         assert!(
             super::space_tables_present(&mut connection).await.unwrap(),
-            "startup must leave the schema 61 baseline tables in place"
+            "startup must leave the schema 62 baseline tables in place"
         );
         assert!(
             super::baseline_space_catalog_present(&mut connection)
                 .await
                 .unwrap(),
-            "startup must leave the schema 61 baseline catalog in place"
+            "startup must leave the schema 62 baseline catalog in place"
         );
         assert!(
             !super::v63_schema_present(&mut connection).await.unwrap(),
             "startup must not add the missing schema 63 table"
+        );
+        assert!(
+            !super::v64_schema_present(&mut connection).await.unwrap(),
+            "startup must not add the missing schema 64 table"
         );
 
         // The explicit owner-side expand remains the repair path. It must not
@@ -4231,6 +4310,7 @@ mod tests {
         let mut connection = admin.acquire().await.unwrap();
         assert_search_indexes(&mut connection).await;
         assert!(super::v63_schema_present(&mut connection).await.unwrap());
+        assert!(super::v64_schema_present(&mut connection).await.unwrap());
         assert!(
             super::clean_space_indexes_valid(&mut connection)
                 .await
@@ -4455,6 +4535,7 @@ mod tests {
             .chain(V60_TABLES)
             .chain(V61_TABLES)
             .chain(V63_TABLES)
+            .chain(V64_TABLES)
         {
             let (rls, forced): (bool, bool) = sqlx::query_as(
                 "SELECT relrowsecurity, relforcerowsecurity FROM pg_class \

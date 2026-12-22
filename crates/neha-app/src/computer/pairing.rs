@@ -4,6 +4,8 @@ use std::io::{BufRead as _, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -11,9 +13,61 @@ use sha2::{Digest as _, Sha256};
 use crate::client::{self, Credential};
 use neha::diagnostics::scrub_error;
 use neha_computer::daemon::{
-    Config, config_directory, is_loopback_space_url, normalized_any_space_url,
-    normalized_space_url, space_key_for, space_key_of, standard_config_directory,
+    Config, DirectTarget as SavedDirectTarget, config_directory, is_loopback_space_url,
+    normalized_any_space_url, normalized_space_url, space_key_for, space_key_of,
+    standard_config_directory,
 };
+
+/// Converts the CLI's runtime direct target into the pairing table's saved
+/// shape.
+pub(super) fn saved_direct_target(target: &crate::direct::DirectTarget) -> SavedDirectTarget {
+    SavedDirectTarget {
+        endpoint_id: target.endpoint_id.clone(),
+        hints: target.hints.clone(),
+        relay_url: target.relay_url.clone(),
+        ca_sha256: target.ca_sha256.clone(),
+        qad_port: target.qad_port,
+        relay_token: target.relay_token.clone(),
+        cookie_name: target.cookie_name.clone(),
+        space_id: target.space_id.clone(),
+        space_address: target.space_address.clone(),
+        space_name: target.space_name.clone(),
+    }
+}
+
+/// Converts a saved direct target back into the CLI's dialer shape.
+pub(super) fn direct_target_from_saved(target: &SavedDirectTarget) -> crate::direct::DirectTarget {
+    crate::direct::DirectTarget {
+        endpoint_id: target.endpoint_id.clone(),
+        hints: target.hints.clone(),
+        relay_url: target.relay_url.clone(),
+        ca_sha256: target.ca_sha256.clone(),
+        qad_port: target.qad_port,
+        relay_token: target.relay_token.clone(),
+        cookie_name: target.cookie_name.clone(),
+        space_id: target.space_id.clone(),
+        space_address: target.space_address.clone(),
+        space_name: target.space_name.clone(),
+    }
+}
+
+/// Returns the canonical peer origin a direct connect code names.
+fn peer_origin_from_code(code: &neha_p2p::ConnectCodeV1) -> String {
+    let endpoint_id = URL_SAFE_NO_PAD.encode(code.space_endpoint_id.as_bytes());
+    crate::direct::DirectTarget {
+        endpoint_id,
+        hints: Vec::new(),
+        relay_url: None,
+        ca_sha256: None,
+        qad_port: None,
+        relay_token: None,
+        cookie_name: None,
+        space_id: None,
+        space_address: None,
+        space_name: None,
+    }
+    .peer_origin()
+}
 
 /// Loads the one pairing saved at one path.
 #[cfg(all(test, feature = "test-support"))]
@@ -66,6 +120,21 @@ fn validate(config: &Config) -> Result<()> {
     }
     if let Err(error) = recorded_workspace_path(&config.workspace) {
         bail!("the saved computer configuration has an unusable working directory: {error}");
+    }
+    if let Some(saved) = &config.direct {
+        let target = direct_target_from_saved(saved);
+        if !target.is_usable() {
+            bail!(
+                "the saved computer configuration has an unusable direct target; \
+                 run `neha computer pair --connect` again"
+            );
+        }
+        if config.space_url != target.peer_origin() {
+            bail!(
+                "the saved computer configuration's direct target does not match its Space \
+                 origin; run `neha computer pair --connect` again"
+            );
+        }
     }
 
     Ok(())
@@ -414,7 +483,7 @@ pub async fn pair(
             .await;
         }
         PairMode::Token { space_url, source } => {
-            return pair_with_token(
+            return pair_with_connect_input(
                 space_url,
                 source,
                 workspace,
@@ -555,6 +624,8 @@ pub async fn pair(
         computer: paired.computer,
         token: paired.credential,
         workspace,
+        direct: None,
+        bridge: None,
     };
     save_pairing(&config, &config_directory)?;
     println!(
@@ -589,11 +660,12 @@ pub async fn pair(
 enum PairMode {
     /// Pair through a pairing code against this normalized Space URL.
     Code(String),
-    /// Pair through a one-time pairing token against this normalized Space URL.
+    /// Pair through a one-time pairing token or a direct connect code.
     Token {
-        /// The normalized Space URL the token was minted by.
-        space_url: String,
-        /// Where the token is read from.
+        /// The normalized Space URL the token was minted by, when `--space`
+        /// named one; a direct connect code names its own Space.
+        space_url: Option<String>,
+        /// Where the token or code is read from.
         source: TokenInput,
     },
     /// Pair locally against an optional normalized loopback Space URL.
@@ -607,6 +679,46 @@ enum TokenInput {
     Interactive,
     /// Read one line from standard input.
     Stdin,
+}
+
+impl TokenInput {
+    /// The flag that selected this input, for a refusal message.
+    fn flag(self) -> &'static str {
+        match self {
+            Self::Interactive => "--connect",
+            Self::Stdin => "--connect-stdin",
+        }
+    }
+}
+
+/// Returns the Space a one-time pairing token pairs with.
+///
+/// A direct connect code names its Space itself; only the older one-time
+/// pairing token needs `--space`.
+fn token_space_url(space_url: Option<String>, source: TokenInput) -> Result<String> {
+    space_url.with_context(|| {
+        format!(
+            "{} needs --space <url> to name the Space it pairs with",
+            source.flag()
+        )
+    })
+}
+
+/// Extracts a direct connect code when the pasted input is one.
+///
+/// Returns `Ok(None)` for a one-time pairing token, and a refusal for input
+/// that clearly aimed at a connect code or link but carried none.
+fn direct_code_from_input(raw: &str) -> Result<Option<String>> {
+    if let Some(text) = crate::direct::extract_connect_code(raw) {
+        return Ok(Some(text));
+    }
+    if raw.starts_with("neha-connect/") || raw.contains("#p2p=") {
+        bail!(
+            "the pasted connect link does not carry a usable neha-connect/1: code; paste \
+             the whole code or link that `neha computer pair-token --direct` printed"
+        );
+    }
+    Ok(None)
 }
 
 /// Validates `--space`, `--pairing-code`, `--connect`, `--connect-stdin`, and
@@ -643,11 +755,13 @@ fn validate_pair_mode(
         .map(normalized_any_space_url)
         .transpose()
         .context("--space is not a usable Space URL")?;
-    if let Some((source, flag)) = token_input {
-        let space_url = explicit_space.context(format!(
-            "{flag} needs --space <url> to name the Space it pairs with"
-        ))?;
-        return Ok(PairMode::Token { space_url, source });
+    if let Some((source, _)) = token_input {
+        // A direct connect code names its Space; only a one-time pairing
+        // token needs `--space`, which the caller checks after reading it.
+        return Ok(PairMode::Token {
+            space_url: explicit_space,
+            source,
+        });
     }
     if pairing_code {
         let space_url = explicit_space
@@ -724,6 +838,8 @@ async fn pair_with_code(
         computer,
         token,
         workspace,
+        direct: None,
+        bridge: None,
     };
     save_pairing(&config, config_directory)?;
     println!(
@@ -737,6 +853,158 @@ async fn pair_with_code(
     Ok(true)
 }
 
+/// Pairs this machine from the text `--connect` or `--connect-stdin` read.
+///
+/// The text is either a self-hosted direct connect code (or a link carrying
+/// one as `#p2p=`) that names its Space itself, or a one-time pairing token
+/// minted by `neha computer pair-token`, which needs `--space`.
+async fn pair_with_connect_input(
+    space_url: Option<String>,
+    source: TokenInput,
+    workspace: Option<PathBuf>,
+    config_directory: &Path,
+    pairings: &Pairings,
+    yes: bool,
+    print_next: bool,
+) -> Result<bool> {
+    if source == TokenInput::Interactive && !std::io::stdin().is_terminal() {
+        bail!(
+            "stdin is not a terminal; pass --connect-stdin to read the pairing token or \
+             connect code from standard input"
+        );
+    }
+    let raw = read_pairing_input(source)?;
+    if let Some(text) = direct_code_from_input(&raw)? {
+        return pair_with_direct_code(text, workspace, config_directory, pairings, yes, print_next)
+            .await;
+    }
+    let space_url = token_space_url(space_url, source)?;
+    let token = pairing_token_from(&raw)?;
+    pair_with_token(
+        space_url,
+        token,
+        workspace,
+        config_directory,
+        pairings,
+        yes,
+        print_next,
+    )
+    .await
+}
+
+/// Pairs this machine as a Remote Local Computer with a direct connect code.
+///
+/// The code names a Space and is redeemed over the P2P transport. The machine
+/// generates its credential and request id before its first attempt and keeps
+/// them in `pending_direct_pair.json`, so a retry after a lost answer sends
+/// the identical pairing frame and receives the Computer the first attempt
+/// created instead of creating a second one.
+async fn pair_with_direct_code(
+    code_text: String,
+    workspace: Option<PathBuf>,
+    config_directory: &Path,
+    pairings: &Pairings,
+    yes: bool,
+    print_next: bool,
+) -> Result<bool> {
+    let (code, peer_origin) = direct_computer_code(&code_text)?;
+    let (workspace, secure_workspace) =
+        resolve_pairing_workspace(pairings, config_directory, &peer_origin, workspace)?;
+    if !confirm_pairing(&peer_origin, yes)? {
+        println!("Pairing cancelled.");
+        return Ok(false);
+    }
+    let space_key = space_key_for(&peer_origin)?;
+    let workspace = prepare_workspace(&workspace, secure_workspace)?;
+    refuse_workspace_among(
+        config_directory,
+        &other_workspaces(pairings, &space_key),
+        &workspace,
+    )?;
+    let workspace_text = workspace
+        .to_str()
+        .context("the working directory path is not valid UTF-8; pairing needs a text path")?;
+    // Windows `canonicalize` returns a verbatim `\\?\C:\...` path, which the
+    // Space refuses; its drive-letter spelling names the same directory.
+    #[cfg(windows)]
+    let workspace_text = workspace_text
+        .strip_prefix(r"\\?\")
+        .unwrap_or(workspace_text);
+
+    let pending_path = pending_direct_path_in(config_directory);
+    let pending = pending_direct_for(
+        &pending_path,
+        &code_text,
+        &peer_origin,
+        workspace_text,
+        &machine_name(),
+    )?;
+    let outcome = match crate::direct::pair_with_code(
+        &code,
+        true,
+        &pending.machine,
+        Some(pending.credential.clone()),
+        Some(pending.request_id.clone()),
+        Some(pending.name.clone()),
+        Some(pending.workspace.clone()),
+    )
+    .await
+    {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            return Err(error.context(format!(
+                "the direct pairing did not finish; the pending pairing is kept at {}; run \
+                 this command again with the same code to retry",
+                pending_path.display()
+            )));
+        }
+    };
+    let computer = outcome
+        .computer
+        .context("the Space did not return the paired Computer")?;
+    let direct = outcome.direct;
+    if !direct.is_usable() {
+        bail!("the Space returned an unusable direct target");
+    }
+    if direct.peer_origin() != peer_origin {
+        bail!("the Space described a different direct endpoint than its connect code");
+    }
+    let config = Config {
+        space_key,
+        space_url: peer_origin,
+        computer: computer.to_string(),
+        token: pending.credential.clone(),
+        workspace,
+        direct: Some(saved_direct_target(&direct)),
+        bridge: None,
+    };
+    save_pairing(&config, config_directory)?;
+    remove_pending(&pending_path);
+    println!(
+        "Paired Computer {} with {}.",
+        config.computer, config.space_url
+    );
+    if print_next {
+        print_next_step(&config.space_url);
+    }
+
+    Ok(true)
+}
+
+/// Decodes one direct connect code that must pair a Remote Local Computer.
+fn direct_computer_code(text: &str) -> Result<(neha_p2p::ConnectCodeV1, String)> {
+    let code = neha_p2p::ConnectCodeV1::decode(text)
+        .context("the direct connect code is not valid or has expired")?;
+    if !code.computer_pair {
+        bail!(
+            "this direct connect code signs in a device; run `neha login --connect` instead, \
+             or mint a Computer code with `neha computer pair-token --direct`"
+        );
+    }
+    let peer_origin = peer_origin_from_code(&code);
+    Ok((code, peer_origin))
+}
+
 /// Pairs this machine with a Space from a one-time pairing token.
 ///
 /// The token comes from `neha computer pair-token` on a signed-in client. The
@@ -748,26 +1016,19 @@ async fn pair_with_code(
 /// error keeps it for a retry with the same request.
 async fn pair_with_token(
     space_url: String,
-    source: TokenInput,
+    token: String,
     workspace: Option<PathBuf>,
     config_directory: &Path,
     pairings: &Pairings,
     yes: bool,
     print_next: bool,
 ) -> Result<bool> {
-    if source == TokenInput::Interactive && !std::io::stdin().is_terminal() {
-        bail!(
-            "stdin is not a terminal; pass --connect-stdin to read the pairing token from \
-             standard input"
-        );
-    }
     let (workspace, secure_workspace) =
         resolve_pairing_workspace(pairings, config_directory, &space_url, workspace)?;
     if !confirm_pairing(&space_url, yes)? {
         println!("Pairing cancelled.");
         return Ok(false);
     }
-    let token = read_pairing_token(source)?;
 
     let space_key = space_key_for(&space_url)?;
     let workspace = prepare_workspace(&workspace, secure_workspace)?;
@@ -830,6 +1091,8 @@ async fn pair_with_token(
         computer: paired.computer,
         token: paired.credential,
         workspace,
+        direct: None,
+        bridge: None,
     };
     save_pairing(&config, config_directory)?;
     remove_pending(&pending_path);
@@ -845,24 +1108,28 @@ async fn pair_with_token(
 }
 
 /// Reads one pairing token from the terminal or standard input.
-fn read_pairing_token(source: TokenInput) -> Result<String> {
+fn read_pairing_input(source: TokenInput) -> Result<String> {
     let raw = match source {
-        TokenInput::Interactive => rpassword::prompt_password("Pairing token: ")
-            .context("cannot read the pairing token")?,
+        TokenInput::Interactive => rpassword::prompt_password("Pairing token or connect code: ")
+            .context("cannot read the pairing token or connect code")?,
         TokenInput::Stdin => {
             let mut line = String::new();
             let read = std::io::stdin()
                 .lock()
                 .read_line(&mut line)
-                .context("cannot read the pairing token from standard input")?;
+                .context("cannot read the pairing token or connect code from standard input")?;
             if read == 0 {
-                bail!("no pairing token was provided on standard input");
+                bail!("no pairing token was provided on standard input (or a connect code)");
             }
             line
         }
     };
+    let raw = raw.trim();
+    if raw.is_empty() {
+        bail!("the pairing token is empty (or a connect code was not provided)");
+    }
 
-    pairing_token_from(&raw)
+    Ok(raw.to_owned())
 }
 
 /// Cleans and checks one pasted pairing token without echoing it.
@@ -1008,6 +1275,135 @@ fn remove_pending(path: &Path) {
     }
 }
 
+/// The file that remembers one unfinished direct pairing exchange.
+const PENDING_DIRECT_PAIR_NAME: &str = "pending_direct_pair.json";
+
+/// The version of the pending direct pairing document this build reads.
+const PENDING_DIRECT_PAIR_VERSION: u64 = 1;
+
+/// The longest connect code text a pending direct record accepts.
+const MAX_PENDING_CONNECT_CODE_BYTES: usize = 8 * 1024;
+
+/// One direct pairing exchange that has not finished.
+///
+/// The Space caches its answer under the one-time code and returns it only for
+/// the same pairing frame from the same endpoint. Keeping the machine's
+/// credential and request id means a retry after a lost answer sends exactly
+/// the same frame and receives the Computer the first attempt created, rather
+/// than creating another one.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PendingDirectPair {
+    version: u64,
+    code: String,
+    space_url: String,
+    request_id: String,
+    credential: String,
+    machine: String,
+    name: String,
+    workspace: String,
+}
+
+impl std::fmt::Debug for PendingDirectPair {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PendingDirectPair")
+            .field("version", &self.version)
+            .field("code", &"<redacted>")
+            .field("space_url", &self.space_url)
+            .field("request_id", &self.request_id)
+            .field("credential", &"<redacted>")
+            .field("machine", &self.machine)
+            .field("name", &self.name)
+            .field("workspace", &self.workspace)
+            .finish()
+    }
+}
+
+impl PendingDirectPair {
+    /// Whether this pending file names the same code, Space, and Workspace.
+    fn matches(&self, code: &str, space_url: &str, workspace: &str) -> bool {
+        self.code == code && self.space_url == space_url && self.workspace == workspace
+    }
+
+    /// Loads one pending direct pairing, or `None` when there is none or it is
+    /// unusable.
+    ///
+    /// A file that does not parse, carries another version, names no usable
+    /// Computer connect code, or lacks a usable request id, credential, or
+    /// Workspace cannot resume an exchange; the next attempt replaces it
+    /// instead of refusing to run.
+    fn load_from(path: &Path) -> Result<Option<Self>> {
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot read {}", path.display()));
+            }
+        };
+        let Ok(pending) = serde_json::from_slice::<Self>(&bytes) else {
+            return Ok(None);
+        };
+        if pending.version != PENDING_DIRECT_PAIR_VERSION
+            || pending.code.len() > MAX_PENDING_CONNECT_CODE_BYTES
+            || !usable_token(&pending.request_id)
+            || pending.request_id.len() > 128
+            || !client::is_pairing_token(&pending.credential)
+            || pending.machine.trim().is_empty()
+            || pending.name.trim().is_empty()
+            || pending.workspace.trim().is_empty()
+        {
+            return Ok(None);
+        }
+        let Ok(code) = neha_p2p::ConnectCodeV1::decode(&pending.code) else {
+            return Ok(None);
+        };
+        if !code.computer_pair || pending.space_url != peer_origin_from_code(&code) {
+            return Ok(None);
+        }
+
+        Ok(Some(pending))
+    }
+
+    /// Saves the pending direct pairing privately and atomically.
+    fn save_to(&self, path: &Path) -> Result<()> {
+        client::write_private(path, &serde_json::to_vec(self)?)
+    }
+}
+
+/// Returns the pending direct pairing file inside one configuration directory.
+fn pending_direct_path_in(config_directory: &Path) -> PathBuf {
+    config_directory.join(PENDING_DIRECT_PAIR_NAME)
+}
+
+/// Returns the pending direct exchange for this attempt, creating and saving
+/// one when the saved file names another code, Space, or Workspace.
+fn pending_direct_for(
+    path: &Path,
+    code: &str,
+    space_url: &str,
+    workspace: &str,
+    machine: &str,
+) -> Result<PendingDirectPair> {
+    if let Some(pending) = PendingDirectPair::load_from(path)?
+        && pending.matches(code, space_url, workspace)
+    {
+        return Ok(pending);
+    }
+    let pending = PendingDirectPair {
+        version: PENDING_DIRECT_PAIR_VERSION,
+        code: code.to_owned(),
+        space_url: space_url.to_owned(),
+        request_id: Id::new().to_string(),
+        credential: client::random_secret(),
+        machine: machine.to_owned(),
+        name: machine.to_owned(),
+        workspace: workspace.to_owned(),
+    };
+    pending.save_to(path)?;
+
+    Ok(pending)
+}
+
 /// Records one pairing after re-reading the file under the machine's lock.
 ///
 /// The Workspace is checked against the pairing table as it is now, not the
@@ -1150,6 +1546,8 @@ fn apply_pairing_update_at(
                 computer: computer.to_string(),
                 token,
                 workspace,
+                direct: None,
+                bridge: None,
             })?;
             if config.space_key != expected_key {
                 bail!("the Space key does not match the Space URL");
@@ -2754,6 +3152,8 @@ mod pairings_tests {
             computer: "01890a5d-ac96-774b-bcce-b302099a8057".to_owned(),
             token: "machine-token".to_owned(),
             workspace: PathBuf::from(workspace),
+            direct: None,
+            bridge: None,
         }
     }
 
@@ -3969,11 +4369,21 @@ mod pairings_tests {
             "{error}"
         );
 
-        // Both need --space: the token does not name its Space.
-        for (connect, connect_stdin, flag) in
-            [(true, false, "--connect"), (false, true, "--connect-stdin")]
-        {
-            let error = super::validate_pair_mode(None, false, connect, connect_stdin, false)
+        // Without --space validation accepts either input: a direct connect
+        // code names its own Space, while a one-time pairing token still
+        // needs --space once the pasted text turns out to be a token.
+        for (connect, connect_stdin, source, flag) in [
+            (true, false, super::TokenInput::Interactive, "--connect"),
+            (false, true, super::TokenInput::Stdin, "--connect-stdin"),
+        ] {
+            assert_eq!(
+                super::validate_pair_mode(None, false, connect, connect_stdin, false).unwrap(),
+                super::PairMode::Token {
+                    space_url: None,
+                    source,
+                }
+            );
+            let error = super::token_space_url(None, source)
                 .unwrap_err()
                 .to_string();
             assert!(
@@ -4007,7 +4417,7 @@ mod pairings_tests {
             super::validate_pair_mode(Some("https://neha.example.com/"), false, true, false, false)
                 .unwrap(),
             super::PairMode::Token {
-                space_url: "https://neha.example.com".to_owned(),
+                space_url: Some("https://neha.example.com".to_owned()),
                 source: super::TokenInput::Interactive,
             }
         );
@@ -4015,7 +4425,7 @@ mod pairings_tests {
             super::validate_pair_mode(Some("http://127.0.0.1:7337"), false, false, true, false)
                 .unwrap(),
             super::PairMode::Token {
-                space_url: "http://127.0.0.1:7337".to_owned(),
+                space_url: Some("http://127.0.0.1:7337".to_owned()),
                 source: super::TokenInput::Stdin,
             }
         );
@@ -4211,6 +4621,305 @@ mod pending_pair_tests {
             !error.contains(pasted),
             "the error echoed the pasted value: {error}"
         );
+    }
+}
+
+#[cfg(test)]
+mod direct_pairing_tests {
+    use std::path::PathBuf;
+
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use neha_p2p::{ConnectCodeOptions, ConnectCodeV1, P2pIdentity};
+
+    use super::{
+        Config, Pairings, PendingDirectPair, direct_code_from_input, direct_computer_code,
+        direct_target_from_saved, peer_origin_from_code, pending_direct_for,
+        pending_direct_path_in, saved_direct_target, space_key_for,
+    };
+    use crate::direct::{DirectTarget, extract_connect_code};
+
+    const SPACE_NOW: u64 = 1_800_000_000;
+    const COMPUTER: &str = "01890a5d-ac96-774b-bcce-b302099a8057";
+
+    fn code(identity: &P2pIdentity, computer_pair: bool) -> (ConnectCodeV1, String) {
+        let code = ConnectCodeV1::issue(
+            identity,
+            ConnectCodeOptions {
+                computer_pair,
+                ..ConnectCodeOptions::default()
+            },
+            SPACE_NOW,
+        )
+        .unwrap();
+        let text = code.encode().unwrap();
+        (code, text)
+    }
+
+    fn target_for(code: &ConnectCodeV1) -> DirectTarget {
+        DirectTarget {
+            endpoint_id: URL_SAFE_NO_PAD.encode(code.space_endpoint_id.as_bytes()),
+            hints: vec!["192.0.2.7:4433".to_owned()],
+            relay_url: Some("https://relay.example.com".to_owned()),
+            ca_sha256: Some("ab".repeat(32)),
+            qad_port: Some(7842),
+            relay_token: Some("relay-token".to_owned()),
+            cookie_name: Some("neha_session".to_owned()),
+            space_id: None,
+            space_address: None,
+            space_name: None,
+        }
+    }
+
+    #[test]
+    fn a_connect_code_and_mixed_link_name_the_computer_space() {
+        let identity = P2pIdentity::generate();
+        let (computer_code, computer_text) = code(&identity, true);
+        let expected = format!(
+            "https://{}.p2p.neha.invalid",
+            neha_p2p::slug16_of(computer_code.space_endpoint_id)
+        );
+        assert_eq!(peer_origin_from_code(&computer_code), expected);
+        assert_eq!(direct_computer_code(&computer_text).unwrap().1, expected);
+        assert_eq!(target_for(&computer_code).peer_origin(), expected);
+
+        // A bare code, a plain mixed link, and a percent-encoded link all
+        // reduce to the one code the parser accepts.
+        let encoded_fragment = computer_text.replace(':', "%3A").replace('/', "%2F");
+        for raw in [
+            computer_text.clone(),
+            format!("  {computer_text}\r\n"),
+            format!("https://space.example.com/connect#p2p={computer_text}"),
+            format!("https://space.example.com/connect#p2p={encoded_fragment}"),
+            format!("https://space.example.com/connect?pair=nonce#p2p={computer_text}&x=1"),
+        ] {
+            assert_eq!(
+                extract_connect_code(&raw).as_deref(),
+                Some(computer_text.as_str())
+            );
+            assert_eq!(
+                direct_code_from_input(raw.trim()).unwrap().as_deref(),
+                Some(computer_text.as_str()),
+                "{raw}"
+            );
+        }
+
+        // A one-time pairing token is left for the older token flow, while a
+        // link that aimed at a connect code and carries none is refused.
+        assert_eq!(direct_code_from_input("not a connect code").unwrap(), None);
+        let error = direct_code_from_input("https://space.example.com/connect#p2p=bad")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("neha-connect/1"), "{error}");
+        let error = direct_code_from_input("neha-connect/2:abc")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("neha-connect/1"), "{error}");
+
+        // A device connect code never pairs a Computer.
+        let (_, device_text) = code(&identity, false);
+        let error = direct_computer_code(&device_text).unwrap_err().to_string();
+        assert!(
+            error.contains("neha login --connect")
+                && error.contains("computer pair-token --direct"),
+            "{error}"
+        );
+        let error = direct_computer_code(&format!("{computer_text}x"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("not valid or has expired"), "{error}");
+        let error = direct_computer_code("neha-connect/1:not-base64!")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("not valid or has expired"), "{error}");
+    }
+
+    #[test]
+    fn a_direct_pairing_config_round_trips_its_canonical_origin_and_target() {
+        let identity = P2pIdentity::generate();
+        let (computer_code, _) = code(&identity, true);
+        let target = target_for(&computer_code);
+        let origin = target.peer_origin();
+        let config = Config {
+            space_key: space_key_for(&origin).unwrap(),
+            space_url: origin.clone(),
+            computer: COMPUTER.to_owned(),
+            token: "machine-token".to_owned(),
+            workspace: PathBuf::from("/workspaces/direct"),
+            direct: Some(saved_direct_target(&target)),
+            bridge: None,
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("computer.json");
+        Pairings::single(config.clone()).save_to(&path).unwrap();
+
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["spaces"][0]["space_url"], origin);
+        assert_eq!(
+            saved["spaces"][0]["direct"]["endpoint_id"],
+            target.endpoint_id
+        );
+        assert_eq!(
+            saved["spaces"][0]["direct"]["relay_url"],
+            "https://relay.example.com"
+        );
+        assert!(saved["spaces"][0].get("bridge").is_none(), "{saved}");
+        assert_eq!(saved["spaces"][0]["space_key"], origin);
+
+        let loaded = Pairings::load_from(&path).unwrap();
+        assert_eq!(loaded.spaces(), std::slice::from_ref(&config));
+        let saved_target = loaded.spaces()[0].direct.as_ref().unwrap();
+        let restored = direct_target_from_saved(saved_target);
+        assert_eq!(restored.endpoint_id, target.endpoint_id);
+        assert_eq!(restored.hints, target.hints);
+        assert_eq!(restored.relay_url, target.relay_url);
+        assert_eq!(restored.ca_sha256, target.ca_sha256);
+        assert_eq!(restored.qad_port, target.qad_port);
+        assert_eq!(restored.relay_token, target.relay_token);
+        assert_eq!(restored.cookie_name, target.cookie_name);
+        assert!(restored.is_usable());
+
+        // A direct record whose saved origin is not its target's canonical
+        // origin is refused instead of serving another Space.
+        let mut mismatched = config.clone();
+        mismatched.space_url = "https://other.p2p.neha.invalid".to_owned();
+        mismatched.space_key = "https://other.p2p.neha.invalid".to_owned();
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({
+                "version": 2,
+                "spaces": [mismatched],
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let error = format!("{:#}", Pairings::load_from(&path).unwrap_err());
+        assert!(error.contains("direct target does not match"), "{error}");
+    }
+
+    #[test]
+    fn a_pending_direct_pairing_is_private_and_resumed_by_the_same_exchange() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = pending_direct_path_in(directory.path());
+        assert!(path.ends_with("pending_direct_pair.json"));
+        assert!(PendingDirectPair::load_from(&path).unwrap().is_none());
+
+        let identity = P2pIdentity::generate();
+        let (computer_code, computer_text) = code(&identity, true);
+        let origin = peer_origin_from_code(&computer_code);
+        let first =
+            pending_direct_for(&path, &computer_text, &origin, "/workspaces/a", "pluto").unwrap();
+        assert_eq!(first.version, 1);
+        assert_eq!(first.code, computer_text);
+        assert_eq!(first.space_url, origin);
+        assert_eq!(first.machine, "pluto");
+        assert_eq!(first.name, "pluto");
+        assert_eq!(first.workspace, "/workspaces/a");
+        assert!(!first.request_id.is_empty() && first.request_id.len() <= 128);
+        assert!(crate::client::is_pairing_token(&first.credential));
+        assert!(!format!("{first:?}").contains(&computer_text));
+        assert!(!format!("{first:?}").contains(&first.credential));
+
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["version"], 1);
+        assert_eq!(saved["code"], computer_text);
+        assert_eq!(saved["space_url"], origin);
+        assert_eq!(saved["request_id"], first.request_id);
+        assert_eq!(saved["credential"], first.credential);
+        assert_eq!(saved["machine"], "pluto");
+        assert_eq!(saved["name"], "pluto");
+        assert_eq!(saved["workspace"], "/workspaces/a");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(
+                mode & 0o777,
+                0o600,
+                "the pending direct pairing is private to the machine user"
+            );
+        }
+
+        // The same code, Space, and Workspace resume the same exchange without
+        // rewriting the file, so a retry sends the identical pairing frame.
+        let bytes = std::fs::read(&path).unwrap();
+        let resumed =
+            pending_direct_for(&path, &computer_text, &origin, "/workspaces/a", "pluto").unwrap();
+        assert_eq!(resumed, first);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+
+        // Another code or Workspace starts a new exchange.
+        let (other_code, other_text) = code(&identity, true);
+        let other_origin = peer_origin_from_code(&other_code);
+        let mut current = first;
+        for (code, space_url, workspace) in [
+            (other_text.as_str(), other_origin.as_str(), "/workspaces/a"),
+            (computer_text.as_str(), origin.as_str(), "/workspaces/b"),
+        ] {
+            let next = pending_direct_for(&path, code, space_url, workspace, "pluto").unwrap();
+            assert_ne!(next.request_id, current.request_id);
+            assert_ne!(next.credential, current.credential);
+            let saved: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(saved["request_id"], next.request_id);
+            assert_eq!(saved["credential"], next.credential);
+            current = next;
+        }
+    }
+
+    #[test]
+    fn a_pending_direct_pairing_that_cannot_be_resumed_is_replaced() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = pending_direct_path_in(directory.path());
+        let identity = P2pIdentity::generate();
+        let (computer_code, computer_text) = code(&identity, true);
+        let origin = peer_origin_from_code(&computer_code);
+        let good =
+            pending_direct_for(&path, &computer_text, &origin, "/workspaces/a", "pluto").unwrap();
+        let mutated = |field: &str, value: serde_json::Value| {
+            let mut document = serde_json::to_value(&good).unwrap();
+            document[field] = value;
+            document.to_string()
+        };
+        let (_, device_text) = code(&identity, false);
+        let documents = [
+            "not json at all".to_owned(),
+            serde_json::json!({"version": 1}).to_string(),
+            mutated("version", serde_json::json!(2)),
+            mutated("credential", serde_json::json!("short")),
+            mutated("request_id", serde_json::json!(" previous-request ")),
+            mutated("request_id", serde_json::json!("")),
+            mutated("request_id", serde_json::json!("a".repeat(129))),
+            mutated("workspace", serde_json::json!(" ")),
+            mutated("machine", serde_json::json!("")),
+            mutated("name", serde_json::json!(" ")),
+            mutated("code", serde_json::json!(device_text)),
+            mutated("code", serde_json::json!("neha-connect/1:not-base64!")),
+            mutated(
+                "space_url",
+                serde_json::json!("https://other.p2p.neha.invalid"),
+            ),
+        ];
+        for document in documents {
+            std::fs::write(&path, &document).unwrap();
+            assert!(
+                PendingDirectPair::load_from(&path).unwrap().is_none(),
+                "{document}"
+            );
+
+            // Pairing replaces the unusable file instead of refusing to run.
+            let pending =
+                pending_direct_for(&path, &computer_text, &origin, "/workspaces/a", "pluto")
+                    .unwrap();
+            assert_eq!(pending.code, computer_text);
+            assert_eq!(pending.workspace, "/workspaces/a");
+            let saved: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(saved["request_id"], pending.request_id);
+            assert_eq!(saved["credential"], pending.credential);
+        }
     }
 }
 

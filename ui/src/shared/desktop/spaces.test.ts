@@ -9,6 +9,7 @@ import {
   saveSpaceExportAsInDesktop,
   saveSpaceFileAsInDesktop,
   spacePageBridge,
+  validSpaceUrl,
 } from "./spaces";
 
 function installBridge(value: unknown) {
@@ -207,5 +208,31 @@ describe("desktop space bridge workspace and file actions", () => {
       isLocalSpace: true,
     });
     expect(localSpacePage()).toBe(false);
+  });
+});
+
+describe("validSpaceUrl", () => {
+  const code = "neha-connect/1:AQDtSSjGKNHCxurpAziQWZVhKVknOlxj-TY2wUYUrIc30QE";
+
+  it("accepts Space addresses, direct connect codes, and links carrying #p2p=", () => {
+    expect(validSpaceUrl("https://space.example.com")).toBe(true);
+    expect(validSpaceUrl("http://neha-abc.localhost:7337/")).toBe(true);
+    expect(validSpaceUrl(` ${code} `)).toBe(true);
+    expect(validSpaceUrl(`https://space.example.com/#p2p=${encodeURIComponent(code)}`)).toBe(true);
+    expect(
+      validSpaceUrl(`https://space.example.com/page?x=1#other=1&p2p=${encodeURIComponent(code)}`),
+    ).toBe(true);
+  });
+
+  it("refuses a malformed connect code and a link whose #p2p= holds no code", () => {
+    expect(validSpaceUrl("neha-connect/1:")).toBe(false);
+    expect(validSpaceUrl("neha-connect/1:not valid")).toBe(false);
+    expect(validSpaceUrl("https://space.example.com/#p2p=")).toBe(false);
+    expect(validSpaceUrl("https://space.example.com/#p2p=neha-connect%2F1%3A")).toBe(false);
+    expect(validSpaceUrl("https://space.example.com/#p2p=other")).toBe(false);
+    expect(validSpaceUrl("https://user:secret@space.example.com/#p2p=" + code)).toBe(false);
+    expect(validSpaceUrl("ftp://space.example.com/#p2p=" + encodeURIComponent(code))).toBe(false);
+    expect(validSpaceUrl("")).toBe(false);
+    expect(validSpaceUrl("not an address")).toBe(false);
   });
 });

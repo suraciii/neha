@@ -35,6 +35,10 @@ pub(crate) async fn computer_revoke(
         }
         view
     };
+    // Withdraw transport authority before any fallible step below. Even if a
+    // wedged channel link makes `links.forget` refuse this attempt, the P2P
+    // listener filters the Computer out of its active set immediately.
+    crate::server::direct::note_revoked_computer(computer);
     // A Hello that passed authentication may still be about to publish its
     // link. The same gate orders that handshake's final check with this
     // revocation, so no channel survives behind the answer.
@@ -54,6 +58,18 @@ pub(crate) async fn computer_revoke(
         return Err(ApiError::internal(
             "the Computer's channel did not stop; try revoking it again",
         ));
+    }
+    if let Err(error) = context
+        .store
+        .revoke_p2p_peers_for_computer(computer, neha::time::Timestamp::now())
+        .await
+    {
+        tracing::warn!(
+            target: "neha::p2p",
+            event = "p2p.peers.revoke_computer.failed",
+            error_message = neha::diagnostics::scrub_error(&error.to_string()).as_str(),
+            "a revoked Computer could not stamp its direct peers"
+        );
     }
     // The revoke withdrew every credential for this Computer while the
     // revocation gate was held, so this answer describes the unpaired state
@@ -1089,6 +1105,23 @@ async fn computer_delete_with_space(
         vec![secret_write],
     )
     .await?;
+    // The append committed the deletion. Withdraw transport authority before
+    // either replay or first-run result handling, so a process that died
+    // between the append and this point still revokes its P2P peers when the
+    // command is retried (both steps are idempotent).
+    crate::server::direct::note_revoked_computer(computer);
+    if let Err(error) = context
+        .store
+        .revoke_p2p_peers_for_computer(computer, neha::time::Timestamp::now())
+        .await
+    {
+        tracing::warn!(
+            target: "neha::p2p",
+            event = "p2p.peers.revoke_computer.failed",
+            error_message = neha::diagnostics::scrub_error(&error.to_string()).as_str(),
+            "a deleted Computer could not stamp its direct peers"
+        );
+    }
     if appended.existing {
         context.links.clear_metadata(computer);
         finish_hosted_delete(context, computer, deleted_archive).await;

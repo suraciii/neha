@@ -3,6 +3,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use axum::Extension;
 use axum::extract::{ConnectInfo, Json, OriginalUri, Path as PathParams, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use base64::Engine as _;
@@ -250,9 +251,15 @@ pub(super) struct LocalTicketBody {
 pub(super) async fn computer_ticket(
     State(server): State<Arc<SpaceServer>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    transport: Option<Extension<neha_net::peer::PeerTransport>>,
     headers: HeaderMap,
     Authed { account, .. }: Authed,
 ) -> Result<Json<LocalTicketBody>, ApiError> {
+    if transport.is_some() {
+        return Err(ApiError::forbidden(
+            "the local Computer ticket is available only on the Space's machine",
+        ));
+    }
     local_ticket_only(&server, peer, &headers)?;
     let ticket = ticket::issue(&server.identity, account.id)
         .await
@@ -292,9 +299,15 @@ pub(super) struct PairedComputerBody {
 pub(super) async fn computer_pair(
     State(server): State<Arc<SpaceServer>>,
     ConnectInfo(source): ConnectInfo<SocketAddr>,
+    transport: Option<Extension<neha_net::peer::PeerTransport>>,
     headers: HeaderMap,
     Json(request): Json<PairTicketRequest>,
 ) -> Result<Json<PairedComputerBody>, ApiError> {
+    if transport.is_some() {
+        return Err(ApiError::forbidden(
+            "the local Computer ticket is available only on the Space's machine",
+        ));
+    }
     // The ticket belongs to the Space's own machine: this route counts its
     // attempts by the direct TCP peer and never reads a forwarded header.
     local_ticket_only(&server, source, &headers)?;

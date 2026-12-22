@@ -32,6 +32,12 @@ const FORMAT: &str = "neha-deployment-backup/1";
 const RELAY_KEY_PATH: &str = "host/relay.key";
 /// The desktop's saved relay invite token, kept per computer.
 const RELAY_TOKEN_PATH: &str = "host/relay-token";
+/// The self-hosted direct-access Space identity, kept per computer.
+const P2P_KEY_PATH: &str = "host/p2p.key";
+/// The stable UDP port direct clients remember, kept per computer.
+const P2P_PORT_PATH: &str = "host/p2p.port";
+/// The non-secret direct-access profile derived from the key and live endpoint.
+const P2P_PROFILE_PATH: &str = "host/p2p.json";
 #[derive(Subcommand)]
 pub(super) enum DeploymentCommand {
     /// Copy a stopped deployment into a verified snapshot.
@@ -982,7 +988,11 @@ fn remove_worker_tokens(directory: &Path) -> Result<()> {
 }
 
 fn device_owned_file(path: &Path) -> bool {
-    path == Path::new(RELAY_KEY_PATH) || path == Path::new(RELAY_TOKEN_PATH)
+    path == Path::new(RELAY_KEY_PATH)
+        || path == Path::new(RELAY_TOKEN_PATH)
+        || path == Path::new(P2P_KEY_PATH)
+        || path == Path::new(P2P_PORT_PATH)
+        || path == Path::new(P2P_PROFILE_PATH)
 }
 
 /// Keeps the target deployment's device-owned relay key and invite token across
@@ -1014,7 +1024,13 @@ fn preserve_existing_device_files(target: &Path, staging: &Path) -> Result<()> {
             return Err(error).with_context(|| format!("cannot inspect {}", shown(&target_host)));
         }
     };
-    for relative in [RELAY_KEY_PATH, RELAY_TOKEN_PATH] {
+    for relative in [
+        RELAY_KEY_PATH,
+        RELAY_TOKEN_PATH,
+        P2P_KEY_PATH,
+        P2P_PORT_PATH,
+        P2P_PROFILE_PATH,
+    ] {
         let name = Path::new(relative)
             .file_name()
             .expect("a device-owned file has a name");

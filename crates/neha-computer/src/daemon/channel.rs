@@ -565,13 +565,14 @@ pub(super) async fn connect_and_serve(
     if let Ok(mut runtimes) = runtimes.lock() {
         runtimes.clear();
     }
-    let mut request = if worker {
+    let socket_url = if worker {
         socket_url_worker(&config.space_url)?
     } else {
         socket_url(&config.space_url)?
-    }
-    .into_client_request()
-    .context("the Space URL is not usable")?;
+    };
+    let mut request = socket_url
+        .into_client_request()
+        .context("the Space URL is not usable")?;
     // A worker reaches the Space on its private network but must present the
     // public browser authority the Space's Host guard expects.
     if worker
@@ -592,6 +593,16 @@ pub(super) async fn connect_and_serve(
             .parse()
             .context("the saved token is not usable")?,
     );
+    // The bridge gate is a capability for the local bridge origin only; a
+    // request to any other origin never carries it.
+    if let Some(cookie) = config.bridge_cookie_for_url(&request.uri().to_string()) {
+        request.headers_mut().insert(
+            tokio_tungstenite::tungstenite::http::header::COOKIE,
+            cookie
+                .parse()
+                .context("the saved bridge cookie is not usable")?,
+        );
+    }
     // A frame carries one File's bytes as base64, so both ends accept a frame
     // wider than the 16 MiB WebSocket default.
     let frame_limit = WebSocketConfig::default()
@@ -706,7 +717,7 @@ pub(super) async fn connect_and_serve(
         return Ok(());
     }
     acknowledged.store(true, Ordering::Relaxed);
-    println!("Connected to {}.", config.space_url);
+    println!("Connected to {}.", config.display_space_url());
     if !worker {
         tracing::debug!(target: "neha::computer::status", event = "computer.connected",
             space_key = %config.space_key, space_url = %config.space_url,
@@ -2994,6 +3005,11 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
             // on the screen without a screen action the record sees. The
             // desktop's own programs are started with their display
             // internally.
+            let mut env = env;
+            // A direct Local Computer reaches its Space through the local
+            // bridge; the Bot's shell gets the bridge origin and its gate
+            // cookie so `neha-worker` talks to the bridge like the daemon.
+            context.config.apply_bridge_env(&mut env);
             runtime.set_env(env);
             runtime.set_secret_files(secret_files);
             // The worker finds the running action here when the channel goes

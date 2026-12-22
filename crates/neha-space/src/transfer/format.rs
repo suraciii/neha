@@ -87,6 +87,7 @@ pub const EXPORT_TABLES: &[&str] = &[
 /// from the archive; the whitelist above already keeps them out.
 pub const STRIPPED_TABLES: &[&str] = &[
     "events",
+    "p2p_peers",
     "commands",
     "meta",
     "account_identities:non-owner",
@@ -1538,6 +1539,12 @@ fn parse_tar_octal(field: &[u8]) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn direct_peer_authority_is_never_exported_or_imported() {
+        assert!(!super::EXPORT_TABLES.contains(&"p2p_peers"));
+        assert!(super::STRIPPED_TABLES.contains(&"p2p_peers"));
+    }
+
     use super::*;
 
     fn manifest() -> ExportManifest {

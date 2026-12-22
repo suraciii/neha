@@ -492,6 +492,8 @@ fn main() {
         neha_host_api::BrowserConnectStarted,
         neha_host_api::ConnectPairResponse,
         neha_host_api::ConnectPairState,
+        neha_host_api::routes::DirectPairRequest,
+        neha_host_api::routes::DirectPairResponse,
         neha_host_api::ConsoleAccountCapability,
         neha_host_api::ConsoleAdminCapabilities,
         neha_host_api::ConsoleCapabilities,

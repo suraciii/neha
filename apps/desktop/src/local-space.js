@@ -48,14 +48,27 @@ function remoteAccessMode(remoteAccess) {
  * or variables. Never returns a random port while proxy Remote Access is on:
  * a taken port is a failure to report, not a reason to move.
  *
- * @param {{ enabled?: boolean, mode?: string, relayUrl?: string, externalOrigin?: string, port?: number, trustedProxies?: string } | undefined} remoteAccess
+ * Direct access is a Local Space's own default capability, independent of
+ * Remote Access: every launch passes `--direct` unless the saved record turns
+ * it off, and a saved direct relay origin adds `--direct-relay`.
+ *
+ * @param {{ enabled?: boolean, mode?: string, relayUrl?: string, externalOrigin?: string, port?: number, trustedProxies?: string, direct?: boolean, directRelayUrl?: string } | undefined} remoteAccess
  * @param {string} uiDir
  * @param {string} [relayTokenFile]
  * @returns {{ args: string[], env: Record<string, string> }}
  */
 function spaceLaunch(remoteAccess, uiDir, relayTokenFile) {
+  /** @type {string[]} */
+  const directArgs = [];
+  if (remoteAccess?.direct !== false) {
+    directArgs.push("--direct");
+    const directRelay = remoteAccess?.directRelayUrl;
+    if (typeof directRelay === "string" && directRelay.trim() !== "") {
+      directArgs.push("--direct-relay", selection.normalizeDirectRelayUrl(directRelay));
+    }
+  }
   if (remoteAccess?.enabled !== true) {
-    return { args: ["serve", "--port", "0", "--ui", uiDir], env: {} };
+    return { args: ["serve", "--port", "0", "--ui", uiDir, ...directArgs], env: {} };
   }
   if (remoteAccessMode(remoteAccess) === "relay") {
     const relayUrl = selection.normalizeRelayUrl(remoteAccess.relayUrl);
@@ -73,6 +86,7 @@ function spaceLaunch(remoteAccess, uiDir, relayTokenFile) {
         relayUrl,
         "--relay-token-file",
         relayTokenFile,
+        ...directArgs,
       ],
       env: {},
     };
@@ -83,7 +97,7 @@ function spaceLaunch(remoteAccess, uiDir, relayTokenFile) {
   }
   const origin = selection.normalizeExternalOrigin(remoteAccess.externalOrigin);
   return {
-    args: ["serve", "--port", String(port), "--ui", uiDir],
+    args: ["serve", "--port", String(port), "--ui", uiDir, ...directArgs],
     env: {
       NEHA_PUBLIC_URL: origin,
       NEHA_TRUSTED_PROXIES: String(remoteAccess.trustedProxies ?? ""),
@@ -415,6 +429,11 @@ function createLocalSpace({ ctx, electron, lib }) {
     // settings must not leak into them either.
     delete env.NEHA_RELAY_URL;
     delete env.NEHA_RELAY_TOKEN;
+    // Direct relay settings travel only through the launch arguments.
+    delete env.NEHA_DIRECT_RELAY;
+    delete env.NEHA_DIRECT_RELAY_TOKEN;
+    delete env.NEHA_DIRECT_CA_SHA256;
+    delete env.NEHA_DIRECT_QAD_PORT;
     // The desktop-hosted sign-in channels belong to the Local Space child only.
     delete env.NEHA_DESKTOP_LOCAL_AUTH;
     // A parent Bot shell's run credentials must never leak into a dev desktop's
@@ -488,13 +507,18 @@ function createLocalSpace({ ctx, electron, lib }) {
     delete env.NEHA_SPACE_URL;
     delete env.NEHA_CHAT;
     delete env.NEHA_BOT_HOST;
+    // Direct relay settings equally travel only through the launch arguments.
+    delete env.NEHA_DIRECT_RELAY;
+    delete env.NEHA_DIRECT_RELAY_TOKEN;
+    delete env.NEHA_DIRECT_CA_SHA256;
+    delete env.NEHA_DIRECT_QAD_PORT;
     return env;
   }
 
   // ---------------------------------------------------------------- selection ---
 
   /**
-   * @returns {Promise<{ child: any, listening: string | undefined, setup: string | undefined, browser: string | undefined }>}
+   * @returns {Promise<{ child: any, listening: string | undefined, setup: string | undefined, browser: string | undefined, directSlug?: string }>}
    */
   function startSpace() {
     return new Promise((resolve, reject) => {
@@ -554,6 +578,8 @@ function createLocalSpace({ ctx, electron, lib }) {
       let setup;
       /** @type {string | undefined} */
       let browser;
+      /** @type {string | undefined} */
+      let directSlug;
       let settled = false;
       let ready = false;
       let stderrText = "";
@@ -582,7 +608,7 @@ function createLocalSpace({ ctx, electron, lib }) {
         settled = true;
         ready = true;
         clearTimeout(timer);
-        resolve({ child, listening, setup, browser });
+        resolve({ child, listening, setup, browser, directSlug });
       };
       /** Rejects a start whose child is gone, leaving classification to the caller. */
       /** @param {unknown} error */
@@ -650,6 +676,13 @@ function createLocalSpace({ ctx, electron, lib }) {
         }
         if (parsed.setup) setup = parsed.setup;
         if (parsed.browser) browser = parsed.browser;
+        if (parsed.direct === "ready" && parsed.directSlug) {
+          directSlug = parsed.directSlug;
+          ctx.log(`direct access is ready for ${directSlug}`);
+        }
+        if (parsed.directRelay) {
+          ctx.log(`the direct relay is ${parsed.directRelay}`);
+        }
       });
       child.stderr.on("data", (/** @type {Buffer | string} */ chunk) => {
         process.stderr.write(`[space] ${chunk}`);

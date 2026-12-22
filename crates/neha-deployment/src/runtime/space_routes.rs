@@ -188,6 +188,15 @@ impl FromRequestParts<Arc<DeploymentRuntime>> for DesktopLocal {
         parts: &mut Parts,
         state: &Arc<DeploymentRuntime>,
     ) -> Result<Self, Self::Rejection> {
+        if parts
+            .extensions
+            .get::<neha_net::peer::PeerTransport>()
+            .is_some()
+        {
+            return Err(HostApiError::forbidden(
+                "the Desktop Local route is available only on this machine",
+            ));
+        }
         let peer = parts
             .extensions
             .get::<ConnectInfo<std::net::SocketAddr>>()

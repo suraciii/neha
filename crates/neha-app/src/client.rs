@@ -345,9 +345,12 @@ pub(crate) fn restrict(_path: &Path, _mode: u32) -> Result<()> {
 
 /// Returns an HTTP client targeting `url`, pinning `*.localhost` to loopback.
 fn space_http_client(url: &str) -> Result<reqwest::Client> {
-    neha_computer::daemon::resolve_localhost_subdomain(reqwest::Client::builder(), url)
-        .build()
-        .context("cannot build the Space HTTP client")
+    neha_computer::daemon::resolve_localhost_subdomain(
+        crate::direct::with_gate_cookie(reqwest::Client::builder(), url),
+        url,
+    )
+    .build()
+    .context("cannot build the Space HTTP client")
 }
 
 /// Returns the account the Space currently signs this credential in as.
@@ -415,7 +418,7 @@ struct ChannelPatchBody<'a> {
 /// Returns a request client whose deadline bounds one channel API exchange.
 fn channel_client(url: &str, timeout: Duration) -> Result<reqwest::Client> {
     neha_computer::daemon::resolve_localhost_subdomain(
-        reqwest::Client::builder().timeout(timeout),
+        crate::direct::with_gate_cookie(reqwest::Client::builder().timeout(timeout), url),
         url,
     )
     .build()
@@ -1032,6 +1035,8 @@ pub struct BotSession {
     chat: Option<Id>,
     /// The public Host an internal Space origin needs.
     host: Option<String>,
+    /// The local bridge capability a direct daemon handed this shell.
+    bridge: Option<neha_computer::daemon::BotBridge>,
     /// Bot credentials never travel through an environment proxy.
     client: reqwest::Client,
 }
@@ -1080,6 +1085,11 @@ impl BotSession {
             .ok()
             .map(|host| host.trim().to_owned())
             .filter(|host| !host.is_empty());
+        // A direct Local Computer's daemon hands its Bot shells the local
+        // bridge origin and its gate cookie. Both bind to the exact bridge
+        // origin; the bridge expects its own Host, not the public one.
+        let bridge = neha_computer::daemon::BotBridge::from_env(&url);
+        let host = if bridge.is_some() { None } else { host };
 
         let client = neha_computer::daemon::resolve_localhost_subdomain(
             reqwest::Client::builder().no_proxy(),
@@ -1092,6 +1102,7 @@ impl BotSession {
             token,
             chat,
             host,
+            bridge,
             client,
         }))
     }
@@ -1111,7 +1122,14 @@ impl BotSession {
     /// Builds one Bot request, naming the public Host when the deployment
     /// gives an internal origin.
     fn request(&self, method: reqwest::Method, url: String) -> reqwest::RequestBuilder {
+        let bridge_cookie = self
+            .bridge
+            .as_ref()
+            .and_then(|bridge| bridge.cookie_for_url(&url));
         let mut request = self.client.request(method, url);
+        if let Some(cookie) = bridge_cookie {
+            request = request.header(reqwest::header::COOKIE, cookie);
+        }
         if let Some(host) = &self.host {
             request = request.header(reqwest::header::HOST, host);
         }
@@ -1828,6 +1846,14 @@ pub(crate) async fn connect(credential: &Credential) -> Result<Socket> {
             .parse()
             .context("the token is not usable")?,
     );
+    if let Some(cookie) = crate::direct::gate_cookie_for_url(&credential.url) {
+        request.headers_mut().insert(
+            "cookie",
+            cookie
+                .parse()
+                .context("the bridge gate cookie is not usable")?,
+        );
+    }
     let (mut socket, _) = neha_computer::daemon::connect_websocket(request, None, false)
         .await
         .map_err(|error| {
@@ -1998,6 +2024,7 @@ mod tests {
             token: "bot-token".to_owned(),
             chat: None,
             host: Some("neha.example.com".to_owned()),
+            bridge: None,
             client: reqwest::Client::new(),
         };
         let request = session
@@ -2027,6 +2054,7 @@ mod tests {
             token: "bot-token".to_owned(),
             chat: None,
             host: None,
+            bridge: None,
             client: reqwest::Client::new(),
         };
         let request = session
@@ -2041,6 +2069,46 @@ mod tests {
             .unwrap();
 
         assert!(request.headers().get(reqwest::header::HOST).is_none());
+    }
+
+    #[test]
+    fn a_bot_request_sends_the_bridge_gate_only_to_the_bridge_origin() {
+        let origin = "http://neha-peer-0123456789abcdef.localhost:54321";
+        let session = BotSession {
+            url: origin.to_owned(),
+            token: "bot-token".to_owned(),
+            chat: None,
+            host: None,
+            bridge: Some(neha_computer::daemon::BotBridge::new(
+                origin,
+                "_neha_bridge_gate=gate-secret",
+            )),
+            client: reqwest::Client::new(),
+        };
+        let request = session
+            .request(
+                reqwest::Method::GET,
+                format!("{origin}/api/bot/files/00000000-0000-0000-0000-000000000000"),
+            )
+            .build()
+            .unwrap();
+        assert_eq!(
+            request
+                .headers()
+                .get(reqwest::header::COOKIE)
+                .and_then(|value| value.to_str().ok()),
+            Some("_neha_bridge_gate=gate-secret")
+        );
+
+        // The same session never sends its capability to another host.
+        let other = session
+            .request(
+                reqwest::Method::GET,
+                "https://other.example.com/api/bot/files".to_owned(),
+            )
+            .build()
+            .unwrap();
+        assert!(other.headers().get(reqwest::header::COOKIE).is_none());
     }
 
     #[test]

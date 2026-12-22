@@ -334,10 +334,13 @@ const core: Record<CoreKey, string> = {
   "desktop.local.title": "这台电脑",
   "desktop.remote.clear": "清空地址",
   "desktop.remote.title": "连接到远程 Neha",
-  "desktop.remote.url": "邀请链接或 Space 地址",
+  "desktop.remote.url": "邀请链接、连接码或 Space 地址",
   "desktop.remoteAccess.clearToken": "清除已保存的邀请令牌",
   "desktop.remoteAccess.clearTokenHint":
     "从这台电脑移除已保存的邀请令牌；如果中继远程访问已开启，也会一并关闭。",
+  "desktop.remoteAccess.direct": "直连访问",
+  "desktop.remoteAccess.directHint":
+    "其他设备可用连接码连接这个本地 Space。同一网络即可使用，也可通过你自己的直连中继。",
   "desktop.remoteAccess.enable": "开启远程访问",
   "desktop.remoteAccess.enableHint":
     "在回环地址之外增加一个外部 HTTPS 地址，让手机和其他电脑访问这个本地 Space。",
@@ -403,6 +406,7 @@ const core: Record<CoreKey, string> = {
   "desktop.remoteAccess.showPairing": "显示手机配对二维码",
   "desktop.remoteAccess.statusOff": "未开启",
   "desktop.remoteAccess.statusOn": "已开启",
+  "desktop.remoteAccess.statusDirect": "直连",
   "desktop.remoteAccess.tailscale": "Tailscale",
   "desktop.remoteAccess.tailscaleNote":
     "仅 Tailnet 可用；不要使用 Funnel；HTTPS 证书需要先启用一次。",
@@ -420,6 +424,7 @@ const core: Record<CoreKey, string> = {
   "desktop.remoteAccess.tokenClearedDisabled": "已清除保存的邀请令牌，并关闭了远程访问。",
   "desktop.remoteAccess.trustNote":
     "中继或 TLS 代理可以看到解密后的通信内容与 Cookie。请使用你自己运行或信任的中继或代理。",
+  "desktop.remoteAccess.web.title": "网页与中继访问（可选）",
   "desktop.spaces.title": "你的 Space",
   "desktop.starting": "正在启动…",
   "desktop.thisComputer.text": "在这里启动一个私有 Space。",
@@ -701,6 +706,11 @@ const core: Record<CoreKey, string> = {
   "settings.account.phone.approved": "手机已连接",
   "settings.account.phone.approved.hint": "手机已登录，可在「登录会话」中查看。",
   "settings.account.phone.cantScan": "无法扫码？",
+  "settings.account.phone.directHint":
+    "请用 Android、iOS 或其他电脑上的 Neha 扫描。要在手机浏览器中打开，请在远程访问中配置网页地址。",
+  "settings.account.phone.directAction": "显示直连码",
+  "settings.account.phone.directQr": "直连连接码",
+  "settings.account.phone.directFailed": "直连暂不可用。",
   "settings.account.phone.close": "关闭",
   "settings.account.phone.deny": "拒绝",
   "settings.account.phone.denied": "请求已被拒绝",
@@ -862,14 +872,14 @@ const core: Record<CoreKey, string> = {
   "spaces.add.connecting": "正在连接…",
   "spaces.add.failed": "无法添加那个 Space。请检查地址后重试。",
   "spaces.add.hint":
-    "粘贴 Space 地址，或该 Space 提供的邀请链接。加入多 Space 部署中的其他 Space，请使用下方的“你的 Space”。",
-  "spaces.add.invalid": "输入 Space 地址，如 https://space.example.com。",
+    "粘贴 Space 地址、直连连接码，或该 Space 提供的链接。加入多 Space 部署中的其他 Space，请使用下方的“你的 Space”。",
+  "spaces.add.invalid": "输入 Space 地址、直连连接码，或该 Space 提供的链接。",
   "spaces.add.denied": "这次登录被拒绝了。可以重新连接再试一次。",
   "spaces.add.expired": "登录请求已过期，请重新连接。",
   "spaces.add.waiting": "在浏览器中继续",
   "spaces.add.waitingHint": "确认后会回到 Neha。关闭了浏览器就取消，再连接一次。",
   "spaces.add.placeholder": "https://space.example.com",
-  "spaces.add.url": "Space 地址",
+  "spaces.add.url": "Space 地址或连接码",
   "spaces.add.yourSpaces": "你的 Space",
   "spaces.add.yourSpacesFailed": "无法打开你的 Space。",
   "spaces.close": "关闭 Space",

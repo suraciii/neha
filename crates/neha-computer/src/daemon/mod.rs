@@ -39,9 +39,10 @@ pub use channel::{
     connect_websocket, http_status, refused_by_proxy, refused_credential, unconfirmed_trees,
 };
 pub use config::{
-    Config, config_directory, config_directory_from, is_loopback_host, is_loopback_space_url,
+    BRIDGE_GATE_ENV, BRIDGE_ORIGIN_ENV, BotBridge, BridgeAccess, Config, DirectTarget,
+    config_directory, config_directory_from, is_loopback_host, is_loopback_space_url,
     localhost_subdomain_target, normalized_any_space_url, normalized_space_url,
-    normalized_worker_url, resolve_localhost_subdomain, space_key_for, space_key_of,
+    normalized_worker_url, resolve_localhost_subdomain, same_origin, space_key_for, space_key_of,
     standard_config_directory, usable_workspace,
 };
 pub use screen::{MachineControl, MachineControls};
@@ -750,6 +751,8 @@ mod tests {
             computer: "01890a5d-ac96-774b-bcce-b302099a8057".to_owned(),
             token: "machine-token".to_owned(),
             workspace,
+            direct: None,
+            bridge: None,
         }
     }
 

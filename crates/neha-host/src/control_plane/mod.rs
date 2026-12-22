@@ -24,6 +24,7 @@ pub mod address;
 pub mod connect;
 pub mod credits;
 pub mod desktop;
+pub mod direct;
 pub mod directory;
 pub mod external;
 pub mod handoff;
@@ -149,6 +150,9 @@ pub struct ControlPlane {
     pub cluster_pool: Option<sqlx::PgPool>,
     /// The deployment runtime installed behind the seam, once it exists.
     pub space_control: std::sync::Mutex<Option<Arc<dyn SpaceControl>>>,
+    /// The running direct-access runtime, once `--direct` brought its P2P
+    /// endpoint online.
+    pub direct_access: std::sync::RwLock<Option<Arc<dyn direct::DirectAccess>>>,
     /// Where the deployment runtime wrote the current Desktop session ticket.
     ///
     /// The runtime derives the file from the configuration directory and

@@ -3,7 +3,9 @@ use neha::id::Id;
 use neha_deployment::test_support::postgres::{
     HOST_SCHEMA_VERSION, OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_V39_TABLES, V37_TABLES,
 };
-use neha_record_sql::schema::{SCHEMA_VERSION, V54_TABLE_RENAMES};
+use neha_record_sql::schema::{
+    DIGEST_WATERMARKS_SCHEMA_VERSION, P2P_PEERS_SCHEMA_VERSION, SCHEMA_VERSION, V54_TABLE_RENAMES,
+};
 use reqwest::Client;
 use serde_json::json;
 use sqlx::Connection as _;
@@ -17,10 +19,12 @@ use super::pg_test;
 use super::support::{Process, cli, cli_stdout, process_log};
 use super::{BINARY, cluster_env, database_url};
 
-// The real N-1 binary selected by NEHA_TEST_OLD_REF is the pinned Space schema
-// 62 baseline (eng/chaos-baseline.lock), which writes Host schema 17 (matching
-// this build).
+// The real old binary selected by NEHA_TEST_OLD_REF is the pinned Space schema
+// 63 baseline (eng/chaos-baseline.lock), which writes Host schema 17 (matching
+// this build). It is one Space release behind this build's schema 64, so the
+// old-binary rollout fixtures pin schema 63.
 const OLD_HOST_SCHEMA_VERSION: i64 = HOST_SCHEMA_VERSION;
+const OLD_BINARY_SCHEMA_VERSION: i64 = 63;
 
 const CREATE_RETIRED_SPACE_ENTITIES_SQL: &str = "\
     CREATE TABLE IF NOT EXISTS space_entities \
@@ -98,7 +102,7 @@ struct Rollout {
 
 impl Rollout {
     async fn start() -> Result<Self> {
-        Self::start_with_space_version(SCHEMA_VERSION - 1).await
+        Self::start_with_space_version(OLD_BINARY_SCHEMA_VERSION).await
     }
 
     async fn start_with_space_version(space_version: i64) -> Result<Self> {
@@ -114,18 +118,22 @@ impl Rollout {
         let runtime_url = database_url(&base_url, &schema, "neha_runtime", "neha_runtime");
         let admin_url = database_url(&base_url, &schema, "", "");
 
-        // The fixture starts from the current schema 63 layout and rewinds only
-        // the additive schema 63 `digest_watermarks` table. Both the expanded
-        // oldest-supported schema 61 baseline and the schema 62 N-1 baseline
-        // already carry every baseline object plus the schema 62
-        // `runs_active_bot_chat` index that the pinned N-1 schema 62 binary
-        // validates before expand (it keeps `runs.finished_at`,
-        // `page_public_links`, `library_pins`, `approval_exceptions`,
-        // `labs_overrides`, the v61 channel/locale auxiliary tables, and that
-        // index), so the old binary can start on either fixture before expand.
-        sqlx::query("DROP TABLE IF EXISTS digest_watermarks")
-            .execute(&admin)
-            .await?;
+        // The fixture starts from the current schema 64 layout and rewinds the
+        // additive tables the requested baseline predates: schema 63 predates
+        // `p2p_peers`, and schema 62 predates `digest_watermarks` as well. The
+        // baseline still carries the schema 62 `runs_active_bot_chat` index
+        // that the old binary validates before expand, so the N-1 binary can
+        // start on the fixture before expand.
+        if space_version < P2P_PEERS_SCHEMA_VERSION {
+            sqlx::query("DROP TABLE IF EXISTS p2p_peers")
+                .execute(&admin)
+                .await?;
+        }
+        if space_version < DIGEST_WATERMARKS_SCHEMA_VERSION {
+            sqlx::query("DROP TABLE IF EXISTS digest_watermarks")
+                .execute(&admin)
+                .await?;
+        }
         let mut setup_sql = String::from(CREATE_RETIRED_V39_SQL);
         for table in RETIRED_V39_TABLES {
             setup_sql.push_str(&format!(
@@ -148,7 +156,7 @@ impl Rollout {
         sqlx::raw_sql(sqlx::AssertSqlSafe(setup_sql))
             .execute(&admin)
             .await?;
-        // The old binary is the pinned N-1 Space 62 baseline.
+        // The old binary is the pinned Space schema 63 baseline.
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
             .bind(space_version)
             .execute(&admin)
@@ -371,6 +379,13 @@ impl Rollout {
                 && neha_record_sql::postgres::v63_schema_present(&mut conn).await?,
         )
     }
+    async fn v64_objects_present(&self) -> Result<bool> {
+        let mut conn = self.admin.acquire().await?;
+        Ok(
+            neha_record_sql::postgres::space_tables_present(&mut conn).await?
+                && neha_record_sql::postgres::v64_schema_present(&mut conn).await?,
+        )
+    }
     async fn cleanup(self) -> Result<()> {
         self.runtime.close().await;
         self.admin.close().await;
@@ -396,22 +411,25 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
     let rollout = Rollout::start().await?;
     assert!(
         rollout.baseline_objects_present().await?,
-        "the unexpanded N-1 schema 62 fixture must have every baseline object"
+        "the unexpanded old-binary schema 63 fixture must have every baseline object"
     );
     assert!(
         rollout.v62_objects_present().await?,
-        "the N-1 schema 62 fixture keeps the schema 62 index and valid clean indexes"
+        "the old-binary schema 63 fixture keeps valid clean indexes"
     );
     assert!(
-        !rollout.v63_objects_present().await?,
-        "the unexpanded N-1 schema 62 fixture must not have the schema 63 digest_watermarks table"
+        rollout.v63_objects_present().await?,
+        "the unexpanded old-binary schema 63 fixture must have the schema 63 digest_watermarks table"
+    );
+    assert!(
+        !rollout.v64_objects_present().await?,
+        "the unexpanded old-binary schema 63 fixture must not have the schema 64 p2p_peers table"
     );
     let output = cli_stdout(&rollout.migrate("--expand").await?)?;
     assert!(
         output.contains(&format!(
             "Space schema: {}; minimum reader: {}",
-            SCHEMA_VERSION - 1,
-            SCHEMA_VERSION - 1
+            OLD_BINARY_SCHEMA_VERSION, OLD_BINARY_SCHEMA_VERSION
         )),
         "{output}"
     );
@@ -424,8 +442,8 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
     assert_eq!(
         rollout.versions().await?,
         (
-            SCHEMA_VERSION - 1,
-            SCHEMA_VERSION - 1,
+            OLD_BINARY_SCHEMA_VERSION,
+            OLD_BINARY_SCHEMA_VERSION,
             OLD_HOST_SCHEMA_VERSION,
             OLD_HOST_SCHEMA_VERSION
         )
@@ -446,11 +464,15 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
     );
     assert!(
         rollout.v62_objects_present().await?,
-        "expand must keep the schema 62 runs_active_bot_chat index and valid clean indexes"
+        "expand must keep valid clean indexes"
     );
     assert!(
         rollout.v63_objects_present().await?,
-        "expand must install the schema 63 digest_watermarks table"
+        "expand must keep the schema 63 digest_watermarks table"
+    );
+    assert!(
+        rollout.v64_objects_present().await?,
+        "expand must install the schema 64 p2p_peers table"
     );
     let mut old = rollout
         .start_space(&rollout.old_binary, "old-after-expand")
@@ -547,7 +569,8 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
     .execute(&rollout.admin)
     .await?;
     // The expanded oldest-supported fixture keeps the complete baseline and
-    // the schema 62 index; only the schema 63 table is missing before expand.
+    // the schema 62 index; only the schema 63/64 tables are missing before
+    // expand.
     assert!(
         rollout.baseline_objects_present().await?,
         "the oldest supported baseline must keep every baseline object"
@@ -560,14 +583,21 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
         !rollout.v63_objects_present().await?,
         "the oldest supported fixture must not have the schema 63 digest_watermarks table before expand"
     );
-    let mut old_before = rollout
-        .start_space(&rollout.old_binary, "old-before-baseline-expand")
-        .await?;
     assert!(
-        old_before.is_running()?,
-        "the fixture is not a usable expanded oldest-supported baseline"
+        !rollout.v64_objects_present().await?,
+        "the oldest supported fixture must not have the schema 64 p2p_peers table before expand"
     );
-    old_before.stop()?;
+    // The pinned N-1 binary is schema 63, one release ahead of this oldest
+    // supported schema 62 fixture. It must refuse to start until expand has
+    // installed the schema 63 digest_watermarks table.
+    let old_before = rollout
+        .start_space(&rollout.old_binary, "old-before-baseline-expand")
+        .await;
+    let refusal = match old_before {
+        Ok(_) => panic!("the N-1 binary must not start on an unexpanded oldest-supported baseline"),
+        Err(error) => format!("{error:#}"),
+    };
+    assert!(refusal.contains("schema 63"), "{refusal}");
     let output = cli_stdout(&rollout.migrate("--expand").await?)?;
     assert!(
         output.contains(&format!(
@@ -587,6 +617,10 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
     assert!(
         rollout.v63_objects_present().await?,
         "expand must install the schema 63 digest_watermarks table on the oldest supported baseline"
+    );
+    assert!(
+        rollout.v64_objects_present().await?,
+        "expand must install the schema 64 p2p_peers table on the oldest supported baseline"
     );
     assert_eq!(
         rollout.versions().await?,
@@ -673,8 +707,8 @@ async fn contract_refuses_while_real_n_minus_one_pod_heartbeats() -> Result<()> 
     assert_eq!(
         rollout.versions().await?,
         (
-            SCHEMA_VERSION - 1,
-            SCHEMA_VERSION - 1,
+            OLD_BINARY_SCHEMA_VERSION,
+            OLD_BINARY_SCHEMA_VERSION,
             OLD_HOST_SCHEMA_VERSION,
             OLD_HOST_SCHEMA_VERSION
         )
@@ -802,7 +836,7 @@ async fn new_binary_completes_expand_and_contract_drops_retired_tables_and_block
 #[ignore = "real PostgreSQL N/N-1 rollout; run with just test-chaos"]
 async fn contract_without_expand_refuses() -> Result<()> {
     let rollout = Rollout::start().await?;
-    // The unexpanded N-1 fixture lacks the schema 63 digest_watermarks table.
+    // The unexpanded old-binary fixture lacks the schema 63/64 tables.
     let refused = rollout.migrate("--contract").await?;
     assert!(
         !refused.status.success(),
@@ -830,7 +864,10 @@ async fn real_old_binary_opens_a_space_after_expand_and_rollback() -> Result<()>
         .start_space(&rollout.old_binary, "old-space-before-expand")
         .await?;
     rollout.open_space(&old, space_id).await?;
-    assert_eq!(rollout.meta_min_reader(space_id).await?, SCHEMA_VERSION - 1);
+    assert_eq!(
+        rollout.meta_min_reader(space_id).await?,
+        OLD_BINARY_SCHEMA_VERSION
+    );
     old.stop()?;
     host.stop()?;
 
@@ -842,18 +879,27 @@ async fn real_old_binary_opens_a_space_after_expand_and_rollback() -> Result<()>
             .await?;
         assert!(present, "expand dropped {table} before contract");
     }
-    assert_eq!(rollout.meta_min_reader(space_id).await?, SCHEMA_VERSION - 1);
+    assert_eq!(
+        rollout.meta_min_reader(space_id).await?,
+        OLD_BINARY_SCHEMA_VERSION
+    );
     let mut new = rollout
         .start_space(Path::new(BINARY), "new-space-after-expand")
         .await?;
     rollout.open_space(&new, space_id).await?;
     new.stop()?;
-    assert_eq!(rollout.meta_min_reader(space_id).await?, SCHEMA_VERSION - 1);
+    assert_eq!(
+        rollout.meta_min_reader(space_id).await?,
+        OLD_BINARY_SCHEMA_VERSION
+    );
     let mut reopened = rollout
         .start_space(&rollout.old_binary, "old-space-after-expand")
         .await?;
     rollout.open_space(&reopened, space_id).await?;
-    assert_eq!(rollout.meta_min_reader(space_id).await?, SCHEMA_VERSION - 1);
+    assert_eq!(
+        rollout.meta_min_reader(space_id).await?,
+        OLD_BINARY_SCHEMA_VERSION
+    );
     reopened.stop()?;
     rollout.cleanup().await
 }

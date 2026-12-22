@@ -688,7 +688,7 @@ async fn verify_target_versions(
                 && host_minimum == Some(HOST_SCHEMA_VERSION - 2)));
     require(space_supported && host_supported, || {
         format!(
-            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with baseline and schema 63 objects, and Host {}/{} or expanded {}/{} or {}/{} with Host schema 15, 16, and 17 objects; run migrate-schema --expand before migration",
+            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with baseline and schema 63/64 objects, and Host {}/{} or expanded {}/{} or {}/{} with Host schema 15, 16, and 17 objects; run migrate-schema --expand before migration",
             space_version,
             version_label(space_minimum),
             host_version,
@@ -1819,6 +1819,7 @@ mod tests {
             "missing-v60",
             "missing-v61",
             "missing-v63",
+            "missing-v64",
             "missing-finished-at",
             "token-nonunique",
             "missing-library-pin-column",
@@ -2009,6 +2010,17 @@ mod tests {
                         .await
                         .unwrap();
                 }
+                "missing-v64" => {
+                    sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+                        .bind(SCHEMA_VERSION - 1)
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                    sqlx::query("DROP TABLE IF EXISTS p2p_peers CASCADE")
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                }
                 "missing-v15" => {
                     sqlx::query("ALTER TABLE host_spaces DROP COLUMN compute_pool")
                         .execute(&mut *transaction)
@@ -2082,6 +2094,13 @@ mod tests {
             if case == "missing-v63" {
                 assert!(
                     message.contains("migrate-schema --expand"),
+                    "{case}: {error}"
+                );
+            }
+            if case == "missing-v64" {
+                assert!(
+                    message.contains("migrate-schema --expand")
+                        && message.contains("schema 63/64 objects"),
                     "{case}: {error}"
                 );
             }
@@ -2887,7 +2906,7 @@ mod tests {
             "ALTER TABLE run_actions DROP COLUMN screenshot_generation".to_owned(),
             "ALTER TABLE messages DROP COLUMN bot_id".to_owned(),
             "DROP TABLE IF EXISTS page_public_links".to_owned(),
-            "DROP TABLE IF EXISTS digest_watermarks".to_owned(),
+            "DROP TABLE IF EXISTS p2p_peers".to_owned(),
             "ALTER TABLE messages DROP COLUMN files_json".to_owned(),
         ] {
             sqlx::query(sqlx::AssertSqlSafe(statement))
@@ -4001,7 +4020,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn certified_v62_source_copies_directly_into_v63_and_resumes_on_expanded_62_target() {
+    async fn certified_v62_source_copies_directly_into_v64_and_resumes_on_expanded_63_target() {
         let Some(url) = neha_record_sql::postgres::test_database_url() else {
             return;
         };
@@ -4010,15 +4029,17 @@ mod tests {
         append_rich_migration_corpus(&seed).await;
 
         // Rewind the certified SQLite source cleanly to schema 62 (without the
-        // additive schema 63 `digest_watermarks` auxiliary table) while keeping
-        // its trust markers certified so migration copies rows directly without
-        // rebuilding projections.
+        // additive schema 63 `digest_watermarks` or schema 64 `p2p_peers`
+        // auxiliary tables) while keeping its trust markers certified so
+        // migration copies rows directly without rebuilding projections.
         let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
         let mut source = open_sqlite_rw(&database).await;
-        sqlx::query("DROP TABLE IF EXISTS digest_watermarks")
-            .execute(&mut source)
-            .await
-            .unwrap();
+        for table in ["digest_watermarks", "p2p_peers"] {
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}")))
+                .execute(&mut source)
+                .await
+                .unwrap();
+        }
         sqlx::query("PRAGMA user_version = 62")
             .execute(&mut source)
             .await
@@ -4029,7 +4050,7 @@ mod tests {
             .unwrap();
         source.close().await.unwrap();
 
-        // 1. Direct copy + atomic `--resume` on a contracted 63/63 target.
+        // 1. Direct copy + atomic `--resume` on a contracted 64/64 target.
         let target = TestTarget::fresh(&url).await;
         let migrated = run_migration(&seed.root, &target, false, false)
             .await
@@ -4043,13 +4064,13 @@ mod tests {
                 .fetch_one(&target.admin)
                 .await
                 .unwrap();
-        assert!(msg_count > 0, "v62 messages must copy into v63 messages");
+        assert!(msg_count > 0, "v62 messages must copy into v64 messages");
         let run_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM runs WHERE space_id = $1")
             .bind(*seed.space.as_uuid())
             .fetch_one(&target.admin)
             .await
             .unwrap();
-        assert!(run_count > 0, "v62 runs must copy into v63 runs");
+        assert!(run_count > 0, "v62 runs must copy into v64 runs");
         run_migration(&seed.root, &target, false, true)
             .await
             .unwrap();
@@ -4071,13 +4092,23 @@ mod tests {
             watermark_count, 0,
             "a schema 62 source has no digest watermark rows to copy"
         );
+        let peer_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM p2p_peers WHERE space_id = $1")
+                .bind(*seed.space.as_uuid())
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert_eq!(
+            peer_count, 0,
+            "a schema 62 source has no P2P peer rows to copy"
+        );
 
-        // 2. Direct copy + `--resume` onto an expanded 62/62 PostgreSQL target
-        //    (schema 63 objects present while the physical version and reader
-        //    gate stay at 62).
+        // 2. Direct copy + `--resume` onto an expanded 63/63 PostgreSQL target
+        //    (schema 64 objects present while the physical version and reader
+        //    gate stay at 63, matching the pinned N-1 baseline).
         target.reset().await;
         let mut admin_conn = target.admin.acquire().await.unwrap();
-        sqlx::query("UPDATE neha_schema SET version = 62, min_reader_version = 62")
+        sqlx::query("UPDATE neha_schema SET version = 63, min_reader_version = 63")
             .execute(&mut *admin_conn)
             .await
             .unwrap();

@@ -25,10 +25,10 @@ use crate::store::read::{
     StandingBaselineRequest, SubagentQuery, WakeupHydrationRequest,
 };
 use crate::store::{
-    AppendRequest, ContinuationWrite, DigestWatermark, InboundClaim, MemberQuotaWrite,
-    QuotaPolicyWrite, ReasoningRow, ReasoningWrite, RecordBackend, RoutingIds, RunMetadataWrite,
-    SecretWrite, Store, StoreError, StoredChannelConnection, StoredPushSubscription,
-    VaultValueWrite,
+    AppendRequest, ContinuationWrite, DigestWatermark, InboundClaim, MemberQuotaWrite, P2pPeer,
+    P2pPeerKind, QuotaPolicyWrite, ReasoningRow, ReasoningWrite, RecordBackend, RoutingIds,
+    RunMetadataWrite, SecretWrite, Store, StoreError, StoredChannelConnection,
+    StoredPushSubscription, VaultValueWrite,
 };
 use neha_record::state::cold_read::ColdReadRequest;
 use neha_record::store::MAX_LIBRARY_PINS_PER_SCOPE;
@@ -5462,6 +5462,288 @@ async fn digest_watermarks_round_trip_forward_only_and_user_removal<F: ContractF
         reader.digest_watermark(user).await.unwrap(),
         None,
         "removing the User clears their digest watermark"
+    );
+}
+
+/// `p2p_peers` round-trips identically on SQLite and PostgreSQL: rows keep
+/// creation order, an upsert replaces one endpoint, session/computer/owner
+/// revocations are scoped and idempotent, a projection rebuild leaves peers
+/// alone, an offline restore clears them, and Spaces stay isolated.
+async fn p2p_peers_round_trip_revocation_scope_and_restore<F: ContractFixture>() {
+    let (first, second) = F::open_pair().await;
+    let owner = Id::new();
+    let other_owner = Id::new();
+    let session = Id::new();
+    let other_session = Id::new();
+    let computer = Id::new();
+    let at = |micros: i64| Timestamp::from_microseconds(micros).unwrap();
+    let peer = |endpoint: &str,
+                kind: P2pPeerKind,
+                owner: Id,
+                session: Option<Id>,
+                computer: Option<Id>,
+                created: i64| P2pPeer {
+        peer_endpoint_id: endpoint.to_owned(),
+        kind,
+        owner_user_id: owner,
+        session_id: session,
+        computer_id: computer,
+        device_name: format!("Device {endpoint}"),
+        created_at: at(created),
+        revoked_at: None,
+    };
+
+    assert!(first.store.p2p_peers().await.unwrap().is_empty());
+    let session_peer = peer(
+        "endpoint-session",
+        P2pPeerKind::Client,
+        owner,
+        Some(session),
+        None,
+        20,
+    );
+    let other_session_peer = peer(
+        "endpoint-other-session",
+        P2pPeerKind::Client,
+        owner,
+        Some(other_session),
+        None,
+        10,
+    );
+    let unbound_peer = peer(
+        "endpoint-unbound",
+        P2pPeerKind::Client,
+        other_owner,
+        None,
+        None,
+        30,
+    );
+    let computer_peer = peer(
+        "endpoint-computer",
+        P2pPeerKind::Computer,
+        owner,
+        None,
+        Some(computer),
+        40,
+    );
+    for row in [
+        &session_peer,
+        &other_session_peer,
+        &unbound_peer,
+        &computer_peer,
+    ] {
+        first.store.upsert_p2p_peer(row.clone()).await.unwrap();
+    }
+
+    // Rows are ordered by creation time; the Arc<dyn RecordBackend> layer
+    // forwards the same read and keeps another Space empty.
+    let listed = first.store.p2p_peers().await.unwrap();
+    assert_eq!(
+        listed,
+        vec![
+            other_session_peer.clone(),
+            session_peer.clone(),
+            unbound_peer.clone(),
+            computer_peer.clone(),
+        ]
+    );
+    assert_eq!(first.store.active_p2p_peers().await.unwrap(), listed);
+    let backend: Arc<dyn RecordBackend> = first.store.clone();
+    assert_eq!(backend.p2p_peers().await.unwrap(), listed);
+    assert!(
+        second.store.p2p_peers().await.unwrap().is_empty(),
+        "peers are isolated by Space"
+    );
+
+    // An upsert replaces every column of the same endpoint.
+    let mut renamed = session_peer.clone();
+    renamed.device_name = "Renamed Laptop".to_owned();
+    renamed.session_id = Some(other_session);
+    first.store.upsert_p2p_peer(renamed.clone()).await.unwrap();
+    assert_eq!(
+        first
+            .store
+            .p2p_peers()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|row| row.peer_endpoint_id == session_peer.peer_endpoint_id)
+            .unwrap(),
+        renamed
+    );
+    assert_eq!(
+        first.store.p2p_peers().await.unwrap().len(),
+        4,
+        "an upsert replaces rather than duplicates the endpoint row"
+    );
+
+    // Revoking by session touches only that session's active peers; another
+    // session of the same owner and other owners stay active.
+    let revoked = first
+        .store
+        .revoke_p2p_peers_for_session(other_session, at(100))
+        .await
+        .unwrap();
+    assert_eq!(
+        revoked,
+        vec![
+            "endpoint-other-session".to_owned(),
+            "endpoint-session".to_owned(),
+        ]
+    );
+    let after_session = first.store.p2p_peers().await.unwrap();
+    for endpoint in ["endpoint-other-session", "endpoint-session"] {
+        let row = after_session
+            .iter()
+            .find(|row| row.peer_endpoint_id == endpoint)
+            .unwrap();
+        assert_eq!(row.revoked_at, Some(at(100)), "{endpoint}");
+        assert!(!row.is_active(), "{endpoint}");
+    }
+    assert!(
+        after_session
+            .iter()
+            .any(|row| row.peer_endpoint_id == "endpoint-unbound" && row.is_active()),
+        "another owner's peer stays active"
+    );
+    assert!(
+        after_session
+            .iter()
+            .any(|row| row.peer_endpoint_id == "endpoint-computer" && row.is_active()),
+        "a peer bound only to a Computer stays active"
+    );
+    assert_eq!(
+        first
+            .store
+            .revoke_p2p_peers_for_session(other_session, at(200))
+            .await
+            .unwrap(),
+        Vec::<String>::new(),
+        "a second session revocation is a no-op"
+    );
+    let after_second = first.store.p2p_peers().await.unwrap();
+    assert_eq!(
+        after_second
+            .iter()
+            .find(|row| row.peer_endpoint_id == "endpoint-session")
+            .unwrap()
+            .revoked_at,
+        Some(at(100)),
+        "an idempotent revocation keeps the original revocation time"
+    );
+    assert_eq!(first.store.active_p2p_peers().await.unwrap().len(), 2);
+
+    // Revoking by computer touches only that Computer's active peers.
+    assert_eq!(
+        first
+            .store
+            .revoke_p2p_peers_for_computer(computer, at(110))
+            .await
+            .unwrap(),
+        vec!["endpoint-computer".to_owned()]
+    );
+    assert_eq!(
+        first
+            .store
+            .revoke_p2p_peers_for_computer(computer, at(210))
+            .await
+            .unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        first
+            .store
+            .active_p2p_peers()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.peer_endpoint_id)
+            .collect::<Vec<_>>(),
+        vec!["endpoint-unbound".to_owned()]
+    );
+
+    // A projection rebuild keeps the auxiliary rows beside the record.
+    first.rebuild_projections().await;
+    assert_eq!(
+        first.store.p2p_peers().await.unwrap().len(),
+        4,
+        "peers are stored beside the record, not projected from it"
+    );
+
+    // Revoking by owner clears every remaining active peer of that owner while
+    // another owner's peer survives.
+    let owner_peer = peer(
+        "endpoint-owner",
+        P2pPeerKind::Client,
+        owner,
+        Some(session),
+        None,
+        50,
+    );
+    first.store.upsert_p2p_peer(owner_peer).await.unwrap();
+    assert_eq!(
+        first
+            .store
+            .revoke_p2p_peers_for_owner(owner, at(120))
+            .await
+            .unwrap(),
+        vec!["endpoint-owner".to_owned()]
+    );
+    assert_eq!(
+        first
+            .store
+            .revoke_p2p_peers_for_owner(owner, at(130))
+            .await
+            .unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        first
+            .store
+            .active_p2p_peers()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.peer_endpoint_id, row.owner_user_id))
+            .collect::<Vec<_>>(),
+        vec![("endpoint-unbound".to_owned(), other_owner)]
+    );
+
+    // Another Space keeps its own rows, including a row with the same endpoint.
+    let second_peer = peer(
+        "endpoint-session",
+        P2pPeerKind::Client,
+        owner,
+        Some(session),
+        None,
+        5,
+    );
+    second
+        .store
+        .upsert_p2p_peer(second_peer.clone())
+        .await
+        .unwrap();
+    assert_eq!(second.store.p2p_peers().await.unwrap(), vec![second_peer]);
+    assert_eq!(
+        second
+            .store
+            .revoke_p2p_peers_for_session(session, at(300))
+            .await
+            .unwrap(),
+        vec!["endpoint-session".to_owned()]
+    );
+
+    // Invalidating restored credentials clears every peer of the restored
+    // Space and leaves another Space's rows alone.
+    first.store.invalidate_restored_credentials().await.unwrap();
+    assert!(
+        first.store.p2p_peers().await.unwrap().is_empty(),
+        "a restore invalidates every pre-restore P2P peer"
+    );
+    assert_eq!(
+        second.store.p2p_peers().await.unwrap().len(),
+        1,
+        "another Space's peers survive a restore"
     );
 }
 
@@ -12200,6 +12482,7 @@ macro_rules! contract_tests {
 
             contract_case!(library_pins_round_trip_cap_and_scope_isolation);
             contract_case!(digest_watermarks_round_trip_forward_only_and_user_removal);
+            contract_case!(p2p_peers_round_trip_revocation_scope_and_restore);
             contract_case!(approval_exceptions_follow_events_and_user_removal);
             contract_case!(labs_overrides_follow_events_and_user_removal);
 

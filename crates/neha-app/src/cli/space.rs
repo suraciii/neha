@@ -44,6 +44,23 @@ pub(super) struct Serve {
     /// There is deliberately no plaintext --relay-token flag.
     #[arg(long, value_name = "PATH")]
     relay_token_file: Option<std::path::PathBuf>,
+    /// Turn on self-hosted direct access for this Local single-Space server.
+    /// Devices pair with a one-time connect code and then reach the Space over
+    /// iroh without the public web tunnel.
+    #[arg(long)]
+    direct: bool,
+    /// Connect direct access through a self-hosted HTTPS relay; defaults to
+    /// NEHA_DIRECT_RELAY.
+    #[arg(long, value_name = "URL")]
+    direct_relay: Option<String>,
+    /// File holding the static token for a token-mode direct relay; defaults
+    /// to NEHA_DIRECT_RELAY_TOKEN. There is deliberately no plaintext
+    /// --direct-relay-token flag.
+    #[arg(long, value_name = "PATH")]
+    direct_relay_token_file: Option<std::path::PathBuf>,
+    /// Pins the direct relay's CA certificate by its SHA-256 (64 hex digits).
+    #[arg(long, value_name = "HEX")]
+    direct_ca_sha256: Option<String>,
 }
 
 /// The component selected by `neha serve --role`.
@@ -136,6 +153,10 @@ pub(super) async fn run(command: Serve) -> Result<()> {
         role,
         relay,
         relay_token_file,
+        direct,
+        direct_relay,
+        direct_relay_token_file,
+        direct_ca_sha256,
     } = command;
     // Register before the home opens or the listener binds: a service manager
     // that reads readiness and stops at once must still reach this handler.
@@ -207,6 +228,70 @@ pub(super) async fn run(command: Serve) -> Result<()> {
     if relay_token_file.is_some() && relay.is_none() {
         bail!("--relay-token-file needs --relay or NEHA_RELAY_URL");
     }
+    let direct_relay = direct_relay
+        .map(|value| value.trim().to_owned())
+        .or_else(|| env_setting("NEHA_DIRECT_RELAY"));
+    if !direct
+        && (direct_relay.is_some()
+            || direct_relay_token_file.is_some()
+            || direct_ca_sha256.is_some())
+    {
+        bail!("direct relay flags need --direct");
+    }
+    if direct_relay_token_file.is_some() && direct_relay.is_none() {
+        bail!("--direct-relay-token-file needs --direct-relay or NEHA_DIRECT_RELAY");
+    }
+    if direct_ca_sha256.is_some() && direct_relay.is_none() {
+        bail!("--direct-ca-sha256 needs --direct-relay or NEHA_DIRECT_RELAY");
+    }
+    let direct_options = if direct {
+        if multi_space || deployment != neha_space::DeploymentMode::Local {
+            bail!("--direct is only available to a Local single-Space deployment");
+        }
+        if role != Role::All {
+            bail!("--direct requires --role all");
+        }
+        if let Some(url) = &direct_relay
+            && !url.starts_with("https://")
+        {
+            bail!("--direct-relay must be an https origin");
+        }
+        let relay_token = match &direct_relay_token_file {
+            Some(path) => {
+                let text = std::fs::read_to_string(path).with_context(|| {
+                    format!(
+                        "the direct relay token file {} cannot be read",
+                        path.display()
+                    )
+                })?;
+                let token = text.trim().to_owned();
+                if token.is_empty() {
+                    bail!("the direct relay token file {} is empty", path.display());
+                }
+                Some(token)
+            }
+            None => env_setting("NEHA_DIRECT_RELAY_TOKEN"),
+        };
+        let ca_sha256 = match direct_ca_sha256.as_deref() {
+            Some(raw) => Some(parse_ca_sha256(raw)?),
+            None => None,
+        };
+        let qad_port = match env_setting("NEHA_DIRECT_QAD_PORT") {
+            Some(raw) => Some(
+                raw.parse::<u16>()
+                    .context("NEHA_DIRECT_QAD_PORT must be a UDP port number")?,
+            ),
+            None => None,
+        };
+        Some(neha_deployment::DirectOptions {
+            relay_url: direct_relay.clone(),
+            relay_token,
+            ca_sha256,
+            qad_port,
+        })
+    } else {
+        None
+    };
     let relay_setup = match relay.as_deref() {
         Some(value) => {
             if domain.is_some() || env_public_url.is_some() {
@@ -330,6 +415,21 @@ pub(super) async fn run(command: Serve) -> Result<()> {
             .context("the deployment cannot start")?;
     let running_since = Instant::now();
     println!("Neha is listening on http://{addr}");
+    if let Some(options) = direct_options {
+        let relay = options.relay_url.clone();
+        match running.start_direct(options).await {
+            Ok(slug) => {
+                println!("Direct access: ready {slug}");
+                if let Some(relay) = relay {
+                    println!("Direct relay: {relay}");
+                }
+            }
+            Err(error) => {
+                running.shutdown().await;
+                bail!("direct access cannot start: {error}");
+            }
+        }
+    }
     if multi_space {
         match role {
             Role::All => println!(
@@ -430,6 +530,20 @@ pub(super) async fn run(command: Serve) -> Result<()> {
         running.shutdown().await;
     }
     Ok(())
+}
+
+/// Parses one SHA-256 pin written as 64 hexadecimal digits.
+fn parse_ca_sha256(raw: &str) -> Result<[u8; 32]> {
+    let raw = raw.trim();
+    if raw.len() != 64 || !raw.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        bail!("--direct-ca-sha256 must be 64 hexadecimal digits");
+    }
+    let mut pin = [0_u8; 32];
+    for (index, byte) in pin.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&raw[index * 2..index * 2 + 2], 16)
+            .context("--direct-ca-sha256 is not hexadecimal")?;
+    }
+    Ok(pin)
 }
 
 async fn run_gateway(port: u16, stop: signals::Stop) -> Result<()> {

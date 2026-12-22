@@ -49,6 +49,7 @@ neha-host = { path = "../neha-host" }
 neha-host-api = { path = "../neha-host-api" }
 neha-model-client = { path = "../neha-model-client" }
 neha-net = { path = "../neha-net", features = ["cluster"] }
+neha-p2p = { path = "../neha-p2p" }
 neha-record = { path = "../neha-record" }
 neha-record-sql = { path = "../neha-record-sql" }
 neha-space = { path = "../neha-space" }

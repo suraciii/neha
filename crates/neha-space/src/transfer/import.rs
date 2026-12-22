@@ -1704,9 +1704,10 @@ async fn consume_archive<R: AsyncRead + Unpin>(
             }
             ArchiveEntryKind::Blob(relative) => {
                 if next_table != EXPORT_TABLES.len() || manifest.is_some() {
-                    return Err(archive_error(
-                        "blob entries must follow all 43 table entries",
-                    ));
+                    return Err(archive_error(format!(
+                        "blob entries must follow all {} table entries",
+                        EXPORT_TABLES.len()
+                    )));
                 }
                 saw_blob = true;
                 if relative.starts_with("plugins/") {
@@ -1755,9 +1756,10 @@ async fn consume_archive<R: AsyncRead + Unpin>(
             }
             ArchiveEntryKind::Manifest => {
                 if next_table != EXPORT_TABLES.len() {
-                    return Err(archive_error(
-                        "manifest.json must follow all 43 table entries",
-                    ));
+                    return Err(archive_error(format!(
+                        "manifest.json must follow all {} table entries",
+                        EXPORT_TABLES.len()
+                    )));
                 }
                 let bytes = read_entry_all(&mut reader, header.size).await?;
                 let parsed: ExportManifest = serde_json::from_slice(&bytes).map_err(|error| {
@@ -1796,9 +1798,10 @@ async fn consume_archive<R: AsyncRead + Unpin>(
         }
     }
     if seen_tables.iter().any(Option::is_none) {
-        return Err(archive_error(
-            "archive does not contain all 43 whitelisted table entries",
-        ));
+        return Err(archive_error(format!(
+            "archive does not contain all {} whitelisted table entries",
+            EXPORT_TABLES.len()
+        )));
     }
     if seen_blobs.len() != manifest.blobs.len() {
         return Err(archive_error(
@@ -2880,7 +2883,7 @@ mod tests {
     #[test]
     fn marker_versions_match_the_export_contract() {
         assert_eq!(neha_record::projection::HOT_STATE_MANIFEST_VERSION, "32");
-        assert_eq!(neha_record_sql::schema::SCHEMA_VERSION, 63);
+        assert_eq!(neha_record_sql::schema::SCHEMA_VERSION, 64);
     }
 
     #[test]

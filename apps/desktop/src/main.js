@@ -75,6 +75,7 @@ const { cliInvocation } = require("./cli-process");
 const createSpaceStore = require("./space-store");
 const createDeepLink = require("./deep-link");
 const { createRemoteAccessShell } = require("./remote-access");
+const createDirect = require("./direct");
 
 /**
  * The shell's runtime state and the functions its domain modules share. It is
@@ -91,6 +92,10 @@ ctx.COMPUTER_RESTART_MAX_MS = 60_000;
 ctx.COMPUTER_CONNECT_TIMEOUT_MS = 20_000;
 ctx.SPACE_STOP_TIMEOUT_MS = 5_000;
 ctx.READY_GRACE_MS = 300;
+// Bounded waits for direct Space bridge children; tests shorten the poll.
+ctx.DIRECT_BRIDGE_TIMEOUT_MS = createDirect.PAIR_TIMEOUT_MS;
+ctx.DIRECT_DESCRIPTOR_POLL_MS = createDirect.DESCRIPTOR_POLL_MS;
+ctx.DIRECT_STOP_TIMEOUT_MS = createDirect.STOP_TIMEOUT_MS;
 // How long a finished remote Action keeps its Space named as working here.
 // The daemon reports the end of an Action, not its start, so a Run's burst of
 // short Actions keeps this on continuously and the window lapses soon after
@@ -300,6 +305,7 @@ ctx.detectedMachineName = lib.detectedMachineName;
 
 const windows = createWindows({ ctx, electron, lib });
 const localSpace = createLocalSpace({ ctx, electron, lib });
+const direct = createDirect({ ctx, electron, lib });
 const computer = createComputer({ ctx, electron, lib });
 const remoteLogin = createRemoteLogin({ ctx, electron, lib });
 const desktopLink = createDesktopLink({ ctx, electron, lib });
@@ -317,6 +323,7 @@ Object.assign(
   ctx,
   windows,
   localSpace,
+  direct,
   computer,
   remoteLogin,
   desktopLink,

@@ -95,7 +95,7 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
         pairings.spaces().len(),
         workspace,
     )?;
-    let configs = configs
+    let mut configs = configs
         .into_iter()
         .map(|config| {
             let key = config.space_key.clone();
@@ -119,11 +119,17 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
         &denied,
         &pairing_table_workspaces(&pairings, &configs),
     )?;
+    // A direct pair reaches its Space through a loopback bridge that this
+    // process starts and stops. The saved table keeps the canonical peer
+    // origin; the daemon's runtime Config points at the bridge and carries
+    // the gate capability for that exact origin.
+    let bridges = start_direct_bridges(&mut configs).await?;
 
     for config in &configs {
         println!(
             "Computer {} is running for {}.",
-            config.computer, config.space_url
+            config.computer,
+            config.display_space_url()
         );
         println!("Working directory: {}", config.workspace.display());
     }
@@ -165,7 +171,57 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
             ));
         }
     }
-    supervise(tasks, stop_tx, &mut shutdown).await
+    let result = supervise(tasks, stop_tx, &mut shutdown).await;
+    shutdown_bridges(bridges).await;
+    result
+}
+
+/// Starts one local bridge for every direct Config and points its runtime URL
+/// at the bridge.
+///
+/// Non-direct Configs are left untouched. A failure shuts down every bridge
+/// already started before returning, so no bridge outlives a failed start.
+async fn start_direct_bridges(
+    configs: &mut [Config],
+) -> Result<Vec<crate::direct::DirectBridgeHandle>> {
+    let mut bridges = Vec::new();
+    for config in configs {
+        let Some(saved) = config.direct.as_ref() else {
+            continue;
+        };
+        let target = pairing::direct_target_from_saved(saved);
+        let canonical = config.space_url.clone();
+        if !target.is_usable() {
+            shutdown_bridges(bridges).await;
+            bail!(
+                "the saved direct pairing for {canonical} is not usable; pair this machine \
+                 again with `neha computer pair --connect`"
+            );
+        }
+        let handle = match crate::direct::start_computer_bridge(&target).await {
+            Ok(handle) => handle,
+            Err(error) => {
+                shutdown_bridges(bridges).await;
+                return Err(error)
+                    .with_context(|| format!("cannot start the local bridge for {canonical}"));
+            }
+        };
+        config.space_url = handle.url.clone();
+        config.bridge = Some(daemon::BridgeAccess {
+            origin: handle.url.clone(),
+            gate_cookie: handle.gate_cookie.clone(),
+            peer_origin: handle.peer_origin.clone(),
+        });
+        bridges.push(handle);
+    }
+    Ok(bridges)
+}
+
+/// Stops every bridge a failed start already opened.
+async fn shutdown_bridges(bridges: Vec<crate::direct::DirectBridgeHandle>) {
+    for bridge in bridges {
+        bridge.bridge.shutdown().await;
+    }
 }
 
 /// How long a multi-Space daemon waits before starting a Space again after a
@@ -1396,7 +1452,54 @@ mod tests {
             computer: computer.to_owned(),
             token: "machine-token".to_owned(),
             workspace: workspace.to_path_buf(),
+            direct: None,
+            bridge: None,
         }
+    }
+
+    #[tokio::test]
+    async fn only_direct_configs_get_a_bridge_and_an_unusable_target_refuses() {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = directory.path().join("ws");
+        let mut plain = saved_config(
+            "https://space.example.com",
+            "https://space.example.com",
+            "01890a5d-ac96-774b-bcce-b302099a8057",
+            &workspace,
+        );
+        let mut configs = vec![plain.clone()];
+        let bridges = start_direct_bridges(&mut configs).await.unwrap();
+        assert!(bridges.is_empty());
+        assert_eq!(configs[0], plain, "a non-direct Config is left untouched");
+
+        // A saved direct target that cannot be dialed is refused before any
+        // bridge starts and before the daemon's URL is rewritten.
+        let canonical = "https://peer.p2p.neha.invalid";
+        plain.space_key = canonical.to_owned();
+        plain.space_url = canonical.to_owned();
+        plain.direct = Some(daemon::DirectTarget {
+            endpoint_id: "not-an-endpoint".to_owned(),
+            hints: Vec::new(),
+            relay_url: None,
+            ca_sha256: None,
+            qad_port: None,
+            relay_token: None,
+            cookie_name: None,
+            space_id: None,
+            space_address: None,
+            space_name: None,
+        });
+        let mut configs = vec![plain.clone()];
+        let error = match start_direct_bridges(&mut configs).await {
+            Ok(_) => panic!("an unusable direct target must refuse"),
+            Err(error) => error.to_string(),
+        };
+        assert!(
+            error.contains("not usable") && error.contains(canonical),
+            "{error}"
+        );
+        assert_eq!(configs[0], plain);
+        assert!(configs[0].bridge.is_none());
     }
 
     #[test]

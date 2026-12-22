@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 63;
+pub const SCHEMA_VERSION: i64 = 64;
 
 /// Space schema version that introduced `cluster_nodes.compute_pool` and pool isolation.
 ///
@@ -31,9 +31,18 @@ pub const EVENT_RETENTION_SCHEMA_VERSION: i64 = 47;
 /// projection reset. Offline migration gates copying the table on this version.
 pub const DIGEST_WATERMARKS_SCHEMA_VERSION: i64 = 63;
 
+/// Space schema version that added the `p2p_peers` auxiliary table.
+///
+/// A paired P2P peer is an auxiliary direct-access grant written and read
+/// directly beside the record, never projected from events, so replay and
+/// projection resets leave the table untouched. Offline migration gates copying
+/// the table on this version, and an offline restore clears it.
+pub const P2P_PEERS_SCHEMA_VERSION: i64 = 64;
+
 const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(EVENT_RETENTION_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(DIGEST_WATERMARKS_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(P2P_PEERS_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].

@@ -98,8 +98,17 @@ export default function DesktopLauncher() {
   };
   const remoteSummaryStatus = () => {
     const summary = remoteSummary();
-    if (!summary?.enabled) return t("desktop.remoteAccess.statusOff");
-    return remoteSummaryHost() || t("desktop.remoteAccess.statusOn");
+    if (!summary) return t("desktop.remoteAccess.statusOff");
+    if (summary.enabled) return remoteSummaryHost() || t("desktop.remoteAccess.statusOn");
+    // Direct access is on by default, so the quiet row says so while web and
+    // relay access stay off; a shell that omits the field reads as on.
+    return summary.direct === false
+      ? t("desktop.remoteAccess.statusOff")
+      : t("desktop.remoteAccess.statusDirect");
+  };
+  const remoteSummaryOn = () => {
+    const summary = remoteSummary();
+    return summary !== null && (summary.enabled === true || summary.direct !== false);
   };
 
   async function loadRemoteSummary() {
@@ -560,7 +569,7 @@ export default function DesktopLauncher() {
                             </span>
                             <span class="desktop__nav-meta">
                               <span
-                                class={`desktop__nav-status${remoteSummary()?.enabled ? " desktop__nav-status--on" : ""}${remoteSummaryHost() ? " desktop__nav-status--host" : ""}`}
+                                class={`desktop__nav-status${remoteSummaryOn() ? " desktop__nav-status--on" : ""}${remoteSummaryHost() ? " desktop__nav-status--host" : ""}`}
                               >
                                 {remoteSummaryStatus()}
                               </span>

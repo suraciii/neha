@@ -7,14 +7,14 @@
 pub use neha_record::store::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, CommitReactor,
     Confirmation, ContinuationWrite, DigestWatermark, EventPage, EventPublisher, FileSearchMatch,
-    InboundClaim, MAX_REASONING_BYTES, MAX_REASONING_PREVIEW_CHARS, MemberQuotaWrite,
-    PageLibraryRows, PageRouting, PlannedAppend, ProjectedStore, Projection, QuotaPolicyWrite,
-    RawEvent, RawEventPage, ReadBackend, ReasoningRow, ReasoningSummary, ReasoningWrite,
-    RecordBackend, Routing, RoutingIds, RunMetadataWrite, RunRouting, SecretWrite, StoreError,
-    StoreReader, StoredChannelConnection, StoredChannelDeliveredCard, StoredChannelMissedNotice,
-    StoredPushSubscription, StoredReasoning, StoredRunMetadata, StoredVaultValue, TaskRouting,
-    ThreadSnapshot, VaultRequestRouting, VaultValueWrite, WakeupBaseProvider, WakeupContext,
-    projected, thinking_level_from_text, thinking_level_to_text,
+    InboundClaim, MAX_REASONING_BYTES, MAX_REASONING_PREVIEW_CHARS, MemberQuotaWrite, P2pPeer,
+    P2pPeerKind, PageLibraryRows, PageRouting, PlannedAppend, ProjectedStore, Projection,
+    QuotaPolicyWrite, RawEvent, RawEventPage, ReadBackend, ReasoningRow, ReasoningSummary,
+    ReasoningWrite, RecordBackend, Routing, RoutingIds, RunMetadataWrite, RunRouting, SecretWrite,
+    StoreError, StoreReader, StoredChannelConnection, StoredChannelDeliveredCard,
+    StoredChannelMissedNotice, StoredPushSubscription, StoredReasoning, StoredRunMetadata,
+    StoredVaultValue, TaskRouting, ThreadSnapshot, VaultRequestRouting, VaultValueWrite,
+    WakeupBaseProvider, WakeupContext, projected, thinking_level_from_text, thinking_level_to_text,
 };
 
 pub mod append;

@@ -29,9 +29,9 @@ use crate::store::background::BackgroundProcessRow;
 
 use super::{
     AppendPlanner, AppendRequest, AppendResult, BotCostTotals, CommandRecord,
-    ComputeUsageRecordRow, DigestWatermark, EventPage, MemberQuotaWrite, PlannedAppend, Projection,
-    ProjectionMetadata, QuotaPolicyWrite, ReadBackend, ReasoningSummary, RecordBackend, Routing,
-    RoutingIds, RunCostTotals, StoreError, StoreReader, StoredChannelConnection,
+    ComputeUsageRecordRow, DigestWatermark, EventPage, MemberQuotaWrite, P2pPeer, PlannedAppend,
+    Projection, ProjectionMetadata, QuotaPolicyWrite, ReadBackend, ReasoningSummary, RecordBackend,
+    Routing, RoutingIds, RunCostTotals, StoreError, StoreReader, StoredChannelConnection,
     StoredChannelDeliveredCard, StoredChannelMissedNotice, StoredMemberQuota,
     StoredPushSubscription, StoredQuotaPolicy, StoredReasoning, StoredRunMetadata,
     StoredVaultValue, TaskCreatedOrigin, UsageRecordRow, WakeupBaseProvider, WakeupContext, read,
@@ -319,6 +319,61 @@ impl ProjectedStore {
         at: neha::time::Timestamp,
     ) -> Result<DigestWatermark, StoreError> {
         self.inner.record.set_digest_watermark(user, seq, at).await
+    }
+
+    /// Inserts or replaces one paired P2P peer endpoint without appending
+    /// events.
+    pub async fn upsert_p2p_peer(&self, peer: P2pPeer) -> Result<(), StoreError> {
+        self.inner.record.upsert_p2p_peer(peer).await
+    }
+
+    /// Reads every paired P2P peer, including revoked ones.
+    pub async fn p2p_peers(&self) -> Result<Vec<P2pPeer>, StoreError> {
+        self.inner.record.p2p_peers().await
+    }
+
+    /// Reads every active (unrevoked) paired P2P peer.
+    pub async fn active_p2p_peers(&self) -> Result<Vec<P2pPeer>, StoreError> {
+        self.inner.record.active_p2p_peers().await
+    }
+
+    /// Revokes every active peer bound to `session`, returning the revoked
+    /// endpoint identifiers.
+    pub async fn revoke_p2p_peers_for_session(
+        &self,
+        session: Id,
+        now: Timestamp,
+    ) -> Result<Vec<String>, StoreError> {
+        self.inner
+            .record
+            .revoke_p2p_peers_for_session(session, now)
+            .await
+    }
+
+    /// Revokes every active peer bound to `computer`, returning the revoked
+    /// endpoint identifiers.
+    pub async fn revoke_p2p_peers_for_computer(
+        &self,
+        computer: Id,
+        now: Timestamp,
+    ) -> Result<Vec<String>, StoreError> {
+        self.inner
+            .record
+            .revoke_p2p_peers_for_computer(computer, now)
+            .await
+    }
+
+    /// Revokes every active peer owned by `owner`, returning the revoked
+    /// endpoint identifiers.
+    pub async fn revoke_p2p_peers_for_owner(
+        &self,
+        owner: Id,
+        now: Timestamp,
+    ) -> Result<Vec<String>, StoreError> {
+        self.inner
+            .record
+            .revoke_p2p_peers_for_owner(owner, now)
+            .await
     }
 
     /// Claims a command identifier before an idempotent effect runs.
@@ -2003,6 +2058,38 @@ impl RecordBackend for ProjectedStore {
         at: neha::time::Timestamp,
     ) -> BoxFuture<'_, Result<DigestWatermark, StoreError>> {
         self.inner.record.set_digest_watermark(user, seq, at)
+    }
+    fn upsert_p2p_peer(&self, peer: P2pPeer) -> BoxFuture<'_, Result<(), StoreError>> {
+        self.inner.record.upsert_p2p_peer(peer)
+    }
+    fn p2p_peers(&self) -> BoxFuture<'_, Result<Vec<P2pPeer>, StoreError>> {
+        self.inner.record.p2p_peers()
+    }
+    fn active_p2p_peers(&self) -> BoxFuture<'_, Result<Vec<P2pPeer>, StoreError>> {
+        self.inner.record.active_p2p_peers()
+    }
+    fn revoke_p2p_peers_for_session(
+        &self,
+        session: Id,
+        now: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<Vec<String>, StoreError>> {
+        self.inner.record.revoke_p2p_peers_for_session(session, now)
+    }
+    fn revoke_p2p_peers_for_computer(
+        &self,
+        computer: Id,
+        now: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<Vec<String>, StoreError>> {
+        self.inner
+            .record
+            .revoke_p2p_peers_for_computer(computer, now)
+    }
+    fn revoke_p2p_peers_for_owner(
+        &self,
+        owner: Id,
+        now: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<Vec<String>, StoreError>> {
+        self.inner.record.revoke_p2p_peers_for_owner(owner, now)
     }
     fn continuation(
         &self,

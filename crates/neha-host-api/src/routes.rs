@@ -58,6 +58,11 @@ pub struct DeploymentConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub connect_enabled: Option<bool>,
+    /// Whether this deployment runs self-hosted direct access (`--direct`). A
+    /// server that predates the field sends none, which reads as false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub direct_access: Option<bool>,
     /// Whether the deployment admits password sign-in. A server that predates
     /// the field sends none, which reads as `true` so every earlier client
     /// keeps offering the form it always offered.
@@ -574,6 +579,26 @@ pub struct ConnectPairResponse {
     /// The external URL the phone opens.
     pub connect_url: String,
     /// How long the nonce stays usable.
+    pub expires_in: u64,
+}
+
+/// The request for one self-hosted direct pairing code.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export_to = "host.ts")]
+pub struct DirectPairRequest {
+    /// Whether the code pairs a Remote Local Computer instead of a device.
+    #[serde(default)]
+    pub computer_pair: bool,
+}
+
+/// One self-hosted direct pairing code.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct DirectPairResponse {
+    /// The `neha-connect/1:` code a device pastes or scans.
+    pub code: String,
+    /// How long the code stays usable, in seconds.
     pub expires_in: u64,
 }
 

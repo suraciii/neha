@@ -71,6 +71,7 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
     ctx.desktopUpdater?.stop();
     void ctx.stopAllLocalComputers({ force: true });
     void ctx.stopSpace();
+    void ctx.stopAllDirectBridges?.().catch(() => {});
     app.exit(1);
   }
 
@@ -90,6 +91,7 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
         ctx.driverTasksRunning > 0 ||
         ctx.officeTasksRunning > 0 ||
         ctx.spaceStopTask ||
+        ctx.hasDirectBridges?.() === true ||
         // A start or restart between its stop and start is a live service too;
         // cleanup must wait for it instead of finishing before it spawns.
         ctx.localSpaceTransitionsPending?.() === true,
@@ -123,10 +125,12 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
       // cleanup already looked at an empty shell.
       await ctx.waitForLocalSpaceTransitions?.();
       await ctx.stopSpace();
+      await ctx.stopAllDirectBridges?.();
       // A transition that raced the first stop may have started something; make
       // one more pass so quit and update never leave a child behind.
       await ctx.waitForLocalSpaceTransitions?.();
       await ctx.stopSpace();
+      await ctx.stopAllDirectBridges?.();
       // Files opened from Spaces are temporary copies; quit removes them.
       ctx.clearOpenedFiles?.();
     })();

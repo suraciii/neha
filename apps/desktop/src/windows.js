@@ -19,7 +19,7 @@ const WINDOW_HIDDEN_SCRIPT = `window.dispatchEvent(new Event(${JSON.stringify(WI
  * state, and the functions the modules call by name. The composition root
  * assembles it from this file and the module exports.
  * @typedef {import("./shell-context").ShellContext} ShellContext
- * @typedef {{ key: string, view: import("electron").WebContentsView | null, origin: string | null, url: string, waiting: number, online: boolean, lastUsed: number, handoffRoot?: string | null, loading?: boolean, rootRedirect?: string | null, consoleProbe?: Promise<void> | null, loadError?: { failedUrl: string } }} SpaceEntry
+ * @typedef {{ key: string, view: import("electron").WebContentsView | null, origin: string | null, url: string, waiting: number, online: boolean, lastUsed: number, handoffRoot?: string | null, loading?: boolean, rootRedirect?: string | null, consoleProbe?: Promise<void> | null, loadError?: { failedUrl: string }, direct?: import("./selection").DirectEntry }} SpaceEntry
  * @typedef {import("electron").WebContentsView} ViewLike
  * @typedef {{
  *   permission: unknown,
@@ -473,11 +473,17 @@ function createWindows({ ctx, electron, lib }) {
     }
   }
 
-  function installPermissionHandlers() {
-    // Every view and window shares the default session. Assigning the pair
-    // replaces the previous handlers, so creating the window again never
-    // stacks listeners or side effects.
-    session.defaultSession.setPermissionRequestHandler(
+  /**
+   * Installs the shell's media-only permission policy on one session.
+   *
+   * Ordinary Spaces share the default session; a direct Space uses its own
+   * persistent partition, so that partition receives the same handlers when
+   * its view is first created. Assigning the pair replaces previous handlers,
+   * so calling this again never stacks listeners or side effects.
+   * @param {import("electron").Session} target
+   */
+  function installPermissionHandlersFor(target) {
+    target.setPermissionRequestHandler(
       (
         /** @type {import("electron").WebContents} */ contents,
         /** @type {any} */ permission,
@@ -503,7 +509,7 @@ function createWindows({ ctx, electron, lib }) {
         grantMediaRequest(callback);
       },
     );
-    session.defaultSession.setPermissionCheckHandler(
+    target.setPermissionCheckHandler(
       (
         /** @type {import("electron").WebContents | null} */ contents,
         /** @type {any} */ permission,
@@ -524,6 +530,10 @@ function createWindows({ ctx, electron, lib }) {
         }
       },
     );
+  }
+
+  function installPermissionHandlers() {
+    installPermissionHandlersFor(session.defaultSession);
   }
 
   /**
@@ -773,9 +783,19 @@ function createWindows({ ctx, electron, lib }) {
             entry?.key === selection.LOCAL_KEY
           ? ["--neha-space", "--neha-local-space"]
           : [`--neha-${kind}`];
+    // A direct Space keeps its bridge capability and Host Session cookies in
+    // its own persistent partition, so they never mix with defaultSession or
+    // another Space's session.
+    const viewSession =
+      kind === "space" && entry?.direct && typeof ctx.directSessionFor === "function"
+        ? ctx.directSessionFor(entry.direct)
+        : null;
+    if (viewSession && viewSession !== session.defaultSession) {
+      installPermissionHandlersFor(viewSession);
+    }
     const view = new WebContentsView({
       webPreferences: {
-        session: session.defaultSession,
+        session: viewSession ?? session.defaultSession,
         contextIsolation: true,
         sandbox: true,
         nodeIntegration: false,
@@ -1607,6 +1627,12 @@ function createWindows({ ctx, electron, lib }) {
     if (key !== selection.LOCAL_KEY && address === null) {
       throw new Error("that Space is not in the saved list");
     }
+    const savedRemote =
+      key === selection.LOCAL_KEY
+        ? null
+        : (ctx.model.remotes.find(
+            (/** @type {{ url: string }} */ remote) => selection.originKey(remote.url) === key,
+          ) ?? null);
     let entry = ctx.spaces.get(key);
     if (key !== selection.LOCAL_KEY) {
       if (handoffRoot !== null) {
@@ -1622,7 +1648,7 @@ function createWindows({ ctx, electron, lib }) {
         // Re-verify a saved SingleOrigin tag as well: earlier builds could save
         // a Local deployment as Hosted SingleOrigin, and only the bootstrap can
         // both confirm Hosted metadata and clear that stale label.
-        if (savedEntry && savedEntry.addressMode !== "subdomain") {
+        if (savedEntry && savedEntry.addressMode !== "subdomain" && !savedEntry.direct) {
           const bootstrap = await ctx.fetchSpaceBootstrap(key);
           if (selection.addressOf(ctx.model, key) === null) {
             throw new Error("that Space is not in the saved list");
@@ -1636,10 +1662,27 @@ function createWindows({ ctx, electron, lib }) {
     }
     const knownRoot =
       key === selection.LOCAL_KEY ? null : (handoffRoot ?? selection.savedRootFor(ctx.model, key));
-    const url =
-      key === selection.LOCAL_KEY
-        ? await ctx.ensureLocalSpace({ fromRestart: options.fromRestart === true })
-        : address;
+    let url;
+    if (key === selection.LOCAL_KEY) {
+      url = await ctx.ensureLocalSpace({ fromRestart: options.fromRestart === true });
+    } else if (savedRemote?.direct) {
+      // A direct Space's stable saved origin names the Space; its bridge child
+      // answers on a fresh loopback port each start, so the view loads this
+      // start's bridge address while the saved entry keeps the stable key.
+      const prepared = await ctx.ensureDirectSpace(key);
+      if (!prepared) throw new Error("the direct Space bridge is unavailable");
+      url = prepared.url;
+      const existing = ctx.spaces.get(key);
+      if (existing && existing.url !== url) {
+        clearLoadErrorFor({ kind: "space", key: existing.key });
+        ctx.removeView?.(existing.view);
+        existing.view?.webContents?.close?.();
+        ctx.spaces.delete(key);
+        if (ctx.activeKey === key) ctx.activeKey = null;
+      }
+    } else {
+      url = address;
+    }
     // An address saved by an earlier release may name the Console, including
     // one whose SingleOrigin metadata the probe above just stamped. A Hosted
     // Console shares the Space's origin, so it opens in the bridge-less root
@@ -1675,6 +1718,7 @@ function createWindows({ ctx, electron, lib }) {
         url: targetUrl ?? key,
         origin: selection.originKey(targetUrl ?? key),
         online: true,
+        ...(savedRemote?.direct ? { direct: savedRemote.direct } : {}),
       };
       entry.view = ctx.createView(entry.url, entry, "space", knownRoot);
       ctx.watchTitle(entry);
@@ -1684,6 +1728,8 @@ function createWindows({ ctx, electron, lib }) {
     } else if (handoff !== null) {
       entry.url = handoff;
       entry.origin = key;
+    } else if (savedRemote?.direct) {
+      entry.direct = savedRemote.direct;
     }
     const view = entry.view;
     if (!view) throw new Error("the Space view is unavailable");

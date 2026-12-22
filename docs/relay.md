@@ -333,3 +333,42 @@ The relay's public listener carries plain HTTP and expects a TLS proxy in front.
 | A token cannot add another computer | The token reached its active-tunnel limit: two for the single `NEHA_RELAY_TOKEN`, or the `max_active_tunnels` in its `tokens.toml` entry (default `2`). Restart or remove an unused computer, or generate another token. |
 | Editing `tokens.toml` does not remove a live tunnel | The file reloads for new connections only. Restart the relay to drop connected tunnels; valid computers reconnect automatically. |
 | WebSocket pages disconnect through your own proxy | The proxy must forward `Host`, `Upgrade`, and `Connection` to the relay's public listener. |
+
+
+## Self-hosted P2P relay
+
+Direct access (`neha serve --direct`) can use a relay you run for computers
+that are not on one local network. This is a separate binary from the web
+relay above: `neha-p2p-relay --config <p2p-relay.toml>` (feature
+`relay-server`), with the example configuration and Docker Compose template in
+`deploy/relay/`.
+
+The relay speaks iroh relay protocol v3 only and supports three access modes:
+
+- `off` — no bearer credential; use only on a trusted network or behind your
+  own access control.
+- `token` — static bearer tokens from `access.tokens` or `access.token_file`;
+  compare them in constant time and never log them. A Space started with
+  `--direct-relay-token-file` uses the same token. Its pairing response sends
+  that token to a successful peer over the encrypted stream, so the paired
+  target keeps working; an unpaired machine must obtain the token itself
+  (`NEHA_DIRECT_RELAY_TOKEN`) before it can reach a relay-only Space.
+- `signed_ticket` — admit endpoints that present a credential signed by one of
+  `access.trusted_space_keys` (Space endpoint ids). A connect code carries a
+  10-minute bootstrap ticket for the first pair; the Space's pairing response
+  gives the new peer a 30-day grant from the same signing key. The relay binds
+  each credential nonce to the first endpoint, so the same endpoint may
+  reconnect until expiry while another endpoint is refused. This is the
+  recommended mode for a Local Space that does not share a static token.
+
+Serve TLS from `[tls]` (`cert_path`/`key_path`, with the full chain in the
+certificate file) and advertise `https://` origins in `relay_urls`. A private
+CA is pinned by the Space with `--direct-ca-sha256 <64-hex>` (SHA-256 of the CA
+certificate as the last certificate in the chain) and the matching client
+target remembers the pin. QUIC address discovery uses UDP 443 by default;
+either grant `CAP_NET_BIND_SERVICE`, bind an unprivileged port with
+`quic_bind_addr`, or leave it off. The relay only relays packets and never
+claims a Space identity; keep its host key and access list private.
+
+Do not prefill an official relay: Neha ships no default direct relay, and
+every deployment names the self-hosted origin it trusts.

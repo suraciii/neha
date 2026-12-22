@@ -945,6 +945,21 @@ function createIpc({ ctx, electron, lib }) {
    * @param {(() => boolean) | null} [stillWanted]
    */
   async function connectRemoteSpace(target, stillWanted = null) {
+    const classified = selection.classifySpaceInput(target);
+    if (classified !== null && classified.kind === "direct") {
+      // A connect code or a mixed link's #p2p= pairs this computer through
+      // `neha bridge`; no browser sign-in is involved. The code stays in the
+      // shell and the bridge's private file, never in a URL or a log line.
+      if (stillWanted !== null && !stillWanted()) return { ok: false };
+      try {
+        const result = await ctx.pairDirectSpace(classified.code, stillWanted);
+        if (!result || result.ok !== true) return { ok: false };
+        return { ok: true };
+      } catch (error) {
+        ctx.log("could not connect to the direct Space:", messageOf(error));
+        return { ok: false, message: messageOf(error) };
+      }
+    }
     const token = {};
     try {
       const began = await ctx.beginRemoteConnect(target, token);

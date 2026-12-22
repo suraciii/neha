@@ -7,9 +7,11 @@ const {
   addressOf,
   canonicalRootLogin,
   catalogRoots,
+  classifySpaceInput,
   emptyModel,
   emptyRemoteAccess,
   evictionVictim,
+  extractConnectCode,
   hasOtherViewOnHost,
   healModel,
   isDirectSubdomainOf,
@@ -20,6 +22,7 @@ const {
   singleOriginRootFor,
   savedViews,
   normalizeExternalOrigin,
+  normalizeDirectRelayUrl,
   normalizeRelayUrl,
   needsSpaceRestart,
   normalizeRemoteUrl,
@@ -82,6 +85,141 @@ test("refuses values that are not URLs", () => {
   assert.throws(() => normalizeRemoteUrl("space.example.com"), /address/);
 });
 
+test("classifies Space addresses, direct connect codes, and mixed links", () => {
+  const code = "neha-connect/1:AQDtSSjGKNHCxurpAziQWZVhKVknOlxj-TY2wUYUrIc30QE";
+  const link = `https://space.example.com/#p2p=${encodeURIComponent(code)}`;
+  assert.equal(extractConnectCode(` ${code} `), code);
+  assert.deepEqual(classifySpaceInput(` ${code} `), { kind: "direct", code });
+  assert.deepEqual(classifySpaceInput(link), { kind: "direct", code });
+  assert.equal(
+    extractConnectCode(`https://space.example.com/#other=1&p2p=${encodeURIComponent(code)}`),
+    code,
+  );
+  assert.deepEqual(classifySpaceInput("https://space.example.com/chat"), {
+    kind: "url",
+    url: "https://space.example.com/chat",
+  });
+  assert.deepEqual(classifySpaceInput("http://127.0.0.1:7337"), {
+    kind: "url",
+    url: "http://127.0.0.1:7337/",
+  });
+  for (const bad of [
+    "",
+    "   ",
+    "not an address",
+    "neha-connect/1:",
+    "neha-connect/1:not valid",
+    "https://space.example.com/#p2p=",
+    "https://space.example.com/#p2p=other",
+    `https://user:secret@space.example.com/#p2p=${encodeURIComponent(code)}`,
+    `ftp://space.example.com/#p2p=${encodeURIComponent(code)}`,
+    `not a url#p2p=${encodeURIComponent(code)}`,
+  ]) {
+    assert.equal(classifySpaceInput(bad), null, bad);
+  }
+});
+
+test("a saved direct Space keeps its stable peer origin and pairing metadata", () => {
+  const direct = {
+    version: 1,
+    peerOrigin: "https://abcdefgh12345678.p2p.neha.invalid",
+    stateFile: "/profile/direct/abcdefgh12345678.state.json",
+    cookieName: "neha_host",
+    spaceId: "space-1",
+    spaceAddress: "home",
+    spaceName: "Home",
+  };
+  const model = withRemote(emptyModel(), "https://abcdefgh12345678.p2p.neha.invalid/", {
+    direct,
+    name: "Home",
+  });
+  assert.equal(model.remotes[0].url, "https://abcdefgh12345678.p2p.neha.invalid/");
+  assert.equal(model.remotes[0].name, "Home");
+  assert.deepEqual(model.remotes[0].direct, direct);
+  assert.equal(model.last, "https://abcdefgh12345678.p2p.neha.invalid");
+  const body = serialize(model);
+  assert.deepEqual(body.remotes[0].direct, direct);
+  assert.deepEqual(readModel(body), model);
+  assert.deepEqual(
+    rename(model, "https://abcdefgh12345678.p2p.neha.invalid", "Work").remotes[0].direct,
+    direct,
+  );
+
+  // Malformed direct metadata is never trusted back into the model.
+  const bad = readModel({
+    version: 3,
+    remotes: [
+      {
+        url: "https://space.example.com",
+        direct: { version: 1, peerOrigin: "https://evil.example", stateFile: "/tmp/x" },
+      },
+    ],
+  });
+  assert.equal(bad.remotes[0].direct, undefined);
+  assert.equal(serialize(bad).remotes[0].direct, undefined);
+});
+
+test("Direct access is on by default and its own changes restart a Local Space", () => {
+  assert.equal(emptyRemoteAccess().direct, true);
+  assert.equal(emptyRemoteAccess().directRelayUrl, "");
+  assert.equal(readRemoteAccess({}).direct, true);
+  assert.equal(readRemoteAccess({ direct: false }).direct, false);
+  assert.equal(readRemoteAccess({ direct: "no" }).direct, true);
+
+  const off = emptyRemoteAccess();
+  assert.equal(needsSpaceRestart(off, { ...off, direct: false }), true);
+  assert.equal(needsSpaceRestart({ ...off, direct: false }, off), true);
+  assert.equal(
+    needsSpaceRestart(off, { ...off, directRelayUrl: "https://relay.example.com" }),
+    true,
+  );
+  assert.equal(
+    needsSpaceRestart(
+      { ...off, directRelayUrl: "https://relay.example.com" },
+      { ...off, directRelayUrl: "https://relay.example.com" },
+    ),
+    false,
+  );
+  assert.equal(
+    needsSpaceRestart(
+      { ...off, direct: false },
+      { ...off, direct: false, directRelayUrl: "https://relay.example.com" },
+    ),
+    false,
+  );
+
+  const relay = validateRemoteAccess({
+    ...emptyRemoteAccess(),
+    directRelayUrl: " https://direct-relay.example.com/ ",
+  });
+  assert.equal(relay.ok, true);
+  assert.equal(relay.config.directRelayUrl, "https://direct-relay.example.com");
+  assert.equal(
+    validateRemoteAccess({
+      ...emptyRemoteAccess(),
+      directRelayUrl: "http://relay.example.com",
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateRemoteAccess({
+      ...emptyRemoteAccess(),
+      directRelayUrl: "https://relay.example.com/path",
+    }).ok,
+    false,
+  );
+  // A save from a shell before Direct existed keeps the saved switch as-is.
+  const offDirect = { ...emptyRemoteAccess(), direct: false };
+  assert.equal(
+    validateRemoteAccess(
+      { enabled: true, mode: "proxy", externalOrigin: "https://pc.example" },
+      offDirect,
+    ).config.direct,
+    false,
+  );
+  assert.equal(normalizeDirectRelayUrl("https://127.0.0.1:8443"), "https://127.0.0.1:8443");
+});
+
 test("Remote Access is off with fixed defaults and old files read them", () => {
   assert.deepEqual(emptyRemoteAccess(), {
     enabled: false,
@@ -91,6 +229,8 @@ test("Remote Access is off with fixed defaults and old files read them", () => {
     port: 7337,
     preventSleep: true,
     trustedProxies: "127.0.0.1,::1",
+    direct: true,
+    directRelayUrl: "",
   });
   assert.deepEqual(emptyModel().remoteAccess, REMOTE_ACCESS_DEFAULTS);
   // A file written before Remote Access existed reads the off defaults at
@@ -129,6 +269,8 @@ test("Remote Access settings round-trip through the saved file", () => {
     port: 8443,
     preventSleep: false,
     trustedProxies: "10.0.0.0/8,fd00::/8",
+    direct: true,
+    directRelayUrl: "",
   });
   const body = serialize(model);
   assert.deepEqual(body.remoteAccess, {
@@ -140,6 +282,8 @@ test("Remote Access settings round-trip through the saved file", () => {
     port: 8443,
     preventSleep: false,
     trustedProxies: "10.0.0.0/8,fd00::/8",
+    direct: true,
+    directRelayUrl: "",
   });
   assert.deepEqual(readModel(body), model);
 });
@@ -160,6 +304,8 @@ test("saved Remote Access records without a valid mode migrate by enabled state"
     port: 8443,
     preventSleep: false,
     trustedProxies: "10.0.0.0/8",
+    direct: true,
+    directRelayUrl: "",
   });
   const disabled = readModel({
     version: 3,
@@ -197,6 +343,8 @@ test("saved Remote Access records without a valid mode migrate by enabled state"
     port: 7337,
     preventSleep: true,
     trustedProxies: "127.0.0.1,::1",
+    direct: true,
+    directRelayUrl: "",
   });
 });
 
@@ -587,6 +735,8 @@ test("turning Remote Access off keeps the last address for the next enable", () 
     port: 8443,
     preventSleep: false,
     trustedProxies: "127.0.0.1,::1",
+    direct: true,
+    directRelayUrl: "",
   });
 
   // A disabled form may still carry a half-typed address; it must not erase
@@ -623,6 +773,8 @@ test("a hand-edited Remote Access record never reaches a start with bad values",
     port: 7337,
     preventSleep: true,
     trustedProxies: "127.0.0.1,::1",
+    direct: true,
+    directRelayUrl: "",
   });
 });
 

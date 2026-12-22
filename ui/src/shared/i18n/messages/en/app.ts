@@ -2417,6 +2417,16 @@ const app = {
   "settings.computers.pair.code.hint":
     "Run this command on the machine to get a code, then enter the code here.",
   "settings.computers.pair.code.title": "Use an 8-character pairing code",
+  "settings.computers.pair.direct.generate": "Generate direct code",
+  "settings.computers.pair.direct.label": "Direct code",
+  "settings.computers.pair.direct.copy": "Copy direct code",
+  "settings.computers.pair.direct.copied": "Copied",
+  "settings.computers.pair.direct.copyFailed": "Could not copy",
+  "settings.computers.pair.direct.expiry":
+    "This code works once and expires in {minutes} minutes. On the other computer, run the command and paste it.",
+  "settings.computers.pair.direct.commandHint":
+    "On the other computer, run this and paste the direct code when asked.",
+  "settings.computers.pair.direct.error": "Direct access is not available for this Space.",
   "settings.computers.pair.token.after":
     "After the machine pairs, the new Computer appears in the list.",
   "settings.computers.pair.token.commandHint":

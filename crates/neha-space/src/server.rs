@@ -137,6 +137,7 @@ mod card_sandbox;
 mod client;
 mod computer_socket;
 mod delegated;
+pub(crate) mod direct;
 mod directory;
 mod export;
 mod files;

@@ -1219,6 +1219,25 @@ impl ControlPlane {
         Ok(token)
     }
 
+    /// Issues one Host Session and returns both its token and its identifier.
+    ///
+    /// Direct pairing binds the peer row to the Session it just minted, so the
+    /// caller needs the identifier without resolving the token again.
+    pub async fn issue_host_session_with_id(
+        &self,
+        account: Id,
+        kind: &str,
+        name: &str,
+    ) -> Result<(String, Id), HostingError> {
+        let token = store::random_token();
+        let hash = store::hash_token(&token);
+        let session = self
+            .store
+            .create_session(account, kind, name, &hash)
+            .await?;
+        Ok((token, session.id))
+    }
+
     /// Ends one host session by its identifier.
     pub async fn revoke_session(&self, session: Id) -> Result<(), HostingError> {
         if let Some(revoked) = self.store.revoke_session(session).await? {

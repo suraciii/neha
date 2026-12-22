@@ -80,6 +80,12 @@ export type RelayProbeReason = "tls" | "host" | "timeout" | "unreachable";
 export interface RemoteAccessConfig {
   enabled: boolean;
   mode: RemoteAccessMode;
+  // Direct access is the Local Space's default capability. A shell from before
+  // direct access omits the field; a missing value means on.
+  direct?: boolean;
+  // The self-hosted relay direct access dials, as an https origin. Optional:
+  // with none, direct access uses local network and Tailscale addresses only.
+  directRelayUrl?: string;
   // Canonical https origin without a trailing slash, or "" when not relay mode.
   relayUrl: string;
   externalOrigin: string;
@@ -560,11 +566,35 @@ export function spaceInitial(label: string): string {
   return first === "" ? "·" : first.toUpperCase();
 }
 
-// Whether a typed address can be a Space. The shell owns which addresses it
-// accepts; this rejects what can never be one before the page calls across.
+/** One `neha-connect/1:` direct connect code, or null. */
+const CONNECT_CODE = /^neha-connect\/1:[A-Za-z0-9_-]+$/;
+
+// The code one mixed link's `#p2p=` fragment carries, or null. The code rides
+// percent-encoded in the fragment because a URL never sends it to a server.
+function linkConnectCode(hash: string): string | null {
+  if (hash === "" || hash.length > 16 * 1024) return null;
+  for (const part of hash.split("&")) {
+    if (!part.startsWith("p2p=")) continue;
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(part.slice(4));
+    } catch {
+      continue;
+    }
+    const code = decoded.trim();
+    if (CONNECT_CODE.test(code)) return code;
+  }
+  return null;
+}
+
+// Whether a typed line can be added as a Space: an http(s) Space address, a
+// direct connect code, or a link whose `#p2p=` fragment carries one. The shell
+// owns which addresses it accepts; this rejects what can never be one before
+// the page calls across.
 export function validSpaceUrl(value: string): boolean {
   const trimmed = value.trim();
-  if (trimmed === "") return false;
+  if (trimmed === "" || trimmed.length > 16 * 1024) return false;
+  if (CONNECT_CODE.test(trimmed)) return true;
   let url: URL;
   try {
     url = new URL(trimmed);
@@ -573,5 +603,10 @@ export function validSpaceUrl(value: string): boolean {
   }
   if (url.username !== "" || url.password !== "") return false;
   if (url.protocol !== "https:" && url.protocol !== "http:") return false;
-  return url.hostname !== "";
+  if (url.hostname === "") return false;
+  const hash = url.hash.startsWith("#") ? url.hash.slice(1) : url.hash;
+  if (hash.split("&").some((part) => part.startsWith("p2p="))) {
+    return linkConnectCode(hash) !== null;
+  }
+  return true;
 }

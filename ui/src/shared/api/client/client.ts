@@ -6,6 +6,7 @@ import type {
   DepartureImpact,
   DeploymentConfig,
   DeviceApprovalResponse,
+  DirectPairResponse,
   EmailChangeResponse,
   HostAccount,
   HostMe,
@@ -52,6 +53,7 @@ export type {
   ConnectPairState,
   DepartureImpact,
   DeploymentConfig,
+  DirectPairResponse,
   ExternalProviderView,
   HostAccount,
   HostMe,
@@ -705,6 +707,13 @@ export const api = {
   // The signed-in computer's half: one QR link, then its state while a phone
   // waits for a decision.
   connectPair: () => apiRequest<ConnectPairResponse>("/api/host/connect/pair", { method: "POST" }),
+  // A short-lived self-hosted direct code. Unavailable unless the deployment
+  // runs `--direct`; the caller may ignore that failure and keep the web flow.
+  directPair: (computerPair = false) =>
+    apiRequest<DirectPairResponse>("/api/host/direct/pair", {
+      method: "POST",
+      body: JSON.stringify({ computer_pair: computerPair }),
+    }),
   connectPairState: (nonce: string) =>
     apiRequest<ConnectPairState>(`/api/host/connect/pair/${encodeURIComponent(nonce)}`),
   devicePreview: (code: string) =>

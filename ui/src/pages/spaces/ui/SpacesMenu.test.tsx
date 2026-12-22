@@ -348,7 +348,7 @@ describe("the Spaces picker", () => {
 
     expect(api.add).not.toHaveBeenCalled();
     expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
-      "Enter a Space address such as https://space.example.com.",
+      "Enter a Space address, a direct connect code, or a link the Space served.",
     );
   });
 
@@ -360,12 +360,33 @@ describe("the Spaces picker", () => {
     flush(() => fireEvent.click(button(view, "Add a Space…")));
     const field = view.container.querySelector<HTMLInputElement>('input[name="space_url"]');
     expect(view.container.querySelector(".field__hint")?.textContent).toBe(
-      "Paste a Space address, or an invitation link that Space served. To join another Space on a multi-Space deployment, use Your Spaces below.",
+      "Paste a Space address, a direct connect code, or a link that Space served. To join another Space on a multi-Space deployment, use Your Spaces below.",
     );
     flush(() => fireEvent.input(field!, { target: { value: "https://new.example" } }));
     flush(() => fireEvent.click(button(view, "Connect")));
 
     await waitFor(() => expect(api.add).toHaveBeenCalledWith("https://new.example"));
+  });
+
+  it("adds a direct Space from a connect code or a link carrying #p2p=", async () => {
+    const api = picker();
+    const code = "neha-connect/1:AQDtSSjGKNHCxurpAziQWZVhKVknOlxj-TY2wUYUrIc30QE";
+    const link = `https://space.example.com/#p2p=${encodeURIComponent(code)}`;
+    const view = render(() => <SpacesMenu />);
+    await waitFor(() => expect(rows(view)).toHaveLength(3));
+
+    flush(() => fireEvent.click(button(view, "Add a Space…")));
+    const field = () => view.container.querySelector<HTMLInputElement>('input[name="space_url"]')!;
+    flush(() => fireEvent.input(field(), { target: { value: ` ${code} ` } }));
+    flush(() => fireEvent.click(button(view, "Connect")));
+    await waitFor(() => expect(api.add).toHaveBeenCalledWith(code));
+
+    await waitFor(() => expect(button(view, "Add a Space…")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Add a Space…")));
+    await waitFor(() => expect(field()).toBeTruthy());
+    flush(() => fireEvent.input(field(), { target: { value: link } }));
+    flush(() => fireEvent.click(button(view, "Connect")));
+    await waitFor(() => expect(api.add).toHaveBeenLastCalledWith(link));
   });
 
   it.each(["close", "backdrop", "Escape"] as const)(

@@ -18,6 +18,8 @@ const ENABLED = {
   port: 7443,
   preventSleep: true,
   trustedProxies: "127.0.0.1,::1",
+  direct: true,
+  directRelayUrl: "",
 };
 const RELAY = {
   enabled: true,
@@ -27,6 +29,8 @@ const RELAY = {
   port: 7337,
   preventSleep: true,
   trustedProxies: "127.0.0.1,::1",
+  direct: true,
+  directRelayUrl: "",
 };
 
 /** The fenced token path inside one shell's NEHA_HOME. */

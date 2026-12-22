@@ -161,6 +161,33 @@ that already runs an SSH daemon may use an
 [SSH Computer](#add-an-ssh-computer) instead; that path installs nothing on the
 host and does not need the daemon.
 
+## Pair over encrypted direct access
+
+A Local Space started with `neha serve --direct` can pair a Remote Local
+Computer without a web address. On the Space's computer, generate a
+`computer_pair` code with **Generate direct code** on **Add another computer**
+or with:
+
+```bash
+neha computer pair-token --direct
+```
+
+On the computer you want to add, run
+
+```bash
+neha computer pair --connect --workspace <directory>
+```
+
+and paste the `neha-connect/1:…` code (or a link carrying it in `#p2p=`).
+`--connect-stdin` reads the same code from standard input. No `--space` is
+needed; the code names the Space's endpoint, its LAN hints, and any relay.
+The pairing uses the Space's `neha-computer/1` stream and stores a stable
+`https://<slug>.p2p.neha.invalid` address with the direct target beside the
+machine credential. `neha computer run` starts a private local bridge for each
+direct pairing and sends its traffic through that stream; revoking the
+Computer or cancelling its session removes the `p2p_peers` row and closes the
+live connection. Old one-time pairing-token pairings continue to work.
+
 ## Pair another machine
 
 A Space with a public `https://` origin pairs a machine on another network through a one-time pairing token or a code. Sign in to the Space on any client and choose **Settings → Personal Computers** → **Add a computer** → **Add another computer or server (command line)**. In a browser, the **Add a computer** list starts with **Add this computer (recommended)**, which points to the Neha desktop app for adding the machine you are using without a command line.

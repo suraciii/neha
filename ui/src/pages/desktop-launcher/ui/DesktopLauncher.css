@@ -373,6 +373,35 @@
     line-height: 1.45;
   }
 
+  /* Direct access is the primary Local Space capability; web and relay
+     exposure is an optional fold beneath it. */
+  .desktop__remote-direct {
+    padding-bottom: var(--sp-3);
+    border-bottom: 1px solid var(--line-soft);
+  }
+
+  .desktop__remote-disclosure {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    width: 100%;
+    min-height: var(--h-ctl-md);
+    padding: var(--sp-1) 0;
+    border: 0;
+    background: none;
+    color: var(--ink-2);
+    font: inherit;
+    font-size: var(--text-md);
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .desktop__remote-disclosure .icon {
+    color: var(--ink-4);
+  }
+
   .desktop__origin-row {
     display: flex;
     align-items: center;
