@@ -101,6 +101,8 @@ fn command(home: &Path, args: &[&str], envs: &[(&str, &str)]) -> Command {
     command
         .args(args)
         .env("NEHA_HOME", home)
+        .env("XDG_CONFIG_HOME", home.join("xdg"))
+        .env("NEHA_CREDENTIAL", home.join("credential.json"))
         .env_remove("NEHA_LOG")
         .env_remove("NEHA_LOG_FORMAT")
         .env_remove("NEHA_ENV")
