@@ -1378,13 +1378,13 @@ pub fn automation_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: AUTOMATION_LIST.to_owned(),
-            description: "List the Automations you may manage for this Bot, with each item's next due time."
+            description: "List the Automations you may manage for this Bot, with each item's next due time. When present, an item's `next_due_text` is the exact local date, time, weekday, and zone to quote when you mention its next run; never compute a weekday yourself. When `space_paused: true`, say all Automations are paused."
                 .to_owned(),
             parameters: json!({"type": "object", "properties": {}, "additionalProperties": false}),
         },
         ToolSpec {
             name: AUTOMATION_UPDATE.to_owned(),
-            description: "Change an Automation's name, trigger, prompt, or paused state. Only its creator or the Bot owner may. Call only when the User explicitly asks this turn to change an existing Automation."
+            description: "Change an Automation's name, trigger, prompt, or paused state. Only its creator or the Bot owner may. Call only when the User explicitly asks this turn to change an existing Automation. Result has `message`; confirm the change from it, keeping its date, time, weekday, and zone exact and never computing them yourself."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -1401,7 +1401,7 @@ pub fn automation_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: AUTOMATION_PAUSE.to_owned(),
-            description: "Pause an Automation without deleting it. Only its creator or the Bot owner may. Call only when the User explicitly asks this turn to stop an existing Automation."
+            description: "Pause an Automation without deleting it. Only its creator or the Bot owner may. Call only when the User explicitly asks this turn to stop an existing Automation. Result has `message`; use it when confirming the pause."
                 .to_owned(),
             parameters: json!({"type": "object", "properties": {"work": work}, "required": ["work"], "additionalProperties": false}),
         },
@@ -5733,7 +5733,32 @@ mod tests {
                 "{name} states its call boundary: {description}"
             );
         }
-        assert!(find(AUTOMATION_LIST).description.contains("next due time"));
+        let list = find(AUTOMATION_LIST);
+        for phrase in [
+            "next due time",
+            "`next_due_text`",
+            "exact local date, time, weekday, and zone",
+            "never compute a weekday yourself",
+            "space_paused: true",
+        ] {
+            assert!(
+                list.description.contains(phrase),
+                "automation_list states {phrase:?}: {}",
+                list.description
+            );
+        }
+        for name in [AUTOMATION_UPDATE, AUTOMATION_PAUSE] {
+            let description = &find(name).description;
+            assert!(
+                description.contains("Result has `message`"),
+                "{name} states the confirmation field: {description}"
+            );
+        }
+        assert!(
+            find(AUTOMATION_UPDATE)
+                .description
+                .contains("never computing them yourself")
+        );
         assert!(
             find(AUTOMATION_RUN)
                 .description
