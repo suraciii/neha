@@ -146,6 +146,44 @@ describe("PluginConnection OAuth client form", () => {
     );
   });
 
+  it("edits the resource indicator as a checkbox saved with the client", async () => {
+    const { view, onOAuthClientSet } = renderConnection({
+      servers: [
+        {
+          ...server,
+          oauth_client: {
+            client_id: "existing-client",
+            has_secret: false,
+            auth_method: "none",
+            send_resource: true,
+            source: "space",
+          },
+        },
+      ],
+    });
+    await openOAuth(view);
+    // The saved form uses a Checkbox, not an instant-apply Switch.
+    expect(view.queryByRole("switch")).toBeNull();
+    const indicator = view.getByRole("checkbox", {
+      name: "Send resource indicator",
+    }) as HTMLInputElement;
+    expect(indicator.checked).toBe(true);
+
+    flush(() => fireEvent.click(indicator));
+    expect(indicator.checked).toBe(false);
+
+    flush(() => fireEvent.click(button(view, "Save client")));
+    await waitFor(() => expect(onOAuthClientSet).toHaveBeenCalled());
+    expect(onOAuthClientSet.mock.calls[0]).toEqual([
+      "s1",
+      "existing-client",
+      null,
+      null,
+      "none",
+      false,
+    ]);
+  });
+
   it("shows the missing-secret prompt when a prefilled confidential form is submitted", async () => {
     const { view, onOAuthClientSet } = renderConnection({
       servers: [

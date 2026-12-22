@@ -51,9 +51,9 @@ import type {
   User,
 } from "@/shared/api";
 import { computerComputeSupported, consoleUrl, isLocalDeployment, isSoloLocal } from "@/shared/api";
-import { type MessageKey, t } from "@/shared/i18n";
+import { t } from "@/shared/i18n";
 import type { WriteOutcome } from "@/shared/lib/errors";
-import { knownLabs, LAB_COPY, type LabCopyEntry } from "@/shared/lib/flags";
+import type { LabCopyEntry } from "@/shared/lib/flags";
 import type { UsageKind } from "@/shared/lib/usage";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
@@ -66,7 +66,13 @@ import type {
   ProviderConnectInput,
   ProviderPreviewInput,
 } from "@/widgets/provider-connect";
-import { effectiveSettingsSection, type SettingsSection } from "../model/route";
+import {
+  canonicalSettingsSection,
+  effectiveSettingsSection,
+  SETTINGS_NAV_GOVERNANCE,
+  SETTINGS_NAV_MAIN,
+  type SettingsSection,
+} from "../model/route";
 import type {
   AdminComputer,
   DesktopCapability,
@@ -78,21 +84,17 @@ import {
   pushSettingsSubpage,
   recordedSettingsSubpage,
 } from "../model/subpageHistory";
+import ComputersWorkbench from "./ComputersWorkbench";
 import ModelWorkbench, { personalModelsAvailable } from "./ModelWorkbench";
 import ApprovalsSection from "./settings/ApprovalsSection";
 import ChannelsSection from "./settings/ChannelsSection";
-import ComputersSection from "./settings/ComputersSection";
 import type { DevicePushSettingController } from "./settings/DevicePushSetting";
 import type { LabsFlagsStatus } from "./settings/LabsGroup";
 import MembersSection from "./settings/MembersSection";
-import NotificationsSection from "./settings/NotificationsSection";
 import PreferencesSection from "./settings/PreferencesSection";
 import type { SectionNote } from "./settings/SectionProps";
-import SpaceComputersSection from "./settings/SpaceComputersSection";
-import SpaceLabsSection from "./settings/SpaceLabsSection";
-import SpaceUsageSection from "./settings/SpaceUsageSection";
 import { createSettingsSectionState, disarmSettingsConfirmations } from "./settings/sectionState";
-import UsageSection from "./settings/UsageSection";
+import UsageWorkbench from "./UsageWorkbench";
 import "./SettingsDialog.css";
 
 // The glyph each section's row shows.
@@ -109,57 +111,8 @@ const SECTION_ICON: Record<SettingsSection, IconName> = {
   vault: "lock",
   members: "users",
   notifications: "bell",
-  channels: "qr",
-  account: "shield",
-};
-
-// Personal settings come first: every User can act on them. Space governance
-// follows, keeping personal usage and personal models distinct from Space controls.
-type SettingsGroup = "personal" | "space";
-
-const SETTINGS_GROUPS: { group: SettingsGroup; sections: SettingsSection[] }[] = [
-  {
-    group: "personal",
-    sections: [
-      "preferences",
-      "notifications",
-      "channels",
-      "computers",
-      "vault",
-      "approvals",
-      "usage",
-      "account",
-    ],
-  },
-  {
-    group: "space",
-    // General is gone: its Space name and member governance live in Members,
-    // its model policies in Models, and its Automations pause on the
-    // Automations page.
-    sections: ["members", "models", "space-computers", "space-usage", "space-labs"],
-  },
-];
-
-// A personal Local Space does not split settings into personal and Space
-// groups: it is one person's Space, so the list is flat and starts with what
-// that person changes most. Models follow Preferences because connecting a
-// Provider is the next step after starting the desktop app.
-const SOLO_LOCAL_SECTIONS: SettingsSection[] = [
-  "preferences",
-  "models",
-  "computers",
-  "approvals",
-  "channels",
-  "vault",
-  "notifications",
-  "usage",
-  "account",
-];
-
-// What each group is called in the User's words.
-const GROUP_LABEL: Record<SettingsGroup, MessageKey> = {
-  space: "settings.group.space",
-  personal: "settings.group.personal",
+  channels: "message",
+  account: "key",
 };
 
 export interface SettingsDialogState {
@@ -533,6 +486,8 @@ export interface SettingsDialogProps {
   notificationMuted?: (scope: NotificationScope) => boolean;
   notificationBusy?: (scope: NotificationScope) => boolean;
   onNotificationMute?: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
+  /** Whether this Deployment exposes WeChat or Telegram, so the three discovery entries appear. */
+  channelsEnabled?: boolean;
   boards?: BoardView[];
   groups?: Group[];
 }
@@ -606,7 +561,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // Every section that owns an action declares it through the same head
   // protocol instead of portaling a control into the dialog header.
   const [usageHead, setUsageHead] = createSignal<SettingsSectionHead | null>(null);
-  const [spaceUsageHead, setSpaceUsageHead] = createSignal<SettingsSectionHead | null>(null);
   const [modelsHead, setModelsHead] = createSignal<SettingsSectionHead | null>(null);
   const [channelsHead, setChannelsHead] = createSignal<SettingsSectionHead | null>(null);
   const [accountHead, setAccountHead] = createSignal<SettingsSectionHead | null>(null);
@@ -650,8 +604,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     if (section === "account") {
       return soloLocal() ? t("settings.accountDevices") : t("settings.accountAndSecurity");
     }
-    if (section === "computers" && soloLocal()) return t("settings.solo.computers");
-    if (section === "usage" && soloLocal()) return t("settings.solo.usage");
     if (section === "members" && managesInvitations()) return t("settings.membersAndInvitations");
     return t(`settings.section.${section}`);
   }
@@ -667,10 +619,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
         return managesInvitations() ? invitationHead() : null;
       case "usage":
         return usageHead();
-      case "space-usage":
-        return spaceUsageHead();
       case "models":
-      case "personal-models":
         return modelsHead();
       case "channels":
         return channelsHead();
@@ -812,7 +761,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   const multiMember = () => memberCount() > 1;
   // The one derived state for every personal-Local subtraction in this dialog.
   // A historical Local Space with more Members, and every Hosted Deployment,
-  // keep their collaboration sections and dual grouping.
+  // keep their collaboration sections.
   const soloLocal = () => props.soloLocal ?? isSoloLocal(props.state.deployment, memberCount());
   const allowPersonal = () => props.state.allowPersonalProviders ?? true;
 
@@ -828,50 +777,27 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   };
 
   const showMembers = () => !soloLocal();
-  const visibleSpaceLabs = () =>
-    knownLabs(
-      (props.state.labs ?? []).filter((lab) => lab.scope === "space"),
-      props.state.labCopy ?? LAB_COPY,
-    );
 
   const reads = (section: SettingsSection) => {
-    // The Personal Models anchor resolves to Models on the Personal scope so a
-    // deep link never strands a User.
-    if (section === "personal-models") return true;
     // Only a Local Deployment manages its Account here; a Hosted one manages it
     // in the Console.
     if (section === "account") return localDeployment();
-    if (!SETTINGS_GROUPS.some(({ sections }) => sections.includes(section))) return false;
-    if (section === "members") return showMembers();
-    if (section === "space-computers") {
-      return !soloLocal() && administers() && hasSpaceComputers();
+    if (!SETTINGS_NAV_MAIN.includes(section) && !SETTINGS_NAV_GOVERNANCE.includes(section)) {
+      return false;
     }
-    if (section === "space-usage") return !soloLocal() && administers() && multiMember();
-    if (section === "space-labs") return !soloLocal() && visibleSpaceLabs().length > 0;
+    if (section === "members") return showMembers();
     return true;
   };
 
-  const orderedSections = () =>
-    soloLocal() ? SOLO_LOCAL_SECTIONS : SETTINGS_GROUPS.flatMap(({ sections }) => sections);
+  const orderedSections = () => [...SETTINGS_NAV_MAIN, ...SETTINGS_NAV_GOVERNANCE];
 
-  // The same sections under the group that names their context. A group whose
-  // only rows this User may not read draws no heading. A personal Local Space
-  // renders one untitled group.
+  // Two untitled rows groups: the everyday destinations lead, then governance
+  // and account under the nav's separator. A group with no readable row draws
+  // nothing. A personal Local Space simply has fewer rows in the same places.
   const groups = () =>
-    soloLocal()
-      ? [
-          {
-            group: null,
-            entries: SOLO_LOCAL_SECTIONS.filter(reads).map((section) => ({
-              section,
-              icon: SECTION_ICON[section],
-            })),
-          },
-        ]
-      : SETTINGS_GROUPS.map(({ group, sections: ids }) => ({
-          group,
-          entries: ids.filter(reads).map((section) => ({ section, icon: SECTION_ICON[section] })),
-        })).filter(({ entries }) => entries.length > 0);
+    [SETTINGS_NAV_MAIN, SETTINGS_NAV_GOVERNANCE]
+      .map((ids) => ids.filter(reads).map((section) => ({ section, icon: SECTION_ICON[section] })))
+      .filter((entries) => entries.length > 0);
 
   // The first section this User may read, which is where the pane starts and
   // where a section this build or this role no longer shows falls back to.
@@ -881,10 +807,36 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // first section, which is where its list starts. A section this User may not
   // read — a remembered Space Computers or Invitations choice after a role
   // change, or a step an older client wrote — falls back to that first section
-  // rather than leaving the pane empty.
+  // rather than leaving the pane empty. A legacy name lands on the row that
+  // absorbed it, while the Workbench and Preferences read the direct address
+  // below for their initial scope and in-page anchor.
   const shown = (): SettingsSection => {
-    const chosen = effectiveSettingsSection(props.section, soloLocal());
-    return chosen !== null && reads(chosen) ? chosen : firstVisible();
+    const addressed = effectiveSettingsSection(props.section, soloLocal());
+    const resolved = addressed === null ? null : canonicalSettingsSection(addressed);
+    return resolved !== null && reads(resolved) ? resolved : firstVisible();
+  };
+  // The direct address before it resolves to a navigation row.
+  const addressedSection = (): SettingsSection | null =>
+    effectiveSettingsSection(props.section, soloLocal());
+  // A legacy Space address still selects the Space scope of its unified page
+  // when this reader may see that scope; otherwise the Workbench starts on
+  // the personal one and offers no switch.
+  const initialComputerScope = (): "space" | "personal" | undefined => {
+    if (addressedSection() !== "space-computers") return undefined;
+    return !soloLocal() && administers() && hasSpaceComputers() ? "space" : undefined;
+  };
+  const initialUsageScope = (): "space" | "personal" | undefined => {
+    if (addressedSection() !== "space-usage") return undefined;
+    return !soloLocal() && administers() && multiMember() ? "space" : undefined;
+  };
+  // The Preferences group a legacy address names: Notifications, or the
+  // Experimental features group (the merged Labs group in a personal Local
+  // Space). The URL stays as addressed; only the scroll target changes.
+  const preferencesAnchor = (): "notifications" | "space-labs" | "labs" | null => {
+    if (shown() !== "preferences") return null;
+    if (props.section === "notifications") return "notifications";
+    if (props.section === "space-labs") return soloLocal() ? "labs" : "space-labs";
+    return null;
   };
   // A role change can replace the visible pane without going through a row's
   // Back or selection. Disarm whatever confirmation that pane held, while
@@ -897,16 +849,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     () => disarmSettingsConfirmations(sections),
   );
   // The section the list marks as the one open. A narrow viewport starts on the
-  // list, where no section is open yet. The legacy Personal Models anchor is
-  // the Models row, opened on its Personal scope.
+  // list, where no section is open yet.
   const active = (): SettingsSection | null =>
-    props.section === null
-      ? props.mobile
-        ? null
-        : firstVisible()
-      : shown() === "personal-models"
-        ? "models"
-        : shown();
+    props.section === null ? (props.mobile ? null : firstVisible()) : shown();
 
   // The note above the panes belongs to the section that wrote it. Changing
   // sections drops it, so a save from one section never reads as another's.
@@ -1056,43 +1001,33 @@ export default function SettingsDialog(props: SettingsDialogProps) {
         <Show when={!props.mobile || props.section === null}>
           <nav class="settings__nav" aria-label={t("settings.sections")} onKeyDown={onNavKeyDown}>
             <For each={groups()}>
-              {(group) => {
-                const groupId = group.group === null ? undefined : `settings-group-${group.group}`;
-                return (
-                  <section class="settings__group" aria-labelledby={groupId}>
-                    <Show when={group.group}>
-                      {(kind) => (
-                        <p class="settings__group-title" id={`settings-group-${kind()}`}>
-                          {t(GROUP_LABEL[kind()])}
-                        </p>
-                      )}
-                    </Show>
-                    <For each={group.entries}>
-                      {(entry) => (
-                        <button
-                          class={`settings__item${active() === entry.section ? " is-active" : ""}`}
-                          type="button"
-                          data-section={entry.section}
-                          aria-current={active() === entry.section ? "page" : undefined}
-                          onClick={() => openSection(entry.section)}
-                        >
-                          <Icon name={entry.icon} size="sm" />
-                          <span class="settings__item-name">{titleOf(entry.section)}</span>
-                          <Show when={props.mobile}>
-                            <Icon name="chevron-right" size="sm" />
-                          </Show>
-                        </button>
-                      )}
-                    </For>
-                  </section>
-                );
-              }}
+              {(entries) => (
+                <div class="settings__group">
+                  <For each={entries}>
+                    {(entry) => (
+                      <button
+                        class={`settings__item${active() === entry.section ? " is-active" : ""}`}
+                        type="button"
+                        data-section={entry.section}
+                        aria-current={active() === entry.section ? "page" : undefined}
+                        onClick={() => openSection(entry.section)}
+                      >
+                        <Icon name={entry.icon} size="sm" />
+                        <span class="settings__item-name">{titleOf(entry.section)}</span>
+                        <Show when={props.mobile}>
+                          <Icon name="chevron-right" size="sm" />
+                        </Show>
+                      </button>
+                    )}
+                  </For>
+                </div>
+              )}
             </For>
             <Show when={consoleAccountUrl()}>
               {(url) => (
                 <div class="settings__nav-foot">
                   <a class="settings__nav-link" href={url()}>
-                    <Icon name="shield" size="sm" />
+                    <Icon name="key" size="sm" />
                     <span class="settings__item-name">{t("settings.account.console")}</span>
                   </a>
                 </div>
@@ -1122,6 +1057,19 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               labCopy={props.state.labCopy}
               onSetLab={props.actions.onSetLab}
               onRetryFlags={props.actions.onRetryFlags}
+              armedDisable={sections.labs.armedDisable}
+              setArmedDisable={sections.labs.setArmedDisable}
+              focusAnchor={preferencesAnchor()}
+              notificationsState={sections.notifications}
+              spaceMuted={props.state.spaceMuted}
+              onSpaceMuted={props.actions.onSpaceMuted}
+              devicePush={props.devicePush}
+              bots={props.state.bots}
+              boards={props.boards}
+              groups={props.groups}
+              notificationMuted={props.notificationMuted}
+              notificationBusy={props.notificationBusy}
+              onNotificationMute={props.onNotificationMute}
               spaceName={props.state.deployment?.space_name ?? null}
               spaceNameDraft={sections.members.spaceNameDraft}
               onSpaceNameDraft={sections.members.setSpaceNameDraft}
@@ -1164,39 +1112,67 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               onRemoveRules={props.actions.onRemoveRules}
             />
 
-            <UsageSection
-              shown={shown() === "usage"}
-              onHead={setUsageHead}
-              soloLocal={soloLocal()}
-              period={props.state.usagePeriod ?? "month"}
-              kind={props.state.myUsageKind ?? "all"}
-              summary={props.state.myUsage ?? null}
-              status={props.state.myUsageStatus ?? "idle"}
-              admin={props.state.account.is_admin}
-              onOpenPersonalModels={
-                personalModelsAvailable(props.state.providers, allowPersonal(), memberCount())
-                  ? () => openSection("personal-models")
-                  : undefined
-              }
-              computeSupported={computerComputeSupported(props.state.computersCapability)}
-              isLocalDeployment={localDeployment()}
-              onPeriod={async (period) => {
-                await props.actions.onRefreshMyUsage?.(period);
-              }}
-              onKind={async (kind) => {
-                await props.actions.onRefreshMyUsage?.(props.state.usagePeriod, kind);
-              }}
-              onRefresh={async () => {
-                await props.actions.onRefreshMyUsage?.();
-              }}
-            />
+            <Show when={shown() === "usage"}>
+              <UsageWorkbench
+                shown
+                onHead={setUsageHead}
+                initialScope={initialUsageScope()}
+                soloLocal={soloLocal()}
+                administers={administers()}
+                multiMember={multiMember()}
+                account={props.state.account}
+                computeSupported={computerComputeSupported(props.state.computersCapability)}
+                isLocalDeployment={localDeployment()}
+                busy={props.state.busy}
+                usagePeriod={props.state.usagePeriod ?? "month"}
+                myUsageKind={props.state.myUsageKind ?? "all"}
+                myUsage={props.state.myUsage ?? null}
+                myUsageStatus={props.state.myUsageStatus ?? "idle"}
+                onRefreshMyUsage={async (period, kind) => {
+                  // Forward only the arguments the caller named, so a plain
+                  // retry keeps using the current period and the action's own
+                  // spy-visible call shape stays one call per choice.
+                  if (period === undefined && kind === undefined) {
+                    await props.actions.onRefreshMyUsage?.();
+                  } else if (kind === undefined) {
+                    await props.actions.onRefreshMyUsage?.(period);
+                  } else {
+                    await props.actions.onRefreshMyUsage?.(period, kind);
+                  }
+                }}
+                onOpenPersonalModels={
+                  personalModelsAvailable(props.state.providers, allowPersonal(), memberCount())
+                    ? () => openSection("personal-models")
+                    : undefined
+                }
+                spaceUsagePeriod={props.state.spaceUsagePeriod ?? "month"}
+                spaceUsage={props.state.spaceUsage ?? null}
+                spaceUsageStatus={props.state.spaceUsageStatus ?? "idle"}
+                spaceQuota={props.state.spaceQuota ?? null}
+                spaceQuotaStatus={props.state.spaceQuotaStatus ?? "idle"}
+                onRefreshSpaceUsage={async (period) => {
+                  if (period === undefined) await props.actions.onRefreshSpaceUsage?.();
+                  else await props.actions.onRefreshSpaceUsage?.(period);
+                }}
+                onRefreshSpaceQuota={async () => {
+                  await props.actions.onRefreshSpaceQuota?.();
+                }}
+                onSetSpaceQuotaDefault={async (limit) =>
+                  (await props.actions.onSetSpaceQuotaDefault?.(limit)) ?? false
+                }
+                onSetSpaceQuotaMember={async (userId, mode, limit) =>
+                  (await props.actions.onSetSpaceQuotaMember?.(userId, mode, limit)) ?? false
+                }
+                onOpenModels={() => openSection("models")}
+              />
+            </Show>
 
-            <Show when={shown() === "models" || shown() === "personal-models"}>
+            <Show when={shown() === "models"}>
               <ModelWorkbench
                 onHead={setModelsHead}
                 allowPersonalProviders={allowPersonal()}
                 memberCount={memberCount()}
-                initialScope={shown() === "personal-models" ? "personal" : undefined}
+                initialScope={addressedSection() === "personal-models" ? "personal" : undefined}
                 lastProviderDefault={props.state.lastProviderDefault}
                 failure={props.state.error}
                 state={sections.models}
@@ -1236,127 +1212,66 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               />
             </Show>
 
-            <SpaceUsageSection
-              shown={shown() === "space-usage" && administers()}
-              onHead={setSpaceUsageHead}
-              account={props.state.account}
-              period={props.state.spaceUsagePeriod ?? "month"}
-              summary={props.state.spaceUsage ?? null}
-              summaryStatus={props.state.spaceUsageStatus ?? "idle"}
-              quota={props.state.spaceQuota ?? null}
-              quotaStatus={props.state.spaceQuotaStatus ?? "idle"}
-              computeSupported={computerComputeSupported(props.state.computersCapability)}
-              isLocalDeployment={localDeployment()}
-              busy={props.state.busy}
-              onPeriod={async (period) => {
-                await props.actions.onRefreshSpaceUsage?.(period);
-              }}
-              onRefresh={async () => {
-                await Promise.all([
-                  props.actions.onRefreshSpaceUsage?.(),
-                  props.actions.onRefreshSpaceQuota?.(),
-                ]);
-              }}
-              onSetDefaultLimit={async (limit) =>
-                (await props.actions.onSetSpaceQuotaDefault?.(limit)) ?? false
-              }
-              onSetMemberLimit={async (userId, mode, limit) =>
-                (await props.actions.onSetSpaceQuotaMember?.(userId, mode, limit)) ?? false
-              }
-              onOpenModels={() => openSection("models")}
-            />
-
-            <ComputersSection
-              state={sections.computers}
-              shown={shown() === "computers"}
-              soloLocal={soloLocal()}
-              localAppControlEnabled={
-                props.state.labs?.some((lab) => lab.key === "local_app_control" && lab.enabled) ??
-                false
-              }
-              account={props.state.account}
-              mobile={props.mobile}
-              onHead={setComputersHead}
-              spaceName={props.state.deployment?.space_name ?? null}
-              computers={props.state.computers}
-              bots={props.state.bots}
-              computersCapability={props.state.computersCapability}
-              isLocalDeployment={localDeployment()}
-              publicHostsOnly={publicSshOnly()}
-              status={props.state.computersStatus}
-              onRefresh={props.actions.onRefreshComputers}
-              busy={props.state.busy}
-              onCreate={props.actions.onCreate}
-              onRename={props.actions.onRename}
-              onOpenDesktop={openDesktopFromSubpage}
-              onWake={props.actions.onWake}
-              onStop={props.actions.onStop}
-              onDelete={props.actions.onDelete}
-              onShare={props.actions.onShare}
-              onReset={props.actions.onReset}
-              onSetExecutionPolicy={props.actions.onSetExecutionPolicy}
-              onSetWorkspace={props.actions.onSetWorkspace}
-              onGetMcpConfig={props.actions.onGetMcpConfig}
-              onSetMcpConfig={props.actions.onSetMcpConfig}
-              onSetScreenGeometry={props.actions.onSetScreenGeometry}
-              onRequestPermission={props.actions.onRequestPermission}
-              onRunningProcesses={props.actions.onRunningProcesses}
-              onWatchProcessChanges={props.actions.onWatchProcessChanges}
-              onAdd={props.actions.onAdd}
-              onRevoke={props.actions.onRevoke}
-              onGrantBot={props.actions.onGrantBot}
-              onRevokeBotGrant={props.actions.onRevokeBotGrant}
-              onProbeSsh={props.actions.onProbeSsh}
-              onCreateSsh={props.actions.onCreateSsh}
-              onUpdateSsh={props.actions.onUpdateSsh}
-              onCreatePairToken={props.actions.onCreatePairToken}
-              onStartSshUpgrade={props.actions.onStartSshUpgrade}
-              onSshUpgradeStatus={props.actions.onSshUpgradeStatus}
-              onNote={noteFor("computers")}
-            />
-
-            <Show when={shown() === "space-computers" && administers() && hasSpaceComputers()}>
-              <SpaceComputersSection
-                state={sections.spaceComputers}
-                capability={props.state.computersCapability}
-                isLocalDeployment={localDeployment()}
+            <Show when={shown() === "computers"}>
+              <ComputersWorkbench
+                state={sections.computers}
+                shown
+                administers={administers()}
+                hasSpaceComputers={hasSpaceComputers()}
+                computersHead={computersHead()}
+                initialScope={initialComputerScope()}
+                spaceComputersState={sections.spaceComputers}
                 adminComputers={props.state.adminComputers}
-                status={props.state.adminComputersStatus}
-                onRefresh={props.actions.onRefreshAdminComputers}
-                busy={props.state.busy}
+                adminComputersStatus={props.state.adminComputersStatus}
+                onRefreshAdminComputers={props.actions.onRefreshAdminComputers}
                 onSetDesktopQuotas={props.actions.onSetDesktopQuotas}
                 onStopAdminComputer={props.actions.onStopAdminComputer}
-                onNote={noteFor("space-computers")}
+                soloLocal={soloLocal()}
+                localAppControlEnabled={
+                  props.state.labs?.some((lab) => lab.key === "local_app_control" && lab.enabled) ??
+                  false
+                }
+                account={props.state.account}
+                mobile={props.mobile}
+                onHead={setComputersHead}
+                spaceName={props.state.deployment?.space_name ?? null}
+                computers={props.state.computers}
+                bots={props.state.bots}
+                computersCapability={props.state.computersCapability}
+                isLocalDeployment={localDeployment()}
+                publicHostsOnly={publicSshOnly()}
+                status={props.state.computersStatus}
+                onRefresh={props.actions.onRefreshComputers}
+                busy={props.state.busy}
+                onCreate={props.actions.onCreate}
+                onRename={props.actions.onRename}
+                onOpenDesktop={openDesktopFromSubpage}
+                onWake={props.actions.onWake}
+                onStop={props.actions.onStop}
+                onDelete={props.actions.onDelete}
+                onShare={props.actions.onShare}
+                onReset={props.actions.onReset}
+                onSetExecutionPolicy={props.actions.onSetExecutionPolicy}
+                onSetWorkspace={props.actions.onSetWorkspace}
+                onGetMcpConfig={props.actions.onGetMcpConfig}
+                onSetMcpConfig={props.actions.onSetMcpConfig}
+                onSetScreenGeometry={props.actions.onSetScreenGeometry}
+                onRequestPermission={props.actions.onRequestPermission}
+                onRunningProcesses={props.actions.onRunningProcesses}
+                onWatchProcessChanges={props.actions.onWatchProcessChanges}
+                onAdd={props.actions.onAdd}
+                onRevoke={props.actions.onRevoke}
+                onGrantBot={props.actions.onGrantBot}
+                onRevokeBotGrant={props.actions.onRevokeBotGrant}
+                onProbeSsh={props.actions.onProbeSsh}
+                onCreateSsh={props.actions.onCreateSsh}
+                onUpdateSsh={props.actions.onUpdateSsh}
+                onCreatePairToken={props.actions.onCreatePairToken}
+                onStartSshUpgrade={props.actions.onStartSshUpgrade}
+                onSshUpgradeStatus={props.actions.onSshUpgradeStatus}
+                onNote={noteFor("computers")}
               />
             </Show>
-
-            <SpaceLabsSection
-              shown={shown() === "space-labs" && !soloLocal() && visibleSpaceLabs().length > 0}
-              labs={props.state.labs ?? []}
-              status={props.state.flagsStatus ?? "ready"}
-              busy={props.state.busy}
-              soloLocal={soloLocal()}
-              memberCount={memberCount()}
-              copyMap={props.state.labCopy}
-              armedDisable={sections.labs.armedDisable}
-              setArmedDisable={sections.labs.setArmedDisable}
-              onSetLab={props.actions.onSetLab}
-              onRetry={props.actions.onRetryFlags}
-            />
-
-            <NotificationsSection
-              state={sections.notifications}
-              shown={shown() === "notifications"}
-              spaceMuted={props.state.spaceMuted}
-              onSpaceMuted={props.actions.onSpaceMuted}
-              devicePush={props.devicePush}
-              bots={props.state.bots}
-              boards={props.boards}
-              groups={props.groups}
-              notificationMuted={props.notificationMuted}
-              notificationBusy={props.notificationBusy}
-              onNotificationMute={props.onNotificationMute}
-            />
 
             <ChannelsSection
               shown={shown() === "channels"}
@@ -1426,6 +1341,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               onSignOutEverywhere={props.actions.onSignOutEverywhere}
               onChangePassword={props.actions.onChangePassword}
               onNote={noteFor("account")}
+              onOpenChannels={props.channelsEnabled ? () => openSection("channels") : undefined}
             />
           </SettingsPane>
         </Show>

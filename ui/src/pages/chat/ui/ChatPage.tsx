@@ -151,6 +151,7 @@ export default function ChatPage(props: ChatPageProps) {
     onOpenModelsSettings,
     onOpenPersonalModelsSettings,
     onOpenApprovalsSettings,
+    onOpenChannels,
     onAutomations,
     onOpenComputers,
     peopleEvents,
@@ -778,6 +779,7 @@ export default function ChatPage(props: ChatPageProps) {
                 onOpenModelsSettings={onOpenModelsSettings}
                 onOpenPersonalModelsSettings={onOpenPersonalModelsSettings}
                 onOpenApprovalsSettings={onOpenApprovalsSettings}
+                onOpenChannels={onOpenChannels}
                 peopleEvents={peopleEvents()}
                 allowPersonalProviders={chat.spacePolicy.allowPersonalProviders ?? undefined}
                 onOpenAction={onOpenAction}

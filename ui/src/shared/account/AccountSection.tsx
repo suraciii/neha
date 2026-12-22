@@ -149,6 +149,8 @@ export default function AccountSection(props: {
   onEnterDeviceCode: () => void;
   // A shell request to open the Connect phone dialog when this pane is shown.
   autoOpenPhoneConnect?: boolean;
+  // Opens Settings → Channels instead of pairing the Neha phone app.
+  onOpenChannels?: () => void;
   // Settings owns one modal: the phone pairing becomes a pane subview there,
   // replacing the Account body and declaring its title and Back.
   onHead?: (head: AccountSectionHead | null) => void;
@@ -1053,6 +1055,7 @@ export default function AccountSection(props: {
               }
             : undefined
         }
+        onOpenChannels={props.onOpenChannels}
       />
       <TerminalLoginSection onEnter={props.onEnterDeviceCode} />
       <Show when={canExportLocalData()}>
@@ -1651,6 +1654,7 @@ export default function AccountSection(props: {
           onOpenChange={(open) => {
             if (!open) closePhone();
           }}
+          onOpenChannels={props.onOpenChannels}
         />
       </Show>
     </Show>

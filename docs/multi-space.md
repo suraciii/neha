@@ -141,9 +141,9 @@ sign-in offers link invitations only; its Console shows no received-invitation
 inbox or email-verification prompt, and omits **Invitations** when it also has
 no link form. The old `/admin`, `/your-spaces`, and `/account` addresses
 redirect to these pages. Space Settings on Hosted keeps Space administration
-and links to **Account & security** instead of repeating the forms; a Local
-Deployment has no Console and keeps the account panel inside Settings →
-Personal.
+and links to the Console's **Account & security** at the bottom instead of
+repeating the forms; a Local Deployment has no Console and keeps the account
+panel inside **Settings → Account & security**.
 
 **Create Space** asks for a name and, optionally, the address:
 
@@ -153,9 +153,9 @@ Personal.
 - a name with only non-ASCII characters gets a generated address.
 
 Each Space card offers **Open** for the Space view and **Space settings** for
-that Space's settings. Renaming happens in the Space's Settings → Space →
-General, or with `neha space rename`; it changes the name the list shows, not
-the address.
+that Space's settings. Renaming happens in the Space's **Settings → Members**,
+or in **Settings → Preferences** for a single-person Local Space, or with
+`neha space rename`; it changes the name the list shows, not the address.
 
 **Received invitations** on the Console's **Invitations** page
 (`/console/invitations`) are the Space invitations addressed to the signed-in
@@ -646,8 +646,9 @@ Account invitation does not make its holder an Operator.
 ## Space invitations
 
 A Space Owner or Admin may invite another Account to a Space from the Space's
-Settings → Space → Members & invitations, or with `neha invitation create` for
-the selected Space. A Space invitation is a link at `/space-invite#<token>` or,
+**Settings → Members** when that section is available, or with
+`neha invitation create` for the selected Space.
+A Space invitation is a link at `/space-invite#<token>` or,
 on a Hosted Deployment that sends email or offers external sign-in, a direct
 invitation naming one Account by email. Both last seven days. A Local
 Deployment, and a Hosted Deployment that sends no email and offers no external
@@ -747,11 +748,12 @@ Plugin blobs, and a trailing manifest that records each entry's SHA-256 and
 size. Export validates every referenced blob, and import rejects a truncated,
 tampered, reordered, or path-escaping archive before it is visible.
 
-On a Local deployment, export from the desktop app's Local Settings under
-**Devices & security** (a multi-member Local Space calls it **Account &
-security**) with the quiet **Export local data** button. The desktop app asks
-where to save the archive, proposes `neha-space-export.tar.gz`, streams the
-Space's own export route into a temporary file, and reports the chosen path. A
+On a Local deployment, export from the desktop app under **Settings → Account & security**,
+titled **Devices & security** in a personal Local Space or **Account & security**
+in a multi-member Local Space, with the quiet **Export local data** button. The
+desktop app asks where to save the archive, proposes
+`neha-space-export.tar.gz`, streams the Space's own export route into a temporary
+file, and reports the chosen path. A
 browser or a Hosted Space shows no such button. From the CLI, export a running
 Space online over HTTP or a stopped Local Space offline from disk:
 

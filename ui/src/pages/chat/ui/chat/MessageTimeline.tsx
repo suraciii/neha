@@ -38,6 +38,7 @@ import {
 } from "@/shared/lib/chat";
 import { isSoloOwnerGroup } from "@/shared/lib/domain";
 import { failureCodeOf, failureKey, quotaFailureKey, quotaFailureOf } from "@/shared/lib/errors";
+import { channelsEnabled } from "@/shared/lib/flags";
 import { dayLabel, isToday, plainPreview, timeOfDay } from "@/shared/lib/format";
 import {
   type AudioPlaybackController,
@@ -165,6 +166,8 @@ type MessageTimelineProps = Pick<
   | "onOpenPlugins"
   | "onOpenModelsSettings"
   | "onOpenApprovalsSettings"
+  | "featureFlags"
+  | "onOpenChannels"
   | "vendors"
   | "providerBusy"
   | "error"
@@ -1439,6 +1442,25 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                       )}
                     </For>
                   </div>
+                </Show>
+                <Show
+                  when={
+                    props.conversationLoaded &&
+                    props.bot?.primary === true &&
+                    props.messages.length === 0 &&
+                    !props.group &&
+                    channelsEnabled(props.featureFlags ?? {}) &&
+                    props.onOpenChannels !== undefined
+                  }
+                >
+                  <Button
+                    variant="link"
+                    size="sm"
+                    class="chat__channels-link"
+                    onClick={() => props.onOpenChannels?.()}
+                  >
+                    {t("channels.openChat")}
+                  </Button>
                 </Show>
               </div>
             }

@@ -31,12 +31,12 @@ Neha currently ships the following personal experimental features (off by defaul
 - `voice_realtime` — 1:1 real-time voice conversations in Chat (voice dictation and read-aloud stay always available).
 - `local_app_control` — native desktop app inspection and control tools (`app_windows`, `app_observe`, `app_act`) on your paired Local Computer.
 
-When a build ships user-facing experimental features, Settings groups them by who they affect:
+When a build ships user-facing experimental features, **Settings → Preferences** groups them by who they affect:
 
-- **Personal experimental features** live at the bottom of **Settings → Preferences**. Each User toggles them for their own account.
-- **Space experimental features** live in **Settings → Space → Experimental features**. The Space Owner and Admins can toggle them for every Member in the Space; other Members see the current state read-only.
-- In a single-person Local Space, both scopes fold into **Settings → Preferences**.
-- When no experimental features are registered, the Settings section stays hidden.
+- **Personal experimental features** appear under **Experimental features** in **Settings → Preferences** when any are available. Each User toggles them for their own account.
+- On a multi-member or Hosted Space, **Space experimental features** follow the personal group at the bottom of the same page. The Space Owner and Admins can toggle them for every Member in the Space; other Members see the current state read-only.
+- In a single-person Local Space, both scopes fold into one **Experimental features** group in **Settings → Preferences**.
+- When no experimental features are registered, the experimental-feature groups stay hidden.
 - When an Operator locks a feature off with `force_off`, the toggle is disabled and states why.
 
 ## CLI management

@@ -435,7 +435,7 @@ describe("the mobile client", () => {
     await waitFor(() => expect(view.baseElement.querySelector(".screen")).toBeTruthy());
   });
 
-  it("restores the older Computers history as Personal Computers", async () => {
+  it("restores the older Computers history as Computers", async () => {
     history.replaceState(
       { chat: space.chat.id, view: "chats", settings: true, section: "computers", bot: null },
       "",
@@ -444,8 +444,8 @@ describe("the mobile client", () => {
     mobile();
     const view = renderApp();
 
-    await waitFor(() => expect(panelText(view, "Personal Computers")).toBeTruthy());
-    expect(element(view, ".dialog__title").textContent).toBe("Personal Computers");
+    await waitFor(() => expect(panelText(view, "Computers")).toBeTruthy());
+    expect(element(view, ".dialog__title").textContent).toBe("Computers");
     expect(history.state?.section).toBe("computers");
     expect(view.baseElement.querySelector('[name="pairing_code"]')).toBeNull();
     // Restoring the older entry adds no history step of its own.
@@ -482,7 +482,7 @@ describe("the mobile client", () => {
     const view = renderApp();
 
     await waitFor(() => expect(view.baseElement.querySelector(".admin-computers")).toBeTruthy());
-    expect(element(view, ".dialog__title").textContent).toBe("Space Computers");
+    expect(element(view, ".dialog__title").textContent).toBe("Computers");
     expect(history.state?.section).toBe("space-computers");
     expect(panelText(view, "Space Computers")).toContain("Hosted Computer limits");
     expect(view.baseElement.querySelector('[name="computer_name"]')).toBeNull();
@@ -840,8 +840,8 @@ describe("the mobile client", () => {
 
     openSettings(view);
     await waitFor(() => expect(element(view, ".settings__nav")).toBeTruthy());
-    flush(() => fireEvent.click(button(view, "Personal Computers")));
-    await waitFor(() => expect(panelText(view, "Personal Computers")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Computers")));
+    await waitFor(() => expect(panelText(view, "Computers")).toBeTruthy());
 
     // The page's Back leaves the section for the list of sections.
     flush(() => fireEvent.click(element(view, ".settings__back")));
@@ -971,7 +971,7 @@ describe("the mobile client", () => {
     await waitFor(() => expect(view.baseElement.querySelector(".app--detail")).toBeTruthy());
     openSettings(view);
     await waitFor(() => expect(element(view, ".settings__nav")).toBeTruthy());
-    flush(() => fireEvent.click(button(view, "Personal Computers")));
+    flush(() => fireEvent.click(button(view, "Computers")));
     await waitFor(() =>
       expect(view.baseElement.querySelector(".computers-add-trigger")).toBeTruthy(),
     );

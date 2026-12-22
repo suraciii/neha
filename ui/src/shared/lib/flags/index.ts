@@ -35,6 +35,16 @@ export function isFeatureEnabled(flags: Readonly<Record<string, boolean>>, key: 
 }
 
 /**
+ * Whether this Deployment exposes any external chat channel. The three
+ * discovery entries (Bot settings, the Primary Bot's empty Chat, and Connect
+ * phone) hide when both operator flags are off, and stay in one helper so they
+ * never drift apart.
+ */
+export function channelsEnabled(flags: Readonly<Record<string, boolean>>): boolean {
+  return isFeatureEnabled(flags, "channel_weixin") || isFeatureEnabled(flags, "channel_telegram");
+}
+
+/**
  * Pairs server-reported experimental features with localized client copy,
  * hiding any key that this client build does not know how to describe so raw
  * snake_case identifiers never surface in the Web UI.

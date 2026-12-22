@@ -1022,6 +1022,29 @@ describe("AccountSection Local loopback mode", () => {
     expect(onHead).toHaveBeenCalled();
     expect(view.queryByText(/Remote access is off/)).toBeNull();
   });
+
+  it("passes the Channels shortcut into the inline Connect phone subview", async () => {
+    vi.spyOn(api, "directPair").mockResolvedValue({
+      code: "neha-connect/1:AQDtSSjGKNHCxurpAziQWZVhKVknOlxj-TY2wUYUrIc30QE",
+      expires_in: 600,
+      pair_id: "pair-1",
+    });
+    vi.spyOn(api, "directPairState").mockResolvedValue({ state: "waiting", expires_in: 590 });
+    const onOpenChannels = vi.fn();
+    const view = renderSection(
+      { ...soloLocalDeployment, direct_access: true },
+      { onHead: vi.fn(), onOpenChannels },
+    );
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Connect phone/ })));
+    await settle();
+    expect(view.container.querySelector(".phone-connect-page")).toBeTruthy();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Chat on WeChat or Telegram" })));
+
+    expect(onOpenChannels).toHaveBeenCalledOnce();
+    expect(view.container.querySelector(".phone-connect-page")).toBeNull();
+    expect(view.getByRole("button", { name: /Connect phone/ })).toBeTruthy();
+  });
 });
 
 describe("AccountSection sign-out self-lockout guard", () => {

@@ -84,11 +84,12 @@ Anthropic Messages Providers are skipped.
 
 ### Override on this device
 
-Open **Settings → Models** or **Settings → Personal Models** and expand
-**Voice models (optional)**. Choose **Auto (recommended)** or one of the
-listed speech-to-text Models. The same fold has a **Speech synthesis Model**
-section for read-aloud, with its own Auto choice and override. Each section
-shows which Model Auto currently uses.
+Open **Settings → Models** and expand **Voice models (optional)**. When the
+**Models shown** control appears, the fold is available in both **Space** and
+**My models**. Choose **Auto (recommended)** or one of the listed
+speech-to-text Models. The same fold has a **Speech synthesis Model** section
+for read-aloud, with its own Auto choice and override. Each section shows
+which Model Auto currently uses.
 
 The override is stored in this browser or app profile on this device, like the
 language, theme, and time zone preferences. It does not change another device's
@@ -157,9 +158,9 @@ speech synthesis Model changes; the Message and its Record are untouched.
 
 ### Choose a speech synthesis Model
 
-The **Speech synthesis Model** section of **Settings → Models** and
-**Settings → Personal Models** lists OpenAI-compatible synthesis Models that
-serve `POST {base_url}/audio/speech`. Like speech-to-text, models are
+The **Speech synthesis Model** section under **Voice models (optional)** in
+**Settings → Models** lists OpenAI-compatible synthesis Models that serve
+`POST {base_url}/audio/speech`. Like speech-to-text, models are
 recognized by name (`tts`, `speech`, `cosyvoice`, `kokoro`, `fish-speech`,
 `speech-02`), and Anthropic Messages Providers never qualify.
 
@@ -279,7 +280,8 @@ ends in failure, the Dock keeps **Switch to keyboard** and **Hang up**, offers
 settings** when a speech Model is missing.
 
 Your choice of **Default voice conversation mode** is stored on this device
-under **Settings → Voice**. It does not change the Bot or the Space.
+under **Voice** in **Settings → Preferences**. It does not change the Bot or
+the Space.
 
 **Limits.** Voice conversation needs a same-origin WebSocket, a speech-to-text
 Model, and a speech synthesis Model. Without a speech-to-text Model the Dock

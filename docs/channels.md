@@ -39,7 +39,7 @@ A User connects only their own WeChat account. The connection belongs to that Us
 ### In the browser
 
 1. On the phone, open WeChat 8.0.70 or later, go to **我 → 设置 → 插件 → 微信ClawBot**, and enable it.
-2. Open **Settings → Personal → 消息通道** (the Channels section).
+2. Open **Settings → 消息通道** (the Channels section).
 3. Choose **连接微信** (Connect WeChat), then scan the QR code with the account you want to bind.
 4. Confirm the sign-in on the phone.
 
@@ -50,6 +50,8 @@ The section shows the connection when the phone confirms it. The QR code is vali
 A Space holds one WeChat connection per User. A new scan replaces the connection's token and keeps its target choice and sync mode. On a first connection, the channel follows the User's Primary Bot.
 
 The section then shows green **已连接**. Until the first WeChat message, it asks you to send `你好` in WeChat ClawBot, which starts the Chat and opens the 24-hour push window.
+
+You can also open **Settings → Channels** from the Primary Bot's detail page, its empty Chat, or **Settings → Account & security → Connect phone** (the entry is **Devices & security** in a personal Local Space). The detail page keeps a **Channels** (**消息通道**) row even before a connection exists; the empty Chat and phone flow show a **Chat on WeChat or Telegram** (**在微信或 Telegram 中对话**) link. These three entries appear only while `channel_weixin` or `channel_telegram` is enabled. The Hosted Console's Account page does not show the phone-flow link.
 
 ### From the CLI
 
