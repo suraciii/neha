@@ -622,6 +622,7 @@ mod tests {
 
         // A pairing saved before direct access has no target and still reads.
         let legacy: Config = serde_json::from_value(serde_json::json!({
+            "space_key": "https://space.example.com",
             "space_url": "https://space.example.com",
             "computer": "01890a5d-ac96-774b-bcce-b302099a8057",
             "token": "machine-token",
