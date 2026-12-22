@@ -3095,7 +3095,7 @@ mod tests {
             .expect("the Space is active");
 
         let runtime = hosting
-            .open_runtime_for(&space)
+            .open_runtime(&space.address)
             .await
             .expect("the Space opens");
         let user = {
@@ -3298,7 +3298,7 @@ mod tests {
         // Seed an active channel connection for one User, then reopen
         // once so the Space's Channels cache loads the connection.
         let runtime = hosting
-            .open_runtime_for(&space)
+            .open_runtime(&space.address)
             .await
             .expect("the Space opens");
         let user = {
@@ -3342,7 +3342,7 @@ mod tests {
         drop(runtime);
         hosting.stop_space_runtime(space.id).await;
         let dead = hosting
-            .open_runtime_for(&space)
+            .open_runtime(&space.address)
             .await
             .expect("the Space reopens");
         assert!(
@@ -3475,7 +3475,7 @@ mod tests {
             .expect("the Space is active");
 
         let runtime = hosting
-            .open_runtime_for(&space)
+            .open_runtime(&space.address)
             .await
             .expect("the Space opens");
         let user = {
