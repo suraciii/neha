@@ -255,16 +255,6 @@ final class SpaceStore {
         return directPreferences.edit().putString(KEY_DIRECT, json.append('}').toString()).commit();
     }
 
-    private String safeString(String key) {
-        try {
-            return preferences.getString(key, null);
-        } catch (ClassCastException ignored) {
-            // Another value may have occupied the key in an older or damaged
-            // install. Treat it as absent rather than crashing on launch.
-            return null;
-        }
-    }
-
     private void save(SpaceList list) {
         preferences.edit().putString(KEY_SPACES, list.toJson()).apply();
     }
