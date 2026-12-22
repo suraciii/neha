@@ -4730,7 +4730,7 @@ fn task_transitions(events: &[Event], task: Id) -> Vec<&Event> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_departing_member_releases_the_task_they_own_on_another_users_bot() {
+async fn a_departing_member_cancels_the_task_they_own_on_another_users_bot() {
     let (_dir, running, invite) = running().await;
     let (mut owner_socket, _owner) = admin(&running, &invite).await;
     let member = join(&running, &invite, "member", "pw").await;
@@ -4814,28 +4814,61 @@ async fn a_departing_member_releases_the_task_they_own_on_another_users_bot() {
         create_assigned_task(&mut owner_socket, group, bot, "the owner's task").await;
     wait_status(&mut owner_socket, owner_run, "running").await;
 
-    // The member leaves: their Task returns to the Board, with its child
+    // The member leaves: their claimed Task is canceled, with its child
     // stopped, while the owner's Task is untouched.
+    let impact = neha_space::test_support::server::departure_impact(&running, member_id).await;
+    assert_eq!(
+        impact.open_tasks_to_cancel,
+        Some(1),
+        "the claimed Task the Member owns in the Group they lose Post in is canceled: {impact:?}"
+    );
     let leaving = account_of(&running, &member_token).await;
     neha_space::test_support::server::remove_account(&running, &leaving, 1)
         .await
         .unwrap();
-    let released = wait_task_state(&mut owner_socket, member_task, "ready").await;
-    assert_eq!(released["active_run"], json!(null));
+    let canceled = wait_task_state(&mut owner_socket, member_task, "canceled").await;
+    assert_eq!(canceled["active_run"], json!(null));
     // The member's Runs are read from the record: the member no longer signs
     // in, and nobody else acts for them.
     let events = live_record(&running).await;
     let transitions = task_transitions(&events, member_task);
-    let release = transitions.last().expect("the Task was released");
-    assert_eq!(release.data["state"], json!("ready"));
+    let cancel = transitions.last().expect("the Task was canceled");
+    assert_eq!(cancel.data["state"], json!("canceled"));
+    assert_eq!(cancel.data["reason"], json!("owner left the Space"));
+    assert!(
+        transitions
+            .iter()
+            .all(|event| event.data["state"] != json!("ready")),
+        "the Task never becomes ready: {transitions:?}"
+    );
+    assert_eq!(
+        transitions
+            .iter()
+            .filter(|event| event.data["state"] == json!("canceled"))
+            .count(),
+        1,
+        "the membership commit does not cancel it a second time"
+    );
+    let cleared = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::TaskUpdated
+                && event.data["task"] == json!(member_task)
+                && event.data["clear_assignee"] == json!(true)
+        })
+        .expect("the canceled Task clears its assignee");
+    assert_eq!(
+        cleared.command, cancel.command,
+        "the clear and cancel are written by the stop transaction"
+    );
     let child_end = events
         .iter()
         .find(|event| event.kind == EventKind::RunFinished && event.data["run"] == json!(child))
         .expect("the child ended");
     assert_eq!(child_end.data["status"], json!("cancelled"));
     assert_eq!(
-        child_end.command, release.command,
-        "the child stops in the transaction that releases the Task"
+        child_end.command, cancel.command,
+        "the child stops in the transaction that cancels the Task"
     );
     let untouched = task_show(&mut owner_socket, owner_task).await;
     assert_eq!(
@@ -4848,6 +4881,94 @@ async fn a_departing_member_releases_the_task_they_own_on_another_users_bot() {
         "running",
         "another member's Run keeps working"
     );
+
+    member_socket.close(None).await.unwrap();
+    provider_task.abort();
+    owner_socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_departing_member_cancels_a_task_claimed_after_the_first_stop() {
+    let (_dir, running, invite) = running().await;
+    let (mut owner_socket, _owner) = admin(&running, &invite).await;
+    let member = join(&running, &invite, "member", "pw").await;
+    let member_id = id_of(&member["account"]["id"]);
+    let member_token = member["token"].as_str().unwrap().to_owned();
+    let mut member_socket = open_socket(&running, &member_token).await;
+    let (base, provider_task, _gates, _recorded) = gated_provider(vec![hold("working")]).await;
+    let (bot, _chat, _computer) = tool_bot(&mut owner_socket, base).await;
+    let group = shared_board(&running, &mut owner_socket, member_id, bot).await;
+
+    // Pause the departure after its first stop, while the Member is still
+    // recorded and therefore still holds Post in the Group.
+    let (started, release) = neha_space::test_support::server::pause_member_leave(member_id);
+    let running = std::sync::Arc::new(running);
+    let leaving = account_of(&running, &member_token).await;
+    let departing = std::sync::Arc::clone(&running);
+    let departure = tokio::spawn(async move {
+        neha_space::test_support::server::remove_account(&departing, &leaving, 1).await
+    });
+    tokio::time::timeout(Duration::from_secs(5), started.notified())
+        .await
+        .expect("the departure stopped the Member's Runs");
+
+    // The Board scheduler claims a new Task the Member owns in the container
+    // they will lose Post in before the final membership commit.
+    let created = command(
+        &mut member_socket,
+        Id::new(),
+        CommandCall::TaskCreate {
+            group,
+            text: "a late task".to_owned(),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let late_task = id_of(&created["task"]);
+    let late_run = wait_task_claimed(&mut member_socket, late_task).await;
+    wait_status(&mut member_socket, late_run, "running").await;
+    release.notify_one();
+    tokio::time::timeout(Duration::from_secs(10), departure)
+        .await
+        .expect("the departure finished")
+        .unwrap()
+        .unwrap();
+    let running = std::sync::Arc::try_unwrap(running).ok().unwrap();
+
+    let canceled = wait_task_state(&mut owner_socket, late_task, "canceled").await;
+    assert_eq!(canceled["active_run"], json!(null));
+    let events = live_record(&running).await;
+    let transitions = task_transitions(&events, late_task);
+    let states: Vec<Value> = transitions
+        .iter()
+        .map(|event| event.data["state"].clone())
+        .collect();
+    assert_eq!(
+        states,
+        vec![json!("claimed"), json!("canceled")],
+        "the late claim is canceled without becoming ready: {states:?}"
+    );
+    let cancel = transitions.last().expect("the late Task was canceled");
+    assert_eq!(cancel.data["reason"], json!("owner left the Space"));
+    let run_end = events
+        .iter()
+        .find(|event| event.kind == EventKind::RunFinished && event.data["run"] == json!(late_run))
+        .expect("the late Run ended");
+    assert_eq!(run_end.data["status"], json!("cancelled"));
+    assert_eq!(
+        run_end.command, cancel.command,
+        "the final stop cancels the late claim in one transaction"
+    );
+    let removed_seq = events
+        .iter()
+        .find(|event| event.kind == EventKind::UserRemoved)
+        .expect("the departure commits UserRemoved")
+        .seq;
+    assert!(cancel.seq < removed_seq, "cancel precedes UserRemoved");
+    assert!(run_end.seq < removed_seq, "Run stop precedes UserRemoved");
 
     member_socket.close(None).await.unwrap();
     provider_task.abort();

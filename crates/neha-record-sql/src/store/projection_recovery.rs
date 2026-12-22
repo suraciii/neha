@@ -5872,6 +5872,13 @@ async fn sqlite_resumable_rebuild_keeps_deleted_bot_workspace_tombstones() {
     let checkpoint = marker(&pool, "used_bot_workspace_dirs")
         .await
         .expect("the first batch writes the tombstone marker beside its cursor");
+    assert_eq!(
+        marker(&pool, "used_bot_workspace_dirs_complete_seq")
+            .await
+            .as_deref(),
+        Some("256"),
+        "the checkpoint also records the folder-map completeness watermark"
+    );
     assert!(
         checkpoint.contains("scout"),
         "the checkpoint keeps the deleted Bot's folder: {checkpoint}"
@@ -5903,6 +5910,12 @@ async fn sqlite_resumable_rebuild_keeps_deleted_bot_workspace_tombstones() {
         final_marker.contains("scout"),
         "the finalized marker keeps the deleted Bot's folder: {final_marker}"
     );
+    assert_eq!(
+        marker(&pool, "used_bot_workspace_dirs_complete_seq")
+            .await
+            .as_deref(),
+        Some(total_seq.as_i64().to_string().as_str())
+    );
     close_sqlite(record, projected).await;
 
     // A cold reopen after the rebuild keeps the tombstone as well.
@@ -5911,6 +5924,167 @@ async fn sqlite_resumable_rebuild_keeps_deleted_bot_workspace_tombstones() {
     let reopened = projected.shared_state().read().unwrap().clone();
     assert!(reopened.used_bot_workspace_dirs.contains("scout"));
     assert!(reopened.used_bot_workspace_dirs.contains("messenger"));
+    close_sqlite(record, projected).await;
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_stale_rebuild_checkpoint_restarts_from_events_not_stale_maps() {
+    let (directory, db, record, projected) = sqlite_fixture().await;
+    let owner = Id::new();
+    let first = Id::new();
+    let second = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let mut drafts = vec![
+        joined(owner, "Owner"),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({
+                "computer": first,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "/tmp/recovery-first",
+                "name": "First",
+                "sharing": "shared",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({
+                "computer": second,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "/tmp/recovery-second",
+                "name": "Second",
+                "sharing": "shared",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Scout",
+                "computer": second,
+                "chat": chat,
+                "workspace_dir": "Scout",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::BotMoved,
+            Author::User(owner),
+            json!({"bot": bot, "from": second, "to": first}),
+        ),
+        EventDraft::new(
+            EventKind::BotMoved,
+            Author::User(owner),
+            json!({"bot": bot, "from": first, "to": second}),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat": chat, "owner": owner, "bot": bot}),
+        ),
+    ];
+    for index in 0..270 {
+        drafts.push(EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({
+                "message": Id::new(),
+                "chat": chat,
+                "text": format!("stale-resume-{index}"),
+            }),
+        ));
+    }
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "recovery:stale-resume".to_owned(),
+            drafts,
+        ))
+        .await
+        .unwrap();
+    let total_seq = projected.last_seq().await.unwrap();
+    close_sqlite(record, projected).await;
+
+    let pool = sqlite_pool(&directory).await;
+    for key in [
+        "projection_seq",
+        "used_bot_workspace_dirs",
+        "used_bot_workspace_dirs_by_computer",
+        "used_bot_workspace_dir_owners_by_computer",
+        "used_bot_workspace_dirs_complete_seq",
+    ] {
+        sqlx::query("DELETE FROM meta WHERE key = ?")
+            .bind(key)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query(
+        "CREATE TRIGGER abort_second_batch BEFORE UPDATE ON meta          WHEN NEW.key = 'rebuild_cursor' AND CAST(NEW.value AS INTEGER) > 256          BEGIN SELECT RAISE(ABORT, 'injected second-batch failure'); END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let record = Arc::new(Store::open(&db).await.unwrap());
+    assert!(ProjectedStore::open(record.clone()).await.is_err());
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("failed open released record")
+        .close()
+        .await
+        .unwrap();
+
+    // Simulate an interrupted rebuild checkpoint from a writer that knew no
+    // completeness watermark and had lost the former Computer's folder map.
+    for key in [
+        "used_bot_workspace_dirs_complete_seq",
+        "used_bot_workspace_dirs_by_computer",
+        "used_bot_workspace_dir_owners_by_computer",
+    ] {
+        sqlx::query("DELETE FROM meta WHERE key = ?")
+            .bind(key)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        marker(&pool, "rebuild_cursor").await.as_deref(),
+        Some("256")
+    );
+    sqlx::query("DROP TRIGGER abort_second_batch")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // The missing watermark must force a replay from seq0. Replaying the
+    // moves records the former Computer's reservation; resuming the stale
+    // checkpoint would finalize C2-only maps and stamp them complete.
+    let record = Arc::new(Store::open(&db).await.unwrap());
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let state = projected.shared_state().read().unwrap().clone();
+    for computer in [first, second] {
+        assert!(
+            state
+                .used_bot_workspace_dirs_by_computer
+                .get(&computer)
+                .is_some_and(|directories| directories.contains("scout")),
+            "replay from seq0 keeps the moved Bot's folder on {computer}"
+        );
+    }
+    assert_eq!(state.workspace_folder_owner(first, "scout"), Some(bot));
+    assert_eq!(
+        marker(&pool, "used_bot_workspace_dirs_complete_seq")
+            .await
+            .as_deref(),
+        Some(total_seq.as_i64().to_string().as_str())
+    );
     close_sqlite(record, projected).await;
     pool.close().await;
 }

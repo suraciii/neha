@@ -171,6 +171,11 @@ pub const MAX_IMPORT_SPACE_USERS: usize = 10_000;
 /// The most business rows one archive may carry across all 43 tables.
 pub const MAX_IMPORT_ROWS: u64 = 5_000_000;
 
+/// The most `bots` rows one archive may carry. Import buffers Bot rows until
+/// the manifest supplies the historical folder reservations, so this bound
+/// also bounds that buffer.
+pub const MAX_IMPORT_BOTS: usize = 10_000;
+
 /// The most non-terminal `runs` rows one archive may carry.
 pub const MAX_IMPORT_ACTIVE_RUNS: usize = 10_000;
 

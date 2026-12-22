@@ -330,7 +330,7 @@ fn bot_workspace_existing_dirs(state: &State, computer: Id) -> Vec<String> {
         .collect()
 }
 
-/// Removes `workspace_dir` from a Bot view when its Local daemon cannot serve
+/// Removes `workspace_dir` from a Bot view when its Computer cannot serve
 /// that folder.
 fn hide_unreadable_workspace_dir(state: &State, computer: Id, value: &mut Value) {
     if !workspace_folder_visible(state, computer)
@@ -1023,7 +1023,13 @@ pub(crate) async fn bot_move(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        if !computer_users(&state, computer).is_empty() {
+        // The moving Bot may already hold a Grant on its destination. The
+        // reducer excludes that Bot from its exclusive occupancy check, so the
+        // command must exclude it too; it is not another owner of the machine.
+        if computer_users(&state, computer)
+            .iter()
+            .any(|user| *user != bot)
+        {
             return Err(ApiError::invalid_argument(
                 "that Computer is exclusive and already has a Bot; make it shared first",
             ));
@@ -1865,8 +1871,8 @@ fn deleted_bot_workspace(result: &serde_json::Value) -> Option<(Id, String)> {
 ///
 /// A process-local Hosted Computer's folder is removed directly with a
 /// non-recursive `remove_dir`; a Local, SSH, or worker-backed Computer gets
-/// the version-gated `RemoveEmptyBotDir` notice, and its own daemon applies
-/// the same path fence. A missing or non-empty folder is left alone.
+/// a `RemoveEmptyBotDir` notice, and its own daemon applies the same path
+/// fence. A missing or non-empty folder is left alone.
 fn remove_deleted_bot_workspace(context: &CommandContext<'_>, computer: Id, workspace_dir: &str) {
     if !neha::folder::is_safe_bot_folder_name(workspace_dir) {
         return;

@@ -11859,6 +11859,240 @@ async fn tasks_by_assignee_and_outcome_pages_walk_keyset_batches<F: ContractFixt
     );
 }
 
+/// Outcome pages chunk readable Groups past SQLite's bind chunk and merge each
+/// chunk's keyset page into the global newest-first order.
+async fn outcome_pages_chunk_groups_past_the_sqlite_in_chunk_bound<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    append_keyset_scope(&fixture, owner, bot, computer, chat, Id::new()).await;
+
+    // One more Group than one SQLite `IN` bind chunk holds, so the largest
+    // sorted Group id lives alone in the second chunk.
+    let unlisted = Id::new();
+    let groups: Vec<Id> = (0..=crate::db::SQLITE_IN_CHUNK)
+        .map(|_| Id::new())
+        .collect();
+    let mut sorted = groups.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted.len(), crate::db::SQLITE_IN_CHUNK + 1);
+    let second_chunk_group = sorted[crate::db::SQLITE_IN_CHUNK];
+
+    let groups_created = groups
+        .iter()
+        .chain(std::iter::once(&unlisted))
+        .map(|group| {
+            EventDraft::new(
+                EventKind::GroupCreated,
+                Author::User(owner),
+                json!({"group": group, "owner": owner, "name": "Outcomes"}),
+            )
+        })
+        .collect::<Vec<_>>();
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "outcome-chunks:groups",
+            groups_created,
+        ))
+        .await
+        .unwrap();
+
+    let (a, b, c, d) = (Id::new(), Id::new(), Id::new(), Id::new());
+    let (x, y, unlisted_task) = (Id::new(), Id::new(), Id::new());
+    let tasks = [
+        (a, sorted[0]),
+        (b, sorted[1]),
+        (c, sorted[2]),
+        (d, sorted[3]),
+        (x, second_chunk_group),
+        (y, second_chunk_group),
+        (unlisted_task, unlisted),
+    ];
+    let roots: Vec<(Id, Id)> = [
+        sorted[0],
+        sorted[1],
+        sorted[2],
+        sorted[3],
+        second_chunk_group,
+        unlisted,
+    ]
+    .into_iter()
+    .map(|group| (group, Id::new()))
+    .collect();
+    let root_for = |group: Id| {
+        roots
+            .iter()
+            .find_map(|(known, root)| (*known == group).then_some(*root))
+            .expect("task group has a root message")
+    };
+    let messages = roots
+        .iter()
+        .map(|(group, root)| {
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({"message": root, "chat": group, "text": "root"}),
+            )
+        })
+        .collect::<Vec<_>>();
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "outcome-chunks:roots",
+            messages,
+        ))
+        .await
+        .unwrap();
+
+    let created = tasks
+        .iter()
+        .map(|(task, group)| {
+            EventDraft::new(
+                EventKind::TaskCreated,
+                Author::User(owner),
+                json!({
+                    "task": task,
+                    "group": group,
+                    "root_message": root_for(*group),
+                    "owner": owner,
+                    "tags": [],
+                    "needs": [],
+                    "state": "ready",
+                }),
+            )
+        })
+        .collect::<Vec<_>>();
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "outcome-chunks:tasks",
+            created,
+        ))
+        .await
+        .unwrap();
+
+    let claimed = tasks
+        .iter()
+        .map(|(task, _)| {
+            EventDraft::new(
+                EventKind::TaskStateChanged,
+                Author::Bot(bot),
+                json!({
+                    "task": task,
+                    "state": "claimed",
+                    "run": Id::new(),
+                    "bot": bot,
+                    "by": bot,
+                }),
+            )
+            .acting(owner)
+        })
+        .collect::<Vec<_>>();
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "outcome-chunks:claimed",
+            claimed,
+        ))
+        .await
+        .unwrap();
+
+    // Completing in this order interleaves the chunks while the newest Task
+    // sits in a Group the reader cannot read.
+    let completed = [a, x, b, y, c, d, unlisted_task]
+        .into_iter()
+        .map(|task| {
+            EventDraft::new(
+                EventKind::TaskStateChanged,
+                Author::Bot(bot),
+                json!({"task": task, "state": "completed", "by": bot}),
+            )
+            .acting(owner)
+        })
+        .collect::<Vec<_>>();
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "outcome-chunks:completed",
+            completed,
+        ))
+        .await
+        .unwrap();
+    fixture.rebuild_projections().await;
+    let reader = fixture.store.reader();
+
+    let mut collected = Vec::new();
+    let mut after = None;
+    loop {
+        let page = reader
+            .terminal_tasks_page(groups.clone(), None, after, 2)
+            .await
+            .unwrap();
+        assert!(page.len() <= 2);
+        if page.is_empty() {
+            break;
+        }
+        for task in &page {
+            collected.push((task.changed_seq, task.task));
+        }
+        if page.len() < 2 {
+            break;
+        }
+        after = page.last().map(|task| (task.changed_seq, task.task));
+    }
+    assert_eq!(
+        collected.iter().map(|(_, task)| *task).collect::<Vec<_>>(),
+        vec![d, c, y, b, x, a],
+        "pages walk every terminal Task once in global (changed_seq DESC, task_id DESC) order"
+    );
+    assert!(
+        collected.windows(2).all(|pair| pair[0] > pair[1]),
+        "keyset pages stay strictly ordered across chunks"
+    );
+
+    let first_page = reader
+        .terminal_tasks_page(groups.clone(), None, None, 3)
+        .await
+        .unwrap();
+    assert_eq!(
+        first_page.iter().map(|task| task.task).collect::<Vec<_>>(),
+        vec![d, c, y],
+        "the page limit selects the newest rows across chunks, not the first chunk"
+    );
+
+    let floor = collected
+        .iter()
+        .find(|(_, task)| *task == b)
+        .map(|(changed_seq, _)| *changed_seq)
+        .expect("the completed B task was collected");
+    let floored = reader
+        .terminal_tasks_page(groups.clone(), Some(floor), None, 3)
+        .await
+        .unwrap();
+    assert_eq!(
+        floored.iter().map(|task| task.task).collect::<Vec<_>>(),
+        vec![d, c, y],
+        "the floor applies to every chunk"
+    );
+
+    assert!(
+        reader
+            .terminal_tasks_page(Vec::new(), None, None, 10)
+            .await
+            .unwrap()
+            .is_empty(),
+        "an empty Group list reads no Task"
+    );
+}
+
 macro_rules! contract_tests {
     ($module:ident, $fixture:ty) => {
         mod $module {
@@ -11995,6 +12229,8 @@ macro_rules! contract_tests {
             contract_case!(bounded_question_and_vault_lists_keep_pending_cards);
 
             contract_case!(tasks_by_assignee_and_outcome_pages_walk_keyset_batches);
+
+            contract_case!(outcome_pages_chunk_groups_past_the_sqlite_in_chunk_bound);
         }
     };
 }

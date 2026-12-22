@@ -237,14 +237,19 @@ async fn remove_account_inner(
         return Err(ApiError::forbidden("the Space Owner cannot leave"));
     }
 
-    // Remember the Tasks that are already unfinished and owned by the Member
-    // before stopping their Runs releases any claimed Task to Ready. Only
-    // those Tasks were already orphaned; a Task released by this departure
-    // keeps the existing Board-release behavior.
-    let orphan_task_ids = departure_orphan_task_ids(&context, account.id).await?;
+    // The containers where the Member loses Post when they leave: a bound Task
+    // they own there would become permanently unclaimable, so stopping its
+    // claim cancels it instead of releasing it to Ready.
+    let orphan_containers = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        crate::space_backend::departure_orphan_task_containers(&state, account.id)
+    };
     // Stop every Run that acts for the departing Member or runs on one of
     // their Bots before any resource cleanup can yield to another operation.
-    stop_member_runs(&context, account.id, generation).await?;
+    stop_member_runs(&context, account.id, generation, &orphan_containers).await?;
     // Background processes the Member started can outlive their Run and even
     // live on another Member's Bot, so stop them by acting User before any
     // resource they write to is disposed.
@@ -547,11 +552,26 @@ async fn remove_account_inner(
     containers.sort_unstable();
     containers.dedup();
     let _groups = context.locks.groups().lock_many(&containers).await;
-    // Unfinished Tasks the departing Member owns in a container they will
-    // lose Post permission in would stay permanently unclaimable. Cancel them
-    // in the same commit, before UserRemoved drops their roles; never hand
-    // them to someone else.
-    let task_drafts = canceled_departing_tasks(&context, account.id, &orphan_task_ids).await?;
+    // A Board scheduler can still claim a Waiting/Ready Task the departing
+    // Member owns after the first stop: UserRemoved is not recorded yet, so
+    // the owner still has Post. Holding every container lock blocks a new
+    // claim, and this second stop cancels any claim that landed in between.
+    // Groups rank before the stop's Admit and Gate locks, so the order holds;
+    // a second stop with no new Run or claim writes nothing.
+    let final_orphan_containers = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        crate::space_backend::departure_orphan_task_containers(&state, account.id)
+    };
+    stop_member_runs(&context, account.id, generation, &final_orphan_containers).await?;
+    // Waiting/Ready Tasks the departing Member owns in a container they will
+    // lose Post permission in would stay permanently unclaimable. Bound claims
+    // were already canceled by the stop transaction; recompute the current
+    // pending Tasks and cancel them in the same commit, before UserRemoved
+    // drops their roles; never hand them to someone else.
+    let task_drafts = pending_departing_task_drafts(&context, account.id).await?;
     let had_secret_writes = !secret_writes.is_empty();
     let mut drafts = Vec::with_capacity(1 + rule_drafts.len() + task_drafts.len());
     drafts.extend(rule_drafts);
@@ -604,41 +624,16 @@ fn owned_work(context: &CommandContext<'_>, account: Id) -> Result<Vec<Id>, ApiE
     Ok(work)
 }
 
-/// Builds the canceling drafts for the departing Member's unfinished Tasks in
-/// containers whose Post permission they lose when they leave.
-async fn departure_orphan_task_ids(
+/// Builds the canceling drafts for the departing Member's still-`Waiting` or
+/// `Ready` Tasks in containers whose Post permission they lose when they leave.
+///
+/// Bound claims in those containers were already canceled by the stop
+/// transaction, so filtering on current state skips them and no Task records
+/// two cancellations. Recomputing the current Tasks here also catches one
+/// created or released to `Ready` after the stop ran.
+async fn pending_departing_task_drafts(
     context: &CommandContext<'_>,
     account: Id,
-) -> Result<std::collections::BTreeSet<Id>, ApiError> {
-    let containers = {
-        let state = context
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        crate::space_backend::departure_orphan_task_containers(&state, account)
-    };
-    if containers.is_empty() {
-        return Ok(std::collections::BTreeSet::new());
-    }
-    let mut groups: Vec<Id> = containers.iter().copied().collect();
-    groups.sort_unstable();
-    let tasks = context
-        .store
-        .reader()
-        .tasks_for_groups(&groups, false)
-        .await
-        .map_err(store_error)?;
-    Ok(tasks
-        .into_iter()
-        .filter(|task| crate::space_backend::departure_task_is_orphan(task, &containers, account))
-        .map(|task| task.task)
-        .collect())
-}
-
-async fn canceled_departing_tasks(
-    context: &CommandContext<'_>,
-    account: Id,
-    planned: &std::collections::BTreeSet<Id>,
 ) -> Result<Vec<EventDraft>, ApiError> {
     let containers = {
         let state = context
@@ -661,40 +656,47 @@ async fn canceled_departing_tasks(
     let mut orphan_tasks: Vec<_> = tasks
         .into_iter()
         .filter(|task| {
-            planned.contains(&task.task)
-                && crate::space_backend::departure_task_is_orphan(task, &containers, account)
+            crate::space_backend::departure_task_is_pending_orphan(task, &containers, account)
         })
         .collect();
     orphan_tasks.sort_by_key(|task| task.task);
     let mut drafts = Vec::with_capacity(orphan_tasks.len() * 2);
     for task in orphan_tasks {
-        drafts.push(EventDraft::new(
+        drafts.extend(cancel_task_drafts(account, task.task, task.owner)?);
+    }
+    Ok(drafts)
+}
+
+/// The two drafts that clear one departing Task's assignee and cancel it. The
+/// stop transaction and the membership commit both emit this shape.
+fn cancel_task_drafts(account: Id, task: Id, owner: Id) -> Result<Vec<EventDraft>, ApiError> {
+    Ok(vec![
+        EventDraft::new(
             EventKind::TaskUpdated,
             Author::User(account),
             serde_json::to_value(TaskUpdated {
-                task: task.task,
+                task,
                 assignee: None,
                 clear_assignee: Some(true),
                 tags: None,
                 needs: None,
             })
             .map_err(super::json_error)?,
-        ));
-        drafts.push(EventDraft::new(
+        ),
+        EventDraft::new(
             EventKind::TaskStateChanged,
             Author::User(account),
             serde_json::to_value(TaskStateChanged {
-                task: task.task,
+                task,
                 state: TaskState::Canceled,
                 run: None,
                 bot: None,
-                by: task.owner,
+                by: owner,
                 reason: Some("owner left the Space".to_owned()),
             })
             .map_err(super::json_error)?,
-        ));
-    }
-    Ok(drafts)
+        ),
+    ])
 }
 
 fn owned_bots(context: &CommandContext<'_>, account: Id) -> Result<Vec<Id>, ApiError> {
@@ -1058,6 +1060,7 @@ async fn stop_member_runs(
     context: &CommandContext<'_>,
     account: Id,
     generation: i64,
+    orphan_containers: &HashSet<Id>,
 ) -> Result<(), ApiError> {
     stop_runs(
         context,
@@ -1065,6 +1068,7 @@ async fn stop_member_runs(
         generation,
         b"member-leave-runs",
         "member-leave-runs",
+        Some(orphan_containers),
     )
     .await
 }
@@ -1099,16 +1103,22 @@ pub(crate) async fn stop_account_runs(
         Timestamp::now().as_microseconds(),
         b"account-freeze-runs",
         "account-freeze-runs",
+        None,
     )
     .await
 }
 
+/// Stops every Run that acts for `account` or uses one of its Bots and releases
+/// the Task claims it holds. A member leave passes the containers where the
+/// Account loses Post so a bound Task it owns there is canceled in this commit
+/// instead of released to Ready.
 async fn stop_runs(
     context: &CommandContext<'_>,
     account: Id,
     generation: i64,
     command_seed: &[u8],
     fingerprint_prefix: &str,
+    orphan_containers: Option<&HashSet<Id>>,
 ) -> Result<(), ApiError> {
     // The cluster control endpoint, its retry task, and the departure cleanup
     // reach this without having entered a root. A test that calls the shared
@@ -1123,6 +1133,8 @@ async fn stop_runs(
     // the Task or only the Bot. A claim whose Run already ended has no Run to
     // stop, so the Task is released explicitly; stopping only its children
     // would let the Task settle as completed from work nobody delivered.
+    // During a member leave, releasing a Task the departing Member owns in a
+    // container they lose Post in cancels it rather than handing it back ready.
     let bound_tasks = context
         .store
         .reader()
@@ -1216,7 +1228,13 @@ async fn stop_runs(
                     && current.claimed_by == *bot
                     && claim_accounts(current, claiming_bot_owner(&state, current))
                         .any(|owner| owner == account))
-                .then_some((*task, current.owner))
+                .then_some((
+                    *task,
+                    current.owner,
+                    orphan_containers.is_some_and(|containers| {
+                        crate::space_backend::departure_task_is_orphan(current, containers, account)
+                    }),
+                ))
             })
             .collect::<Vec<_>>();
         (runs, released)
@@ -1225,22 +1243,27 @@ async fn stop_runs(
         return Ok(());
     }
     let mut drafts = Vec::new();
-    for (task, owner) in &released {
-        drafts.push(EventDraft::new(
-            EventKind::TaskStateChanged,
-            Author::User(account),
-            serde_json::to_value(neha::record::TaskStateChanged {
-                task: *task,
-                state: neha::record::TaskState::Ready,
-                run: None,
-                bot: None,
-                by: *owner,
-                reason: Some(
-                    "the member behind the Task's claim can no longer work in the Space".to_owned(),
-                ),
-            })
-            .map_err(super::json_error)?,
-        ));
+    for (task, owner, canceled) in &released {
+        if *canceled {
+            drafts.extend(cancel_task_drafts(account, *task, *owner)?);
+        } else {
+            drafts.push(EventDraft::new(
+                EventKind::TaskStateChanged,
+                Author::User(account),
+                serde_json::to_value(neha::record::TaskStateChanged {
+                    task: *task,
+                    state: neha::record::TaskState::Ready,
+                    run: None,
+                    bot: None,
+                    by: *owner,
+                    reason: Some(
+                        "the member behind the Task's claim can no longer work in the Space"
+                            .to_owned(),
+                    ),
+                })
+                .map_err(super::json_error)?,
+            ));
+        }
     }
     let mut confirmations = Vec::new();
     for run in &runs {
@@ -1258,7 +1281,10 @@ async fn stop_runs(
     }
     // The key names the final set: a claim the recheck under the gates
     // dropped, or kept, is a different stop.
-    let mut released_ids = released.iter().map(|(task, _)| *task).collect::<Vec<_>>();
+    let mut released_ids = released
+        .iter()
+        .map(|(task, _, _)| *task)
+        .collect::<Vec<_>>();
     released_ids.sort_unstable();
     for task in &released_ids {
         identity.extend_from_slice(task.as_uuid().as_bytes());

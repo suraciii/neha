@@ -965,6 +965,11 @@ impl PostgresStore {
                 &state.used_bot_workspace_dir_owners_by_computer,
             )
             .await?;
+            crate::projection::writer::write_used_bot_workspace_dirs_complete_seq(
+                &mut tx.exec(),
+                last,
+            )
+            .await?;
         }
         let now = Timestamp::now();
         let base_wakeup = wakeup.next_wakeup_at(&state, now);

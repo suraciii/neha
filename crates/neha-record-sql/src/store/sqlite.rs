@@ -1322,9 +1322,11 @@ async fn rebuild_projections(connection: &mut SqliteConnection) -> Result<(State
         Some(seq) if seq <= last => {
             let hydrated = {
                 let mut tx = connection.begin().await?;
-                let hydrated =
-                    projection_metadata::hydrate_resume_state(&mut DbExec::Sqlite(&mut tx), seq)
-                        .await?;
+                let hydrated = projection_metadata::hydrate_rebuild_resume_state(
+                    &mut DbExec::Sqlite(&mut tx),
+                    seq,
+                )
+                .await?;
                 tx.commit().await?;
                 hydrated
             };
@@ -1533,6 +1535,11 @@ async fn catch_up_projections(
         crate::projection::writer::write_used_bot_workspace_dir_owners_by_computer(
             &mut DbExec::Sqlite(&mut transaction),
             &state.used_bot_workspace_dir_owners_by_computer,
+        )
+        .await?;
+        crate::projection::writer::write_used_bot_workspace_dirs_complete_seq(
+            &mut DbExec::Sqlite(&mut transaction),
+            last,
         )
         .await?;
         transaction.commit().await.map_err(|error| {

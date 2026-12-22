@@ -1259,6 +1259,7 @@ pub async fn read_projection_metadata(
              'max_authority_kind_version', 'floor_seq', 'rebuild_cursor', \
              'used_bot_workspace_dirs', 'used_bot_workspace_dirs_by_computer', \
              'used_bot_workspace_dir_owners_by_computer', \
+             'used_bot_workspace_dirs_complete_seq', \
              'legacy_computer_mcp_rules_repaired_seq')",
         );
     let mut projection_seq = None;
@@ -1269,6 +1270,7 @@ pub async fn read_projection_metadata(
     let mut used_bot_workspace_dirs = Vec::new();
     let mut used_bot_workspace_dirs_by_computer = BTreeMap::new();
     let mut used_bot_workspace_dir_owners_by_computer = BTreeMap::new();
+    let mut used_bot_workspace_dirs_complete_seq = None;
     let mut legacy_computer_mcp_rules_repaired_seq = None;
     for row in exec.fetch_all(marker_q).await? {
         let key = row.get_str("key")?;
@@ -1289,6 +1291,12 @@ pub async fn read_projection_metadata(
             "used_bot_workspace_dir_owners_by_computer" => {
                 used_bot_workspace_dir_owners_by_computer =
                     parse_used_bot_workspace_dir_owners_by_computer(&value)?;
+            }
+            "used_bot_workspace_dirs_complete_seq" => {
+                used_bot_workspace_dirs_complete_seq = Some(parse_meta_seq(
+                    &value,
+                    "used_bot_workspace_dirs_complete_seq",
+                )?);
             }
             "legacy_computer_mcp_rules_repaired_seq" => {
                 legacy_computer_mcp_rules_repaired_seq = Some(parse_meta_seq(
@@ -1343,6 +1351,7 @@ pub async fn read_projection_metadata(
         used_bot_workspace_dirs,
         used_bot_workspace_dirs_by_computer,
         used_bot_workspace_dir_owners_by_computer,
+        used_bot_workspace_dirs_complete_seq,
         legacy_computer_mcp_rules_repaired_seq,
     };
 
@@ -1419,6 +1428,39 @@ pub async fn delete_projection_table_batch(
 /// at `expected_seq` inside the caller's read snapshot. Returns `Ok(None)`
 /// when the persisted checkpoint cannot be validated cleanly so an unpruned
 /// rebuild can fall back to seq0.
+/// Reads the cursor at which the per-Computer folder maps last proved
+/// completeness. A missing or malformed marker is `None`, so a resume treats
+/// the checkpoint as ambiguous rather than as complete.
+async fn read_used_bot_workspace_dirs_complete_seq(
+    exec: &mut DbExec<'_>,
+) -> Result<Option<Seq>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT value FROM meta WHERE ")
+        .where_space()
+        .push("key = 'used_bot_workspace_dirs_complete_seq'");
+    let Some(value) = exec.fetch_opt_str(q).await? else {
+        return Ok(None);
+    };
+    Ok(value.parse::<i64>().ok().and_then(Seq::from_i64))
+}
+
+/// Hydrates a resumed rebuild checkpoint only when its folder-map watermark
+/// says the checkpoint's maps were written with current provenance rules.
+///
+/// An interrupted rebuild started by an older writer can check point maps from
+/// N-1 Bot moves that the older reducer never added to the per-Computer maps.
+/// Resuming it would later stamp completeness over those stale maps, so a
+/// missing or lagging watermark forces the caller to restart from `Seq::ZERO`.
+pub async fn hydrate_rebuild_resume_state(
+    exec: &mut DbExec<'_>,
+    expected_seq: Seq,
+) -> Result<Option<(State, WakeupState)>, StoreError> {
+    if read_used_bot_workspace_dirs_complete_seq(exec).await? != Some(expected_seq) {
+        return Ok(None);
+    }
+    hydrate_resume_state(exec, expected_seq).await
+}
+
 pub async fn hydrate_resume_state(
     exec: &mut DbExec<'_>,
     expected_seq: Seq,
@@ -1487,6 +1529,9 @@ pub async fn write_rebuild_batch(
     }
     if let Some(owners) = plan.used_bot_workspace_dir_owners_by_computer() {
         writer::write_used_bot_workspace_dir_owners_by_computer(exec, owners).await?;
+    }
+    if let Some(seq) = plan.used_bot_workspace_dirs_complete_seq() {
+        writer::write_used_bot_workspace_dirs_complete_seq(exec, seq).await?;
     }
     Ok(())
 }
@@ -1570,6 +1615,7 @@ pub async fn finalize_rebuild_in_tx(
         &state.used_bot_workspace_dir_owners_by_computer,
     )
     .await?;
+    writer::write_used_bot_workspace_dirs_complete_seq(exec, last_seq).await?;
     auxiliary::clear_rebuild_cursor(exec).await?;
     Ok(())
 }

@@ -273,6 +273,7 @@ impl SqliteSpaceBackend {
             BTreeMap::new();
         let mut used_bot_workspace_dir_owners_by_computer: BTreeMap<Id, BTreeMap<String, Id>> =
             BTreeMap::new();
+        let mut used_bot_workspace_dirs_complete_seq = None;
         let mut legacy_computer_mcp_rules_repaired_seq = None;
         for row in rows {
             let key: String = row.try_get("key")?;
@@ -306,6 +307,9 @@ impl SqliteSpaceBackend {
                 "used_bot_workspace_dir_owners_by_computer" => {
                     used_bot_workspace_dir_owners_by_computer =
                         serde_json::from_str(&value).unwrap_or_default();
+                }
+                "used_bot_workspace_dirs_complete_seq" => {
+                    used_bot_workspace_dirs_complete_seq = parse_ascii_seq(&value);
                 }
                 "legacy_computer_mcp_rules_repaired_seq" => {
                     let Some(parsed) = parse_ascii_seq(&value) else {
@@ -342,6 +346,7 @@ impl SqliteSpaceBackend {
             used_bot_workspace_dirs,
             used_bot_workspace_dirs_by_computer,
             used_bot_workspace_dir_owners_by_computer,
+            used_bot_workspace_dirs_complete_seq,
             legacy_computer_mcp_rules_repaired_seq,
         }))
     }
@@ -637,7 +642,7 @@ impl SpaceBackend for SqliteSpaceBackend {
                     let containers = departure_orphan_task_containers(&state, account.id);
                     let mut impact = tally.finish(&state);
                     impact.open_tasks_to_cancel = Some(
-                        count_departing_orphan_tasks(&reader, &containers, account.id)
+                        count_departing_tasks_to_cancel(&reader, &containers, account.id)
                             .await
                             .map_err(crate::space_backend::store)?,
                     );
@@ -656,7 +661,7 @@ impl SpaceBackend for SqliteSpaceBackend {
                     let containers = departure_orphan_task_containers(&state, account.id);
                     let mut impact = tally.finish(&state);
                     impact.open_tasks_to_cancel = Some(
-                        count_departing_orphan_tasks(&reader, &containers, account.id)
+                        count_departing_tasks_to_cancel(&reader, &containers, account.id)
                             .await
                             .map_err(crate::space_backend::store)?,
                     );
@@ -791,8 +796,8 @@ pub(crate) struct DeparturePageRow<'a> {
     pub read_only: bool,
 }
 
-/// One unfinished Task the departing Member owns, reduced to the facts that
-/// decide whether it becomes unclaimable.
+/// One open Task the departing Member owns, reduced to the facts that decide
+/// whether it becomes unclaimable.
 pub(crate) struct DepartureTaskRow {
     pub group: Id,
     pub owner: Id,
@@ -841,18 +846,13 @@ fn departure_board_loses_post(board: &DepartureBoardRow<'_>) -> bool {
             .is_some_and(|role| role.includes(GroupRole::Post))
 }
 
-fn departure_task_loses_post(
+fn departure_task_is_orphan_row(
     task: &DepartureTaskRow,
     groups: &[DepartureGroupRow<'_>],
     boards: &[DepartureBoardRow<'_>],
     account: Id,
 ) -> bool {
-    if task.owner != account
-        || !matches!(
-            task.state,
-            neha::record::TaskState::Waiting | neha::record::TaskState::Ready
-        )
-    {
+    if task.owner != account || !departure_task_is_open(task.state) {
         return false;
     }
     if let Some(group) = groups.iter().find(|group| group.group == task.group) {
@@ -894,9 +894,32 @@ pub(crate) fn departure_orphan_task_containers(state: &State, account: Id) -> Ha
     containers
 }
 
-/// Whether one Task is canceled when the Member leaves: unfinished, owned by
-/// them, and inside a container they lose Post permission in.
+/// Whether a Task state is still open when its owner leaves: `Waiting` and
+/// `Ready` stay queued for the membership commit, while a bound `Claimed` or
+/// `Blocked` claim is canceled by the stop transaction that ends it.
+pub(crate) fn departure_task_is_open(state: neha::record::TaskState) -> bool {
+    matches!(
+        state,
+        neha::record::TaskState::Waiting
+            | neha::record::TaskState::Ready
+            | neha::record::TaskState::Claimed
+            | neha::record::TaskState::Blocked
+    )
+}
+
+/// Whether one Task is canceled when the Member leaves: open, owned by them,
+/// and inside a container they lose Post permission in.
 pub(crate) fn departure_task_is_orphan(
+    task: &neha_record::state::TaskView,
+    containers: &HashSet<Id>,
+    account: Id,
+) -> bool {
+    task.owner == account && departure_task_is_open(task.state) && containers.contains(&task.group)
+}
+
+/// Whether one Task is still `Waiting` or `Ready` for the membership-commit
+/// cancellation. Bound claims are canceled by the stop transaction instead.
+pub(crate) fn departure_task_is_pending_orphan(
     task: &neha_record::state::TaskView,
     containers: &HashSet<Id>,
     account: Id,
@@ -909,9 +932,9 @@ pub(crate) fn departure_task_is_orphan(
         && containers.contains(&task.group)
 }
 
-/// Counts the departing Member's unfinished Tasks in the containers they will
-/// lose Post permission in.
-pub(crate) async fn count_departing_orphan_tasks(
+/// Counts the departing Member's open Tasks in the containers they will lose
+/// Post permission in, including bound claims the stop transaction cancels.
+pub(crate) async fn count_departing_tasks_to_cancel(
     reader: &neha_record_sql::store::StoreReader,
     containers: &HashSet<Id>,
     account: Id,
@@ -1176,7 +1199,7 @@ where
             .count();
     let open_tasks_to_cancel = tasks
         .into_iter()
-        .filter(|task| departure_task_loses_post(task, &groups, &boards, account))
+        .filter(|task| departure_task_is_orphan_row(task, &groups, &boards, account))
         .count();
     DepartureImpact {
         owned_bots: owned_bots.len(),
@@ -1202,6 +1225,89 @@ mod tests {
     use super::*;
     use neha::record::{Author, EventDraft, EventKind};
     use serde_json::json;
+
+    #[test]
+    fn departure_impact_counts_bound_owned_tasks_where_member_loses_post() {
+        let owner = Id::new();
+        let member = Id::new();
+        let affected = Id::new();
+        let public = Id::new();
+        let groups = [
+            DepartureGroupRow {
+                group: affected,
+                owner,
+                members: &[],
+                everyone: None,
+            },
+            DepartureGroupRow {
+                group: public,
+                owner,
+                members: &[],
+                everyone: Some(neha::record::GroupRole::Post),
+            },
+        ];
+        let tasks = [
+            DepartureTaskRow {
+                group: affected,
+                owner: member,
+                state: neha::record::TaskState::Waiting,
+            },
+            DepartureTaskRow {
+                group: affected,
+                owner: member,
+                state: neha::record::TaskState::Ready,
+            },
+            DepartureTaskRow {
+                group: affected,
+                owner: member,
+                state: neha::record::TaskState::Claimed,
+            },
+            DepartureTaskRow {
+                group: affected,
+                owner: member,
+                state: neha::record::TaskState::Blocked,
+            },
+            DepartureTaskRow {
+                group: affected,
+                owner: member,
+                state: neha::record::TaskState::Completed,
+            },
+            DepartureTaskRow {
+                group: affected,
+                owner: member,
+                state: neha::record::TaskState::Failed,
+            },
+            DepartureTaskRow {
+                group: affected,
+                owner: member,
+                state: neha::record::TaskState::Canceled,
+            },
+            DepartureTaskRow {
+                group: affected,
+                owner,
+                state: neha::record::TaskState::Claimed,
+            },
+            DepartureTaskRow {
+                group: public,
+                owner: member,
+                state: neha::record::TaskState::Claimed,
+            },
+        ];
+        let impact = departure_impact_for_rows(
+            std::iter::empty::<DepartureBotRow<'_>>(),
+            std::iter::empty::<DepartureStandingWorkRow>(),
+            groups,
+            std::iter::empty::<DepartureBoardRow<'_>>(),
+            std::iter::empty::<DeparturePageRow<'_>>(),
+            tasks,
+            member,
+        );
+        assert_eq!(
+            impact.open_tasks_to_cancel,
+            Some(4),
+            "Waiting, Ready, Claimed, and Blocked Tasks count; settled Tasks, other owners, and containers keeping Post do not"
+        );
+    }
 
     #[tokio::test]
     async fn offline_reads_the_record_and_delegated_memberships() {

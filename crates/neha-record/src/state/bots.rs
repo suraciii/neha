@@ -9,7 +9,7 @@ use neha::record::{
     Author, BotAccess, BotAccessChanged, BotCreated, BotDeleted, BotMoved, BotRenamed, BotUpdated,
     ComputerSharing, Event, FULL_ACCESS_CONSENT_VERSION,
 };
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use super::RunScope;
 
@@ -40,6 +40,16 @@ where
         .as_deref()
         .map_or_else(|| data.bot.to_string(), str::to_owned)
         .to_ascii_lowercase();
+    // A valid write path never creates two Bots in one folder on the same
+    // Computer. Replayed events from older writers could not do it either,
+    // because the flat reservation was global before per-Computer folders
+    // existed; refusing it here keeps an imported or malformed event from
+    // creating an unrecoverable shared folder.
+    if used_workspace_dirs_for_computer(state, data.computer).contains(&used_workspace_dir)
+        && folder_owner_for_computer(state, data.computer, &used_workspace_dir) != Some(data.bot)
+    {
+        return Err("a Bot's folder must be free on its Computer".to_owned());
+    }
     state.insert_bot(
         data.bot,
         BotView {
@@ -111,16 +121,11 @@ pub(super) fn apply_moved<S: StateAccess>(state: &mut S, data: BotMoved) -> Resu
         || state
             .computer_grants_iter()
             .any(|(granted, bot)| *granted == data.to && *bot != data.bot);
-    // Two Computers may each hold a folder with the same name, but one
-    // Computer's Workspace never holds two Bots in one folder: a move would
-    // otherwise make two Bots share their files. A deleted Bot keeps its
-    // folder reserved, and a legacy flat name that no per-Computer map claims
-    // is a conservative reservation on every Computer.
-    if used_workspace_dirs_for_computer(state, data.to).contains(&folder)
-        && folder_owner_for_computer(state, data.to, &folder) != Some(data.bot)
-    {
-        return Err("a moved Bot's folder must be free on its new Computer".to_owned());
-    }
+    // Per-Computer folder uniqueness is enforced by the command that authors
+    // a move. The reducer must stay tolerant here: an N-1 Pod can still
+    // append a BotMoved event (its own command has no per-Computer check),
+    // and a record that already holds that event must remain readable and
+    // replayable. The target reservation below records the committed event.
     let exclusive = target.sharing == ComputerSharing::Exclusive;
     let target_access = state
         .bot(&data.bot)
@@ -150,12 +155,24 @@ pub(super) fn apply_moved<S: StateAccess>(state: &mut S, data: BotMoved) -> Resu
     used_workspace_dirs.insert(folder.clone());
     state.set_used_bot_workspace_dirs(used_workspace_dirs);
     let mut by_computer = state.used_bot_workspace_dirs_by_computer();
+    // Keep the source reservation too. New writers already recorded it at
+    // creation, but an N-1 move event may be the first proof of a former
+    // Computer that the old writer never added to the per-Computer marker.
+    by_computer
+        .entry(data.from)
+        .or_default()
+        .insert(folder.clone());
     by_computer
         .entry(data.to)
         .or_default()
         .insert(folder.clone());
     state.set_used_bot_workspace_dirs_by_computer(by_computer);
     let mut owners = state.used_bot_workspace_dir_owners_by_computer();
+    owners
+        .entry(data.from)
+        .or_default()
+        .entry(folder.clone())
+        .or_insert(data.bot);
     owners.entry(data.to).or_default().insert(folder, data.bot);
     state.set_used_bot_workspace_dir_owners_by_computer(owners);
     Ok(())
@@ -608,6 +625,55 @@ impl State {
         self.runs
             .get(&run)
             .is_some_and(|run| run.status.is_active())
+    }
+}
+
+impl State {
+    /// Conservatively reserves every legacy flat folder name on every
+    /// Computer that already exists in this Space.
+    ///
+    /// Pre-per-Computer records only carried a global folder set. A Bot that
+    /// once lived on one Computer and was moved to another leaves files on
+    /// the former Computer, but hydration only knows the Bot's current
+    /// Computer. Once per-Computer names became legal, treating the flat name
+    /// as claimed only by the current Computer would let a new Bot reuse the
+    /// moved Bot's old folder. Expanding the legacy names over the existing
+    /// Computers preserves that history. Computers created later could not
+    /// have held the old files, so they stay free.
+    ///
+    /// When exactly one live Bot uses a folder name, it owns the expanded
+    /// reservation: a legacy record could not have two live Bots with the
+    /// same folder, and the same Bot may return to its former folder. Names
+    /// with no unique live owner keep no owner and stay closed to every Bot.
+    pub fn reserve_legacy_bot_workspace_dirs(&mut self) {
+        if self.used_bot_workspace_dirs.is_empty() || self.computers.is_empty() {
+            return;
+        }
+        let mut live_owner: BTreeMap<String, Option<Id>> = BTreeMap::new();
+        for bot in self.bots.values() {
+            let folder = bot.effective_workspace_dir().to_ascii_lowercase();
+            live_owner
+                .entry(folder)
+                .and_modify(|owner| *owner = None)
+                .or_insert(Some(bot.id));
+        }
+        let computers: Vec<Id> = self.computers.keys().copied().collect();
+        let names: Vec<String> = self.used_bot_workspace_dirs.iter().cloned().collect();
+        for computer in computers {
+            for name in &names {
+                self.used_bot_workspace_dirs_by_computer
+                    .entry(computer)
+                    .or_default()
+                    .insert(name.clone());
+                if let Some(Some(owner)) = live_owner.get(name) {
+                    self.used_bot_workspace_dir_owners_by_computer
+                        .entry(computer)
+                        .or_default()
+                        .entry(name.clone())
+                        .or_insert(*owner);
+                }
+            }
+        }
     }
 }
 

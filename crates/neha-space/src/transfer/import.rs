@@ -39,9 +39,9 @@ use tokio::io::AsyncRead;
 
 use super::format::{
     ArchiveEntryKind, ArchiveReader, BlobKind, EXPORT_TABLES, ExportManifest, MAX_IMPORT_ACCOUNTS,
-    MAX_IMPORT_ACTIVE_RUNS, MAX_IMPORT_ROWS, MAX_IMPORT_SPACE_USERS, MAX_JSONL_LINE_BYTES,
-    PASSWORD_HASH_PLACEHOLDER, TransferError, content_blob_path, hex_lower, is_sha256_hex,
-    plugin_blob_path, validate_manifest,
+    MAX_IMPORT_ACTIVE_RUNS, MAX_IMPORT_BOTS, MAX_IMPORT_ROWS, MAX_IMPORT_SPACE_USERS,
+    MAX_JSONL_LINE_BYTES, PASSWORD_HASH_PLACEHOLDER, TransferError, content_blob_path, hex_lower,
+    is_sha256_hex, plugin_blob_path, validate_manifest,
 };
 
 /// The manifest marker this build writes for an imported Space.
@@ -1166,6 +1166,7 @@ struct ParsedArchive {
     manifest: ExportManifest,
     accounts: Vec<Row>,
     space_users: Vec<Row>,
+    bots: Vec<Row>,
     rows: u64,
     blobs: usize,
 }
@@ -1590,6 +1591,7 @@ async fn consume_archive<R: AsyncRead + Unpin>(
     let mut seen_blobs: HashMap<String, BlobStats> = HashMap::new();
     let mut accounts: Vec<Row> = Vec::new();
     let mut space_users: Vec<Row> = Vec::new();
+    let mut bots: Vec<Row> = Vec::new();
     let mut manifest: Option<ExportManifest> = None;
     let mut total_rows = 0_u64;
     let mut next_table = 0_usize;
@@ -1647,6 +1649,11 @@ async fn consume_archive<R: AsyncRead + Unpin>(
                                 "archive carries more than {MAX_IMPORT_SPACE_USERS} space_users rows"
                             )));
                         }
+                        "bots" if bots.len() >= MAX_IMPORT_BOTS => {
+                            return Err(archive_error(format!(
+                                "archive carries more than {MAX_IMPORT_BOTS} bots rows"
+                            )));
+                        }
                         _ => {}
                     }
                     rows = next_rows;
@@ -1666,6 +1673,11 @@ async fn consume_archive<R: AsyncRead + Unpin>(
                     match table.as_str() {
                         "accounts" => accounts.push(row),
                         "space_users" => space_users.push(row),
+                        // The manifest carries the historical flat folder
+                        // reservations and is parsed after the tables. Defer
+                        // bots so collision resolution can avoid those
+                        // tombstones as well as the live folders.
+                        "bots" => bots.push(row),
                         "computers" | "computer_grants" | "account_identities" => {}
                         _ => backend.insert_row(schema, row, new_space_id).await?,
                     }
@@ -1888,6 +1900,7 @@ async fn consume_archive<R: AsyncRead + Unpin>(
         manifest,
         accounts,
         space_users,
+        bots,
         rows,
         blobs,
     })
@@ -2130,6 +2143,72 @@ fn build_identity_row(
     Ok(Row { cells })
 }
 
+/// Resolves the imported Bots' folder names after the manifest supplied the
+/// archive's historical flat reservations.
+///
+/// Every source Computer collapses onto one replacement Computer. The first
+/// live Bot keeps its recorded folder, but a later live Bot with the same
+/// name gets a deterministic unique folder. A renamed folder must avoid both
+/// existing live folders and every historical flat name, so it cannot be
+/// mistaken for a deleted Bot's tombstone on hydration.
+fn resolve_imported_bot_folders(
+    schema: &TableSchema,
+    bots: &mut [Row],
+    used_dirs: &mut Vec<String>,
+) -> Result<(), TransferError> {
+    let mut reserved: HashSet<String> = used_dirs
+        .iter()
+        .map(|directory| directory.to_ascii_lowercase())
+        .collect();
+    let mut live_dirs: HashSet<String> = HashSet::new();
+    let mut renamed: Vec<String> = Vec::new();
+    for row in bots {
+        let bot_id_text = required_text(row, schema, "bot_id")?.to_owned();
+        let bot_id: Id = bot_id_text
+            .parse()
+            .map_err(|_| archive_error("bots.bot_id is not an Id"))?;
+        let original = if cell_is_null(row, schema, "workspace_dir")? {
+            None
+        } else {
+            let directory = required_text(row, schema, "workspace_dir")?.to_owned();
+            if !neha::folder::is_safe_bot_folder_name(&directory) {
+                return Err(archive_error(
+                    "bots.workspace_dir is not a safe single folder name",
+                ));
+            }
+            Some(directory)
+        };
+        let effective = original.clone().unwrap_or_else(|| bot_id_text.clone());
+        let mut resolved = original;
+        if !live_dirs.insert(effective.to_ascii_lowercase()) {
+            let mut existing: Vec<String> = live_dirs.iter().cloned().collect();
+            existing.extend(reserved.iter().cloned());
+            let directory = neha::folder::derive_bot_workspace_dir(&effective, bot_id, existing);
+            let canonical = directory.to_ascii_lowercase();
+            if !live_dirs.insert(canonical.clone()) || reserved.contains(&canonical) {
+                return Err(archive_error(
+                    "could not resolve a colliding imported Bot folder",
+                ));
+            }
+            reserved.insert(canonical);
+            renamed.push(directory.clone());
+            resolved = Some(directory);
+        }
+        if let Some(directory) = resolved {
+            set_text(row, schema, "workspace_dir", directory)?;
+        }
+    }
+    for directory in renamed {
+        if !used_dirs
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&directory))
+        {
+            used_dirs.push(directory);
+        }
+    }
+    Ok(())
+}
+
 async fn finalize_parsed(
     backend: &mut Backend<'_>,
     schemas: &[TableSchema],
@@ -2140,16 +2219,23 @@ async fn finalize_parsed(
     owner_display_name: &str,
 ) -> Result<FinalizedImport, TransferError> {
     let ParsedArchive {
-        manifest,
+        mut manifest,
         mut accounts,
         mut space_users,
+        mut bots,
         rows,
         blobs,
     } = parsed;
     let schema_accounts = schema_for(schemas, "accounts")?;
     let schema_users = schema_for(schemas, "space_users")?;
+    let schema_bots = schema_for(schemas, "bots")?;
     let schema_computers = schema_for(schemas, "computers")?;
     let schema_identities = schema_for(schemas, "account_identities")?;
+    resolve_imported_bot_folders(
+        schema_bots,
+        &mut bots,
+        &mut manifest.meta.used_bot_workspace_dirs,
+    )?;
     let (owner_account_id, owner_created_at) = resolve_owner_and_members(
         schema_accounts,
         schema_users,
@@ -2171,6 +2257,9 @@ async fn finalize_parsed(
     )?;
     backend
         .insert_row(schema_computers, computer, new_space_id)
+        .await?;
+    backend
+        .insert_rows(schema_bots, &bots, new_space_id)
         .await?;
     let identity = build_identity_row(
         schema_identities,
@@ -2786,9 +2875,76 @@ pub fn cleanup_sqlite_space_dir(space_home_dir: &Path) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn marker_versions_match_the_export_contract() {
         assert_eq!(neha_record::projection::HOT_STATE_MANIFEST_VERSION, "32");
         assert_eq!(neha_record_sql::schema::SCHEMA_VERSION, 63);
+    }
+
+    #[test]
+    fn importing_same_named_bots_avoids_live_folders_and_historical_tombstones() {
+        let schema = TableSchema {
+            table: "bots",
+            columns: vec![
+                ColumnDef {
+                    name: "bot_id".to_owned(),
+                    kind: ColumnKind::Text,
+                },
+                ColumnDef {
+                    name: "workspace_dir".to_owned(),
+                    kind: ColumnKind::Text,
+                },
+            ],
+        };
+        let row = |bot: Id, workspace_dir: Option<&str>| Row {
+            cells: vec![
+                Cell::Text(bot.to_string()),
+                workspace_dir.map_or(Cell::Null, |dir| Cell::Text(dir.to_owned())),
+            ],
+        };
+        let (first, second, third, null_bot) = (Id::new(), Id::new(), Id::new(), Id::new());
+        let second_text = second.to_string();
+        let tombstone = format!("scout-{}", &second_text[second_text.len() - 4..]);
+        let mut used_dirs = vec!["Scout".to_owned(), tombstone.clone()];
+        let mut bots = vec![
+            row(first, Some("Scout")),
+            row(second, Some("scout")),
+            row(third, Some("SCOUT")),
+            row(null_bot, None),
+        ];
+        resolve_imported_bot_folders(&schema, &mut bots, &mut used_dirs).unwrap();
+        assert_eq!(
+            required_text(&bots[0], &schema, "workspace_dir").unwrap(),
+            "Scout"
+        );
+        let renamed = required_text(&bots[1], &schema, "workspace_dir")
+            .unwrap()
+            .to_owned();
+        assert!(
+            renamed.to_ascii_lowercase().starts_with("scout-"),
+            "{renamed}"
+        );
+        assert_ne!(
+            renamed.to_ascii_lowercase(),
+            tombstone.to_ascii_lowercase(),
+            "a derived rename must not take a deleted Bot's tombstone"
+        );
+        let third_dir = required_text(&bots[2], &schema, "workspace_dir")
+            .unwrap()
+            .to_owned();
+        assert!(
+            third_dir.to_ascii_lowercase().starts_with("scout-"),
+            "{third_dir}"
+        );
+        assert!(!third_dir.eq_ignore_ascii_case(&renamed));
+        assert!(!third_dir.eq_ignore_ascii_case(&tombstone));
+        assert!(
+            cell_is_null(&bots[3], &schema, "workspace_dir").unwrap(),
+            "a null workspace_dir stays null when its Bot id folder is free"
+        );
+        assert!(used_dirs.iter().any(|dir| dir == &renamed));
+        assert!(used_dirs.iter().any(|dir| dir == &third_dir));
     }
 }

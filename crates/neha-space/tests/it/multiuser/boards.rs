@@ -1354,3 +1354,102 @@ async fn member_leave_cancels_their_unfinished_tasks_only_where_they_lose_post()
 
     fixture.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn member_leave_cancels_a_claimed_task_in_the_stop_transaction() {
+    let (mut fixture, _outsider) =
+        group_fixture(&["Scout"], vec![GroupReply::Hold("working".to_owned())]).await;
+    let bot = fixture.bots[0];
+    let task = id(&command(
+        &mut fixture.member,
+        CommandCall::TaskCreate {
+            group: fixture.group,
+            text: "member claimed task".to_owned(),
+            assignee: Some(bot),
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await["task"]);
+    let claimed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let shown = command(&mut fixture.member, CommandCall::TaskShow { task }).await;
+            if shown["state"] == json!("claimed") {
+                return shown;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the Task is claimed");
+    let active_run = id(&claimed["active_run"]);
+
+    let impact =
+        neha_space::test_support::server::departure_impact(&fixture.running, fixture.member_id)
+            .await;
+    assert_eq!(
+        impact.open_tasks_to_cancel,
+        Some(1),
+        "a bound Task the Member owns in a container where they lose Post is counted: {impact:?}"
+    );
+
+    let leaving = neha_space::identity::Account {
+        id: fixture.member_id,
+        display_name: "Member".to_owned(),
+        role: neha::role::Role::Member,
+        is_admin: false,
+    };
+    neha_space::test_support::server::remove_account(&fixture.running, &leaving, 1)
+        .await
+        .unwrap();
+
+    let shown = command(&mut fixture.owner, CommandCall::TaskShow { task }).await;
+    assert_eq!(shown["state"], json!("canceled"), "{shown}");
+    assert_eq!(shown["assignee"], json!(null), "{shown}");
+    assert_eq!(shown["active_run"], json!(null), "{shown}");
+
+    let events = fixture
+        .running
+        .test_fields()
+        .store
+        .events_from(neha::seq::Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    let removed_seq = events
+        .iter()
+        .find(|event| event.kind == EventKind::UserRemoved)
+        .expect("the departure commits UserRemoved")
+        .seq;
+    let transitions: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            event.kind == EventKind::TaskStateChanged && event.data["task"] == json!(task)
+        })
+        .collect();
+    let states: Vec<_> = transitions
+        .iter()
+        .map(|event| event.data["state"].clone())
+        .collect();
+    assert_eq!(
+        states,
+        vec![json!("claimed"), json!("canceled")],
+        "the claimed Task never passes through ready: {states:?}"
+    );
+    let canceled = transitions.last().expect("the Task is canceled");
+    assert_eq!(canceled.data["reason"], json!("owner left the Space"));
+    assert!(canceled.seq < removed_seq, "cancel precedes UserRemoved");
+    let run_end = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::RunFinished && event.data["run"] == json!(active_run)
+        })
+        .expect("the Task's Run ended");
+    assert_eq!(run_end.data["status"], json!("cancelled"));
+    assert_eq!(
+        run_end.command, canceled.command,
+        "the Run stops in the stop transaction that cancels the Task"
+    );
+
+    fixture.close().await;
+}
