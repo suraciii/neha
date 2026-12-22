@@ -12,7 +12,7 @@ import type { SettingsState } from "@/pages/settings";
 import { emptySettingsState } from "@/pages/settings";
 import type { Account, Commands } from "@/shared/api";
 import { ApiError, api } from "@/shared/api";
-import { refusedSession } from "@/shared/lib/browser";
+import { clearPwaShellCache, refusedSession } from "@/shared/lib/browser";
 import { forgetShortcutLayers } from "@/shared/lib/interaction";
 
 // How the signed-in frame reads before it knows which face to show.
@@ -130,6 +130,9 @@ export function createSession(deps: SessionDeps) {
   // Chats view back and closes what was over it.
   function leave(): void {
     if (untrack(() => shellState.account) === null) return;
+    // The cached shell and manifest may carry the Space name of the session
+    // that just ended; the next visit reads the signed-out fallback instead.
+    void clearPwaShellCache();
     forgetShortcutLayers();
     deps.chatRuntime.resetSession();
     workspaceEntryDone = false;

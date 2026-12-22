@@ -589,6 +589,18 @@ impl SpaceControl for RuntimeSeam {
         Box::pin(async move { self.upgrade()?.ensure_default_space(account).await })
     }
 
+    fn ensure_default_space_named<'a>(
+        &'a self,
+        account: &'a HostAccount,
+        requested_name: Option<&'a str>,
+    ) -> seam::BoxFuture<'a, Result<HostSpace, HostingError>> {
+        Box::pin(async move {
+            self.upgrade()?
+                .ensure_default_space_named(account, requested_name)
+                .await
+        })
+    }
+
     fn complete_open_onboarding<'a>(
         &'a self,
         account: &'a HostAccount,

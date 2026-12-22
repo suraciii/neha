@@ -157,6 +157,17 @@ describe("the window title", () => {
     await waitFor(() => expect(document.title).toBe("Work — Neha"));
   });
 
+  it("names the Local Space from the deployment when running in a browser", async () => {
+    renderApp({
+      deployment: {
+        deployment_mode: "local",
+        address_mode: "single_origin",
+        space_name: "Alice's MacBook Pro",
+      },
+    });
+    await waitFor(() => expect(document.title).toBe("Alice's MacBook Pro — Neha"));
+  });
+
   it("falls back to the host while the directory has no name", async () => {
     space.hosted = true;
     space.yourSpacesUrl = "https://neha.test";

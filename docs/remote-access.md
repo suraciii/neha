@@ -180,10 +180,14 @@ A leaked link at most shows an attacker's request in the computer's dialog. It g
 
 ### Add the page to the home screen
 
-After a phone connects, add the Space to the home screen for a full-screen window and notifications:
+After a phone connects and is signed in, open the Space, then add it to the Home Screen for a full-screen window and notifications:
 
-- On iPhone and iPad, open the page in Safari, tap Share, then Add to Home Screen.
-- On Android, open the page in Chrome, open the menu, then tap Install app or Add to Home screen.
+- On iPhone and iPad, open the Space in Safari, tap Share, then Add to Home Screen.
+- On Android, open the Space in Chrome, open the menu, then tap Install app or Add to Home screen.
+
+Add the Space itself, not the sign-in page. A multi-Space Deployment adds each Space from its own address: each installs as its own app, and on iPhone and iPad the icons can share one Home Screen folder. Do not add the Console at the deployment root. On iPhone and iPad, Web Push works only from a Home Screen app (iOS 16.4 or later): open the Space from the Home Screen, then enable notifications in Settings → Personal → Notifications. [Notifications](notifications.md) covers the steps.
+
+The Home Screen name follows the Space name, which for a Local Space defaults to the computer name. On iPhone and iPad, iOS fixes the Home Screen name when you add the app. After you rename the Space, delete the old Home Screen icon and add the Space again to update the name.
 
 ## Troubleshooting
 

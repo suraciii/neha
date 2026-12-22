@@ -108,6 +108,7 @@ impl ControlPlane {
         token: &str,
         username: &str,
         display_name: &str,
+        space_name: Option<&str>,
     ) -> Result<(HostAccount, String), HostingError> {
         if !self.local_desktop_policy() {
             return Err(HostingError::Forbidden(
@@ -134,7 +135,9 @@ impl ControlPlane {
             .await?;
         let _ = std::fs::remove_file(self.config.root.join("host").join(OPERATOR_TOKEN_FILE));
         if self.single_origin() {
-            self.space_control()?.ensure_default_space(&account).await?;
+            self.space_control()?
+                .ensure_default_space_named(&account, space_name)
+                .await?;
         }
         let token = self
             .issue_host_session(account.id, DESKTOP_SESSION_CLIENT, "")

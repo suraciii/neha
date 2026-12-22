@@ -28,7 +28,7 @@ A client that cannot subscribe through Web Push says why and offers no enable co
 | --- | --- |
 | Insecure origin, including a `*.localhost` development address | Notifications need the Space's public HTTPS address |
 | The Electron desktop shell | The desktop app shows native notifications; the operating system controls them |
-| iPhone or iPad outside an installed Home Screen app | Add Neha to the Home Screen first |
+| iPhone or iPad outside an installed Home Screen app | Add the current Space to the Home Screen and open it from there |
 | The Android app's system WebView | Enable notifications in the Android app's Space chooser via UnifiedPush, or add the Space to the browser's Home Screen |
 | A browser without Web Push | This browser cannot receive notifications |
 
@@ -50,12 +50,14 @@ Browser push needs the public HTTPS origin from [Serve a Space on a domain](depl
 
 Web Push on iOS and iPadOS works only in an app added to the Home Screen (iOS 16.4 or later).
 
-1. Open the Space in Safari.
+1. Sign in and open the Space in Safari.
 2. Tap Share, then **Add to Home Screen**.
-3. Open Neha from the Home Screen.
+3. Open the Space from the Home Screen.
 4. Open **Settings → Personal → Notifications**, choose **Enable notifications**, and allow them.
 
-If you open the Space in Safari instead, Neha shows the Add to Home Screen hint and does not ask for permission.
+For more than one Space, repeat these steps for each Space. Each added Space is a separate app with its own notifications.
+
+If you open a Space in Safari instead, Neha shows the Add to Home Screen hint and does not ask for permission.
 
 A Space that is not running cannot send a notification. By default the Space connects to the push service directly. An Operator can configure an outbound proxy as described below.
 
@@ -155,7 +157,7 @@ Subscriptions and the VAPID signing key stay in the Space's database. The key is
 | Notifications says the desktop app shows native notices | Expected: the Electron shell does not subscribe to Web Push. |
 | The desktop app shows no native notice | The window is focused, a Bot, Group, or Space mute applies, the app is not running, or the operating system blocks its notifications. |
 | A native notice opens the Chat but not a Card | A waiting notice opens the Chat; the request Card waits there. A completion notice opens its reply Message. |
-| Add to Home Screen hint on iPhone | Install from Safari's Share menu and open the installed app. |
+| Add to Home Screen hint on iPhone | Add the current Space from Safari's Share menu and open it from the Home Screen. |
 | Notifications are blocked | Allow notifications for this site in the browser's settings. |
 | Nothing arrives | Check the Bot, Group, and Space mutes, this device's notification setting, and whether the Space is running. |
 | `push.fail` reports `dns_non_public` | Configure `NEHA_PUSH_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`, or set `NEHA_PUSH_ALLOW_BENCHMARK_IP=1` only when the network uses the `198.18.0.0/15` Fake-IP range. |

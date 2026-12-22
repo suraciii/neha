@@ -306,7 +306,10 @@ const core: Record<CoreKey, string> = {
   "connect.failed.title": "无法连接",
   "connect.hint": "这里会显示一个连接码，请在一台已登录这个 Space 的电脑上同意它。",
   "connect.homeScreen.dismiss": "关闭",
-  "connect.homeScreen.ios": "在 iOS 上点“分享”，再点“添加到主屏幕”。",
+  "connect.homeScreen.ios":
+    "在 iOS 上点“分享”，再点“添加到主屏幕”。如果用多个 Space，需要把每个 Space 分别添加到主屏幕，可以放进同一个文件夹。",
+  "connect.homeScreen.other":
+    "在浏览器菜单里选择“添加到主屏幕”或“安装应用”。如果用多个 Space，需要把每个 Space 分别添加到主屏幕，可以放进同一个文件夹。",
   "connect.homeScreen.text": "把 Neha 添加到主屏幕，全屏使用并接收通知。",
   "connect.open": "打开 Neha",
   "connect.password": "改用密码登录",

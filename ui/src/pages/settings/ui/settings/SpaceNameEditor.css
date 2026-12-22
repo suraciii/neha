@@ -1,0 +1,38 @@
+@layer pages {
+  /* The Space's identity row: its name and the Owner's inline rename on one
+     line. The same row appears on Members and in a solo Local Space's
+     Preferences, beside the value it changes. */
+
+  .settings-space-name {
+    margin-bottom: var(--sp-3);
+    padding-bottom: var(--sp-3);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .settings-members__name-row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  .settings-members__name-row .row__text {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .settings-members__name-row .input {
+    min-width: 0;
+    flex: 1;
+  }
+
+  @media (max-width: 560px) {
+    .settings-members__name-row {
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+
+    .settings-members__name-row .input {
+      flex-basis: 100%;
+    }
+  }
+}

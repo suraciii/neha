@@ -66,6 +66,14 @@ describe("the installed client", () => {
 
     // iOS prefers this link over manifest icons for its home-screen icon.
     const html = readFileSync(uiFile("index.html"), "utf8");
+    // The Space server rewrites these two static entries with the signed-in
+    // Space's name, so the fallback must stay in the file for anonymous reads.
+    expect(html).toContain('<meta name="apple-mobile-web-app-title" content="Neha" />');
+    expect(html).toContain("<title>Neha</title>");
+    // WebKit drops credentials on a manifest fetch unless the link opts in; the
+    // Space server depends on that cookie to name an installed client.
+    const manifestTag = html.match(/<link\b[^>]*\brel="manifest"[^>]*>/)?.[0];
+    expect(manifestTag).toContain('crossorigin="use-credentials"');
     const appleTouchTag = html.match(/<link\b[^>]*\brel="apple-touch-icon"[^>]*>/)?.[0];
     if (!appleTouchTag) throw new Error("index.html declares an apple-touch-icon link");
     const appleTouchHref = appleTouchTag.match(/\bhref="([^"]+)"/)?.[1];

@@ -5,6 +5,9 @@
 // response sets the ordinary HttpOnly Host Session cookie. A failed redemption
 // leaves the normal signed-out page instead of keeping the code in the URL.
 
+import { browserLocation } from "../../navigation";
+import { clearPwaShellCache } from "../pwa/shellCache";
+
 const HANDOFF_KEY = "browser-handoff";
 
 /** Reads the handoff code from one fragment, or null when it names none. */
@@ -43,4 +46,19 @@ export async function redeemBrowserHandoff(fetcher: typeof fetch = fetch): Promi
   } catch {
     return false;
   }
+}
+
+/**
+ * Loads the page again after a Desktop handoff set the session cookie.
+ *
+ * The handoff response cookie cannot change the HTML the browser already
+ * parsed, whose Home Screen title still names Neha; a navigation asks the
+ * Space to render again with the signed-in Space name. Returns whether the
+ * page was asked to reload.
+ */
+export async function reloadAfterBrowserHandoff(redeemed: boolean): Promise<boolean> {
+  if (!redeemed) return false;
+  await clearPwaShellCache();
+  browserLocation.replace(`${location.pathname}${location.search}${location.hash}`);
+  return true;
 }

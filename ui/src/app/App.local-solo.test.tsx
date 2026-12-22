@@ -41,6 +41,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  document.title = "";
   delete (window as { nehaDesktop?: unknown }).nehaDesktop;
 });
 
@@ -468,6 +469,34 @@ describe("a personal Local Deployment", () => {
 
 describe("a personal Local Deployment's Settings and sign-out", () => {
   useView();
+
+  it("renames the Local Space from Preferences and shows the new name in the title", async () => {
+    soloUsers();
+    const rename = vi.spyOn(api, "renameSpace").mockResolvedValue({ name: "Studio Mac" });
+    history.replaceState(null, "", "/settings/preferences");
+    const view = renderApp({
+      deployment: {
+        deployment_mode: "local",
+        address_mode: "single_origin",
+        space_name: "DESKTOP-7K2M9Q",
+      },
+    });
+    await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
+    await waitFor(() =>
+      expect(element(view, ".settings__pane").textContent).toContain("DESKTOP-7K2M9Q"),
+    );
+    await waitFor(() => expect(document.title).toBe("DESKTOP-7K2M9Q — Neha"));
+    await waitFor(() => expect(button(view, "Edit").disabled).toBe(false));
+
+    flush(() => fireEvent.click(button(view, "Edit")));
+    const input = element<HTMLInputElement>(view, '.settings__pane input[name="space_name"]');
+    flush(() => fireEvent.input(input, { target: { value: "Studio Mac" } }));
+    flush(() => fireEvent.submit(input.closest("form") as HTMLFormElement));
+
+    await waitFor(() => expect(rename).toHaveBeenCalledWith("Studio Mac"));
+    await waitFor(() => expect(document.title).toBe("Studio Mac — Neha"));
+    expect(element(view, ".settings__pane").textContent).toContain("Studio Mac");
+  });
 
   it("withholds sign-out in the Desktop app until a password or passkey exists", async () => {
     soloUsers();

@@ -18,6 +18,27 @@ use super::*;
 /// orphan left by a create or cold bootstrap that crashed.
 const ORPHAN_CREATING_SPACE_AGE: Duration = Duration::from_secs(10 * 60);
 
+/// The longest Space name, in characters.
+const SPACE_NAME_LIMIT: usize = 64;
+
+/// Cleans a computer-derived default Space name; `None` when nothing usable
+/// is left. Control characters are dropped because the name reaches the page
+/// and the record, and the result is bounded in characters so a multi-byte
+/// name never splits.
+fn clean_default_space_name(raw: &str) -> Option<String> {
+    let filtered: String = raw
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect();
+    let trimmed = filtered.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let bounded: String = trimmed.chars().take(SPACE_NAME_LIMIT).collect();
+    let bounded = bounded.trim_end();
+    (!bounded.is_empty()).then(|| bounded.to_owned())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FencedStopKind {
     Freeze,
@@ -409,7 +430,7 @@ impl DeploymentRuntime {
             self.sync_spaces_batch(&mut active_owned).await?;
         }
         let name = name.trim();
-        if name.is_empty() || name.chars().count() > 64 {
+        if name.is_empty() || name.chars().count() > SPACE_NAME_LIMIT {
             return Err(HostingError::Message(
                 "a Space name is 1 to 64 characters".to_owned(),
             ));
@@ -1231,6 +1252,19 @@ impl DeploymentRuntime {
         self: &Arc<Self>,
         owner: &HostAccount,
     ) -> Result<HostSpace, HostingError> {
+        self.ensure_default_space_named(owner, None).await
+    }
+
+    /// Creates or finishes the default Space for an Operator Account.
+    ///
+    /// `requested_name` comes from the Desktop setup request and is read only
+    /// on a Local deployment. A Hosted Standalone or Cluster deployment keeps
+    /// the Owner's display name (or `"Neha"`) and never takes a machine name.
+    pub(crate) async fn ensure_default_space_named(
+        self: &Arc<Self>,
+        owner: &HostAccount,
+        requested_name: Option<&str>,
+    ) -> Result<HostSpace, HostingError> {
         let _default = self.default_space_lock.lock().await;
         let AddressMode::SingleOrigin { default_address } = &self.cp.policy.address_mode else {
             return Err(HostingError::Message(
@@ -1279,13 +1313,24 @@ impl DeploymentRuntime {
             }
             return Ok(space);
         }
-        let name = if owner.display_name.trim().is_empty() {
-            "Neha".to_owned()
-        } else {
-            owner.display_name.trim().to_owned()
-        };
+        let name = self.default_space_name(owner, requested_name);
         self.create_space_inner(owner, &name, Some(default_address), true)
             .await
+    }
+
+    /// Picks the first usable default Space name.
+    ///
+    /// Only a Local deployment reads the setup request and the computer name
+    /// this deployment was started with. Every deployment falls back to the
+    /// Owner's display name and then to `"Neha"`, so an unusable machine name
+    /// can never block setup.
+    fn default_space_name(&self, owner: &HostAccount, requested_name: Option<&str>) -> String {
+        resolve_default_space_name(
+            self.cp.proxy.deployment(),
+            requested_name,
+            self.default_local_space_name.as_deref(),
+            &owner.display_name,
+        )
     }
 
     /// Repairs a crash between Operator creation and default-Space activation.
@@ -1376,5 +1421,111 @@ impl DeploymentRuntime {
                 None
             }
         }
+    }
+}
+
+/// Picks the first usable name for a new default Space.
+///
+/// Only a Local deployment reads the Desktop request and the computer name
+/// this deployment was started with. Every deployment falls back to the
+/// Owner's display name and then to `"Neha"`, so an unusable machine name can
+/// never block setup and a Hosted deployment never takes its Pod's hostname.
+fn resolve_default_space_name(
+    deployment: neha_space::config::DeploymentMode,
+    requested_name: Option<&str>,
+    injected_name: Option<&str>,
+    owner_display_name: &str,
+) -> String {
+    if deployment == neha_space::config::DeploymentMode::Local {
+        if let Some(name) = requested_name.and_then(clean_default_space_name) {
+            return name;
+        }
+        if let Some(name) = injected_name.and_then(clean_default_space_name) {
+            return name;
+        }
+    }
+    let display_name = owner_display_name.trim();
+    if display_name.is_empty() {
+        "Neha".to_owned()
+    } else {
+        display_name.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod default_space_name_tests {
+    use super::{clean_default_space_name, resolve_default_space_name};
+    use neha_space::config::DeploymentMode;
+
+    #[test]
+    fn a_local_space_prefers_the_request_then_the_computer_then_the_owner() {
+        assert_eq!(
+            resolve_default_space_name(
+                DeploymentMode::Local,
+                Some("  Alice's MacBook Pro  "),
+                Some("Studio Mac"),
+                "Owner",
+            ),
+            "Alice's MacBook Pro"
+        );
+        assert_eq!(
+            resolve_default_space_name(
+                DeploymentMode::Local,
+                Some(" \t\n\u{7} "),
+                Some("Studio Mac"),
+                "Owner",
+            ),
+            "Studio Mac",
+            "a blank request falls through to the computer name"
+        );
+        assert_eq!(
+            resolve_default_space_name(DeploymentMode::Local, None, None, " Owner "),
+            "Owner"
+        );
+        assert_eq!(
+            resolve_default_space_name(DeploymentMode::Local, None, None, "   "),
+            "Neha"
+        );
+    }
+
+    #[test]
+    fn a_hosted_space_never_takes_the_machine_name() {
+        for deployment in [DeploymentMode::Standalone, DeploymentMode::Cluster] {
+            assert_eq!(
+                resolve_default_space_name(
+                    deployment,
+                    Some("Alice's MacBook Pro"),
+                    Some("Studio Mac"),
+                    "Owner",
+                ),
+                "Owner",
+                "{deployment:?}"
+            );
+            assert_eq!(
+                resolve_default_space_name(deployment, Some("Studio Mac"), Some("Studio Mac"), ""),
+                "Neha",
+                "{deployment:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_machine_name_is_cleaned_and_bounded_before_use() {
+        assert_eq!(
+            clean_default_space_name("  Studio\tMac\u{7}  ").as_deref(),
+            Some("StudioMac")
+        );
+        assert_eq!(clean_default_space_name("   ").as_deref(), None);
+        assert_eq!(clean_default_space_name("\u{0}\u{1b}").as_deref(), None);
+        let long = "機".repeat(80);
+        assert_eq!(
+            clean_default_space_name(&long).unwrap().chars().count(),
+            64,
+            "bounded by character, never byte"
+        );
+        assert_eq!(
+            clean_default_space_name(&format!("{}  ", "a".repeat(64))),
+            Some("a".repeat(64))
+        );
     }
 }

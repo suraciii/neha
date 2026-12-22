@@ -944,11 +944,10 @@ async fn a_deployment_signs_in_makes_spaces_and_keeps_them_apart() {
         .get("/chats/one", &space_host, Some(&space_cookie))
         .await;
     assert_eq!(page.status(), StatusCode::OK);
+    let page = page.text().await.expect("the Space page");
     assert!(
-        page.text()
-            .await
-            .expect("the Space page")
-            .contains("<title>Neha")
+        page.contains("<title>Work</title>") && !page.contains("<title>Neha</title>"),
+        "a signed-in Space page names its Space: {page}"
     );
 
     let me = fixture

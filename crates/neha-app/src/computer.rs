@@ -23,7 +23,8 @@ use pairing::{
     usable_token,
 };
 pub(crate) use pairing::{
-    cli_session_name, credential_path, display_pairing_code, migrate_legacy_credential,
+    cli_session_name, credential_path, detected_machine_name, display_pairing_code,
+    migrate_legacy_credential,
 };
 
 use std::path::{Path, PathBuf};

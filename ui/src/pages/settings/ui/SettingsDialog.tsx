@@ -628,6 +628,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // and revoke invitations, and only the Space Owner changes a role or
   // transfers the Space.
   const administers = () => props.state.account.is_admin;
+  const ownerViewer = () => props.state.account.role === "owner";
   // Invitations need both the management right and the Deployment's own
   // answer: until that answer lands, the pane offers no invitation entry.
   const managesInvitations = () => administers() && props.state.deployment != null;
@@ -1120,6 +1121,13 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               labCopy={props.state.labCopy}
               onSetLab={props.actions.onSetLab}
               onRetryFlags={props.actions.onRetryFlags}
+              spaceName={props.state.deployment?.space_name ?? null}
+              spaceNameDraft={sections.members.spaceNameDraft}
+              onSpaceNameDraft={sections.members.setSpaceNameDraft}
+              canRenameSpace={
+                soloLocal() && ownerViewer() && props.actions.onRenameSpace !== undefined
+              }
+              onRenameSpace={props.actions.onRenameSpace}
             />
 
             <ApprovalsSection

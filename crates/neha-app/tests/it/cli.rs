@@ -76,6 +76,42 @@ const PASSWORD: &str = "correct horse battery";
 const VAULT_VALUE: &str = "deploy-key-4f2c-9a11";
 const BIN: &str = env!("CARGO_BIN_EXE_neha");
 
+/// The machine name a bare Local `neha serve` derives for its first Space.
+///
+/// Mirrors the production detector from the test's own OS: macOS's
+/// ComputerName through scutil, else the hostname, cleaned and bounded. `None`
+/// leaves the production fallback to the Owner's display name.
+pub(crate) fn expected_local_space_name() -> Option<String> {
+    fn clean(raw: &str) -> Option<String> {
+        let filtered: String = raw
+            .chars()
+            .filter(|character| !character.is_control())
+            .collect();
+        let trimmed = filtered.trim();
+        let name = trimmed.strip_suffix(".local").unwrap_or(trimmed).trim_end();
+        if name.is_empty() {
+            return None;
+        }
+        let bounded: String = name.chars().take(64).collect();
+        let bounded = bounded.trim_end();
+        (!bounded.is_empty()).then(|| bounded.to_owned())
+    }
+    #[cfg(target_os = "macos")]
+    let computer_name = std::process::Command::new("/usr/sbin/scutil")
+        .args(["--get", "ComputerName"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned());
+    #[cfg(not(target_os = "macos"))]
+    let computer_name: Option<String> = None;
+    let host_name = sysinfo::System::host_name();
+    [computer_name.as_deref(), host_name.as_deref()]
+        .into_iter()
+        .flatten()
+        .find_map(clean)
+}
+
 /// A running `neha serve`, kept alive until it drops.
 pub(crate) struct SpaceProcess {
     child: Child,

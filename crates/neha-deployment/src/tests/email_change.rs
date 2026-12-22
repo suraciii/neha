@@ -638,6 +638,17 @@ impl neha_host::control_plane::seam::SpaceControl for FailingSpaceControl {
         Box::pin(async { unreachable!("the failing seam only broadcasts") })
     }
 
+    fn ensure_default_space_named<'a>(
+        &'a self,
+        _account: &'a neha_host::HostAccount,
+        _requested_name: Option<&'a str>,
+    ) -> neha_host::control_plane::seam::BoxFuture<
+        'a,
+        Result<neha_host::HostSpace, neha_host::HostingError>,
+    > {
+        Box::pin(async { unreachable!("the failing seam only broadcasts") })
+    }
+
     fn complete_open_onboarding<'a>(
         &'a self,
         _account: &'a neha_host::HostAccount,

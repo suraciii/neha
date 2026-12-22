@@ -442,7 +442,7 @@ async fn hosted_and_undesktop_deployments_refuse_the_desktop_routes() {
     // route's Desktop flag refuses it.
     let cp = &local._running.hosting.cp;
     let (account, session_token) = cp
-        .setup_local_desktop_operator(&setup_token(&local), "Owner", "Owner")
+        .setup_local_desktop_operator(&setup_token(&local), "Owner", "Owner", None)
         .await
         .expect("the passwordless Local Owner");
     let space_id = cp
@@ -1605,7 +1605,7 @@ async fn a_multi_space_or_email_required_deployment_refuses_desktop_credentials(
     let token = "A".repeat(43);
     assert!(
         matches!(
-            cp.setup_local_desktop_operator(&token, "owner", "Owner")
+            cp.setup_local_desktop_operator(&token, "owner", "Owner", None)
                 .await,
             Err(neha_host::HostingError::Forbidden(_))
         ),
@@ -1652,7 +1652,7 @@ async fn a_multi_space_or_email_required_deployment_refuses_desktop_credentials(
     assert!(matches!(
         hosting
             .cp
-            .setup_local_desktop_operator(&token, "owner", "Owner")
+            .setup_local_desktop_operator(&token, "owner", "Owner", None)
             .await,
         Err(neha_host::HostingError::Forbidden(_))
     ));
@@ -1776,4 +1776,107 @@ async fn an_authenticator_alone_withdraws_the_desktop_session_ticket_and_file() 
             .is_none(),
         "a confirmed Authenticator alone withdraws automatic Desktop restore"
     );
+}
+
+#[tokio::test]
+async fn a_desktop_setup_uses_the_computer_name_sent_by_the_shell() {
+    let fixture =
+        SingleFixture::start_with_desktop(neha_space::config::DeploymentMode::Local, false).await;
+    let response = desktop_post(
+        &fixture,
+        "/api/host/setup/desktop",
+        None,
+        json!({
+            "token": setup_token(&fixture),
+            "username": "owner",
+            "display_name": "Owner",
+            "space_name": "  Alice's MacBook Pro  ",
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let cookie = session_cookie(&response, "neha_host");
+    let config: Value = fixture
+        .get("/api/host/config", Some(&cookie))
+        .await
+        .json()
+        .await
+        .expect("the Local deployment config");
+    assert_eq!(
+        config["space_name"],
+        json!("Alice's MacBook Pro"),
+        "the Desktop sends the computer name as the first Local Space's name"
+    );
+}
+
+#[tokio::test]
+async fn a_desktop_setup_cleans_or_falls_back_from_an_unusable_machine_name() {
+    // A blank, control-only request name falls through to the injected
+    // computer name rather than failing setup.
+    let injected = SingleFixture::start_with_local_space_name(
+        neha_space::config::DeploymentMode::Local,
+        false,
+        true,
+        "Studio Mac",
+    )
+    .await;
+    let response = desktop_post(
+        &injected,
+        "/api/host/setup/desktop",
+        None,
+        json!({
+            "token": setup_token(&injected),
+            "username": "owner",
+            "display_name": "Owner",
+            "space_name": "  \u{7}\n\t ",
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let cookie = session_cookie(&response, "neha_host");
+    let config: Value = injected
+        .get("/api/host/config", Some(&cookie))
+        .await
+        .json()
+        .await
+        .expect("the Local deployment config");
+    assert_eq!(config["space_name"], json!("Studio Mac"));
+
+    // Without a computer name or request name, the Owner's display name is
+    // the fallback, exactly as a Hosted SingleOrigin Space would name it.
+    let plain =
+        SingleFixture::start_with_desktop(neha_space::config::DeploymentMode::Local, false).await;
+    let (cookie, _) = desktop_setup(&plain, "Owner").await;
+    let config: Value = plain
+        .get("/api/host/config", Some(&cookie))
+        .await
+        .json()
+        .await
+        .expect("the Local deployment config");
+    assert_eq!(config["space_name"], json!("Owner"));
+
+    // An over-long name with a control character is cleaned and bounded.
+    let bounded =
+        SingleFixture::start_with_desktop(neha_space::config::DeploymentMode::Local, false).await;
+    let response = desktop_post(
+        &bounded,
+        "/api/host/setup/desktop",
+        None,
+        json!({
+            "token": setup_token(&bounded),
+            "username": "owner",
+            "display_name": "Owner",
+            "space_name": format!("{}\u{1}", "N".repeat(70)),
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let cookie = session_cookie(&response, "neha_host");
+    let config: Value = bounded
+        .get("/api/host/config", Some(&cookie))
+        .await
+        .json()
+        .await
+        .expect("the Local deployment config");
+    assert_eq!(config["space_name"], json!("N".repeat(64)));
 }

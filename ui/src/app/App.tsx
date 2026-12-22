@@ -87,6 +87,7 @@ import { spacePageBridge } from "@/shared/desktop";
 import { locale, t, useCatalog } from "@/shared/i18n";
 import {
   browserConnectHintApplies,
+  clearPwaShellCache,
   createPushSyncCoordinator,
   currentPushEnvironment,
   dismissBrowserConnectHint,
@@ -103,7 +104,12 @@ import {
 import { messageFor } from "@/shared/lib/errors";
 import { knownLabs, LAB_COPY } from "@/shared/lib/flags";
 import { modelSourceLabel } from "@/shared/lib/models";
-import { createHistoryDialog, parseActionDsl, parseLandingQuery } from "@/shared/lib/navigation";
+import {
+  browserLocation,
+  createHistoryDialog,
+  parseActionDsl,
+  parseLandingQuery,
+} from "@/shared/lib/navigation";
 import Banner from "@/shared/ui/Banner";
 import PageViewer from "@/shared/ui/PageViewer";
 
@@ -263,9 +269,11 @@ export default function App() {
     boards: () => allBoards(),
     shell: shellState,
     allowPersonalProviders: () => settingsState.allowPersonalProviders,
+    // A deployment config is readable signed out, so its Space name belongs
+    // only to a signed-in reader; a signed-out page keeps its host fallback.
     hostedSpaceName: () =>
       hostedSpace()?.name ??
-      (!isLocalDeployment(deployment()) ? (deployment()?.space_name ?? null) : null),
+      (shellState.account !== null ? (deployment()?.space_name ?? null) : null),
     soloLocal,
     ready: () => session?.ready() ?? false,
     featureFlags: () => shellState.featureFlags,
@@ -917,11 +925,15 @@ export default function App() {
   };
   // A signed-in entry returns to the workspace, not to the page the browser
   // still shows: /login and /setup hold no content once the sign-in lands.
+  // The page was parsed with the signed-out HTML title, so load the signed-in
+  // destination again instead of only replacing the address: the installed
+  // client's Home Screen name comes from that initial HTML on iOS.
   function afterAuthed(): void {
-    if (location.pathname === "/login" || location.pathname === "/setup") {
-      history.replaceState(null, "", "/");
-    }
-    void boot();
+    const destination =
+      location.pathname === "/login" || location.pathname === "/setup"
+        ? "/"
+        : `${location.pathname}${location.search}${location.hash}`;
+    void clearPwaShellCache().finally(() => browserLocation.replace(destination));
   }
 
   // An approved phone connect already owns its Session cookie, and the view

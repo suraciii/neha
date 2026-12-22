@@ -9,11 +9,12 @@
 // sessionStorage, so the phone's screen survives without putting the fragment
 // on the request line.
 
+import { SHELL_CACHE_PREFIX } from "./shellCache";
+
 const RECOVERY_PATH = "/api/shell";
 const HOST_PROBE_PATH = "/api/host/config";
-// The worker's shell cache prefix. Any matching cache's "/" entry is the
-// navigation fallback, so a stale copy would reopen the build the page left.
-const SHELL_CACHE_PREFIX = "neha-shell-";
+// Any matching cache's "/" entry is the navigation fallback, so a stale copy
+// would reopen the build the page left.
 // The handoff between the page leaving and the recovered page taking over. It
 // lives in the tab, so another tab's recovery cannot overwrite this one.
 const HANDOFF_KEY = "neha.shell-handoff";

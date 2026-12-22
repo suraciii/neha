@@ -15,12 +15,13 @@ import Avatar from "@/shared/ui/Avatar";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import Disclosure from "@/shared/ui/Disclosure";
-import { Input, Select } from "@/shared/ui/Field";
+import { Select } from "@/shared/ui/Field";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import type { SettingsReadStatus } from "../../model/store";
 import type { SettingsSectionHead } from "../SettingsDialog";
 import InvitationsSection from "./InvitationsSection";
 import type { SectionProps } from "./SectionProps";
+import SpaceNameEditor from "./SpaceNameEditor";
 import type { createInvitationsSectionState, createMembersSectionState } from "./sectionState";
 import "./SettingsGroup.css";
 import "./MembersSection.css";
@@ -120,10 +121,6 @@ export default function MembersSection(
   // and what the reader is called here. Only the Owner renames the Space.
   const spaceName = () => props.spaceName ?? props.deployment?.space_name ?? null;
   const canRenameSpace = () => ownerViewer() && props.onRenameSpace !== undefined;
-  const spaceNameChanged = () => {
-    const trimmed = props.state.spaceNameDraft()?.trim() ?? "";
-    return trimmed !== "" && trimmed !== (spaceName() ?? "").trim();
-  };
   const identityLine = () => {
     const count = props.memberCount ?? props.members.length;
     const self = props.members.some((entry) => entry.local_user_id === props.account.id);
@@ -131,22 +128,6 @@ export default function MembersSection(
       self ? ` ${t("settings.people.you")}` : ""
     }`;
   };
-  let nameEdit: HTMLButtonElement | undefined;
-  let nameInput: HTMLInputElement | undefined;
-  const finishRename = () => {
-    props.state.setSpaceNameDraft(null);
-    queueMicrotask(() => nameEdit?.focus());
-  };
-  async function saveSpaceName(event: SubmitEvent) {
-    event.preventDefault();
-    const name = props.state.spaceNameDraft()?.trim();
-    if (!name || props.busy || !canRenameSpace() || !spaceNameChanged()) return;
-    props.onNote(null);
-    if (await props.onRenameSpace?.(name)) {
-      finishRename();
-      props.onNote("settings.general.spaceName.saved");
-    }
-  }
   // The new Owner the ownership disclosure chooses. No choice yet means the
   // first eligible Member, so the control always names someone.
   const [transferChoice, setTransferChoice] = createSignal<string | null>(null);
@@ -816,58 +797,16 @@ export default function MembersSection(
 
         <Show when={spaceName() !== null}>
           <div class="settings-group settings-members__space">
-            <Show
-              when={canRenameSpace() && props.state.spaceNameDraft() !== null}
-              fallback={
-                <div class="settings-members__name-row">
-                  <div class="row__text">
-                    <span class="row__meta">{t("settings.general.spaceName")}</span>
-                    <span class="row__name">{spaceName()}</span>
-                    <span class="row__meta">{identityLine()}</span>
-                  </div>
-                  <Show when={canRenameSpace()}>
-                    <Button
-                      variant="quiet"
-                      size="sm"
-                      ref={(element) => {
-                        nameEdit = element;
-                      }}
-                      disabled={props.busy}
-                      onClick={() => {
-                        props.state.setSpaceNameDraft(spaceName());
-                        queueMicrotask(() => nameInput?.select());
-                      }}
-                    >
-                      {t("settings.models.edit")}
-                    </Button>
-                  </Show>
-                </div>
-              }
-            >
-              <form class="settings-members__name-row" onSubmit={(e) => void saveSpaceName(e)}>
-                <Input
-                  ref={(element) => {
-                    nameInput = element;
-                  }}
-                  ariaLabel={t("settings.general.spaceName")}
-                  name="space_name"
-                  maxlength={64}
-                  value={props.state.spaceNameDraft() ?? ""}
-                  disabled={props.busy}
-                  onInput={(event) => props.state.setSpaceNameDraft(event.currentTarget.value)}
-                />
-                <Button variant="ghost" disabled={props.busy} onClick={finishRename}>
-                  {t("common.cancel")}
-                </Button>
-                <Button
-                  variant="primary"
-                  type="submit"
-                  disabled={props.busy || !spaceNameChanged()}
-                >
-                  {props.busy ? t("common.working") : t("common.save")}
-                </Button>
-              </form>
-            </Show>
+            <SpaceNameEditor
+              spaceName={spaceName() ?? ""}
+              draft={props.state.spaceNameDraft()}
+              onDraft={props.state.setSpaceNameDraft}
+              canRename={canRenameSpace()}
+              busy={props.busy}
+              meta={identityLine()}
+              onRename={props.onRenameSpace}
+              onNote={props.onNote}
+            />
           </div>
         </Show>
 

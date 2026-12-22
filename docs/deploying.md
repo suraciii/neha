@@ -123,11 +123,15 @@ browser web app from the Space's public origin:
 
 | Device | Install |
 | --- | --- |
-| iPhone, iPad | Open the Space in Safari, tap Share, then Add to Home Screen. |
-| Android browser | Open the Space in Chrome, open the menu, then tap Install app or Add to Home screen. |
-| Desktop | Use the install icon in the browser's address bar. |
+| iPhone, iPad | Sign in and open the Space in Safari, tap Share, then Add to Home Screen. |
+| Android browser | Sign in and open the Space in Chrome, open the menu, then tap Install app or Add to Home screen. |
+| Desktop | Sign in and open the Space, then use the install icon in the browser's address bar. |
+
+On a multi-Space Deployment, sign in and open the Space at its own address before you add it. Do not add the Console at the root domain or a sign-in page to the Home Screen; add each Space separately. Each added Space opens as its own app, and on iPhone and iPad the apps can share one Home Screen folder. Each Space keeps its own sign-in, cookies, and notifications. [Host many Spaces on one deployment](multi-space.md) covers the root domain and Space addresses.
 
 An installed client opens in its own window. It keeps its shell when the Space cannot be reached and offers to retry; it holds no Messages offline. A new build is used the next time the client opens.
+
+On iPhone and iPad, iOS fixes the Home Screen name when you add an app. After you rename a Space, delete the old Home Screen icon and add the Space again to update the name.
 
 The CLI signs in to the same origin, and its commands use `wss://`:
 
@@ -135,7 +139,7 @@ The CLI signs in to the same origin, and its commands use `wss://`:
 neha login --url https://neha.example.com --name ada@example.com
 ```
 
-Notifications are available in an installed browser client on the public HTTPS origin. On iPhone and iPad, install the client first: Web Push works only in a Home Screen app. The Space needs outbound HTTPS to reach the browser vendor's push service. [Notifications](notifications.md) covers enabling, muting, desktop activity, the outbound proxy variables, and what the push service can see.
+Notifications are available in an installed browser client on the public HTTPS origin. On iPhone and iPad, install the client first: Web Push works only in a Home Screen app (iOS 16.4 or later). Open the Space from the Home Screen, then enable notifications; with several Spaces, add each Space and enable notifications in each app separately. The Space needs outbound HTTPS to reach the browser vendor's push service. [Notifications](notifications.md) covers enabling, muting, desktop activity, the outbound proxy variables, and what the push service can see.
 
 ## Other ways to terminate TLS
 
@@ -175,7 +179,7 @@ turning password sign-in off.
 - **Health.** `GET /healthz` answers `ok` on the public origin.
 - **Upgrade.** Replace the binary and the built client, then restart the Space. [Upgrade a Space](upgrading.md) covers the backup, the schema migration, and the version check. Open clients load the new build on their next open.
 - **Backup.** Stop the Deployment and run `neha deployment backup` before an upgrade; [Upgrade a Space](upgrading.md#back-up-the-deployment) covers the snapshot, `verify`, and `restore`. Keep each Space's master key or the deployment KEK with the home, and copy the objects in an S3-compatible File store separately; [Storage](storage.md#backup) covers the File store. A KEK-enabled Standalone or Cluster restore needs the same KEK. The same homes hold sealed notification keys and device subscriptions, so a backup restores notifications too.
-- **Notifications.** The Space reaches each browser's push service over outbound HTTPS, directly or through a configured outbound proxy. A phone must install the browser client from the public origin; on iOS and iPadOS, Web Push works only from the Home Screen. See [Notifications](notifications.md).
+- **Notifications.** The Space reaches each browser's push service over outbound HTTPS, directly or through a configured outbound proxy. A phone must install the browser client from the public origin; on iOS and iPadOS, Web Push works only from the Space's Home Screen app. See [Notifications](notifications.md).
 - **Logs.** The Space writes JSON diagnostics to stderr; read them from the service manager, for example `journalctl -u neha -o cat | jq .`. [Diagnostics](diagnostics.md) covers `NEHA_LOG`, the fields, and the report a failed start leaves.
 
 ## Old flat data

@@ -1,7 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { clearHandoffFragment, handoffCodeIn, redeemBrowserHandoff } from "./browserHandoff";
+import { browserLocation } from "@/shared/lib/navigation";
+import {
+  clearHandoffFragment,
+  handoffCodeIn,
+  redeemBrowserHandoff,
+  reloadAfterBrowserHandoff,
+} from "./browserHandoff";
 
 afterEach(() => {
+  vi.restoreAllMocks();
   history.replaceState(null, "", "/");
 });
 
@@ -61,5 +68,16 @@ describe("browserHandoff", () => {
     }) as unknown as typeof fetch;
     await expect(redeemBrowserHandoff(failing)).resolves.toBe(false);
     expect(location.hash).toBe("");
+  });
+
+  it("loads the signed-in page again after a redeemed handoff", async () => {
+    history.replaceState(null, "", "/chats?tab=boards");
+    const replace = vi.spyOn(browserLocation, "replace").mockImplementation(() => {});
+
+    await expect(reloadAfterBrowserHandoff(false)).resolves.toBe(false);
+    expect(replace).not.toHaveBeenCalled();
+
+    await expect(reloadAfterBrowserHandoff(true)).resolves.toBe(true);
+    expect(replace).toHaveBeenCalledWith("/chats?tab=boards");
   });
 });

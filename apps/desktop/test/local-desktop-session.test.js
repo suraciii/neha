@@ -15,6 +15,7 @@ const {
   parseSessionCookie,
   setupTokenFromUrl,
 } = require("../src/local-space");
+const { detectedMachineName } = require("../src/local-computer");
 const { emptyModel, withLocal } = require("../src/selection");
 const { fakePid, flush, loadMain: loadMainHarness } = require("./support/main-harness");
 
@@ -158,6 +159,10 @@ function stubLocalStart(main, { setup = null } = {}) {
     `,
     main.context,
   );
+}
+
+function stubDetectedMachineName(main, value) {
+  main.context.detectedMachineName = typeof value === "function" ? value : () => value;
 }
 
 function fakeSpaceChild(pid) {
@@ -321,6 +326,11 @@ test("the Setup link's fragment carries the one-time token", () => {
   assert.equal(setupTokenFromUrl(null), null);
 });
 
+test("the shell shares the detected machine name with Local Space Setup", (t) => {
+  const main = loadMain(t);
+  assert.equal(main.context.detectedMachineName, detectedMachineName);
+});
+
 test("a fresh Local Space start creates the desktop owner and opens the app instead of Setup", async (t) => {
   const child = fakeSpaceChild(9001);
   const spawns = [];
@@ -350,6 +360,7 @@ test("a fresh Local Space start creates the desktop owner and opens the app inst
       return new Response("Not found", { status: 404 });
     },
   });
+  stubDetectedMachineName(main, "Alice's MacBook Pro");
   installWindow(main);
   const loads = [];
   installViews(main, loads);
@@ -375,6 +386,7 @@ test("a fresh Local Space start creates the desktop owner and opens the app inst
     token: SETUP_TOKEN,
     username: expected.username,
     display_name: expected.displayName,
+    space_name: "Alice's MacBook Pro",
   });
   assert.equal(requests.length, 2, "origin discovery and Setup are the only requests");
 
@@ -431,6 +443,7 @@ test("desktop sign-in uses the probe transport, not Node fetch on a localhost na
       },
     },
   });
+  stubDetectedMachineName(main, null);
   installWindow(main);
   const loads = [];
   installViews(main, loads);
@@ -461,6 +474,7 @@ test("a refused desktop setup keeps the Setup link and sets no cookie", async (t
       return new Response("refused", { status: 409 });
     },
   });
+  stubDetectedMachineName(main, null);
   installWindow(main);
   const loads = [];
   installViews(main, loads);
@@ -478,6 +492,80 @@ test("a refused desktop setup keeps the Setup link and sets no cookie", async (t
     true,
   );
   assert.equal(main.logLines.join("\n").includes(SETUP_TOKEN), false);
+});
+
+test("desktop setup omits the Space name when the computer has no usable name", async (t) => {
+  const detectedCases = [
+    ["null", null],
+    ["blank", "   "],
+    [
+      "throwing",
+      () => {
+        throw new Error("detection failed");
+      },
+    ],
+  ];
+  for (const [index, [label, detected]] of detectedCases.entries()) {
+    const child = fakeSpaceChild(9101 + index);
+    const spawns = [];
+    const requests = [];
+    const main = loadMain(t, {
+      childProcess: {
+        spawn: (command, args, options) => {
+          spawns.push({ command, args, options });
+          return child;
+        },
+      },
+      fetch: async (url, init = {}) => {
+        requests.push({ url: String(url), init });
+        if (String(url) === `${LOOPBACK}/`) {
+          return new Response(null, { status: 302, headers: { location: `${ORIGIN}/` } });
+        }
+        if (String(url) === `${ORIGIN}/api/host/setup/desktop`) {
+          return jsonResponse(
+            { username: "ada", display_name: "Ada" },
+            { headers: { "set-cookie": hostCookieHeader(`setup-${index}`) } },
+          );
+        }
+        return new Response("Not found", { status: 404 });
+      },
+    });
+    stubDetectedMachineName(main, detected);
+    installWindow(main);
+    const loads = [];
+    installViews(main, loads);
+    setModel(main, withLocal(emptyModel(), { localComputer: false }));
+
+    const opening = vm.runInContext("openLocalSpace()", main.context);
+    await until(() => spawns.length === 1, `${label}: the Local Space child spawned`);
+    child.stdout.write(`Neha is listening on ${LOOPBACK}\n`);
+    child.stdout.write(`Setup: ${ORIGIN}/setup#${SETUP_TOKEN}\n`);
+    await opening;
+
+    const setup = requests.find((request) => request.url === `${ORIGIN}/api/host/setup/desktop`);
+    assert.ok(setup, `${label}: the desktop exchanged the Setup token`);
+    const expected = desktopOwnerIdentity(os.userInfo());
+    const body = JSON.parse(setup.init.body);
+    assert.deepEqual(
+      body,
+      {
+        token: SETUP_TOKEN,
+        username: expected.username,
+        display_name: expected.displayName,
+      },
+      label,
+    );
+    assert.equal(Object.hasOwn(body, "space_name"), false, label);
+    assert.equal(main.cookiesSet[0]?.value, `setup-${index}`, label);
+    assert.equal(vm.runInContext("localUrl", main.context), `${ORIGIN}/`, label);
+    assert.deepEqual(loads, [`${ORIGIN}/`], label);
+    if (label === "throwing") {
+      assert.equal(
+        main.logLines.some((line) => line.includes("computer name could not be detected")),
+        true,
+      );
+    }
+  }
 });
 
 test("an existing Local Space restores its Host Session from the desktop ticket before loading", async (t) => {
@@ -762,6 +850,7 @@ test("page previews wait until the desktop setup session is established", async 
       return jsonResponse({ pages: [] });
     },
   });
+  stubDetectedMachineName(main, null);
   stopLocalSpace(t, main);
   installWindow(main);
   const loads = [];
@@ -856,6 +945,7 @@ test("an aborted start stops the running page preview poller", async (t) => {
       return jsonResponse({ pages: [] });
     },
   });
+  stubDetectedMachineName(main, null);
   stopLocalSpace(t, main);
   installWindow(main);
   installViews(main, []);

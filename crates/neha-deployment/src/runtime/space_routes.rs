@@ -214,6 +214,7 @@ async fn setup_desktop(
             &request.token,
             &request.username,
             request.display_name.as_deref().unwrap_or_default(),
+            request.space_name.as_deref(),
         )
         .await?;
     let mut response = Json(account_json(&account)).into_response();
@@ -521,7 +522,16 @@ async fn static_file(
         return HostApiError::not_found("no such file").into_response();
     };
     let content_type = content_type(&target);
-    let cache = if !serve_host_shell {
+    let entry_point = target.file_name().is_some_and(|name| name == "index.html");
+    let manifest = target
+        .file_name()
+        .is_some_and(|name| name == "manifest.webmanifest");
+    let cache = if !serve_host_shell && (entry_point || manifest) {
+        // The Local shell and manifest name the signed-in Space, so a shared
+        // cache must never hand one visitor's answer to another even before
+        // the first Space exists.
+        "private, no-cache"
+    } else if !serve_host_shell {
         neha_space::server::client_cache_control(&root, &target)
     } else if target
         .strip_prefix(&root)
@@ -535,6 +545,11 @@ async fn static_file(
     response
         .headers_mut()
         .insert("cache-control", HeaderValue::from_static(cache));
+    if !serve_host_shell && (entry_point || manifest) {
+        response
+            .headers_mut()
+            .insert(axum::http::header::VARY, HeaderValue::from_static("Cookie"));
+    }
     let host = headers
         .get(axum::http::header::HOST)
         .and_then(|value| value.to_str().ok())
@@ -657,6 +672,10 @@ struct DesktopSetupRequest {
     username: String,
     #[serde(default)]
     display_name: Option<String>,
+    /// The computer's own name, sent by the Desktop main process. A Local
+    /// deployment uses it to name the first Space; Hosted ones ignore it.
+    #[serde(default)]
+    space_name: Option<String>,
 }
 
 impl std::fmt::Debug for DesktopSetupRequest {

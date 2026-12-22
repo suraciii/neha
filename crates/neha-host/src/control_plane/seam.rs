@@ -65,6 +65,14 @@ pub trait SpaceControl: Send + Sync {
         account: &'a HostAccount,
     ) -> BoxFuture<'a, Result<HostSpace, HostingError>>;
 
+    /// Ensures the SingleOrigin default Space exists and returns it, naming a
+    /// brand-new Local Space with the caller's name when it is usable.
+    fn ensure_default_space_named<'a>(
+        &'a self,
+        account: &'a HostAccount,
+        requested_name: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<HostSpace, HostingError>>;
+
     /// Joins a new Account to its first Space after open sign-up.
     fn complete_open_onboarding<'a>(
         &'a self,

@@ -188,7 +188,7 @@ pub(super) async fn run(command: Serve) -> Result<()> {
     let normalized_domain = domain
         .as_deref()
         .map(|raw| neha::routing::normalize_domain(raw.split(':').next().unwrap_or(raw)));
-    let plan = neha_space::DeploymentPlan::from_root_env(
+    let mut plan = neha_space::DeploymentPlan::from_root_env(
         home.root(),
         multi_space,
         normalized_domain.as_deref(),
@@ -197,6 +197,12 @@ pub(super) async fn run(command: Serve) -> Result<()> {
     .context("the deployment configuration is invalid")?;
     let deployment = plan.deployment;
     validate_role_for_deployment(role, deployment)?;
+    // A Local Space is this computer's Space, so a brand-new one starts with
+    // the computer's own name. Hosted deployments never learn this machine's
+    // hostname: their default Space stays the Owner's display name.
+    if deployment == neha_space::DeploymentMode::Local {
+        plan.default_local_space_name = crate::computer::detected_machine_name();
+    }
     let relay = relay.or_else(|| env_setting("NEHA_RELAY_URL"));
     if relay_token_file.is_some() && relay.is_none() {
         bail!("--relay-token-file needs --relay or NEHA_RELAY_URL");
@@ -599,6 +605,7 @@ mod tests {
             containerized: false,
             passivation_idle: Duration::from_secs(300),
             gateway_url: None,
+            default_local_space_name: None,
         }
     }
 
