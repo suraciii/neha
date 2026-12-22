@@ -44,8 +44,8 @@ impl TouchCache {
 
     /// Records one completed touch, evicting oldest entries when full.
     fn record(&mut self, session: Id, now: Instant) {
-        if self.entries.contains_key(&session) {
-            self.entries.insert(session, now);
+        if let Some(at) = self.entries.get_mut(&session) {
+            *at = now;
             return;
         }
         while self.entries.len() >= TOUCH_CACHE_LIMIT {
