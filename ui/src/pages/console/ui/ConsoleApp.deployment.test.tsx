@@ -2317,6 +2317,22 @@ describe("ConsoleApp administration", () => {
     );
   });
 
+  it("keeps the full Account identifier available while showing the compact table ID", async () => {
+    window.history.replaceState(null, "", "/admin");
+    mockHostApi({ account: operator, quota: 1, accounts: [member] });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByRole("tab", { name: "Accounts" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("tab", { name: "Accounts" })));
+    await waitFor(() => expect(view.baseElement.textContent).toContain(member.email));
+
+    const row = rowByText(view.baseElement, member.email);
+    const id = row.querySelector<HTMLElement>(".host__account-id");
+    expect(id?.textContent).toBe(member.id);
+    expect(id?.getAttribute("title")).toBe(member.id);
+    expect(row.querySelector(".host__email")?.textContent).toBe(member.email);
+  });
+
   it("confirms Account disable and resume PATCHes and updates the row", async () => {
     window.history.replaceState(null, "", "/admin");
     const fetchSpy = mockHostApi({

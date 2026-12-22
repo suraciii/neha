@@ -465,6 +465,12 @@
     color: var(--ink);
   }
 
+  /* The support link shares the detail rows' inset so its label starts on the
+     same text column as the failure reason and the actions below it. */
+  .activity__panel > .credit-support-link {
+    padding-inline: var(--sp-2);
+  }
+
   /* The honest last line while the Run waits for its next thought: never
      shown when a running action row already carries the live state. */
 
