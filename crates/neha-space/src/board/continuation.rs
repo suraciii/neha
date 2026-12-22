@@ -516,9 +516,6 @@ async fn active_background_processes(
     let Some(bot) = task.claimed_by else {
         return Ok(0);
     };
-    if !store.background_processes_ready().await? {
-        return Ok(0);
-    }
     let acting = chain.acting();
     let rows = store.background_processes_for_bot(bot).await?;
     Ok(rows

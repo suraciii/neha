@@ -926,9 +926,8 @@ pub(crate) async fn computer_execution_policy_set(
 /// open the operating system's permission settings for one denied permission.
 ///
 /// The command is owner-only and takes effect on the connected daemon only;
-/// it appends no record event. An offline Computer, an older daemon that
-/// cannot decode the frame, or a driver without a permission guide answers a
-/// clear refusal instead of silently doing nothing.
+/// it appends no record event. An offline Computer or a driver without a
+/// permission guide answers a clear refusal instead of silently doing nothing.
 pub(crate) async fn computer_permission_request(
     context: &CommandContext<'_>,
     account: &Account,

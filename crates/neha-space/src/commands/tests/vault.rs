@@ -4210,6 +4210,24 @@ async fn a_recovered_read_error_never_enters_the_recorded_failure() {
         !format!("{:?}", *space.plane.state.read().unwrap()).contains(value),
         "the value appears nowhere in the projection"
     );
+    let finished_command = page
+        .events
+        .iter()
+        .find(|event| event.kind == EventKind::RunFinished)
+        .expect("RunFinished recorded")
+        .command
+        .expect("RunFinished command recorded");
+    let completion_record = space
+        .plane
+        .store
+        .command(finished_command)
+        .await
+        .unwrap()
+        .expect("completion command recorded");
+    assert!(
+        completion_record.result.is_none(),
+        "finish_completion does not persist reply text into commands.result"
+    );
 }
 
 #[tokio::test]

@@ -301,24 +301,6 @@ impl RedactingRuntime<'_> {
             if let Some(reason) = self.background_start_refusal(target) {
                 return ActionResult::failed(reason);
             }
-            // The durable table arrives with schema 44. A PostgreSQL Space
-            // still rolling out the new reader version must not let a process
-            // escape the record: SQLite answers `true` unconditionally, and a
-            // mixed-version PostgreSQL deployment answers `false` until its
-            // `--contract` step latches the table ready.
-            match self.store.background_processes_ready().await {
-                Ok(true) => {}
-                Ok(false) => {
-                    return ActionResult::failed(
-                        "this Space is still rolling out background processes; try again after the upgrade completes",
-                    );
-                }
-                Err(_) => {
-                    return ActionResult::failed(
-                        "the Space cannot confirm background process support right now; try again later",
-                    );
-                }
-            }
             let Some((owner_key, start)) = self.derived_background_start(target) else {
                 return ActionResult::failed(
                     "this Run has no Conversation to own a background process",

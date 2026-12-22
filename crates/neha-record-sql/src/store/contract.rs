@@ -8586,7 +8586,6 @@ fn background_row(computer: Id, bot: Id, chat: Id, owner_key: &str) -> Backgroun
 
 async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractFixture>() {
     let (first, second) = F::open_pair().await;
-    assert!(first.store.workspace_archives_ready().await.unwrap());
     assert!(
         first
             .store
@@ -9684,7 +9683,6 @@ async fn workspace_archive_activity_preserves_unassigned_since<F: ContractFixtur
 async fn background_processes_round_trip_and_cascade_deletes<F: ContractFixture>() {
     let (first, second) = F::open_pair().await;
     assert_ne!(first.store.space_scope(), second.store.space_scope());
-    assert!(first.store.background_processes_ready().await.unwrap());
     assert!(
         first
             .store

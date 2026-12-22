@@ -1697,9 +1697,6 @@ impl RecordBackend for ProjectedStore {
     fn delete_user_locale(&self, user: Id) -> BoxFuture<'_, Result<(), StoreError>> {
         self.inner.record.delete_user_locale(user)
     }
-    fn background_processes_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        self.inner.record.background_processes_ready()
-    }
     fn insert_background_process(
         &self,
         row: BackgroundProcessRow,
@@ -1803,9 +1800,6 @@ impl RecordBackend for ProjectedStore {
         self.inner
             .record
             .delete_background_process(computer, session)
-    }
-    fn workspace_archives_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        self.inner.record.workspace_archives_ready()
     }
     fn set_workspace_archive_policy(&self, policy: WorkspaceArchivePolicy) {
         self.inner.record.set_workspace_archive_policy(policy)

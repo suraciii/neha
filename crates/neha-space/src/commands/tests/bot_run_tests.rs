@@ -5585,7 +5585,6 @@ mod lifecycle {
             acting: user,
             message: Id::new(),
             command: Id::new(),
-            settles_command: true,
             allow_silent: false,
             origin,
             quiet: false,
