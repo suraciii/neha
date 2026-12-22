@@ -134,29 +134,18 @@ describe("the Bot row menu", () => {
     await waitFor(() => expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeNull());
   });
 
-  it("flips a bottom row's menu above the row", async () => {
+  it("opens a pointer-placed menu above a low pointer", async () => {
     const view = await openChat();
     const row = rosterRow(view, "Scout");
     vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(220);
-    vi.spyOn(row, "getBoundingClientRect").mockReturnValue({
-      x: 0,
-      y: 700,
-      top: 700,
-      bottom: 740,
-      left: 0,
-      right: 240,
-      width: 240,
-      height: 40,
-      toJSON: () => ({}),
-    });
-    flush(() => fireEvent.contextMenu(row, { button: 2 }));
+    flush(() => fireEvent.contextMenu(row, { button: 2, clientX: 120, clientY: 700 }));
     await waitFor(() =>
       expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeTruthy(),
     );
     await drain();
     const panel = element<HTMLElement>(view, "[data-bot-menu-panel]");
     const top = Number.parseFloat(panel.style.top);
-    expect(top).toBeLessThan(700);
+    expect(top).toBeLessThanOrEqual(700 - 2);
     expect(top + panel.offsetHeight).toBeLessThanOrEqual(window.innerHeight);
   });
 
@@ -164,24 +153,13 @@ describe("the Bot row menu", () => {
     const view = await openChat();
     const row = rosterRow(view, "Scout");
     vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(600);
-    vi.spyOn(row, "getBoundingClientRect").mockReturnValue({
-      x: 0,
-      y: 300,
-      top: 300,
-      bottom: 340,
-      left: 0,
-      right: 240,
-      width: 240,
-      height: 40,
-      toJSON: () => ({}),
-    });
-    flush(() => fireEvent.contextMenu(row, { button: 2 }));
+    flush(() => fireEvent.contextMenu(row, { button: 2, clientX: 120, clientY: 300 }));
     await waitFor(() =>
       expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeTruthy(),
     );
     await drain();
     const panel = element<HTMLElement>(view, "[data-bot-menu-panel]");
-    const available = window.innerHeight - 340 - 6 - 12;
+    const available = window.innerHeight - 300 - 2 - 12;
     const top = Number.parseFloat(panel.style.top);
     expect(panel.style.maxHeight).toBe(`${available}px`);
     expect(top + available).toBeLessThanOrEqual(window.innerHeight);

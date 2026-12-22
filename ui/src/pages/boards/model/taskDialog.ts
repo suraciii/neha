@@ -85,6 +85,9 @@ export interface AllTasksViewProps {
   openings: () => number;
   onOpenTask: (task: TaskView, options?: import("@/shared/lib/domain").TaskOpenOptions) => void;
   onOpenBoard: (boardId: string) => void;
+  // Opens a Task's own Board or Group Thread from its quick menu. Absent keeps
+  // a Board source on onOpenBoard and hides a Group source.
+  onOpenSource?: (task: TaskView) => void;
   onManageBoards: () => void;
   // The phone's one-surface Back step, matching the other workspace views.
   // Absent leaves the header without a Back control.

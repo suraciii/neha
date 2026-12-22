@@ -3210,6 +3210,8 @@ const app: Record<AppKey, string> = {
   "task.create.chooseBoard": "选择看板",
   "task.create.noBoard": "还没有你可以新建任务的活动看板。",
   "task.create.noBoardHint": "请先创建或恢复一个你有发布权限的看板。",
+  "task.menu.label": "{name} 的任务操作",
+  "task.menu.open": "打开任务",
   "title.space": "{label} — Neha",
   "title.space.waiting": "({count}) {label} — Neha",
   "tool.appAct": "操作应用",

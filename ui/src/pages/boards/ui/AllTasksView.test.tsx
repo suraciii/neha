@@ -836,3 +836,159 @@ describe("AllTasksView", () => {
     expect(body.contains(view.container.querySelector(".board-lanes__filter-panel"))).toBe(false);
   });
 });
+
+describe("AllTasksView quick menu", () => {
+  it("opens, jumps to the source, edits, and refreshes from a card's menu", async () => {
+    const rows = [
+      task("t1", "launch", { state: "claimed", active_run: "run-1", tags: ["design"] }),
+      task("t2", "g1", { tags: ["review"] }),
+    ];
+    const calls: Array<[string, Record<string, unknown>]> = [];
+    const command = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      calls.push([name, args]);
+      if (name === "task_list") return rows;
+      if (name === "group_threads_list") {
+        return [threadSummary("m-t1", "Prep launch"), threadSummary("m-t2", "Design review")];
+      }
+      if (name === "task_update" || name === "run_stop") return {};
+      throw new Error(`unexpected ${name}`);
+    });
+    const onOpenTask = vi.fn();
+    const onOpenSource = vi.fn();
+    const onOpenBoard = vi.fn();
+    const view = render(() => (
+      <AllTasksView
+        {...baseProps}
+        commands={{ command } as unknown as Commands}
+        attention={() => []}
+        events={() => 0}
+        openings={() => 0}
+        onOpenTask={onOpenTask}
+        onOpenSource={onOpenSource}
+        onOpenBoard={onOpenBoard}
+      />
+    ));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(2),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-task="t2"]')?.textContent).toContain(
+        "Design review",
+      ),
+    );
+
+    // Open Task hands the Task to the dialog.
+    flush(() => fireEvent.click(view.container.querySelector('[data-task-menu="t1"]')!));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    expect(document.querySelector('[data-task-menu-action="source"]')?.textContent).toContain(
+      "View in its Board",
+    );
+    flush(() => fireEvent.click(document.querySelector('[data-task-menu-action="open"]')!));
+    expect(onOpenTask).toHaveBeenCalledTimes(1);
+    expect((onOpenTask.mock.calls[0]![0] as TaskView).task).toBe("t1");
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+
+    // A Board's source jumps through the page's own callback.
+    flush(() => fireEvent.click(view.container.querySelector('[data-task-menu="t1"]')!));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    flush(() => fireEvent.click(document.querySelector('[data-task-menu-action="source"]')!));
+    expect(onOpenSource).toHaveBeenCalledTimes(1);
+    expect((onOpenSource.mock.calls[0]![0] as TaskView).task).toBe("t1");
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+
+    // A Group source keeps the Group wording.
+    flush(() => fireEvent.click(view.container.querySelector('[data-task-menu="t2"]')!));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    expect(document.querySelector('[data-task-menu-action="source"]')?.textContent).toContain(
+      "Open Group Thread",
+    );
+    flush(() => fireEvent.click(document.querySelector('[data-task-menu-action="source"]')!));
+    expect((onOpenSource.mock.calls.at(-1)![0] as TaskView).task).toBe("t2");
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+
+    // Edit opens the Task form over the list; saving rereads the Task list and
+    // keeps the list's scroll position.
+    const body = view.container.querySelector<HTMLDivElement>(".all-tasks__body")!;
+    body.scrollTop = 120;
+    const listCallsBefore = calls.filter(([name]) => name === "task_list").length;
+    flush(() => fireEvent.click(view.container.querySelector('[data-task-menu="t2"]')!));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    flush(() => fireEvent.click(document.querySelector('[data-task-menu-action="edit"]')!));
+    await waitFor(() => expect(document.querySelector(".task-form")).toBeTruthy());
+    expect(document.querySelector(".task-form")?.textContent).toContain("Edit Task");
+    const tags = document.querySelector<HTMLInputElement>('.task-form input[name="task_tags"]');
+    if (!tags) throw new Error("no Task tags field");
+    flush(() => fireEvent.input(tags, { target: { value: "review, urgent" } }));
+    const form = document.querySelector<HTMLFormElement>(".task-form form");
+    if (!form) throw new Error("no edit Task form");
+    flush(() => fireEvent.submit(form));
+    await waitFor(() =>
+      expect(calls).toContainEqual(["task_update", { task: "t2", tags: ["review", "urgent"] }]),
+    );
+    await waitFor(() => expect(document.querySelector(".task-form")).toBeNull());
+    await waitFor(() =>
+      expect(calls.filter(([name]) => name === "task_list").length).toBe(listCallsBefore + 1),
+    );
+    expect(body.scrollTop).toBe(120);
+
+    // Stop runs through the same menu and asks the view to reread its Tasks.
+    const beforeStop = calls.filter(([name]) => name === "task_list").length;
+    flush(() => fireEvent.click(view.container.querySelector('[data-task-menu="t1"]')!));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    flush(() => fireEvent.click(document.querySelector('[data-task-menu-action="stop"]')!));
+    await waitFor(() => expect(calls).toContainEqual(["run_stop", { run: "run-1" }]));
+    await waitFor(() =>
+      expect(calls.filter(([name]) => name === "task_list").length).toBe(beforeStop + 1),
+    );
+    expect(onOpenBoard).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the Board switcher for a Board source and hides a Group source without a source callback", async () => {
+    const rows = [task("t1", "launch", { state: "ready" }), task("t2", "g1", { state: "ready" })];
+    const command = vi.fn(async (name: string) => {
+      if (name === "task_list") return rows;
+      if (name === "group_threads_list") {
+        return [threadSummary("m-t1", "Prep launch"), threadSummary("m-t2", "Design review")];
+      }
+      throw new Error(`unexpected ${name}`);
+    });
+    const onOpenBoard = vi.fn();
+    const view = render(() => (
+      <AllTasksView
+        {...baseProps}
+        commands={{ command } as unknown as Commands}
+        attention={() => []}
+        events={() => 0}
+        openings={() => 0}
+        onOpenTask={() => {}}
+        onOpenBoard={onOpenBoard}
+      />
+    ));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(2),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-task="t2"]')?.textContent).toContain(
+        "Design review",
+      ),
+    );
+
+    // Without the page's callback a Board source still opens its Board.
+    flush(() => fireEvent.click(view.container.querySelector('[data-task-menu="t1"]')!));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    const boardSource = document.querySelector<HTMLButtonElement>(
+      '[data-task-menu-action="source"]',
+    );
+    expect(boardSource?.textContent).toContain("View in its Board");
+    flush(() => fireEvent.click(boardSource!));
+    expect(onOpenBoard).toHaveBeenCalledWith("launch");
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+
+    // A Group source has no destination on this surface, so the item is hidden
+    // while the other actions stay available.
+    flush(() => fireEvent.click(view.container.querySelector('[data-task-menu="t2"]')!));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    expect(document.querySelector('[data-task-menu-action="source"]')).toBeNull();
+    expect(document.querySelector('[data-task-menu-action="open"]')).toBeTruthy();
+  });
+});

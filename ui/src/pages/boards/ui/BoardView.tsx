@@ -27,8 +27,11 @@ import {
   type TaskFilter,
   type TaskOpenOptions,
   type TaskOpenOrigin,
+  type TaskPermissions,
+  taskBotOwner,
   taskFilterActive,
   taskMatchesFilter,
+  taskPermissions,
   taskRequestEntries,
 } from "@/shared/lib/domain";
 import { dateTimeLabel, plainPreview } from "@/shared/lib/format";
@@ -127,6 +130,9 @@ export default function BoardView(props: BoardViewProps) {
   >({});
   const [tab, setTab] = createSignal<BoardTab>("tasks");
   const [taskFormOpen, setTaskFormOpen] = createSignal(false);
+  // The Task being edited in place from a card's quick menu. The form takes an
+  // immutable snapshot, so opening another card always edits that Task.
+  const [editingTask, setEditingTask] = createSignal<TaskView | null>(null);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   const [settingsTab, setSettingsTab] = createSignal<"settings" | "share">("settings");
   const [requestNotice, setRequestNotice] = createSignal<string | null>(null);
@@ -170,6 +176,19 @@ export default function BoardView(props: BoardViewProps) {
   const filterLabel = () => (filterActive() ? t("task.filter.active") : t("task.filter.entry"));
   const owner = () => board()?.owner === props.account.id;
   const archived = () => board()?.archived === true;
+  // The lane cards read this Board's own Task permission table, so their menu
+  // and the Task dialog's header menu never disagree. No extra request is made.
+  function taskMenuPermissions(task: TaskView): TaskPermissions | null {
+    const current = board();
+    if (current === null) return null;
+    return taskPermissions({
+      kind: "board",
+      board: current,
+      task,
+      account: props.account,
+      botOwner: taskBotOwner(task, props.bots),
+    });
+  }
   const focusAfterFilterCleared = () => focusTaskFilterAfterClear(filterPanel, filterTrigger);
   const boardRequests = createMemo(() =>
     board() === null ? [] : boardRequestsFor(props.attention ?? [], board(), props.account),
@@ -560,6 +579,7 @@ export default function BoardView(props: BoardViewProps) {
         setArchiveArmed(false);
         setDeleteArmed(false);
         setTaskFormOpen(false);
+        setEditingTask(null);
         setActionBusy(false);
         setLibraryFocus(null);
         setLibraryPage(null);
@@ -1121,6 +1141,14 @@ export default function BoardView(props: BoardViewProps) {
                       requestEntries={requestEntries()}
                       dependentsByTask={dependentsByTask()}
                       attachmentOf={(task) => attachmentByTask()[task.task] ?? null}
+                      account={props.account}
+                      commands={props.commands}
+                      permissionsOf={taskMenuPermissions}
+                      onEdit={(task) => setEditingTask(task)}
+                      onTaskChanged={() => {
+                        void loadTasks();
+                        void props.refreshBoards();
+                      }}
                       onFilterChange={(filter) => setTaskFilter(filter)}
                       onFilterCleared={focusAfterFilterCleared}
                       onOpen={(task) => presentTask(task, { origin: "board" })}
@@ -1289,6 +1317,26 @@ export default function BoardView(props: BoardViewProps) {
                 onClose={() => setTaskFormOpen(false)}
                 onSaved={() => {
                   setTaskFormOpen(false);
+                  void loadTasks();
+                  void props.refreshBoards();
+                }}
+              />
+            )}
+          </Show>
+
+          <Show when={editingTask() !== null && board()}>
+            {(shown) => (
+              <TaskFormSheet
+                mode="edit"
+                group={shown()}
+                task={editingTask() ?? undefined}
+                tasks={tasks()}
+                titles={titles()}
+                bots={props.bots}
+                commands={props.commands}
+                onClose={() => setEditingTask(null)}
+                onSaved={() => {
+                  setEditingTask(null);
                   void loadTasks();
                   void props.refreshBoards();
                 }}

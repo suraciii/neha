@@ -298,6 +298,41 @@
       border-color var(--dur-fast) var(--ease-soft);
   }
 
+  /* Each card row is the card button plus its quiet `...` trigger. The trigger
+     sits in the card's own reserved right edge, never over the title or the
+     request chip; a phone keeps it visible, while a wide screen reveals it on
+     hover, keyboard focus, or while its menu is open. */
+  .board-lanes__card-row {
+    position: relative;
+    min-width: 0;
+  }
+
+  .board-lanes__card-more {
+    position: absolute;
+    top: var(--sp-2);
+    inset-inline-end: var(--sp-2);
+    color: var(--ink-3);
+  }
+
+  .board-lanes__card-more:hover:not(:disabled) {
+    color: var(--ink);
+  }
+
+  @media (width > 900px) {
+    .board-lanes__card-more {
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity var(--dur-fast) var(--ease-soft);
+    }
+
+    .board-lanes__card-more:focus-visible,
+    .board-lanes__card-more[aria-expanded="true"],
+    .board-lanes__card-row:hover .board-lanes__card-more {
+      opacity: 1;
+      pointer-events: auto;
+    }
+  }
+
   .board-lanes__card:hover {
     border-color: var(--line-strong);
     background: var(--raised);
@@ -808,5 +843,11 @@
     .board-lanes__card-meta .board-lanes__source {
       max-width: 50%;
     }
+  }
+
+  /* The reserved right edge belongs after every card layout rule, including
+     the compact completed/canceled rows and the narrowest phone padding. */
+  .board-lanes__card-row:has(> .board-lanes__card-more) > .board-lanes__card {
+    padding-inline-end: calc(var(--sp-4) + var(--sp-7));
   }
 }

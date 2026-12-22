@@ -5,6 +5,7 @@
 // each may navigate to, and the window title and tray attention the pages drive.
 // It reaches the local-Space and Computer domains through the shared ctx.
 
+const { buildContextMenuTemplate } = require("./context-menu");
 const { CHANNELS } = require("./ipc-channels");
 const { messages: desktopMessages, validLocale } = require("./i18n");
 const { formatSpaceTitle } = require("./title");
@@ -139,6 +140,7 @@ function mediaCheckAllowed({ permission, pageKind, origin, mediaType, allowedOri
 function createWindows({ ctx, electron, lib }) {
   const {
     BrowserWindow,
+    Menu,
     Notification,
     WebContentsView,
     app,
@@ -157,6 +159,12 @@ function createWindows({ ctx, electron, lib }) {
   const EXTERNAL_LINK_CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
   /** @type {WeakMap<object, string>} */
   const viewPageKinds = new WeakMap();
+  // Tests may inject a clipboard through the Electron subset; the real shell
+  // resolves Electron's clipboard lazily when a context menu copies a link.
+  /** @type {import("electron").Clipboard | null} */
+  const injectedClipboard = /** @type {any} */ (electron).clipboard ?? null;
+  /** @type {import("electron").Clipboard | null} */
+  let loadedClipboard = null;
 
   /**
    * @param {unknown} value
@@ -806,18 +814,13 @@ function createWindows({ ctx, electron, lib }) {
     const contents = view.webContents;
     if (contents && typeof contents === "object") viewPageKinds.set(contents, kind);
     contents.setWindowOpenHandler((/** @type {{ url: string }} */ options) => {
-      const opened = options.url;
-      if (isAllowedExternalLink(opened)) {
-        try {
-          void Promise.resolve(shell.openExternal(opened)).catch((error) => {
-            ctx.log?.("could not open the external link:", errorText(error));
-          });
-        } catch (error) {
-          ctx.log?.("could not open the external link:", errorText(error));
-        }
-      }
+      openExternalLink(options.url);
       return { action: "deny" };
     });
+    // Native editing, selection, image, and whitelisted-link actions. The view
+    // kind keeps the same trust boundary as the preload bridge: trusted pages
+    // never get image or external-link actions.
+    contents.on("context-menu", (_event, params) => showContextMenu(contents, kind, params));
     // A Space page keeps its own origin, except the loopback-to-canonical
     // `*.localhost` redirect and the deployment root's one Space sign-in page.
     // The root page has its own view and may only return through one handoff.
@@ -1217,6 +1220,123 @@ function createWindows({ ctx, electron, lib }) {
     if (url.protocol === "https:") return url.hostname !== "";
     if (url.protocol === "http:") return isLoopbackHostname(url.hostname);
     return false;
+  }
+
+  /**
+   * Hands an allowed external link to the system browser and logs a failure
+   * through the shell log. The allowlist is checked here too so every caller
+   * reaches the boundary through the same rule.
+   * @param {unknown} value
+   */
+  function openExternalLink(value) {
+    if (!isAllowedExternalLink(value)) return;
+    const opened = /** @type {string} */ (value);
+    try {
+      void Promise.resolve(shell.openExternal(opened)).catch((error) => {
+        ctx.log?.("could not open the external link:", errorText(error));
+      });
+    } catch (error) {
+      ctx.log?.("could not open the external link:", errorText(error));
+    }
+  }
+
+  /**
+   * The system clipboard. The composition root's Electron subset does not carry
+   * it, so the real main process resolves it lazily; a plain Node test process
+   * has no Electron runtime and must never require the Electron package (which
+   * would install or spawn the binary). Tests inject it through `electron`.
+   * @returns {import("electron").Clipboard | null}
+   */
+  function systemClipboard() {
+    if (injectedClipboard !== null) return injectedClipboard;
+    if (!(/** @type {{ versions?: { electron?: string } }} */ (process).versions?.electron)) {
+      return null;
+    }
+    try {
+      loadedClipboard = /** @type {any} */ (require("electron"))?.clipboard ?? null;
+    } catch {
+      loadedClipboard = null;
+    }
+    return loadedClipboard;
+  }
+
+  /** @param {string} text */
+  function copyText(text) {
+    const clipboard = systemClipboard();
+    if (!clipboard) {
+      ctx.log?.("could not copy the link address: the clipboard is unavailable");
+      return;
+    }
+    try {
+      clipboard.writeText(text);
+    } catch (error) {
+      ctx.log?.("could not copy the link address:", errorText(error));
+    }
+  }
+
+  /**
+   * The origin and address of the frame the context menu was invoked on.
+   * Electron's event params carry the frame object; an opaque (sandboxed)
+   * frame serializes its origin as `"null"`, and a detached or missing frame
+   * yields no origin so the template builder keeps "Open in Browser" closed.
+   * @param {import("./context-menu").ContextMenuParams} params
+   */
+  function contextMenuFrame(params) {
+    let frameOrigin = params.frameOrigin;
+    if (frameOrigin === undefined) {
+      try {
+        frameOrigin = params.frame?.origin ?? null;
+      } catch {
+        frameOrigin = null;
+      }
+    }
+    let frameURL = typeof params.frameURL === "string" ? params.frameURL : "";
+    if (frameURL === "") {
+      try {
+        frameURL = params.frame?.url ?? "";
+      } catch {
+        frameURL = "";
+      }
+    }
+    return { frameOrigin, frameURL };
+  }
+
+  /**
+   * Builds and pops the native context menu for one view's webContents. An
+   * empty template means this click has no shell action and no menu appears.
+   * The clipboard and image actions act on this view's contents; opening a
+   * link goes through the same allowlist and error log as window.open.
+   * @param {import("electron").WebContents} contents
+   * @param {string} kind
+   * @param {import("./context-menu").ContextMenuParams} params
+   */
+  function showContextMenu(contents, kind, params) {
+    if (contents.isDestroyed?.()) return;
+    if (!Menu || typeof Menu.buildFromTemplate !== "function") return;
+    const template = buildContextMenuTemplate(
+      { ...params, ...contextMenuFrame(params) },
+      {
+        kind,
+        copy: desktopMessages(ctx.effectiveLocale(), ctx.appIdentity?.productName),
+        platform: process.platform,
+        isAllowedExternalLink,
+        copyImageAt: (x, y) => contents.copyImageAt?.(x, y),
+        openExternal: (url) => openExternalLink(url),
+        copyText: (text) => copyText(text),
+        replaceMisspelling: (suggestion) => contents.replaceMisspelling?.(suggestion),
+        log: (...args) => ctx.log?.(...args),
+      },
+    );
+    if (template.length === 0) return;
+    const ownerWindow =
+      (typeof BrowserWindow.fromWebContents === "function"
+        ? BrowserWindow.fromWebContents(contents)
+        : null) ?? ctx.mainWindow;
+    const menu = Menu.buildFromTemplate(template);
+    menu.popup({
+      ...(ownerWindow ? { window: ownerWindow } : {}),
+      ...(params.frame ? { frame: params.frame } : {}),
+    });
   }
 
   /**

@@ -3377,6 +3377,8 @@ const app = {
   "task.create.chooseBoard": "Choose a Board",
   "task.create.noBoard": "No active Board you can post to yet.",
   "task.create.noBoardHint": "Create or restore a Board you can post to first.",
+  "task.menu.label": "Task actions for {name}",
+  "task.menu.open": "Open Task",
   "title.space": "{label} — Neha",
   "title.space.waiting": "({count}) {label} — Neha",
   "tool.appAct": "Act in app",

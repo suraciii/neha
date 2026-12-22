@@ -1,1 +1,1 @@
-export { default } from "./Popover";
+export { default, type PopoverPoint } from "./Popover";

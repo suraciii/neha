@@ -48,9 +48,13 @@ import { createPaneWidths } from "@/app/shell/paneWidths";
 import ReconnectNotice from "@/app/shell/ReconnectNotice";
 import Roster from "@/app/shell/Roster";
 import {
+  BoardConfirmDialog,
   BoardFormSheet,
+  BoardInfoDialog,
   type BoardSection,
+  BoardSettingsSheet,
   BoardsPage,
+  boardCommandError,
   createBoardsStore,
   TaskDialog,
 } from "@/pages/boards";
@@ -65,6 +69,8 @@ import {
   createChatRuntime,
   DeleteBotDialog,
   emptyChatState,
+  type GroupAction,
+  GroupActionDialog,
   RunDetailsView,
   requestPageOpen,
   setDraft,
@@ -81,7 +87,14 @@ import {
   type SettingsState,
 } from "@/pages/settings";
 import { type VaultHead, VaultPage } from "@/pages/vault";
-import { api, type Bot, Commands, type Group, isLocalDeployment } from "@/shared/api";
+import {
+  api,
+  type BoardView,
+  type Bot,
+  Commands,
+  type Group,
+  isLocalDeployment,
+} from "@/shared/api";
 import { normalizeDeviceCode, returnToFromLocation } from "@/shared/authentication";
 import { spacePageBridge } from "@/shared/desktop";
 import { locale, t, useCatalog } from "@/shared/i18n";
@@ -100,6 +113,7 @@ import {
   isSoloOwnerBoard,
   isSoloOwnerContainer,
   projectAttentionGroups,
+  taskTargetFor,
 } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { knownLabs, LAB_COPY } from "@/shared/lib/flags";
@@ -358,6 +372,23 @@ export default function App() {
   // The Group whose settings sheet is open, read once when the row menu opens
   // it so the sheet's fields start from that Group.
   const [groupSettings, setGroupSettings] = createSignal<Group | null>(null);
+  // A Group row menu's leave or delete asks the shell to confirm it, so the
+  // action reaches a Group that is not the one on screen.
+  const [pendingGroupAction, setPendingGroupAction] = createSignal<{
+    group: Group;
+    action: GroupAction;
+  } | null>(null);
+  // Board row actions from the roster share the shell's settings sheet,
+  // information dialog, and Archive/Delete confirmation.
+  const [boardSettings, setBoardSettings] = createSignal<{
+    board: string;
+    tab: "settings" | "share";
+  } | null>(null);
+  const [boardInfo, setBoardInfo] = createSignal<string | null>(null);
+  const [boardConfirm, setBoardConfirm] = createSignal<{
+    board: BoardView;
+    action: "archive" | "delete";
+  } | null>(null);
   const allBoards = () => [...boards.active(), ...boards.archived()];
   // Pending one-shot focus and add requests belong to one signed-in surface;
   // leaving that surface or the session drops them instead of replaying later.
@@ -1301,6 +1332,57 @@ export default function App() {
     answer?.(created);
   }
 
+  // A Board row action reads the Board from the shell's own lists, so the
+  // screens that follow see the latest name, archive state, and permissions.
+  const boardById = (id: string | null | undefined) =>
+    id === null || id === undefined
+      ? null
+      : (allBoards().find((known) => known.board === id) ?? null);
+
+  // Board lifecycle writes refresh the lists and the open Board, and a deleted
+  // Board that was on screen leaves it for the surface it was opened from.
+  async function archiveBoard(target: BoardView): Promise<string | null> {
+    try {
+      await commands.command("board_archive", { board: target.board, archived: true });
+      await boards.refresh();
+      route.setBoardEvents((count) => count + 1);
+      refreshAttention();
+      return null;
+    } catch (reason) {
+      return boardCommandError(reason);
+    }
+  }
+
+  async function restoreBoard(target: BoardView): Promise<string | null> {
+    try {
+      await commands.command("board_archive", { board: target.board, archived: false });
+      await boards.refresh();
+      route.setBoardEvents((count) => count + 1);
+      refreshAttention();
+      return null;
+    } catch (reason) {
+      return boardCommandError(reason);
+    }
+  }
+
+  async function deleteBoard(target: BoardView): Promise<string | null> {
+    try {
+      await commands.command("board_delete", { board: target.board });
+      await boards.refresh();
+      route.setBoardEvents((count) => count + 1);
+      refreshAttention();
+      if (view() === "board" && board() === target.board) closeBoard();
+      return null;
+    } catch (reason) {
+      return boardCommandError(reason);
+    }
+  }
+
+  async function refreshBoardSheet(): Promise<void> {
+    await boards.refresh();
+    route.setBoardEvents((count) => count + 1);
+  }
+
   // Automations are created and changed in conversation. Open the Bot's Chat
   // and leave a prompt the reader finishes; never send on their behalf or
   // replace an unfinished message.
@@ -1560,6 +1642,9 @@ export default function App() {
                             createGroup(name, users, bots, isPublic, description)
                           }
                           onGroupSettings={(group) => setGroupSettings(group)}
+                          onGroupAction={(group, action) =>
+                            setPendingGroupAction({ group, action })
+                          }
                           onStart={(bot) => void openBotChat(bot)}
                           onNameBot={() => void refreshComputers()}
                           onSearch={() => openSearch()}
@@ -1568,6 +1653,17 @@ export default function App() {
                           onPlugins={() => selectView("plugins")}
                           onBoards={() => selectView("boards")}
                           onBoard={(known) => openBoard(known.board)}
+                          onBoardSettings={(known, tab) =>
+                            setBoardSettings({ board: known.board, tab })
+                          }
+                          onBoardInfo={(known) => setBoardInfo(known.board)}
+                          onBoardArchive={(known) =>
+                            setBoardConfirm({ board: known, action: "archive" })
+                          }
+                          onBoardRestore={(known) => restoreBoard(known)}
+                          onBoardDelete={(known) =>
+                            setBoardConfirm({ board: known, action: "delete" })
+                          }
                           onBoardRequests={(known) => {
                             if (known) openBoardRequest(known.board);
                             else boardInbox.show();
@@ -1756,6 +1852,12 @@ export default function App() {
                                     refreshAttention();
                                   }}
                                   onClearBoardFocus={clearBoardFocus}
+                                  onOpenSource={(task) =>
+                                    revealTaskSource(taskTargetFor(task, allBoards()))
+                                  }
+                                  onArchiveBoard={archiveBoard}
+                                  onRestoreBoard={restoreBoard}
+                                  onDeleteBoard={deleteBoard}
                                 />
                               </Loading>
                             </Show>
@@ -2169,6 +2271,75 @@ export default function App() {
                             }
                             onSaved={() => setGroupSettings(null)}
                             onClose={() => setGroupSettings(null)}
+                          />
+                        )}
+                      </Show>
+                      <Show keyed when={pendingGroupAction()}>
+                        {(pending) => (
+                          <GroupActionDialog
+                            action={pending.action}
+                            groupName={pending.group.name}
+                            onConfirm={async () => {
+                              const refused =
+                                pending.action === "leave"
+                                  ? await chatRuntime.leaveGroup(pending.group)
+                                  : await chatRuntime.deleteGroup(pending.group);
+                              if (refused === null) refreshAttention();
+                              return refused;
+                            }}
+                            onClose={() => setPendingGroupAction(null)}
+                          />
+                        )}
+                      </Show>
+                      <Show when={boardSettings()}>
+                        {(pending) => (
+                          <Show when={boardById(pending().board)}>
+                            {(board) => (
+                              <Loading fallback={null}>
+                                <BoardSettingsSheet
+                                  board={board}
+                                  account={account()}
+                                  users={chatState.users}
+                                  bots={chatState.bots}
+                                  computers={chatState.computers}
+                                  commands={commands}
+                                  soloLocal={soloLocal()}
+                                  initialTab={pending().tab}
+                                  onRefresh={refreshBoardSheet}
+                                  onClose={() => setBoardSettings(null)}
+                                />
+                              </Loading>
+                            )}
+                          </Show>
+                        )}
+                      </Show>
+                      <Show when={boardInfo()}>
+                        {(id) => (
+                          <Show when={boardById(id())}>
+                            {(board) => (
+                              <Loading fallback={null}>
+                                <BoardInfoDialog
+                                  board={board()}
+                                  users={chatState.users}
+                                  soloLocal={soloLocal()}
+                                  onClose={() => setBoardInfo(null)}
+                                />
+                              </Loading>
+                            )}
+                          </Show>
+                        )}
+                      </Show>
+                      <Show keyed when={boardConfirm()}>
+                        {(pending) => (
+                          <BoardConfirmDialog
+                            board={pending.board}
+                            action={pending.action}
+                            onConfirm={() =>
+                              pending.action === "archive"
+                                ? archiveBoard(pending.board)
+                                : deleteBoard(pending.board)
+                            }
+                            onClose={() => setBoardConfirm(null)}
                           />
                         )}
                       </Show>

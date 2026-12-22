@@ -2,7 +2,7 @@ import type { JSX } from "@solidjs/web";
 import { createContext, createEffect, createSignal, untrack, useContext } from "solid-js";
 
 import { moveFocusFrom } from "@/shared/lib/interaction";
-import Popover from "@/shared/ui/Popover";
+import Popover, { type PopoverPoint } from "@/shared/ui/Popover";
 import "./Menu.css";
 
 // Why a menu closed. Escape and a chosen item hand the keyboard back to the
@@ -32,6 +32,8 @@ function enabledItems(panel: HTMLElement | undefined): HTMLElement[] {
 
 export interface MenuPanelProps {
   anchor?: HTMLElement;
+  /** Where the pointer opened the menu. Absent keeps the menu beside its anchor. */
+  point?: PopoverPoint | null;
   open: boolean;
   /** Names the list for a reader; also its aria-label. */
   label: string;
@@ -136,6 +138,7 @@ export default function MenuPanel(props: MenuPanelProps) {
     <MenuContext value={{ choose }}>
       <Popover
         anchor={props.anchor}
+        point={props.point}
         open={props.open}
         onClose={(why) => {
           // A press outside already moved the keyboard to the control the

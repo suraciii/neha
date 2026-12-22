@@ -252,6 +252,18 @@ async function boardAction(view: View, label: string): Promise<void> {
   await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
 }
 
+function boardRowMenuLabels(panel: HTMLElement): string[] {
+  return [...panel.querySelectorAll<HTMLElement>('[role="menuitem"]')].map(
+    (item) => item.textContent?.trim() ?? "",
+  );
+}
+
+function rosterBoardMenu(view: View, id = "board1"): HTMLElement {
+  const panel = view.baseElement.querySelector<HTMLElement>(`[data-board-menu-panel="${id}"]`);
+  if (!panel) throw new Error(`no Board row menu for ${id}`);
+  return panel;
+}
+
 describe("a standalone Board", () => {
   it("opens as its own container, not as a Chat or Group", async () => {
     mobile();
@@ -293,6 +305,210 @@ describe("a standalone Board", () => {
     flush(() => fireEvent.click(back));
     await waitFor(() => expect(element(view, ".select-chat")).toBeTruthy());
     expect(view.container.querySelector(".board-view")).toBeNull();
+  });
+
+  it("archives a Board from its roster row menu in place and keeps the Chat", async () => {
+    space.boards = [boardFixture()];
+    const view = await openChat();
+    await waitFor(() => expect(rosterRow(view, "Launch Board")).toBeTruthy());
+    // One open menu at a time: opening a Board row puts a Bot menu away.
+    flush(() =>
+      fireEvent.contextMenu(rosterRow(view, space.bot.name), {
+        button: 2,
+        clientX: 40,
+        clientY: 40,
+      }),
+    );
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeTruthy(),
+    );
+    const boardRow = rosterRow(view, "Launch Board");
+    flush(() => fireEvent.contextMenu(boardRow, { button: 2, clientX: 120, clientY: 140 }));
+    await waitFor(() => expect(rosterBoardMenu(view)).toBeTruthy());
+    expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeNull();
+    const panel = rosterBoardMenu(view);
+    expect(boardRowMenuLabels(panel)).toEqual([
+      "Share",
+      "Board settings",
+      "Mute notifications",
+      "Archive",
+      "Delete Board",
+    ]);
+    const danger = panel.querySelector<HTMLButtonElement>('[data-board-action="delete"]');
+    expect(danger?.classList.contains("action-menu__item--danger")).toBe(true);
+    expect(danger?.previousElementSibling?.tagName).toBe("HR");
+
+    flush(() => fireEvent.click(element(view, '[data-board-action="archive"]')));
+    const dialog = element<HTMLElement>(view, ".board-confirm");
+    expect(dialog.textContent).toContain("Archive Launch Board?");
+    flush(() => fireEvent.click(dialog.querySelector<HTMLButtonElement>(".btn--primary")!));
+    await waitFor(() =>
+      expect(space.boardArchives.at(-1)).toEqual({ board: "board1", archived: true }),
+    );
+    await waitFor(() => expect(view.baseElement.querySelector(".board-confirm")).toBeNull());
+    expect(element(view, ".chat__name-text").textContent).toBe(space.bot.name);
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-board-row="board1"]')).toBeNull(),
+    );
+  });
+
+  it("restores an archived Board from its roster row without a confirmation", async () => {
+    space.boards = [boardFixture({ archived: true })];
+    const view = renderApp();
+    await waitFor(() =>
+      expect(view.container.querySelector(".roster__boards-filter")).toBeTruthy(),
+    );
+    const archivedButton = [
+      ...view.container.querySelectorAll<HTMLButtonElement>(".roster__boards-filter button"),
+    ].find((known) => known.textContent?.trim() === "Archived");
+    if (!archivedButton) throw new Error("no archived Boards filter");
+    flush(() => fireEvent.click(archivedButton));
+    await waitFor(() => expect(rosterRow(view, "Launch Board")).toBeTruthy());
+    flush(() =>
+      fireEvent.contextMenu(rosterRow(view, "Launch Board"), {
+        button: 2,
+        clientX: 100,
+        clientY: 100,
+      }),
+    );
+    await waitFor(() => expect(rosterBoardMenu(view)).toBeTruthy());
+    const panel = rosterBoardMenu(view);
+    expect(boardRowMenuLabels(panel)).toEqual([
+      "Share",
+      "Board settings",
+      "Mute notifications",
+      "Restore",
+      "Delete Board",
+    ]);
+    expect(panel.querySelector('[data-board-action="archive"]')).toBeNull();
+    flush(() => fireEvent.click(element(view, '[data-board-action="restore"]')));
+    await waitFor(() =>
+      expect(space.boardArchives.at(-1)).toEqual({ board: "board1", archived: false }),
+    );
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-board-menu-panel="board1"]')).toBeNull(),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-board-row="board1"]')).toBeTruthy(),
+    );
+  });
+
+  it("offers Board information to a reader who cannot manage the Board", async () => {
+    space.boards = [
+      boardFixture({
+        owner: "u2",
+        members: [{ member: { kind: "user", id: "u1" }, role: "read" }],
+      }),
+    ];
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Launch Board")).toBeTruthy());
+    flush(() => fireEvent.contextMenu(rosterRow(view, "Launch Board"), { button: 2 }));
+    await waitFor(() => expect(rosterBoardMenu(view)).toBeTruthy());
+    const panel = rosterBoardMenu(view);
+    expect(boardRowMenuLabels(panel)).toEqual(["Board information", "Mute notifications"]);
+    flush(() => fireEvent.click(element(view, '[data-board-action="info"]')));
+    await waitFor(() => expect(document.querySelector(".board-view__info")).toBeTruthy());
+    expect(document.querySelector(".board-view__info")?.textContent).toContain("Launch Board");
+    expect(document.querySelector(".board-settings")).toBeNull();
+  });
+
+  it("deletes the open Board from its roster row and leaves the Board safely", async () => {
+    space.boards = [boardFixture()];
+    const view = await openBoard();
+    flush(() =>
+      fireEvent.contextMenu(rosterRow(view, "Launch Board"), {
+        button: 2,
+        clientX: 80,
+        clientY: 80,
+      }),
+    );
+    await waitFor(() => expect(rosterBoardMenu(view)).toBeTruthy());
+    flush(() => fireEvent.click(element(view, '[data-board-action="delete"]')));
+    const dialog = element<HTMLElement>(view, ".board-confirm");
+    expect(dialog.textContent).toContain("Delete Launch Board?");
+    flush(() => fireEvent.click(dialog.querySelector<HTMLButtonElement>(".btn--danger")!));
+    await waitFor(() => expect(space.boardDeletes).toEqual(["board1"]));
+    await waitFor(() => expect(view.container.querySelector(".board-view")).toBeNull());
+    expect(view.container.querySelector(".chat, .select-chat")).toBeTruthy();
+    expect(view.container.querySelector('[data-board-row="board1"]')).toBeNull();
+  });
+
+  it("mutes a Board from its roster row and keeps a refusal inline", async () => {
+    space.boards = [boardFixture()];
+    const view = await openChat();
+    await waitFor(() => expect(rosterRow(view, "Launch Board")).toBeTruthy());
+    const open = async () => {
+      flush(() =>
+        fireEvent.contextMenu(rosterRow(view, "Launch Board"), {
+          button: 2,
+          clientX: 100,
+          clientY: 100,
+        }),
+      );
+      await waitFor(() => expect(rosterBoardMenu(view)).toBeTruthy());
+    };
+    await open();
+    flush(() => fireEvent.click(element(view, '[data-board-action="mute"]')));
+    await waitFor(() =>
+      expect(space.notificationMutes).toContainEqual({
+        scope: { kind: "board", board: "board1" },
+        muted: true,
+      }),
+    );
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-board-menu-panel="board1"]')).toBeNull(),
+    );
+
+    space.refuse.notification_mute = new Error("the Space said no");
+    await open();
+    await Promise.resolve();
+    await Promise.resolve();
+    const refused = element<HTMLButtonElement>(view, '[data-board-action="mute"]');
+    flush(() => refused.focus());
+    flush(() => fireEvent.click(refused));
+    await waitFor(() =>
+      expect(element(view, '[data-board-menu-panel="board1"] [role="alert"]')).toBeTruthy(),
+    );
+    expect(rosterBoardMenu(view).textContent).toContain("Unmute notifications");
+    expect(document.activeElement).toBe(refused);
+  });
+
+  it("refreshes the open Board when its roster row archives it", async () => {
+    space.boards = [boardFixture()];
+    const view = await openBoard();
+    flush(() =>
+      fireEvent.contextMenu(rosterRow(view, "Launch Board"), {
+        button: 2,
+        clientX: 80,
+        clientY: 80,
+      }),
+    );
+    await waitFor(() => expect(rosterBoardMenu(view)).toBeTruthy());
+    flush(() => fireEvent.click(element(view, '[data-board-action="archive"]')));
+    const dialog = element<HTMLElement>(view, ".board-confirm");
+    flush(() => fireEvent.click(dialog.querySelector<HTMLButtonElement>(".btn--primary")!));
+    await waitFor(() =>
+      expect(space.boardArchives.at(-1)).toEqual({ board: "board1", archived: true }),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector(".board-view__note")?.textContent).toContain("archived"),
+    );
+    expect(element(view, ".board-view .board-scope__label").textContent).toBe("Launch Board");
+  });
+
+  it("opens the shell's Board settings sheet from the roster row without leaving the Chat", async () => {
+    space.boards = [boardFixture()];
+    const view = await openChat();
+    await waitFor(() => expect(rosterRow(view, "Launch Board")).toBeTruthy());
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, '[data-board-menu="board1"]')));
+    await waitFor(() => expect(rosterBoardMenu(view)).toBeTruthy());
+    flush(() => fireEvent.click(element(view, '[data-board-action="settings"]')));
+    await waitFor(() => expect(document.querySelector(".board-settings")).toBeTruthy());
+    expect(element(view, ".chat__name-text").textContent).toBe(space.bot.name);
+    const close = document.querySelector<HTMLButtonElement>(".board-settings .dialog__close");
+    if (!close) throw new Error("no close control on Board settings");
+    flush(() => fireEvent.click(close));
+    await waitFor(() => expect(document.querySelector(".board-settings")).toBeNull());
   });
 
   it("opens Tasks in working lanes, filters them, creates one, and replies in its Thread", async () => {

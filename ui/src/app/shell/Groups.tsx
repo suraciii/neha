@@ -37,6 +37,21 @@ interface GroupRowProps {
   waitingOn: string | null | undefined;
   collapsed?: boolean;
   onOpen: () => void;
+  // The roster's row interactions: click, right-click, keyboard menu key, and
+  // touch long press. A caller that hands none keeps the plain row.
+  triggers?: GroupRowTriggers;
+}
+
+export interface GroupRowTriggers {
+  onClick?: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => void;
+  onMouseDown?: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => void;
+  onPointerDown?: (event: PointerEvent & { currentTarget: HTMLButtonElement }) => void;
+  onPointerMove?: (event: PointerEvent & { currentTarget: HTMLButtonElement }) => void;
+  onPointerUp?: (event: PointerEvent & { currentTarget: HTMLButtonElement }) => void;
+  onPointerCancel?: (event: PointerEvent & { currentTarget: HTMLButtonElement }) => void;
+  onPointerLeave?: (event: PointerEvent & { currentTarget: HTMLButtonElement }) => void;
+  onContextMenu?: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => void;
+  onKeyDown?: (event: KeyboardEvent & { currentTarget: HTMLButtonElement }) => void;
 }
 
 export function GroupRow(props: GroupRowProps) {
@@ -104,8 +119,20 @@ export function GroupRow(props: GroupRowProps) {
       class={`roster__row roster__row--group${props.active ? " is-active" : ""}`}
       type="button"
       aria-current={props.active ? "page" : undefined}
+      aria-keyshortcuts="ContextMenu Shift+F10"
       title={props.collapsed ? props.group.name : undefined}
-      onClick={props.onOpen}
+      onClick={(event) => {
+        if (props.triggers?.onClick) props.triggers.onClick(event);
+        else props.onOpen();
+      }}
+      onMouseDown={(event) => props.triggers?.onMouseDown?.(event)}
+      onPointerDown={(event) => props.triggers?.onPointerDown?.(event)}
+      onPointerMove={(event) => props.triggers?.onPointerMove?.(event)}
+      onPointerUp={(event) => props.triggers?.onPointerUp?.(event)}
+      onPointerCancel={(event) => props.triggers?.onPointerCancel?.(event)}
+      onPointerLeave={(event) => props.triggers?.onPointerLeave?.(event)}
+      onContextMenu={(event) => props.triggers?.onContextMenu?.(event)}
+      onKeyDown={(event) => props.triggers?.onKeyDown?.(event)}
       data-group-row={props.group.id}
     >
       <span class="roster__avatar">

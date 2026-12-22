@@ -5,9 +5,14 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Bot, TaskState, TaskView } from "@/shared/api";
+import type { Account, BoardView, Bot, Commands, TaskState, TaskView } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { noTaskFilter, type TaskFilter, type TaskRequestItem } from "@/shared/lib/domain";
+import {
+  noTaskFilter,
+  type TaskFilter,
+  type TaskRequestItem,
+  taskPermissions,
+} from "@/shared/lib/domain";
 import { botUsageOf } from "@/test/fakeSpace";
 import BoardTaskLanes, {
   type BoardTaskAttachment,
@@ -962,5 +967,274 @@ describe("BoardTaskLanes stacked current group", () => {
       expect(document.activeElement).toBe(view.container.querySelector(".board-lanes")),
     );
     expect(restored).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("BoardTaskLanes quick menu", () => {
+  const ownerAccount: Account = {
+    id: "u1",
+    display_name: "Ada",
+    is_admin: false,
+    role: "member",
+  };
+  const readerAccount: Account = {
+    id: "u2",
+    display_name: "Ben",
+    is_admin: false,
+    role: "member",
+  };
+
+  function boardOf(overrides: Partial<BoardView> = {}): BoardView {
+    return {
+      board: "board1",
+      owner: "u1",
+      name: "Launch Board",
+      claimants: [],
+      tags: [],
+      created: "2026-01-01T00:00:00.000Z",
+      standalone: true,
+      members: [{ member: { kind: "user", id: "u2" }, role: "read" }],
+      archived: false,
+      ...overrides,
+    };
+  }
+
+  function commandSpy(
+    handler: (name: string, args: Record<string, unknown>) => unknown = () => ({}),
+  ): { commands: Commands; calls: Array<[string, Record<string, unknown>]> } {
+    const calls: Array<[string, Record<string, unknown>]> = [];
+    const command = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      calls.push([name, args]);
+      return handler(name, args);
+    });
+    return { commands: { command } as unknown as Commands, calls };
+  }
+
+  function renderLanes(options: {
+    rows: TaskView[];
+    commands: Commands;
+    account?: Account;
+    board?: BoardView;
+    showOpenSource?: boolean;
+    sourceOf?: (row: TaskView) => BoardTaskSource | null;
+    canOpenSource?: (row: TaskView) => boolean;
+    onOpen?: (row: TaskView) => void;
+    onEdit?: (row: TaskView) => void;
+    onTaskChanged?: (row: TaskView) => void;
+    onOpenSource?: (row: TaskView) => void;
+  }) {
+    const board = options.board ?? boardOf();
+    const account = options.account ?? ownerAccount;
+    const permissionsOf = (row: TaskView) =>
+      taskPermissions({ kind: "board", board, task: row, account });
+    const onOpen = options.onOpen ?? vi.fn();
+    const onEdit = options.onEdit ?? vi.fn();
+    const onTaskChanged = options.onTaskChanged ?? vi.fn();
+    const view = render(() => (
+      <BoardTaskLanes
+        tasks={options.rows}
+        titles={titlesFor(options.rows)}
+        bots={[]}
+        filter={noTaskFilter()}
+        onFilterChange={() => {}}
+        onOpen={onOpen}
+        account={account}
+        commands={options.commands}
+        permissionsOf={permissionsOf}
+        onEdit={onEdit}
+        onTaskChanged={onTaskChanged}
+        sourceOf={options.sourceOf}
+        showOpenSource={options.showOpenSource}
+        onOpenSource={options.onOpenSource}
+        canOpenSource={options.canOpenSource}
+      />
+    ));
+    return { view, onOpen, onEdit, onTaskChanged };
+  }
+
+  function actionIds(): string[] {
+    return [...document.querySelectorAll<HTMLButtonElement>("[data-task-menu-action]")].map(
+      (item) => item.dataset.taskMenuAction ?? "",
+    );
+  }
+
+  it("opens the card menu by right-click, keyboard, and the more trigger, trimmed to the reader's permissions", async () => {
+    const rows = [
+      task("stop-me", "claimed", { active_run: "run-1" }),
+      task("reopen-me", "completed"),
+      task("retry-me", "failed"),
+    ];
+    const { commands } = commandSpy();
+    const onOpen = vi.fn();
+    const onEdit = vi.fn();
+    const { view } = renderLanes({ rows, commands, onOpen, onEdit });
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(3),
+    );
+
+    // A pointer right-click on the card itself opens at the pointer and blocks
+    // the native menu only because the menu has real actions to offer.
+    const stopCard = view.container.querySelector<HTMLButtonElement>('[data-task="stop-me"]')!;
+    const event = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      button: 2,
+      clientX: 40,
+      clientY: 60,
+    });
+    flush(() => stopCard.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(true);
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    expect(actionIds()).toEqual(["open", "edit", "stop", "cancel"]);
+    expect(document.querySelector(".action-menu__sep")).toBeTruthy();
+    // Choosing Open hands the Task to the dialog and returns focus to the card.
+    flush(() => fireEvent.click(document.querySelector('[data-task-menu-action="open"]')!));
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect((onOpen.mock.calls[0]![0] as TaskView).task).toBe("stop-me");
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+    expect(document.activeElement).toBe(stopCard);
+
+    // Shift+F10 opens the same menu from the keyboard, anchored to the card.
+    flush(() => fireEvent.keyDown(stopCard, { key: "F10", shiftKey: true }));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    flush(() => fireEvent.click(document.querySelector('[data-task-menu-action="edit"]')!));
+    expect(onEdit).toHaveBeenCalledTimes(1);
+    expect((onEdit.mock.calls[0]![0] as TaskView).task).toBe("stop-me");
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+
+    // Completed work offers Reopen, failed work offers Retry; neither offers
+    // the action the Task's state does not allow.
+    const reopenTrigger = view.container.querySelector<HTMLButtonElement>(
+      '[data-task-menu="reopen-me"]',
+    )!;
+    expect(reopenTrigger.getAttribute("aria-label")).toBe("Task actions for Title reopen-me");
+    flush(() => fireEvent.click(reopenTrigger));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    expect(reopenTrigger.getAttribute("aria-expanded")).toBe("true");
+    expect(actionIds()).toEqual(["open", "edit", "reopen"]);
+    // Pressing the trigger again closes its menu.
+    flush(() => fireEvent.click(reopenTrigger));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+
+    flush(() => fireEvent.click(view.container.querySelector('[data-task-menu="retry-me"]')!));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    expect(actionIds()).toEqual(["open", "edit", "retry", "cancel"]);
+    expect(document.querySelector('[data-task-menu-action="retry"]')?.textContent).toBe("Retry");
+    expect(document.querySelector('[data-task-menu-action="reopen"]')).toBeNull();
+  });
+
+  it("leaves a read-only card's native context menu alone", async () => {
+    const rows = [task("read-only", "ready")];
+    const { commands } = commandSpy();
+    const { view } = renderLanes({ rows, commands, account: readerAccount });
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-task="read-only"]')).toBeTruthy(),
+    );
+    // The card only offers Open, so no `...` trigger and no hijacked menu.
+    expect(view.container.querySelector("[data-task-menu]")).toBeNull();
+    const card = view.container.querySelector<HTMLButtonElement>('[data-task="read-only"]')!;
+    const event = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      button: 2,
+    });
+    flush(() => card.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(false);
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+  });
+
+  it("omits the source jump in a Board's own lanes and offers it when the page asks", async () => {
+    const rows = [task("board-task", "ready", { group: "board1" })];
+    const { commands } = commandSpy();
+    const sourceOf = (): BoardTaskSource => ({ icon: "kanban", label: "Launch Board" });
+    const hidden = renderLanes({ rows, commands, sourceOf });
+    await waitFor(() =>
+      expect(hidden.view.container.querySelector(".board-lanes__card")).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.contextMenu(hidden.view.container.querySelector('[data-task="board-task"]')!),
+    );
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    expect(document.querySelector('[data-task-menu-action="source"]')).toBeNull();
+    cleanup();
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+
+    const onOpenSource = vi.fn();
+    const shown = renderLanes({ rows, commands, sourceOf, showOpenSource: true, onOpenSource });
+    await waitFor(() =>
+      expect(shown.view.container.querySelector(".board-lanes__card")).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(shown.view.container.querySelector('[data-task-menu="board-task"]')!),
+    );
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    const source = document.querySelector<HTMLButtonElement>('[data-task-menu-action="source"]');
+    expect(source?.textContent).toContain("View in its Board");
+    flush(() => fireEvent.click(source!));
+    expect(onOpenSource).toHaveBeenCalledTimes(1);
+    expect((onOpenSource.mock.calls[0]![0] as TaskView).task).toBe("board-task");
+  });
+
+  it("runs stop, reopen, and cancel from the menu, refreshes after each write, and shows a refused action", async () => {
+    const rows = [
+      task("stop-me", "claimed", { active_run: "run-1" }),
+      task("reopen-me", "completed"),
+    ];
+    let fail: string | null = null;
+    const { commands, calls } = commandSpy((name) => {
+      if (name === fail) throw new Error("refused");
+      return {};
+    });
+    const onTaskChanged = vi.fn();
+    const { view } = renderLanes({ rows, commands, onTaskChanged });
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(2),
+    );
+
+    flush(() => fireEvent.click(view.container.querySelector('[data-task-menu="stop-me"]')!));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    flush(() => fireEvent.click(document.querySelector('[data-task-menu-action="stop"]')!));
+    await waitFor(() => expect(calls).toEqual([["run_stop", { run: "run-1" }]]));
+    await waitFor(() => expect(onTaskChanged).toHaveBeenCalledTimes(1));
+    expect((onTaskChanged.mock.calls[0]![0] as TaskView).task).toBe("stop-me");
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+
+    flush(() => fireEvent.click(view.container.querySelector('[data-task-menu="reopen-me"]')!));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    flush(() => fireEvent.click(document.querySelector('[data-task-menu-action="reopen"]')!));
+    await waitFor(() => expect(calls.at(-1)).toEqual(["task_reopen", { task: "reopen-me" }]));
+    await waitFor(() => expect(onTaskChanged).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+
+    // Cancel asks in the shared confirmation dialog and writes only after the
+    // confirmation, never from the menu item itself.
+    flush(() => fireEvent.click(view.container.querySelector('[data-task-menu="stop-me"]')!));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    flush(() => fireEvent.click(document.querySelector('[data-task-menu-action="cancel"]')!));
+    await waitFor(() => expect(document.querySelector('[role="alertdialog"]')).toBeTruthy());
+    expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain(
+      "This can't be undone",
+    );
+    expect(calls.some(([name]) => name === "task_cancel")).toBe(false);
+    flush(() =>
+      fireEvent.click(document.querySelector('[role="alertdialog"] .dialog__foot .btn--danger')!),
+    );
+    await waitFor(() => expect(calls.at(-1)).toEqual(["task_cancel", { task: "stop-me" }]));
+    await waitFor(() => expect(onTaskChanged).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(document.querySelector('[role="alertdialog"]')).toBeNull());
+
+    // A refused action is never swallowed: the lanes show it in a Banner and
+    // the list is not told to reread as if the write had landed.
+    fail = "run_stop";
+    const changesBefore = onTaskChanged.mock.calls.length;
+    flush(() => fireEvent.click(view.container.querySelector('[data-task-menu="stop-me"]')!));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    flush(() => fireEvent.click(document.querySelector('[data-task-menu-action="stop"]')!));
+    await waitFor(() =>
+      expect(view.container.querySelector(".board-lanes__banner")?.textContent).toContain(
+        "The Space cannot complete this request.",
+      ),
+    );
+    expect(onTaskChanged).toHaveBeenCalledTimes(changesBefore);
   });
 });

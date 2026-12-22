@@ -1,11 +1,14 @@
 import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
-import type { TaskView } from "@/shared/api";
+import type { BoardView, Group, TaskView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import {
   noTaskFilter,
   type TaskFilter,
+  type TaskPermissions,
+  taskBotOwner,
   taskFilterActive,
   taskMatchesFilter,
+  taskPermissions,
   taskRequestEntries,
 } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
@@ -43,6 +46,10 @@ export default function AllTasksView(props: AllTasksViewProps) {
   const [filtersOpen, setFiltersOpen] = createSignal(false);
   const [restoreFocus, setRestoreFocus] = createSignal<string | null>(null);
   const [creating, setCreating] = createSignal(false);
+  const [editing, setEditing] = createSignal<{
+    task: TaskView;
+    group: BoardView | Group;
+  } | null>(null);
   let generation = 0;
   let filterTrigger: HTMLButtonElement | undefined;
   let filterPanel: HTMLDivElement | undefined;
@@ -70,6 +77,77 @@ export default function AllTasksView(props: AllTasksViewProps) {
     return known;
   });
   const sourceOf = (task: TaskView): AllTasksSource | null => sources().get(task.group) ?? null;
+
+  // The readable container a Task belongs to, for its permission table and
+  // edit form. A Board wins when both lists name the same id, matching the
+  // card's source; an unknown container cannot authorize a write.
+  const containers = createMemo(() => {
+    const boards = new Map<string, BoardView>();
+    for (const board of [...props.boards, ...props.archivedBoards]) {
+      if (!boards.has(board.board)) boards.set(board.board, board);
+    }
+    const groups = new Map<string, Group>();
+    for (const group of props.groups) {
+      if (!groups.has(group.id)) groups.set(group.id, group);
+    }
+    return { boards, groups };
+  });
+
+  function containerOf(task: TaskView): BoardView | Group | null {
+    const { boards, groups } = containers();
+    return boards.get(task.group) ?? groups.get(task.group) ?? null;
+  }
+
+  function permissionsOf(task: TaskView): TaskPermissions | null {
+    const board = containers().boards.get(task.group);
+    const botOwner = taskBotOwner(task, props.bots);
+    if (board !== undefined) {
+      return taskPermissions({
+        kind: "board",
+        board,
+        task,
+        account: props.account,
+        botOwner,
+      });
+    }
+    const group = containers().groups.get(task.group);
+    if (group === undefined) return null;
+    return taskPermissions({
+      kind: "group",
+      group,
+      task,
+      account: props.account,
+      botOwner,
+    });
+  }
+
+  function sourceKind(task: TaskView): "board" | "group" | null {
+    const source = sourceOf(task);
+    if (source === null) return null;
+    return source.icon === "users" ? "group" : "board";
+  }
+
+  // Without the page's own source callback, a Board source still opens through
+  // the Board switcher while a Group source has no destination here.
+  function openSource(task: TaskView): void {
+    if (props.onOpenSource !== undefined) {
+      props.onOpenSource(task);
+      return;
+    }
+    if (sourceKind(task) === "board") props.onOpenBoard(task.group);
+  }
+
+  function canOpenSource(task: TaskView): boolean {
+    const kind = sourceKind(task);
+    if (kind === null) return false;
+    return props.onOpenSource !== undefined || kind === "board";
+  }
+
+  function openEdit(task: TaskView): void {
+    const container = containerOf(task);
+    if (container === null) return;
+    setEditing({ task, group: container });
+  }
 
   // Read every page of the Space's Task list. A newer read (an event or a
   // retry) wins; a late answer from an older read is dropped. A failed page
@@ -250,6 +328,16 @@ export default function AllTasksView(props: AllTasksViewProps) {
             onFilterChange={setFilter}
             onFilterCleared={focusAfterFilterCleared}
             onOpen={openTask}
+            account={props.account}
+            commands={props.commands}
+            permissionsOf={permissionsOf}
+            onEdit={openEdit}
+            onTaskChanged={() => {
+              void load();
+            }}
+            showOpenSource
+            onOpenSource={openSource}
+            canOpenSource={canOpenSource}
             restoreFocus={restoreFocus()}
             onFocusRestored={() => setRestoreFocus(null)}
           />
@@ -272,6 +360,25 @@ export default function AllTasksView(props: AllTasksViewProps) {
             void load();
           }}
         />
+      </Show>
+      <Show when={editing()}>
+        {(target) => (
+          <TaskFormSheet
+            mode="edit"
+            group={target().group}
+            account={props.account}
+            task={target().task}
+            tasks={tasks()}
+            titles={titles()}
+            bots={props.bots}
+            commands={props.commands}
+            onClose={() => setEditing(null)}
+            onSaved={() => {
+              setEditing(null);
+              void load();
+            }}
+          />
+        )}
       </Show>
     </section>
   );

@@ -198,4 +198,86 @@ describe("Popover", () => {
       expect(panel && Number.parseFloat(panel.style.top)).toBe(172);
     });
   });
+
+  it("opens at the pointer with a 2px gap and clamps inside the viewport", async () => {
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.className.includes("popover") ? rect(300, 100, 0, 0) : rect(40, 32, 100, 4);
+    });
+    const anchor = document.createElement("button");
+    document.body.append(anchor);
+    render(() => (
+      <Popover anchor={anchor} point={{ x: 370, y: 300 }} open={true} onClose={() => undefined}>
+        <p>Menu</p>
+      </Popover>
+    ));
+    await waitFor(() => {
+      const panel = document.querySelector<HTMLElement>(".popover");
+      // 370 + 2: the pointer is followed, and the right edge yields to the gutter.
+      expect(panel && Number.parseFloat(panel.style.top)).toBe(302);
+      expect(panel && Number.parseFloat(panel.style.left)).toBe(78);
+    });
+  });
+
+  it("flips a pointer-placed menu above the pointer when the bottom is tight", async () => {
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.className.includes("popover") ? rect(140, 120, 0, 0) : rect(40, 32, 100, 4);
+    });
+    const anchor = document.createElement("button");
+    document.body.append(anchor);
+    render(() => (
+      <Popover anchor={anchor} point={{ x: 200, y: 750 }} open={true} onClose={() => undefined}>
+        <p>Menu</p>
+      </Popover>
+    ));
+    await waitFor(() => {
+      const panel = document.querySelector<HTMLElement>(".popover");
+      // 750 - 2 - 120: the panel sits above the pointer rather than off-screen.
+      expect(panel && Number.parseFloat(panel.style.top)).toBe(628);
+    });
+  });
+
+  it("closes a pointer-placed menu on scroll, except for its own scroll area", async () => {
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+    const closed = vi.fn();
+    const anchor = document.createElement("button");
+    document.body.append(anchor);
+    render(() => (
+      <Popover anchor={anchor} point={{ x: 40, y: 40 }} open={true} onClose={closed}>
+        <div>Menu</div>
+      </Popover>
+    ));
+    await waitFor(() => expect(document.querySelector(".popover")).toBeTruthy());
+    const panel = document.querySelector<HTMLElement>(".popover");
+    if (!panel) throw new Error("no popover");
+    // A tall menu's own scroll stays usable; a page scroll closes the menu.
+    panel.dispatchEvent(new Event("scroll"));
+    expect(closed).not.toHaveBeenCalled();
+    window.dispatchEvent(new Event("scroll"));
+    expect(closed).toHaveBeenCalledWith("outside");
+  });
+
+  it("still follows scroll for an anchor-placed menu", async () => {
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+    const closed = vi.fn();
+    const anchor = document.createElement("button");
+    document.body.append(anchor);
+    render(() => (
+      <Popover anchor={anchor} open={true} onClose={closed}>
+        <div>Menu</div>
+      </Popover>
+    ));
+    await waitFor(() => expect(document.querySelector(".popover")).toBeTruthy());
+    window.dispatchEvent(new Event("scroll"));
+    expect(closed).not.toHaveBeenCalled();
+  });
 });

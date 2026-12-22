@@ -1,12 +1,15 @@
-import { createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import type { Account, Bot, Commands, Group, TaskView, User } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { botDisplayName } from "@/shared/lib/computers";
-import { canManageTask, taskTitle } from "@/shared/lib/domain";
+import { taskBotOwner, taskPermissions, taskTitle } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
+import { isContextMenuKey, shouldYieldToNativeContextMenu } from "@/shared/lib/interaction";
 import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
+import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import TaskCardMenu, { taskMenuActionCount } from "@/widgets/task-card-menu";
 import "./TaskCard.css";
 
 interface TaskCardProps {
@@ -21,6 +24,10 @@ interface TaskCardProps {
   onEdit: (task: TaskView) => void;
   onChanged: () => void;
   onOpen?: (task: TaskView) => void;
+  // A separate "Open Group Thread" action. A Group TaskCard's Open Task already
+  // opens its Thread, so the source item appears only when a caller offers a
+  // distinct destination.
+  onOpenSource?: (task: TaskView) => void;
 }
 
 // The Task Card on a Group Thread root. Authority comes from the Group and the
@@ -30,11 +37,36 @@ export default function TaskCard(props: TaskCardProps) {
   const [error, setError] = createSignal<string | null>(null);
   // Cancelling is not reversible, so the card asks twice before it writes.
   const [armedCancel, setArmedCancel] = createSignal(false);
-  const manageable = () => canManageTask(props.group, props.account, props.task);
-  const cancellable = () =>
-    manageable() && !["completed", "failed", "canceled"].includes(props.task.state);
-  const reopenable = () =>
-    props.task.owner === props.account.id && props.task.state === "completed";
+  const [menuOpen, setMenuOpen] = createSignal(false);
+  const [menuPoint, setMenuPoint] = createSignal<{ x: number; y: number } | null>(null);
+  const [menuAnchor, setMenuAnchor] = createSignal<HTMLElement>();
+  let moreButton: HTMLButtonElement | undefined;
+  // The card's inline controls and its quick menu share one permission table,
+  // the same one the Task dialog's header menu reads.
+  const permissions = createMemo(() =>
+    taskPermissions({
+      kind: "group",
+      group: props.group,
+      task: props.task,
+      account: props.account,
+      botOwner: taskBotOwner(props.task, props.bots),
+    }),
+  );
+  const manageable = () => permissions().canManageTask;
+  const cancellable = () => permissions().canCancel;
+  const reopenable = () => permissions().canReopen;
+  const reopenLabel = () => (props.task.state === "failed" ? t("task.retry") : t("task.reopen"));
+  const source = () =>
+    props.onOpenSource === undefined
+      ? null
+      : { kind: "group" as const, onOpen: props.onOpenSource };
+  const menuAvailable = () =>
+    taskMenuActionCount({
+      permissions: permissions(),
+      canOpen: props.onOpen !== undefined,
+      canEdit: props.onEdit !== undefined,
+      hasSource: source() !== null,
+    }) >= 2;
   const userName = (id: string) => props.users.find((user) => user.id === id)?.display_name ?? id;
   // The card reads no Computers, so same-named Bots are told apart by ID tail.
   const botName = (id: string) => {
@@ -63,8 +95,41 @@ export default function TaskCard(props: TaskCardProps) {
     }
   }
 
+  // The menu anchors to whatever control the reader opened it from, so Esc
+  // hands the keyboard back there; a right-click on the card's body falls back
+  // to the quiet `...` action.
+  function openMenu(point: { x: number; y: number } | null, anchor?: HTMLElement): boolean {
+    const target = anchor ?? moreButton;
+    if (!menuAvailable() || target === undefined) return false;
+    setMenuPoint(point);
+    setMenuAnchor(target);
+    setMenuOpen(true);
+    return true;
+  }
+
+  function triggerAnchor(target: EventTarget | null): HTMLElement | undefined {
+    if (target instanceof Element) {
+      const control = target.closest<HTMLElement>("button, a, [tabindex]");
+      if (control !== null) return control;
+    }
+    return moreButton;
+  }
+
   return (
-    <article class="task-card" data-task={props.task.task}>
+    <article
+      class="task-card"
+      data-task={props.task.task}
+      onContextMenu={(event) => {
+        if (shouldYieldToNativeContextMenu(event)) return;
+        if (!openMenu({ x: event.clientX, y: event.clientY }, triggerAnchor(event.target))) return;
+        event.preventDefault();
+      }}
+      onKeyDown={(event) => {
+        if (!isContextMenuKey(event)) return;
+        if (!openMenu(null, triggerAnchor(event.target))) return;
+        event.preventDefault();
+      }}
+    >
       <header class="task-card__head">
         <Badge class={`task-card__state task-card__state--${props.task.state}`}>
           {t(`task.state.${props.task.state}` as MessageKey)}
@@ -73,6 +138,24 @@ export default function TaskCard(props: TaskCardProps) {
           <button class="task-card__title" type="button" onClick={() => props.onOpen?.(props.task)}>
             {title()}
           </button>
+        </Show>
+        <Show when={menuAvailable()}>
+          <IconButton
+            ref={(element) => {
+              moreButton = element;
+            }}
+            icon="more"
+            size="sm"
+            class="task-card__more"
+            label={t("task.menu.label", { name: title() })}
+            data-task-menu={props.task.task}
+            ariaHasPopup="menu"
+            ariaExpanded={menuOpen()}
+            onClick={(event) => {
+              if (menuOpen()) setMenuOpen(false);
+              else openMenu(null, event.currentTarget);
+            }}
+          />
         </Show>
       </header>
       <dl class="task-card__facts">
@@ -120,7 +203,7 @@ export default function TaskCard(props: TaskCardProps) {
           </p>
         )}
       </Show>
-      <Show when={manageable() || reopenable()}>
+      <Show when={manageable() || cancellable() || reopenable()}>
         <div class="task-card__actions">
           <Show when={manageable()}>
             <Button disabled={busy()} onClick={() => props.onEdit(props.task)}>
@@ -145,10 +228,30 @@ export default function TaskCard(props: TaskCardProps) {
           </Show>
           <Show when={reopenable()}>
             <Button disabled={busy()} onClick={() => void change("task_reopen")}>
-              {t("task.reopen")}
+              {reopenLabel()}
             </Button>
           </Show>
         </div>
+      </Show>
+      <Show when={menuAvailable()}>
+        <TaskCardMenu
+          open={menuOpen()}
+          anchor={menuAnchor()}
+          point={menuPoint()}
+          task={props.task}
+          title={title()}
+          permissions={permissions()}
+          commands={props.commands}
+          source={source()}
+          onClose={() => setMenuOpen(false)}
+          onOpen={props.onOpen}
+          onEdit={props.onEdit}
+          onChanged={() => {
+            setError(null);
+            props.onChanged();
+          }}
+          onError={(message) => setError(message)}
+        />
       </Show>
     </article>
   );
