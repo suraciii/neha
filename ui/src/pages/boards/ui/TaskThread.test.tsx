@@ -43,17 +43,17 @@ const messages = [
   message("m3", ""),
 ];
 
-function threadCommands(): Commands {
+function threadCommands(list: Message[] = messages): Commands {
   const command = vi.fn(async (name: string) => {
-    if (name === "conversation_read") return { messages, has_more: false };
+    if (name === "conversation_read") return { messages: list, has_more: false };
     if (name === "approval_list" || name === "question_list") return [];
     return {};
   });
   return { command } as unknown as Commands;
 }
 
-function renderThread() {
-  const commands = threadCommands();
+function renderThread(list: Message[] = messages) {
+  const commands = threadCommands(list);
   const view = render(() => (
     <TaskThread
       kind="group"
@@ -145,5 +145,35 @@ describe("TaskThread message copy", () => {
     }
     expect(document.querySelector("[data-message-menu]")).toBeNull();
     expect(document.querySelector("[role='menu']")).toBeNull();
+  });
+
+  it("copies a Bot Markdown message as cleaned rich and plain text", async () => {
+    const writeText = vi.fn(async (_text: string) => {});
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const { view } = renderThread([
+      {
+        id: "m-bot",
+        chat: "g1",
+        seq: "1",
+        at: "2026-04-01T00:00:00.000Z",
+        author: { kind: "bot", id: "b1" },
+        acting: "u1",
+        text: "Review **ready** for [launch](https://example.com).",
+        file: null,
+        run: "r1",
+      },
+    ]);
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".task-dialog__message")).toHaveLength(1),
+    );
+    const copy = view.container.querySelector<HTMLButtonElement>(".task-dialog__message-copy");
+    if (!copy) throw new Error("no copy button");
+    flush(() => fireEvent.click(copy));
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith("Review ready for launch (https://example.com/)."),
+    );
   });
 });

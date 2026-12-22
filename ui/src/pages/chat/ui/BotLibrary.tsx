@@ -19,11 +19,11 @@ import {
   downloadFileInBrowser,
   FileLightbox,
   type FileMenuAction,
-  fileKeepsNativeMenu,
   fileMenuActions,
   isPdfFile,
   isSafeRasterImage,
   PdfPreview,
+  targetKeepsNativeImageMenu,
 } from "@/entities/file";
 import type {
   Account,
@@ -350,10 +350,15 @@ export default function BotLibrary(props: BotLibraryProps) {
       save: desktop ? () => void saveFileAs(file) : null,
       download: desktop ? null : () => downloadFileInBrowser(file.id, name),
       locate: origin
-        ? { label: t("bot.library.locate", { name }), onSelect: () => props.onLocate?.(origin) }
+        ? {
+            label: t("bot.library.locateShort"),
+            ariaLabel: t("bot.library.locate", { name }),
+            onSelect: () => props.onLocate?.(origin),
+          }
         : null,
       pin: {
-        label: t(pinned(item) ? "bot.library.unpin" : "bot.library.pin", { name }),
+        label: t(pinned(item) ? "bot.library.unpinShort" : "bot.library.pinShort"),
+        ariaLabel: t(pinned(item) ? "bot.library.unpin" : "bot.library.pin", { name }),
         onToggle: () => {
           void togglePin(item, anchor);
         },
@@ -385,7 +390,8 @@ export default function BotLibrary(props: BotLibraryProps) {
         ? [
             {
               id: "locate" as const,
-              label: t("bot.library.locate", { name: page.title }),
+              label: t("bot.library.locateShort"),
+              ariaLabel: t("bot.library.locate", { name: page.title }),
               icon: "message" as const,
               onSelect: () => props.onLocate?.(origin),
             },
@@ -393,7 +399,8 @@ export default function BotLibrary(props: BotLibraryProps) {
         : []),
       {
         id: "pin",
-        label: t(pinned(item) ? "bot.library.unpin" : "bot.library.pin", { name: page.title }),
+        label: t(pinned(item) ? "bot.library.unpinShort" : "bot.library.pinShort"),
+        ariaLabel: t(pinned(item) ? "bot.library.unpin" : "bot.library.pin", { name: page.title }),
         icon: "pin",
         onSelect: () => {
           void togglePin(item, anchor);
@@ -424,7 +431,7 @@ export default function BotLibrary(props: BotLibraryProps) {
   ): boolean {
     const anchor = contextMenuAnchor(root, target);
     if (item.kind === "file") {
-      if (fileKeepsNativeMenu(item.file.media_type, desktopFiles())) return false;
+      if (targetKeepsNativeImageMenu(target, item.file.media_type, desktopFiles())) return false;
       if (fileRowMenu(item, anchor).length < 2) return false;
     }
     setPageError(null);
@@ -531,7 +538,10 @@ export default function BotLibrary(props: BotLibraryProps) {
         data-library-page={page.id}
         aria-label={t("page.card.open", { title: page.title })}
         aria-keyshortcuts="ContextMenu Shift+F10"
-        onClick={() => showPage(page.id)}
+        onClick={() => {
+          setRowMenu(null);
+          showPage(page.id);
+        }}
         onContextMenu={(event) => onRowContextMenu(item, event)}
         onKeyDown={(event) => onRowKeyDown(item, event)}
       >
@@ -618,7 +628,10 @@ export default function BotLibrary(props: BotLibraryProps) {
             aria-label={t("file.openNamed", { name: file.name })}
             aria-keyshortcuts="ContextMenu Shift+F10"
             disabled={busyFile() !== null}
-            onClick={() => void openFile(file)}
+            onClick={() => {
+              setRowMenu(null);
+              void openFile(file);
+            }}
           >
             <span class="bot-library__glyph">
               <Icon name="file" size="sm" />
@@ -652,6 +665,7 @@ export default function BotLibrary(props: BotLibraryProps) {
         data-library-file={file.id}
         aria-label={t("bot.library.download", { name: file.name })}
         aria-keyshortcuts="ContextMenu Shift+F10"
+        onClick={() => setRowMenu(null)}
         onContextMenu={(event) => onRowContextMenu(item, event)}
         onKeyDown={(event) => onRowKeyDown(item, event)}
       >
@@ -688,6 +702,7 @@ export default function BotLibrary(props: BotLibraryProps) {
             class={`bot-library__preview bot-library__preview--${kind}`}
             type="button"
             data-library-preview={`file:${item.id}`}
+            data-native-image-menu={kind === "image" ? "" : undefined}
             aria-label={previewLabel()}
             title={previewLabel()}
             onClick={(event) => openPreview(item.file, event.currentTarget)}
@@ -858,6 +873,7 @@ export default function BotLibrary(props: BotLibraryProps) {
               </Show>
               <MenuItem
                 label={action.label}
+                ariaLabel={action.ariaLabel}
                 icon={action.icon}
                 danger={action.danger}
                 disabled={action.disabled}

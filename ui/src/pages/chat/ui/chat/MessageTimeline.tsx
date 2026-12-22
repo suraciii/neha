@@ -1649,7 +1649,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                   author: author(),
                   reply: () => props.onReply(message),
                   promote: () => props.onPromoteTask?.(message),
-                  runTrigger: () => bubbleEl,
+                  runTrigger: () => (bubbleEl ? messageMenuAnchor(bubbleEl) : undefined),
                 },
                 actions,
               );

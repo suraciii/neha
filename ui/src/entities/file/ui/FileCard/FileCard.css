@@ -97,6 +97,7 @@
      spacing, and only its trailing anchor downloads. */
   .file-card-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--sp-3);
     min-width: 0;
@@ -124,7 +125,8 @@
     cursor: zoom-in;
   }
 
-  .file-card-row__preview[data-pointer-return]:focus-visible {
+  .file-card-row__preview[data-pointer-return]:focus-visible,
+  .file-card-row__open[data-pointer-return]:focus-visible {
     outline: none;
     box-shadow: none;
   }
@@ -141,7 +143,7 @@
      button beside it and the download or open/save controls stay last. */
   .file-card-row__open {
     display: flex;
-    flex: 1 1 auto;
+    flex: 1 1 0;
     align-items: center;
     gap: var(--gap-cluster);
     min-width: 0;
@@ -152,7 +154,12 @@
     color: inherit;
     font: inherit;
     text-align: start;
+    text-decoration: none;
     cursor: zoom-in;
+  }
+
+  .file-card-row__open--file {
+    cursor: pointer;
   }
 
   .file-card-row__open:hover {

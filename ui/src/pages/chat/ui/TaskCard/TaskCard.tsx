@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { Account, Bot, Commands, Group, TaskView, User } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { botDisplayName } from "@/shared/lib/computers";
@@ -95,6 +95,15 @@ export default function TaskCard(props: TaskCardProps) {
     }
   }
 
+  // A live update that drops the card below two actions closes an open menu
+  // cleanly so a later permission change never reopens it spontaneously.
+  createEffect(
+    () => menuOpen() && !menuAvailable(),
+    (unavailable) => {
+      if (unavailable) setMenuOpen(false);
+    },
+  );
+
   // The menu anchors to whatever control the reader opened it from, so Esc
   // hands the keyboard back there; a right-click on the card's body falls back
   // to the quiet `...` action.
@@ -135,7 +144,15 @@ export default function TaskCard(props: TaskCardProps) {
           {t(`task.state.${props.task.state}` as MessageKey)}
         </Badge>
         <Show when={props.onOpen} fallback={<h3 class="task-card__title">{title()}</h3>}>
-          <button class="task-card__title" type="button" onClick={() => props.onOpen?.(props.task)}>
+          <button
+            class="task-card__title"
+            type="button"
+            aria-keyshortcuts={menuAvailable() ? "ContextMenu Shift+F10" : undefined}
+            onClick={() => {
+              setMenuOpen(false);
+              props.onOpen?.(props.task);
+            }}
+          >
             {title()}
           </button>
         </Show>
@@ -233,26 +250,24 @@ export default function TaskCard(props: TaskCardProps) {
           </Show>
         </div>
       </Show>
-      <Show when={menuAvailable()}>
-        <TaskCardMenu
-          open={menuOpen()}
-          anchor={menuAnchor()}
-          point={menuPoint()}
-          task={props.task}
-          title={title()}
-          permissions={permissions()}
-          commands={props.commands}
-          source={source()}
-          onClose={() => setMenuOpen(false)}
-          onOpen={props.onOpen}
-          onEdit={props.onEdit}
-          onChanged={() => {
-            setError(null);
-            props.onChanged();
-          }}
-          onError={(message) => setError(message)}
-        />
-      </Show>
+      <TaskCardMenu
+        open={menuOpen() && menuAvailable()}
+        anchor={menuAnchor()}
+        point={menuPoint()}
+        task={props.task}
+        title={title()}
+        permissions={permissions()}
+        commands={props.commands}
+        source={source()}
+        onClose={() => setMenuOpen(false)}
+        onOpen={props.onOpen}
+        onEdit={props.onEdit}
+        onChanged={() => {
+          setError(null);
+          props.onChanged();
+        }}
+        onError={(message) => setError(message)}
+      />
     </article>
   );
 }
