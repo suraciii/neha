@@ -617,6 +617,7 @@ pub(super) async fn bot_file_upload(
 ) -> Result<Json<Value>, ApiError> {
     let (token, _) = bot_bearer(&server, &headers).await?;
     refuse_subagent_write(&token)?;
+    let context = server.command_context();
     let Query(query) = query
         .map_err(|_| ApiError::invalid_argument("the upload needs a name and a media_type"))?;
     let prepared = commands::prepare_file_stream(
