@@ -1715,6 +1715,26 @@ async fn prepare_sqlite_export_in(
     meta: &SpaceExportMeta,
     guard: ExportGuard,
 ) -> Result<PreparedExport, TransferError> {
+    // Phase-1 failures must remove the staging directory before returning so
+    // the caller never observes a half-written export beside its destination.
+    match spool_sqlite_export(db_path, meta, &guard).await {
+        Ok(spooled) => Ok(PreparedExport {
+            meta: meta.clone(),
+            spooled,
+            guard,
+        }),
+        Err(error) => {
+            guard.cleanup().await;
+            Err(error)
+        }
+    }
+}
+
+async fn spool_sqlite_export(
+    db_path: &Path,
+    meta: &SpaceExportMeta,
+    guard: &ExportGuard,
+) -> Result<SpooledExport, TransferError> {
     if meta.schema_version != SCHEMA_VERSION {
         return Err(TransferError::source(format!(
             "requested source schema_version {} is not this build's {SCHEMA_VERSION}",
@@ -1734,17 +1754,13 @@ async fn prepare_sqlite_export_in(
             ))
         })?;
     sqlx::query("BEGIN").execute(&mut connection).await?;
-    let spooled = spool_sqlite(&mut connection, meta, &guard).await;
+    let spooled = spool_sqlite(&mut connection, meta, guard).await;
     // Release the read snapshot before touching the output stream and blobs.
     let _ = sqlx::query("ROLLBACK").execute(&mut connection).await;
     let _ = connection.close().await;
     let spooled = spooled?;
     validate_spooled_caps(&spooled)?;
-    Ok(PreparedExport {
-        meta: meta.clone(),
-        spooled,
-        guard,
-    })
+    Ok(spooled)
 }
 
 /// Phase-1 SQLite snapshot preparation: spools all 42 whitelisted tables into
@@ -2087,6 +2103,27 @@ async fn prepare_postgres_export_in(
     meta: &SpaceExportMeta,
     guard: ExportGuard,
 ) -> Result<PreparedExport, TransferError> {
+    // Phase-1 failures must remove the staging directory before returning so
+    // the caller never observes a half-written export beside its destination.
+    match spool_postgres_export(pool, space_id, meta, &guard).await {
+        Ok(spooled) => Ok(PreparedExport {
+            meta: meta.clone(),
+            spooled,
+            guard,
+        }),
+        Err(error) => {
+            guard.cleanup().await;
+            Err(error)
+        }
+    }
+}
+
+async fn spool_postgres_export(
+    pool: &sqlx::PgPool,
+    space_id: Id,
+    meta: &SpaceExportMeta,
+    guard: &ExportGuard,
+) -> Result<SpooledExport, TransferError> {
     if meta.schema_version != SCHEMA_VERSION {
         return Err(TransferError::source(format!(
             "requested source schema_version {} is not this build's {SCHEMA_VERSION}",
@@ -2107,7 +2144,7 @@ async fn prepare_postgres_export_in(
         .bind(space_id.to_string())
         .fetch_one(&mut *transaction)
         .await?;
-    let spooled = spool_postgres(&mut transaction, space_id, meta, &guard).await;
+    let spooled = spool_postgres(&mut transaction, space_id, meta, guard).await;
     let spooled = match spooled {
         Ok(spooled) => {
             transaction.commit().await?;
@@ -2119,11 +2156,7 @@ async fn prepare_postgres_export_in(
         }
     };
     validate_spooled_caps(&spooled)?;
-    Ok(PreparedExport {
-        meta: meta.clone(),
-        spooled,
-        guard,
-    })
+    Ok(spooled)
 }
 
 /// Phase-1 PostgreSQL snapshot preparation: spools all 42 whitelisted tables
