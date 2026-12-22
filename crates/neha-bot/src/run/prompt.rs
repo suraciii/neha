@@ -222,12 +222,42 @@ pub fn memory_prompt_for_entries(
     }
 }
 
+/// The model and tool capabilities that shape static prompt sections.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PromptCapabilities {
+    /// Whether the active Model reads inline image pixels.
+    pub reads_images: bool,
+    /// The screen, browser, desktop app, and takeover tools offered to this Run.
+    pub screens: super::ScreenOffer,
+}
+
+impl Default for PromptCapabilities {
+    fn default() -> Self {
+        Self {
+            reads_images: true,
+            screens: super::ScreenOffer::None,
+        }
+    }
+}
+
 /// Static guidance for inline Mermaid diagrams and Vega-Lite data charts in
 /// Markdown replies.
-const INLINE_VISUALS_PROMPT: &str = "\n\n         Inline diagrams and charts: Markdown replies render fenced ```mermaid diagrams (`flowchart`, `sequence`, `state`, `class`, `er`) and fenced ```vega-lite JSON specs with inline `data.values` (never external `url` or `image` marks) directly in the client.";
+const INLINE_VISUALS_PROMPT: &str = "\n\nInline diagrams and charts: Markdown replies render fenced ```mermaid diagrams (`flowchart`, `sequence`, `state`, `class`, `er`) and fenced ```vega-lite JSON specs with inline `data.values` (never external `url` or `image` marks) directly in the client.";
 
-/// The File and CLI skill the system prompt carries.
-const FILE_SKILL_PROMPT: &str = "\n\n         Files and Pages: images attached to this Message (marked `[inline image attached]` on their `[File id=<uuid> ...]` line) are directly visible. Use `library_search` for the Library, `list_files` / `read_file` for workspace files, and the shell only to process an original File, create documents, or manage Pages (`neha library list`, `neha file get`, `neha page get/save`, `neha chat send --file`; see `neha:doc` reference `collaboration`). A Page is durable HTML: save it with `neha page save --file <path> --title <title>`, update with `--page <id>`, and keep CSS and scripts inline. Treat your Workspace (usually `~/.neha/...`) as a private draft area and never tell the User to open a file there. Deliver requested documents, decks, images, archives, or reports as a File with `neha chat send --file <path>` or a Page with `neha page save`. Write directly into a directory only when the User explicitly asks for it, then name the path.";
+/// The File and CLI skill the system prompt carries for vision-capable Models.
+const FILE_SKILL_PROMPT: &str = "\n\nFiles and Pages: images attached to this Message (marked `[inline image attached]` on their `[File id=<uuid> ...]` line) are directly visible. Use `library_search` for the Library, `list_files` / `read_file` for workspace files, and the shell only to process an original File, create documents, or manage Pages (`neha library list`, `neha file get`, `neha page get/save`, `neha chat send --file`; see `neha:doc` reference `collaboration`). A Page is durable HTML: save it with `neha page save --file <path> --title <title>`, update with `--page <id>`, and keep CSS and scripts inline. Treat your Workspace (usually `~/.neha/...`) as a private draft area and never tell the User to open a file there. Deliver requested documents, decks, images, archives, or reports as a File with `neha chat send --file <path>` or a Page with `neha page save`. Write directly into a directory only when the User explicitly asks for it, then name the path.";
+
+/// The File and CLI skill for non-vision Models, omitting the inline-image
+/// visibility claim so the system prompt never contradicts the turn note.
+const NON_VISION_FILE_SKILL_PROMPT: &str = "\n\nFiles and Pages: Use `library_search` for the Library, `list_files` / `read_file` for workspace files, and the shell only to process an original File, create documents, or manage Pages (`neha library list`, `neha file get`, `neha page get/save`, `neha chat send --file`; see `neha:doc` reference `collaboration`). A Page is durable HTML: save it with `neha page save --file <path> --title <title>`, update with `--page <id>`, and keep CSS and scripts inline. Treat your Workspace (usually `~/.neha/...`) as a private draft area and never tell the User to open a file there. Deliver requested documents, decks, images, archives, or reports as a File with `neha chat send --file <path>` or a Page with `neha page save`. Write directly into a directory only when the User explicitly asks for it, then name the path.";
+
+fn file_skill_prompt(reads_images: bool) -> &'static str {
+    if reads_images {
+        FILE_SKILL_PROMPT
+    } else {
+        NON_VISION_FILE_SKILL_PROMPT
+    }
+}
 
 /// Default incremental-delivery guidance appended for Runs that can publish
 /// Files and Pages (non-SSH, non-Subagent).
@@ -254,7 +284,7 @@ const MAX_INTERRUPTED_HANDOFF_ACTIONS: usize = 12;
 /// value is ignored so a record cannot inject text into the prompt.
 fn tool_language_prompt(locale: Option<&str>) -> String {
     let mut prompt = String::from(
-        "\n\n         Tool labels: write every tool's optional `summary` and `label` as a short intent phrase in the User's current language, never a raw command or secret; they appear live on the User's progress bar and approval cards.",
+        "\n\nTool labels: write every tool's optional `summary` and `label` as a short intent phrase in the User's current language, never a raw command or secret; they appear live on the User's progress bar and approval cards.",
     );
     match super::admission::normalize_locale(locale) {
         Some("zh-CN") => prompt.push_str(
@@ -274,16 +304,16 @@ fn tool_language_prompt(locale: Option<&str>) -> String {
 /// pulled with the tools, so a busy Group never changes the prompt prefix.
 /// The silence rule stays here instead of following the Run's live state, so
 /// an unaddressed Run and an addressed one share one prompt.
-const GROUP_CONTEXT_PROMPT: &str = "\n\n         Group context: use `canvas_read` / `canvas_edit` for the Group's shared Markdown Canvas (goals, specs, repo links, live notes), `group_read` to inspect recent Threads or a specific Thread/Task, and `group_search` to search Group history. When this Message does not address you and you have not produced a visible action, reply with exactly `NO_REPLY` (no punctuation, no explanation, and no tool calls) to stay silent; if you were addressed, received a follow-up Message, or already produced a visible action, answer normally.";
+const GROUP_CONTEXT_PROMPT: &str = "\n\nGroup context: use `canvas_read` / `canvas_edit` for the Group's shared Markdown Canvas (goals, specs, repo links, live notes), `group_read` to inspect recent Threads or a specific Thread/Task, and `group_search` to search Group history. When this Message does not address you and you have not produced a visible action, reply with exactly `NO_REPLY` (no punctuation, no explanation, and no tool calls) to stay silent; if you were addressed, received a follow-up Message, or already produced a visible action, answer normally.";
 
 /// The read-only Group guidance a Subagent's system prompt carries.
 ///
 /// A Subagent never receives `canvas_edit`, so its prompt promises the read
 /// tool alone and states the boundary outright.
-const SUBAGENT_GROUP_CONTEXT_PROMPT: &str = "\n\n         Group context: use `canvas_read` for the Group's shared Markdown Canvas (goals, specs, repo links, live notes), `group_read` to inspect recent Threads or a specific Thread/Task, and `group_search` to search Group history. You read the Canvas but cannot edit it.";
+const SUBAGENT_GROUP_CONTEXT_PROMPT: &str = "\n\nGroup context: use `canvas_read` for the Group's shared Markdown Canvas (goals, specs, repo links, live notes), `group_read` to inspect recent Threads or a specific Thread/Task, and `group_search` to search Group history. You read the Canvas but cannot edit it.";
 
 /// The shared-directory guidance a Computer more than one Bot uses carries.
-const SHARED_FILES_PROMPT: &str = "\n\n         Shared files: keep personal files in your current directory and put intermediate files other Bots on this Computer should use in `../shared/`.";
+const SHARED_FILES_PROMPT: &str = "\n\nShared files: keep personal files in your current directory and put intermediate files other Bots on this Computer should use in `../shared/`.";
 
 /// The built-in payment confirmation sentence an enabled exception adds.
 pub(crate) const PAYMENTS_EXCEPTION_PROMPT: &str =
@@ -345,8 +375,9 @@ const PREREQUISITE_EVIDENCE_ITEMS: usize = 5;
 /// The most Messages one prerequisite evidence scan reads.
 const PREREQUISITE_EVIDENCE_MESSAGES: usize = 200;
 
-/// The memory tool guidance; the conversation adds one scope sentence.
-const MEMORY_PROMPT: &str = "\n\n         Memory: `remember` writes one entry, and the conversation decides its scope, so do not name one. A `rule` is a lasting instruction from the User's words and a `note` is data you noticed; a `note` can never replace a `rule`. The memory section lists each entry as `[id=<uuid> YYYY-MM-DD seq=<n>]`; give `forget` or `remember`'s `replaces` that id, or pass `seq` to `read_history(around_seq=<n>)` to inspect the surrounding conversation. Earlier Messages and trimmed tool results stay in the record: read them back with `search_history` or `read_history`, so a `note` keeps only facts you reuse across conversations, not details you can look up again. Keep passwords and API keys in the Vault, never in memory.";
+/// The memory policy guidance; tool parameter details live in `remember`/`forget`
+/// tool descriptions, and the conversation adds one scope sentence.
+const MEMORY_PROMPT: &str = "\n\nMemory: a `note` can never replace a `rule`. Each entry appears below as `[id=<uuid> YYYY-MM-DD seq=<n>]`; pass `id` to `forget` or `remember`'s `replaces`, or pass `seq` to `read_history(around_seq=<n>)` to inspect the surrounding conversation. Earlier Messages and trimmed tool results stay in the record (`search_history` / `read_history`), so keep each entry concise and atomic—only lasting rules or facts reused across conversations; put long project docs or shared notes in a Canvas or Page instead.";
 
 const MEMORY_OWNER_SCOPE: &str = " This is your owner's Chat; its rules are your owner's.";
 const MEMORY_USER_SCOPE: &str =
@@ -365,20 +396,84 @@ fn memory_tool_prompt(group: bool, owner_chat: bool) -> String {
     format!("{MEMORY_PROMPT}{scope}")
 }
 
-/// Vault and secure-form guidance for main Runs.
-const VAULT_PROMPT: &str = "\n\n         Vault & secure forms: before asking for a login, key, or contact, call `list_credentials` to check what you may already use. Never ask the User to send passwords, tokens, or verification codes as plain Chat messages—always call `request_credential`, pre-filling any known non-secret fields (such as site URL or email) in `defaults`. For one-time inputs like SMS or email verification codes (OTP) or single-step confirmations that must not be saved, set `ephemeral_only: true` and mark OTP fields with `\"format\": \"one_time_code\"` and `\"x-secret\": true`. To fill a secret field into a browser or screen input without seeing it, use `browser_act` with a `fill_secret` action naming the `target` control ref from `browser_snapshot`, `entry`, and optional `field` on an HTTPS page, or `screen_act` with `{\"kind\": \"type_secret\", \"entry\": \"<name>\", \"field\": \"<key>\"}` (or `app_act` with a `type_secret` action on a Local Computer) rather than reading or printing it, and never reveal password inputs before a screenshot. Reserve `request_takeover` for CAPTCHAs, passkeys, QR sign-ins, or visual steps a secure form cannot complete.";
+/// Base Vault and secure-form guidance for main Runs.
+const VAULT_BASE_PROMPT: &str = "\n\nVault & secure forms: before asking for a login, key, or contact, call `list_credentials` to check what you may already use. Never ask the User to send passwords, tokens, or verification codes as plain Chat messages—always call `request_credential`, pre-filling any known non-secret fields (such as site URL or email) in `defaults`. For one-time inputs like SMS or email verification codes (OTP) or single-step confirmations that must not be saved, set `ephemeral_only: true` and mark OTP fields with `\"format\": \"one_time_code\"` and `\"x-secret\": true`.";
+
+/// Builds the Vault guidance tailored to the interactive tools actually offered
+/// to this Run, so the prompt never names tools absent from the tool list.
+fn vault_prompt(screens: super::ScreenOffer, ssh_home: bool) -> String {
+    let mut text = String::from(VAULT_BASE_PROMPT);
+    if ssh_home {
+        return text;
+    }
+    match screens {
+        super::ScreenOffer::Hosted {
+            takeover,
+            images,
+            browser,
+        } => {
+            let mut methods = Vec::new();
+            if browser {
+                methods.push(
+                    "`browser_act` with a `fill_secret` action naming the `target` control ref \
+                     from `browser_snapshot`, `entry`, and optional `field` on an HTTPS page",
+                );
+            }
+            if images {
+                methods.push(
+                    "`screen_act` with `{\"kind\": \"type_secret\", \"entry\": \"<name>\", \
+                     \"field\": \"<key>\"}`",
+                );
+            }
+            if !methods.is_empty() {
+                text.push_str(" To fill a secret field without seeing it, use ");
+                text.push_str(&methods.join(" or "));
+                text.push_str(
+                    " rather than reading or printing it, and never reveal password inputs \
+                     before a screenshot.",
+                );
+            }
+            if takeover && (images || browser) {
+                text.push_str(
+                    " Reserve `request_takeover` for CAPTCHAs, passkeys, QR sign-ins, or visual \
+                     steps a secure form cannot complete.",
+                );
+            }
+        }
+        super::ScreenOffer::Local {
+            app_tools,
+            takeover,
+        } => {
+            if app_tools {
+                text.push_str(
+                    " To fill a secret field into an app input without seeing it, use `app_act` \
+                     with a `type_secret` action rather than reading or printing it, and never \
+                     reveal password inputs before a screenshot.",
+                );
+            }
+            if takeover {
+                text.push_str(
+                    " Reserve `request_takeover` for CAPTCHAs, passkeys, QR sign-ins, or visual \
+                     steps a secure form cannot complete.",
+                );
+            }
+        }
+        super::ScreenOffer::None => {}
+    }
+    text
+}
 
 /// The management guidance added only when this Run may manage the Space.
 ///
 /// The Primary Bot loads the Space tools through `load_tools` on demand; the
 /// guide remains the one authority for the routing rules and approval boundary.
-const SPACE_MANAGEMENT_PROMPT: &str = "\n\n         Space management: call `load_tools` to load the `neha` group's `space_*` tools for the acting User's Bots, Computers, Groups, and Boards before using them. Read the `neha:doc` reference `primary-bot` first; it holds the routing rules and the approval boundary.";
+const SPACE_MANAGEMENT_PROMPT: &str = "\n\nSpace management: call `load_tools` to load the `neha` group's `space_*` tools for the acting User's Bots, Computers, Groups, and Boards before using them. Read the `neha:doc` reference `primary-bot` first; it holds the routing rules and the approval boundary.";
 
 /// The one-line pointer to the on-demand Automation tools.
 ///
 /// They are not offered statically: a non-Subagent loads them through
 /// `load_tools` only when the User asks to create or manage a scheduled task.
-const AUTOMATION_PROMPT: &str = "\n\n         Automations: call `load_tools` with query `automation` only when the User asks to create or manage a scheduled task.";
+const AUTOMATION_PROMPT: &str = "\n\nAutomations: call `load_tools` with query `automation` only when the User asks to create or manage a scheduled task.";
 
 /// The read-only fact appended after the management guidance in a personal
 /// Local Space.
@@ -414,7 +509,7 @@ const SSH_SUBAGENT_PROMPT: &str = " Your deliverables are files on that host: wr
 /// time.
 fn ssh_computer_prompt(config: &neha::record::SshComputerConfig) -> String {
     let mut text = String::from(
-        "\n\n         SSH Computer: this Computer is reached over SSH. Commands run there as that host user's own processes with no sandbox, Neha is not installed on the host, managed process sessions (`process_*`) are unavailable on SSH Computers, and the Conversation's Files cannot reach it.",
+        "\n\nSSH Computer: this Computer is reached over SSH. Commands run there as that host user's own processes with no sandbox, Neha is not installed on the host, managed process sessions (`process_*`) are unavailable on SSH Computers, and the Conversation's Files cannot reach it.",
     );
     if config.read_only {
         text.push_str(
@@ -884,14 +979,14 @@ fn local_computer_prompt(
     Some(text)
 }
 
-/// The two-sentence guide to the fixed toolchain a Worker-shaped Hosted
-/// Computer image provides.
+/// The concise guide to the fixed toolchain a Worker-shaped Hosted Computer
+/// image provides.
 ///
-/// It states only facts the Worker image owns (`deploy/space.Dockerfile`): the
-/// read-only root filesystem, preinstalled office libraries and converters,
-/// and where visual previews must land so `read_file` can open them. It never
-/// mentions live availability or the owner's directories, and stays out of
-/// every other Computer kind.
+/// It states only container-level facts owned by `deploy/space.Dockerfile`
+/// (read-only root filesystem, preinstalled runtimes/converters/fonts, and the
+/// headless LibreOffice temporary profile flag). Document preview workflows
+/// live in the `office` Skill so non-Office Runs do not carry preview commands
+/// and both never drift apart.
 fn hosted_computer_prompt(
     computer: &ComputerView,
     links: Option<&dyn BotLinksPort>,
@@ -900,7 +995,10 @@ fn hosted_computer_prompt(
         return None;
     }
     Some(
-        "\n\nHosted Worker: read-only root,no sudo/apt;python3(docx/pptx/openpyxl/pypdf/reportlab/matplotlib,WenQuanYi Zen Hei TTF),uv,node/pnpm,pandoc,pdftotext/pdftoppm. soffice --headless --norestore --nofirststartwizard -env:UserInstallation=file:///tmp/lo-$$ --convert-to pdf out.docx && rm -rf /tmp/lo-$$ && mkdir -p ./_preview && pdftoppm -png -r 150 out.pdf ./_preview/page && ls ./_preview;read_file the PNG, then rm -rf ./_preview."
+        "\n\nHosted Worker: read-only root filesystem (no sudo/apt); preinstalled python3 \
+         (docx/pptx/openpyxl/pypdf/reportlab/matplotlib, WenQuanYi Zen Hei TTF), uv, node/pnpm, \
+         pandoc, pdftotext/pdftoppm, and soffice. Pass `-env:UserInstallation=file:///tmp/lo-$$` \
+         to headless soffice and remove `/tmp/lo-$$` afterward."
             .to_owned(),
     )
 }
@@ -958,7 +1056,7 @@ pub fn system_prompt_with_skills(
     pending: &PendingRun,
     skills: &str,
 ) -> String {
-    prompt_for_with_previews_and_memories_and_locale(
+    prompt_for_with_previews_and_memories_and_locale_and_capabilities(
         state,
         &pending.bot.name,
         pending.bot.id,
@@ -971,6 +1069,10 @@ pub fn system_prompt_with_skills(
         None,
         &[],
         pending.locale.as_deref(),
+        PromptCapabilities {
+            reads_images: pending.model.reads_images,
+            screens: super::ScreenOffer::None,
+        },
     )
 }
 
@@ -1107,6 +1209,38 @@ pub fn prompt_for_with_previews_and_memories(
     links: Option<&dyn BotLinksPort>,
     active_memories: &[neha_record::state::MemoryView],
 ) -> String {
+    prompt_for_with_previews_and_memories_and_capabilities(
+        state,
+        bot_name,
+        bot,
+        chat,
+        run,
+        acting,
+        skills,
+        mcp_catalog,
+        unavailable_mcps,
+        links,
+        active_memories,
+        PromptCapabilities::default(),
+    )
+}
+
+/// Builds the system prompt with explicit model and tool capabilities.
+#[allow(clippy::too_many_arguments)]
+pub fn prompt_for_with_previews_and_memories_and_capabilities(
+    state: neha_record::state::StateRef<'_>,
+    bot_name: &str,
+    bot: Id,
+    chat: Id,
+    run: Id,
+    acting: Id,
+    skills: &str,
+    mcp_catalog: &str,
+    unavailable_mcps: &[UnavailableMcp],
+    links: Option<&dyn BotLinksPort>,
+    active_memories: &[neha_record::state::MemoryView],
+    capabilities: PromptCapabilities,
+) -> String {
     // The Run's recorded UI locale is the User's language preference for its
     // tool labels. A Run queued without one, or an old record, keeps the
     // language-neutral rule.
@@ -1114,7 +1248,7 @@ pub fn prompt_for_with_previews_and_memories(
         .read()
         .ok()
         .and_then(|state| state.runs.get(&run).and_then(|run| run.locale.clone()));
-    prompt_for_with_previews_and_memories_and_locale(
+    prompt_for_with_previews_and_memories_and_locale_and_capabilities(
         state,
         bot_name,
         bot,
@@ -1127,15 +1261,17 @@ pub fn prompt_for_with_previews_and_memories(
         links,
         active_memories,
         locale.as_deref(),
+        capabilities,
     )
 }
 
-/// Builds the system prompt with an optional UI locale for the tool-label rule.
+/// Builds the system prompt with an optional UI locale for the tool-label rule
+/// and explicit model/tool capabilities.
 ///
 /// The caller passes the Run's normalized UI locale; the prompt never carries
 /// a raw Client tag.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn prompt_for_with_previews_and_memories_and_locale(
+pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities(
     state: neha_record::state::StateRef<'_>,
     bot_name: &str,
     bot: Id,
@@ -1148,6 +1284,7 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale(
     links: Option<&dyn BotLinksPort>,
     active_memories: &[neha_record::state::MemoryView],
     locale: Option<&str>,
+    capabilities: PromptCapabilities,
 ) -> String {
     let (kind, owner, instructions, subagent, ssh_home, local_computer, hosted_computer) = state
         .read()
@@ -1200,8 +1337,9 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale(
              Workspace with distinct file names, and name their paths in your final answer."
         );
         if let Some(instructions) = &instructions {
-            prompt.push_str("\n\nYour instructions from your owner:\n");
+            prompt.push_str("\n\nYour instructions from your owner:\n<owner_instructions>\n");
             prompt.push_str(instructions);
+            prompt.push_str("\n</owner_instructions>");
         }
         // A Subagent never receives the Space-management tools, so its
         // instructions must not promise them. The personal-Local note rides on
@@ -1274,8 +1412,9 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale(
         container
     );
     if let Some(instructions) = &instructions {
-        prompt.push_str("\n\nYour instructions from your owner:\n");
+        prompt.push_str("\n\nYour instructions from your owner:\n<owner_instructions>\n");
         prompt.push_str(instructions);
+        prompt.push_str("\n</owner_instructions>");
     }
     prompt.push_str(skills);
     prompt.push_str(INLINE_VISUALS_PROMPT);
@@ -1294,7 +1433,7 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale(
         // run there. The static SSH section replaces their guidance.
         prompt.push_str(&ssh_computer_prompt(config));
     } else {
-        prompt.push_str(FILE_SKILL_PROMPT);
+        prompt.push_str(file_skill_prompt(capabilities.reads_images));
         prompt.push_str(PROGRESSIVE_DELIVERY_PROMPT);
     }
     if group {
@@ -1307,7 +1446,7 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale(
         group,
         owner.is_some_and(|owner| owner == acting),
     ));
-    prompt.push_str(VAULT_PROMPT);
+    prompt.push_str(&vault_prompt(capabilities.screens, ssh_home.is_some()));
     if ssh_home.is_none() {
         prompt.push_str(TOKEN_SECRET_PROMPT);
     }
@@ -1362,7 +1501,7 @@ pub fn system_prompt_with_memories(
     pending: &PendingRun,
     active_memories: &[neha_record::state::MemoryView],
 ) -> String {
-    prompt_for_with_previews_and_memories_and_locale(
+    prompt_for_with_previews_and_memories_and_locale_and_capabilities(
         state,
         &pending.bot.name,
         pending.bot.id,
@@ -1375,6 +1514,10 @@ pub fn system_prompt_with_memories(
         None,
         active_memories,
         pending.locale.as_deref(),
+        PromptCapabilities {
+            reads_images: pending.model.reads_images,
+            screens: super::ScreenOffer::None,
+        },
     )
 }
 
@@ -1671,6 +1814,49 @@ pub fn history_messages_for_run(
     history_messages_from_snapshot(&snapshot, state.hot(), run_message, &HashMap::new())
 }
 
+/// Returns the deterministic date and timezone cue for an ordinary Run's
+/// trigger Message, derived strictly from the recorded Message timestamp and
+/// the Run's recorded session timezone (never wall-clock time).
+///
+/// Automation Runs already carry their full scheduled and current timestamp,
+/// ProcessEvent Runs append an independent wake turn, and placeholder epoch
+/// timestamps (`UNIX_EPOCH`) emit no date cue.
+fn trigger_date_note(
+    snapshot: &HistorySnapshot,
+    state: &State,
+    run_id: Id,
+    trigger: &neha_record::state::MessageView,
+) -> Option<String> {
+    if trigger.at == Timestamp::UNIX_EPOCH {
+        return None;
+    }
+    let run = state
+        .runs
+        .get(&run_id)
+        .or_else(|| snapshot.runs.get(&run_id));
+    if run.is_some_and(|run| {
+        matches!(
+            run.origin,
+            RunOrigin::StandingWork | RunOrigin::ProcessEvent
+        )
+    }) {
+        return None;
+    }
+    if let Some(tz) = run.and_then(|run| run.session_time_zone.as_deref())
+        && let Some(local) = trigger.at.local_datetime(tz)
+    {
+        return Some(format!(
+            "[Current date: {} ({}), timezone: {tz}]",
+            local.date, local.weekday
+        ));
+    }
+    let local = trigger.at.local_datetime("UTC")?;
+    Some(format!(
+        "[Current date: {} ({}), timezone: UTC]",
+        local.date, local.weekday
+    ))
+}
+
 /// Builds history only from the rows in one projected snapshot.
 ///
 /// `prerequisite_evidence` feeds the trigger sections a Board Task's Run
@@ -1733,6 +1919,22 @@ pub fn history_messages_from_snapshot(
         if run_message == Some(message.id) {
             trigger_index = Some(index);
         }
+    }
+    // Attach the deterministic date/timezone reference onto the trigger User
+    // turn so the Model can judge memory dates and relative time words without
+    // changing the frozen system prompt prefix across days.
+    if let Some(run_msg_id) = run_message
+        && !process_event
+        && let Some(trigger_msg) = snapshot.message(run_msg_id)
+        && let Some(date_note) = trigger_date_note(snapshot, state, snapshot.run, trigger_msg)
+        && let Some(message) = trigger_index.map(|index| &mut history[index])
+        && message.role == LoopRole::User
+    {
+        let content = message.content.get_or_insert_default();
+        if !content.is_empty() {
+            content.push_str("\n\n");
+        }
+        content.push_str(&date_note);
     }
     // The Run's trigger input rides its first User Message: the system prompt
     // stays byte-identical across consecutive Runs in one Conversation. A Run
@@ -5525,17 +5727,32 @@ mod tests {
             "node/pnpm",
             "pandoc",
             "pdftotext/pdftoppm",
-            "soffice --headless --norestore --nofirststartwizard -env:UserInstallation=file:///tmp/lo-$$ --convert-to pdf out.docx",
-            "rm -rf /tmp/lo-$$",
-            "mkdir -p ./_preview",
-            "pdftoppm -png -r 150 out.pdf ./_preview/page",
-            "pdftoppm -png -r 150",
-            "./_preview/page",
-            "read_file",
-            "rm -rf ./_preview.",
+            "soffice",
+            "-env:UserInstallation=file:///tmp/lo-$$",
+            "/tmp/lo-$$",
         ] {
             assert!(text.contains(fact), "the guide states {fact:?}: {text}");
         }
+        assert!(
+            !text.contains("./_preview") && !text.contains("mkdir -p"),
+            "preview workflow stays owned by the office Skill instead of every Worker Run: {text}"
+        );
+        let office_skill = std::str::from_utf8(
+            neha::builtin_plugins::find("office")
+                .expect("built-in office plugin")
+                .files
+                .iter()
+                .find(|(path, _)| *path == "skills/office/SKILL.md")
+                .expect("office SKILL.md")
+                .1,
+        )
+        .expect("utf-8 skill");
+        assert!(
+            office_skill.contains("-env:UserInstallation=file:///tmp/lo-$$")
+                && office_skill.contains("pdftoppm -png -r 150")
+                && office_skill.contains("./_preview"),
+            "office SKILL.md owns the full preview command with the read-only container profile flag"
+        );
         assert!(
             !text.contains("send File/Page") && !text.contains("Noto Sans CJK SC"),
             "the guide carries neither the Subagent delivery contradiction nor an unusable font name: {text}"
@@ -7406,6 +7623,275 @@ mod tests {
             subagent
                 .contains("Write deliverables in the shared Workspace with distinct file names"),
             "Subagent keeps its own shared-Workspace distinct-file-names guidance: {subagent}"
+        );
+    }
+
+    #[test]
+    fn prompt_sections_have_no_leading_nine_space_indent_and_fence_owner_instructions() {
+        let mut fixture = fixture(true, true);
+        fixture
+            .state
+            .bots
+            .get_mut(&fixture.bot)
+            .unwrap()
+            .instructions = Some("Be concise and cite sources.".to_owned());
+        let main = prompt(&fixture);
+        assert!(
+            !main.contains("\n\n         "),
+            "system prompt sections must not carry accidental 9-space indentation: {main}"
+        );
+        assert!(
+            main.contains(
+                "Your instructions from your owner:\n<owner_instructions>\nBe concise and cite sources.\n</owner_instructions>"
+            ),
+            "owner instructions are explicitly fenced: {main}"
+        );
+
+        fixture.state.runs.get_mut(&fixture.run).unwrap().subagent = Some(Id::new());
+        let subagent = prompt(&fixture);
+        assert!(
+            !subagent.contains("\n\n         "),
+            "subagent prompt sections must not carry accidental 9-space indentation: {subagent}"
+        );
+        assert!(
+            subagent.contains(
+                "Your instructions from your owner:\n<owner_instructions>\nBe concise and cite sources.\n</owner_instructions>"
+            ),
+            "subagent owner instructions are explicitly fenced: {subagent}"
+        );
+    }
+
+    #[test]
+    fn file_and_vault_prompts_match_model_vision_and_offered_screen_tools() {
+        let fixture = fixture(false, false);
+        let state = neha_record::state::SharedState::from_state(fixture.state.hot().clone());
+        let build = |capabilities: PromptCapabilities| {
+            prompt_for_with_previews_and_memories_and_capabilities(
+                &state,
+                "Scout",
+                fixture.bot,
+                fixture.chat,
+                fixture.run,
+                fixture.owner,
+                "",
+                "",
+                &[],
+                None,
+                &[],
+                capabilities,
+            )
+        };
+
+        let non_vision_headless = build(PromptCapabilities {
+            reads_images: false,
+            screens: crate::run::ScreenOffer::None,
+        });
+        assert!(
+            !non_vision_headless.contains("are directly visible"),
+            "non-vision prompt must not claim images are directly visible: {non_vision_headless}"
+        );
+        for omitted in ["browser_act", "screen_act", "app_act", "request_takeover"] {
+            assert!(
+                !non_vision_headless.contains(omitted),
+                "headless prompt must not promise absent tool {omitted}: {non_vision_headless}"
+            );
+        }
+
+        let hosted_browser_only = build(PromptCapabilities {
+            reads_images: false,
+            screens: crate::run::ScreenOffer::Hosted {
+                takeover: true,
+                images: false,
+                browser: true,
+            },
+        });
+        assert!(hosted_browser_only.contains("browser_act"));
+        assert!(hosted_browser_only.contains("request_takeover"));
+        assert!(!hosted_browser_only.contains("screen_act"));
+        assert!(!hosted_browser_only.contains("app_act"));
+
+        let hosted_full = build(PromptCapabilities {
+            reads_images: true,
+            screens: crate::run::ScreenOffer::Hosted {
+                takeover: false,
+                images: true,
+                browser: true,
+            },
+        });
+        assert!(hosted_full.contains("are directly visible"));
+        assert!(hosted_full.contains("browser_act"));
+        assert!(hosted_full.contains("screen_act"));
+        assert!(!hosted_full.contains("request_takeover"));
+        assert!(!hosted_full.contains("app_act"));
+
+        let hosted_takeover_without_surface = build(PromptCapabilities {
+            reads_images: false,
+            screens: crate::run::ScreenOffer::Hosted {
+                takeover: true,
+                images: false,
+                browser: false,
+            },
+        });
+        for omitted in ["browser_act", "screen_act", "app_act", "request_takeover"] {
+            assert!(
+                !hosted_takeover_without_surface.contains(omitted),
+                "Hosted without screen/browser must omit {omitted}: {hosted_takeover_without_surface}"
+            );
+        }
+
+        let local_apps = build(PromptCapabilities {
+            reads_images: true,
+            screens: crate::run::ScreenOffer::Local {
+                app_tools: true,
+                takeover: true,
+            },
+        });
+        assert!(local_apps.contains("app_act"));
+        assert!(local_apps.contains("request_takeover"));
+        assert!(!local_apps.contains("browser_act"));
+        assert!(!local_apps.contains("screen_act"));
+    }
+
+    #[test]
+    fn trigger_turn_attaches_deterministic_date_and_timezone() {
+        let mut fixture = fixture(false, false);
+        // 2026-12-22T15:30:00Z -> 2026-12-22 (Tuesday) in UTC,
+        // 2026-12-23 (Wednesday) in Asia/Tokyo (+09:00).
+        let at: Timestamp = "2026-12-22T15:30:00Z".parse().unwrap();
+        let message_id = Id::new();
+        fixture
+            .state
+            .apply(&Event {
+                seq: Seq::from_i64(10).unwrap(),
+                kind: EventKind::MessageAdded,
+                version: neha::record::KIND_VERSION,
+                at,
+                author: neha::record::Author::User(fixture.owner),
+                acting: None,
+                command: Some(Id::new()),
+                data: serde_json::json!({
+                    "message": message_id,
+                    "chat": fixture.chat,
+                    "text": "What day is today?",
+                    "run": fixture.run,
+                }),
+            })
+            .unwrap();
+        let run_id = fixture.run;
+        fixture
+            .state
+            .runs
+            .get_mut(&run_id)
+            .unwrap()
+            .session_time_zone = Some("Asia/Tokyo".to_owned());
+
+        let snapshot = HistorySnapshot::from_state(
+            HistoryRequest {
+                run: run_id,
+                chat: fixture.chat,
+                thread: None,
+                group: false,
+                bot: fixture.bot,
+                acting: fixture.owner,
+                after: Seq::ZERO,
+                cutoff: Seq::from_i64(10).unwrap(),
+                run_seq: Seq::from_i64(10).unwrap(),
+                subagent: None,
+                message_ids: Vec::new(),
+                run_ids: Vec::new(),
+                include_subagent_catalog: false,
+            },
+            &fixture.state,
+        );
+        let history = history_messages_from_snapshot(
+            &snapshot,
+            fixture.state.hot(),
+            Some(message_id),
+            &HashMap::new(),
+        );
+        assert_eq!(history.len(), 1);
+        assert_eq!(
+            history[0].content.as_deref(),
+            Some(
+                "What day is today?\n\n[Current date: 2026-12-23 (Wednesday), timezone: Asia/Tokyo]"
+            )
+        );
+
+        // Without a session timezone, the cue falls back deterministically to UTC.
+        fixture
+            .state
+            .runs
+            .get_mut(&run_id)
+            .unwrap()
+            .session_time_zone = None;
+        let utc_history = history_messages_from_snapshot(
+            &snapshot,
+            fixture.state.hot(),
+            Some(message_id),
+            &HashMap::new(),
+        );
+        assert_eq!(
+            utc_history[0].content.as_deref(),
+            Some("What day is today?\n\n[Current date: 2026-12-22 (Tuesday), timezone: UTC]")
+        );
+
+        // An invalid timezone falls back deterministically to UTC.
+        fixture
+            .state
+            .runs
+            .get_mut(&run_id)
+            .unwrap()
+            .session_time_zone = Some("Not/A_Real_Zone".to_owned());
+        let invalid_tz_history = history_messages_from_snapshot(
+            &snapshot,
+            fixture.state.hot(),
+            Some(message_id),
+            &HashMap::new(),
+        );
+        assert_eq!(
+            invalid_tz_history[0].content.as_deref(),
+            Some("What day is today?\n\n[Current date: 2026-12-22 (Tuesday), timezone: UTC]")
+        );
+
+        // StandingWork already carries its own scheduled/current timestamp cue.
+        fixture.state.runs.get_mut(&run_id).unwrap().origin = RunOrigin::StandingWork;
+        let standing_history = history_messages_from_snapshot(
+            &snapshot,
+            fixture.state.hot(),
+            Some(message_id),
+            &HashMap::new(),
+        );
+        assert_eq!(
+            standing_history[0].content.as_deref(),
+            Some("What day is today?")
+        );
+
+        // ProcessEvent runs carry an independent wake turn and do not append a date note to the anchor.
+        fixture.state.runs.get_mut(&run_id).unwrap().origin = RunOrigin::ProcessEvent;
+        let process_history = history_messages_from_snapshot(
+            &snapshot,
+            fixture.state.hot(),
+            Some(message_id),
+            &HashMap::new(),
+        );
+        assert_eq!(
+            process_history[0].content.as_deref(),
+            Some("What day is today?")
+        );
+
+        // Placeholder UNIX_EPOCH timestamps emit no synthetic 1970 date.
+        fixture.state.runs.get_mut(&run_id).unwrap().origin = RunOrigin::User;
+        let mut epoch_snapshot = snapshot;
+        epoch_snapshot.messages[0].at = Timestamp::UNIX_EPOCH;
+        let epoch_history = history_messages_from_snapshot(
+            &epoch_snapshot,
+            fixture.state.hot(),
+            Some(message_id),
+            &HashMap::new(),
+        );
+        assert_eq!(
+            epoch_history[0].content.as_deref(),
+            Some("What day is today?")
         );
     }
 }

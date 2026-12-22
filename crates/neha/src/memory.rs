@@ -15,6 +15,14 @@ use ts_rs::TS;
 pub const MAX_RULE_CHARS: usize = 4_000;
 /// The largest `note` text one scope of one Bot keeps, in Unicode characters.
 pub const MAX_NOTE_CHARS: usize = 16_000;
+/// The largest text one Bot `note` write (`remember(kind="note")` or silent
+/// compaction flush) may record, in Unicode characters.
+///
+/// Keeping individual Bot notes concise and atomic makes them easy to update
+/// with `replaces` and prevents a single long dump from consuming the 16,000-
+/// character note budget. User-authored rules keep the full `MAX_RULE_CHARS`
+/// scope budget, and existing longer notes remain readable and replaceable.
+pub const MAX_NOTE_ENTRY_CHARS: usize = 600;
 
 /// What a memory entry is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]

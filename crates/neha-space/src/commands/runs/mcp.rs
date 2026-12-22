@@ -1376,6 +1376,7 @@ pub(crate) async fn discover_tools(
         skills,
         mcp,
         unavailable_mcps,
+        screens,
     }
 }
 

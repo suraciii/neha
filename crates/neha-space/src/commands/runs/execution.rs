@@ -289,6 +289,10 @@ pub(crate) async fn finish_quiet_run(
             skills: String::new(),
             unavailable_mcps: Vec::new(),
             prerequisite_evidence: HashMap::new(),
+            capabilities: neha_bot::run::PromptCapabilities {
+                reads_images: false,
+                screens: neha_bot::run::ScreenOffer::None,
+            },
             runtime: deps.plane.runtime.clone(),
         },
         // A quiet check runs one recorded command and never enters the model
@@ -813,6 +817,10 @@ pub(crate) async fn finish_run(
             skills: offered.skills.clone(),
             unavailable_mcps: offered.unavailable_mcps.clone(),
             prerequisite_evidence,
+            capabilities: neha_bot::run::PromptCapabilities {
+                reads_images: pending.model.reads_images,
+                screens: offered.screens,
+            },
             runtime: deps.plane.runtime.clone(),
         },
         history_cursors: history_cursors.clone(),
@@ -1186,6 +1194,10 @@ pub(crate) async fn finish_run_with(
             skills: offered.skills.clone(),
             unavailable_mcps: offered.unavailable_mcps.clone(),
             prerequisite_evidence,
+            capabilities: neha_bot::run::PromptCapabilities {
+                reads_images: pending.model.reads_images,
+                screens: offered.screens,
+            },
             runtime: deps.plane.runtime.clone(),
         },
         history_cursors,
@@ -1482,6 +1494,7 @@ mod tests {
             skills: String::new(),
             mcp: McpCatalog::default(),
             unavailable_mcps: Vec::new(),
+            screens: neha_bot::run::ScreenOffer::None,
         }
     }
 

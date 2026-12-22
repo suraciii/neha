@@ -357,6 +357,15 @@ pub fn plan_remember_with_entries(
             "the memory write changed nothing: text cannot be empty".to_owned(),
         );
     }
+    let chars = text.chars().count();
+    if kind == MemoryKind::Note && chars > neha::memory::MAX_NOTE_ENTRY_CHARS {
+        return MemoryWrite::Nothing(format!(
+            "the memory write changed nothing: one note entry may be at most {} characters \
+             (got {chars}); keep each note concise and atomic, and put long notes or \
+             project docs in a Canvas or Page instead",
+            neha::memory::MAX_NOTE_ENTRY_CHARS
+        ));
+    }
     // A credential belongs in the Vault, not in Memory: the record keeps
     // memory text readable by the owner, and a value pasted into a note
     // outlives the Run that saw it. Both the Model's `remember` tool and the
@@ -824,4 +833,159 @@ pub fn list_memories_output(
 ) -> String {
     let entries: Vec<MemoryView> = state.memories_of(bot).into_iter().cloned().collect();
     list_memories_output_with_entries(state, &entries, bot, acting, chat, owner)
+}
+
+#[cfg(test)]
+mod tests {
+    use neha::id::Id;
+    use neha::memory::{MAX_NOTE_ENTRY_CHARS, MemoryKind, MemoryScope, MemorySourceKind};
+    use neha::record::{Author, Event, EventKind, KIND_VERSION};
+    use neha::seq::Seq;
+    use neha::time::Timestamp;
+    use neha_record::state::{MemoryView, ReplayState};
+    use serde_json::json;
+
+    use super::{MemoryWrite, plan_memory_save_with_entries, plan_remember_with_entries};
+
+    fn owner_chat_state() -> (ReplayState, Id, Id, Id, Id) {
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let run = Id::new();
+        let mut state = ReplayState::default();
+        for (seq, kind, data) in [
+            (
+                1,
+                EventKind::UserJoined,
+                json!({"display_name": "Ada", "is_admin": true}),
+            ),
+            (
+                2,
+                EventKind::ComputerCreated,
+                json!({"computer": computer, "owner": owner, "kind": "hosted", "workspace": "/tmp"}),
+            ),
+            (
+                3,
+                EventKind::BotCreated,
+                json!({"bot": bot, "owner": owner, "name": "Scout", "computer": computer, "chat": chat}),
+            ),
+            (
+                4,
+                EventKind::ChatCreated,
+                json!({"chat": chat, "owner": owner, "bot": bot}),
+            ),
+        ] {
+            state
+                .apply(&Event {
+                    seq: Seq::from_i64(seq).unwrap(),
+                    kind,
+                    version: KIND_VERSION,
+                    at: Timestamp::UNIX_EPOCH,
+                    author: Author::User(owner),
+                    acting: None,
+                    command: Some(Id::new()),
+                    data,
+                })
+                .unwrap();
+        }
+        (state, owner, bot, chat, run)
+    }
+
+    #[test]
+    fn bot_remember_caps_single_note_length_while_keeping_rules_and_legacy_notes_working() {
+        let (state, owner, bot, chat, run) = owner_chat_state();
+        let too_long = "x".repeat(MAX_NOTE_ENTRY_CHARS + 1);
+        let refused = plan_remember_with_entries(
+            state.hot(),
+            &[],
+            bot,
+            owner,
+            owner,
+            chat,
+            run,
+            MemoryKind::Note,
+            None,
+            &too_long,
+            &[],
+        );
+        match refused {
+            MemoryWrite::Nothing(message) => {
+                assert!(
+                    message.contains(&MAX_NOTE_ENTRY_CHARS.to_string()),
+                    "refusal names the per-note limit: {message}"
+                );
+            }
+            MemoryWrite::Add { .. } | MemoryWrite::Remove { .. } => {
+                panic!("expected oversized note to be refused");
+            }
+        }
+
+        // User-authored rules keep the full rule scope budget even via `remember`.
+        let long_rule = plan_remember_with_entries(
+            state.hot(),
+            &[],
+            bot,
+            owner,
+            owner,
+            chat,
+            run,
+            MemoryKind::Rule,
+            None,
+            &too_long,
+            &[],
+        );
+        assert!(matches!(long_rule, MemoryWrite::Add { .. }));
+
+        // A user's direct save (plan_memory_save) is still governed only by the scope budget.
+        let direct_save = plan_memory_save_with_entries(
+            state.hot(),
+            &[],
+            bot,
+            owner,
+            owner,
+            MemoryScope::Owner,
+            None,
+            MemoryKind::Note,
+            &too_long,
+            &[],
+            Id::new(),
+        );
+        assert!(matches!(direct_save, super::MemorySaveWrite::Add { .. }));
+
+        // Existing legacy notes longer than MAX_NOTE_ENTRY_CHARS remain replaceable by a concise note.
+        let legacy_id = Id::new();
+        let legacy = MemoryView {
+            memory: legacy_id,
+            bot,
+            kind: MemoryKind::Note,
+            scope: MemoryScope::Owner,
+            scope_id: None,
+            author: bot,
+            author_bot: true,
+            acting: owner,
+            source: run,
+            source_kind: MemorySourceKind::Run,
+            text: "y".repeat(MAX_NOTE_ENTRY_CHARS + 500),
+            superseded: false,
+            superseded_by: None,
+            at: Timestamp::UNIX_EPOCH,
+            seq: Seq::from_i64(5).unwrap(),
+        };
+        let exact_cap = "z".repeat(MAX_NOTE_ENTRY_CHARS);
+        let replaced = plan_remember_with_entries(
+            state.hot(),
+            &[legacy],
+            bot,
+            owner,
+            owner,
+            chat,
+            run,
+            MemoryKind::Note,
+            None,
+            &exact_cap,
+            &[legacy_id],
+        );
+        assert!(matches!(replaced, MemoryWrite::Add { .. }));
+    }
 }
