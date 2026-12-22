@@ -96,6 +96,8 @@ struct Upstream {
     tts_hold: Arc<Mutex<Option<TtsHold>>>,
     /// Sends a speech request's first chunk, then holds the rest.
     tts_hold_after_first_chunk: Arc<Mutex<bool>>,
+    /// Sends a speech request's first chunk, then fails the stream.
+    tts_fail_after_first_chunk: Arc<Mutex<bool>>,
     chat_requests: Arc<Mutex<Vec<Value>>>,
     chat: Arc<Mutex<ChatScript>>,
     realtime: Arc<Mutex<RealtimeScript>>,
@@ -205,6 +207,10 @@ impl FakeUpstream {
         *self.state.tts_hold_after_first_chunk.lock().unwrap() = held;
     }
 
+    fn fail_speech_after_first_chunk(&self) {
+        *self.state.tts_fail_after_first_chunk.lock().unwrap() = true;
+    }
+
     fn fail_cosyvoice(&self) {
         self.state.cosyvoice.lock().unwrap().fail = true;
     }
@@ -310,17 +316,28 @@ async fn tts_handler(
         hold.release.notified().await;
     }
     let hold_after_first = std::mem::take(&mut *state.tts_hold_after_first_chunk.lock().unwrap());
+    let fail_after_first = std::mem::take(&mut *state.tts_fail_after_first_chunk.lock().unwrap());
     let stream = futures_util::stream::unfold(
-        (SPEECH_CHUNKS.iter(), 0usize, hold_after_first),
-        |(mut chunks, index, hold_after_first)| async move {
+        (
+            SPEECH_CHUNKS.iter(),
+            0usize,
+            hold_after_first,
+            fail_after_first,
+        ),
+        |(mut chunks, index, hold_after_first, fail_after_first)| async move {
             let chunk = chunks.next()?.to_vec();
             if index == 1 && hold_after_first {
                 SPEECH_SECOND_CHUNK_ARRIVED.notify_one();
                 SPEECH_RELEASE.notified().await;
             }
+            let item = if index == 1 && fail_after_first {
+                Err(std::io::Error::other("scripted speech stream failure"))
+            } else {
+                Ok(chunk)
+            };
             Some((
-                Ok::<Vec<u8>, std::io::Error>(chunk),
-                (chunks, index + 1, hold_after_first),
+                item,
+                (chunks, index + 1, hold_after_first, fail_after_first),
             ))
         },
     );
@@ -467,6 +484,11 @@ async fn cosyvoice_session(mut socket: WebSocket, state: Arc<Upstream>) {
             "run-task" => {
                 assert_eq!(frame["payload"]["parameters"]["format"], json!("pcm"));
                 assert_eq!(frame["payload"]["parameters"]["sample_rate"], json!(24_000));
+                assert_eq!(
+                    frame["payload"]["parameters"]["voice"],
+                    json!("longxiaochun_v2"),
+                    "CosyVoice v2 uses its own default system voice"
+                );
                 state
                     .cosyvoice
                     .lock()
@@ -1362,6 +1384,144 @@ async fn an_approval_is_briefed_but_never_answered_by_voice() {
     let shown = wait_run(&mut local.socket, run).await;
     assert_eq!(shown["status"], json!("succeeded"), "{shown}");
     assert!(approvals_in(&mut local.socket, None).await.is_empty());
+
+    voice.close().await;
+    shutdown_local(running, local).await;
+    drop(directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reconnect_keeps_an_existing_approval_wait_closed() {
+    let (directory, running, _invite) = running().await;
+    let (mut local, _upstream) = local_fixture(
+        &running,
+        vec![
+            tool("shell", json!({"command": "pwd"})),
+            text("All done now."),
+        ],
+    )
+    .await;
+    let (mut voice, _) = open_voice(&running, &local.token, local.chat).await;
+
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    let (waiting, _) = voice.until("waiting").await;
+    assert_eq!(waiting["kind"], json!("approval"), "{waiting}");
+    let run = run_of_message(&mut local.socket, local.chat).await;
+    assert_eq!(
+        show_run(&mut local.socket, run).await["status"],
+        json!("waiting")
+    );
+
+    // The page reloads or the network drops while the Approval still waits.
+    voice.close().await;
+    wait_for_slot(&running, &local.token, local.chat).await;
+
+    // The new socket hydrates the waiting Run before it can accept words.
+    let deadline = wait_deadline();
+    let (mut reconnected, _) = loop {
+        match connect_voice(&running, &local.token, local.chat).await {
+            Ok(mut voice) => {
+                let ready = voice.next().await;
+                assert_eq!(ready.kind(), "ready", "{ready:?}");
+                break (voice, ready.text().clone());
+            }
+            Err(refusal) if refusal.status() == StatusCode::TOO_MANY_REQUESTS => {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the conversation slot never came free"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Err(refusal) => panic!("unexpected refusal: {}", refusal.status()),
+        }
+    };
+    let (hydrated, _) = reconnected.until("waiting").await;
+    assert_eq!(hydrated["kind"], json!("approval"), "{hydrated}");
+    let (state, _) = reconnected.until("state").await;
+    assert_eq!(state["state"], json!("waiting"), "{state}");
+
+    // Speaking after the reconnect still decides nothing and sends nothing.
+    reconnected.say(600).await;
+    let (transcript, _) = reconnected.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("hello from the recording"));
+    let (state, seen) = reconnected.until("state").await;
+    assert_eq!(state["state"], json!("waiting"), "{seen:?}");
+    let messages = chat_messages(&mut local.socket, local.chat).await;
+    assert_eq!(user_messages(&messages).len(), 1, "{messages:?}");
+    assert_eq!(approvals_in(&mut local.socket, None).await.len(), 1);
+    assert_eq!(
+        show_run(&mut local.socket, run).await["status"],
+        json!("waiting")
+    );
+
+    // The screen still owns the decision; when it allows the action, the
+    // hydrated Run resumes and its reply reaches the reconnected listener.
+    allow_first_use(&mut local.socket, local.chat).await;
+    let action = answer_next_action(&mut local.device, "voice-proof").await;
+    assert_eq!(
+        action,
+        WireAction::Shell {
+            command: "pwd".to_owned()
+        }
+    );
+    let (_, seen) = reconnected.until("speaking").await;
+    assert!(has_state(&seen, "thinking"), "{seen:?}");
+    reconnected.until("done").await;
+    let shown = wait_run(&mut local.socket, run).await;
+    assert_eq!(shown["status"], json!("succeeded"), "{shown}");
+
+    reconnected.close().await;
+    shutdown_local(running, local).await;
+    drop(directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_start_waits_for_the_previous_transcript() {
+    let (directory, running, _invite) = running().await;
+    let (mut local, upstream) = local_fixture(&running, vec![text("The reply is ready.")]).await;
+    let (mut voice, _) = open_voice(&running, &local.token, local.chat).await;
+    let (arrived, release) = upstream.hold_stt();
+
+    voice.say(600).await;
+    tokio::time::timeout_at(wait_deadline(), arrived.notified())
+        .await
+        .expect("the transcription request reached the Provider");
+    voice
+        .send(json!({ "type": "start", "mode": "hands_free" }))
+        .await;
+    let (error, _) = voice.until("error").await;
+    assert_eq!(error["code"], json!("bad_request"), "{error}");
+
+    // The held first utterance still completes once its Provider answers.
+    release.notify_one();
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("hello from the recording"));
+    voice.until("done").await;
+    let messages = chat_messages(&mut local.socket, local.chat).await;
+    assert_eq!(user_messages(&messages).len(), 1, "{messages:?}");
+
+    voice.close().await;
+    shutdown_local(running, local).await;
+    drop(directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sentence_that_fails_after_audio_reports_tts_failed() {
+    let (directory, running, _invite) = running().await;
+    let (local, upstream) = local_fixture(
+        &running,
+        vec![text("This sentence breaks after it starts.")],
+    )
+    .await;
+    upstream.fail_speech_after_first_chunk();
+    let (mut voice, _) = open_voice(&running, &local.token, local.chat).await;
+
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    let (error, _) = voice.until("error").await;
+    assert_eq!(error["code"], json!("tts_failed"), "{error}");
+    voice.until("done").await;
 
     voice.close().await;
     shutdown_local(running, local).await;

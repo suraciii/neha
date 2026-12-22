@@ -95,6 +95,19 @@ describe("PCM player worklet", () => {
     expect(postMessage).toHaveBeenCalledWith({ type: "ended" });
   });
 
+  it("echoes a drain id on ended for callers that correlate drains", () => {
+    const { processor, postMessage } = loadProcessor();
+    sendPcm(processor, [0.5]);
+    processor.port.onmessage?.({ data: { type: "drain", id: 7 } });
+
+    quantum(processor, 2);
+    expect(postMessage).not.toHaveBeenCalled();
+
+    quantum(processor, 2);
+    expect(postMessage).toHaveBeenCalledTimes(1);
+    expect(postMessage).toHaveBeenLastCalledWith({ type: "ended", id: 7 });
+  });
+
   it("empties the queue on a stop and never reports it as ended", () => {
     const { processor, postMessage } = loadProcessor();
     sendPcm(processor, [0.5, 0.5]);

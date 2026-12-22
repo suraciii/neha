@@ -395,6 +395,27 @@ describe("the composer's voice conversation entry", () => {
     expect(second.session.hangUp).toHaveBeenCalled();
     await waitFor(() => expect(query(screen.container, ".voice-dock")).toBeNull());
     expect(query(screen.container, ".composer__voice")).not.toBeNull();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        need<HTMLTextAreaElement>(screen.container, ".composer__input"),
+      ),
+    );
+  });
+
+  it("focuses the dock on open and hangs up on Escape", async () => {
+    const screen = mount();
+    const openedSession = await openDock(screen.container);
+    const dock = need<HTMLElement>(screen.container, ".voice-dock");
+    await waitFor(() => expect(document.activeElement).toBe(dock));
+
+    flush(() => fireEvent.keyDown(dock, { key: "Escape" }));
+    expect(openedSession.session.hangUp).toHaveBeenCalled();
+    await waitFor(() => expect(query(screen.container, ".voice-dock")).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        need<HTMLTextAreaElement>(screen.container, ".composer__input"),
+      ),
+    );
   });
 
   it("offers a retry after a connection failure and closes on an external hang-up", async () => {

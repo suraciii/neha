@@ -9,6 +9,7 @@ import {
   speechFailureFromStatus,
 } from "./pcmPlayer";
 import { botVoiceChoice, speechVoiceChoice } from "./preferences";
+import { stopVoiceSession } from "./voiceSession";
 
 // One read-aloud visit: the reader taps a Bot message, the Space synthesizes
 // speech, and the player streams it. The request body takes the device's
@@ -43,6 +44,9 @@ function classifySpeechError(error: unknown): SpeakFailure {
 }
 
 export function speakText(options: SpeakTextOptions): void {
+  // A live voice conversation and read-aloud never share the speakers or the
+  // microphone: any reading, including a Settings preview, ends the session.
+  stopVoiceSession();
   const body: VoiceSpeechRequest = {
     text: options.text,
     format: isSpeakPlaybackSupported() ? "pcm" : "mp3",

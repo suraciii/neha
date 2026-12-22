@@ -287,9 +287,11 @@ export default function Composer(props: ComposerProps) {
     void session.start();
   }
 
-  function exitVoiceDock(reason: "keyboard" | "hangup") {
+  function exitVoiceDock(_reason: "keyboard" | "hangup") {
     stopVoiceDock();
-    if (reason === "keyboard") queueMicrotask(() => inputEl?.focus());
+    // Switching to the keyboard or hanging up both return the reader to the
+    // composer field once the pill has remounted.
+    queueMicrotask(() => inputEl?.focus());
   }
 
   function retryVoiceDock() {

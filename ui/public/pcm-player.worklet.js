@@ -4,10 +4,11 @@
 //
 // Message protocol from the page:
 //   { type: "pcm", buffer: ArrayBuffer }  Float32 samples, transferred
-//   { type: "drain" }                     the stream has no more samples
+//   { type: "drain", id? }                the stream has no more samples;
+//                                         an optional id is echoed back
 //   { type: "stop" }                      abandon everything now
 // Replies to the page:
-//   { type: "ended" }                     the last queued sample has been rendered
+//   { type: "ended", id? }                the last queued sample has been rendered
 //   { type: "stopped" }                   a stop request emptied the queue
 
 class NehaPcmPlayerProcessor extends AudioWorkletProcessor {
@@ -16,6 +17,7 @@ class NehaPcmPlayerProcessor extends AudioWorkletProcessor {
     this.chunks = [];
     this.offset = 0;
     this.draining = false;
+    this.drainId = null;
     this.port.onmessage = (event) => {
       const message = event?.data;
       if (!message || typeof message !== "object") return;
@@ -26,17 +28,20 @@ class NehaPcmPlayerProcessor extends AudioWorkletProcessor {
         if (samples.length > 0) {
           this.chunks.push(samples);
           this.draining = false;
+          this.drainId = null;
         }
         return;
       }
       if (message.type === "drain") {
         this.draining = true;
+        this.drainId = message.id === undefined ? null : message.id;
         return;
       }
       if (message.type === "stop") {
         this.chunks = [];
         this.offset = 0;
         this.draining = false;
+        this.drainId = null;
         this.port.postMessage({ type: "stopped" });
       }
     };
@@ -51,7 +56,13 @@ class NehaPcmPlayerProcessor extends AudioWorkletProcessor {
     // at the start of a later quantum lets the final samples play out first.
     if (this.draining && this.chunks.length === 0) {
       this.draining = false;
-      this.port.postMessage({ type: "ended" });
+      const id = this.drainId;
+      this.drainId = null;
+      if (id === null || id === undefined) {
+        this.port.postMessage({ type: "ended" });
+      } else {
+        this.port.postMessage({ type: "ended", id });
+      }
     }
 
     if (frames === 0) return true;

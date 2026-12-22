@@ -18,7 +18,7 @@ use super::{ModelClient, ModelError};
 mod realtime;
 pub use realtime::{
     CosyVoiceRequest, CosyVoiceSession, RealtimeSttRequest, RealtimeSttSession, SttDialect,
-    SttEvent, TtsEvent,
+    SttEvent, TtsEvent, default_cosyvoice_voice,
 };
 
 /// The largest transcription reply body accepted from a Provider.
