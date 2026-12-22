@@ -38,10 +38,13 @@ spec:
                 port:
                   number: 7337
 ---
-# Ordinary requests are bounded by the public Ingress above. A Space export is
-# streamed as one raw request body, so the Operator-only import path keeps its
-# own exact rule and streams without a body cap; the Space still bounds every
-# File and the Host authenticates a fresh Operator before reading the archive.
+# Ordinary public traffic is bounded by the Ingress above: 36 MiB, buffered.
+# A Space export is streamed as one raw request body, so the exact
+# Operator-only import rule streams without a body cap; the archive limits
+# (1 GiB per blob, 16 GiB compressed, 64 GiB decompressed) bound it instead.
+# The running Space's File quota and 32 MiB upload cap apply to normal uploads
+# after the import, not to the archive itself. The Host authenticates a fresh
+# Operator before it reads the body.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:

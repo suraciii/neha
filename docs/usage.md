@@ -62,10 +62,14 @@ the defaults for self-hosted installations:
   `NEHA_DESKTOPS_PER_SPACE`, default `10`) must not exceed their ceilings.
   Lowering a ceiling blocks new allocations above it without deleting an
   existing Computer.
-- `NEHA_MAX_SPACE_FILE_BYTES` caps the File bytes stored for one Space. Unset
-  or `0` means unlimited; a nonzero value must be at least 32 MiB. A P1
-  deployment can use `10737418240` (10 GiB). At the limit, new File writes
-  return a quota error; existing Files and workspaces stay intact.
+- `NEHA_MAX_SPACE_FILE_BYTES` caps the File bytes a running Space writes for
+  one Space, counting deduplicated content at the `files` level. Unset or `0`
+  means unlimited; a nonzero value must be at least 32 MiB. A P1 deployment
+  can use `10737418240` (10 GiB). At the limit, new File writes return a quota
+  error; existing Files and workspaces stay intact. Operator Space import is
+  governed by the archive limits (1 GiB per blob, 16 GiB compressed, 64 GiB
+  expanded) and does not consult this cap, so imported content can exceed it
+  until new writes are refused.
 - `NEHA_BILLING_SUPPORT_URL` publishes an optional support or credit top-up
   link to clients for hosted quota errors. The Host accepts only an `https://`
   URL without userinfo or a `mailto:` URL. Leave it unset to keep the existing

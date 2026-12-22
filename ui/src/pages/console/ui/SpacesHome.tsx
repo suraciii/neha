@@ -126,6 +126,18 @@ export default function SpacesHome(props: SpacesHomeProps) {
           })
       : null;
 
+  // A long display name must not prefill a Space name past the server's
+  // 64-character limit. Count Unicode scalars the way the server does.
+  const prefilledName = (displayName: string): string => {
+    const full = t("console.create.prefilled_name", { name: displayName });
+    const suffixLength = full.length - displayName.length;
+    const characters = Array.from(displayName);
+    const room = Math.max(0, 64 - suffixLength);
+    return room >= characters.length
+      ? full
+      : t("console.create.prefilled_name", { name: characters.slice(0, room).join("") });
+  };
+
   // The list can finish after the Account's name is known. Prefill only an
   // untouched draft; a user's edit always wins over later reactive updates.
   createEffect(
@@ -134,7 +146,7 @@ export default function SpacesHome(props: SpacesHomeProps) {
       const displayName = props.state.account?.display_name?.trim();
       if (!displayName || props.state.spaceName !== "") return null;
       return {
-        prefilled: t("console.create.prefilled_name", { name: displayName }),
+        prefilled: prefilledName(displayName),
         setSpaceName: props.actions.setSpaceName,
       };
     },
@@ -201,7 +213,13 @@ export default function SpacesHome(props: SpacesHomeProps) {
 
   const addressPreview = () => {
     const address = props.state.spaceAddress;
-    return address === "" ? "" : `https://${address}.${props.domain}`;
+    if (address === "" || props.domain === "") return "";
+    try {
+      const origin = new URL(props.origin);
+      return `${origin.protocol}//${address}.${props.domain}${origin.port ? `:${origin.port}` : ""}`;
+    } catch {
+      return `https://${address}.${props.domain}`;
+    }
   };
 
   // Your Spaces lists opening, deleting, and leaving a Space: a Space's name,
@@ -361,11 +379,7 @@ export default function SpacesHome(props: SpacesHomeProps) {
         <Show when={firstSpace() || creating()}>
           <section
             id="host-create-space-panel"
-            class={
-              firstSpace()
-                ? "host__card host__create host__create--first"
-                : "host__card host__create"
-            }
+            class="host__card host__create"
             aria-labelledby="host-create-space-title"
           >
             <div class="host__section-head">
@@ -392,6 +406,7 @@ export default function SpacesHome(props: SpacesHomeProps) {
                     props.actions.setSpaceName(event.currentTarget.value);
                   }}
                   placeholder={t("console.create.name_hint")}
+                  maxlength={64}
                   required
                 />
               </Field>

@@ -10,3 +10,4 @@ patches:
   - path: space-patch.yaml
   - path: ingress-patch.yaml
   - path: certificate-patch.yaml
+  - path: delete-import-ingress.yaml

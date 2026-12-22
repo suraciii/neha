@@ -365,6 +365,7 @@ describe("i18n", () => {
       "device.entry.placeholder",
       "console.admin.accounts.id",
       "console.admin.spaces.id",
+      "console.create.address_placeholder",
       "runDetails.duration.hours",
       "runDetails.duration.minutes",
       "settings.account.phone.manualPlaceholder",

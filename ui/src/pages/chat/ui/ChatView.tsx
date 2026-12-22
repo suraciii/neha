@@ -26,6 +26,7 @@ import {
   failureLooksLikeOfflineComputer,
   messageFor,
   offlineFailureBelongsToComputer,
+  quotaFailureOf,
 } from "@/shared/lib/errors";
 import { createAudioPlaybackController, createMediaQuery } from "@/shared/lib/interaction";
 import {
@@ -802,6 +803,7 @@ export default function ChatView(props: ChatViewProps) {
     key: string;
     text: string;
     supportUrl?: string;
+    supportLabel?: string;
   } | null>(() => {
     const current = quotaStatus();
     if (!current) return null;
@@ -812,7 +814,15 @@ export default function ChatView(props: ChatViewProps) {
     // Deployment's Compute switch reaches free Workers too, so the pause shows
     // without waiting for a rate.
     if (hostedComputer() && computePaused()) {
-      return { key: "compute-paused", text: t("chat.quotaBanner.computePaused") };
+      const admin = viewerIsAdmin();
+      return {
+        key: "compute-paused",
+        text: t("chat.quotaBanner.computePaused"),
+        supportUrl: admin
+          ? (current.deployment_credit?.billing_support_url ?? undefined)
+          : undefined,
+        supportLabel: admin ? t("credit.contactOperator") : undefined,
+      };
     }
     // Personal Models bypass Space monthly quotas and Deployment credits. A
     // billed Hosted Computer does not: its running time spends both.
@@ -822,7 +832,24 @@ export default function ChatView(props: ChatViewProps) {
       credit !== undefined &&
       (billed ||
         scope === "deployment" ||
-        (scope === null && (credit.granted_micro_usd > 0 || credit.global_paused)));
+        (scope === null &&
+          (credit.granted_micro_usd > 0 || credit.global_paused || credit.suspended)));
+    if (creditRelevant && credit?.suspended) {
+      const admin = viewerIsAdmin();
+      const personal =
+        admin && personalModelsAllowed() ? ` ${t("chat.quotaBanner.personalModelHint")}` : "";
+      return {
+        key: "credit-suspended",
+        text:
+          t(
+            admin
+              ? "chat.quotaBanner.creditSuspendedAdmin"
+              : "chat.quotaBanner.creditSuspendedMember",
+          ) + personal,
+        supportUrl: admin ? (credit.billing_support_url ?? undefined) : undefined,
+        supportLabel: admin ? t("credit.contactOperator") : undefined,
+      };
+    }
     // `global_paused` stops managed Models only; Compute has its own switch
     // and the banner above names it. So only a Deployment Model reads this
     // flag as a pause.
@@ -836,15 +863,16 @@ export default function ChatView(props: ChatViewProps) {
           t(admin ? "chat.quotaBanner.creditPausedAdmin" : "chat.quotaBanner.creditPausedMember") +
           personal,
         supportUrl: admin ? (credit.billing_support_url ?? undefined) : undefined,
+        supportLabel: admin ? t("credit.contactOperator") : undefined,
       };
     }
     // `exhausted` also folds in a Model-only global pause. A paused balance is
-    // not a spent one, so name spent credit only when it is really gone or the
-    // Space is suspended.
+    // not a spent one, so name spent credit only when the balance is actually
+    // gone (or a Deployment Model remains paused).
     const spentCredit =
       credit !== undefined &&
       credit.exhausted &&
-      (!credit.global_paused || credit.suspended || credit.remaining_micro_usd === 0);
+      (!credit.global_paused || credit.remaining_micro_usd === 0);
     if (creditRelevant && spentCredit) {
       const admin = viewerIsAdmin();
       const parts = [
@@ -874,17 +902,31 @@ export default function ChatView(props: ChatViewProps) {
       return {
         key: `member-exhausted:${member.month_key}`,
         text:
-          t("chat.quotaBanner.memberExhausted", {
-            spent: formatMicroUsd(member.spent_micro_usd),
-            limit: formatMicroUsd(member.limit_micro_usd ?? 0),
-          }) + files,
+          t(
+            viewerIsAdmin()
+              ? "chat.quotaBanner.memberExhaustedAdmin"
+              : "chat.quotaBanner.memberExhausted",
+            {
+              spent: formatMicroUsd(member.spent_micro_usd),
+              limit: formatMicroUsd(member.limit_micro_usd ?? 0),
+            },
+          ) + files,
       };
     }
-    // A Computer this viewer does not own still stops on its owner's limit. The
-    // drain reason names that limit, so the banner stays generic and spends no
-    // amount on a Computer that belongs to another User.
+    // A Computer this viewer does not own still stops on its owner's limit.
+    // Only that drain reason uses the owner-limit copy; the banner stays
+    // generic and never spends another User's amount.
     if (billed && !owned && props.computer?.draining_reason) {
-      return { key: "compute-owner-limit", text: t("chat.quotaBanner.computeOwnerLimit") };
+      const drain = quotaFailureOf(undefined, props.computer.draining_reason);
+      if (drain === "compute_owner_limit") {
+        return { key: "compute-owner-limit", text: t("chat.quotaBanner.computeOwnerLimit") };
+      }
+      if (drain === "compute_unavailable") {
+        return { key: "compute-unavailable", text: t("chat.quotaBanner.computeUnavailable") };
+      }
+      if (drain === "compute_paused") {
+        return { key: "compute-paused", text: t("chat.quotaBanner.computePaused") };
+      }
     }
     if (creditRelevant && credit.low_credit) {
       return {
@@ -899,11 +941,14 @@ export default function ChatView(props: ChatViewProps) {
     if (member?.low_quota) {
       return {
         key: `member-low:${member.month_key}`,
-        text: t("chat.quotaBanner.memberLow", {
-          spent: formatMicroUsd(member.spent_micro_usd),
-          limit: formatMicroUsd(member.limit_micro_usd ?? 0),
-          month: member.month_key,
-        }),
+        text: t(
+          viewerIsAdmin() ? "chat.quotaBanner.memberLowAdmin" : "chat.quotaBanner.memberLow",
+          {
+            spent: formatMicroUsd(member.spent_micro_usd),
+            limit: formatMicroUsd(member.limit_micro_usd ?? 0),
+            month: member.month_key,
+          },
+        ),
       };
     }
     return null;
@@ -1764,7 +1809,7 @@ export default function ChatView(props: ChatViewProps) {
               action={
                 <>
                   <Show when={banner().supportUrl}>
-                    {(url) => <CreditSupportLink href={url()} />}
+                    {(url) => <CreditSupportLink href={url()} label={banner().supportLabel} />}
                   </Show>
                   <Button
                     variant="ghost"

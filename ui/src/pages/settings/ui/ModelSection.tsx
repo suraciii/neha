@@ -541,7 +541,14 @@ export default function ModelSection(props: ModelSectionProps) {
                         credit().billing_support_url
                       }
                     >
-                      <CreditSupportLink href={credit().billing_support_url ?? null} />
+                      <CreditSupportLink
+                        href={credit().billing_support_url ?? null}
+                        label={t(
+                          credit().suspended || credit().global_paused
+                            ? "credit.contactOperator"
+                            : "credit.requestMore",
+                        )}
+                      />
                     </Show>
                   </div>
                 );

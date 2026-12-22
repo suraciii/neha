@@ -14,6 +14,11 @@ NAT64, and transition ranges. It does not widen Worker, Gateway, or Space
 egress, and it does not replace the existing DNS, PostgreSQL, Gateway, or Space
 allowances.
 
+The NAT64 exclusion covers only the well-known prefix (`64:ff9b::/96`) and the
+RFC 8215 local-use prefix (`64:ff9b:1::/48`); an IPv6-only cluster that uses a
+network-specific NAT64 prefix (RFC 6052 Section 2.2) cannot exclude it here and
+must handle that in the deployment's own policy.
+
 ## Enable
 
 Compose the component with the Cluster overlay in a deployment-owned

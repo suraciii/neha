@@ -517,6 +517,20 @@ describe("UsageSection scope and compute", () => {
       }),
     });
     expect(healthy.container.querySelector(".usage-credit a")).toBeNull();
+    cleanup();
+
+    const suspended = renderSection({
+      summary: summary({
+        deployment_credit: {
+          ...credit,
+          exhausted: true,
+          suspended: true,
+        },
+      }),
+    });
+    expect(suspended.container.querySelector(".usage-credit a")?.textContent).toBe(
+      "Contact Operator",
+    );
   });
 
   it("offers the family control only when Compute can answer and never traps it", () => {

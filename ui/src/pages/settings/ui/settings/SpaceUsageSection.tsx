@@ -1265,7 +1265,14 @@ export default function SpaceUsageSection(props: {
                     (balance().exhausted || balance().low_credit) && balance().billing_support_url
                   }
                 >
-                  <CreditSupportLink href={balance().billing_support_url ?? null} />
+                  <CreditSupportLink
+                    href={balance().billing_support_url ?? null}
+                    label={t(
+                      balance().suspended || balance().global_paused
+                        ? "credit.contactOperator"
+                        : "credit.requestMore",
+                    )}
+                  />
                 </Show>
               </div>
             );

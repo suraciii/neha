@@ -3,7 +3,11 @@ import { t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
 
 /** The one optional Operator contact link for requesting more credit. */
-export default function CreditSupportLink(props: { href?: string | null; class?: string }) {
+export default function CreditSupportLink(props: {
+  href?: string | null;
+  label?: string;
+  class?: string;
+}) {
   return (
     <Show when={props.href}>
       {(href) => (
@@ -12,10 +16,10 @@ export default function CreditSupportLink(props: { href?: string | null; class?:
           size="sm"
           class={props.class}
           href={href()}
-          target="_blank"
-          rel="noopener noreferrer"
+          target={href().startsWith("https://") ? "_blank" : undefined}
+          rel={href().startsWith("https://") ? "noopener noreferrer" : undefined}
         >
-          {t("credit.requestMore")}
+          {props.label ?? t("credit.requestMore")}
         </Button>
       )}
     </Show>

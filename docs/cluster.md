@@ -112,8 +112,12 @@ addresses, so an IPv6 Pod CIDR needs `[$(POD_IP)]:8787` and
   domain. WebSocket idle timeouts must be at least 300 seconds.
 - The bundled Ingress caps ordinary request bodies at 36 MiB, while its exact
   `/api/host/admin/spaces/import` rule accepts an Operator Space archive without
-  that cap. Keep that split if you replace the bundled Ingress; every File
-  upload is still capped at 32 MiB by the Space itself.
+  that cap. Keep that split if you replace the bundled Ingress, and patch both
+  public Ingresses (`neha-gateway` and `neha-gateway-import`): patching only
+  `neha-gateway` leaves the root import on 36 MiB, so a larger import fails
+  with 413. Every newly uploaded File is still capped at 32 MiB by the Space
+  itself. The `cluster-single` overlay deletes the import Ingress because
+  SingleOrigin rejects every import.
 - A CNI that enforces NetworkPolicy.
 - A `neha-rwo` StorageClass with `volumeBindingMode: WaitForFirstConsumer` for
   Worker PVCs, or another StorageClass name set in `NEHA_WORKER_STORAGE_CLASS`.
@@ -888,7 +892,9 @@ instead of the multi-Space Cluster overlay. It keeps the Cluster
 NetworkPolicies, health probes, PodDisruptionBudgets, the two-replica
 active/standby Supervisor with its leader Lease, and the Space rolling update
 with a full-replica surge and zero unavailable replicas. It requires no
-`NEHA_MASTER_KEY`.
+`NEHA_MASTER_KEY`. It also deletes the `neha-gateway-import` Ingress, because
+SingleOrigin rejects every Space import; only the `neha-gateway` Ingress
+remains, serving the one domain.
 
 The overlay sets the default Space address to `default` and starts both Host
 and Space roles without a mode flag. Do not set `NEHA_MULTI_SPACE=1` for this

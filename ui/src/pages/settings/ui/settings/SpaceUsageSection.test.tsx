@@ -717,6 +717,20 @@ describe("SpaceUsageSection reads", () => {
       }),
     });
     expect(unconfigured.container.querySelector(".space-usage__credit a")).toBeNull();
+    cleanup();
+
+    const paused = renderSection({
+      quota: quota({
+        deployment_credit: {
+          ...credit,
+          exhausted: true,
+          global_paused: true,
+        },
+      }),
+    });
+    expect(paused.container.querySelector(".space-usage__credit a")?.textContent).toBe(
+      "Contact Operator",
+    );
   });
 
   it("warns about unpriced Models and opens Models from the warning banner", () => {

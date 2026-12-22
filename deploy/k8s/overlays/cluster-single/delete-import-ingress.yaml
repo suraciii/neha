@@ -1,0 +1,9 @@
+# SingleOrigin hosts its default Space only and rejects every Space import,
+# so the single-Space overlay must not expose the uncapped Operator import
+# route publicly. Its one neha-gateway Ingress serves the single domain.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: neha-gateway-import
+  namespace: neha-system
+$patch: delete

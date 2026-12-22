@@ -157,6 +157,14 @@ On upgrade, apply the release's `network.yaml` before the expand Job so an
 existing `default-deny` policy admits the Job labels. Applying the full overlay
 first would start new Pods before the schema expand phase completes.
 
+The public edge is two Ingresses: `neha-gateway` caps ordinary request bodies
+at 36 MiB, and `neha-gateway-import` streams the exact Operator-only
+`/api/host/admin/spaces/import` route without a body cap. When you replace or
+patch the bundled Ingress, patch or delete both together; patching only
+`neha-gateway` leaves root imports on 36 MiB, so they fail with 413. The
+`cluster-single` overlay deletes `neha-gateway-import` because SingleOrigin
+rejects every Space import.
+
 The Gateway sends all root traffic to `neha-host`. Space subdomains and signed
 internal requests go to the owner Pod selected from PostgreSQL. Worker channels
 also enter through the Gateway because the Supervisor and Worker NetworkPolicies

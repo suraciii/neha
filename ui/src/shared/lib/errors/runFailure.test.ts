@@ -8,6 +8,7 @@ import {
   quotaFailureKey,
   quotaFailureOf,
   quotaFailureOffersSupport,
+  quotaSupportLabelKey,
 } from "./runFailure";
 
 function run(error: string | null, actions: RunActivity["actions"] = []): RunActivity {
@@ -183,20 +184,41 @@ describe("quotaFailureOf", () => {
     "this Space's Deployment Hosted Compute credit is exhausted ($1.00 / $2.00); ask your Deployment Operator for more credit or run the Bot on a Local Computer";
   const computePaused =
     "Hosted Computers are paused by the Deployment Operator; try again later or ask your Operator to resume them";
+  const computeOwnerLimit =
+    "this Bot's Hosted Computer has reached its owner's monthly Space spending limit; ask the Computer's owner or a Space Admin";
+  const deploymentSuspended =
+    "I could not answer: this Space's Deployment hosted Model access is suspended by the Operator; switch to a Space or Personal Model or contact your Operator";
+  const computeSuspended =
+    "this Space's Deployment Hosted Compute access is suspended by the Operator; ask your Deployment Operator or run the Bot on a Local Computer";
 
   it("distinguishes monthly limits from Deployment credit and Hosted Compute", () => {
     expect(quotaFailureOf("quota_exceeded", ownerLimit)).toBe("member_limit");
-    expect(quotaFailureOf("quota_exceeded", memberLimit)).toBe("member_limit");
+    expect(quotaFailureOf("quota_exceeded", memberLimit)).toBe("member_limit_other");
     expect(quotaFailureOf("quota_exceeded", deploymentCredit)).toBe("deployment_credit");
     expect(quotaFailureOf("quota_exceeded", deploymentPaused)).toBe("deployment_paused");
+    expect(quotaFailureOf("quota_exceeded", deploymentSuspended)).toBe("deployment_suspended");
+    expect(
+      quotaFailureOf(
+        "quota_exceeded",
+        "I could not answer: cannot verify Space spending quota right now; please try again",
+      ),
+    ).toBe("deployment_unavailable");
     expect(quotaFailureOf(undefined, computeCredit)).toBe("compute_credit");
     expect(quotaFailureOf(undefined, computePaused)).toBe("compute_paused");
+    expect(quotaFailureOf(undefined, computeSuspended)).toBe("compute_suspended");
+    expect(quotaFailureOf(undefined, computeOwnerLimit)).toBe("compute_owner_limit");
     expect(
       quotaFailureOf(
         undefined,
         "this Hosted Computer reached your monthly Space spending limit ($1.00 / $2.00, resets 2026-12-01); ask a Space Admin to raise your limit or stop the Computer",
       ),
     ).toBe("compute_member_limit");
+    expect(
+      quotaFailureOf(
+        undefined,
+        "cannot verify Hosted Compute spending quota right now; please try again",
+      ),
+    ).toBe("compute_unavailable");
   });
 
   it("keeps unrelated failures and other stable codes out of quota wording", () => {
@@ -211,6 +233,14 @@ describe("quotaFailureOf", () => {
   });
 
   it("never sends a Space Owner or Admin to a Space Admin for Deployment credit", () => {
+    expect(quotaFailureKey("member_limit", true)).toBe("chat.failure.quota.member_limit_admin");
+    expect(quotaFailureKey("member_limit", false)).toBe("chat.failure.quota.member_limit");
+    expect(quotaFailureKey("member_limit_other", true)).toBe(
+      "chat.failure.quota.member_limit_other_admin",
+    );
+    expect(quotaFailureKey("member_limit_other", false)).toBe(
+      "chat.failure.quota.member_limit_other_member",
+    );
     expect(quotaFailureKey("deployment_credit", true)).toBe(
       "chat.failure.quota.deployment_credit_admin",
     );
@@ -227,16 +257,55 @@ describe("quotaFailureOf", () => {
     expect(quotaFailureKey("deployment_paused", false)).toBe(
       "chat.failure.quota.deployment_paused_member",
     );
-    expect(quotaFailureKey("member_limit", true)).toBe("chat.failure.quota.member_limit");
+    expect(quotaFailureKey("deployment_suspended", true)).toBe(
+      "chat.failure.quota.deployment_suspended_admin",
+    );
+    expect(quotaFailureKey("deployment_suspended", false)).toBe(
+      "chat.failure.quota.deployment_suspended_member",
+    );
+    expect(quotaFailureKey("deployment_unavailable", true)).toBe(
+      "chat.failure.quota.deployment_unavailable",
+    );
+    expect(quotaFailureKey("compute_member_limit", true)).toBe(
+      "chat.failure.quota.compute_member_limit_admin",
+    );
+    expect(quotaFailureKey("compute_member_limit", false)).toBe(
+      "chat.failure.quota.compute_member_limit",
+    );
+    expect(quotaFailureKey("compute_owner_limit", true)).toBe(
+      "chat.failure.quota.compute_owner_limit_admin",
+    );
+    expect(quotaFailureKey("compute_owner_limit", false)).toBe(
+      "chat.failure.quota.compute_owner_limit_member",
+    );
+    expect(quotaFailureKey("compute_suspended", true)).toBe(
+      "chat.failure.quota.compute_suspended_admin",
+    );
+    expect(quotaFailureKey("compute_suspended", false)).toBe(
+      "chat.failure.quota.compute_suspended_member",
+    );
+    expect(quotaFailureKey("compute_unavailable", true)).toBe(
+      "chat.failure.quota.compute_unavailable",
+    );
   });
 
-  it("offers the support link only to an Admin for credit failures", () => {
+  it("offers the support link only to an Admin and labels credit versus access states", () => {
     expect(quotaFailureOffersSupport("deployment_credit", true)).toBe(true);
     expect(quotaFailureOffersSupport("deployment_credit", false)).toBe(false);
+    expect(quotaFailureOffersSupport("deployment_suspended", true)).toBe(true);
+    expect(quotaFailureOffersSupport("deployment_unavailable", true)).toBe(false);
     expect(quotaFailureOffersSupport("compute_credit", true)).toBe(true);
     expect(quotaFailureOffersSupport("compute_paused", true)).toBe(true);
+    expect(quotaFailureOffersSupport("compute_suspended", true)).toBe(true);
+    expect(quotaFailureOffersSupport("compute_owner_limit", true)).toBe(false);
     expect(quotaFailureOffersSupport("member_limit", true)).toBe(false);
     expect(quotaFailureOffersSupport("compute_member_limit", true)).toBe(false);
+    expect(quotaSupportLabelKey("deployment_credit")).toBe("credit.requestMore");
+    expect(quotaSupportLabelKey("compute_credit")).toBe("credit.requestMore");
+    expect(quotaSupportLabelKey("deployment_paused")).toBe("credit.contactOperator");
+    expect(quotaSupportLabelKey("deployment_suspended")).toBe("credit.contactOperator");
+    expect(quotaSupportLabelKey("compute_paused")).toBe("credit.contactOperator");
+    expect(quotaSupportLabelKey("compute_suspended")).toBe("credit.contactOperator");
   });
 });
 
