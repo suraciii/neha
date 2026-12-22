@@ -325,6 +325,8 @@ export interface ChatViewProps {
   // Opens Settings → Approvals from a waiting Approval Card without answering
   // it, so the Run keeps waiting.
   onOpenApprovalsSettings?: () => void;
+  // Opens Settings → Channels from the Primary Bot's empty Chat.
+  onOpenChannels?: () => void;
   // In-chat Provider onboarding actions, used when the Chat's Bot has no
   // usable Model yet.
   providerBusy?: boolean;

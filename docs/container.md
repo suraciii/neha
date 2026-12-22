@@ -138,7 +138,7 @@ Edit `.env`:
 | `NEHA_ENV` | The `deployment_environment` value on each line; `production` by default |
 | `NEHA_METRICS_TOKEN` | A 32+ character token that enables `GET /metrics`; empty keeps it closed |
 
-`NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` set the deployment defaults; an Admin may override both in Settings → Space → Space Computers. `NEHA_WORKER_IMAGE` is the image the Space asks the Supervisor to run.
+`NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` set the deployment defaults; an Admin may override both in Settings → Computers → Space computers. `NEHA_WORKER_IMAGE` is the image the Space asks the Supervisor to run.
 
 This Compose stack is a SingleOrigin deployment and its one compute pool must
 be `default`. The Host and Gateway pool settings (`NEHA_LOCAL_COMPUTE_POOLS`,
@@ -243,9 +243,9 @@ Resetting a Hosted Computer clears every entry in its working directory and keep
 
 A worker-backed Hosted Computer has a Screen and a browser of its own; [Screen](screen.md) covers what a Bot does on it and how its User watches and takes control. A Vault entry reaches a Bot's shell and skill scripts on a worker-backed Hosted Computer, and the file tools receive no Vault value.
 
-On this deployment every Hosted Computer is a worker-backed Hosted Computer. The browser client's Settings → Personal → Personal Computers list creates one up to the quota, wakes or stops it, and deletes one that holds no Bot. [Computer](computer.md#while-the-machine-is-offline) covers the controls.
+On this deployment every Hosted Computer is a worker-backed Hosted Computer. The browser client's Settings → Computers list creates one up to the quota, wakes or stops it, and deletes one that holds no Bot. [Computer](computer.md#while-the-machine-is-offline) covers the controls.
 
-The env values above are defaults. An Admin can override the per-User and per-Space quotas in Settings → Space → Space Computers; the effective values govern every creation path. An Admin also reads every Hosted Computer there and can force-stop a worker that must go down. A force stop first ends the Runs working on that Computer (recording them cancelled), releases its screens and reconnect grace, then clears its background processes and stops the Worker, so the stop is not undone by demand. A Worker that reconnects after a Space restart is adopted rather than replaced, and follows the same idle stop.
+The env values above are defaults. An Admin can override the per-User and per-Space quotas in Settings → Computers → Space computers; the effective values govern every creation path. An Admin also reads every Hosted Computer there and can force-stop a worker that must go down. A force stop first ends the Runs working on that Computer (recording them cancelled), releases its screens and reconnect grace, then clears its background processes and stops the Worker, so the stop is not undone by demand. A Worker that reconnects after a Space restart is adopted rather than replaced, and follows the same idle stop.
 
 ## Container MCP servers over internal TLS
 
@@ -458,7 +458,7 @@ neha computer pair --space https://neha.local --pairing-code
 
 `--pairing-code` forces the Pairing code flow for a loopback or local name. A containerized Space sees the request arrive through Caddy and the Docker bridge, never from the host's loopback address, so the Local ticket flow answers `403`.
 
-Approve the code in the browser: sign in to the Space as the Owner, open **Settings → Personal → Personal Computers**, choose **Add a computer** and enter the pairing code the CLI prints. A Local Computer belongs to the User who paired it; other members, including Admins, cannot list, wake, or schedule it.
+Approve the code in the browser: sign in to the Space as the Owner, open **Settings → Computers**, choose **Add a computer** and enter the pairing code the CLI prints. A Local Computer belongs to the User who paired it; other members, including Admins, cannot list, wake, or schedule it.
 
 Start the channel in the foreground, or under your process supervisor:
 

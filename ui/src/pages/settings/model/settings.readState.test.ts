@@ -158,6 +158,8 @@ function answer(name: string): unknown {
       return { status: catalog, changed: false };
     case "computer_list":
       return [computer];
+    case "computer_admin_inventory":
+      return { computers: [] };
     case "user_list":
       return [user];
     case "invitation_list":
@@ -412,27 +414,52 @@ describe("Settings read state", () => {
 
   it("rereads an open Personal Computers list when a Computer event arrives", async () => {
     const readComputers = vi.fn(async () => [computer]);
-    const { state, route, setComputerEvents } = harness({
+    const { state, route, setComputerEvents, command } = harness({
       readComputers,
       open: true,
       section: "computers",
     });
+    const inventoryReads = () =>
+      command.mock.calls.filter(([name]) => name === "computer_admin_inventory").length;
     await vi.waitFor(() => expect(state.computersStatus).toBe("ready"));
+    await vi.waitFor(() => expect(state.adminComputersStatus).toBe("ready"));
     // Opening Settings reads the list once; the event effect's mount run adds
     // no duplicate read.
     expect(readComputers).toHaveBeenCalledTimes(1);
+    expect(inventoryReads()).toBe(1);
 
     // A Computer created elsewhere, such as a machine that redeemed a pairing
     // token, refreshes the list the open section shows.
     setComputerEvents(1);
     await vi.waitFor(() => expect(readComputers).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(inventoryReads()).toBe(2));
 
     // An event on another section leaves the Personal Computers list alone.
     route.section = "models";
     setComputerEvents(2);
     flush();
     await Promise.resolve();
+    await Promise.resolve();
     expect(readComputers).toHaveBeenCalledTimes(2);
+    expect(inventoryReads()).toBe(2);
+  });
+
+  it("refreshes only the Admin inventory on a direct Space Computers address event", async () => {
+    const readComputers = vi.fn(async () => [computer]);
+    const { state, setComputerEvents, command } = harness({
+      readComputers,
+      open: true,
+      section: "space-computers",
+    });
+    const inventoryReads = () =>
+      command.mock.calls.filter(([name]) => name === "computer_admin_inventory").length;
+    await vi.waitFor(() => expect(state.adminComputersStatus).toBe("ready"));
+    expect(readComputers).toHaveBeenCalledTimes(1);
+    expect(inventoryReads()).toBe(1);
+
+    setComputerEvents(1);
+    await vi.waitFor(() => expect(inventoryReads()).toBe(2));
+    expect(readComputers).toHaveBeenCalledTimes(1);
   });
 
   it("reads again when the shared Computer reader was superseded", async () => {

@@ -1296,6 +1296,21 @@
     animation: chat-suggestions-in var(--dur-base) var(--ease-soft);
   }
 
+  /* The Primary Bot's channel shortcut is a quiet link below the starting
+     prompts, never another suggestion card. */
+
+  .chat__channels-link {
+    align-self: center;
+    max-width: 100%;
+    margin-top: var(--sp-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    text-align: center;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    white-space: normal;
+  }
+
   @keyframes chat-suggestions-in {
     from {
       opacity: 0;

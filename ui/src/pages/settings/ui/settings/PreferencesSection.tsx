@@ -1,5 +1,12 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
-import type { InFlightMode, LabFlagView } from "@/shared/api";
+import type {
+  BoardView,
+  Bot,
+  Group,
+  InFlightMode,
+  LabFlagView,
+  NotificationScope,
+} from "@/shared/api";
 import {
   dictationPolishEnabled,
   setDictationPolishEnabled,
@@ -17,9 +24,10 @@ import {
   systemLocale,
   t,
 } from "@/shared/i18n";
-import type { LabCopyEntry } from "@/shared/lib/flags";
+import { knownLabs, LAB_COPY, type LabCopyEntry } from "@/shared/lib/flags";
 import { setTheme, type ThemePreference, themePreference } from "@/shared/lib/interaction";
 import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
 import DetailRow from "@/shared/ui/DetailRow";
 import Disclosure from "@/shared/ui/Disclosure";
 import { Select } from "@/shared/ui/Field";
@@ -27,10 +35,13 @@ import Icon, { type IconName } from "@/shared/ui/Icon";
 import Radio from "@/shared/ui/Radio";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import SwitchRow from "@/shared/ui/SwitchRow";
+import DevicePushSetting, { type DevicePushSettingController } from "./DevicePushSetting";
 import LabsGroup, { type LabsFlagsStatus } from "./LabsGroup";
 import SpaceNameEditor from "./SpaceNameEditor";
+import type { createNotificationsSectionState } from "./sectionState";
 import TimeZonePicker from "./TimeZonePicker";
 import "./SettingsGroup.css";
+import "./PreferencesSection.css";
 
 const SENDING_CHOICES: Record<
   InFlightMode,
@@ -65,7 +76,9 @@ function nativeLabel(value: Locale): string {
   return SUPPORTED_LOCALES.find((item) => item.value === value)?.nativeLabel ?? value;
 }
 
-export default function PreferencesSection(props: {
+export type PreferencesFocusAnchor = "notifications" | "space-labs" | "labs";
+
+export interface PreferencesSectionProps {
   shown: boolean;
   inFlightMode: InFlightMode;
   busy: boolean;
@@ -78,17 +91,41 @@ export default function PreferencesSection(props: {
   labCopy?: Readonly<Record<string, LabCopyEntry>>;
   onSetLab?: (key: string, enabled: boolean | null) => Promise<boolean>;
   onRetryFlags?: () => Promise<void>;
+  /** Dialog-owned Labs disable confirmation so section switches disarm it. */
+  armedDisable?: () => string | null;
+  setArmedDisable?: (key: string | null) => void;
   /** The Space's name, shown beside the Owner's rename in a solo Local Space. */
   spaceName?: string | null;
   spaceNameDraft?: () => string | null;
   onSpaceNameDraft?: (value: string | null) => void;
   canRenameSpace?: boolean;
   onRenameSpace?: (name: string) => Promise<boolean>;
-}) {
+  /** Dialog-owned notification state so a mute write survives pane switches. */
+  notificationsState: ReturnType<typeof createNotificationsSectionState>;
+  spaceMuted: boolean;
+  onSpaceMuted: (muted: boolean) => Promise<boolean>;
+  devicePush: DevicePushSettingController;
+  bots?: Bot[];
+  boards?: BoardView[];
+  groups?: Group[];
+  notificationMuted?: (scope: NotificationScope) => boolean;
+  notificationBusy?: (scope: NotificationScope) => boolean;
+  onNotificationMute?: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
+  /** The folded group a deep link inside Preferences lands on. */
+  focusAnchor?: PreferencesFocusAnchor | null;
+}
+
+export default function PreferencesSection(props: PreferencesSectionProps) {
   const [error, setError] = createSignal<MessageKey | null>(null);
   const [sendingOpen, setSendingOpen] = createSignal(false);
   const [polish, setPolish] = createSignal(dictationPolishEnabled());
   const [voiceMode, setVoiceMode] = createSignal<VoiceSessionMode>(voiceSessionMode());
+  const {
+    busy: notificationsBusy,
+    setBusy: setNotificationsBusy,
+    error: notificationsError,
+    setError: setNotificationsError,
+  } = props.notificationsState;
   function changePolish(enabled: boolean) {
     setDictationPolishEnabled(enabled);
     setPolish(enabled);
@@ -115,6 +152,131 @@ export default function PreferencesSection(props: {
   async function chooseInFlightMode(mode: InFlightMode) {
     const saved = await props.onInFlightMode(mode);
     setError(saved ? null : "settings.sending.error");
+  }
+
+  async function toggleSpaceMute(enabled: boolean) {
+    if (notificationsBusy()) return;
+    setNotificationsBusy(true);
+    setNotificationsError(false);
+    const saved = await props.onSpaceMuted(!enabled);
+    setNotificationsBusy(false);
+    if (!saved) setNotificationsError(true);
+  }
+
+  async function unmute(scope: NotificationScope) {
+    if (notificationsBusy() || props.notificationBusy?.(scope) || !props.onNotificationMute) return;
+    setNotificationsError(false);
+    let saved = false;
+    try {
+      saved = await props.onNotificationMute(scope, false);
+    } catch {
+      saved = false;
+    }
+    if (!saved) setNotificationsError(true);
+  }
+
+  const mutedObjects = createMemo(() => {
+    const isMuted = props.notificationMuted;
+    if (isMuted === undefined) return [];
+    return [
+      ...(props.bots ?? []).flatMap((bot) =>
+        isMuted({ kind: "bot", bot: bot.id })
+          ? [
+              {
+                scope: { kind: "bot", bot: bot.id } as NotificationScope,
+                name: bot.name,
+                kind: t("settings.notifications.muted.bot"),
+              },
+            ]
+          : [],
+      ),
+      ...(props.boards ?? []).flatMap((board) =>
+        isMuted({ kind: "board", board: board.board })
+          ? [
+              {
+                scope: { kind: "board", board: board.board } as NotificationScope,
+                name: board.name,
+                kind: t("settings.notifications.muted.board"),
+              },
+            ]
+          : [],
+      ),
+      ...(props.groups ?? []).flatMap((group) =>
+        isMuted({ kind: "group", group: group.id })
+          ? [
+              {
+                scope: { kind: "group", group: group.id } as NotificationScope,
+                name: group.name,
+                kind: t("settings.notifications.muted.group"),
+              },
+            ]
+          : [],
+      ),
+    ];
+  });
+
+  // Notifications fold into Preferences after the device-local appearance
+  // choices and before the Space-synced ones. Individual mutes appear only
+  // when there is something to unmute: an empty list would be an empty box.
+  function notificationsGroup() {
+    return (
+      <div class="settings-group" data-preferences-anchor="notifications">
+        <h3 class="settings-group__title">{t("settings.section.notifications")}</h3>
+        <div class="rows">
+          <SwitchRow
+            label={t("notify.space.label")}
+            note={t("notify.space.note")}
+            name="space_notifications"
+            checked={!props.spaceMuted}
+            status=""
+            disabled={notificationsBusy()}
+            onChange={(enabled) => void toggleSpaceMute(enabled)}
+          />
+        </div>
+        <Show when={props.onNotificationMute !== undefined && mutedObjects().length > 0}>
+          <Disclosure
+            class="settings-fold"
+            summaryClass="settings-fold__summary"
+            summary={
+              <span class="settings-fold__text">
+                <span class="settings-fold__label">
+                  {t("settings.notifications.muted.count", { count: mutedObjects().length })}
+                </span>
+              </span>
+            }
+          >
+            <div class="rows">
+              <For each={mutedObjects()}>
+                {(item) => (
+                  <div class="row">
+                    <span class="row__text">
+                      <span class="row__name">{item.name}</span>
+                      <span class="row__meta">
+                        {item.kind} · {t("settings.notifications.muted.scope")}
+                      </span>
+                    </span>
+                    <Button
+                      variant="quiet"
+                      size="sm"
+                      disabled={notificationsBusy() || props.notificationBusy?.(item.scope)}
+                      onClick={() => void unmute(item.scope)}
+                    >
+                      {t("settings.notifications.muted.unmute")}
+                    </Button>
+                  </div>
+                )}
+              </For>
+            </div>
+          </Disclosure>
+        </Show>
+        <Show when={notificationsError()}>
+          <p class="field__error" role="alert">
+            {t("notify.error")}
+          </p>
+        </Show>
+        <DevicePushSetting controller={props.devicePush} spaceMuted={props.spaceMuted} />
+      </div>
+    );
   }
 
   function appearanceRow() {
@@ -240,6 +402,33 @@ export default function PreferencesSection(props: {
     return props.soloLocal ? all : all.filter((lab) => lab.scope === "user");
   };
 
+  // Outside a solo Local Space, Space-scoped Labs keep their own explicitly
+  // labelled group directly below the personal list. Only Labs with registered
+  // copy are visible, matching the Settings dialog's own Space Labs gate.
+  const spaceLabs = createMemo(() => (props.labs ?? []).filter((lab) => lab.scope === "space"));
+  const visibleSpaceLabs = createMemo(() => knownLabs(spaceLabs(), props.labCopy ?? LAB_COPY));
+
+  // Both Labs groups can be mounted together and share the dialog's one armed
+  // confirmation. Each group only recognizes a key from its own list; without
+  // that, the other group's disarm effect would clear the confirmation the
+  // moment the first group arms it.
+  const personalArmedDisable = () => {
+    const armed = props.armedDisable;
+    if (!armed) return undefined;
+    return () => {
+      const key = armed();
+      return key !== null && preferenceLabs().some((lab) => lab.key === key) ? key : null;
+    };
+  };
+  const spaceArmedDisable = () => {
+    const armed = props.armedDisable;
+    if (!armed) return undefined;
+    return () => {
+      const key = armed();
+      return key !== null && spaceLabs().some((lab) => lab.key === key) ? key : null;
+    };
+  };
+
   function labsGroup() {
     return (
       <LabsGroup
@@ -251,9 +440,36 @@ export default function PreferencesSection(props: {
         soloLocal={props.soloLocal ?? false}
         memberCount={props.memberCount ?? 1}
         copyMap={props.labCopy}
+        armedDisable={personalArmedDisable()}
+        setArmedDisable={props.setArmedDisable}
         onSetLab={props.onSetLab}
         onRetry={props.onRetryFlags}
       />
+    );
+  }
+
+  function spaceLabsGroup() {
+    return (
+      <Show when={!props.soloLocal && visibleSpaceLabs().length > 0}>
+        <LabsGroup
+          title={t("settings.labs.space.title")}
+          note={
+            (props.memberCount ?? 1) > 1
+              ? t("settings.labs.space.note")
+              : t("settings.labs.space.singleNote")
+          }
+          labs={spaceLabs()}
+          status={props.flagsStatus ?? "ready"}
+          busy={props.busy}
+          soloLocal={props.soloLocal ?? false}
+          memberCount={props.memberCount ?? 1}
+          copyMap={props.labCopy}
+          armedDisable={spaceArmedDisable()}
+          setArmedDisable={props.setArmedDisable}
+          onSetLab={props.onSetLab}
+          onRetry={props.onRetryFlags}
+        />
+      </Show>
     );
   }
 
@@ -311,9 +527,11 @@ export default function PreferencesSection(props: {
             {timeZoneRow()}
           </div>
         </div>
+        {notificationsGroup()}
         {syncedGroup()}
-        {labsGroup()}
         {voiceGroup()}
+        {labsGroup()}
+        {spaceLabsGroup()}
       </>
     );
   }
@@ -335,9 +553,11 @@ export default function PreferencesSection(props: {
           <p class="settings-group__note">{t("settings.preferences.display.note")}</p>
           <div class="rows">{appearanceRow()}</div>
         </div>
+        {notificationsGroup()}
         {syncedGroup()}
-        {labsGroup()}
         {voiceGroup()}
+        {labsGroup()}
+        {spaceLabsGroup()}
       </>
     );
   }
@@ -346,9 +566,40 @@ export default function PreferencesSection(props: {
   // mounts the desktop rows and the app never mounts the browser group.
   const groups = createMemo(() => (desktop() ? appGroups() : browserGroups()));
 
+  let section: HTMLElement | undefined;
+
+  function scrollToAnchor(anchor: PreferencesFocusAnchor) {
+    if (!section) return;
+    if (anchor === "notifications") {
+      section
+        .querySelector<HTMLElement>('[data-preferences-anchor="notifications"]')
+        ?.scrollIntoView?.({ block: "start" });
+      return;
+    }
+    const title =
+      anchor === "space-labs" ? t("settings.labs.space.title") : t("settings.labs.title");
+    const target = Array.from(section.querySelectorAll<HTMLElement>(".settings-policies")).find(
+      (group) => group.querySelector(".settings-group__title")?.textContent?.trim() === title,
+    );
+    target?.scrollIntoView?.({ block: "start" });
+  }
+
+  // A deep link into the folded Notifications or Space Labs panes lands on its
+  // group inside Preferences. Only the pane scrolls; the route keeps history.
+  createEffect(
+    () => ({ shown: props.shown, anchor: props.focusAnchor ?? null }),
+    ({ shown, anchor }) => {
+      if (!shown || anchor === null) return;
+      queueMicrotask(() => {
+        if (!props.shown || (props.focusAnchor ?? null) !== anchor) return;
+        scrollToAnchor(anchor);
+      });
+    },
+  );
+
   return (
     <Show when={props.shown}>
-      <section class="settings-section settings-section--preferences">
+      <section class="settings-section settings-section--preferences" ref={section}>
         <h2 class="settings-section__title">{t("settings.section.preferences")}</h2>
         {groups()}
       </section>

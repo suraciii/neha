@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, api, type DeploymentConfig, type HostAccount } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
@@ -109,6 +109,7 @@ describe("PhoneConnectSection", () => {
     expect(view.getByText(/Remote access is off/)).toBeTruthy();
     expect(view.container.textContent).toContain("neha serve --domain <host>");
     expect(view.container.textContent).toContain("neha serve --relay <url>");
+    expect(view.container.textContent).not.toContain("Chat on WeChat or Telegram");
     expect(view.queryByRole("button", { name: /Connect phone/ })).toBeNull();
   });
 
@@ -192,6 +193,73 @@ describe("PhoneConnectSection", () => {
     expect(view.getByText(/Scan the code with the Neha app on your phone/)).toBeTruthy();
     expect(view.queryByText(/Remote access is off/)).toBeNull();
     expect(view.container.querySelector("details")).toBeNull();
+  });
+
+  it("closes the web pairing before opening Channels", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(api, "connectPair").mockResolvedValue(paired);
+    vi.spyOn(api, "connectPairState").mockResolvedValue({ state: "idle", expires_in: 300 });
+    const [open, setOpen] = createSignal(false);
+    const events: string[] = [];
+    const view = render(() => (
+      <PhoneConnectSection
+        deployment={local}
+        open={open()}
+        onOpenChange={(next) => {
+          events.push(next ? "open" : "close");
+          setOpen(next);
+        }}
+        onOpenChannels={() => events.push("channels")}
+      />
+    ));
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Connect phone/ })));
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+    flush(() =>
+      fireEvent.click(screen.getByRole("button", { name: "Chat on WeChat or Telegram" })),
+    );
+
+    expect(events).toEqual(["open", "close", "channels"]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("offers the same shortcut beside a direct connection code", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(api, "directPair").mockResolvedValue(directPair);
+    vi.spyOn(api, "directPairState").mockResolvedValue({ state: "waiting", expires_in: 590 });
+    const onOpenChannels = vi.fn();
+    const view = render(() => (
+      <PhoneConnectSection deployment={directOnly} onOpenChannels={onOpenChannels} />
+    ));
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Connect phone/ })));
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+    flush(() =>
+      fireEvent.click(screen.getByRole("button", { name: "Chat on WeChat or Telegram" })),
+    );
+
+    expect(onOpenChannels).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("offers the shortcut from the Local Remote Access fallback", () => {
+    const onOpenChannels = vi.fn();
+    const view = render(() => (
+      <PhoneConnectSection
+        deployment={{ ...config, external_origin: undefined, connect_enabled: false }}
+        onOpenChannels={onOpenChannels}
+      />
+    ));
+
+    const summary = view.container.querySelector("summary");
+    if (!summary) throw new Error("no Remote Access fallback disclosure");
+    flush(() => fireEvent.click(summary));
+    flush(() =>
+      fireEvent.click(screen.getByRole("button", { name: "Chat on WeChat or Telegram" })),
+    );
+    expect(onOpenChannels).toHaveBeenCalledOnce();
   });
 
   it("falls back to the off fold when neither web nor direct access is available", () => {
@@ -519,6 +587,7 @@ describe("PhoneConnectSection", () => {
     expect(details.textContent).toContain(paired.connect_url);
     expect(screen.getByLabelText("Or type the code from the phone")).toBeTruthy();
     expect(screen.getByText(paired.connect_url)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Chat on WeChat or Telegram" })).toBeNull();
     expect(state).not.toHaveBeenCalled();
 
     flush(() => fireEvent.click(screen.getByText("Can't scan?")));

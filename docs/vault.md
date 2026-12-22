@@ -1,6 +1,6 @@
 # Vault
 
-A Bot can ask you for a credential in a Chat, such as an API key, an SSH key, or a database password. You can also save everyday details a Bot needs, such as a website login or a contact's phone number. Secret values go to the Space's Vault and never enter the Chat or Group, the Record, or the Bot's context. This guide shows how **Settings → Personal → Vault** lets you create, find, change, repair, and remove entries, how a Bot asks for one in a Chat, how you grant or revoke a Bot's access, and how MCP server credentials appear there. It follows [Quick start](quickstart.md), so the Space, a Bot, and a Chat already exist.
+A Bot can ask you for a credential in a Chat, such as an API key, an SSH key, or a database password. You can also save everyday details a Bot needs, such as a website login or a contact's phone number. Secret values go to the Space's Vault and never enter the Chat or Group, the Record, or the Bot's context. This guide shows how **Settings → Vault** lets you create, find, change, repair, and remove entries, how a Bot asks for one in a Chat, how you grant or revoke a Bot's access, and how MCP server credentials appear there. It follows [Quick start](quickstart.md), so the Space, a Bot, and a Chat already exist.
 
 ## What the Vault is
 
@@ -35,7 +35,7 @@ A custom schema is a flat JSON Schema object that declares one to twelve fields 
 
 ## Open the Vault
 
-Open **Settings → Personal → Vault**. The Vault is a section inside the Settings panel. Its list, each entry page, and each form open in that panel.
+Open **Settings → Vault**. The Vault is a section inside the Settings panel. Its list, each entry page, and each form open in that panel.
 
 On a phone, the Settings header names the page that is open, and its **Back** returns to the entry list or to the Settings list. On a wide screen the section list stays visible as you browse entries and forms.
 
@@ -131,7 +131,7 @@ A server with no credential is absent from the section; a public server needs no
 
 ## Ask for a credential
 
-You can create an entry in Settings → Personal → Vault before a Bot needs one. A Bot can also ask in a Chat: when it needs a credential or a one-time verification code, it sends a compact secure-form Card in the conversation stream at that point in the timeline, and the Bot's roster row names the wait.
+You can create an entry in Settings → Vault before a Bot needs one. A Bot can also ask in a Chat: when it needs a credential or a one-time verification code, it sends a compact secure-form Card in the conversation stream at that point in the timeline, and the Bot's roster row names the wait.
 
 The Card shows the title, whether it connects to your Vault or is a one-off secure form, and an **Open** action. In a Group it also names the Bot that asked. Choose **Open** to launch the focused secure-form dialog with the Bot's purpose and fields.
 
@@ -320,7 +320,7 @@ The Card's second mode answers a request with an entry you already hold, for one
 
 A persistent grant adds the Bot to the entry's Bots. A Run-only grant changes no sharing and ends with the Run. Both keep the entry's name, values, and last use.
 
-To grant an entry later, change its Bots in Settings → Personal → Vault or grant it from the **Vault** section under **Advanced settings → Tools & credentials** in the Bot's settings; [Grant or revoke a Bot's access](#grant-or-revoke-a-bots-access) covers both.
+To grant an entry later, change its Bots in Settings → Vault or grant it from the **Vault** section under **Advanced settings → Tools & credentials** in the Bot's settings; [Grant or revoke a Bot's access](#grant-or-revoke-a-bots-access) covers both.
 
 ## One-off credentials
 

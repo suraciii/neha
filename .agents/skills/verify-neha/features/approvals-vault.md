@@ -12,7 +12,7 @@
 ## How to get to it (user POV)
 
 - Pending Approval, Question, and Vault request cards appear inline in the waiting Chat/Thread and badge the roster row (`attention`).
-- Open **Settings → Personal → Vault** (`/settings/vault`). On a fresh Space, check all five counts are zero. Choose **API keys → Add API key**, save a dummy value, and verify **Search Vault** finds the label but not the saved secret. The **Add credential** menu (shown as **Add** on a phone) offers all six templates.
+- Open **Settings → Vault** (`/settings/vault`). On a fresh Space, check all five counts are zero. Choose **API keys → Add API key**, save a dummy value, and verify **Search Vault** finds the label but not the saved secret. The **Add credential** menu (shown as **Add** on a phone) offers all six templates.
 - CLI entry points:
   - `neha approval list`, `neha approval show <id>`, `neha approval allow <id> [--always]`, `neha approval deny <id>`
   - `neha question list [--chat <id> | --group <id>]`, `neha question answer <id> [--option N] [TEXT]`, `neha question skip <id>`
