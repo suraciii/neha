@@ -591,6 +591,8 @@ describe("stopping a Conversation's remaining work", () => {
       },
       ({ selectors, setChatState }) => {
         expect(selectors.canStop()).toBe(true);
+        expect(selectors.canStop("sub1")).toBe(true);
+        expect(selectors.canStop("ended-main")).toBe(false);
 
         // Another reader's Subagent in a Group is not this reader's target.
         setChatState((draft) => {
@@ -619,6 +621,8 @@ describe("stopping a Conversation's remaining work", () => {
         });
         flush();
         expect(selectors.canStop()).toBe(true);
+        expect(selectors.canStop("sub1")).toBe(false);
+        expect(selectors.canStop("r2")).toBe(true);
       },
     );
   });

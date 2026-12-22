@@ -1,5 +1,5 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
-import type { RunActivity } from "@/shared/api";
+import type { PlanEntry, RunActivity } from "@/shared/api";
 import { localComputerId as readLocalComputerId } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { isFeatureEnabled } from "@/shared/lib/flags";
@@ -15,6 +15,8 @@ import { computerCanControl } from "../model/computer";
 import { primaryBotChatId } from "../model/digest";
 import type { ChatLocateRequest, LibraryOrigin } from "../model/libraryOrigin";
 import type { FrozenChat } from "../model/panes";
+import type { PlanPeekSource } from "../model/planPeek";
+import { canReadRun } from "../model/runAccess";
 import type { SubagentItem, SubagentListItem } from "../model/runtime";
 import { setDraft, setDraftQuote, setQuestionDraft, setThreadDraft } from "../model/store";
 import { type ChatPageDeps, type ChatShellPorts, createChatPageSurface } from "../model/surface";
@@ -144,6 +146,7 @@ export default function ChatPage(props: ChatPageProps) {
     onCreateBoard,
     onOpenBoardTask,
     onOpenRun,
+    onOpenPlan,
     onOpenPlugins,
     onOpenModelsSettings,
     onOpenPersonalModelsSettings,
@@ -234,6 +237,43 @@ export default function ChatPage(props: ChatPageProps) {
   const openBotSettings = (botId: string, tab: "info" | "memory") => {
     const known = chat.bots.find((entry) => entry.id === botId);
     if (known) openBotPanel(known, tab);
+  };
+  // The plan quick look belongs to one Run of the current single Chat. The
+  // source follows that Run's live projection; Stop is offered only while the
+  // Chat's own stoppable target is this same Run, so another Run taking over
+  // the row can never be stopped through a stale plan.
+  const planPeekSource = (run: string, initial: RunActivity): PlanPeekSource => {
+    const origin = chat.activeChat?.id;
+    const readable = () =>
+      chat.activeChat?.id === origin && canReadRun(chat.messages, account().id, run);
+    const active = () => chatStatus() === "working" && shownActivity()?.run === run;
+    const allowed = () => active() && canStop(run) && readable();
+    let lastPlan: readonly PlanEntry[] = initial.plan;
+    return {
+      plan: () => {
+        if (!readable()) return [];
+        const current = shownActivity();
+        if (current?.run === run) lastPlan = current.plan;
+        return lastPlan;
+      },
+      active,
+      canStop: allowed,
+      stop: () => {
+        if (allowed()) void stopRun();
+      },
+      stopping: () => chat.stopping,
+    };
+  };
+  const currentPlan = () => {
+    if (chat.activeGroup !== null || chatStatus() !== "working") return null;
+    const current = shownActivity();
+    return current?.plan.length && canReadRun(chat.messages, account().id, current.run)
+      ? current
+      : null;
+  };
+  const openPlanPeek = (run: string, trigger: HTMLElement) => {
+    const current = currentPlan();
+    if (current?.run === run) onOpenPlan(run, trigger, planPeekSource(run, current));
   };
   let localComputerRead = 0;
   // Pairing can finish after this page opens. Re-read the shell's narrow answer
@@ -733,6 +773,7 @@ export default function ChatPage(props: ChatPageProps) {
                 onDismissTemplateShareHint={() => setTemplateHintChat(null)}
                 onOpenBoardTask={onOpenBoardTask}
                 onOpenRun={onOpenRun}
+                onOpenPlan={!retiring() && currentPlan() ? openPlanPeek : undefined}
                 onOpenPlugins={onOpenPlugins}
                 onOpenModelsSettings={onOpenModelsSettings}
                 onOpenPersonalModelsSettings={onOpenPersonalModelsSettings}
@@ -992,6 +1033,7 @@ export default function ChatPage(props: ChatPageProps) {
               screenOpen={!leavingChat() && screenOpen()}
               onWatch={watchScreen}
               onOpenRun={onOpenRun}
+              onOpenPlan={currentPlan() ? openPlanPeek : undefined}
               groupIds={groups().map((group) => group.id)}
             />
           </ChatSidebar>

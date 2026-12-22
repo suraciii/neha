@@ -1,0 +1,113 @@
+@layer pages {
+  /* Only the plan scrolls. Stop and the link to the Run stay in reach. */
+  .plan-peek__body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: var(--sp-4) var(--inset-dialog-inline) var(--sp-5);
+  }
+
+  .plan-peek__progress {
+    margin: 0 0 var(--sp-4);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .plan-peek__completed-toggle {
+    margin: 0 0 var(--sp-2) calc(var(--sp-1) * -1);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .plan-peek__steps {
+    display: grid;
+    gap: var(--sp-5);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .plan-peek__step {
+    position: relative;
+    display: grid;
+    grid-template-columns: var(--sp-5) minmax(0, 1fr) auto;
+    align-items: start;
+    gap: var(--sp-2);
+    color: var(--ink-3);
+    font-size: var(--text-md);
+    line-height: var(--sp-5);
+  }
+
+  .plan-peek__mark {
+    display: grid;
+    place-items: center;
+    width: var(--sp-5);
+    height: var(--sp-5);
+    color: var(--ink-2);
+  }
+
+  .plan-peek__dot {
+    display: block;
+    width: var(--sp-3);
+    height: var(--sp-3);
+    border: 1px solid var(--control-line);
+    border-radius: 50%;
+  }
+
+  .plan-peek__step--done .plan-peek__mark .icon {
+    width: var(--sp-4);
+    height: var(--sp-4);
+    padding: 2px;
+    border-radius: 50%;
+    background: var(--ink-2);
+    color: var(--raised);
+  }
+
+  .plan-peek__step:not(:last-child)::after {
+    content: "";
+    position: absolute;
+    inset-block: calc(var(--sp-5) + 2px) calc(2px - var(--sp-5));
+    inset-inline-start: calc(var(--sp-5) / 2);
+    width: 1px;
+    background: var(--line);
+  }
+
+  .plan-peek__step[aria-current="step"] {
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  .plan-peek__title {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .plan-peek__state {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+
+  .plan-peek__foot {
+    flex: none;
+    display: flex;
+    margin-inline: var(--inset-dialog-inline);
+    padding-block: var(--sp-2);
+    border-top: 1px solid var(--line);
+  }
+
+  .plan-peek__view {
+    flex: 1;
+    justify-content: flex-start;
+    padding-inline: 0;
+    color: var(--ink-2);
+    font-weight: 400;
+  }
+
+  .plan-peek__view .icon:last-child {
+    margin-inline-start: auto;
+    color: var(--ink-4);
+  }
+}

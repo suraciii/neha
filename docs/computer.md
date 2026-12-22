@@ -859,7 +859,7 @@ The Bot sees both Computers in its prompt and can pass `computer` (a name or id)
 
 The two filesystems stay separate. Reading or writing a path names the Computer it is on, and a Bot never assumes a file from one machine exists on the other.
 
-While a Chat's Bot may use more than its Home Computer, the overview's **Activity** tab shows one button per machine above the **Computer** card. The card follows the machine of the Run's latest action and lets you choose another; the preview and Screen below stay with the Home Computer, while a granted machine shows its details and status. Activity rows and Approval cards name the machine when an action is not on the Home Computer, and a lasting approval says which machine it covers.
+The Bot overview's **Activity** tab lists the Home Computer and each granted Computer separately. It marks the Computer used by the Run's latest action. Only the Home Computer can open a Screen from this Chat. Activity rows and Approval cards name the machine when an action is not on the Home Computer, and a lasting approval says which machine it covers.
 
 `neha computer grant` names a Local or SSH Computer in this version; a Hosted Computer is refused with that explanation. A granted Local Computer that is offline answers with a readable error before the Chat shows an approval card. The grant never blocks a message and is never woken just because a run started.
 
@@ -896,6 +896,10 @@ The old Computer may be offline when you move the Bot. If the new Computer is of
 A Bot whose Home Computer is a Local Computer that lost its pairing stays on that record: it keeps chatting, but its Computer tools answer offline. Its settings page shows the warning "This Bot's computer is no longer paired with this Space. Move it to another computer to run computer actions again." with **Move computer** for its owner, which opens the Computer tab to move it.
 
 ## Background processes
+
+Select the Bot's name in the Chat header, then **Activity → Background processes** under the Computer you want to check. This entry appears only when the Computer has running or recently ended processes you can see. Select a process to see the details available to you. To stop it, select **Stop** and confirm. Stopping a Run does not stop its background processes.
+
+The Chat header counts only running processes in that Conversation. The Computer list can include processes from other Conversations. Use the CLI below to read output.
 
 A Bot's `process_start` tool can keep a background process alive after its Run ends, including a Subagent delivery, and running `notify_on_exit` processes hold a bound Board Task open until their wake settles. On a granted Local Computer a background process may start and wake the Bot only while the grant still holds, the Container is the owner's own solo one, and the Run does not rely on a one-Run-only consent; an SSH Computer keeps no background process. `neha computer process` reaches the same background processes from the CLI. The Space applies the privacy rule: only the User who authorized a process and still reads its Conversation sees its label, command, working directory, and terminal. A Computer's owner sees the resource line of another User's process, and Space administration adds no privilege. Revoking a grant, or a solo Group or Board gaining another person, stops the background processes kept on granted Computers; Home Computer processes keep running. Exited background-process metadata (working directory, command summary, and session identifier) stays readable in `process list` for 7 days while the Computer keeps live output buffers for 30 minutes.
 

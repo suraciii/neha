@@ -100,6 +100,23 @@
     transform: rotate(180deg);
   }
 
+  /* A live jobline with a plan opens the plan quick look from its summary.
+     The inline details, when the Run has more than the plan, keep one plain
+     text control beside it instead of a second chevron. */
+  .activity__head--plan {
+    flex: 1 1 auto;
+    align-self: center;
+    min-width: 0;
+  }
+
+  .activity__plan-details {
+    flex: none;
+    align-self: center;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+
   /* A quiet sweep through the words keeps even a still Bot picture looking
      active. Both ends of the sweep use readable text colors. */
   @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {

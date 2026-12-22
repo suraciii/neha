@@ -18,7 +18,7 @@ Check the total against its sources. The price already reflects cache savings; d
 
 When Providers offer Models with the same name, check the source in the Model picker. The usage report keeps separate charges for each Provider, even if their display names match. Each charge keeps the Provider name recorded at the time of the call, so an older name can still appear after a rename or removal.
 
-Open a Run's live activity row to inspect its plan, actions, Files, and subagents, and choose **View full process** to open Run details. For both cost and token counts, open Run details or **Advanced settings → Usage & runs** in the Bot's settings; in Run details, open **Model and usage** below the steps to see the five counters.
+For both cost and token counts, open [Run details](#run-activity) or **Advanced settings → Usage & runs** in the Bot's settings. In Run details, open **Model and usage** below the steps to see the five counters.
 
 Costs for Personal and Space Providers are estimates derived from the built-in Catalog price table, explicit Model overrides, or native cost values reported by compatible gateways. Deployment hosted Model charges are authoritative debits against the Space's credit balance.
 
@@ -28,7 +28,11 @@ A total that only covers unpriced calls shows Unknown. A total that mixes priced
 
 ## Run activity
 
-While a Run works, the Chat shows one quiet activity line above the message field. It says what the Bot is doing in a short phrase, such as `Checking the deployment…`, then switches to the current plan item or a next-steps line. When the Run has details beyond that phrase, the line carries an arrow: select it to open the process inline above the message field, without covering the Chat, the header, or the Stop control. In a single Chat the line also carries Stop while the Run can be stopped, so the line stays reachable above the draft; a Group keeps Stop in the Chat header. The inline process shows the plan, the newest actions with earlier ones folded behind `Completed N earlier steps`, consecutive successes of the same tool as `×N`, Subagent key nodes, produced Files, and an explicit failure reason.
+While a Run works, the activity line above the message field tells you what the Bot is doing. In a single Chat, **Stop** appears beside the line while you can stop the Run. A Group keeps **Stop** in the Chat header.
+
+If the Bot has a plan, select the live activity line in your single Chat or open the Bot's overview and select **Activity → Current work**. The card shows completed steps, the current step, and what comes next. Choose **View full process** for Run details. Close the card to return to the same Chat or overview with your draft intact.
+
+To see actions inline, select **View details** beside the plan. Without a plan, select the arrow on the live activity line instead. Groups also keep their activity inline. Earlier actions fold behind `Completed N earlier steps` and consecutive successes of the same tool appear as `×N`. You can also see Subagent activity and produced Files.
 
 Select an action in the inline process to open Run details at that action, or choose **View full process →** for the whole Run. A failed Run opens its reason by itself; a Run the User stops leaves one quiet stopped row. If the inline process is open when a Run finishes normally, it stays open as completed until you collapse it or send the next Message.
 

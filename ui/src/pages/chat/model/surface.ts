@@ -39,6 +39,7 @@ import type { ProviderPreviewInput } from "@/widgets/provider-connect";
 import type { BotTemplateImportResult } from "./botTemplate";
 import type { GroupMembersRequest } from "./groupView";
 import type { BotPanelEntry } from "./panels";
+import type { PlanPeekSource } from "./planPeek";
 import type { ChatRuntime } from "./runtime";
 import type { ChatSetter, ChatState, DigestCardState } from "./store";
 
@@ -137,6 +138,9 @@ export interface ChatShellPorts {
     onCreateBoard: (onFinished: (created: string | null) => void) => void;
     onOpenBoardTask: (board: string, task: string) => void;
     onOpenRun: (run: string, trigger: HTMLElement) => void;
+    // Opens the current Run's plan quick look. The page hands it the live
+    // plan and Stop permission for that same Run.
+    onOpenPlan: (run: string, trigger: HTMLElement, source: PlanPeekSource) => void;
     onOpenPlugins: () => void;
     onOpenModelsSettings: (model?: string, scope?: ProviderScope) => void;
     onOpenPersonalModelsSettings: () => void;
@@ -198,7 +202,7 @@ export interface ChatPageSurface {
 
   run: {
     status: Accessor<ChatStatus>;
-    canStop: Accessor<boolean>;
+    canStop: ChatRuntime["canStop"];
     busy: Accessor<boolean>;
     activity: Accessor<RunActivity | null>;
     stopped: Accessor<RunActivity | null>;

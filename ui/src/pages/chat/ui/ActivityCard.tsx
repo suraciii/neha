@@ -44,6 +44,7 @@ import {
   normalizeFreeIntent,
 } from "../model/actionIntent";
 import { isComputerTool } from "../model/computer";
+import { planStateOf } from "../model/planPeek";
 import { planProgress, runFailure } from "../model/runs";
 import "./ActivityCard.css";
 
@@ -75,6 +76,10 @@ export interface ActivityCardProps {
   // jobline's active summary becomes a short Run-details entry instead.
   voiceJobline?: boolean;
   onOpenRun?: (run: string, trigger: HTMLElement, focusAction?: string) => void;
+  // The single Chat's live jobline with a real plan opens the plan quick look.
+  // The original inline actions, Files, and Subagents stay reachable through a
+  // separate control when the Run has them.
+  onOpenPlan?: (run: string, trigger: HTMLElement) => void;
   // A failed Run that looks like a Model or Provider problem offers the
   // Settings → Models shortcut beside its reason.
   onOpenSettingsModels?: () => void;
@@ -129,17 +134,6 @@ function markClass(status: ToolAction["status"]): string {
   if (status === "succeeded") return "succeeded";
   if (status === "failed") return "failed";
   return "unknown";
-}
-
-// How one plan entry stands, in the reader's language. A frozen completion
-// weakens a leftover doing entry to the quiet "not updated" note, because the
-// Run is over and nothing is still working on it.
-function planStateOf(state: PlanState, completed = false): string {
-  if (state === "done") return t("chat.activity.plan.done");
-  if (state === "doing") {
-    return completed ? t("chat.activity.plan.stale") : t("chat.activity.plan.doing");
-  }
-  return t("chat.activity.plan.pending");
 }
 
 function planEntryClass(state: PlanState, completed = false): string {
@@ -464,16 +458,23 @@ export default function ActivityCard(props: ActivityCardProps) {
 
   // A row with no real process details is text only: no chevron, no button,
   // and no click. A non-zero Usage counter alone is not a detail.
-  const hasDetails = () => {
-    if (observer()) return false;
-    return (
-      total() > 0 ||
-      props.activity.actions.length > 0 ||
-      (props.activity.subagents?.length ?? 0) > 0 ||
-      props.activity.files.length > 0 ||
-      !!reason()
-    );
-  };
+  const inlineExtras = () =>
+    props.activity.actions.length > 0 ||
+    (props.activity.subagents?.length ?? 0) > 0 ||
+    props.activity.files.length > 0 ||
+    !!reason();
+  const hasDetails = () => !observer() && (total() > 0 || inlineExtras());
+
+  // A live plan-bearing jobline opens the plan quick look. The original inline
+  // panel stays for actions, Files, Subagents, and a failure reason, so nothing
+  // the reader could see before becomes unreachable.
+  const planPeek = () =>
+    props.jobline === true &&
+    props.onOpenPlan !== undefined &&
+    !props.voiceJobline &&
+    working() &&
+    plan().length > 0;
+  const toggleDetails = () => props.onExpandChange?.(!props.expanded);
 
   // The elapsed clock runs only while the Run works, and only after 10s does
   // it take any room beside the phrase. It counts active time: the segment
@@ -831,14 +832,33 @@ export default function ActivityCard(props: ActivityCardProps) {
         >
           <Button
             variant="ghost"
-            class="activity__head"
-            ariaExpanded={props.expanded}
-            ariaControls={panelId}
-            onClick={() => props.onExpandChange?.(!props.expanded)}
+            class={planPeek() ? "activity__head activity__head--plan" : "activity__head"}
+            ariaHasPopup={planPeek() ? "dialog" : undefined}
+            ariaExpanded={planPeek() ? undefined : props.expanded}
+            ariaControls={planPeek() ? undefined : panelId}
+            onClick={(event) => {
+              if (planPeek()) props.onOpenPlan?.(props.activity.run, event.currentTarget);
+              else toggleDetails();
+            }}
           >
             <Summary />
-            <Icon name="chevron-down" size="sm" class="activity__chev" />
+            <Icon
+              name={planPeek() ? "chevron-right" : "chevron-down"}
+              size="sm"
+              class="activity__chev"
+            />
           </Button>
+          <Show when={planPeek() && (inlineExtras() || props.expanded)}>
+            <Button
+              variant="ghost"
+              class="activity__plan-details"
+              ariaExpanded={props.expanded}
+              ariaControls={panelId}
+              onClick={toggleDetails}
+            >
+              {props.expanded ? t("approval.showLess") : t("runDetails.viewDetails")}
+            </Button>
+          </Show>
         </Show>
       </div>
       <Show when={props.expanded && hasDetails()}>
@@ -849,7 +869,7 @@ export default function ActivityCard(props: ActivityCardProps) {
             panelElement = element;
           }}
         >
-          <Show when={plan().length > 0}>
+          <Show when={!planPeek() && plan().length > 0}>
             <p class="activity__label">
               <span>{t("chat.activity.plan")}</span>
               <span class="activity__label-count">

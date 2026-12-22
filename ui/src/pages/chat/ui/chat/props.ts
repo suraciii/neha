@@ -307,6 +307,9 @@ export interface ChatViewProps {
   // Opens the app-level Run details reader over this mounted Chat. An action
   // row carries the action the reader should land on.
   onOpenRun?: (run: string, trigger: HTMLElement, focusAction?: string) => void;
+  // Opens the current single-Chat Run's plan quick look. The page builds the
+  // live plan and Stop permission from the Run this row showed.
+  onOpenPlan?: (run: string, trigger: HTMLElement) => void;
   // Opens the Plugins page where an app Card's server signs in. An app that
   // needs a sign-in offers the control only when the Chat was given one.
   onOpenPlugins?: () => void;

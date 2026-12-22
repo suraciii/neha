@@ -491,6 +491,71 @@ describe("App Run details", () => {
     await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 
+  it("opens the plan quick look from the activity panel and returns through its Run details", async () => {
+    desktop();
+    space.messages = [
+      {
+        id: "m1",
+        chat: space.chat.id,
+        author: { kind: "user", id: space.account.id },
+        acting: null,
+        text: "please work",
+        at: "2026-01-01T00:00:00.000Z",
+        seq: "1",
+        run: "r1",
+        file: null,
+      },
+    ];
+    space.runs["r1"] = { status: "running" };
+    space.runTraces.r1 = runTraceResult(runListItem({ run: "r1", status: "running" }));
+    const view = await openChat();
+    openComputerPanel(view);
+    record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
+    record("neha.run.planned", {
+      run: "r1",
+      step: 1,
+      call: "call1",
+      entries: [
+        { title: "Read the request", state: "done" },
+        { title: "Write the report", state: "doing" },
+        { title: "Send the report", state: "pending" },
+      ],
+    });
+    const trigger = await waitFor(() => {
+      const found = view.baseElement.querySelector<HTMLButtonElement>("button.computer__ongoing");
+      if (!found) throw new Error("no current-work row");
+      return found;
+    });
+    expect(trigger.querySelector(".computer__ongoing-title")?.textContent).toBe("Write the report");
+    flush(() => fireEvent.click(trigger));
+    await waitFor(() => expect(view.baseElement.querySelector(".plan-peek")).toBeTruthy());
+    expect(view.baseElement.querySelector(".run-details")).toBeNull();
+    expect(view.baseElement.querySelectorAll(".dialog")).toHaveLength(1);
+    expect(inspectionFrames().filter((frame) => frame.name === "run_trace")).toHaveLength(0);
+    expect(element(view, ".plan-peek__progress").textContent).toBe("1 of 3 done");
+
+    // The Run's own trace opens over the plan in the same card and reads once.
+    flush(() => fireEvent.click(element(view, "[data-plan-peek-view]")));
+    await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeTruthy());
+    expect(view.baseElement.querySelector(".plan-peek")).toBeNull();
+    expect(view.baseElement.querySelectorAll(".dialog")).toHaveLength(1);
+    expect(element(view, ".run-details").getAttribute("data-run-details")).toBe("r1");
+    await waitFor(() =>
+      expect(inspectionFrames().filter((frame) => frame.name === "run_trace")).toHaveLength(1),
+    );
+
+    flush(() => fireEvent.click(element(view, "[data-run-details-back]")));
+    await waitFor(() => expect(view.baseElement.querySelector(".plan-peek")).toBeTruthy());
+    expect(view.baseElement.querySelector(".run-details")).toBeNull();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.baseElement.querySelector("[data-plan-peek-view]")),
+    );
+
+    flush(() => fireEvent.click(element(view, ".plan-peek .dialog__close")));
+    await waitFor(() => expect(view.baseElement.querySelector(".plan-peek")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
   it("drops a late last-Run answer when the roster moves to another Bot", async () => {
     desktop();
     space.extraBots.push(space.otherBot);
