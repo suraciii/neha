@@ -1,5 +1,5 @@
 import { createEffect, createSignal, For, onCleanup, Show, untrack } from "solid-js";
-import { FileCard } from "@/entities/file";
+import { FileCard, type FileCardMenuExtras, type FileMenuAction } from "@/entities/file";
 import type {
   Account,
   BoardLibraryResult,
@@ -16,13 +16,17 @@ import { ApiError, api, MAX_FILE_BYTES, MAX_FILE_LABEL, mediaTypeFor } from "@/s
 import { t } from "@/shared/i18n";
 import { canDeleteBoardFile, canPostBoard } from "@/shared/lib/domain";
 import { dateTimeLabel } from "@/shared/lib/format";
+import { isContextMenuKey, shouldYieldToNativeContextMenu } from "@/shared/lib/interaction";
+import { downloadPageHtml } from "@/shared/lib/navigation";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
+import ConfirmDialog from "@/shared/ui/ConfirmDialog";
 import EmptyState from "@/shared/ui/EmptyState";
 import FilterChip from "@/shared/ui/FilterChip";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import { MenuItem, MenuPanel, MenuSeparator } from "@/shared/ui/Menu";
 import SearchInput from "@/shared/ui/SearchInput";
 import { LoadingState } from "@/shared/ui/Spinner";
 import PageViewer from "@/widgets/page-viewer";
@@ -88,9 +92,19 @@ export default function BoardLibrary(props: BoardLibraryProps) {
   const [actionError, setActionError] = createSignal<string | null>(null);
   const [armedFile, setArmedFile] = createSignal<string | null>(null);
   const [deletingFile, setDeletingFile] = createSignal<string | null>(null);
+  // The one Page row menu open over the Library, and the File whose removal
+  // the reader asked for from that File's own menu. The File menu confirms in
+  // the shared dialog rather than inline inside the menu.
+  const [pageMenu, setPageMenu] = createSignal<{
+    page: string;
+    anchor: HTMLElement;
+    point: { x: number; y: number } | null;
+  } | null>(null);
+  const [confirmFile, setConfirmFile] = createSignal<FileSummary | null>(null);
   const pageOverlay = createBoardPageOverlay(() => props.board.board);
 
   let fileInput: HTMLInputElement | undefined;
+  let root: HTMLElement | undefined;
   let generation = 0;
   let uploadGeneration = 0;
   let deleteGeneration = 0;
@@ -284,6 +298,8 @@ export default function BoardLibrary(props: BoardLibraryProps) {
         setPinError(null);
         setArmedFile(null);
         setDeletingFile(null);
+        setPageMenu(null);
+        setConfirmFile(null);
       }
       void load(board, commands);
     },
@@ -368,8 +384,8 @@ export default function BoardLibrary(props: BoardLibraryProps) {
     if (dropped.length > 0) void uploadFiles(dropped);
   }
 
-  async function removeFile(file: FileSummary): Promise<void> {
-    if (deletingFile() !== null) return;
+  async function removeFile(file: FileSummary): Promise<boolean> {
+    if (deletingFile() !== null) return false;
     const targetBoard = props.board.board;
     const op = ++deleteGeneration;
     setDeletingFile(file.id);
@@ -379,20 +395,30 @@ export default function BoardLibrary(props: BoardLibraryProps) {
         board: targetBoard,
         file: file.id,
       });
-      if (disposed || props.board.board !== targetBoard || op !== deleteGeneration) return;
+      if (disposed || props.board.board !== targetBoard || op !== deleteGeneration) return false;
       setArmedFile(null);
       setLibrary((current) => ({
         ...current,
         files: current.files.filter((known) => known.id !== file.id),
       }));
       await load();
+      return true;
     } catch (reason) {
-      if (disposed || props.board.board !== targetBoard || op !== deleteGeneration) return;
+      if (disposed || props.board.board !== targetBoard || op !== deleteGeneration) return false;
       setArmedFile(null);
       setActionError(boardCommandError(reason));
+      return false;
     } finally {
       if (!disposed && op === deleteGeneration) setDeletingFile(null);
     }
+  }
+
+  async function confirmRemove(): Promise<void> {
+    const file = confirmFile();
+    if (file === null || deletingFile() !== null) return;
+    await removeFile(file);
+    if (disposed) return;
+    setConfirmFile((known) => (known?.id === file.id ? null : known));
   }
 
   // Whether the words keep a row: the Page title or the File name carries
@@ -434,16 +460,31 @@ export default function BoardLibrary(props: BoardLibraryProps) {
 
   // Pins or unpins one item. The row moves at once; the Space confirms it, and
   // a refusal puts it back with the reason.
-  async function togglePin(kind: LibraryPinKey["item_kind"], id: string, _name: string) {
+  async function togglePin(
+    kind: LibraryPinKey["item_kind"],
+    id: string,
+    _name: string,
+    target?: HTMLElement,
+  ) {
     if (disposed) return;
     const before = pins();
     const wasPinned = isPinned(kind, id);
+    const hadFocus = target !== undefined && document.activeElement === target;
     const next = new Set(before);
     if (wasPinned) next.delete(pinnedKey(kind, id));
     else next.add(pinnedKey(kind, id));
     const board = props.board.board;
+    // The row moves to another group at once; the keyboard follows the same
+    // pin, and follows it back if the Space refuses.
+    const followPin = () => {
+      if (!hadFocus) return;
+      queueMicrotask(() => {
+        root?.querySelector<HTMLElement>(`[data-pin-key="${pinnedKey(kind, id)}"]`)?.focus();
+      });
+    };
     setPins(next);
     setPinError(null);
+    followPin();
     pinWrites.set(board, (pinWrites.get(board) ?? 0) + 1);
     try {
       await props.commands.command("library_pin_set", {
@@ -464,6 +505,7 @@ export default function BoardLibrary(props: BoardLibraryProps) {
         return next;
       });
       setPinError(boardCommandError(reason));
+      followPin();
     } finally {
       const remaining = (pinWrites.get(board) ?? 1) - 1;
       if (remaining <= 0) pinWrites.delete(board);
@@ -480,10 +522,80 @@ export default function BoardLibrary(props: BoardLibraryProps) {
         ariaPressed={pinned()}
         label={t(pinned() ? "boards.library.unpin" : "boards.library.pin", { name })}
         data-pin-key={pinnedKey(kind, id)}
-        onClick={() => void togglePin(kind, id, name)}
+        onClick={(event) => void togglePin(kind, id, name, event.currentTarget)}
       />
     );
   }
+
+  // A Page row's menu keeps to open, export HTML, and pin. Printing, renaming,
+  // sharing, and deleting stay with the Page viewer, which owns those contexts.
+  function pageMenuActions(page: PageSummary, anchor: HTMLElement): FileMenuAction[] {
+    const pinned = isPinned("page", page.id);
+    return [
+      {
+        id: "open",
+        label: t("file.open"),
+        icon: "presentation",
+        onSelect: () => pageOverlay.open(page.id, anchor),
+      },
+      {
+        id: "export",
+        label: t("page.export.download"),
+        icon: "download",
+        onSelect: () => void exportPage(page),
+      },
+      {
+        id: "pin",
+        label: t(pinned ? "boards.library.unpin" : "boards.library.pin", { name: page.title }),
+        icon: "pin",
+        onSelect: () => void togglePin("page", page.id, page.title, anchor),
+      },
+    ];
+  }
+
+  // The Page's current HTML as an attachment; a refusal shows in the Library's
+  // own error banner instead of disappearing.
+  async function exportPage(page: PageSummary): Promise<void> {
+    const board = props.board.board;
+    setActionError(null);
+    try {
+      await downloadPageHtml(page.id, page.current_version, page.title);
+    } catch {
+      if (!disposed && props.board.board === board) {
+        setActionError(t("page.export.download.failed"));
+      }
+    }
+  }
+
+  function openPageMenu(
+    page: PageSummary,
+    anchor: HTMLElement,
+    point: { x: number; y: number } | null,
+  ) {
+    setPageMenu({ page: page.id, anchor, point });
+  }
+
+  // The open Page menu resolves its row from the Library's current answer, so
+  // a reload or removal while the menu is open closes it with the row.
+  const menuPage = (): PageSummary | null => {
+    const menu = pageMenu();
+    if (menu === null) return null;
+    return library().pages.find((known) => known.id === menu.page) ?? null;
+  };
+
+  const menuActions = (): FileMenuAction[] => {
+    const menu = pageMenu();
+    const page = menuPage();
+    if (menu === null || page === null) return [];
+    return pageMenuActions(page, menu.anchor);
+  };
+
+  createEffect(
+    () => [pageMenu(), menuPage()] as const,
+    ([menu, page]) => {
+      if (menu !== null && page === null) setPageMenu(null);
+    },
+  );
 
   function pageRow(page: PageSummary) {
     return (
@@ -492,7 +604,19 @@ export default function BoardLibrary(props: BoardLibraryProps) {
           class="board-library__row"
           type="button"
           aria-label={t("boards.library.page", { name: page.title })}
+          aria-keyshortcuts="ContextMenu Shift+F10"
           onClick={(event) => pageOverlay.open(page.id, event.currentTarget)}
+          onContextMenu={(event) => {
+            const root = event.currentTarget;
+            if (shouldYieldToNativeContextMenu(event)) return;
+            event.preventDefault();
+            openPageMenu(page, root, { x: event.clientX, y: event.clientY });
+          }}
+          onKeyDown={(event) => {
+            if (!isContextMenuKey(event)) return;
+            event.preventDefault();
+            openPageMenu(page, event.currentTarget, null);
+          }}
         >
           <span class="board-library__row-icon" aria-hidden="true">
             <Icon name="presentation" size="sm" />
@@ -516,6 +640,31 @@ export default function BoardLibrary(props: BoardLibraryProps) {
   }
 
   function fileRow(file: FileSummary) {
+    const fileMenu = (): FileCardMenuExtras => {
+      const pinned = isPinned("file", file.id);
+      const canRemove = canDeleteBoardFile(props.board, props.account, file);
+      return {
+        pin: {
+          label: t(pinned ? "boards.library.unpin" : "boards.library.pin", { name: file.name }),
+          onToggle: () => {
+            const focused = document.activeElement;
+            void togglePin(
+              "file",
+              file.id,
+              file.name,
+              focused instanceof HTMLElement ? focused : undefined,
+            );
+          },
+        },
+        remove: canRemove
+          ? {
+              label: t("boards.library.remove"),
+              disabled: deletingFile() !== null,
+              onSelect: () => setConfirmFile(file),
+            }
+          : undefined,
+      };
+    };
     return (
       <div
         class={`board-library__file${props.focusFile === file.id ? " is-focused" : ""}${
@@ -524,7 +673,7 @@ export default function BoardLibrary(props: BoardLibraryProps) {
         data-file={file.id}
       >
         <div class="board-library__file-main">
-          <FileCard id={file.id} file={file} variant="row" />
+          <FileCard id={file.id} file={file} variant="row" menu={fileMenu()} />
         </div>
         <div class="board-library__file-actions">
           {pinButton("file", file.id, file.name)}
@@ -542,7 +691,9 @@ export default function BoardLibrary(props: BoardLibraryProps) {
                 setArmedFile(file.id);
               }}
               onCancel={() => setArmedFile((current) => (current === file.id ? null : current))}
-              onConfirm={() => removeFile(file)}
+              onConfirm={async () => {
+                await removeFile(file);
+              }}
             />
           </Show>
         </div>
@@ -552,6 +703,7 @@ export default function BoardLibrary(props: BoardLibraryProps) {
 
   return (
     <section
+      ref={root}
       class={`board-library${dragging() && writable() ? " is-dragging" : ""}`}
       aria-label={t("boards.library")}
       onDragEnter={onDragEnter}
@@ -778,6 +930,51 @@ export default function BoardLibrary(props: BoardLibraryProps) {
             publicPagesEnabled={props.publicPagesEnabled}
             pageEvents={props.pageEvents}
             onClose={pageOverlay.close}
+          />
+        )}
+      </Show>
+      <MenuPanel
+        anchor={pageMenu()?.anchor}
+        point={pageMenu()?.point ?? null}
+        open={pageMenu() !== null && menuPage() !== null}
+        label={t("notify.rowMenu", { name: menuPage()?.title ?? "" })}
+        onClose={() => setPageMenu(null)}
+        align="start"
+        minWidth={200}
+        maxWidth={280}
+      >
+        <For each={menuActions()}>
+          {(action) => (
+            <>
+              <Show when={action.separatorBefore === true}>
+                <MenuSeparator />
+              </Show>
+              <MenuItem
+                label={action.label}
+                icon={action.icon}
+                danger={action.danger}
+                disabled={action.disabled}
+                data-row-menu-action={action.id}
+                onSelect={action.onSelect}
+              />
+            </>
+          )}
+        </For>
+      </MenuPanel>
+      <Show when={confirmFile()}>
+        {(file) => (
+          <ConfirmDialog
+            title={t("boards.library.removeFile", { name: file().name })}
+            message={t("boards.library.removeConfirm", { name: file().name })}
+            confirmLabel={t("boards.library.remove")}
+            cancelLabel={t("common.cancel")}
+            tone="danger"
+            busy={deletingFile() === file().id}
+            onCancel={() => {
+              if (deletingFile() !== null) return;
+              setConfirmFile(null);
+            }}
+            onConfirm={() => void confirmRemove()}
           />
         )}
       </Show>

@@ -37,6 +37,7 @@ import { botDisplayName, computerCanControl } from "@/shared/lib/computers";
 import { type TaskSourceKind, taskExecutor } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { dateTimeLabel } from "@/shared/lib/format";
+import { createCopyFeedback } from "@/shared/lib/interaction";
 import type { ActionTarget } from "@/shared/lib/navigation";
 import { compareSeq, sameJson } from "@/shared/lib/primitives";
 import { type CredentialSubmission, submitCredentialAnswer } from "@/shared/lib/vault";
@@ -45,6 +46,7 @@ import Button from "@/shared/ui/Button";
 import { CardPlaceholder } from "@/shared/ui/CardPlaceholder";
 import EmptyState from "@/shared/ui/EmptyState";
 import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import Markdown from "@/shared/ui/Markdown";
 import { LoadingState } from "@/shared/ui/Spinner";
 import {
@@ -63,6 +65,53 @@ import { PageCard, pageCardReference } from "@/widgets/page-viewer";
 import { VIEW_CARD_KIND, ViewCard } from "@/widgets/view-card";
 import { boardCommandError } from "../model/errors";
 import { mergeTaskApprovals, withApprovalDecision } from "../model/taskDialogData";
+import "./TaskThread.css";
+
+// The Task discussion's only added affordance: a light copy control for one
+// Message's text. It is not a context menu and never changes the Thread's
+// structure, Cards, or Files.
+function TaskMessageCopy(props: { text: string }) {
+  const feedback = createCopyFeedback();
+  const label = () => {
+    switch (feedback.state()) {
+      case "copied":
+        return t("chat.message.copied");
+      case "failed":
+        return t("chat.message.copyFailed");
+      default:
+        return t("chat.message.copy");
+    }
+  };
+  const icon = (): "copy" | "check" | "alert" => {
+    switch (feedback.state()) {
+      case "copied":
+        return "check";
+      case "failed":
+        return "alert";
+      default:
+        return "copy";
+    }
+  };
+  return (
+    <>
+      <IconButton
+        class="task-dialog__message-copy"
+        icon={icon()}
+        size="sm"
+        label={label()}
+        data-state={feedback.state()}
+        onClick={() => void feedback.copy(props.text)}
+      />
+      <span class="sr-only" role="status" aria-live="polite">
+        {feedback.state() === "copied"
+          ? t("chat.message.copied")
+          : feedback.state() === "failed"
+            ? t("chat.message.copyFailed")
+            : ""}
+      </span>
+    </>
+  );
+}
 
 export interface TaskThreadProps {
   kind: TaskSourceKind;
@@ -1283,6 +1332,9 @@ export default function TaskThread(props: TaskThreadProps) {
                         <header class="task-dialog__message-head">
                           <span class="task-dialog__author">{authorName(message)}</span>
                           <span class="task-dialog__time">{dateTimeLabel(message.at)}</span>
+                          <Show when={message.text.trim() !== ""}>
+                            <TaskMessageCopy text={message.text} />
+                          </Show>
                         </header>
                         <Show
                           when={message.author.kind === "bot"}

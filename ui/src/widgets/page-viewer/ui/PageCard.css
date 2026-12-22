@@ -1,0 +1,11 @@
+@layer pages {
+  /* A refused HTML export says so under the Card, in the same quiet line the
+     File cards use; the Card itself stays the one control. */
+  .page-card__notice {
+    margin: 0;
+    padding: 0 var(--sp-3) var(--sp-2);
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+}

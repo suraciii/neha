@@ -363,12 +363,13 @@ describe("App Tasks and Boards", () => {
     });
     await waitFor(() => expect(view.container.querySelector(".task-card")).toBeTruthy());
     expect(view.container.querySelector(".task-card__actions")).toBeNull();
-    // The turn's bar exists, but a read-only reader gets no Task action in it.
+    // The turn's bar exists, but a read-only reader gets no Task action in it;
+    // the light copy control is not a Task action.
     const turnActions = element(view, '[data-message="m2"] .chat__turn-actions');
     const reply = turnActions.querySelector<HTMLButtonElement>(".chat__reply");
     expect(reply?.textContent).toBe("");
     expect(reply?.getAttribute("aria-label")).toMatch(/^Reply to /);
-    expect(turnActions.querySelector("button:not(.chat__reply)")).toBeNull();
+    expect(turnActions.querySelector("button:not(.chat__reply, .chat__turn-copy)")).toBeNull();
   });
 
   it("lists every readable Task in All Tasks and opens its Task card without changing the Group", async () => {

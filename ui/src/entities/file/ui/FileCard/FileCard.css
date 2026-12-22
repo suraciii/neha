@@ -136,6 +136,34 @@
     object-fit: cover;
   }
 
+  /* A Library row's name is its own preview trigger: the whole name block
+     opens the lightbox or the PDF reader, while the thumbnail keeps its own
+     button beside it and the download or open/save controls stay last. */
+  .file-card-row__open {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    padding: var(--sp-1) 0;
+    border: 0;
+    border-radius: var(--r-md);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: zoom-in;
+  }
+
+  .file-card-row__open:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  .file-card-row__hint {
+    flex: none;
+    color: var(--ink-4);
+  }
+
   .file-card-row__text {
     display: flex;
     flex-direction: column;

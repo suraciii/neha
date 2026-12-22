@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
+import type { JSX } from "@solidjs/web";
 import { createSignal, flush, onCleanup } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileSummary } from "@/shared/api";
@@ -598,5 +599,274 @@ describe("FileCard document rows", () => {
     await waitFor(() => expect(shell.saveSpaceFileAs).toHaveBeenCalledWith("d3", "tool.sh"));
     // Dismissing the save dialog changes nothing and leaves no failure note.
     await waitFor(() => expect(view.container.querySelector('[role="status"]')).toBeNull());
+  });
+});
+
+describe("FileCard context menus", () => {
+  afterEach(() => {
+    cleanup();
+    forgetShortcutLayers();
+    Reflect.deleteProperty(window, "nehaDesktop");
+    document.body.replaceChildren();
+    window.getSelection()?.removeAllRanges();
+    vi.restoreAllMocks();
+  });
+
+  function desktopShell(answers: { open?: unknown; save?: unknown } = {}) {
+    const shell = {
+      openSpaces: () => {},
+      openSpaceFile: vi.fn(async () => answers.open ?? { ok: true }),
+      saveSpaceFileAs: vi.fn(async () => answers.save ?? { ok: true }),
+    };
+    Object.defineProperty(window, "nehaDesktop", { configurable: true, value: shell });
+    return shell;
+  }
+
+  function renderFile(node: () => JSX.Element) {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const press = shortcutFor(event);
+      if (press?.id !== "escape" || event.defaultPrevented) return;
+      if (closeShortcutLayer()) event.preventDefault();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return render(() => {
+      onCleanup(() => document.removeEventListener("keydown", onKeyDown));
+      return node();
+    });
+  }
+
+  function rightClick(target: Element, init: MouseEventInit = {}): MouseEvent {
+    const event = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      button: 2,
+      clientX: 40,
+      clientY: 30,
+      ...init,
+    });
+    target.dispatchEvent(event);
+    return event;
+  }
+
+  function menuActions(): string[] {
+    return [...document.querySelectorAll<HTMLElement>("[data-file-menu-action]")].map(
+      (item) => item.dataset.fileMenuAction ?? "",
+    );
+  }
+
+  function menuItem(id: string): HTMLButtonElement {
+    const item = document.querySelector<HTMLButtonElement>(`[data-file-menu-action="${id}"]`);
+    if (!item) throw new Error(`no menu item ${id}`);
+    return item;
+  }
+
+  async function openMenu(target: Element): Promise<void> {
+    flush(() => rightClick(target));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+  }
+
+  const pdf = () => fileOf({ id: "f1", name: "report.pdf", media_type: "application/pdf" });
+  const zip = () => fileOf({ id: "f1", name: "bundle.zip", media_type: "application/zip" });
+
+  it("shapes the menu from the File's kind and the platform", async () => {
+    const browser = renderFile(() => <FileCard id="f1" file={pdf()} variant="row" />);
+    await openMenu(element(browser.container, ".file-card-row__open"));
+    expect(menuActions()).toEqual(["preview", "download"]);
+    expect(document.querySelector('[role="menu"]')?.textContent).toContain("View PDF report.pdf");
+    expect(document.querySelector('[role="menu"]')?.textContent).toContain("Download");
+    cleanup();
+    forgetShortcutLayers();
+
+    const documentRow = renderFile(() => <FileCard id="f1" file={pdf()} variant="document-row" />);
+    await openMenu(element(documentRow.container, ".file-card-doc__name"));
+    expect(menuActions()).toEqual(["preview", "download"]);
+    cleanup();
+    forgetShortcutLayers();
+
+    desktopShell();
+    const row = renderFile(() => <FileCard id="f1" file={pdf()} variant="row" />);
+    await openMenu(element(row.container, ".file-card-row__open"));
+    expect(menuActions()).toEqual(["preview", "open", "save"]);
+    expect(document.querySelector('[role="menu"]')?.textContent).toContain("Save as…");
+    cleanup();
+    forgetShortcutLayers();
+
+    const imageCard = renderFile(() => <FileCard id="f1" file={image()} />);
+    await openMenu(element(imageCard.container, ".file-card__preview"));
+    expect(menuActions()).toEqual(["preview", "open", "save"]);
+    cleanup();
+    forgetShortcutLayers();
+
+    const other = renderFile(() => <FileCard id="f1" file={zip()} />);
+    await openMenu(element(other.container, ".file-card__actions button"));
+    expect(menuActions()).toEqual(["open", "save"]);
+    cleanup();
+    forgetShortcutLayers();
+
+    // A hosting surface's own actions follow the File's, with Remove last and
+    // set apart from the quiet actions above it.
+    const actions = { locate: vi.fn(), pin: vi.fn(), remove: vi.fn() };
+    const board = renderFile(() => (
+      <FileCard
+        id="f1"
+        file={pdf()}
+        variant="row"
+        menu={{
+          locate: { label: "Show report.pdf in conversation", onSelect: actions.locate },
+          pin: { label: "Pin report.pdf", onToggle: actions.pin },
+          remove: { label: "Remove", onSelect: actions.remove },
+        }}
+      />
+    ));
+    await openMenu(element(board.container, ".file-card-row__open"));
+    expect(menuActions()).toEqual(["preview", "open", "save", "locate", "pin", "remove"]);
+    expect(menuItem("remove").classList.contains("action-menu__item--danger")).toBe(true);
+    expect(menuItem("remove").previousElementSibling?.tagName).toBe("HR");
+    flush(() => fireEvent.click(menuItem("pin")));
+    expect(actions.pin).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the browser's own menu on an image or a single-action File", () => {
+    const imageCard = renderFile(() => <FileCard id="f1" file={image()} />);
+    const imageCardEvent = rightClick(element(imageCard.container, ".file-card--preview"));
+    expect(imageCardEvent.defaultPrevented).toBe(false);
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    cleanup();
+
+    const imageRow = renderFile(() => <FileCard id="f1" file={image()} variant="row" />);
+    const imageRowEvent = rightClick(element(imageRow.container, ".file-card-row__preview"));
+    expect(imageRowEvent.defaultPrevented).toBe(false);
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    cleanup();
+
+    const zipCard = renderFile(() => <FileCard id="f1" file={zip()} />);
+    const zipCardEvent = rightClick(element(zipCard.container, ".file-card"));
+    expect(zipCardEvent.defaultPrevented).toBe(false);
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    cleanup();
+
+    const zipRow = renderFile(() => <FileCard id="f1" file={zip()} variant="row" />);
+    const zipRowEvent = rightClick(element(zipRow.container, ".file-card-row__name"));
+    expect(zipRowEvent.defaultPrevented).toBe(false);
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+  });
+
+  it("previews a PDF row and an image row from the name, and returns focus", async () => {
+    const view = renderFile(() => <FileCard id="f1" file={pdf()} variant="row" />);
+    const open = element<HTMLButtonElement>(view.container, ".file-card-row__open");
+    expect(open.getAttribute("aria-label")).toBe("View PDF report.pdf");
+    flush(() => fireEvent.click(open, { detail: 1 }));
+    const dialog = await waitFor(() => screen.getByRole("dialog"));
+    expect(element<HTMLIFrameElement>(dialog, "iframe").getAttribute("src")).toBe(
+      "/api/files/f1?inline=1",
+    );
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() => expect(document.activeElement).toBe(open));
+    cleanup();
+    forgetShortcutLayers();
+
+    const imageRow = renderFile(() => <FileCard id="f1" file={image()} variant="row" />);
+    const named = element<HTMLButtonElement>(imageRow.container, ".file-card-row__open--named");
+    expect(named.getAttribute("aria-label")).toBe("View image photo.png");
+    flush(() => fireEvent.click(named, { detail: 1 }));
+    await waitFor(() => expect(document.querySelector(".file-lightbox__image")).toBeTruthy());
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() => expect(document.activeElement).toBe(named));
+  });
+
+  it("runs preview, open, save, and download through the visible controls' handlers", async () => {
+    const shell = desktopShell();
+    const view = renderFile(() => <FileCard id="f1" file={pdf()} />);
+    const trigger = element<HTMLButtonElement>(view.container, ".file-card__open");
+    await openMenu(trigger);
+    flush(() => fireEvent.click(menuItem("preview")));
+    const dialog = await waitFor(() => screen.getByRole("dialog"));
+    expect(element<HTMLIFrameElement>(dialog, "iframe").getAttribute("src")).toBe(
+      "/api/files/f1?inline=1",
+    );
+    flush(() => fireEvent.click(element<HTMLButtonElement>(dialog, ".dialog__close")));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    await openMenu(trigger);
+    flush(() => fireEvent.click(menuItem("open")));
+    await waitFor(() => expect(shell.openSpaceFile).toHaveBeenCalledWith("f1", "report.pdf"));
+    await waitFor(() =>
+      expect(
+        (view.getByRole("button", { name: "Open report.pdf" }) as HTMLButtonElement).disabled,
+      ).toBe(false),
+    );
+    await openMenu(trigger);
+    flush(() => fireEvent.click(menuItem("save")));
+    await waitFor(() => expect(shell.saveSpaceFileAs).toHaveBeenCalledWith("f1", "report.pdf"));
+    cleanup();
+    forgetShortcutLayers();
+    Reflect.deleteProperty(window, "nehaDesktop");
+
+    // A browser's menu download hands the browser the same route the visible
+    // link names, which stays the card's one download control.
+    const saved: Array<{ href: string; name: string }> = [];
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      saved.push({ href: this.href, name: this.download });
+    });
+    const browser = renderFile(() => <FileCard id="f1" file={pdf()} />);
+    await openMenu(element<HTMLButtonElement>(browser.container, ".file-card__open"));
+    flush(() => fireEvent.click(menuItem("download")));
+    expect(saved).toHaveLength(1);
+    expect(new URL(saved[0]?.href ?? "").pathname).toBe("/api/files/f1");
+    expect(saved[0]?.name).toBe("report.pdf");
+    expect(browser.container.querySelectorAll("a[download]")).toHaveLength(1);
+  });
+
+  it("opens from the keyboard, returns focus on Escape, and yields over a selection or a link", async () => {
+    desktopShell();
+    const view = renderFile(() => <FileCard id="f1" file={pdf()} />);
+    const trigger = element<HTMLButtonElement>(view.container, ".file-card__open");
+    flush(() => trigger.focus());
+    flush(() => fireEvent.keyDown(trigger, { key: "F10", shiftKey: true }));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    expect(document.activeElement?.textContent?.trim()).toBe("View PDF report.pdf");
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    cleanup();
+    forgetShortcutLayers();
+    Reflect.deleteProperty(window, "nehaDesktop");
+
+    // Text selected in a row hands the menu back to the browser, even when
+    // the row has enough actions for its own menu.
+    const selected = renderFile(() => (
+      <FileCard
+        id="f1"
+        file={pdf()}
+        variant="row"
+        menu={{ pin: { label: "Pin report.pdf", onToggle: vi.fn() } }}
+      />
+    ));
+    const name = element<HTMLElement>(selected.container, ".file-card-row__name");
+    const range = document.createRange();
+    range.selectNodeContents(name);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const selectionEvent = rightClick(name);
+    expect(selectionEvent.defaultPrevented).toBe(false);
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    selection.removeAllRanges();
+    cleanup();
+
+    // A download link inside the row keeps the browser's link menu.
+    const linked = renderFile(() => (
+      <FileCard
+        id="f1"
+        file={zip()}
+        variant="row"
+        menu={{ pin: { label: "Pin bundle.zip", onToggle: vi.fn() } }}
+      />
+    ));
+    const linkEvent = rightClick(element(linked.container, "a[download]"));
+    expect(linkEvent.defaultPrevented).toBe(false);
+    expect(document.querySelector('[role="menu"]')).toBeNull();
   });
 });

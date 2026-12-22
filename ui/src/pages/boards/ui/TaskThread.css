@@ -1,0 +1,37 @@
+@layer pages {
+  /* The Task discussion's copy control appears on hover or keyboard focus; a
+     touch screen keeps it visible beside the author and time. It is an
+     ordinary button, so the Message stays free of any custom context menu. */
+  .task-dialog__message-copy {
+    flex: none;
+    align-self: center;
+    margin-inline-start: auto;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--dur-fast) var(--ease-soft);
+  }
+
+  .task-dialog__message:hover .task-dialog__message-copy,
+  .task-dialog__message:focus-within .task-dialog__message-copy,
+  .task-dialog__message-copy:focus-visible,
+  .task-dialog__message-copy[data-state="copied"],
+  .task-dialog__message-copy[data-state="failed"] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .task-dialog__message-copy[data-state="copied"] {
+    color: var(--success);
+  }
+
+  .task-dialog__message-copy[data-state="failed"] {
+    color: var(--danger);
+  }
+
+  @media (hover: none) {
+    .task-dialog__message-copy {
+      opacity: 1;
+      pointer-events: auto;
+    }
+  }
+}

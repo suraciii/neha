@@ -1,24 +1,12 @@
 import { createEffect, createSignal, Show } from "solid-js";
-import {
-  openSpaceFileInDesktop,
-  saveSpaceFileAsInDesktop,
-  spacePageBridge,
-} from "@/shared/desktop";
+import { openSpaceFileInDesktop, saveSpaceFileAsInDesktop } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
+import { desktopFiles } from "../../model/fileMenu";
 import "./PdfPreview.css";
-
-// Whether this window's desktop shell opens and saves Space files itself. A
-// browser keeps its download link in the footer.
-function desktopFiles(): boolean {
-  const bridge = spacePageBridge();
-  return (
-    typeof bridge?.openSpaceFile === "function" && typeof bridge?.saveSpaceFileAs === "function"
-  );
-}
 
 // The isolated PDF reader: the browser paints the File's inline response with
 // the Space's own sandbox CSP, so an untrusted document never shares this
