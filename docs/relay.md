@@ -359,16 +359,31 @@ The relay speaks iroh relay protocol v3 only and supports three access modes:
   gives the new peer a 30-day grant from the same signing key. The relay binds
   each credential nonce to the first endpoint, so the same endpoint may
   reconnect until expiry while another endpoint is refused. This is the
-  recommended mode for a Local Space that does not share a static token.
+  recommended mode for a self-hosted direct relay.
+
+A 30-day grant renews online. A Space that runs with a relay and no static
+token issues a new 30-day grant ten days before its own grant expires and
+switches to it in place, without a restart or an interruption of open streams.
+A paired CLI, desktop app, Local Computer, or Android device does the same
+when fewer than ten days remain on its saved grant: it asks the Space over
+its direct connection, saves the new grant, and switches to it in place. The
+relay needs no change for this; it admits the new grant by the same signature
+and binds its nonce to the same endpoint. A failed renewal leaves the current
+connection alone; the device tries again the next time it connects. A `token`
+relay has no grant to renew: its static token is not renewed and stays the
+same until you replace it.
 
 Serve TLS from `[tls]` (`cert_path`/`key_path`, with the full chain in the
 certificate file) and advertise `https://` origins in `relay_urls`. A private
 CA is pinned by the Space with `--direct-ca-sha256 <64-hex>` (SHA-256 of the CA
 certificate as the last certificate in the chain) and the matching client
-target remembers the pin. QUIC address discovery uses UDP 443 by default;
-either grant `CAP_NET_BIND_SERVICE`, bind an unprivileged port with
-`quic_bind_addr`, or leave it off. The relay only relays packets and never
-claims a Space identity; keep its host key and access list private.
+target remembers the pin. In the desktop app, the same origin and fingerprint
+go under **Relay for access away from home (Optional)**;
+[Direct access](remote-access.md#direct-access) covers the steps.
+QUIC address discovery uses UDP 443 by default; either grant
+`CAP_NET_BIND_SERVICE`, bind an unprivileged port with `quic_bind_addr`, or
+leave it off. The relay only relays packets and never claims a Space identity;
+keep its host key and access list private.
 
 Do not prefill an official relay: Neha ships no default direct relay, and
 every deployment names the self-hosted origin it trusts.

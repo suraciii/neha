@@ -19,6 +19,21 @@ use neha_record::store::{P2pPeer, P2pPeerKind};
 /// still cannot leave a revoked Session or Computer on the P2P transport.
 static REVOKED_SESSIONS: OnceLock<Mutex<HashSet<Id>>> = OnceLock::new();
 static REVOKED_COMPUTERS: OnceLock<Mutex<HashSet<Id>>> = OnceLock::new();
+/// Wakes the deployment's transport runtime whenever the active-peer set may
+/// have changed, so it refreshes its admission mirror on the event instead of
+/// polling the database.
+static DIRECT_PEERS_NOTIFY: OnceLock<tokio::sync::Notify> = OnceLock::new();
+
+/// The notification the deployment's direct-access runtime waits on between
+/// admission refreshes.
+///
+/// Every pairing, revocation ledger update, and owner-wide stamp calls
+/// `notify_one()` here; the transport runtime re-reads the active peers when
+/// it wakes and still falls back to a slow periodic refresh.
+#[must_use]
+pub fn direct_peers_notify() -> &'static tokio::sync::Notify {
+    DIRECT_PEERS_NOTIFY.get_or_init(tokio::sync::Notify::new)
+}
 
 fn revoked_sessions() -> &'static Mutex<HashSet<Id>> {
     REVOKED_SESSIONS.get_or_init(|| Mutex::new(HashSet::new()))
@@ -30,15 +45,32 @@ fn revoked_computers() -> &'static Mutex<HashSet<Id>> {
 
 /// Records that one Session's transport authority is withdrawn.
 pub(crate) fn note_revoked_session(session: Id) {
-    if let Ok(mut sessions) = revoked_sessions().lock() {
-        sessions.insert(session);
+    let recorded = match revoked_sessions().lock() {
+        Ok(mut sessions) => {
+            sessions.insert(session);
+            true
+        }
+        Err(_) => false,
+    };
+    // The notification is raised outside the ledger lock: a woken refresh
+    // reads this ledger, and a refresh already holding it must not be made
+    // to wait on a notifier the waker still holds.
+    if recorded {
+        direct_peers_notify().notify_one();
     }
 }
 
 /// Records that one Computer's transport authority is withdrawn.
 pub(crate) fn note_revoked_computer(computer: Id) {
-    if let Ok(mut computers) = revoked_computers().lock() {
-        computers.insert(computer);
+    let recorded = match revoked_computers().lock() {
+        Ok(mut computers) => {
+            computers.insert(computer);
+            true
+        }
+        Err(_) => false,
+    };
+    if recorded {
+        direct_peers_notify().notify_one();
     }
 }
 
@@ -99,6 +131,44 @@ impl SpaceServer {
             .collect())
     }
 
+    /// Returns the Computer a Remote Local Computer's machine credential
+    /// authenticates, for the direct-access routes it reaches.
+    ///
+    /// The answer is the same the Computer channel handshake gives: the
+    /// credential must be finalized, the Computer recorded, and its Owner
+    /// still an active Member. `None` for any credential that fails one of
+    /// these, so a caller answers one indistinguishable refusal.
+    pub async fn direct_authenticate_computer(
+        &self,
+        credential: &str,
+    ) -> Result<Option<Id>, ApiError> {
+        let computer = self
+            .identity
+            .authenticate_computer(credential)
+            .await
+            .map_err(identity_error)?;
+        let Some(computer) = computer else {
+            return Ok(None);
+        };
+        if !super::pairing::computer_is_recorded(self, computer)? {
+            return Ok(None);
+        }
+        let owner = self
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?
+            .computers
+            .get(&computer)
+            .map(|view| view.owner);
+        let Some(owner) = owner else {
+            return Ok(None);
+        };
+        if !self.delegated_member_active(owner).await? {
+            return Ok(None);
+        }
+        Ok(Some(computer))
+    }
+
     /// Records a paired Client device and binds it to the Session it received.
     ///
     /// The caller has already verified the one-time connect code and minted
@@ -134,7 +204,9 @@ impl SpaceServer {
                 revoked_at: None,
             })
             .await
-            .map_err(store_error)
+            .map_err(store_error)?;
+        direct_peers_notify().notify_one();
+        Ok(())
     }
 
     /// Records one Remote Local Computer paired over the direct transport.
@@ -240,6 +312,7 @@ impl SpaceServer {
             })
             .await
             .map_err(store_error)?;
+        direct_peers_notify().notify_one();
         Ok(computer)
     }
 
@@ -345,5 +418,26 @@ mod tests {
 
         note_revoked_computer(computer);
         assert!(peer_is_withdrawn(&remote));
+    }
+
+    /// Every ledger stamp wakes the transport runtime, and interest that was
+    /// registered before the stamp is not lost.
+    #[tokio::test]
+    async fn a_revocation_stamp_wakes_the_transport_runtime() {
+        let notify = direct_peers_notify();
+        // The waiter registers first, exactly as the refresh loop does
+        // before it reads the peers.
+        let waiting = notify.notified();
+        tokio::pin!(waiting);
+        note_revoked_computer(Id::new());
+        tokio::time::timeout(std::time::Duration::from_millis(200), &mut waiting)
+            .await
+            .expect("the stamp wakes a registered waiter");
+
+        // A stamp that lands before the waiter registers is still consumed.
+        note_revoked_session(Id::new());
+        let late = notify.notified();
+        tokio::pin!(late);
+        assert!(late.as_mut().enable(), "the earlier stamp is still pending");
     }
 }

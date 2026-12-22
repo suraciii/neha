@@ -7,7 +7,7 @@ const { test } = require("node:test");
 const vm = require("node:vm");
 
 const { CHANNELS } = require("../src/ipc-channels");
-const { emptyModel, withLocal, withRemoteAccess } = require("../src/selection");
+const { emptyModel, emptyRemoteAccess, withLocal, withRemoteAccess } = require("../src/selection");
 const { fakePid, flush, loadMain: loadMainHarness } = require("./support/main-harness");
 
 // Synthetic Space pids used by the fake children below. The harness keeps a
@@ -1187,7 +1187,16 @@ test("Connect phone reports refusals and open failures instead of swallowing the
     main.context,
   );
 
-  setModel(main, withLocal(emptyModel(), { localComputer: false }));
+  // Direct access is on by default, so Remote Access off alone still pairs
+  // (the next test); with both off there is nothing a phone could reach.
+  setModel(
+    main,
+    withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), {
+      ...emptyRemoteAccess(),
+      enabled: false,
+      direct: false,
+    }),
+  );
   assert.deepEqual(
     JSON.parse(JSON.stringify(await vm.runInContext("connectPhoneFromMenu()", main.context))),
     { ok: false, message: "Remote Access is off." },
@@ -1239,6 +1248,45 @@ test("Connect phone reports refusals and open failures instead of swallowing the
     JSON.parse(JSON.stringify(await vm.runInContext("connectPhoneFromMenu()", main.context))),
     { ok: true },
   );
+});
+
+test("Connect phone opens the pairing view on a pure direct Space with Remote Access off", async (t) => {
+  const main = loadMain(t);
+  const opened = [];
+  main.context.__opened = opened;
+  vm.runInContext(
+    `
+      showMainWindow = () => {};
+      showLauncher = async () => { __opened.push(["launcher"]); };
+      showLocalStartFailure = () => {};
+      showSpace = async (...args) => { __opened.push(["space", ...args]); };
+    `,
+    main.context,
+  );
+
+  // Direct access alone pairs a device over the encrypted tunnel, so no web
+  // relay has to be on or reachable for the action to open the Account view.
+  setModel(
+    main,
+    withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), {
+      ...emptyRemoteAccess(),
+      enabled: false,
+      directRelayUrl: "https://relay.example.com",
+      directCaSha256: "ab".repeat(32),
+    }),
+  );
+  const status = JSON.parse(JSON.stringify(vm.runInContext("remoteAccessStatus()", main.context)));
+  assert.equal(status.enabled, false);
+  assert.equal(status.relayStatus, null);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(await vm.runInContext("connectPhoneFromMenu()", main.context))),
+    { ok: true },
+  );
+  // A Local Space that is not open yet loads with the fragment the web client
+  // reads at mount; no relay state is consulted and the launcher stays shut.
+  assert.deepEqual(JSON.parse(JSON.stringify(opened)), [
+    ["space", "local", null, false, { fragment: "connect-phone" }],
+  ]);
 });
 
 test("relay state transitions automatically refresh the menu and tray, block failed probes, and allow re-checking", async (t) => {

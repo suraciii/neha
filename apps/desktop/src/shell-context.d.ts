@@ -95,6 +95,8 @@ export interface RemoteAccessView {
   direct?: boolean;
   /** Optional self-hosted relay origin for direct access. */
   directRelayUrl?: string;
+  /** Optional fingerprint pinning the direct relay's certificate; meaningful only with `directRelayUrl`. */
+  directCaSha256?: string;
   localOrigin: string | null;
   running: boolean;
   quitOnClose: boolean;

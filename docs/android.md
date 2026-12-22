@@ -55,11 +55,12 @@ camera access is refused, type the address instead; manual entry keeps working.
 
 ## Connect directly to a computer
 
-On the computer, open **Remote access** and turn on **Direct encrypted access**.
-Choose **Connect a device** and scan the displayed code with Neha on your phone.
-The app asks for confirmation before it pairs. A code that begins with
-`neha-connect/1:` connects over the local network without a public address or a
-server you have to run.
+On the computer, open **Remote access settings…** in the desktop app, keep
+**Direct access** on, and choose **Connect a device** while the Local Space is
+running. Scan the displayed code with Neha on your phone. The app asks for
+confirmation before it pairs. A code that begins with `neha-connect/1:`
+connects over the local network without a public address or a server you have
+to run.
 
 When the computer also has a web address, its code can be a mixed link such as
 `https://home.example.com/connect?pair=…#p2p=…`. Neha reads the fragment and uses
@@ -67,9 +68,13 @@ the direct connection; a phone browser ignores the fragment and opens the web
 connection page. The address form accepts the same mixed link when you paste it.
 Android uses the relay credential carried in the connect code (`signed_ticket`
 relays carry a short-lived bootstrap ticket, and a completed pair receives a
-30-day grant). This version has no relay-token field and does not join a
-static-`token` relay; use a `signed_ticket` relay for direct access away from
-home.
+30-day grant). The app renews that grant online: when fewer than ten days
+remain on the saved grant, it asks the computer over its direct connection,
+saves a new 30-day grant, and switches to it in place. A failed renewal does
+not interrupt the open Space; the app tries again the next time it connects.
+This version has no relay-token field and does not join a static-`token`
+relay, which has no grant to renew; use a `signed_ticket` relay for direct
+access away from home.
 
 A direct Space is saved under its own name and reconnects when you open it. The
 Space page still runs in the plain, bridge-free WebView: it never receives the

@@ -20,7 +20,7 @@ const LOCAL_KEY = "local";
  * use, so switching back does not lose the last usable address.
  *
  * @typedef {"relay" | "proxy"} RemoteAccessMode
- * @typedef {{ enabled: boolean, mode: RemoteAccessMode, relayUrl: string, externalOrigin: string, port: number, preventSleep: boolean, trustedProxies: string, direct: boolean, directRelayUrl: string }} RemoteAccessConfig
+ * @typedef {{ enabled: boolean, mode: RemoteAccessMode, relayUrl: string, externalOrigin: string, port: number, preventSleep: boolean, trustedProxies: string, direct: boolean, directRelayUrl: string, directCaSha256: string }} RemoteAccessConfig
  * @typedef {{ version: 1, peerOrigin: string, stateFile: string, cookieName?: string | null, spaceId?: string, spaceAddress?: string, spaceName?: string }} DirectEntry
  * @typedef {{ url: string, label?: string, name?: string, addressMode?: "single_origin" | "subdomain", rootOrigin?: string, catalog?: boolean, localComputer?: boolean, direct?: DirectEntry }} RemoteEntry
  * @typedef {{ localComputer?: boolean }} LocalEntry
@@ -47,6 +47,7 @@ const REMOTE_ACCESS_DEFAULTS = Object.freeze({
   trustedProxies: "127.0.0.1,::1",
   direct: true,
   directRelayUrl: "",
+  directCaSha256: "",
 });
 /** The smallest and largest fixed port Remote Access may listen on. */
 const REMOTE_ACCESS_PORT_MIN = 1024;
@@ -59,6 +60,8 @@ const MAX_PROXIES = 64;
 const HOSTNAME_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
 /** A decimal prefix length without a sign or leading zero. */
 const PREFIX_LENGTH = /^(?:0|[1-9][0-9]*)$/;
+/** A certificate fingerprint: 64 hexadecimal digits, in either case. */
+const DIRECT_CA_SHA256 = /^[0-9a-fA-F]{64}$/;
 
 /**
  * Whether one trusted-proxy entry is an IP address, an address with a prefix,
@@ -267,6 +270,28 @@ function normalizeDirectRelayUrl(value) {
 }
 
 /**
+ * Canonicalizes the fingerprint that pins a direct relay's certificate.
+ *
+ * The value is the SHA-256 digest of the certificate authority a self-hosted
+ * relay uses instead of a public one. A reader may paste it in either case,
+ * so it is compared without regard to case and saved in lower case. The
+ * fingerprint is public data, never a secret, so it may travel on the
+ * command line beside the relay address it belongs to.
+ *
+ * @param {unknown} value
+ * @returns {string}
+ */
+function normalizeDirectCaSha256(value) {
+  const text = String(value).trim();
+  if (!DIRECT_CA_SHA256.test(text)) {
+    throw new Error(
+      "enter the relay certificate fingerprint as 64 hexadecimal digits, or leave it empty",
+    );
+  }
+  return text.toLowerCase();
+}
+
+/**
  * A saved Remote Access record with every field present and usable.
  *
  * @returns {RemoteAccessConfig}
@@ -329,6 +354,22 @@ function readRemoteAccess(value) {
       // uses LAN and Tailscale hints only, which still work.
     }
   }
+  // A fingerprint pins one relay's certificate, so it means nothing without
+  // a relay address. A hand-edited fingerprint that is not 64 hexadecimal
+  // digits stays empty; direct access then trusts the relay's public
+  // certificate authority, which still works.
+  let directCaSha256 = "";
+  if (
+    directRelayUrl !== "" &&
+    typeof saved.directCaSha256 === "string" &&
+    saved.directCaSha256.trim() !== ""
+  ) {
+    try {
+      directCaSha256 = normalizeDirectCaSha256(saved.directCaSha256);
+    } catch {
+      // An unusable fingerprint stays empty rather than refusing the launch.
+    }
+  }
   return {
     enabled,
     mode,
@@ -339,6 +380,7 @@ function readRemoteAccess(value) {
     trustedProxies,
     direct: saved.direct !== false,
     directRelayUrl,
+    directCaSha256,
   };
 }
 
@@ -369,14 +411,16 @@ function sameRemoteAccess(left, right) {
     a.preventSleep === b.preventSleep &&
     a.trustedProxies === b.trustedProxies &&
     a.direct === b.direct &&
-    a.directRelayUrl === b.directRelayUrl
+    a.directRelayUrl === b.directRelayUrl &&
+    a.directCaSha256 === b.directCaSha256
   );
 }
 
 /**
  * Whether saving `next` must restart the running Local Space.
  *
- * Only a change the child fixes at launch matters: the enabled switch, or a
+ * Only a change the child fixes at launch matters: the enabled switch, the
+ * direct relay address or its fingerprint while Direct access is on, or a
  * network-facing field while Remote Access stays on. The sleep switch and
  * drafts saved while Remote Access is off never restart a working Space.
  *
@@ -388,7 +432,12 @@ function needsSpaceRestart(previous, next) {
   const a = readRemoteAccess(previous);
   const b = readRemoteAccess(next);
   if (a.direct !== b.direct) return true;
-  if (b.direct && a.directRelayUrl !== b.directRelayUrl) return true;
+  if (
+    b.direct &&
+    (a.directRelayUrl !== b.directRelayUrl || a.directCaSha256 !== b.directCaSha256)
+  ) {
+    return true;
+  }
   if (a.enabled !== b.enabled) return true;
   if (!b.enabled) return false;
   if (a.mode !== b.mode) return true;
@@ -466,6 +515,30 @@ function validateRemoteAccess(input, previous = REMOTE_ACCESS_DEFAULTS) {
     } else {
       try {
         directRelayUrl = normalizeDirectRelayUrl(source.directRelayUrl);
+      } catch (error) {
+        return {
+          ok: false,
+          message: /** @type {{ message?: string }} */ (error).message ?? String(error),
+        };
+      }
+    }
+  }
+  // A fingerprint pins one relay's certificate. With no relay address there
+  // is nothing to pin, so the fingerprint is cleared and whatever the page
+  // left in its field is neither validated nor refused.
+  /** @type {string} */
+  let directCaSha256 = prior.directCaSha256;
+  if (directRelayUrl === "") {
+    directCaSha256 = "";
+  } else if (source.directCaSha256 !== undefined) {
+    if (typeof source.directCaSha256 !== "string") {
+      return { ok: false, message: "The relay certificate fingerprint must be text." };
+    }
+    if (source.directCaSha256.trim() === "") {
+      directCaSha256 = "";
+    } else {
+      try {
+        directCaSha256 = normalizeDirectCaSha256(source.directCaSha256);
       } catch (error) {
         return {
           ok: false,
@@ -554,6 +627,7 @@ function validateRemoteAccess(input, previous = REMOTE_ACCESS_DEFAULTS) {
       trustedProxies,
       direct,
       directRelayUrl,
+      directCaSha256,
     },
   };
 }
@@ -2057,6 +2131,7 @@ module.exports = {
   isSingleOriginRoot,
   isSpaceToRootTarget,
   normalizeExternalOrigin,
+  normalizeDirectCaSha256,
   normalizeDirectRelayUrl,
   normalizeRelayUrl,
   nextAfterRemoval,

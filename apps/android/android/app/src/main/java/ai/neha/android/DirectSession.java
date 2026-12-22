@@ -4,8 +4,10 @@ import android.content.Context;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 import android.webkit.CookieManager;
 import java.io.File;
+import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -56,6 +58,7 @@ final class DirectSession implements DirectLifecycle.Host {
         void refused(int messageRes);
     }
 
+    private static final String TAG = "NehaDirect";
     private static final String IDENTITY_FILE = "p2p-peer.key";
 
     private final Context context;
@@ -419,7 +422,54 @@ final class DirectSession implements DirectLifecycle.Host {
         }
         deliverBridgeCallback();
         loadCurrentPage();
+        renewRelayGrant(bridge, record);
         drain();
+    }
+
+    /** How long one relay grant renewal through the bridge may take. */
+    private static final int RENEW_TIMEOUT_MS = 15_000;
+
+    /**
+     * Renews a relay grant close to expiry without disturbing the running bridge.
+     *
+     * <p>The Space is asked through the bridge that just came up, with the
+     * cookies a page of that Space carries. A renewed grant is saved to the
+     * record first and then applied to the live bridge, so the next start and
+     * the current connection both use it. Any failure is noted at debug level
+     * and left for the next start; the bridge and the page keep running.
+     */
+    private void renewRelayGrant(BridgeInfo bridge, DirectRecord record) {
+        if (!DirectGrant.needsRenewal(
+                record.target().relayToken(), System.currentTimeMillis() / 1000)) {
+            return;
+        }
+        String cookies = BridgeGate.requestCookieHeader(bridge, record, bridge.url());
+        String origin = activeOrigin;
+        io.execute(
+            () -> {
+                String renewed;
+                try {
+                    renewed = DirectGrant.renew(
+                        bridge, cookies, BridgeHttp.loopbackOpener(), RENEW_TIMEOUT_MS);
+                } catch (IOException | RuntimeException failed) {
+                    Log.d(TAG, "relay grant not renewed: " + failed.getClass().getSimpleName());
+                    return;
+                }
+                if (renewed == null) {
+                    Log.d(TAG, "the Space issued no renewed relay grant");
+                    return;
+                }
+                DirectRecord updated = record.withTarget(record.target().withRelayToken(renewed));
+                if (!store.replaceDirectRecord(updated)) {
+                    Log.d(TAG, "the renewed relay grant was not saved");
+                    return;
+                }
+                facade.applyGrant(updated.target().toJson(), renewed);
+                main.post(() -> {
+                    if (origin != null && origin.equals(activeOrigin)) activeRecord = updated;
+                });
+            }
+        );
     }
 
     private void notifyBridgeFailed(String origin) {

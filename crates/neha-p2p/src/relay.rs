@@ -11,7 +11,9 @@
 //!   code or a long-lived [`crate::codec::PeerGrant`] issued by a completed
 //!   pair, both signed by a configured Space key. A credential nonce is bound
 //!   to the endpoint that first presented it: the same endpoint may reconnect
-//!   until expiry, while any other endpoint is rejected.
+//!   until expiry, while any other endpoint is rejected. At most
+//!   [`MAX_TRACKED_NONCES`] nonces are remembered; a full table refuses
+//!   credentials it has not seen until an entry expires.
 //!
 //! Relay protocol v3 is always required, and the relay advertises its canonical
 //! URLs so client handshake signatures are bound to the dialed URL. TLS is
@@ -53,6 +55,10 @@ pub const DEFAULT_HTTPS_BIND_ADDR: &str = "0.0.0.0:443";
 pub const DEFAULT_QUIC_BIND_ADDR: &str = "0.0.0.0:443";
 /// Default metrics listener (loopback only).
 pub const DEFAULT_METRICS_BIND_ADDR: &str = "127.0.0.1:9090";
+/// Credential nonces the relay remembers at the same time. Once this many
+/// unexpired credentials are bound, a credential with an unseen nonce is
+/// denied until an entry expires, while bound endpoints keep reconnecting.
+pub const MAX_TRACKED_NONCES: usize = 65_536;
 
 const fn http_default() -> SocketAddr {
     SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 80))
@@ -198,6 +204,18 @@ impl NehaRelayAccess {
     }
 
     fn authorize(&self, token: Option<&str>, endpoint: EndpointId, now: u64) -> Access {
+        self.authorize_with_capacity(token, endpoint, now, MAX_TRACKED_NONCES)
+    }
+
+    /// `max_tracked_nonces` bounds the nonce table for tests; production
+    /// always passes [`MAX_TRACKED_NONCES`].
+    fn authorize_with_capacity(
+        &self,
+        token: Option<&str>,
+        endpoint: EndpointId,
+        now: u64,
+        max_tracked_nonces: usize,
+    ) -> Access {
         match &self.auth {
             RelayAuth::Off => Access::Allow,
             RelayAuth::SharedTokens(allowed) => {
@@ -258,6 +276,13 @@ impl NehaRelayAccess {
                 match nonces.get(&signed.1) {
                     Some(used) if used.endpoint == endpoint => Access::Allow,
                     Some(_) => deny("signed relay credential was already used by another endpoint"),
+                    // The signature and expiry were verified above, so only a
+                    // genuine credential can reach the cap; the check and the
+                    // insert share one lock, so concurrent connects cannot
+                    // exceed it.
+                    None if nonces.len() >= max_tracked_nonces => {
+                        deny("too many distinct relay credentials are tracked")
+                    }
                     None => {
                         nonces.insert(
                             signed.1,
@@ -969,6 +994,72 @@ mod tests {
         let debug = format!("{access:?}");
         assert!(!debug.contains(&token), "{debug}");
         assert!(!format!("{ticket:?}").contains(&token[..20]));
+    }
+
+    #[test]
+    fn signed_ticket_nonce_tracking_is_capped_and_only_genuine_credentials_take_capacity() {
+        let space = P2pIdentity::from_bytes([5_u8; 32]);
+        let access = NehaRelayAccess::signed_ticket([space.endpoint_id()]);
+        let now = unix_now_secs();
+        let (first, second, third) = (endpoint(7), endpoint(8), endpoint(9));
+        let (a, b) = (
+            AdminBootstrapTicket::issue(&space.secret_key(), now),
+            AdminBootstrapTicket::issue(&space.secret_key(), now),
+        );
+        let (a, b) = (a.encode_token(), b.encode_token());
+        // A grant shares the table and outlives the two tickets.
+        let c = PeerGrant::issue(&space.secret_key(), now).encode_token();
+        let later = now + crate::codec::TICKET_TTL_SECS;
+        assert_eq!(MAX_TRACKED_NONCES, 65_536);
+
+        // Only two distinct credentials fit in a table of that capacity.
+        assert_eq!(
+            access.authorize_with_capacity(Some(&a), first, now, 2),
+            Access::Allow
+        );
+        assert_eq!(
+            access.authorize_with_capacity(Some(&b), second, now, 2),
+            Access::Allow
+        );
+        match access.authorize_with_capacity(Some(&c), third, now, 2) {
+            Access::Deny { reason } => {
+                let reason = reason.unwrap_or_default();
+                assert!(reason.contains("too many"), "{reason}");
+            }
+            Access::Allow => panic!("a full nonce table must refuse an unseen nonce"),
+        }
+        assert_eq!(access.tracked_nonces(), 2);
+
+        // A full table changes nothing for the endpoints already bound: they
+        // reconnect, and nobody else can take their place.
+        assert_eq!(
+            access.authorize_with_capacity(Some(&a), first, now + 1, 2),
+            Access::Allow
+        );
+        assert!(matches!(
+            access.authorize_with_capacity(Some(&a), second, now + 1, 2),
+            Access::Deny { .. }
+        ));
+
+        // Untrusted, malformed and missing credentials are denied before they
+        // can consume capacity.
+        let foreign = P2pIdentity::from_bytes([6_u8; 32]);
+        let forged = PeerGrant::issue(&foreign.secret_key(), now).encode_token();
+        for token in [Some(forged.as_str()), Some("not-a-ticket"), None] {
+            assert!(matches!(
+                access.authorize_with_capacity(token, third, now, 2),
+                Access::Deny { .. }
+            ));
+        }
+        assert_eq!(access.tracked_nonces(), 2);
+
+        // Expired entries free their slots to the next genuine credential.
+        assert_eq!(
+            access.authorize_with_capacity(Some(&c), third, later, 2),
+            Access::Allow
+        );
+        // `a` and `b` expired together at `later`; only `c` is left.
+        assert_eq!(access.tracked_nonces(), 1);
     }
 
     const TOKEN_CONFIG: &str = r#"

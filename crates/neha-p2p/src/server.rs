@@ -9,12 +9,11 @@
 //! * [`ALPN_PAIR`] calls the caller's [`PairHandler`] with
 //!   one bounded request frame; no handler, a rejection, or an oversized
 //!   response closes the connection with 403;
-//! * [`ALPN_HTTP`] and
-//!   [`ALPN_COMPUTER`] both serve the application's axum
-//!   router over HTTP/1.1 with WebSocket upgrades, so `/api/computer/*` routes
-//!   are reused without a second router. The [`AdmissionGate`] receives the
-//!   negotiated ALPN and lets the caller admit computer traffic separately
-//!   from ordinary peer HTTP traffic;
+//! * [`ALPN_HTTP`] and [`ALPN_COMPUTER`] each serve their own axum router
+//!   over HTTP/1.1 with WebSocket upgrades, so computer traffic can be
+//!   narrowed to the routes it needs while ordinary peer HTTP keeps the full
+//!   router. The [`AdmissionGate`] receives the negotiated ALPN and lets the
+//!   caller admit computer traffic separately from ordinary peer HTTP traffic;
 //! * [`ConnectionRegistry`] remembers weak handles for every inbound
 //!   connection so [`P2pServer::kick`] closes one peer's connections with 403
 //!   without restarting the endpoint.
@@ -43,7 +42,7 @@ use iroh::{
     tls::CaTlsConfig,
 };
 use thiserror::Error;
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 use url::Url;
 
 use crate::{
@@ -56,8 +55,16 @@ use crate::{
 
 /// Largest `neha-pair/1` request or response frame.
 pub const MAX_PAIR_FRAME_BYTES: usize = 16 * 1024;
-/// How long a pair handler may take to deliver its request frame.
+/// How long a peer may take to open its pairing bi-stream and deliver the
+/// request frame, counted once from the moment the connection is accepted.
 pub const PAIR_FRAME_TIMEOUT: Duration = Duration::from_secs(15);
+/// Pairing connections served at the same time. The next connection is
+/// refused with 429 right after the handshake instead of queueing.
+pub const MAX_PAIR_CONCURRENT: usize = 16;
+/// How long a served pairing connection stays open for the peer to collect
+/// its response and close on its own; after that the server closes it with
+/// code 0 instead of waiting for the transport's idle timeout.
+pub const PAIR_CLOSE_GRACE: Duration = Duration::from_secs(2);
 
 /// Endpoint-wide options shared by servers and clients.
 ///
@@ -414,13 +421,33 @@ where
 #[derive(Clone)]
 struct PairProtocol {
     handler: Option<PairHandler>,
+    /// One permit per served connection, held until that connection ends.
+    slots: Arc<Semaphore>,
+    /// Deadline for opening the stream and delivering the frame.
+    frame_timeout: Duration,
 }
 
 impl fmt::Debug for PairProtocol {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PairProtocol")
             .field("enabled", &self.handler.is_some())
+            .field("in_flight", &self.in_flight())
             .finish()
+    }
+}
+
+impl PairProtocol {
+    fn new(handler: Option<PairHandler>) -> Self {
+        Self {
+            handler,
+            slots: Arc::new(Semaphore::new(MAX_PAIR_CONCURRENT)),
+            frame_timeout: PAIR_FRAME_TIMEOUT,
+        }
+    }
+
+    /// Pairing connections currently holding a slot.
+    fn in_flight(&self) -> usize {
+        MAX_PAIR_CONCURRENT.saturating_sub(self.slots.available_permits())
     }
 }
 
@@ -430,13 +457,28 @@ impl ProtocolHandler for PairProtocol {
             conn.close(VarInt::from_u32(403), b"pairing is not enabled");
             return Ok(());
         };
-        let Ok((mut send, mut recv)) = conn.accept_bi().await else {
+        // The slot is held until this connection ends, so an idle or slow peer
+        // cannot free it for the next attempt.
+        let Ok(_slot) = self.slots.clone().try_acquire_owned() else {
+            conn.close(
+                VarInt::from_u32(429),
+                b"too many concurrent pairing attempts",
+            );
             return Ok(());
         };
+        // Opening the stream and delivering the frame share one deadline, so
+        // a single `frame_timeout` bounds the whole attempt.
+        let deadline = tokio::time::Instant::now() + self.frame_timeout;
+        let (mut send, mut recv) = match tokio::time::timeout_at(deadline, conn.accept_bi()).await {
+            Ok(Ok(streams)) => streams,
+            Ok(Err(_)) => return Ok(()),
+            Err(_) => {
+                conn.close(VarInt::from_u32(408), b"pair stream timed out");
+                return Ok(());
+            }
+        };
         let frame =
-            match tokio::time::timeout(PAIR_FRAME_TIMEOUT, recv.read_to_end(MAX_PAIR_FRAME_BYTES))
-                .await
-            {
+            match tokio::time::timeout_at(deadline, recv.read_to_end(MAX_PAIR_FRAME_BYTES)).await {
                 Ok(Ok(frame)) => frame,
                 Ok(Err(error)) => {
                     conn.close(VarInt::from_u32(400), b"pair frame is too large or reset");
@@ -467,9 +509,16 @@ impl ProtocolHandler for PairProtocol {
             return Err(AcceptError::from_err(error));
         }
         send.finish().map_err(AcceptError::from_err)?;
-        // Stay alive until the peer closes (or revocation closes it): the
-        // connection stays visible in the registry for active kick tests.
-        let _ = conn.closed().await;
+        // Closing right after `finish` could discard a response the peer has
+        // not read yet, so let the peer close first. Once the grace is over
+        // the connection is released instead of idling until the peer or the
+        // transport gives up.
+        if tokio::time::timeout(PAIR_CLOSE_GRACE, conn.closed())
+            .await
+            .is_err()
+        {
+            conn.close(VarInt::from_u32(0), b"pair complete");
+        }
         Ok(())
     }
 }
@@ -508,22 +557,45 @@ pub struct P2pServer {
     router: IrohRouter,
     registry: ConnectionRegistry,
     admission: AdmissionGate,
-    pair_available: bool,
+    pair: PairProtocol,
 }
 
 impl P2pServer {
     /// Binds the endpoint, installs admission/registry hooks, and serves the
-    /// three ALPNs through an iroh router.
+    /// three ALPNs through an iroh router, `app` for both HTTP ALPNs.
     ///
     /// `app` serves both `neha-http/1` and `neha-computer/1`. `admission`
     /// receives the negotiated ALPN so the caller can admit computer traffic
     /// separately. When `pair_handler` is `None`, `neha-pair/1` connections are
     /// rejected with 403 right after the handshake; a handler that returns
     /// `Err` closes its connection with 403 as well.
+    /// Use [`Self::start_routed`] to give computer traffic its own router.
     pub async fn start(
         identity: &P2pIdentity,
         options: EndpointOptions,
         app: Router,
+        admission: AdmissionGate,
+        pair_handler: Option<PairHandler>,
+    ) -> Result<Self, P2pError> {
+        Self::start_routed(identity, options, app.clone(), app, admission, pair_handler).await
+    }
+
+    /// Binds the endpoint, installs admission/registry hooks, and serves the
+    /// three ALPNs through an iroh router, each HTTP ALPN from its own router.
+    ///
+    /// `http_app` serves `neha-http/1` and `computer_app` serves
+    /// `neha-computer/1`, so computer traffic can be narrowed to the routes it
+    /// needs while ordinary peer HTTP keeps the full router. `admission`
+    /// receives the negotiated ALPN so the caller can admit computer traffic
+    /// separately. When `pair_handler` is `None`, `neha-pair/1` connections are
+    /// rejected with 403 right after the handshake; a handler that returns
+    /// `Err` closes its connection with 403 as well. A pairing connection
+    /// beyond the first [`MAX_PAIR_CONCURRENT`] is refused with 429.
+    pub async fn start_routed(
+        identity: &P2pIdentity,
+        options: EndpointOptions,
+        http_app: Router,
+        computer_app: Router,
         admission: AdmissionGate,
         pair_handler: Option<PairHandler>,
     ) -> Result<Self, P2pError> {
@@ -541,23 +613,18 @@ impl P2pServer {
             .hooks(registry.clone())
             .bind()
             .await?;
-        let http = HttpProtocol { app };
+        let pair = PairProtocol::new(pair_handler);
         let router = IrohRouter::builder(endpoint.clone())
-            .accept(
-                ALPN_PAIR,
-                PairProtocol {
-                    handler: pair_handler,
-                },
-            )
-            .accept(ALPN_HTTP, http.clone())
-            .accept(ALPN_COMPUTER, http)
+            .accept(ALPN_PAIR, pair.clone())
+            .accept(ALPN_HTTP, HttpProtocol { app: http_app })
+            .accept(ALPN_COMPUTER, HttpProtocol { app: computer_app })
             .spawn();
         Ok(Self {
             endpoint,
             router,
             registry,
             admission,
-            pair_available,
+            pair,
         })
     }
 
@@ -597,7 +664,14 @@ impl P2pServer {
     /// Whether a pairing handler was configured.
     #[must_use]
     pub fn pair_available(&self) -> bool {
-        self.pair_available
+        self.pair.handler.is_some()
+    }
+
+    /// Pairing connections currently being served, at most
+    /// [`MAX_PAIR_CONCURRENT`].
+    #[must_use]
+    pub fn pair_in_flight(&self) -> usize {
+        self.pair.in_flight()
     }
 
     /// Closes every active connection of one peer with application code 403.
@@ -743,5 +817,90 @@ impl P2pClient {
         self.endpoint.close().await;
         self.connections.lock().await.clear();
         self.dial_locks.lock().await.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iroh::endpoint::ConnectionError;
+
+    /// Short enough to keep the test quick; production uses
+    /// [`PAIR_FRAME_TIMEOUT`].
+    const FRAME_TIMEOUT: Duration = Duration::from_millis(500);
+
+    /// A loopback server that accepts only `neha-pair/1` with a short frame
+    /// deadline, and a client endpoint dialing it.
+    struct PairFixture {
+        router: IrohRouter,
+        client: Endpoint,
+        server_addr: EndpointAddr,
+    }
+
+    impl PairFixture {
+        async fn start() -> Self {
+            let options = EndpointOptions::loopback();
+            let endpoint = endpoint_builder(&P2pIdentity::from_bytes([3_u8; 32]), &options)
+                .unwrap()
+                .bind()
+                .await
+                .unwrap();
+            let server_addr = endpoint.addr();
+            let router = IrohRouter::builder(endpoint)
+                .accept(
+                    ALPN_PAIR,
+                    PairProtocol {
+                        handler: Some(pair_handler(|_, _| async { Ok(vec![]) })),
+                        slots: Arc::new(Semaphore::new(MAX_PAIR_CONCURRENT)),
+                        frame_timeout: FRAME_TIMEOUT,
+                    },
+                )
+                .spawn();
+            let client = endpoint_builder(&P2pIdentity::from_bytes([4_u8; 32]), &options)
+                .unwrap()
+                .bind()
+                .await
+                .unwrap();
+            Self {
+                router,
+                client,
+                server_addr,
+            }
+        }
+
+        async fn connect(&self) -> Connection {
+            self.client
+                .connect(self.server_addr.clone(), ALPN_PAIR)
+                .await
+                .unwrap()
+        }
+    }
+
+    async fn expect_closed_408(conn: &Connection) {
+        let error = tokio::time::timeout(Duration::from_secs(5), conn.closed())
+            .await
+            .expect("the pairing connection was never closed");
+        match error {
+            ConnectionError::ApplicationClosed(close) if close.error_code.into_inner() == 408 => {}
+            other => panic!("expected an application close with 408, got {other:?}"),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pair_connection_that_never_delivers_a_frame_is_closed_with_408() {
+        let fx = PairFixture::start().await;
+
+        // No stream at all.
+        let conn = fx.connect().await;
+        expect_closed_408(&conn).await;
+
+        // A stream that opens but never finishes its frame shares the same
+        // deadline instead of starting a second one.
+        let conn = fx.connect().await;
+        let (mut send, _recv) = conn.open_bi().await.unwrap();
+        send.write_all(b"{").await.unwrap();
+        expect_closed_408(&conn).await;
+
+        fx.router.shutdown().await.unwrap();
     }
 }

@@ -44,6 +44,11 @@ final class DirectRecord {
         return target;
     }
 
+    /** The same session with {@code target} as the Space it dials. */
+    DirectRecord withTarget(DirectTarget target) {
+        return new DirectRecord(token, cookieName, target);
+    }
+
     /** The canonical origin this record's Space is saved under. */
     String peerOrigin() {
         return target.peerOrigin();

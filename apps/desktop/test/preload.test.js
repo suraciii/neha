@@ -267,6 +267,57 @@ test("a trusted page starts the Local Space without a Computer flag", async () =
   ]);
 });
 
+test("a trusted page's Remote Access save carries Direct access, its relay, and its fingerprint", async () => {
+  const { exposed, calls } = load("trusted", "neha:");
+  const plain = (value) => JSON.parse(JSON.stringify(value));
+  await exposed.nehaDesktop.setRemoteAccess({
+    enabled: false,
+    mode: "relay",
+    direct: true,
+    directRelayUrl: "https://relay.example.com",
+    directCaSha256: "ab".repeat(32),
+    relayToken: "invite-token",
+  });
+  const [, first] = plain(calls[0]);
+  assert.equal(first.direct, true);
+  assert.equal(first.directRelayUrl, "https://relay.example.com");
+  assert.equal(first.directCaSha256, "ab".repeat(32));
+
+  // An emptied relay address is a real value and crosses as one.
+  await exposed.nehaDesktop.setRemoteAccess({
+    enabled: false,
+    direct: false,
+    directRelayUrl: "",
+  });
+  const [, second] = plain(calls[1]);
+  assert.equal(second.direct, false);
+  assert.equal(second.directRelayUrl, "");
+  assert.equal("directCaSha256" in second, false);
+
+  // A page from before Direct access omits the fields: the saved switch and
+  // relay stay as they are, and only a boolean switch and string addresses
+  // ever cross.
+  await exposed.nehaDesktop.setRemoteAccess({
+    enabled: true,
+    externalOrigin: "https://pc.example",
+    port: 7337,
+  });
+  const [, third] = plain(calls[2]);
+  for (const key of ["direct", "directRelayUrl", "directCaSha256"]) {
+    assert.equal(key in third, false, key);
+  }
+  await exposed.nehaDesktop.setRemoteAccess({
+    direct: "yes",
+    directRelayUrl: 42,
+    directCaSha256: {},
+  });
+  const [, fourth] = plain(calls[3]);
+  assert.equal(fourth.direct, false);
+  for (const key of ["directRelayUrl", "directCaSha256"]) {
+    assert.equal(key in fourth, false, key);
+  }
+});
+
 test("a Space page opens its Workspace and Files only through the narrow bridge", async () => {
   const id = "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
   const page = load("space", "https:", "darwin", {

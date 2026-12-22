@@ -4,7 +4,13 @@
 //! config and prints a QR code for it. Without `--watch` the phone's code is
 //! approved from another signed-in client (`neha device approve`); with
 //! `--watch` this terminal shows each scanned phone and asks before approving.
+//!
+//! A Space that offers direct pairing adds its one-time direct code to the
+//! QR link. A Space with no web address at all prints the direct code alone,
+//! as a QR the Neha app scans, and `--watch` then reports when the device
+//! paired with it.
 
+use std::fmt::Write as _;
 use std::io::{IsTerminal as _, Write};
 use std::time::Duration;
 
@@ -21,7 +27,7 @@ const WATCH_INTERVAL: Duration = Duration::from_secs(2);
 /// The options `neha connect-qr` takes.
 #[derive(clap::Args)]
 pub(super) struct ConnectQr {
-    /// Wait for a phone and approve or deny it in this terminal.
+    /// Wait for the phone: report when a direct code is used, or approve or deny it here.
     #[arg(long)]
     pub watch: bool,
 }
@@ -48,8 +54,12 @@ pub(super) async fn run(command: ConnectQr) -> Result<()> {
     // and keeps the older QR flow.
     let direct = direct_pair_code(&credential).await?;
     let Some(base) = base else {
-        if let Some(code) = direct {
-            print_direct_code(&code);
+        if let Some(pair) = direct {
+            print_direct_code(&pair)?;
+            if command.watch {
+                let mut out = std::io::stdout().lock();
+                return watch_direct(&credential, &pair, WATCH_INTERVAL, &mut out).await;
+            }
             return Ok(());
         }
         bail!(
@@ -123,14 +133,101 @@ fn append_direct_code(connect_url: &str, code: &str) -> String {
 }
 
 /// Prints one direct connect code when the Space has no web address for a QR.
-fn print_direct_code(pair: &DirectPairResponse) {
-    println!(
+///
+/// A terminal shows the code as a compact QR block first, so the Neha app can
+/// scan this screen; a pipe receives only the text.
+fn print_direct_code(pair: &DirectPairResponse) -> Result<()> {
+    let mut out = std::io::stdout().lock();
+    let with_qr = out.is_terminal();
+    let text = direct_code_text(pair, with_qr)?;
+    out.write_all(text.as_bytes())
+        .context("cannot write the direct connect code")?;
+    out.flush().context("cannot write the direct connect code")
+}
+
+/// The text `neha connect-qr` prints for one pure direct code.
+///
+/// The QR block is a two-space-module rendering of the bare code; the lines
+/// below it name the code for a paste and say where it goes.
+fn direct_code_text(pair: &DirectPairResponse, with_qr: bool) -> Result<String> {
+    let mut out = String::new();
+    if with_qr {
+        out.push_str(&qr_block(&pair.code)?);
+    }
+    writeln!(
+        out,
         "Direct connect code (expires in {} minutes; works once):",
         pair.expires_in.div_ceil(60).max(1)
-    );
-    println!("  {}", pair.code);
-    println!();
-    println!("On the phone, run `neha login --connect` and paste this code.");
+    )?;
+    writeln!(out, "  {}", pair.code)?;
+    writeln!(out)?;
+    writeln!(
+        out,
+        "Scan this code with the Neha app on your phone, or paste it on another computer \
+         with `neha login --connect`."
+    )?;
+    Ok(out)
+}
+
+/// Waits for the device that pairs with one pure direct connect code.
+///
+/// The Space reports `waiting` until a device uses the code, then `paired`;
+/// after its lifetime the code is `expired`, and the Space answers 404 once it
+/// cleans the code up. The loop follows the browser pairing watch: a lost
+/// sign-in or a spent code ends the wait, a transient failure is retried, and
+/// the code's own lifetime bounds the deadline so retries never extend it.
+async fn watch_direct<W: Write>(
+    credential: &HostCredential,
+    pair: &DirectPairResponse,
+    interval: Duration,
+    out: &mut W,
+) -> Result<()> {
+    writeln!(out, "Waiting for the device... (Ctrl-C to stop)")
+        .context("cannot write the waiting notice")?;
+    out.flush().context("cannot write the waiting notice")?;
+    if pair.pair_id.is_empty() {
+        bail!("this Space cannot report when a device connects; pair without `--watch`");
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(pair.expires_in);
+    loop {
+        if tokio::time::Instant::now() >= deadline {
+            bail!("the direct connect code expired; run the command again");
+        }
+        tokio::time::sleep(interval).await;
+        if tokio::time::Instant::now() >= deadline {
+            bail!("the direct connect code expired; run the command again");
+        }
+        let state = match host::direct_pair_state(credential, &pair.pair_id).await {
+            Ok(state) => state,
+            Err(error) => match classify_poll_failure(&error) {
+                PollFailure::SignedOut => {
+                    return Err(error.context(
+                        "the saved deployment session is no longer valid; run `neha login` \
+                         again",
+                    ));
+                }
+                PollFailure::PairExpired => {
+                    return Err(
+                        error.context("the direct connect code expired; run the command again")
+                    );
+                }
+                PollFailure::Transient => {
+                    eprintln!("the Space could not be reached; retrying: {error}");
+                    continue;
+                }
+                PollFailure::Refused => return Err(error),
+            },
+        };
+        match state.state.as_str() {
+            "paired" => {
+                writeln!(out).context("cannot write the connected notice")?;
+                writeln!(out, "Connected.").context("cannot write the connected notice")?;
+                return Ok(());
+            }
+            "expired" => bail!("the direct connect code expired; run the command again"),
+            _ => {}
+        }
+    }
 }
 
 /// Shows each scanned phone and asks the terminal to approve it.
@@ -260,6 +357,12 @@ fn print_qr(text: &str) -> Result<()> {
     if !std::io::stdout().is_terminal() {
         return Ok(());
     }
+    print!("{}", qr_block(text)?);
+    Ok(())
+}
+
+/// Renders one QR code as two-space modules with explicit black and white.
+fn qr_block(text: &str) -> Result<String> {
     let code = QrCode::encode_text(text, QrCodeEcc::Medium)
         .map_err(|error| anyhow::anyhow!("the QR code cannot be encoded: {error}"))?;
     const QUIET: i32 = 2;
@@ -272,18 +375,26 @@ fn print_qr(text: &str) -> Result<()> {
         }
         out.push_str("\x1b[0m\n");
     }
-    print!("{out}");
-    Ok(())
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use std::time::Duration;
+
     use super::{
-        PollFailure, append_direct_code, classify_poll_failure, direct_connect_url,
-        direct_pair_code,
+        PollFailure, append_direct_code, classify_poll_failure, direct_code_text,
+        direct_connect_url, direct_pair_code, qr_block, watch_direct,
     };
     use crate::host::{HostCredential, HostCredentialKind, HostRefusal};
+    use axum::{extract::State, http::HeaderMap, routing::get};
+    use neha_host_api::routes::DirectPairResponse;
     use reqwest::StatusCode;
+    use serde_json::{Value, json};
 
     fn refusal(status: StatusCode) -> anyhow::Error {
         anyhow::Error::new(HostRefusal::for_test(status))
@@ -310,6 +421,238 @@ mod tests {
             direct: None,
             spaces: Vec::new(),
         }
+    }
+
+    fn direct_pair(pair_id: &str, expires_in: u64) -> DirectPairResponse {
+        DirectPairResponse {
+            code: "neha-connect/1:abc-def_ghi".to_owned(),
+            expires_in,
+            pair_id: pair_id.to_owned(),
+        }
+    }
+
+    /// A Space that answers the direct pairing poll from a script, one answer
+    /// per request, and remembers each request's pair id and bearer token.
+    #[derive(Clone)]
+    struct ScriptedSpace {
+        script: Arc<Vec<(StatusCode, Value)>>,
+        hits: Arc<AtomicUsize>,
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    async fn pair_state(
+        State(space): State<ScriptedSpace>,
+        axum::extract::Path(id): axum::extract::Path<String>,
+        headers: HeaderMap,
+    ) -> (StatusCode, axum::Json<Value>) {
+        let index = space.hits.fetch_add(1, Ordering::SeqCst);
+        let bearer = headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("");
+        space.seen.lock().unwrap().push(format!("{id} {bearer}"));
+        let (status, body) = space.script.get(index).cloned().unwrap_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                json!({"code": "not_found", "message": "no such pair"}),
+            )
+        });
+        (status, axum::Json(body))
+    }
+
+    async fn scripted_space(
+        script: Vec<(StatusCode, Value)>,
+    ) -> (HostCredential, ScriptedSpace, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a listener");
+        let base = format!("http://{}", listener.local_addr().expect("an address"));
+        let space = ScriptedSpace {
+            script: Arc::new(script),
+            hits: Arc::new(AtomicUsize::new(0)),
+            seen: Arc::new(Mutex::new(Vec::new())),
+        };
+        let app = axum::Router::new()
+            .route("/api/host/direct/pair/{id}", get(pair_state))
+            .with_state(space.clone());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (credential(&base), space, server)
+    }
+
+    fn waiting() -> (StatusCode, Value) {
+        (
+            StatusCode::OK,
+            json!({"state": "waiting", "expires_in": 500}),
+        )
+    }
+
+    fn paired() -> (StatusCode, Value) {
+        (
+            StatusCode::OK,
+            json!({"state": "paired", "expires_in": 500}),
+        )
+    }
+
+    #[test]
+    fn a_direct_code_prints_its_qr_above_the_exact_copy() {
+        let pair = direct_pair("pair-1", 600);
+        let qr = qr_block(&pair.code).unwrap();
+        let terminal = direct_code_text(&pair, true).unwrap();
+        assert!(terminal.starts_with(&qr), "{terminal}");
+        assert!(
+            terminal.contains(
+                "Direct connect code (expires in 10 minutes; works once):\n  neha-connect/1:abc-def_ghi\n\n"
+            ),
+            "{terminal}"
+        );
+        assert!(
+            terminal.ends_with(
+                "Scan this code with the Neha app on your phone, or paste it on another computer \
+                 with `neha login --connect`.\n"
+            ),
+            "{terminal}"
+        );
+        // A pipe receives the same words without the QR or its colors.
+        let piped = direct_code_text(&pair, false).unwrap();
+        assert!(!piped.contains('\x1b'), "{piped}");
+        assert_eq!(piped, terminal[qr.len()..]);
+        // A shorter lifetime still names at least one minute.
+        assert!(
+            direct_code_text(&direct_pair("pair-1", 1), false)
+                .unwrap()
+                .contains("expires in 1 minute")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_direct_watch_reports_the_connected_device() {
+        let (credential, space, server) =
+            scripted_space(vec![waiting(), waiting(), paired()]).await;
+        let mut out = Vec::new();
+        watch_direct(
+            &credential,
+            &direct_pair("pair-7", 600),
+            Duration::from_millis(1),
+            &mut out,
+        )
+        .await
+        .unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.starts_with("Waiting for the device... (Ctrl-C to stop)\n"),
+            "{out}"
+        );
+        assert!(out.ends_with("\nConnected.\n"), "{out}");
+        let seen = space.seen.lock().unwrap().clone();
+        assert_eq!(seen, vec!["pair-7 Bearer session-token".to_owned(); 3]);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_direct_watch_ends_when_the_code_expires_or_the_space_forgets_it() {
+        let (credential, _, server) = scripted_space(vec![(
+            StatusCode::OK,
+            json!({"state": "expired", "expires_in": 0}),
+        )])
+        .await;
+        let error = watch_direct(
+            &credential,
+            &direct_pair("pair-8", 600),
+            Duration::from_millis(1),
+            &mut Vec::new(),
+        )
+        .await
+        .expect_err("an expired code ends the watch");
+        assert!(
+            format!("{error:#}").contains("the direct connect code expired"),
+            "{error:#}"
+        );
+        server.abort();
+
+        // A code the Space already cleaned up answers 404, like a spent nonce.
+        let (credential, _, server) = scripted_space(Vec::new()).await;
+        let error = watch_direct(
+            &credential,
+            &direct_pair("pair-9", 600),
+            Duration::from_millis(1),
+            &mut Vec::new(),
+        )
+        .await
+        .expect_err("a forgotten code ends the watch");
+        assert!(
+            format!("{error:#}").contains("the direct connect code expired"),
+            "{error:#}"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_direct_watch_stops_at_the_code_deadline_without_asking() {
+        let (credential, space, server) = scripted_space(vec![paired()]).await;
+        let error = watch_direct(
+            &credential,
+            &direct_pair("pair-10", 0),
+            Duration::from_millis(1),
+            &mut Vec::new(),
+        )
+        .await
+        .expect_err("a spent lifetime ends the watch at once");
+        assert!(
+            format!("{error:#}").contains("the direct connect code expired"),
+            "{error:#}"
+        );
+        assert_eq!(space.hits.load(Ordering::SeqCst), 0);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_direct_watch_without_a_status_handle_says_so() {
+        let (credential, space, server) = scripted_space(vec![paired()]).await;
+        let mut out = Vec::new();
+        let error = watch_direct(
+            &credential,
+            &direct_pair("", 600),
+            Duration::from_millis(1),
+            &mut out,
+        )
+        .await
+        .expect_err("an older Space cannot be watched");
+        assert!(
+            format!("{error:#}").contains("cannot report when a device connects"),
+            "{error:#}"
+        );
+        assert_eq!(space.hits.load(Ordering::SeqCst), 0);
+        assert!(
+            String::from_utf8(out)
+                .unwrap()
+                .starts_with("Waiting for the device")
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_direct_watch_stops_on_a_lost_sign_in() {
+        let (credential, space, server) = scripted_space(vec![(
+            StatusCode::UNAUTHORIZED,
+            json!({"code": "unauthorized", "message": "sign in again"}),
+        )])
+        .await;
+        let error = watch_direct(
+            &credential,
+            &direct_pair("pair-11", 600),
+            Duration::from_millis(1),
+            &mut Vec::new(),
+        )
+        .await
+        .expect_err("a lost sign-in ends the watch");
+        assert!(
+            format!("{error:#}").contains("run `neha login` again"),
+            "{error:#}"
+        );
+        assert_eq!(space.hits.load(Ordering::SeqCst), 1);
+        server.abort();
     }
 
     #[test]

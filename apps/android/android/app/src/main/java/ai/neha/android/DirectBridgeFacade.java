@@ -58,6 +58,13 @@ interface DirectBridgeFacade {
     /** Stops the running bridge and releases its socket; safe when none runs. */
     void stop();
 
+    /**
+     * Hands a renewed relay grant to the bridge running for {@code targetJson},
+     * which keeps serving without a restart. A no-op when no bridge runs for
+     * that Space; the saved record is the shell's to update first.
+     */
+    void applyGrant(String targetJson, String relayToken);
+
     /** The library's own status document, for diagnostics only. */
     String status();
 
@@ -92,6 +99,9 @@ interface DirectBridgeFacade {
 
         @Override
         public void stop() {}
+
+        @Override
+        public void applyGrant(String targetJson, String relayToken) {}
 
         @Override
         public String status() {

@@ -86,6 +86,10 @@ export interface RemoteAccessConfig {
   // The self-hosted relay direct access dials, as an https origin. Optional:
   // with none, direct access uses local network and Tailscale addresses only.
   directRelayUrl?: string;
+  // The fingerprint of the certificate authority that relay uses when it is
+  // the User's own: 64 hexadecimal digits, saved in lower case. It applies
+  // only beside a `directRelayUrl`; clearing that address clears it too.
+  directCaSha256?: string;
   // Canonical https origin without a trailing slash, or "" when not relay mode.
   relayUrl: string;
   externalOrigin: string;

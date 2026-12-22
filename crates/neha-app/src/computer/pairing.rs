@@ -306,6 +306,30 @@ impl Pairings {
         }
     }
 
+    /// Stores a renewed relay grant for one direct pairing.
+    ///
+    /// Only the token changes; the rest of the record stays as the pairing
+    /// wrote it, and the write re-reads the table under the machine's lock.
+    pub(super) fn save_direct_relay_token(space_key: &str, relay_token: &str) -> Result<()> {
+        Self::save_direct_relay_token_at(&config_path()?, space_key, relay_token)
+    }
+
+    /// Stores a renewed relay grant in the table at one path.
+    fn save_direct_relay_token_at(path: &Path, space_key: &str, relay_token: &str) -> Result<()> {
+        Self::update_at(path, |saved| {
+            let Some(direct) = saved
+                .spaces
+                .iter_mut()
+                .find(|saved| saved.space_key == space_key)
+                .and_then(|saved| saved.direct.as_mut())
+            else {
+                bail!("the direct pairing for {space_key} is no longer saved");
+            };
+            direct.relay_token = Some(relay_token.to_owned());
+            Ok(())
+        })
+    }
+
     /// Forgets one pairing.
     pub(super) fn remove(&mut self, space_key: &str) -> Option<Config> {
         let index = self
@@ -4796,6 +4820,43 @@ mod direct_pairing_tests {
         .unwrap();
         let error = format!("{:#}", Pairings::load_from(&path).unwrap_err());
         assert!(error.contains("direct target does not match"), "{error}");
+    }
+
+    #[test]
+    fn a_renewed_relay_grant_replaces_only_the_grant_of_its_pairing() {
+        let identity = P2pIdentity::generate();
+        let (computer_code, _) = code(&identity, true);
+        let target = target_for(&computer_code);
+        let origin = target.peer_origin();
+        let config = Config {
+            space_key: space_key_for(&origin).unwrap(),
+            space_url: origin.clone(),
+            computer: COMPUTER.to_owned(),
+            token: "machine-token".to_owned(),
+            workspace: PathBuf::from("/workspaces/direct"),
+            direct: Some(saved_direct_target(&target)),
+            bridge: None,
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("computer.json");
+        Pairings::single(config.clone()).save_to(&path).unwrap();
+
+        let renewed = "neha-grant/1:renewed";
+        Pairings::save_direct_relay_token_at(&path, &config.space_key, renewed).unwrap();
+        let mut expected = config.clone();
+        expected.direct.as_mut().unwrap().relay_token = Some(renewed.to_owned());
+        let expected = [expected];
+        assert_eq!(Pairings::load_from(&path).unwrap().spaces(), expected);
+
+        // A pairing the table no longer holds changes nothing.
+        let error =
+            Pairings::save_direct_relay_token_at(&path, "https://other.p2p.neha.invalid", renewed)
+                .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("no longer saved"),
+            "{error:#}"
+        );
+        assert_eq!(Pairings::load_from(&path).unwrap().spaces(), expected);
     }
 
     #[test]

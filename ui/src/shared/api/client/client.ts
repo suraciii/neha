@@ -7,6 +7,7 @@ import type {
   DeploymentConfig,
   DeviceApprovalResponse,
   DirectPairResponse,
+  DirectPairState,
   EmailChangeResponse,
   HostAccount,
   HostMe,
@@ -54,6 +55,7 @@ export type {
   DepartureImpact,
   DeploymentConfig,
   DirectPairResponse,
+  DirectPairState,
   ExternalProviderView,
   HostAccount,
   HostMe,
@@ -714,6 +716,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ computer_pair: computerPair }),
     }),
+  // Whether a device redeemed a direct code. The opaque id answers only the
+  // session that minted it; any other reader, and a code the Space forgot,
+  // is a 404 the caller reads as expired.
+  directPairState: (pairId: string) =>
+    apiRequest<DirectPairState>(`/api/host/direct/pair/${encodeURIComponent(pairId)}`),
   connectPairState: (nonce: string) =>
     apiRequest<ConnectPairState>(`/api/host/connect/pair/${encodeURIComponent(nonce)}`),
   devicePreview: (code: string) =>

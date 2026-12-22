@@ -6,8 +6,13 @@
 //! [`rewrite_credential_for_bridge`] points every request at the bridge and
 //! [`gate_cookie_for_url`] supplies the `_neha_bridge_gate` capability only to
 //! that exact bridge origin.
+//!
+//! A Space behind a signed-ticket relay hands a paired device a relay grant
+//! that lasts a month. [`renew_relay_grant`] asks the Space for a fresh one
+//! through the bridge whenever the saved grant is close to expiring, so a
+//! long-lived pairing never needs a second code.
 
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
@@ -16,15 +21,23 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
 use neha_computer::daemon::config_directory;
 use neha_host_api::HostAccount;
-use neha_p2p::codec::ConnectCodeV1;
+use neha_host_api::routes::DirectRenewGrantResponse;
+use neha_p2p::codec::{ConnectCodeV1, PEER_GRANT_PREFIX, PeerGrant};
 use neha_p2p::proxy::ProxyEnv;
 use neha_p2p::{
     ALPN_COMPUTER, ALPN_HTTP, ALPN_PAIR, EndpointAddr, EndpointId, EndpointOptions, P2pClient,
     P2pIdentity, TransportAddr, relay_entry,
 };
+use reqwest::StatusCode;
+use reqwest::header::{COOKIE, HeaderMap, HeaderValue};
 use serde::{Deserialize, Serialize};
 
 use crate::host::HostCredential;
+
+/// How long before a relay grant expires this device asks the Space for a new one.
+const GRANT_RENEW_MARGIN_SECS: u64 = 10 * 24 * 60 * 60;
+/// Budget for one renewal request through the local bridge.
+const GRANT_RENEW_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// A stable description of one direct Space, saved beside a credential or in a
 /// Computer pairing record.
@@ -114,12 +127,16 @@ pub(crate) struct DirectBridgeHandle {
     pub gate_cookie: String,
     /// The canonical peer origin the bridge represents.
     pub peer_origin: String,
+    /// The P2P client the bridge dials with; a renewed relay grant is applied
+    /// here without restarting the bridge.
+    pub client: Arc<P2pClient>,
     /// The running bridge; keep it alive for as long as the caller serves.
     pub bridge: neha_p2p::bridge::LocalBridge,
 }
 
 struct HeldBridge {
     _bridge: neha_p2p::bridge::LocalBridge,
+    _client: Arc<P2pClient>,
 }
 
 static BRIDGE: OnceLock<RwLock<Option<DirectBridgeInfo>>> = OnceLock::new();
@@ -292,13 +309,15 @@ async fn start_bridge_with_alpn(
 ) -> Result<DirectBridgeHandle> {
     let identity = client_identity()?;
     let options = endpoint_options_from_target(target)?;
-    let client = P2pClient::start(&identity, options)
-        .await
-        .context("cannot start the P2P client")?;
+    let client = Arc::new(
+        P2pClient::start(&identity, options)
+            .await
+            .context("cannot start the P2P client")?,
+    );
     let remote = remote_addr_from_target(target)?;
     let slug = neha_p2p::slug16_of(remote.id);
     let bridge = neha_p2p::bridge::LocalBridge::start_with_alpn(
-        std::sync::Arc::new(client),
+        Arc::clone(&client),
         remote,
         &slug,
         None,
@@ -311,13 +330,18 @@ async fn start_bridge_with_alpn(
         url: bridge.url.clone(),
         gate_cookie: format!("_neha_bridge_gate={}", bridge.gate_secret),
         peer_origin: target.peer_origin(),
+        client,
         bridge,
     })
 }
 
 /// Starts the process-wide bridge, keeping it alive until process exit.
 pub(crate) async fn install_bridge(target: &DirectTarget) -> Result<DirectBridgeInfo> {
-    let handle = start_bridge(target).await?;
+    Ok(hold_bridge(start_bridge(target).await?).await)
+}
+
+/// Keeps a started bridge alive until process exit and installs its descriptor.
+pub(crate) async fn hold_bridge(handle: DirectBridgeHandle) -> DirectBridgeInfo {
     let info = DirectBridgeInfo {
         url: handle.url,
         gate_cookie: handle.gate_cookie,
@@ -325,11 +349,12 @@ pub(crate) async fn install_bridge(target: &DirectTarget) -> Result<DirectBridge
     };
     *bridge_hold().lock().await = Some(HeldBridge {
         _bridge: handle.bridge,
+        _client: handle.client,
     });
     if let Ok(mut slot) = bridge_info_slot().write() {
         *slot = Some(info.clone());
     }
-    Ok(info)
+    info
 }
 
 /// Returns the installed bridge descriptor, when this process started one.
@@ -404,8 +429,152 @@ pub(crate) async fn bootstrap_saved_credential() -> Result<()> {
     if !target.is_usable() {
         bail!("the saved direct target is not usable; sign in again");
     }
-    install_bridge(&target).await?;
+    let handle = start_bridge(&target).await?;
+    renew_relay_grant(&handle, &target, &credential.token, |relay_token| {
+        let mut renewed = credential.clone();
+        renewed
+            .direct
+            .as_mut()
+            .expect("the credential names a direct target")
+            .relay_token = Some(relay_token.to_owned());
+        renewed.save()
+    })
+    .await;
+    hold_bridge(handle).await;
     Ok(())
+}
+
+/// The saved relay grant when it is close enough to expiring to renew.
+///
+/// Only a `neha-grant/1:` grant the Space signed can be renewed: a static relay
+/// token, a pairing bootstrap ticket, or text that does not parse is left as
+/// it is, and a grant with time left is kept until it needs renewing.
+#[must_use]
+pub(crate) fn relay_grant_due(relay_token: Option<&str>, now_unix: u64) -> Option<PeerGrant> {
+    let token = relay_token
+        .map(str::trim)
+        .filter(|token| token.starts_with(PEER_GRANT_PREFIX))?;
+    let grant = PeerGrant::decode_token(token).ok()?;
+    (grant.exp.saturating_sub(now_unix) < GRANT_RENEW_MARGIN_SECS).then_some(grant)
+}
+
+/// Renews the saved relay grant when it is due, through the bridge that
+/// serves this target.
+///
+/// The request travels over the bridge, so the Space sees it arriving on the
+/// P2P connection of the device the grant belongs to. A renewed grant is
+/// handed to `persist` first and then to the live endpoint, whose relay
+/// (re)connection presents it from now on; the endpoint and its connections
+/// are kept. Nothing here may interrupt the session the bridge serves: every
+/// failure is recorded at debug level and left for the next start to retry.
+/// `bearer_token` is the credential the Space admits this device with.
+pub(crate) async fn renew_relay_grant(
+    bridge: &DirectBridgeHandle,
+    target: &DirectTarget,
+    bearer_token: &str,
+    persist: impl FnOnce(&str) -> Result<()>,
+) {
+    if relay_grant_due(target.relay_token.as_deref(), now_unix()).is_none() {
+        return;
+    }
+    let renewed = match request_grant_renewal(&bridge.url, &bridge.gate_cookie, bearer_token).await
+    {
+        Ok(Some(renewed)) if renewed.relay_token.starts_with(PEER_GRANT_PREFIX) => renewed,
+        Ok(_) => {
+            tracing::debug!("the Space issued no renewed relay grant; keeping the saved one");
+            return;
+        }
+        Err(error) => {
+            tracing::debug!(%error, "the relay grant was not renewed; retrying at the next start");
+            return;
+        }
+    };
+    if let Err(error) = persist(&renewed.relay_token) {
+        tracing::debug!(%error, "the renewed relay grant was not saved; retrying at the next start");
+    }
+    if let Err(error) = apply_relay_grant(&bridge.client, target, &renewed.relay_token).await {
+        tracing::debug!(%error, "the live bridge kept its previous relay grant");
+    }
+}
+
+/// Asks the Space behind one local bridge for a fresh relay grant.
+///
+/// `Ok(None)` means the Space's relay does not use signed tickets, so there
+/// is nothing to renew. The request carries the bridge gate and this device's
+/// credential only to the bridge origin.
+async fn request_grant_renewal(
+    bridge_url: &str,
+    gate_cookie: &str,
+    bearer_token: &str,
+) -> Result<Option<DirectRenewGrantResponse>> {
+    let url = format!("{bridge_url}/api/host/direct/renew-grant");
+    let cookie =
+        HeaderValue::from_str(gate_cookie).context("the bridge gate cookie is unusable")?;
+    let mut headers = HeaderMap::new();
+    headers.insert(COOKIE, cookie);
+    // The gate cookie is a default header of this one client, whose only
+    // request goes to the bridge origin.
+    let client = crate::client::no_redirect_http_builder(&url)
+        .default_headers(headers)
+        .timeout(GRANT_RENEW_TIMEOUT)
+        .build()
+        .context("cannot build the relay grant HTTP client")?;
+    let response = client
+        .post(url.as_str())
+        .bearer_auth(bearer_token)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the Space could not be reached through the bridge")?;
+    match response.status() {
+        StatusCode::OK => Ok(Some(
+            response
+                .json()
+                .await
+                .context("the Space did not answer with a relay grant")?,
+        )),
+        StatusCode::NO_CONTENT => Ok(None),
+        status => bail!("the Space refused to renew the relay grant ({status})"),
+    }
+}
+
+/// Replaces the relay grant a live client dials its relay with.
+///
+/// The endpoint keeps its connections and addresses; its next relay
+/// (re)connection presents the new token, so the bridge survives the old
+/// grant's expiry without a restart.
+async fn apply_relay_grant(
+    client: &P2pClient,
+    target: &DirectTarget,
+    relay_token: &str,
+) -> Result<()> {
+    let url = target
+        .relay_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .context("the direct target has no relay to renew")?;
+    let relay: neha_p2p::RelayUrl = url
+        .parse()
+        .map_err(|_| anyhow::anyhow!("the direct relay URL is not a valid relay origin"))?;
+    let entry = Arc::new(relay_entry(
+        relay.clone(),
+        target.qad_port,
+        Some(relay_token.to_owned()),
+    ));
+    client
+        .endpoint()
+        .insert_relay(relay, entry)
+        .await
+        .map(|_| ())
+        .context("the P2P endpoint is closed")
+}
+
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
 }
 
 /// Extracts one `neha-connect/1:` code from a pasted code or mixed URL.
@@ -570,4 +739,148 @@ pub(crate) async fn pair_with_code(
     .context("the pairing timed out")??;
     client.close().await;
     Ok(outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{GRANT_RENEW_MARGIN_SECS, relay_grant_due, request_grant_renewal};
+    use neha_p2p::codec::{AdminBootstrapTicket, PeerGrant};
+    use neha_p2p::identity::P2pIdentity;
+
+    const NOW: u64 = 1_800_000_000;
+    const DAY: u64 = 24 * 60 * 60;
+
+    /// A relay grant the Space signs, expiring at `exp`.
+    fn grant(exp: u64) -> String {
+        PeerGrant::issue_until(&P2pIdentity::from_bytes([7; 32]).secret_key(), exp, [1; 16])
+            .encode_token()
+    }
+
+    #[test]
+    fn only_a_grant_close_to_expiry_is_due() {
+        let fresh = grant(NOW + 30 * DAY);
+        assert_eq!(relay_grant_due(Some(&fresh), NOW), None);
+        assert_eq!(
+            relay_grant_due(Some(&grant(NOW + GRANT_RENEW_MARGIN_SECS)), NOW),
+            None
+        );
+
+        let due = relay_grant_due(Some(&grant(NOW + GRANT_RENEW_MARGIN_SECS - 1)), NOW).unwrap();
+        assert_eq!(due.exp, NOW + GRANT_RENEW_MARGIN_SECS - 1);
+        // An already expired grant is renewed too, and surrounding space is ignored.
+        let expired = relay_grant_due(Some(&format!("  {}  ", grant(NOW - 1))), NOW);
+        assert!(expired.is_some());
+        // A static relay token, a bootstrap ticket, or damaged text is left alone.
+        let bootstrap =
+            AdminBootstrapTicket::issue(&P2pIdentity::from_bytes([7; 32]).secret_key(), NOW)
+                .encode_token();
+        assert_eq!(relay_grant_due(Some("relay-static-token"), NOW), None);
+        assert_eq!(relay_grant_due(Some(&bootstrap), NOW), None);
+        assert_eq!(relay_grant_due(Some("neha-grant/1:abc"), NOW), None);
+        assert_eq!(relay_grant_due(Some(""), NOW), None);
+        assert_eq!(relay_grant_due(None, NOW), None);
+    }
+
+    /// A Space that answers every renewal request the same way and remembers
+    /// what each request carried.
+    #[derive(Clone)]
+    struct RenewingSpace {
+        answer: std::sync::Arc<(reqwest::StatusCode, serde_json::Value)>,
+        seen: std::sync::Arc<std::sync::Mutex<Vec<(String, String, String)>>>,
+    }
+
+    async fn renew(
+        axum::extract::State(space): axum::extract::State<RenewingSpace>,
+        headers: axum::http::HeaderMap,
+        body: String,
+    ) -> (reqwest::StatusCode, axum::Json<serde_json::Value>) {
+        let header = |name: &str| {
+            headers
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("")
+                .to_owned()
+        };
+        space
+            .seen
+            .lock()
+            .unwrap()
+            .push((header("cookie"), header("authorization"), body));
+        let (status, answer) = space.answer.as_ref().clone();
+        (status, axum::Json(answer))
+    }
+
+    async fn renewing_space(
+        answer: (reqwest::StatusCode, serde_json::Value),
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::Mutex<Vec<(String, String, String)>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a listener");
+        let base = format!("http://{}", listener.local_addr().expect("an address"));
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let app = axum::Router::new()
+            .route("/api/host/direct/renew-grant", axum::routing::post(renew))
+            .with_state(RenewingSpace {
+                answer: std::sync::Arc::new(answer),
+                seen: std::sync::Arc::clone(&seen),
+            });
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (base, seen, server)
+    }
+
+    #[tokio::test]
+    async fn a_renewal_carries_the_gate_and_the_credential_only_to_the_bridge() {
+        let token = grant(30 * DAY);
+        let (base, seen, server) = renewing_space((
+            reqwest::StatusCode::OK,
+            serde_json::json!({"relay_token": token, "expires_at": NOW + 30 * DAY}),
+        ))
+        .await;
+        let renewed =
+            request_grant_renewal(&base, "_neha_bridge_gate=gate-secret", "computer-token")
+                .await
+                .unwrap()
+                .expect("a signed-ticket relay answers with a grant");
+        assert_eq!(renewed.relay_token, token);
+        assert_eq!(renewed.expires_at, NOW + 30 * DAY);
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            [(
+                "_neha_bridge_gate=gate-secret".to_owned(),
+                "Bearer computer-token".to_owned(),
+                "{}".to_owned(),
+            )]
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_relay_without_signed_tickets_or_a_refusal_needs_no_new_grant() {
+        let (base, _, server) =
+            renewing_space((reqwest::StatusCode::NO_CONTENT, serde_json::Value::Null)).await;
+        assert!(
+            request_grant_renewal(&base, "_neha_bridge_gate=gate-secret", "computer-token")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        server.abort();
+
+        let (base, _, server) = renewing_space((
+            reqwest::StatusCode::FORBIDDEN,
+            serde_json::json!({"code": "forbidden", "message": "not a direct peer"}),
+        ))
+        .await;
+        let error = request_grant_renewal(&base, "_neha_bridge_gate=gate-secret", "computer-token")
+            .await
+            .expect_err("a refusal is not a grant");
+        assert!(format!("{error:#}").contains("(403"), "{error:#}");
+        server.abort();
+    }
 }

@@ -22,6 +22,14 @@ fun stop() {
     stopBridge()
 }
 
+/**
+ * Hands a renewed relay grant to the bridge running for `targetJson`, which keeps serving
+ * without a restart. The generated `applyRelayGrant` is named differently here only because
+ * both live in this package.
+ */
+fun applyGrant(targetJson: String, relayToken: String): String =
+    applyRelayGrant(targetJson, relayToken)
+
 fun status(): String = bridgeStatus()
 
 fun forget(identityPath: String): String = forgetPeer(identityPath)

@@ -65,9 +65,13 @@ pub(super) async fn run(command: Bridge) -> Result<()> {
         .context("the direct target state file is corrupt")?;
         (target, None, None)
     };
-    let bridge = direct::install_bridge(&target)
+    let mut target = target;
+    let handle = direct::start_bridge(&target)
         .await
         .context("the local bridge could not start")?;
+    let state_path = command.state_file_path()?;
+    renew_saved_relay_grant(&handle, &mut target, &state_path).await;
+    let bridge = direct::hold_bridge(handle).await;
     let descriptor = serde_json::json!({
         "version": 1,
         "url": bridge.url,
@@ -113,6 +117,51 @@ impl Bridge {
             .unwrap_or("bridge.json");
         Ok(descriptor.with_file_name(format!("{name}.state")))
     }
+}
+
+/// The Host session token this bridge may renew the Space's relay grant with.
+///
+/// The desktop shell owns that session and copies it into a private file; it
+/// passes only the file path (`NEHA_DIRECT_SESSION_FILE`), never the token on
+/// argv. A terminal's own sign-in remains the fallback when the file is
+/// absent, so `neha bridge` keeps working without the shell.
+fn renewal_session_token(target: &DirectTarget) -> Option<String> {
+    if let Some(path) = std::env::var_os("NEHA_DIRECT_SESSION_FILE") {
+        match read_private_text(Path::new(&path), 8192) {
+            Ok(token) if !token.is_empty() => return Some(token),
+            Ok(_) => {
+                tracing::debug!("the direct session file is empty; trying the CLI sign-in");
+            }
+            Err(error) => {
+                tracing::debug!(%error, "the direct session file is unreadable; trying the CLI sign-in");
+            }
+        }
+    }
+    let credential = crate::host::HostCredential::load().ok()?;
+    (credential.direct.as_ref().map(DirectTarget::peer_origin) == Some(target.peer_origin()))
+        .then_some(credential.token)
+}
+
+/// Renews the saved relay grant when it is due, as far as this bridge can.
+///
+/// A renewed grant goes to the state file the next start reads and to the
+/// descriptor this start writes. The bridge never interrupts the Space when
+/// the request fails; the next start tries again.
+async fn renew_saved_relay_grant(
+    handle: &direct::DirectBridgeHandle,
+    target: &mut DirectTarget,
+    state_path: &Path,
+) {
+    let Some(session_token) = renewal_session_token(target) else {
+        tracing::debug!("no sign-in for this direct Space; keeping the relay grant as it is");
+        return;
+    };
+    let snapshot = target.clone();
+    direct::renew_relay_grant(handle, &snapshot, &session_token, |relay_token| {
+        target.relay_token = Some(relay_token.to_owned());
+        write_private_json(state_path, target)
+    })
+    .await;
 }
 
 fn read_private_text(path: &Path, limit: usize) -> Result<String> {

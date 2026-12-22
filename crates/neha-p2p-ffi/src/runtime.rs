@@ -13,15 +13,16 @@ use std::{
 };
 
 use neha_p2p::{
-    P2pClient,
+    EndpointId, P2pClient, RelayUrl,
     bridge::{BridgeError, LocalBridge},
+    relay_entry,
 };
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
 use crate::error::FfiError;
 use crate::identity;
-use crate::target::DirectTarget;
+use crate::target::{DirectTarget, parse_grant_token};
 
 /// Worker threads of the runtime: a client endpoint and one bridge never
 /// need more, and idle threads cost battery.
@@ -43,6 +44,8 @@ struct Running {
     bridge: LocalBridge,
     client: Arc<P2pClient>,
     identity_path: PathBuf,
+    /// The Space the bridge serves, to match a renewed grant to its bridge.
+    remote_id: EndpointId,
     url: String,
     peer_origin: String,
 }
@@ -104,6 +107,7 @@ pub(crate) async fn start_bridge(
         }
     };
     let slug = neha_p2p::slug16_of(remote.id);
+    let remote_id = remote.id;
     let bridge = match start_listener(Arc::clone(&client), remote, &slug).await {
         Ok(bridge) => bridge,
         Err(error) => {
@@ -121,11 +125,63 @@ pub(crate) async fn start_bridge(
         bridge,
         client,
         identity_path: path,
+        remote_id,
         url,
         peer_origin,
     });
     Ok(output.to_string())
 }
+
+/// Replaces the relay grant the running bridge for `target_json` dials its
+/// relay with.
+///
+/// The shell calls this once it obtained a renewed `neha-grant/1:` grant for
+/// this device from the Space, through the running bridge. The endpoint keeps
+/// its connections and addresses; its next relay (re)connection presents the
+/// new token. Returns `{"updated":true}`, or `{"updated":false,"reason":
+/// "no_bridge"}` when no bridge runs for that Space. Nothing is written to
+/// disk, and the token never reaches an error or a log.
+pub(crate) async fn apply_relay_grant(
+    target_json: &str,
+    relay_token: &str,
+) -> Result<String, FfiError> {
+    let target = DirectTarget::from_json(target_json).map_err(FfiError::invalid_target)?;
+    let token = parse_grant_token(relay_token).map_err(FfiError::invalid_argument)?;
+    let remote_id = target.endpoint_id().map_err(FfiError::invalid_target)?;
+    let Some(url) = target.relay_url.as_deref() else {
+        return Err(FfiError::invalid_target(
+            "the direct target has no relay to renew",
+        ));
+    };
+    // The saved target and the applied token are one fact; a shell that
+    // passes two different grants saved one thing and dials with another.
+    if target.relay_token.as_deref().map(str::trim) != Some(token.as_str()) {
+        return Err(FfiError::invalid_argument(
+            "the relay token does not match the saved target",
+        ));
+    }
+    let relay: RelayUrl = url.parse().map_err(|_| {
+        FfiError::invalid_target("the direct relay URL is not a valid relay origin")
+    })?;
+    let client = {
+        let running = lock_running();
+        match running.as_ref() {
+            Some(running) if running.remote_id == remote_id => Arc::clone(&running.client),
+            Some(_) => {
+                return Ok(json!({"updated": false, "reason": "another_space"}).to_string());
+            }
+            None => return Ok(json!({"updated": false, "reason": "no_bridge"}).to_string()),
+        }
+    };
+    let entry = Arc::new(relay_entry(relay.clone(), target.qad_port, Some(token)));
+    client
+        .endpoint()
+        .insert_relay(relay, entry)
+        .await
+        .ok_or_else(|| FfiError::bridge("the local bridge is no longer running"))?;
+    Ok(json!({"updated": true}).to_string())
+}
+
 /// Binds the bridge on the port derived from the peer label, so the WebView
 /// origin survives a stop/start cycle, and falls back to an OS-chosen port
 /// when another process holds that one.

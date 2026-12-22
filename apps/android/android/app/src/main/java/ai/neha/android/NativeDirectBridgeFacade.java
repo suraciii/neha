@@ -19,6 +19,7 @@ final class NativeDirectBridgeFacade implements DirectBridgeFacade {
     private final Method pair;
     private final Method start;
     private final Method stop;
+    private final Method apply;
     private final Method status;
     private final Method forget;
 
@@ -26,6 +27,7 @@ final class NativeDirectBridgeFacade implements DirectBridgeFacade {
         this.pair = staticMethod(nativeClass, "pair", String.class, String.class, String.class, String.class);
         this.start = staticMethod(nativeClass, "start", String.class, String.class);
         this.stop = staticMethod(nativeClass, "stop");
+        this.apply = staticMethod(nativeClass, "applyGrant", String.class, String.class);
         this.status = staticMethod(nativeClass, "status");
         this.forget = staticMethod(nativeClass, "forget", String.class);
     }
@@ -98,6 +100,15 @@ final class NativeDirectBridgeFacade implements DirectBridgeFacade {
             stop.invoke(null);
         } catch (ReflectiveOperationException | LinkageError ignored) {
             // The shell has already expired the gate and forgotten the descriptor.
+        }
+    }
+
+    @Override
+    public void applyGrant(String targetJson, String relayToken) {
+        try {
+            apply.invoke(null, targetJson, relayToken);
+        } catch (ReflectiveOperationException | LinkageError ignored) {
+            // The grant is saved; the next bridge start dials with it anyway.
         }
     }
 

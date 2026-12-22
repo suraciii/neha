@@ -732,6 +732,8 @@ internal object IntegrityCheckingUniffiLib {
     }
 
     internal fun ensureInitialized() = Unit
+    external fun uniffi_neha_p2p_ffi_checksum_func_apply_relay_grant(
+    ): Int
     external fun uniffi_neha_p2p_ffi_checksum_func_bridge_status(
     ): Int
     external fun uniffi_neha_p2p_ffi_checksum_func_forget_peer(
@@ -758,6 +760,8 @@ internal object UniffiLib {
     }
 
     internal fun ensureInitialized() = Unit
+    external fun uniffi_neha_p2p_ffi_fn_func_apply_relay_grant(`targetJson`: RustBuffer.ByValue,`relayToken`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_neha_p2p_ffi_fn_func_bridge_status(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_neha_p2p_ffi_fn_func_forget_peer(`identityPath`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -887,6 +891,9 @@ private fun uniffiCheckContractApiVersion(lib: IntegrityCheckingUniffiLib) {
 }
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
+    if ((lib.uniffi_neha_p2p_ffi_checksum_func_apply_relay_grant() and 0xFFFF) != 63436) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_neha_p2p_ffi_checksum_func_bridge_status() and 0xFFFF) != 61184) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1201,6 +1208,37 @@ public object FfiConverterOptionalString: FfiConverterRustBuffer<kotlin.String?>
         }
     }
 }
+        /**
+         * Replaces the relay grant the running bridge for `target_json` dials its
+         * relay with.
+         *
+         * A Space behind a signed-ticket relay hands a paired device a grant that
+         * lasts a month. When it is close to expiry the shell asks the Space for a
+         * new one through the running bridge (`POST /api/host/direct/renew-grant`
+         * with the bridge gate cookie and the paired session), saves it, and hands
+         * it here. The endpoint keeps its connections; its next relay (re)connection
+         * presents the new token.
+         *
+         * `target_json` is the saved `direct` object and `relay_token` the renewed
+         * `neha-grant/1:` token it carries; the two must agree, so the record the
+         * shell saved and the grant the bridge dials with are one fact. Returns
+         * `{"updated":true}`, or `{"updated":false,"reason":"no_bridge"}` when no
+         * bridge runs and `"another_space"` when it runs for another Space. Nothing
+         * is written to disk, and the token never reaches an error or a log.
+         */
+    @Throws(FfiException::class) fun `applyRelayGrant`(`targetJson`: kotlin.String, `relayToken`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_neha_p2p_ffi_fn_func_apply_relay_grant(
+    
+        
+        FfiConverterString.lower(`targetJson`),
+        FfiConverterString.lower(`relayToken`),_status)
+}
+    )
+    }
+    
+
         /**
          * Returns the bridge status: `{"running":false}` or `{"running":true,"url":
          * ...,"peer_origin":...}`.

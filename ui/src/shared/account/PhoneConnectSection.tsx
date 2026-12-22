@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, onCleanup, onSettled, Show } from "solid-js";
 import { api, type ConnectPairResponse, type DeploymentConfig } from "@/shared/api";
 import { formatDeviceCode, normalizeDeviceCode } from "@/shared/authentication";
@@ -6,6 +7,7 @@ import { t } from "@/shared/i18n";
 import { connectRateLimited, connectRequestGone } from "@/shared/lib/browser";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
+import CopyableValue from "@/shared/ui/CopyableValue";
 import DialogShell from "@/shared/ui/DialogShell";
 import Disclosure from "@/shared/ui/Disclosure";
 import { Field, Input } from "@/shared/ui/Field";
@@ -13,6 +15,7 @@ import VerificationCode from "@/shared/ui/VerificationCode";
 import QrCode from "./QrCode";
 
 type PairState = "opening" | "idle" | "waiting" | "approved" | "denied" | "expired" | "failed";
+type DirectState = "opening" | "waiting" | "paired" | "expired" | "failed";
 
 const POLL_MS = 2_000;
 // The phone's code is eight characters, with or without the hyphen a terminal
@@ -21,6 +24,11 @@ const CODE_LENGTH = 8;
 
 function codeReady(value: string): boolean {
   return normalizeDeviceCode(value).replace(/-/g, "").length === CODE_LENGTH;
+}
+
+// How long a direct code stays usable, in whole minutes, never less than one.
+function directCodeMinutes(expiresIn: number): number {
+  return Math.max(1, Math.ceil(expiresIn / 60));
 }
 
 // Settings -> Personal -> Account: the computer's half of a Browser connect.
@@ -63,6 +71,12 @@ export default function PhoneConnectSection(props: {
   // A self-hosted direct Space without a web origin still lets the Neha app
   // pair over the encrypted tunnel. Older servers omit the field.
   const directAvailable = () => props.deployment?.direct_access === true;
+  // Either way completes a pairing, so either keeps the normal row; only a
+  // Space with neither falls back to the guidance fold.
+  const canConnect = () => available() || directAvailable();
+  // Direct access without a web address: the one-time direct code is the whole
+  // pairing, with no web link and no eight-character approval.
+  const directOnly = () => directAvailable() && !available();
   // Only the Local Space on this computer can open the shell's Remote Access
   // settings. A Space hosted on another computer has no desktop page to open,
   // so the button would click with no effect.
@@ -81,9 +95,9 @@ export default function PhoneConnectSection(props: {
   }
 
   return (
-    <Show when={available() || localSingle()}>
+    <Show when={canConnect() || localSingle()}>
       <Show
-        when={available()}
+        when={canConnect()}
         fallback={
           <Disclosure
             class="settings-account__device"
@@ -95,9 +109,6 @@ export default function PhoneConnectSection(props: {
             }
           >
             <div class="settings-account__device-body">
-              <Show when={directAvailable()}>
-                <DirectConnectPanel />
-              </Show>
               <Show
                 when={canOpenRemoteAccess()}
                 fallback={
@@ -127,7 +138,13 @@ export default function PhoneConnectSection(props: {
               <div class="row">
                 <span class="row__text">
                   <span class="row__name">{t("settings.account.phone.title")}</span>
-                  <span class="row__meta">{t("settings.account.phone.note")}</span>
+                  <span class="row__meta">
+                    {t(
+                      directOnly()
+                        ? "settings.account.phone.directNote"
+                        : "settings.account.phone.note",
+                    )}
+                  </span>
                 </span>
                 <div class="row__actions">
                   <Button variant="quiet" data-phone-connect-open="" onClick={() => setOpen(true)}>
@@ -136,63 +153,325 @@ export default function PhoneConnectSection(props: {
                 </div>
               </div>
               <Show when={props.inline !== true && open()}>
-                <PhoneConnectView direct={directAvailable()} onClose={() => setOpen(false)} />
+                <ConnectView
+                  directOnly={directOnly()}
+                  direct={directAvailable()}
+                  onClose={() => setOpen(false)}
+                  onOpenRemoteAccess={canOpenRemoteAccess() ? openRemoteAccess : undefined}
+                />
               </Show>
             </div>
           }
         >
-          <PhoneConnectView inline direct={directAvailable()} onClose={() => setOpen(false)} />
+          <ConnectView
+            inline
+            directOnly={directOnly()}
+            direct={directAvailable()}
+            onClose={() => setOpen(false)}
+            onOpenRemoteAccess={canOpenRemoteAccess() ? openRemoteAccess : undefined}
+          />
         </Show>
       </Show>
     </Show>
   );
 }
 
-function DirectConnectPanel() {
-  const [code, setCode] = createSignal<string | null>(null);
-  const [failed, setFailed] = createSignal(false);
-  const [busy, setBusy] = createSignal(false);
-  async function create(): Promise<void> {
-    if (busy()) return;
-    setBusy(true);
-    setFailed(false);
-    try {
-      const answer = await api.directPair(false);
-      if (answer.code) setCode(answer.code);
-    } catch {
-      setFailed(true);
-    } finally {
-      setBusy(false);
-    }
+// The pairing the row opens: a Space with direct access and no web address
+// pairs through its one-time direct code alone; every other Space keeps the
+// web QR, with the direct code appended to its link when direct access exists.
+function ConnectView(props: {
+  inline?: boolean;
+  directOnly: boolean;
+  direct: boolean;
+  onClose: () => void;
+  onOpenRemoteAccess?: () => void;
+}) {
+  return (
+    <Show
+      when={props.directOnly}
+      fallback={
+        <PhoneConnectView inline={props.inline} direct={props.direct} onClose={props.onClose} />
+      }
+    >
+      <DirectPhoneConnectView
+        inline={props.inline}
+        onClose={props.onClose}
+        onOpenRemoteAccess={props.onOpenRemoteAccess}
+      />
+    </Show>
+  );
+}
+
+// One direct pairing code as the view holds it: the code a device scans or
+// pastes, the opaque id only this session may poll, and its lifetime.
+interface DirectPair {
+  code: string;
+  // Empty when a server predates the state read: the view then shows the code
+  // without asking whether it was redeemed.
+  pairId: string;
+  expiresIn: number;
+}
+
+// The frame both pairing views share: Settings swaps the pane for a focusable
+// subview, and every other surface opens the modal dialog.
+function ConnectViewFrame(props: {
+  inline?: boolean;
+  onClose: () => void;
+  children?: JSX.Element;
+}) {
+  let page: HTMLDivElement | undefined;
+  // A pane subview takes the keyboard when it replaces the row that opened
+  // it; the modal shell focuses its own panel.
+  onSettled(() => {
+    if (props.inline) page?.focus({ preventScroll: true });
+  });
+  if (props.inline) {
+    return (
+      <div
+        class="phone-connect-page"
+        tabindex={-1}
+        ref={(element) => {
+          page = element;
+        }}
+      >
+        {props.children}
+      </div>
+    );
   }
   return (
-    <div class="phone-connect__qr">
-      <p class="panel__note">{t("settings.account.phone.directHint")}</p>
-      <Show
-        when={code()}
-        fallback={
-          <>
-            <div class="invite__actions">
-              <Button variant="quiet" disabled={busy()} onClick={() => void create()}>
-                {busy() ? t("common.working") : t("settings.account.phone.directAction")}
-              </Button>
-            </div>
-            <Show when={failed()}>
-              <p class="panel__note" role="alert">
-                {t("settings.account.phone.directFailed")}
-              </p>
-            </Show>
-          </>
-        }
-      >
-        {(value) => (
-          <>
-            <QrCode value={value()} label={t("settings.account.phone.directQr")} />
-            <code class="invite__link mono">{value()}</code>
-          </>
-        )}
+    <DialogShell
+      title={t("settings.account.phone.title")}
+      closeLabel={t("settings.account.phone.close")}
+      onClose={props.onClose}
+    >
+      {props.children}
+    </DialogShell>
+  );
+}
+
+// The computer's half of a direct pairing, for a Space that offers direct
+// access and no web address: one single-use code the Neha app scans, and the
+// view follows that code until a device redeems it or it expires.
+//
+// There is no web link to mint first and no eight-character approval: the
+// code itself admits the device, so this view never calls the web pairing
+// endpoints and never shows the typed-code controls.
+function DirectPhoneConnectView(props: {
+  inline?: boolean;
+  onClose: () => void;
+  // The Desktop shell's way into Remote Access settings; absent in a browser,
+  // on another computer's Space, or on an older shell.
+  onOpenRemoteAccess?: () => void;
+}) {
+  const [state, setState] = createSignal<DirectState>("opening");
+  const [pair, setPair] = createSignal<DirectPair | null>(null);
+  const [error, setError] = createSignal<string | null>(null);
+  // A failed state read while the code is still live. The view says what
+  // happened and keeps checking instead of dropping a code the device can
+  // still scan.
+  const [checkError, setCheckError] = createSignal<string | null>(null);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+  // One generation covers the minting request, its poll timer, and its expiry
+  // timer: "New code" and closing the view both bump it, so an older answer
+  // cannot land on a newer code.
+  let generation = 0;
+  let disposed = false;
+
+  function clearTimers(): void {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    if (expiryTimer !== undefined) {
+      clearTimeout(expiryTimer);
+      expiryTimer = undefined;
+    }
+  }
+
+  function schedulePoll(run: number): void {
+    if (timer !== undefined) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (disposed || run !== generation) return;
+      void poll(run);
+    }, POLL_MS);
+  }
+
+  async function poll(run: number): Promise<void> {
+    if (disposed || run !== generation) return;
+    const current = pair();
+    if (current === null) return;
+    try {
+      const answer = await api.directPairState(current.pairId);
+      if (disposed || run !== generation) return;
+      if (answer.state === "paired") {
+        clearTimers();
+        setState("paired");
+        return;
+      }
+      if (answer.state === "expired") {
+        clearTimers();
+        setState("expired");
+        return;
+      }
+      setCheckError(null);
+      schedulePoll(run);
+    } catch (reason) {
+      if (disposed || run !== generation) return;
+      if (connectRequestGone(reason)) {
+        // A code the Space no longer knows, or one this session did not
+        // mint, is as good as expired to the reader.
+        clearTimers();
+        setState("expired");
+        return;
+      }
+      setCheckError(
+        connectRateLimited(reason)
+          ? t("connect.tooMany")
+          : t("settings.account.phone.directCheckFailed"),
+      );
+      schedulePoll(run);
+    }
+  }
+
+  async function createCode(): Promise<void> {
+    clearTimers();
+    const run = ++generation;
+    setPair(null);
+    setError(null);
+    setCheckError(null);
+    setState("opening");
+    try {
+      const answer = await api.directPair(false);
+      if (disposed || run !== generation) return;
+      if (typeof answer.code !== "string" || answer.code === "") {
+        throw new Error("the Space answered without a direct code");
+      }
+      // A server that predates the state read omits the id; its code is still
+      // shown, only without the paired feedback.
+      const pairId = typeof answer.pair_id === "string" ? answer.pair_id : "";
+      setPair({ code: answer.code, pairId, expiresIn: answer.expires_in });
+      setState("waiting");
+      // The Space's own word ends the wait; the local clock only makes sure a
+      // dead code never lingers when the Space cannot be asked.
+      // An answer without a usable lifetime leaves the wait to the Space alone.
+      const lifetimeMs = Number.isFinite(answer.expires_in) ? answer.expires_in * 1_000 : null;
+      if (lifetimeMs !== null) {
+        expiryTimer = setTimeout(
+          () => {
+            expiryTimer = undefined;
+            if (disposed || run !== generation || state() !== "waiting") return;
+            clearTimers();
+            setState("expired");
+          },
+          Math.max(0, lifetimeMs),
+        );
+      }
+      if (pairId !== "") schedulePoll(run);
+    } catch (reason) {
+      if (disposed || run !== generation) return;
+      clearTimers();
+      setState("failed");
+      setError(
+        connectRateLimited(reason) ? t("connect.tooMany") : t("settings.account.phone.failed"),
+      );
+    }
+  }
+
+  onSettled(() => {
+    void createCode();
+  });
+
+  onCleanup(() => {
+    disposed = true;
+    generation += 1;
+    clearTimers();
+  });
+
+  // A direct code opens the Space in the Neha app. A phone browser needs a
+  // web address, which only Remote Access can add; the Desktop shell can take
+  // the reader there directly.
+  const webNote = () => (
+    <>
+      <p class="panel__note">{t("settings.account.phone.directWebHint")}</p>
+      <Show when={typeof props.onOpenRemoteAccess === "function"}>
+        <div class="invite__actions">
+          <Button variant="quiet" onClick={() => props.onOpenRemoteAccess?.()}>
+            {t("settings.account.phone.openRemoteAccess")}
+          </Button>
+        </div>
       </Show>
+    </>
+  );
+
+  const newCode = (variant: "quiet" | "primary") => (
+    <div class="invite__actions">
+      <Button variant={variant} onClick={() => void createCode()}>
+        {t("settings.account.phone.newCode")}
+      </Button>
     </div>
+  );
+
+  return (
+    <ConnectViewFrame inline={props.inline} onClose={props.onClose}>
+      <div class="panel__form" aria-busy={state() === "opening" ? "true" : "false"}>
+        <Show when={state() === "opening"}>
+          <p class="panel__note" role="status">
+            {t("settings.account.phone.opening")}
+          </p>
+        </Show>
+
+        <Show when={state() === "waiting" && pair()}>
+          {(current) => (
+            <>
+              <div class="phone-connect__qr">
+                <p class="panel__note">{t("settings.account.phone.directScan")}</p>
+                <QrCode value={current().code} label={t("settings.account.phone.directQr")} />
+                <p class="panel__note">
+                  {t("settings.account.phone.directOnce", {
+                    minutes: directCodeMinutes(current().expiresIn),
+                  })}
+                </p>
+              </div>
+              <CopyableValue
+                value={current().code}
+                copyLabel={t("settings.account.phone.directCopy")}
+                copiedLabel={t("settings.account.phone.directCopied")}
+                failedLabel={t("settings.account.phone.directCopyFailed")}
+              />
+              <Show when={checkError()}>
+                {(message) => <Banner tone="error">{message()}</Banner>}
+              </Show>
+              {newCode("quiet")}
+              {webNote()}
+            </>
+          )}
+        </Show>
+
+        <Show when={state() === "paired"}>
+          <p class="panel__note" role="status">
+            {t("settings.account.phone.directConnected")}
+          </p>
+          <p class="panel__note">{t("settings.account.phone.directConnected.hint")}</p>
+        </Show>
+
+        <Show when={state() === "expired"}>
+          <p class="panel__note" role="status">
+            {t("settings.account.phone.expired")}
+          </p>
+          <p class="panel__note">{t("settings.account.phone.expired.hint")}</p>
+          {newCode("primary")}
+          {webNote()}
+        </Show>
+
+        <Show when={state() === "failed"}>
+          <Show when={error()}>{(message) => <Banner tone="error">{message()}</Banner>}</Show>
+          {newCode("primary")}
+          {webNote()}
+        </Show>
+      </div>
+    </ConnectViewFrame>
   );
 }
 
@@ -410,9 +689,6 @@ function PhoneConnectView(props: { inline?: boolean; direct?: boolean; onClose: 
 
   onSettled(() => {
     void createPair();
-    // A pane subview takes the keyboard when it replaces the row that opened
-    // it; the modal shell focuses its own panel.
-    if (props.inline) page?.focus({ preventScroll: true });
   });
 
   onCleanup(() => {
@@ -490,8 +766,6 @@ function PhoneConnectView(props: { inline?: boolean; direct?: boolean; onClose: 
       <Show when={manualError()}>{(message) => <Banner tone="error">{message()}</Banner>}</Show>
     </div>
   );
-
-  let page: HTMLDivElement | undefined;
 
   const body = (
     <div class="panel__form" aria-busy={busy() ? "true" : "false"}>
@@ -604,26 +878,9 @@ function PhoneConnectView(props: { inline?: boolean; direct?: boolean; onClose: 
     </div>
   );
 
-  if (props.inline) {
-    return (
-      <div
-        class="phone-connect-page"
-        tabindex={-1}
-        ref={(element) => {
-          page = element;
-        }}
-      >
-        {body}
-      </div>
-    );
-  }
   return (
-    <DialogShell
-      title={t("settings.account.phone.title")}
-      closeLabel={t("settings.account.phone.close")}
-      onClose={props.onClose}
-    >
+    <ConnectViewFrame inline={props.inline} onClose={props.onClose}>
       {body}
-    </DialogShell>
+    </ConnectViewFrame>
   );
 }

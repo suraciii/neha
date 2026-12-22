@@ -168,6 +168,23 @@ async function openRemoteAccessView(view: ReturnType<typeof render>) {
   await waitFor(() => expect(view.container.querySelector(".desktop__remote-access")).toBeTruthy());
 }
 
+const DIRECT_RELAY_TITLE = "Relay for access away from home (Optional)";
+
+// The one fold under Direct access: the optional relay a self-hosted Space
+// dials from other networks. Every other Remote Access field stays in the
+// open form.
+function directRelayFold(view: ReturnType<typeof render>): HTMLDetailsElement {
+  const folds = Array.from(
+    view.container.querySelectorAll<HTMLDetailsElement>(".desktop__remote-access details"),
+  );
+  if (folds.length !== 1) {
+    throw new Error(`expected one fold under Remote Access, saw ${folds.length}`);
+  }
+  const fold = folds[0];
+  if (!fold) throw new Error("no direct relay fold in the launcher");
+  return fold;
+}
+
 afterEach(() => {
   cleanup();
   delete (window as { nehaDesktop?: unknown }).nehaDesktop;
@@ -585,7 +602,12 @@ describe("DesktopLauncher", () => {
     expect(view.container.querySelector('input[name="remote_access_proxies"]')).toBeNull();
     expect(view.queryByRole("button", { name: "Test connection" })).toBeNull();
     expect(view.container.querySelector(".command-snippet")).toBeNull();
-    expect(view.container.querySelector(".desktop__remote-access details")).toBeNull();
+    // Direct access keeps its own optional relay fold, closed; no retired
+    // tunnel path is folded under the relay form.
+    expect(directRelayFold(view).querySelector("summary")?.textContent).toContain(
+      DIRECT_RELAY_TITLE,
+    );
+    expect(directRelayFold(view).open).toBe(false);
     expect(view.queryByRole("button", { name: "Neha Relay" })).toBeNull();
 
     // Choosing the own-proxy segment shows its fields, Tailscale Serve
@@ -646,6 +668,236 @@ describe("DesktopLauncher", () => {
     );
   });
 
+  it("offers Connect a device under Direct access while Remote Access stays off", async () => {
+    const shell = remoteBridges({ enabled: false, running: true }, [local]);
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+
+    // Pure direct access needs no web address, so pairing is the primary
+    // action as soon as the Space runs with it; no relay state is involved.
+    const connect = button(view, "Connect a device");
+    expect(connect.classList.contains("btn--primary")).toBe(true);
+    expect(connect.type).toBe("button");
+    expect(view.queryByRole("button", { name: "Show phone pairing QR" })).toBeNull();
+    // The form itself stays clean: pairing saves nothing.
+    expect(view.container.querySelector('button[type="submit"]')).toBeNull();
+
+    flush(() => fireEvent.click(connect));
+    await waitFor(() => expect(shell.showPhonePairing).toHaveBeenCalledOnce());
+    cleanup();
+
+    // A stopped Local Space has nothing to pair with, and Direct access off
+    // removes the action with it.
+    remoteBridges({ enabled: false, running: false }, [local]);
+    const stopped = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(stopped);
+    expect(stopped.queryByRole("button", { name: "Connect a device" })).toBeNull();
+    cleanup();
+
+    remoteBridges({ enabled: false, running: true, direct: false }, [local]);
+    const off = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(off);
+    expect(off.queryByRole("button", { name: "Connect a device" })).toBeNull();
+    expect(off.container.querySelector('input[name="remote_access_direct_relay_url"]')).toBeNull();
+    cleanup();
+
+    // An older shell without the pairing opener explains itself in place.
+    remoteBridges({ enabled: false, running: true }, [local], { showPhonePairing: false });
+    const older = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(older);
+    flush(() => fireEvent.click(button(older, "Connect a device")));
+    await waitFor(() =>
+      expect(
+        older.getByText(
+          "This desktop version cannot open the pairing dialog. Open Settings, then Connect phone.",
+        ),
+      ).toBeTruthy(),
+    );
+  });
+
+  it("leaves the one pairing action to the relay panel once the relay is reachable", async () => {
+    remoteBridges({
+      enabled: true,
+      mode: "relay",
+      relayUrl: "https://relay.example.com",
+      hasRelayToken: true,
+      running: true,
+      relayStatus: "connected",
+    });
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+
+    // The relay panel's action opens the same dialog; a second button under
+    // Direct access would only compete with it.
+    expect(button(view, "Show phone pairing QR")).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Connect a device" })).toBeNull();
+  });
+
+  it("keeps the direct relay fold closed and saves its address with a normalized fingerprint", async () => {
+    const shell = remoteBridges({ enabled: false, running: true }, [local]);
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+
+    const fold = directRelayFold(view);
+    expect(fold.open).toBe(false);
+    const relayAddress = remoteField(view, "remote_access_direct_relay_url");
+    const fingerprint = remoteField(view, "remote_access_direct_ca_sha256");
+    expect(relayAddress.value).toBe("");
+    expect(relayAddress.placeholder).toBe("https://relay.example.com");
+    expect(fingerprint.value).toBe("");
+    // The fingerprint names one relay, so it is explained only once an
+    // address is in view.
+    expect(
+      view.getByText("Optional. Add a relay address first; the fingerprint applies only to it."),
+    ).toBeTruthy();
+    expect(view.container.querySelector('button[type="submit"]')).toBeNull();
+
+    flush(() => fireEvent.click(fold.querySelector("summary") as HTMLElement));
+    expect(fold.open).toBe(true);
+    flush(() => fireEvent.input(relayAddress, { target: { value: "https://relay.example.com/" } }));
+    expect(
+      view.getByText(
+        "Optional. When the relay uses your own certificate, enter the fingerprint of its certificate authority: 64 hexadecimal digits, in either case.",
+      ),
+    ).toBeTruthy();
+    // The draft is the reader's until Save; nothing crosses the bridge yet.
+    expect(shell.setRemoteAccess).not.toHaveBeenCalled();
+    expect(button(view, "Save Remote Access")).toBeTruthy();
+
+    flush(() => fireEvent.input(fingerprint, { target: { value: "AB12" } }));
+    flush(() => fireEvent.click(button(view, "Save Remote Access")));
+    await waitFor(() =>
+      expect(
+        view.getByText("Enter the fingerprint as 64 hexadecimal digits, or leave it empty."),
+      ).toBeTruthy(),
+    );
+    expect(shell.setRemoteAccess).not.toHaveBeenCalled();
+    // A refused save leaves both fields as typed.
+    expect(relayAddress.value).toBe("https://relay.example.com/");
+    expect(fingerprint.value).toBe("AB12");
+
+    const typed = "AB12CD34EF56AB12CD34EF56AB12CD34EF56AB12CD34EF56AB12CD34EF56AB12";
+    flush(() => fireEvent.input(fingerprint, { target: { value: typed } }));
+    expect(
+      view.queryByText("Enter the fingerprint as 64 hexadecimal digits, or leave it empty."),
+    ).toBeNull();
+    flush(() => fireEvent.click(button(view, "Save Remote Access")));
+    await waitFor(() =>
+      expect(shell.setRemoteAccess).toHaveBeenCalledWith({
+        direct: true,
+        // The origin loses its trailing slash; the fingerprint is saved in
+        // lower case whichever case the reader typed.
+        directRelayUrl: "https://relay.example.com",
+        directCaSha256: typed.toLowerCase(),
+        enabled: false,
+        mode: "relay",
+        relayUrl: "",
+        externalOrigin: "",
+        port: 7337,
+        preventSleep: true,
+        trustedProxies: "127.0.0.1,::1",
+      }),
+    );
+    await waitFor(() => expect(view.getByText("Applied; the Local Space restarted.")).toBeTruthy());
+    expect(fingerprint.value).toBe(typed.toLowerCase());
+  });
+
+  it("refuses a direct relay address the Space would refuse and keeps the draft", async () => {
+    const shell = remoteBridges({ enabled: false, running: true }, [local]);
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+    const relayAddress = remoteField(view, "remote_access_direct_relay_url");
+
+    for (const bad of [
+      "http://relay.example.com",
+      "https://relay.example.com/path",
+      "relay.example.com",
+    ]) {
+      flush(() => fireEvent.input(relayAddress, { target: { value: bad } }));
+      flush(() => fireEvent.click(button(view, "Save Remote Access")));
+      await waitFor(() =>
+        expect(
+          view.getByText(
+            "Enter an HTTPS relay address without a path, such as https://relay.example.com.",
+          ),
+        ).toBeTruthy(),
+      );
+      expect(relayAddress.value).toBe(bad);
+    }
+    expect(shell.setRemoteAccess).not.toHaveBeenCalled();
+  });
+
+  it("clears the saved fingerprint together with the relay address", async () => {
+    const saved = "ab".repeat(32);
+    const shell = remoteBridges(
+      {
+        enabled: false,
+        running: true,
+        directRelayUrl: "https://relay.example.com",
+        directCaSha256: saved,
+      },
+      [local],
+    );
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+    const relayAddress = remoteField(view, "remote_access_direct_relay_url");
+    const fingerprint = remoteField(view, "remote_access_direct_ca_sha256");
+    await waitFor(() => expect(relayAddress.value).toBe("https://relay.example.com"));
+    expect(fingerprint.value).toBe(saved);
+
+    // A bad fingerprint is refused while a relay is named...
+    flush(() => fireEvent.input(fingerprint, { target: { value: "zz" } }));
+    flush(() => fireEvent.click(button(view, "Save Remote Access")));
+    await waitFor(() =>
+      expect(
+        view.getByText("Enter the fingerprint as 64 hexadecimal digits, or leave it empty."),
+      ).toBeTruthy(),
+    );
+    expect(shell.setRemoteAccess).not.toHaveBeenCalled();
+
+    // ...and stops mattering the moment the address is cleared: a fingerprint
+    // pins one relay's certificate, and with no relay there is nothing to pin.
+    flush(() => fireEvent.input(relayAddress, { target: { value: "" } }));
+    expect(
+      view.queryByText("Enter the fingerprint as 64 hexadecimal digits, or leave it empty."),
+    ).toBeNull();
+    flush(() => fireEvent.click(button(view, "Save Remote Access")));
+    await waitFor(() =>
+      expect(shell.setRemoteAccess).toHaveBeenCalledWith(
+        expect.objectContaining({ directRelayUrl: "", directCaSha256: "" }),
+      ),
+    );
+    await waitFor(() => expect(fingerprint.value).toBe(""));
+    expect(relayAddress.value).toBe("");
+  });
+
+  it("shows the saved direct relay when Direct access comes back on", async () => {
+    const saved = "ab".repeat(32);
+    remoteBridges(
+      {
+        enabled: false,
+        running: true,
+        direct: false,
+        directRelayUrl: "https://relay.example.com",
+        directCaSha256: saved,
+      },
+      [local],
+    );
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+
+    // Direct access off: no fold, no pairing action, and the form is clean.
+    expect(view.container.querySelector(".desktop__remote-access details")).toBeNull();
+    expect(view.queryByRole("button", { name: "Connect a device" })).toBeNull();
+    expect(view.container.querySelector('button[type="submit"]')).toBeNull();
+
+    flush(() => fireEvent.click(view.getByRole("checkbox", { name: "Direct access" })));
+    expect(remoteField(view, "remote_access_direct_relay_url").value).toBe(
+      "https://relay.example.com",
+    );
+    expect(remoteField(view, "remote_access_direct_ca_sha256").value).toBe(saved);
+  });
+
   it("folds web and relay settings behind the optional disclosure and keeps Save reachable", async () => {
     remoteBridges({ enabled: true, mode: "proxy", externalOrigin: "https://pc.example" }, [local]);
     const view = render(() => <DesktopLauncher />);
@@ -674,7 +926,7 @@ describe("DesktopLauncher", () => {
     expect(remoteField(view, "remote_access_relay_token").value).toBe("");
     expect(button(view, "Relay service").getAttribute("aria-pressed")).toBe("true");
     expect(button(view, "Own HTTPS proxy").getAttribute("aria-pressed")).toBe("false");
-    expect(view.container.querySelector(".desktop__remote-access details")).toBeNull();
+    expect(directRelayFold(view).open).toBe(false);
     expect(view.queryByRole("button", { name: "Neha Relay" })).toBeNull();
     expect(view.container.querySelector('input[name="remote_access_relay_url"]')).toBeTruthy();
     expect(view.container.querySelector(".command-snippet")).toBeNull();
@@ -1045,6 +1297,7 @@ describe("DesktopLauncher", () => {
       expect(shell.setRemoteAccess).toHaveBeenCalledWith({
         direct: true,
         directRelayUrl: "",
+        directCaSha256: "",
         enabled: false,
         mode: "relay",
         relayUrl: "https://relay.example.com",
@@ -1379,6 +1632,7 @@ describe("DesktopLauncher", () => {
       expect(shell.setRemoteAccess).toHaveBeenCalledWith({
         direct: true,
         directRelayUrl: "",
+        directCaSha256: "",
         enabled: false,
         mode: "relay",
         relayUrl: "https://relay.example.com",

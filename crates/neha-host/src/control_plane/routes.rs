@@ -95,6 +95,7 @@ pub fn router(hosting: Arc<ControlPlane>) -> Router {
         )
         .route("/api/host/connect/pair", post(create_connect_pair))
         .route("/api/host/direct/pair", post(create_direct_pair))
+        .route("/api/host/direct/pair/{pair_id}", get(direct_pair_state))
         .route("/api/host/connect/pair/{nonce}", get(connect_pair_state))
         .route("/api/host/connect/start", post(start_browser_connect))
         .route(
@@ -1099,9 +1100,9 @@ pub use neha_host_api::routes::{
     BrowserConnectStarted, ConnectPairResponse, ConnectPairState, ConsoleAccountCapability,
     ConsoleAdminCapabilities, ConsoleCapabilities, ConsoleInvitationsCapability, ConsoleSection,
     ConsoleSpacesCapability, CreatedInvitation, CreatedSpaceResponse, DeploymentConfig,
-    DeviceApprovalResponse, DirectPairRequest, DirectPairResponse, EmailChangeResponse,
-    ExternalProviderView, HostMe, IdentitiesResponse, InvitationsResponse, LinkedIdentityResponse,
-    LinkedIdentityView, MailTestResponse, ReceivedSpaceInvitationAccepted,
+    DeviceApprovalResponse, DirectPairRequest, DirectPairResponse, DirectPairState,
+    EmailChangeResponse, ExternalProviderView, HostMe, IdentitiesResponse, InvitationsResponse,
+    LinkedIdentityResponse, LinkedIdentityView, MailTestResponse, ReceivedSpaceInvitationAccepted,
     ReceivedSpaceInvitationsResponse, SessionView, SpaceInvitationComplete, SpaceView,
     SpacesResponse, UrlResponse,
 };
@@ -2072,6 +2073,28 @@ async fn create_direct_pair(
     Ok(Json(DirectPairResponse {
         code: code.code,
         expires_in: code.expires_in,
+        pair_id: code.pair_id,
+    }))
+}
+
+/// Reports where one self-hosted direct pairing code stands for the Account
+/// that minted it.
+///
+/// Another Account's handle, an unknown one, or one that lapsed long ago is
+/// `404`: the answer never reveals that someone else's code exists.
+async fn direct_pair_state(
+    State(hosting): State<Arc<ControlPlane>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath(pair_id): AxumPath<String>,
+) -> Result<Json<DirectPairState>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let status = hosting
+        .direct_pair_state(authed.account.id, &pair_id)
+        .await?;
+    Ok(Json(DirectPairState {
+        state: status.state.as_str().to_owned(),
+        expires_in: status.expires_in,
     }))
 }
 

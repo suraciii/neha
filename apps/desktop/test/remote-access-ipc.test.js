@@ -20,6 +20,7 @@ const ENABLED = {
   trustedProxies: "127.0.0.1,::1",
   direct: true,
   directRelayUrl: "",
+  directCaSha256: "",
 };
 const RELAY = {
   enabled: true,
@@ -31,6 +32,7 @@ const RELAY = {
   trustedProxies: "127.0.0.1,::1",
   direct: true,
   directRelayUrl: "",
+  directCaSha256: "",
 };
 
 /** The fenced token path inside one shell's NEHA_HOME. */

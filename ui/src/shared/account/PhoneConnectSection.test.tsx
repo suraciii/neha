@@ -27,11 +27,22 @@ const config: DeploymentConfig = {
 };
 
 const local: DeploymentConfig = { ...config, external_origin: "https://phone.space.test" };
+// A self-hosted Space started with `--direct` and no web address: the direct
+// code is its only pairing.
+const directOnly: DeploymentConfig = {
+  ...config,
+  external_origin: undefined,
+  connect_enabled: false,
+  direct_access: true,
+};
+const DIRECT_CODE =
+  "neha-connect/1:AQDtSSjGKNHCxurpAziQWZVhKVknOlxj-TY2wUYUrIc30QEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAAAAAAAAAGMBBAoAAAIE0g";
 const paired = {
   nonce: "nonce-1",
   connect_url: "https://phone.space.test/connect?pair=nonce-1",
   expires_in: 300,
 };
+const directPair = { code: DIRECT_CODE, expires_in: 600, pair_id: "pair-1" };
 
 const approval: { account: HostAccount; already_bound: boolean } = {
   account: {
@@ -55,6 +66,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   delete (window as { nehaDesktop?: unknown }).nehaDesktop;
+  Reflect.deleteProperty(navigator, "clipboard");
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -171,6 +183,306 @@ describe("PhoneConnectSection", () => {
 
     expect(view.getByRole("button", { name: /Connect phone/ })).toBeTruthy();
     expect(view.queryByText(/Remote access is off/)).toBeNull();
+  });
+
+  it("offers the normal entry on a direct-only Space instead of the off fold", () => {
+    const view = render(() => <PhoneConnectSection deployment={directOnly} />);
+
+    expect(view.getByRole("button", { name: /Connect phone/ })).toBeTruthy();
+    expect(view.getByText(/Scan the code with the Neha app on your phone/)).toBeTruthy();
+    expect(view.queryByText(/Remote access is off/)).toBeNull();
+    expect(view.container.querySelector("details")).toBeNull();
+  });
+
+  it("falls back to the off fold when neither web nor direct access is available", () => {
+    const view = render(() => (
+      <PhoneConnectSection
+        deployment={{ ...directOnly, direct_access: false, connect_enabled: false }}
+      />
+    ));
+
+    expect(view.getByText(/Remote access is off/)).toBeTruthy();
+    expect(view.queryByRole("button", { name: /Connect phone/ })).toBeNull();
+  });
+
+  it("mints one direct code, copies it, and follows it to connected", async () => {
+    vi.useFakeTimers();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const mint = vi.spyOn(api, "directPair").mockResolvedValue(directPair);
+    const webPair = vi.spyOn(api, "connectPair");
+    const state = vi
+      .spyOn(api, "directPairState")
+      .mockResolvedValueOnce({ state: "waiting", expires_in: 480 })
+      .mockResolvedValue({ state: "paired", expires_in: 0 });
+    const view = render(() => <PhoneConnectSection deployment={directOnly} />);
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Connect phone/ })));
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+
+    expect(mint).toHaveBeenCalledOnce();
+    expect(mint).toHaveBeenCalledWith(false);
+    // No web origin exists, so the web pairing is never asked for one.
+    expect(webPair).not.toHaveBeenCalled();
+    const qr = screen.getByRole("img", { name: "Direct connection code" });
+    expect(qr.closest(".phone-connect__qr")).toBeTruthy();
+    expect(
+      screen.getByText("Scan with the Neha app on your phone or another computer."),
+    ).toBeTruthy();
+    expect(screen.getByText("This code works once and expires in 10 minutes.")).toBeTruthy();
+    // The code is the thing to copy: not a link, and the typed eight-character
+    // approval of the web pairing has no place here.
+    expect(screen.getByText(DIRECT_CODE)).toBeTruthy();
+    expect(screen.queryByText(/https:\/\/phone\.space\.test/)).toBeNull();
+    expect(screen.queryByLabelText("Or type the code from the phone")).toBeNull();
+    expect(screen.queryByText("Can't scan?")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+
+    const copy = screen.getByRole("button", { name: "Copy connection code" });
+    fireEvent.click(copy);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writeText).toHaveBeenCalledWith(DIRECT_CODE);
+    expect(copy.getAttribute("aria-label")).toBe("Connection code copied");
+
+    // The state is read on the same cadence as the web pairing.
+    expect(state).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(state).toHaveBeenCalledWith("pair-1");
+    expect(screen.getByText(DIRECT_CODE)).toBeTruthy();
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(screen.getByText("Device connected")).toBeTruthy();
+    expect(screen.getByText("It can now open this Space from the Neha app.")).toBeTruthy();
+    // A redeemed code is spent: it leaves the view and nothing polls again.
+    expect(screen.queryByText(DIRECT_CODE)).toBeNull();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(state).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows the expired code with a new one on request", async () => {
+    vi.useFakeTimers();
+    const mint = vi.spyOn(api, "directPair").mockResolvedValue(directPair);
+    const state = vi
+      .spyOn(api, "directPairState")
+      .mockResolvedValue({ state: "expired", expires_in: 0 });
+    const view = render(() => <PhoneConnectSection deployment={directOnly} />);
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Connect phone/ })));
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(2_000);
+    flush();
+
+    expect(screen.getByText("This QR code expired")).toBeTruthy();
+    expect(screen.queryByText(DIRECT_CODE)).toBeNull();
+    expect(screen.queryByRole("img", { name: "Direct connection code" })).toBeNull();
+
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "New code" })));
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+
+    expect(mint).toHaveBeenCalledTimes(2);
+    expect(screen.getByText(DIRECT_CODE)).toBeTruthy();
+    expect(screen.queryByText("This QR code expired")).toBeNull();
+  });
+
+  it("reads a code the Space no longer knows as expired", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(api, "directPair").mockResolvedValue(directPair);
+    vi.spyOn(api, "directPairState").mockRejectedValue(
+      new ApiError(404, "not_found", "no such pairing"),
+    );
+    const view = render(() => <PhoneConnectSection deployment={directOnly} />);
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Connect phone/ })));
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(2_000);
+    flush();
+
+    expect(screen.getByText("This QR code expired")).toBeTruthy();
+    expect(screen.queryByText(DIRECT_CODE)).toBeNull();
+  });
+
+  it("keeps a live code through a failed state read and expires it on its own clock", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(api, "directPair").mockResolvedValue(directPair);
+    const state = vi
+      .spyOn(api, "directPairState")
+      .mockRejectedValueOnce(new ApiError(500, "internal", "the Space hiccuped"))
+      .mockResolvedValue({ state: "waiting", expires_in: 300 });
+    const view = render(() => <PhoneConnectSection deployment={directOnly} />);
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Connect phone/ })));
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(2_000);
+    flush();
+
+    const note = screen.getByText(
+      "The Space could not be asked whether the device connected. Checking again.",
+    );
+    expect(note.closest('[role="alert"]')).toBeTruthy();
+    expect(screen.getByText(DIRECT_CODE)).toBeTruthy();
+
+    // The next read answers, so the note leaves and the code stays.
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(screen.queryByText(/could not be asked whether the device connected/)).toBeNull();
+    expect(screen.getByText(DIRECT_CODE)).toBeTruthy();
+
+    // Ten minutes pass without a redeem: the code is spent even though the
+    // Space never said so, and the old code leaves the view.
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(screen.getByText("This QR code expired")).toBeTruthy();
+    expect(screen.queryByText(DIRECT_CODE)).toBeNull();
+    // A spent code is no longer asked about.
+    const reads = state.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(state.mock.calls.length).toBe(reads);
+  });
+
+  it("ignores an older code's answer after a new one is minted", async () => {
+    vi.useFakeTimers();
+    const mint = vi.spyOn(api, "directPair").mockResolvedValue(directPair);
+    let settleOld!: (value: { state: "paired"; expires_in: number }) => void;
+    const state = vi
+      .spyOn(api, "directPairState")
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            settleOld = resolve;
+          }),
+      )
+      .mockResolvedValue({ state: "waiting", expires_in: 590 });
+    const view = render(() => <PhoneConnectSection deployment={directOnly} />);
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Connect phone/ })));
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(state).toHaveBeenCalledOnce();
+
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "New code" })));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mint).toHaveBeenCalledTimes(2);
+
+    // The first code's read lands after it was retired: it describes a code
+    // the reader no longer holds.
+    settleOld({ state: "paired", expires_in: 0 });
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+    expect(screen.queryByText("Device connected")).toBeNull();
+    expect(screen.getByText(DIRECT_CODE)).toBeTruthy();
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(state).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops following the code when the dialog closes", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(api, "directPair").mockResolvedValue(directPair);
+    const state = vi
+      .spyOn(api, "directPairState")
+      .mockResolvedValue({ state: "waiting", expires_in: 590 });
+    const view = render(() => <PhoneConnectSection deployment={directOnly} />);
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Connect phone/ })));
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Close" })));
+    await vi.advanceTimersByTimeAsync(10_000);
+    flush();
+
+    expect(state).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("shows a failed mint with a new attempt", async () => {
+    vi.useFakeTimers();
+    const mint = vi
+      .spyOn(api, "directPair")
+      .mockRejectedValueOnce(new ApiError(429, "rate_limited", "slow down"))
+      .mockResolvedValue(directPair);
+    const view = render(() => <PhoneConnectSection deployment={directOnly} />);
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Connect phone/ })));
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+
+    expect(screen.getByText("Too many attempts. Try again shortly.")).toBeTruthy();
+    expect(screen.queryByRole("img", { name: "Direct connection code" })).toBeNull();
+
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "New code" })));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mint).toHaveBeenCalledTimes(2);
+    expect(screen.getByText(DIRECT_CODE)).toBeTruthy();
+  });
+
+  it("notes the browser alternative and opens Remote Access from the Desktop shell", async () => {
+    vi.useFakeTimers();
+    const openRemoteAccess = vi.fn().mockResolvedValue({ ok: true });
+    const bridge = {
+      openSpaces: vi.fn(),
+      isLocalSpace: true,
+      spaceOpenRemoteAccess: openRemoteAccess,
+    };
+    (window as unknown as { nehaDesktop: unknown }).nehaDesktop = bridge;
+    vi.spyOn(api, "directPair").mockResolvedValue(directPair);
+    vi.spyOn(api, "directPairState").mockResolvedValue({ state: "waiting", expires_in: 590 });
+    const view = render(() => <PhoneConnectSection deployment={directOnly} />);
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Connect phone/ })));
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+
+    expect(
+      screen.getByText(
+        "To open this Space in a phone browser instead, add a web address under Remote Access.",
+      ),
+    ).toBeTruthy();
+    flush(() =>
+      fireEvent.click(screen.getByRole("button", { name: "Open Remote Access settings" })),
+    );
+    await waitFor(() => expect(openRemoteAccess).toHaveBeenCalledOnce());
+    cleanup();
+
+    // A browser or an older shell gets the same note without a dead button.
+    (window as unknown as { nehaDesktop: unknown }).nehaDesktop = {
+      openSpaces: vi.fn(),
+      isLocalSpace: true,
+    };
+    const plain = render(() => <PhoneConnectSection deployment={directOnly} />);
+    flush(() => fireEvent.click(plain.getByRole("button", { name: /Connect phone/ })));
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+    expect(screen.getByText(/add a web address under Remote Access/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Open Remote Access settings" })).toBeNull();
+  });
+
+  it("keeps the web pairing, with the direct code appended, when both are available", async () => {
+    vi.useFakeTimers();
+    const mint = vi.spyOn(api, "directPair").mockResolvedValue(directPair);
+    vi.spyOn(api, "connectPair").mockResolvedValue(paired);
+    const directState = vi.spyOn(api, "directPairState");
+    const webState = vi
+      .spyOn(api, "connectPairState")
+      .mockResolvedValue({ state: "idle", expires_in: 300 });
+    const view = render(() => (
+      <PhoneConnectSection deployment={{ ...local, direct_access: true }} />
+    ));
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Connect phone/ })));
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(2_000);
+    flush();
+
+    expect(mint).toHaveBeenCalledWith(false);
+    expect(screen.getByText(`${paired.connect_url}#p2p=${DIRECT_CODE}`)).toBeTruthy();
+    expect(screen.getByLabelText("Or type the code from the phone")).toBeTruthy();
+    expect(webState).toHaveBeenCalledWith("nonce-1");
+    // The direct code rides the web link; the web pairing owns the state.
+    expect(directState).not.toHaveBeenCalled();
+    expect(screen.queryByText("Copy connection code")).toBeNull();
   });
 
   it("shows the QR code, then approves the waiting phone's normalized code", async () => {

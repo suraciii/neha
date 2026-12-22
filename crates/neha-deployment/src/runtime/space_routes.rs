@@ -14,13 +14,14 @@ use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, patch, post};
 use neha::deployment::DeploymentMode;
 use neha::id::Id;
-use neha_host_api::routes::EnterSpaceRequest;
+use neha_host_api::routes::{DirectRenewGrantResponse, EnterSpaceRequest};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use std::net::IpAddr;
 use std::path::Component;
 
+use super::direct::DirectPeerAuth;
 use super::routes::*;
 use super::*;
 
@@ -46,6 +47,7 @@ pub(crate) fn router(hosting: Arc<DeploymentRuntime>) -> Router {
             "/api/host/session/browser-handoff/redeem",
             post(redeem_browser_handoff),
         )
+        .route("/api/host/direct/renew-grant", post(renew_direct_grant))
         .route("/api/host/spaces", get(spaces).post(create_space))
         .route("/api/host/spaces/{id}", patch(rename_space))
         .route("/api/host/spaces/{id}/enter", post(enter))
@@ -271,6 +273,32 @@ async fn redeem_browser_handoff(
     let mut response = Json(account_json(&account)).into_response();
     set_cookie(&mut response, hosting.cp.session_cookie(&headers, &token));
     Ok(response)
+}
+
+/// Issues a fresh relay grant to the paired device the request arrived from.
+///
+/// [`DirectPeerAuth`] has already proved that the device is an active peer
+/// of this Space and authenticated as the identity it was paired for. A
+/// deployment whose relay uses a static token answers `204`: the device keeps
+/// the token it paired with.
+async fn renew_direct_grant(
+    State(hosting): State<Arc<DeploymentRuntime>>,
+    peer: DirectPeerAuth,
+) -> Result<Response, HostApiError> {
+    let Some(grant) = hosting.cp.direct_renew_grant().await? else {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    };
+    tracing::info!(
+        target: "neha::direct",
+        peer = %neha_p2p::slug16_of(peer.endpoint),
+        expires_at = grant.expires_at,
+        "a paired device renewed its relay grant"
+    );
+    Ok(Json(DirectRenewGrantResponse {
+        relay_token: grant.relay_token,
+        expires_at: grant.expires_at,
+    })
+    .into_response())
 }
 
 async fn set_space_disabled(

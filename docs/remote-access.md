@@ -19,11 +19,22 @@ partition, and never appear on a command line or log. The desktop keeps one brid
 direct Space, restarts it with the saved pairing when the Space opens after a
 quit or bridge exit, and stops it when the Space is removed or the app quits.
 
+To pair another device from the desktop app, open **Remote access settings…**
+and, under the **Direct access** switch, choose **Connect a device** while the
+Local Space is running. It opens the Local Space's **Account & security**
+pairing view, which shows a QR code and the one-time connect code. Neither
+Remote Access nor a web address is needed.
+
 To use a self-hosted relay for direct access from another network, start the
 Space with `neha serve --direct --direct-relay https://relay.example.com`
-(with the relay's CA pin or token file as the relay requires). The desktop
-remembers an optional `directRelayUrl` in its Remote Access settings and passes
-it the same way; its launcher currently exposes the Direct access switch only.
+(with the relay's CA pin or token file as the relay requires), or fill in
+**Relay for access away from home (Optional)** under the **Direct access**
+switch in the desktop app. The relay URL is an `https://` origin and is passed
+as `--direct-relay`. The optional CA fingerprint is the 64 hexadecimal digits
+of the SHA-256 of the relay's CA certificate and is passed as
+`--direct-ca-sha256`; it applies only while a relay URL is set, and clearing
+the URL drops it. The desktop app passes no static token for this relay, so
+the relay must run in `signed_ticket` mode and trust the Space's endpoint key.
 The Space prints `Direct access: ready <slug>` once its peer endpoint is
 reachable.
 
@@ -32,13 +43,18 @@ reachable.
 On the Space's computer, generate a code for another machine:
 
 ```bash
-neha connect-qr                 # QR and link; with --watch, approve a browser
+neha connect-qr                 # QR and link or direct code; --watch waits
 ```
 
 When the Space has both a web origin and direct access, the code is
 `https://<web-host>/connect?pair=<nonce>#p2p=<direct-code>`; a browser ignores
 the fragment and opens the web flow, while the Neha app reads `#p2p=`. With no
-web origin, `neha connect-qr` prints the bare `neha-connect/1:…` code.
+web origin, `neha connect-qr` prints the bare `neha-connect/1:…` code and, in
+a terminal, a QR code of it: scan it with the Neha app on a phone, or paste
+the code on another computer with `neha login --connect`. The bare code works
+once and expires in ten minutes; run the command again for a new one. With no
+web origin, `--watch` waits until the other device has paired, prints
+`Connected.`, and exits; if the code expires first, it reports that instead.
 
 On the other computer:
 
@@ -65,12 +81,28 @@ neha serve --direct \
   --direct-ca-sha256 <64-hex-CA-SHA-256>
 ```
 
-The token file and CA pin are optional; without a token the Space uses a
-short-lived signed bootstrap ticket for the first pair and then a 30-day
-grant, and the relay must trust the Space's endpoint key. `NEHA_DIRECT_RELAY` and `NEHA_DIRECT_RELAY_TOKEN` are the environment equivalents for the relay URL and static token. The Space's LAN and Tailscale hints remain in the
-connect code, so a relay outage does not interrupt a direct LAN session. The
-relay binary, configuration, TLS certificate, and deployment steps are in
+The token file and CA pin are optional. Without a token the Space uses
+`signed_ticket` mode, the recommended mode for a self-hosted relay. A
+short-lived signed bootstrap ticket admits the first pair and a 30-day grant
+follows; the relay must trust the Space's endpoint key. `NEHA_DIRECT_RELAY`
+and `NEHA_DIRECT_RELAY_TOKEN` are the environment equivalents for the relay
+URL and static token. In the desktop app, the same relay and fingerprint go
+under **Relay for access away from home (Optional)**; see
+[Direct access](#direct-access). The Space's LAN and Tailscale hints remain
+in the connect code, so a relay outage does not interrupt a direct LAN
+session. The relay binary, configuration, TLS certificate, and deployment
+steps are in [Run a Neha Relay](relay.md#self-hosted-p2p-relay).
 [Run a Neha Relay](relay.md#self-hosted-p2p-relay).
+
+A 30-day grant renews online, so a paired device does not pair again every
+month. Ten days before its own grant expires, the Space issues a new 30-day
+grant and switches to it in place, without a restart or an interruption of
+open connections. A paired CLI, desktop app, Local Computer, or Android device
+does the same when fewer than ten days remain on its saved grant: it asks the
+Space over its direct connection, saves the new grant, and switches to it in
+place. A failed renewal leaves the current session alone; the device tries
+again the next time it connects. A static token has no grant to renew;
+[Run a Neha Relay](relay.md#self-hosted-p2p-relay) describes both modes.
 
 ## Before you start
 
@@ -268,7 +300,7 @@ The Home Screen name follows the Space name, which for a Local Space defaults to
 | The page loads, but sign-in fails | The proxy forwards plain HTTP or rewrites `Host`, so the browser's `Origin` does not match. Use the external HTTPS address; [Two origins](#two-origins) states the rule. |
 | The browser warns about the certificate | The proxy serves a certificate for another host, or has no certificate yet. Request the certificate for the exact `--domain` host. |
 | A relay subdomain shows a certificate warning or `503` | The relay answered `403` to Caddy's on-demand ask because no tunnel is online, or DNS lacks the wildcard `A` record. See [Run a Neha Relay](relay.md#troubleshooting). |
-| `neha connect-qr` says the Space has no remote address | Start the Space with `--relay`, `--domain`, or `NEHA_PUBLIC_URL`, and restart it after a tunnel address changes. |
+| `neha connect-qr` says the Space has no remote address | The Space has neither Direct access nor a web address. Start it with `--direct`, or with `--relay`, `--domain`, or `NEHA_PUBLIC_URL`, and restart it after a tunnel address changes. |
 | The phone says the computer may be offline or asleep | The Local Space is not running or the computer slept. Open the desktop app or start `neha serve` again, then retry. |
 | `--relay official` is refused | This build has no official relay. Pass your self-hosted relay URL. |
 | The phone's request never appears in the dialog | The QR link expired after five minutes, or the phone opened a link from an older run. Show a new QR code. |

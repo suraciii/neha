@@ -206,6 +206,16 @@ async fn start_direct_bridges(
                     .with_context(|| format!("cannot start the local bridge for {canonical}"));
             }
         };
+        // A relay grant close to expiry is renewed through the bridge this
+        // machine just opened, with the credential the Space admits it by.
+        let computer_token = config.token.clone();
+        crate::direct::renew_relay_grant(&handle, &target, &computer_token, |relay_token| {
+            if let Some(saved) = config.direct.as_mut() {
+                saved.relay_token = Some(relay_token.to_owned());
+            }
+            pairing::Pairings::save_direct_relay_token(&config.space_key, relay_token)
+        })
+        .await;
         config.space_url = handle.url.clone();
         config.bridge = Some(daemon::BridgeAccess {
             origin: handle.url.clone(),

@@ -356,9 +356,27 @@ const core = {
   "desktop.remoteAccess.clearToken": "Clear saved invite token",
   "desktop.remoteAccess.clearTokenHint":
     "Removes the saved invite token from this computer. Relay Remote Access turns off if it was on.",
+  "desktop.remoteAccess.connectDevice": "Connect a device",
   "desktop.remoteAccess.direct": "Direct access",
   "desktop.remoteAccess.directHint":
     "Let other devices reach this Local Space with a connect code. Works on your local network, or through your own direct relay.",
+  "desktop.remoteAccess.directRelay.ca": "Relay certificate fingerprint",
+  "desktop.remoteAccess.directRelay.caError":
+    "Enter the fingerprint as 64 hexadecimal digits, or leave it empty.",
+  "desktop.remoteAccess.directRelay.caHint":
+    "Optional. When the relay uses your own certificate, enter the fingerprint of its certificate authority: 64 hexadecimal digits, in either case.",
+  "desktop.remoteAccess.directRelay.caIdleHint":
+    "Optional. Add a relay address first; the fingerprint applies only to it.",
+  "desktop.remoteAccess.directRelay.caPlaceholder": "64 hexadecimal digits",
+  "desktop.remoteAccess.directRelay.hint":
+    "A relay you run yourself lets devices reach this Space from other networks. Without one, they connect over your local network or Tailscale.",
+  "desktop.remoteAccess.directRelay.title": "Relay for access away from home (Optional)",
+  "desktop.remoteAccess.directRelay.url": "Relay address",
+  "desktop.remoteAccess.directRelay.urlError":
+    "Enter an HTTPS relay address without a path, such as https://relay.example.com.",
+  "desktop.remoteAccess.directRelay.urlHint":
+    "The HTTPS address of the relay you run yourself. Leave it empty to connect over your local network only.",
+  "desktop.remoteAccess.directRelay.urlPlaceholder": "https://relay.example.com",
   "desktop.remoteAccess.enable": "Enable Remote Access",
   "desktop.remoteAccess.enableHint":
     "Adds an external HTTPS origin beside the loopback origin, so phones and other computers can reach this Local Space.",
@@ -762,11 +780,21 @@ const core = {
   "settings.account.phone.approved": "Phone connected",
   "settings.account.phone.approved.hint": "The phone is signed in and listed under Sessions.",
   "settings.account.phone.cantScan": "Can't scan?",
-  "settings.account.phone.directHint":
-    "Scan with Neha on Android, iOS, or another computer. To open in a phone browser, add a web address in Remote Access.",
-  "settings.account.phone.directAction": "Show direct code",
+  "settings.account.phone.directCheckFailed":
+    "The Space could not be asked whether the device connected. Checking again.",
+  "settings.account.phone.directConnected": "Device connected",
+  "settings.account.phone.directConnected.hint": "It can now open this Space from the Neha app.",
+  "settings.account.phone.directCopy": "Copy connection code",
+  "settings.account.phone.directCopied": "Connection code copied",
+  "settings.account.phone.directCopyFailed":
+    "The connection code could not be copied. Select it and copy it yourself.",
+  "settings.account.phone.directNote":
+    "Scan the code with the Neha app on your phone to connect it to this Space.",
+  "settings.account.phone.directOnce": "This code works once and expires in {minutes} minutes.",
   "settings.account.phone.directQr": "Direct connection code",
-  "settings.account.phone.directFailed": "Direct access is not available right now.",
+  "settings.account.phone.directScan": "Scan with the Neha app on your phone or another computer.",
+  "settings.account.phone.directWebHint":
+    "To open this Space in a phone browser instead, add a web address under Remote Access.",
   "settings.account.phone.close": "Close",
   "settings.account.phone.deny": "Deny",
   "settings.account.phone.denied": "Request declined",
