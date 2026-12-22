@@ -41,9 +41,11 @@ import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
+import type { ChatQuote } from "../../model/chatQuote";
 import { canPostGroup } from "../../model/groupAuthority";
 import type { ModelPickerHandle } from "../BotModelPicker";
 import ChatModelValue from "../ChatModelValue";
+import ComposerQuote from "./ComposerQuote";
 import { hasMentionToken } from "./groupMentions";
 import type { ChatIdentity } from "./identity";
 import type { ChatViewProps } from "./props";
@@ -111,6 +113,8 @@ type ComposerProps = Pick<
   // Names the wait kind the live conversation is paused on, so the timeline
   // observes only that pending Card for the Dock's jump affordance.
   onVoiceWaitChange?: (kind: VoiceSessionWaitKind | null) => void;
+  // Locates the quoted source without moving focus out of the draft field.
+  onLocateQuote?: (quote: ChatQuote) => void;
   // Whether a waiting Question is the Chat's only pending wait.
   canAnswerAloud?: boolean;
 };
@@ -453,6 +457,7 @@ export default function Composer(props: ComposerProps) {
     const current = dictation.phase();
     return current === "starting" || current === "recording" || current === "transcribing";
   };
+  const quoting = () => !dictating() && !voiceOpen() && composer.quote() !== null;
   const dictationNotice = (): DictationFailure | null => {
     const current = dictation.failure();
     return current !== null && dictation.phase() !== "failed" ? current : null;
@@ -932,6 +937,7 @@ export default function Composer(props: ComposerProps) {
           "composer--idle": idlePrompt(),
           "composer--group": mainGroup(),
           "composer--composed": composedGroup(),
+          "composer--quoting": quoting(),
         },
       ]}
       onSubmit={(event) => {
@@ -1300,6 +1306,17 @@ export default function Composer(props: ComposerProps) {
                 </div>
               }
             >
+              <Show when={composer.quote()}>
+                {(quote) => (
+                  <ComposerQuote
+                    quote={quote()}
+                    canUndo={composer.quoteUndo() !== null}
+                    onOpen={props.onLocateQuote}
+                    onClear={composer.clearQuote}
+                    onUndo={composer.restoreQuote}
+                  />
+                )}
+              </Show>
               <button
                 class="composer__attach"
                 type="button"

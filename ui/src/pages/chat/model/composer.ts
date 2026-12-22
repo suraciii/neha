@@ -90,8 +90,9 @@ export function createComposer(deps: ComposerDeps): Composer {
     const generation = deps.epochs.run();
     const replyTo = route?.replyTo ?? null;
     const replied = replyTo ? deps.chat.messages.find((message) => message.id === replyTo) : null;
-    const threadId =
-      route?.thread ?? replied?.thread_id ?? replied?.id ?? (isGroup(chat) ? replyTo : null);
+    const threadId = isGroup(chat)
+      ? (route?.thread ?? replied?.thread_id ?? replied?.id ?? replyTo)
+      : null;
     // The open apps' latest state at the moment the reader sends. It is read
     // before the optimistic Message re-renders the stream, which may retire a
     // Card: its state belongs to this send, which the reader already made.

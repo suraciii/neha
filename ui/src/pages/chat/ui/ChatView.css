@@ -1653,6 +1653,42 @@
     color: var(--bg);
   }
 
+  .chat__sent-quote {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    text-align: start;
+    width: 100%;
+    min-width: 0;
+    min-height: var(--h-ctl-md);
+    margin-block: calc(-1 * var(--sp-2));
+    padding: 0;
+    color: color-mix(in srgb, var(--bg) 80%, var(--ink));
+    font-size: var(--text-md);
+    line-height: 1.5;
+  }
+
+  .chat__sent-quote .icon {
+    flex: none;
+    fill: currentColor;
+  }
+
+  .chat__sent-quote:has(+ .chat__text:not(:empty)) {
+    margin-bottom: var(--sp-2);
+    border-bottom: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+  }
+
+  .chat__sent-quote > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .chat__sent-quote:is(:hover, :focus-visible) {
+    color: var(--bg);
+  }
+
   .chat__text {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
@@ -3591,6 +3627,7 @@
     .chat--single
       .composer__pill:has(
         .composer__input:not(:placeholder-shown),
+        .composer__quote,
         .composer__send--word,
         .bot-model__trigger--choose
       ) {

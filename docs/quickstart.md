@@ -170,6 +170,8 @@ target/debug/neha chat read "$CHAT_ID"
 
 Give the Bot its instructions under **Working instructions** in its settings, then ask it in the Chat for the lasting Guidelines it should follow. [Memory](memory.md) covers the instructions, Guidelines, and Notes it keeps, and how to read or clear them.
 
+To ask about part of a reply in a one-to-one Chat, select the passage or tap a sentence on your phone, then choose **Quote**. Type your question and send it. Quoting another passage replaces the first without changing your draft. **Undo** restores the previous quote. Select a quote in your draft or a sent Message to find the original passage. If the Chat scrolls, **Back to where I was** returns to your reading position.
+
 A long Chat is summarized as it grows: the Chat keeps every Message and shows the marker **Earlier Messages were compacted** where a compacted part ends. [Memory](memory.md#long-chats-and-groups) covers it.
 
 A Bot can also write files, read them back, and run shell commands in its own folder inside its Computer's working directory; on a Local Computer, the working directory root is the one you set for that machine. [Let a Bot work on its Computer](tools.md) shows how.

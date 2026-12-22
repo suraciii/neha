@@ -1,0 +1,149 @@
+@layer pages {
+  /* The citation is the draft's first row, inside the same floating pill as
+     the field and its controls. It replaces the previous selection in place. */
+  .composer--quoting .composer__pill {
+    flex-wrap: wrap;
+    row-gap: 0;
+    border-radius: var(--r-sheet);
+  }
+
+  .composer__quote {
+    position: relative;
+    display: flex;
+    flex: 0 0 100%;
+    align-items: flex-start;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    margin-bottom: var(--sp-1);
+    padding: 0 var(--sp-1) 0 var(--sp-3);
+    color: var(--ink-3);
+  }
+
+  .composer__quote::after {
+    position: absolute;
+    right: var(--sp-2);
+    bottom: 0;
+    left: var(--sp-2);
+    height: 1px;
+    background: var(--line);
+    content: "";
+  }
+
+  .composer__quote-open {
+    display: flex;
+    flex: 1;
+    align-items: flex-start;
+    gap: var(--sp-2);
+    min-width: 0;
+    min-height: var(--h-composer);
+    padding: var(--sp-3) 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: inherit;
+    font: var(--text-md) / 1.5 var(--font-sans);
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .composer__quote-mark {
+    display: flex;
+    flex: none;
+    height: 21px;
+  }
+
+  .composer__quote-mark .icon {
+    width: 18px;
+    height: 18px;
+    fill: currentColor;
+    stroke-width: 1.5;
+  }
+
+  .composer__quote-text {
+    display: -webkit-box;
+    min-width: 0;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: pre-wrap;
+  }
+
+  .composer__quote-clear,
+  .composer__quote-undo {
+    display: grid;
+    flex: none;
+    min-width: var(--h-ctl-md);
+    min-height: var(--h-composer);
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-lg);
+    background: transparent;
+    color: var(--ink-3);
+    font: 500 var(--text-sm) / 1 var(--font-sans);
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .composer__quote-clear {
+    place-items: center;
+  }
+
+  .composer__quote-clear .icon {
+    width: 16px;
+    height: 16px;
+  }
+
+  .composer__quote-undo {
+    place-items: center;
+    padding-inline: var(--sp-2);
+  }
+
+  .composer__quote-open:disabled {
+    cursor: default;
+  }
+
+  .composer__quote-open:hover:not(:disabled),
+  .composer__quote-clear:hover:not(:disabled),
+  .composer__quote-undo:hover:not(:disabled) {
+    background: var(--accent-wash);
+    color: var(--ink);
+  }
+
+  .composer__quote-open:hover:not(:disabled) .composer__quote-text {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  @media (max-width: 560px) {
+    .composer__quote {
+      grid-column: 1 / -1;
+      grid-row: 1;
+    }
+
+    .chat--single .composer--quoting .composer__input {
+      grid-row: 2;
+    }
+
+    .composer__quote-clear,
+    .composer__quote-undo {
+      min-width: var(--h-composer);
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .composer__quote {
+      animation: composer-quote-reveal var(--dur-fast) var(--ease-soft);
+    }
+
+    @keyframes composer-quote-reveal {
+      from {
+        opacity: 0.2;
+      }
+
+      to {
+        opacity: 1;
+      }
+    }
+  }
+}
