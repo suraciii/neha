@@ -1780,7 +1780,9 @@ export default function App() {
                                   onDescription={saveBotDescription}
                                   onInstructions={saveBotInstructions}
                                   onPicture={saveBotPicture}
-                                  onAccess={(access) => updateBotAccess(access)}
+                                  onAccess={(access) =>
+                                    updateBotAccess(access, { surfaceError: false })
+                                  }
                                   onResponseMode={(mode) => setResponseMode(mode)}
                                   onManagePlugins={() => openPluginsTab("added")}
                                   onOpenChannels={() => {
