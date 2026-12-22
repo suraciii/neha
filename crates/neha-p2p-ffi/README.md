@@ -27,6 +27,12 @@ The Java shell should call the stable JVM facade
 These methods block. Call them from a background thread or executor; pairing
 has a 30-second budget. Generated failures are `FfiException` subclasses.
 
+On Android, call `ai.neha.android.p2p.P2pContext.initialize(context)` once with
+the application context **before any `DirectNative` call**. The shell may call
+it repeatedly; initialization is idempotent. This is required because iroh's
+`netdev` and `n0-dns-resolver` dependencies use `ndk-context`, which otherwise
+aborts with `android context was not initialized` on the first networking call.
+
 ## JSON contract
 
 Targets and results are JSON text; the other arguments are plain strings.
@@ -169,3 +175,7 @@ cp crates/neha-p2p-ffi/android/kotlin/ai/neha/android/p2p/neha_p2p_ffi.kt \
 - Only `arm64-v8a` and `x86_64` native libraries are built and packaged.
 - The size-optimized profile uses `panic = "abort"`: expected failures cross
   UniFFI as errors, but an unexpected Rust panic terminates the process.
+- Android requires `P2pContext.initialize(context)` before networking. The JNI
+  initializer is the crate's only locally allowed unsafe code: it obtains the
+  live JavaVM, creates one process-lifetime JNI global reference, and calls
+  `ndk_context::initialize_android_context` exactly once under a `OnceLock`.

@@ -179,7 +179,12 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         configureLocalWebView();
         createSpaceWebView();
         directDownload = new DirectDownload(this);
-        directSession = new DirectSession(this, new SpaceStore(this), DirectSession.facade(), this);
+        directSession = new DirectSession(
+            this,
+            new SpaceStore(this),
+            DirectSession.facade(getApplicationContext()),
+            this
+        );
         customTabsAuth = new CustomTabsAuth(this);
         applySurfaceTheme();
         if (updater != null) updater.start();

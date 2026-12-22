@@ -12,6 +12,8 @@ import java.lang.reflect.Modifier;
  */
 final class NativeDirectBridgeFacade implements DirectBridgeFacade {
 
+    private static final String ANDROID_CONTEXT_CLASS = "android.content.Context";
+    private static final String P2P_CONTEXT_CLASS = "ai.neha.android.p2p.P2pContext";
     private static final String NATIVE_CLASS = "ai.neha.android.p2p.DirectNative";
 
     private final Method pair;
@@ -28,11 +30,20 @@ final class NativeDirectBridgeFacade implements DirectBridgeFacade {
         this.forget = staticMethod(nativeClass, "forget", String.class);
     }
 
-    /** The production facade, or the unavailable one when this build has no native library. */
-    static DirectBridgeFacade load() {
+    /**
+     * The production facade. Android's native resolver needs the Java VM and a
+     * Context before the first FFI call, so the initializer runs before the
+     * DirectNative class is loaded. Both names stay reflective to preserve the
+     * SDK-free Java check.
+     */
+    static DirectBridgeFacade load(Object androidContext) {
+        if (androidContext == null) return DirectBridgeFacade.unavailable();
         try {
+            Class<?> contextType = Class.forName(ANDROID_CONTEXT_CLASS);
+            Class<?> initializer = Class.forName(P2P_CONTEXT_CLASS);
+            initializer.getMethod("initialize", contextType).invoke(null, androidContext);
             return new NativeDirectBridgeFacade(Class.forName(NATIVE_CLASS));
-        } catch (ClassNotFoundException | NoSuchMethodException | LinkageError | SecurityException absent) {
+        } catch (ReflectiveOperationException | LinkageError | SecurityException | IllegalArgumentException absent) {
             return DirectBridgeFacade.unavailable();
         }
     }

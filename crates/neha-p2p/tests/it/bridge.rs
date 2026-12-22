@@ -1,7 +1,7 @@
 //! Local loopback bridge tests: gate rejections happen before any tunnel is
 //! opened, valid requests are rewritten, Location redirects point back at the
-//! local peer URL, keep-alive works on one local socket, the iroh connection is
-//! reused, and WebSocket upgrades pass through.
+//! local peer URL, each ordinary local socket carries one gated request, the
+//! iroh connection is reused, and WebSocket upgrades pass through.
 
 use std::sync::{
     Arc,
@@ -333,11 +333,14 @@ async fn bridge_forwards_rewrites_location_and_reuses_one_connection() -> Result
     );
     assert!(!response.contains(&canonical_origin), "{response}");
 
-    // Two requests on one local HTTP/1.1 keep-alive connection both succeed.
+    // A browser may offer keep-alive, but each local connection carries one
+    // gated request: the bridge asks the peer to close, so a later request on
+    // the same socket cannot enter the raw tunnel without Host/Origin
+    // rewriting or gate-cookie stripping.
     let mut tcp = TcpStream::connect(("127.0.0.1", fx.port)).await?;
     let mut buf = Vec::new();
     let request = format!(
-        "GET /hello HTTP/1.1\r\nHost: {host}\r\nCookie: {BRIDGE_GATE_COOKIE}={}\r\n\r\n",
+        "GET /hello HTTP/1.1\r\nHost: {host}\r\nCookie: {BRIDGE_GATE_COOKIE}={}\r\nConnection: keep-alive\r\n\r\n",
         fx.secret
     );
     tcp.write_all(request.as_bytes()).await?;
@@ -347,17 +350,20 @@ async fn bridge_forwards_rewrites_location_and_reuses_one_connection() -> Result
         "{}",
         String::from_utf8_lossy(&first)
     );
+    let mut extra = [0_u8; 1];
+    assert_eq!(
+        tcp.read(&mut extra).await?,
+        0,
+        "the bridge must close a local connection after one ordinary request"
+    );
+    assert_eq!(fx.hits.load(Ordering::Relaxed), 4);
+    // A fresh gated connection still reaches the Space.
     let request = format!(
         "GET /hello HTTP/1.1\r\nHost: {host}\r\nCookie: {BRIDGE_GATE_COOKIE}={}\r\nConnection: close\r\n\r\n",
         fx.secret
     );
-    tcp.write_all(request.as_bytes()).await?;
-    let second = read_http_response(&mut tcp, &mut buf).await?;
-    assert!(
-        String::from_utf8_lossy(&second).starts_with("HTTP/1.1 200"),
-        "{}",
-        String::from_utf8_lossy(&second)
-    );
+    let response = send_raw(fx.port, &request).await?;
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert_eq!(fx.hits.load(Ordering::Relaxed), 5);
 
     fx.finish().await

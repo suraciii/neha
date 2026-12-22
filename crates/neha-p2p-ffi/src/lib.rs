@@ -32,6 +32,9 @@ mod pair;
 mod runtime;
 mod target;
 
+#[cfg(target_os = "android")]
+mod android;
+
 pub use error::FfiError;
 
 /// Pairs this device with the Space named in a `neha-connect/1:` code.

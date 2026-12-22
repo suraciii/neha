@@ -4123,6 +4123,8 @@ version = "2026.12.1"
 dependencies = [
  "axum",
  "base64 0.23.1",
+ "jni 0.21.1",
+ "ndk-context",
  "neha-p2p",
  "serde",
  "serde_json",

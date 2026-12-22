@@ -11,11 +11,12 @@
 //! head against [`BridgeGate`] (exact `Host`, same-origin `Origin`/`Referer`
 //! and the constant-time `_neha_bridge_gate` cookie), strips the gate cookie,
 //! rewrites `Host`/`Origin`/`Referer` to the canonical peer origin, and pipes
-//! the raw HTTP/1.1 bytes through a reused iroh connection. WebSocket upgrades
-//! pass through untouched. The first response head on each tunnel rewrites an
-//! absolute `Location` that points at the canonical peer origin back to the
-//! local peer URL; later responses on the same keep-alive connection are
-//! forwarded unchanged.
+//! the raw HTTP/1.1 bytes through a reused iroh connection. Ordinary requests
+//! ask the peer to close after one response, so a browser never reuses a local
+//! connection whose later request would bypass the gate; WebSocket upgrades
+//! pass through untouched and remain a bidirectional tunnel. The first
+//! response head on each tunnel rewrites an absolute `Location` that points at
+//! the canonical peer origin back to the local peer URL.
 
 use std::{
     fmt, io,
@@ -335,6 +336,8 @@ pub fn check_and_rewrite_request_head(
     let mut host_seen = false;
     let mut origin_seen = false;
     let mut gate_cookie_matches = false;
+    let mut connection: Option<String> = None;
+    let mut upgrade_seen = false;
     for line in lines {
         if line.is_empty() || line.contains(['\r', '\n', '\0']) {
             return Err(BridgeReject::MalformedHeader);
@@ -385,6 +388,15 @@ pub fn check_and_rewrite_request_head(
                     }
                 }
             }
+            "connection" => {
+                // Replaced below: ordinary HTTP/1.1 requests are one request
+                // per local connection so every request is gated and rewritten.
+                if connection.replace(value.to_string()).is_some() {
+                    return Err(BridgeReject::MalformedHeader);
+                }
+                continue;
+            }
+            "upgrade" => upgrade_seen = true,
             _ => {}
         }
         headers.push((name, value.to_string()));
@@ -394,6 +406,21 @@ pub fn check_and_rewrite_request_head(
     }
     if !gate_cookie_matches {
         return Err(BridgeReject::InvalidGateCookie);
+    }
+    let connection_upgrade = connection.as_deref().is_some_and(|value| {
+        value
+            .split(',')
+            .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
+    });
+    if upgrade_seen || connection_upgrade {
+        if let Some(connection) = connection {
+            headers.push(("connection".to_owned(), connection));
+        }
+    } else {
+        // A reused local connection would send its next request through the
+        // raw tunnel without Host/Origin rewriting or gate-cookie stripping,
+        // so the peer sees the local bridge origin and rightly refuses it.
+        headers.push(("connection".to_owned(), "close".to_owned()));
     }
 
     let peer_host = gate.peer_host();
@@ -1095,16 +1122,31 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn location_on_a_later_keep_alive_response_is_left_unchanged() {
-        let first = b"HTTP/1.1 204 No Content\r\n\r\n";
-        let second = b"HTTP/1.1 302 Found\r\nLocation: https://27loajpwfzhrnydt.p2p.neha.invalid/late\r\nContent-Length: 0\r\n\r\n";
-        let out = rewrite_stream(&[first, second]).await;
-        let text = String::from_utf8(out).unwrap();
-        assert!(
-            text.contains("Location: https://27loajpwfzhrnydt.p2p.neha.invalid/late"),
-            "{text}"
-        );
-        assert!(!text.contains("localhost:54321"), "{text}");
+    #[test]
+    fn ordinary_requests_close_after_one_rewritten_response() {
+        let gate = gate();
+        let head = request(&format!(
+            "Host: {}\r\nOrigin: http://{}\r\nConnection: keep-alive\r\nCookie: {BRIDGE_GATE_COOKIE}={SECRET}\r\n",
+            gate.expected_host, gate.expected_host
+        ));
+        let rewritten = check_and_rewrite_request_head(&head, &gate).unwrap();
+        let text = String::from_utf8(rewritten).unwrap();
+        assert!(text.contains("connection: close\r\n"), "{text}");
+        assert!(!text.to_ascii_lowercase().contains("keep-alive"), "{text}");
+        assert_eq!(text.matches("connection:").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn websocket_upgrade_keeps_its_upgrade_connection() {
+        let gate = gate();
+        let head = request(&format!(
+            "Host: {}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nCookie: {BRIDGE_GATE_COOKIE}={SECRET}\r\n",
+            gate.expected_host
+        ));
+        let rewritten = check_and_rewrite_request_head(&head, &gate).unwrap();
+        let text = String::from_utf8(rewritten).unwrap();
+        assert!(text.contains("connection: Upgrade\r\n"), "{text}");
+        assert!(text.contains("upgrade: websocket\r\n"), "{text}");
+        assert!(!text.contains("connection: close"), "{text}");
     }
 }

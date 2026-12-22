@@ -41,10 +41,17 @@ tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
 uniffi = { version = "0.33", default-features = false, features = ["macro-scaffolding"] }
 url.workspace = true
 
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+ndk-context = "0.1"
+
 [dev-dependencies]
 axum = { workspace = true, features = ["ws"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 
-[lints]
-workspace = true
+# The workspace forbids unsafe code; this crate denies it too, and only the
+# Android JNI initializer allows it locally. netdev/n0-dns require ndk-context's
+# process-wide JavaVM/Context pointers before any Android networking call.
+[lints.rust]
+unsafe_code = "deny"

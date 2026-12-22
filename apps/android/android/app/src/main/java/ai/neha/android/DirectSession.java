@@ -98,12 +98,12 @@ final class DirectSession implements DirectLifecycle.Host {
     }
 
     /**
-     * The facade a build uses. A build without the native direct-access library
-     * gets the unavailable one; wiring the uniffi Kotlin bindings into
-     * {@link DirectBridgeFacade} happens here and nowhere else.
+     * The facade a build uses. {@code androidContext} initializes the native
+     * resolver before any FFI call; a build without that initialization or the
+     * native direct-access library gets the unavailable one.
      */
-    static DirectBridgeFacade facade() {
-        return NativeDirectBridgeFacade.load();
+    static DirectBridgeFacade facade(Object androidContext) {
+        return NativeDirectBridgeFacade.load(androidContext);
     }
 
     boolean available() {

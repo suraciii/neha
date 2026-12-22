@@ -150,4 +150,9 @@ public final class NativeDirectBridgeFacadeTest {
     public void aClassWithoutTheExactStaticContractIsRefused() {
         assertThrows(IllegalArgumentException.class, () -> NativeDirectBridgeFacade.forTesting(String.class));
     }
+
+    @Test
+    public void productionLoadingWithoutAnAndroidContextIsUnavailable() {
+        assertFalse(NativeDirectBridgeFacade.load(null).available());
+    }
 }
