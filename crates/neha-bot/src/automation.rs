@@ -18,7 +18,7 @@ use neha::record::{
     StandingSkipReason, StandingTrigger, StandingWorkAdded, StandingWorkFingerprint,
     StandingWorkFired, StandingWorkRemoved, StandingWorkUpdate,
 };
-use neha::time::{LocalDateTime, Timestamp};
+use neha::time::Timestamp;
 use serde_json::{Value, json};
 
 use crate::error::BotError;
@@ -199,23 +199,48 @@ fn trigger_event_version(trigger: &StandingTrigger) -> u16 {
     }
 }
 
+/// Returns the local confirmation text for one Automation next run, such as
+/// `Tuesday, 2026-12-22 at 07:30 (Asia/Shanghai)`.
+///
+/// The Bot tool results quote this text or embed it in `message`, so the Model
+/// never derives a weekday from the UTC `next_due`.
+#[must_use]
+pub fn next_due_text(next_due: Option<Timestamp>, time_zone: &str) -> Option<String> {
+    let next = next_due?.local_datetime(time_zone)?;
+    Some(format!(
+        "{}, {} at {} ({time_zone})",
+        next.weekday, next.date, next.time
+    ))
+}
+
 /// Returns the result sentence that tells the Bot what saving an Automation
 /// means: when it runs in the saved local time, or that it runs after the
 /// administrator resumes paused Automations.
-///
-/// The sentence names the local weekday itself. A Model that converts the UTC
-/// `next_due` itself can attach the UTC date's weekday to the local date.
-fn saved_message(space_paused: bool, next_due: Option<&LocalDateTime>, time_zone: &str) -> String {
+fn saved_message(space_paused: bool, next_text: Option<&str>) -> String {
     if space_paused {
         return "Saved; all Automations are paused, so it will run automatically after resuming."
             .to_owned();
     }
-    match next_due {
-        Some(next) => format!(
-            "Saved; it will run automatically on {}, {} at {} ({time_zone}).",
-            next.weekday, next.date, next.time
-        ),
-        None => "Saved; it will run automatically at next_due.".to_owned(),
+    match next_text {
+        Some(next) => format!("Saved; it will run automatically on {next}."),
+        None => "Saved; it has no next run scheduled.".to_owned(),
+    }
+}
+
+/// Returns the result sentence that tells the Bot what changing an Automation
+/// means: it is paused, all Automations are paused, it runs at the next local
+/// time, or it has no next run.
+fn updated_message(space_paused: bool, paused: bool, next_text: Option<&str>) -> String {
+    if paused {
+        return "Updated; it is paused.".to_owned();
+    }
+    if space_paused {
+        return "Updated; all Automations are paused, so it will run automatically after resuming."
+            .to_owned();
+    }
+    match next_text {
+        Some(next) => format!("Updated; it will run automatically on {next}."),
+        None => "Updated; it has no next run scheduled.".to_owned(),
     }
 }
 
@@ -252,16 +277,27 @@ mod version_tests {
 }
 
 #[cfg(test)]
-mod saved_message_tests {
+mod message_tests {
     use neha::time::Timestamp;
 
-    use super::saved_message;
+    use super::{next_due_text, saved_message, updated_message};
+
+    #[test]
+    fn the_local_next_run_names_the_zone_weekday_not_the_utc_weekday() {
+        let at: Timestamp = "2026-12-21T23:30:00Z".parse().unwrap();
+        let text = next_due_text(Some(at), "Asia/Shanghai").unwrap();
+        assert_eq!(text, "Tuesday, 2026-12-22 at 07:30 (Asia/Shanghai)");
+        assert!(
+            !text.contains("Monday"),
+            "the UTC date's weekday never reaches the text: {text}"
+        );
+        assert!(next_due_text(None, "Asia/Shanghai").is_none());
+    }
 
     #[test]
     fn a_saved_automation_says_when_it_runs() {
-        let at: Timestamp = "2026-12-21T23:30:00Z".parse().unwrap();
-        let local = at.local_datetime("Asia/Shanghai").unwrap();
-        let running = saved_message(false, Some(&local), "Asia/Shanghai");
+        let next = "Tuesday, 2026-12-22 at 07:30 (Asia/Shanghai)";
+        let running = saved_message(false, Some(next));
         assert_eq!(
             running,
             "Saved; it will run automatically on Tuesday, 2026-12-22 at 07:30 (Asia/Shanghai)."
@@ -270,15 +306,39 @@ mod saved_message_tests {
             !running.contains("Monday"),
             "the UTC date's weekday never reaches the confirmation: {running}"
         );
-        let paused = saved_message(true, Some(&local), "Asia/Shanghai");
+        let paused = saved_message(true, Some(next));
         assert!(paused.contains("paused"), "{paused}");
         assert!(paused.contains("after resuming"), "{paused}");
         assert!(
             !paused.contains("Tuesday"),
             "a paused Space does not promise a specific run time: {paused}"
         );
-        let unscheduled = saved_message(false, None, "Asia/Shanghai");
-        assert!(unscheduled.contains("next_due"), "{unscheduled}");
+        let unscheduled = saved_message(false, None);
+        assert!(
+            unscheduled.contains("no next run scheduled"),
+            "{unscheduled}"
+        );
+    }
+
+    #[test]
+    fn an_update_says_what_happened_to_the_next_run() {
+        let next = "Tuesday, 2026-12-22 at 07:30 (Asia/Shanghai)";
+        assert_eq!(
+            updated_message(false, false, Some(next)),
+            "Updated; it will run automatically on Tuesday, 2026-12-22 at 07:30 (Asia/Shanghai)."
+        );
+        assert_eq!(
+            updated_message(false, true, Some(next)),
+            "Updated; it is paused."
+        );
+        assert_eq!(
+            updated_message(true, false, Some(next)),
+            "Updated; all Automations are paused, so it will run automatically after resuming."
+        );
+        assert_eq!(
+            updated_message(false, false, None),
+            "Updated; it has no next run scheduled."
+        );
     }
 }
 
@@ -375,12 +435,12 @@ impl<'a> StandingOps<'a> {
         // A Watcher on a billed Hosted Computer spends compute time on every
         // check; the creating Bot should say so when it explains the Watcher.
         let notice = self.hosted_compute_notice(bot, &data.trigger).await;
-        let local_next_due = next_due.and_then(|at| at.local_datetime(&data.time_zone));
+        let next_text = next_due_text(next_due, &data.time_zone);
         let mut result = json!({
             "user": creator,
             "work": data.work,
             "next_due": next_due,
-            "message": saved_message(space_paused, local_next_due.as_ref(), &data.time_zone)
+            "message": saved_message(space_paused, next_text.as_deref())
         });
         if space_paused {
             result["space_paused"] = json!(true);
@@ -437,6 +497,13 @@ impl<'a> StandingOps<'a> {
                 "a completed one-time Standing Work cannot be paused or changed",
             ));
         }
+        let space_paused = {
+            let state = self
+                .state
+                .read()
+                .map_err(|_| BotError::internal("state lock"))?;
+            state.standing_work_paused
+        };
         let version = data
             .trigger
             .as_ref()
@@ -452,11 +519,17 @@ impl<'a> StandingOps<'a> {
         let at = self.expiry.clock().now();
         let mut next = neha_record::state::update_standing_work(&work, &data, at, account);
         neha_record::state::schedule::fill_workday_calendar_known(&mut next);
+        let next_text = if next.paused || space_paused {
+            None
+        } else {
+            next_due_text(next.next_due, &next.time_zone)
+        };
+        let message = updated_message(space_paused, next.paused, next_text.as_deref());
         self.append_with_result_at(
             command,
             fingerprint,
             vec![draft],
-            Some(json!({"user": account, "work": next})),
+            Some(json!({"user": account, "work": next, "message": message})),
             at,
         )
         .await?;

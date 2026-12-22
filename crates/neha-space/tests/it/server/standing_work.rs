@@ -888,6 +888,129 @@ async fn saving_an_automation_tells_the_bot_the_local_weekday_of_its_next_run() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn listing_and_updating_automations_gives_the_bot_local_next_run_text() {
+    let mut fixture = fixture(vec![
+        tool("automation_list", json!({})),
+        tool("automation_update", json!({})),
+        text("managed"),
+        tool("automation_list", json!({})),
+        text("paused list"),
+    ])
+    .await;
+    // The same session reads Asia/Shanghai.
+    let mut zoned = open_socket_with_zone(
+        &fixture.running,
+        &fixture.local.token,
+        &[],
+        Some("Asia/Shanghai"),
+    )
+    .await;
+    let _ = zoned.close(None).await;
+    let created = command(
+        &mut fixture.local.socket,
+        Id::new(),
+        CommandCall::StandingWorkCreate(neha::surface::StandingWorkCreate {
+            bot: fixture.local.bot,
+            conversation: Some(fixture.local.chat),
+            name: "lesson reminder".to_owned(),
+            trigger: neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+                at: Some("2026-12-21T23:30:00Z".parse().unwrap()),
+                ..neha::record::StandingSchedule::default()
+            }),
+            prompt: "Prepare the lesson.".to_owned(),
+            time_zone: Some("Asia/Shanghai".to_owned()),
+        }),
+    )
+    .await;
+    let work: Id = created["work"].as_str().unwrap().parse().unwrap();
+    {
+        let mut script = fixture.script.lock().unwrap();
+        for reply in script.iter_mut() {
+            if let ScriptedReply::Tool { name, arguments } = reply
+                && name.as_str() == "automation_update"
+            {
+                *arguments = json!({
+                    "work": work,
+                    "trigger": {"kind": "schedule", "at": "2026-12-23T23:30:00Z"}
+                });
+            }
+        }
+    }
+    let run = send(
+        &mut fixture.local.socket,
+        fixture.local.chat,
+        "list and reschedule",
+    )
+    .await;
+    fixture
+        .wait_for_full("the list and update run", |state| {
+            state
+                .run_record(run)
+                .is_some_and(|run| run.status == RunStatus::Succeeded)
+        })
+        .await;
+    {
+        let recorded = fixture.recorded.lock().unwrap();
+        let bodies = recorded
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            bodies.contains("Tuesday, 2026-12-22 at 07:30 (Asia/Shanghai)"),
+            "the list result carries the local next run: {recorded:?}"
+        );
+        assert!(
+            bodies.contains(
+                "Updated; it will run automatically on Thursday, 2026-12-24 at 07:30 (Asia/Shanghai)."
+            ),
+            "the update result carries the recomputed local next run: {recorded:?}"
+        );
+    }
+    command(
+        &mut fixture.local.socket,
+        Id::new(),
+        CommandCall::SpaceUpdate {
+            welcome_bot: Some(false),
+            standing_work_paused: Some(true),
+            allow_personal_providers: None,
+        },
+    )
+    .await;
+    let before = fixture.recorded.lock().unwrap().len();
+    let paused_run = send(
+        &mut fixture.local.socket,
+        fixture.local.chat,
+        "list while paused",
+    )
+    .await;
+    fixture
+        .wait_for_full("the paused list run", |state| {
+            state
+                .run_record(paused_run)
+                .is_some_and(|run| run.status == RunStatus::Succeeded)
+        })
+        .await;
+    {
+        let recorded = fixture.recorded.lock().unwrap();
+        let bodies = recorded[before..]
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            bodies.contains("\\\"space_paused\\\":true"),
+            "a paused Space says so instead of promising a run time: {bodies}"
+        );
+        assert!(
+            !bodies.contains("\\\"next_due_text\\\""),
+            "a paused Space omits the local next run: {bodies}"
+        );
+    }
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_schedule_fires_once_and_returns_its_result_to_the_original_chat() {
     let mut fixture = fixture(vec![
         tool(
