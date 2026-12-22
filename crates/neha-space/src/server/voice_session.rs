@@ -2603,6 +2603,9 @@ impl Conversation {
                         self.set_state("thinking", None).await;
                     }
                 }
+                if self.waiting.is_empty() && self.run_outcome.is_some() {
+                    self.settle().await;
+                }
             }
             // A step that ends on tool calls, or a Run that ends, completes
             // the text before it: the unfinished sentence is spoken too.
@@ -2648,6 +2651,8 @@ impl Conversation {
                         }
                         Some(status) => self.run_outcome = Some(status),
                     }
+                    self.settle().await;
+                } else if self.run_outcome.is_some() {
                     self.settle().await;
                 } else if self.speak_run.is_none()
                     && self.waiting.is_empty()
