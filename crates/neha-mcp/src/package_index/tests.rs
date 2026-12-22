@@ -534,7 +534,7 @@ async fn browsing_puts_builtin_first_and_derives_installed_and_update_fields() {
             official,
             Some(official.to_owned()),
         ),
-        held("linear", Some("1.0.0"), official, Some(official.to_owned())),
+        held("linear", Some("1.0.1"), official, Some(official.to_owned())),
         held("sentry", Some("0.9.0"), official, Some(official.to_owned())),
         held(
             "reports",

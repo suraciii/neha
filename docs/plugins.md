@@ -436,6 +436,12 @@ target/debug/neha bot mcp enable <bot-id> <server-id>
 target/debug/neha bot skill enable <bot-id> <skill-id>
 ```
 
+The Primary Bot can bind installed Plugins and Skills to a Bot it creates or
+updates, so a dedicated Bot can start with the capabilities the User asks for.
+An Admin's same request can also install an uninstalled official built-in
+Plugin; one Approval card covers the install and the binding, without a trip
+to the Plugins page.
+
 ## What a Plugin shows
 
 A Plugin can declare what the client shows under `extensions["ai.neha"]` in

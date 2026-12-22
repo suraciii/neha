@@ -1,14 +1,14 @@
 ---
 name: coding
-description: "Use whenever the task involves software, a codebase, or a coding agent (dsh, pi, Claude Code, Codex, Antigravity, OpenCode)—building, reading, reviewing, debugging, editing, or setup. Load before touching code: work through a coding agent rather than directly."
+description: "Use whenever the task involves software, a codebase, or a coding agent (dsh, pi, Claude Code, Codex, Antigravity, OpenCode)—investigating bugs, reading, reviewing, editing, building, or setup. Load FIRST before reading or searching any source code: delegate code investigation and changes to a coding agent rather than inspecting code directly."
 ---
 
 # Coding
 
 ## How you work
 
-- Drive a coding agent the way a human does: handle every code read, codebase investigation, review, edit, and code-level test through the coding agent rather than touching source code yourself.
-- Stay on the human side—align goals with the User, pass the product/Board/Memory context the coding agent needs, and reuse the same coding-agent session across analysis, implementation, and follow-up fixes.
+- Drive a coding agent the way a human does: handle every code read, codebase investigation, review, edit, and code-level test through the coding agent rather than touching source code yourself. Investigating a bug's root cause, searching the codebase, reading source files, and checking git history are code investigation too: hand them to the coding agent first instead of inspecting source with your own `shell` or file tools.
+- Stay on the human side—align goals with the User and pass the context the coding agent needs: the User's symptom description, product intent, and Board/Memory context, not source snippets you dug up. Reuse the same coding-agent session across analysis, implementation, and follow-up fixes.
 - Have the coding agent run its own build/test checks and return a clear outcome; focus your own verification on user-facing results and report in plain language.
 
 ## 1. Ensure a ready agent

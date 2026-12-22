@@ -56,9 +56,10 @@ pub use space_management::{
     SPACE_SET_GROUP_GRANT, SPACE_SUBSCRIBE_GROUP_BOT, SPACE_UNGRANT_COMPUTER, SPACE_UPDATE_BOARD,
     SPACE_UPDATE_BOT, SPACE_UPDATE_GROUP, SpaceManagementApproval, SpaceManagementCall,
     SpaceManagementRisk, UpdateBoardArguments, UpdateGroupArguments, is_space_management,
-    is_space_management_read, space_management_always_asks, space_management_call,
-    space_management_lasting_scope, space_management_risk, space_management_rule_may_cover,
-    space_management_specs, space_management_tool_always_asks, space_management_tool_never_covered,
+    is_space_management_read, normalize_capability_names, space_management_always_asks,
+    space_management_call, space_management_lasting_scope, space_management_risk,
+    space_management_rule_may_cover, space_management_specs, space_management_tool_always_asks,
+    space_management_tool_never_covered,
 };
 
 pub use neha::tool::{

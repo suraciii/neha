@@ -548,7 +548,7 @@ pub fn management_approval(
         }
         _ => target_computer_executes_without_asking(state, acting, computer),
     });
-    SpaceManagementApproval {
+    let mut approval = SpaceManagementApproval {
         attended,
         private_chat,
         external_taint,
@@ -562,6 +562,101 @@ pub fn management_approval(
             run,
             call,
         ),
+        capability_change_requires_confirmation: false,
+    };
+    approval.capability_change_requires_confirmation =
+        capability_change_requires_confirmation(state, acting, call, &approval);
+    approval
+}
+
+/// Finds one installed Plugin by identifier or name.
+fn plugin_by_entry<'a>(
+    state: &'a State,
+    entry: &str,
+) -> Option<&'a neha_record::state::PluginView> {
+    if let Ok(id) = entry.parse::<Id>()
+        && let Some(view) = state.plugins.iter().find(|view| view.plugin == id)
+    {
+        return Some(view);
+    }
+    state.plugins.iter().find(|view| view.name == entry)
+}
+
+/// Finds one Space Skill by identifier or name.
+fn space_skill_by_entry<'a>(
+    state: &'a State,
+    entry: &str,
+) -> Option<&'a neha_record::state::SkillView> {
+    if let Ok(id) = entry.parse::<Id>()
+        && let Some(skill) = state.skill(id)
+        && skill.library == neha::record::SkillLibrary::Space
+    {
+        return Some(skill);
+    }
+    state
+        .skills
+        .iter()
+        .find(|skill| skill.library == neha::record::SkillLibrary::Space && skill.name == entry)
+}
+
+/// Returns whether a Bot's Plugin or Skill request needs one non-persistable
+/// confirmation card.
+///
+/// A new Bot binding only already-installed, enabled, no-script, no-MCP
+/// components in a clean attended private Chat whose target still asks needs
+/// no extra card. Installing an official Plugin, enabling a component that
+/// carries an MCP server or script, any request outside that Chat, and every
+/// Bot update that changes capabilities need one. The acting User's Admin role
+/// decides whether an uninstalled built-in package could be installed; a
+/// non-Admin's request is refused when the call runs.
+fn capability_change_requires_confirmation(
+    state: &State,
+    acting: Id,
+    call: &SpaceManagementCall,
+    approval: &SpaceManagementApproval,
+) -> bool {
+    match call {
+        SpaceManagementCall::CreateBot(arguments)
+            if !arguments.plugins.is_empty() || !arguments.skills.is_empty() =>
+        {
+            if !approval.clean_attended_private_chat() || approval.target_executes_without_asking {
+                return true;
+            }
+            let admin = state.users.get(&acting).is_some_and(|user| user.is_admin());
+            let plugin_risky =
+                arguments
+                    .plugins
+                    .iter()
+                    .any(|entry| match plugin_by_entry(state, entry) {
+                        Some(view) => {
+                            if !view.enabled {
+                                return false;
+                            }
+                            !view.servers.is_empty()
+                                || view.skills.iter().any(|skill| {
+                                    state
+                                        .skill(*skill)
+                                        .is_some_and(|skill| !skill.scripts.is_empty())
+                                })
+                        }
+                        None => admin && neha::builtin_plugins::find(entry).is_some(),
+                    });
+            let skill_risky = arguments.skills.iter().any(|entry| {
+                space_skill_by_entry(state, entry).is_some_and(|skill| {
+                    state.plugin_offers(skill.plugin) && !skill.scripts.is_empty()
+                })
+            });
+            plugin_risky || skill_risky
+        }
+        SpaceManagementCall::UpdateBot(arguments)
+            if !arguments.enable_plugins.is_empty()
+                || !arguments.disable_plugins.is_empty()
+                || !arguments.enable_skills.is_empty()
+                || !arguments.disable_skills.is_empty() =>
+        {
+            true
+        }
+        _ => false,
     }
 }
 
@@ -813,6 +908,48 @@ pub fn management_reviewable(
     named_bots_owned(state, acting, call)
 }
 
+/// Names one Plugin enablement as the card shows it, distinguishing an
+/// official package the call would install.
+fn plugin_enable_label(state: &State, entry: &str) -> String {
+    match plugin_by_entry(state, entry) {
+        Some(view) => format!("enable plugin: {}", sanitize_text(&view.name)),
+        None if neha::builtin_plugins::find(entry).is_some() => {
+            format!("install official plugin: {}", sanitize_text(entry))
+        }
+        None => format!("enable plugin: {}", sanitize_text(entry)),
+    }
+}
+
+/// Names one Plugin disablement as the card shows it.
+fn plugin_disable_label(state: &State, entry: &str) -> String {
+    let name = plugin_by_entry(state, entry)
+        .map(|view| view.name.clone())
+        .unwrap_or_else(|| entry.to_owned());
+    format!("disable plugin: {}", sanitize_text(&name))
+}
+
+/// Names one Skill enablement or disablement as the card shows it.
+fn skill_change_label(state: &State, entry: &str, verb: &str) -> String {
+    let resolved = entry
+        .parse::<Id>()
+        .ok()
+        .and_then(|id| state.skill(id))
+        .map(|skill| skill.name.clone())
+        .or_else(|| {
+            state
+                .skills
+                .iter()
+                .find(|skill| {
+                    skill.library == neha::record::SkillLibrary::Space && skill.name == entry
+                })
+                .map(|skill| skill.name.clone())
+        });
+    format!(
+        "{verb} skill: {}",
+        sanitize_text(resolved.as_deref().unwrap_or(entry))
+    )
+}
+
 /// The user-facing summary of one Space management Approval.
 ///
 /// A Grant change names every principal and role the User is about to grant or
@@ -887,6 +1024,21 @@ pub fn space_management_summary(
                     instruction_preview(instructions)
                 ));
             }
+            let mut capabilities = Vec::new();
+            for entry in &arguments.plugins {
+                capabilities.push(plugin_enable_label(state, entry));
+            }
+            for entry in &arguments.skills {
+                capabilities.push(skill_change_label(state, entry, "enable"));
+            }
+            if !capabilities.is_empty() {
+                text.push_str(if arguments.instructions.is_some() {
+                    ", "
+                } else {
+                    " with "
+                });
+                text.push_str(&capabilities.join(", "));
+            }
             text
         }
         Management::UpdateBot(arguments) => {
@@ -904,6 +1056,18 @@ pub fn space_management_summary(
                 changes.push(format!("instructions {:?}", sanitize_text(instructions)));
             } else if arguments.clear_instructions {
                 changes.push("no instructions".to_owned());
+            }
+            for entry in &arguments.enable_plugins {
+                changes.push(plugin_enable_label(state, entry));
+            }
+            for entry in &arguments.disable_plugins {
+                changes.push(plugin_disable_label(state, entry));
+            }
+            for entry in &arguments.enable_skills {
+                changes.push(skill_change_label(state, entry, "enable"));
+            }
+            for entry in &arguments.disable_skills {
+                changes.push(skill_change_label(state, entry, "disable"));
             }
             let label = named.unwrap_or_else(|| arguments.bot.to_string());
             if changes.is_empty() {
