@@ -358,9 +358,13 @@ describe("a personal Local Deployment", () => {
 
     // The opened Board names its settings entry for what it opens.
     await waitFor(() =>
-      expect(element(view, ".board-view__actions").textContent).toContain("Board settings"),
+      expect(
+        element(view, ".board-view__actions").querySelector('button[aria-label="Board settings"]'),
+      ).toBeTruthy(),
     );
-    expect(element(view, ".board-view__actions").textContent).not.toContain("Share");
+    expect(
+      element(view, ".board-view__actions").querySelector('button[aria-label="Share"]'),
+    ).toBeNull();
     flush(() => fireEvent.click(button(view, "Board settings")));
     await waitFor(() => expect(document.querySelector(".board-settings")).toBeTruthy());
     const settings = document.querySelector<HTMLElement>(".board-settings");

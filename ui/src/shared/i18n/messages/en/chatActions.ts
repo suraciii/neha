@@ -25,7 +25,6 @@ const chatActions = {
   // Voice dictation in the Chat and Board composers. The microphone, the
   // in-place recording strip, and its calm failure rows speak this one set.
   "chatActions.dictation.start": "Dictate · Voice input",
-  "chatActions.dictation.label": "Dictate",
   "chatActions.dictation.startTitle": "Dictate and edit before sending",
   "chatActions.dictation.cancel": "Cancel dictation",
   "chatActions.dictation.done": "Finish dictation",
@@ -83,7 +82,6 @@ const chatActions = {
   // recover from. High-risk approvals and credentials stay on screen.
   "chatActions.voiceDock.open": "Talk · Start a voice conversation, sends when you finish speaking",
   "chatActions.voiceDock.openTitle": "Start a voice conversation. Speech sends automatically.",
-  "chatActions.voiceDock.label": "Talk",
   "chatActions.voiceDock.close": "Close voice conversation",
   "chatActions.voiceDock.hangup": "Hang up",
   "chatActions.voiceDock.mute": "Mute microphone",

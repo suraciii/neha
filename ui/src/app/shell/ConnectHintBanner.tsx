@@ -1,6 +1,6 @@
 import { t } from "@/shared/i18n";
 import { currentPushEnvironment, isIos } from "@/shared/lib/browser";
-import Button from "@/shared/ui/Button";
+import IconButton from "@/shared/ui/IconButton";
 
 // Shown once after a phone connected through /connect: the browser can install
 // the page it is already reading. No native install prompt is used, so the
@@ -13,7 +13,13 @@ export default function ConnectHintBanner(props: { onDismiss: () => void }) {
     <div class="connect-hint" role="status">
       <p class="connect-hint__text">{t("connect.homeScreen.text")}</p>
       <p class="connect-hint__hint">{hint()}</p>
-      <Button onClick={props.onDismiss}>{t("connect.homeScreen.dismiss")}</Button>
+      <IconButton
+        icon="x"
+        size="sm"
+        class="connect-hint__dismiss"
+        label={t("connect.homeScreen.dismiss")}
+        onClick={props.onDismiss}
+      />
     </div>
   );
 }

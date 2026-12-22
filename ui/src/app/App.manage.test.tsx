@@ -1606,6 +1606,7 @@ describe("App management", () => {
 
     // The next refresh says the cache is unchanged. It must still read the
     // directory so a failed earlier list cannot leave the form stale forever.
+    await waitFor(() => expect(button(view, "Refresh catalog").disabled).toBe(false));
     space.refuse.catalog_list = undefined;
     space.catalogRefreshChanged = false;
     space.vendors = [openaiVendor];
@@ -1647,6 +1648,7 @@ describe("App management", () => {
     expect(view.baseElement.querySelector(".field__error")).toBeNull();
 
     // Restoring the old vendor must not resurrect its forgotten selection.
+    await waitFor(() => expect(button(view, "Refresh catalog").disabled).toBe(false));
     space.vendors = [openaiVendor, anthropic];
     press(view, "Refresh catalog");
     await waitFor(() => expect(space.catalogRefreshes).toBe(2));

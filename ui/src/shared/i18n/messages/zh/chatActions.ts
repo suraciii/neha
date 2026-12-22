@@ -23,7 +23,6 @@ const chatActions: Record<ChatActionsKey, string> = {
 
   // 对话与看板输入框里的语音听写：麦克风、原位录音条与温和的提示共用这一组文案。
   "chatActions.dictation.start": "听写 · 语音输入",
-  "chatActions.dictation.label": "听写",
   "chatActions.dictation.startTitle": "听写成草稿，编辑后再发送",
   "chatActions.dictation.cancel": "取消听写",
   "chatActions.dictation.done": "完成听写",
@@ -69,7 +68,6 @@ const chatActions: Record<ChatActionsKey, string> = {
   // 高风险审批与凭证始终留在屏幕上由用户手点。
   "chatActions.voiceDock.open": "语音对话 · 开始语音对话，说完就发送",
   "chatActions.voiceDock.openTitle": "开始语音对话，说完就会发送",
-  "chatActions.voiceDock.label": "语音对话",
   "chatActions.voiceDock.close": "关闭语音对话",
   "chatActions.voiceDock.hangup": "挂断",
   "chatActions.voiceDock.mute": "麦克风静音",

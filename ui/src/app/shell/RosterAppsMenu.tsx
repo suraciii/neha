@@ -2,6 +2,7 @@ import { createEffect, createSignal } from "solid-js";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 
 // The roster footer's Workspace entry: a trigger beside the account, and the
 // single-column menu it opens for the views beside the Chat. The trigger wears
@@ -23,9 +24,16 @@ export default function RosterAppsMenu(props: {
   onOpenChange?: (open: boolean) => void;
 }) {
   const [open, setOpen] = createSignal(false);
-  let trigger: HTMLButtonElement | undefined;
+  const [trigger, setTrigger] = createSignal<HTMLButtonElement>();
   const workspaceOpen = () =>
     props.libraryOpen || props.boardsOpen || props.allTasksOpen || props.automationsOpen;
+  const tip = useTooltip({
+    content: () => t("roster.workspaceNav"),
+    anchor: trigger,
+    disabled: () => open(),
+    describe: () => false,
+    keyboardFocusOnly: true,
+  });
 
   // The roster counts its resident menus, so an open one is reported as it
   // changes and cleared when the row goes away.
@@ -48,33 +56,40 @@ export default function RosterAppsMenu(props: {
       queueMicrotask(() => {
         const active = document.activeElement;
         if (active === null || active === document.body) {
-          trigger?.focus({ preventScroll: true });
+          trigger()?.focus({ preventScroll: true });
         }
       });
     },
   );
 
-  // Phones and the folded rail show only the mark. Keep the same accessible
-  // name as the expanded desktop entry.
   return (
     <div class="roster__apps-wrap">
       <button
         class={`roster__apps${workspaceOpen() ? " is-active" : ""}`}
         type="button"
-        ref={trigger}
+        ref={setTrigger}
         aria-haspopup="menu"
         aria-expanded={open() ? "true" : "false"}
         aria-current={workspaceOpen() ? "page" : undefined}
         aria-label={t("roster.workspaceNav")}
-        title={t("roster.workspaceNav")}
+        onMouseEnter={tip.onMouseEnter}
+        onMouseLeave={tip.onMouseLeave}
+        onPointerDown={tip.onPointerDown}
+        onFocus={tip.onFocusIn}
+        onBlur={tip.onFocusOut}
         onClick={() => setOpen(!open())}
       >
         <Icon name="layers" class="roster__apps-mark" />
-        <span class="roster__apps-label">{t("roster.workspace")}</span>
-        <Icon name={open() ? "chevron-up" : "chevron-down"} size="sm" class="roster__apps-caret" />
       </button>
+      <TooltipPopover
+        anchor={trigger()}
+        open={tip.open()}
+        tooltipId={tip.tooltipId}
+        content={t("roster.workspaceNav")}
+        onClose={tip.hide}
+      />
       <MenuPanel
-        anchor={trigger}
+        anchor={trigger()}
         open={open()}
         label={t("roster.workspaceNav")}
         onClose={() => setOpen(false)}

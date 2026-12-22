@@ -10,6 +10,7 @@ import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
 import EmptyState from "@/shared/ui/EmptyState";
 import { Field, Input } from "@/shared/ui/Field";
+import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import PasswordInput from "@/shared/ui/PasswordInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
@@ -1008,16 +1009,15 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
                         </dl>
                       </div>
                       <div class="host__plugins-client-actions">
-                        <Button
-                          variant="quiet"
-                          ariaLabel={t("console.admin.plugins.oauth.edit_aria", {
+                        <IconButton
+                          icon="edit"
+                          size="sm"
+                          label={t("console.admin.plugins.oauth.edit_aria", {
                             name: name(),
                           })}
                           disabled={locked()}
                           onClick={() => editClient(client)}
-                        >
-                          {t("console.admin.plugins.oauth.edit")}
-                        </Button>
+                        />
                         <InlineConfirm
                           armed={armedDelete() === client.id}
                           label={t("console.admin.plugins.oauth.delete")}

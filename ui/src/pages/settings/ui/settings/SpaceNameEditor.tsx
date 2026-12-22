@@ -3,6 +3,7 @@ import { Show } from "solid-js";
 import { type MessageKey, t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
 import { Input } from "@/shared/ui/Field";
+import IconButton from "@/shared/ui/IconButton";
 import "./SpaceNameEditor.css";
 
 // The Space's name with the Owner's inline rename on the same line. The draft
@@ -53,9 +54,10 @@ export default function SpaceNameEditor(props: {
             </Show>
           </div>
           <Show when={props.canRename}>
-            <Button
-              variant="quiet"
+            <IconButton
+              icon="edit"
               size="sm"
+              label={t("settings.models.edit")}
               ref={(element) => {
                 edit = element;
               }}
@@ -64,9 +66,7 @@ export default function SpaceNameEditor(props: {
                 props.onDraft(props.spaceName);
                 queueMicrotask(() => input?.select());
               }}
-            >
-              {t("settings.models.edit")}
-            </Button>
+            />
           </Show>
         </div>
       }

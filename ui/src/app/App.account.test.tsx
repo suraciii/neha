@@ -446,7 +446,7 @@ describe("Settings Account", () => {
     // key is still present after a fresh read.
     flush(() => press(view, "Manage passkeys"));
     openPasskeys(view);
-    await waitFor(() => expect(button(view, "Rename").disabled).toBe(false));
+    await waitFor(() => expect(button(view, "Rename Passkey").disabled).toBe(false));
     expect(() => button(view, "Remove passkey?")).toThrow();
     flush(() => press(view, "Remove"));
     press(view, "Remove passkey?");
@@ -464,9 +464,9 @@ describe("Settings Account", () => {
     const renamePasskey = vi.spyOn(api, "renamePasskey").mockResolvedValue(undefined);
     const view = await openAccount();
     openPasskeys(view);
-    await waitFor(() => expect(button(view, "Rename")).toBeTruthy());
+    await waitFor(() => expect(button(view, "Rename Old name")).toBeTruthy());
 
-    press(view, "Rename");
+    press(view, "Rename Old name");
     type(view, "passkey_rename", "  Work laptop  ");
     flush(() =>
       fireEvent.keyDown(field<HTMLInputElement>(view, "passkey_rename"), { key: "Enter" }),
@@ -484,9 +484,9 @@ describe("Settings Account", () => {
     ]);
     const view = await openAccount();
     openPasskeys(view);
-    await waitFor(() => expect(button(view, "Rename")).toBeTruthy());
+    await waitFor(() => expect(button(view, "Rename Old name")).toBeTruthy());
 
-    press(view, "Rename");
+    press(view, "Rename Old name");
     flush();
     const input = field<HTMLInputElement>(view, "passkey_rename");
     fireEvent.compositionStart(input);

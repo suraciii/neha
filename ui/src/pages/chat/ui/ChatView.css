@@ -2662,33 +2662,6 @@
     height: var(--h-ctl-lg);
   }
 
-  /* An eligible empty 1:1 Chat names the microphone Dictate beside the dark
-     Talk pill so the two spoken actions stay distinguishable. Every other
-     composer, and a draft that is no longer empty, keeps the icon alone. */
-  .composer__mic.composer__mic--label {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: var(--sp-1);
-    width: auto;
-    padding: 0 var(--sp-2);
-    border-radius: var(--r-pill);
-    white-space: nowrap;
-  }
-
-  .chat--single .composer__mic.composer__mic--label {
-    width: auto;
-    height: var(--h-ctl-lg);
-    padding: 0 var(--sp-2);
-  }
-
-  .composer__mic-label {
-    flex: none;
-    font-size: var(--text-sm);
-    font-weight: 500;
-    line-height: 1;
-  }
-
   .composer__dictation {
     display: flex;
     flex: 1;
@@ -3380,6 +3353,7 @@
     .composer__attach,
     .composer__mention,
     .composer__mic,
+    .composer__voice,
     .composer__dictation-cancel,
     .composer__dictation-done {
       width: var(--h-ctl-md);
@@ -3593,6 +3567,7 @@
 
     .chat--single .composer__attach .icon,
     .chat--single .composer__mic .icon,
+    .chat--single .composer__voice .icon,
     .chat--single .composer__send:not(.composer__send--word) .icon {
       width: 20px;
       height: 20px;
@@ -3642,8 +3617,8 @@
       white-space: nowrap;
     }
 
-    /* Both voice labels stay readable. Reserve the remaining width for the
-       empty field instead of letting its 5em minimum push Talk off the pill. */
+    /* Reserve the remaining width for the empty field when the voice action
+       stands beside the microphone. */
     .chat--single .composer__pill:has(.composer__voice) .composer__input {
       min-width: 0;
     }
@@ -3677,7 +3652,6 @@
   /* At 320px a named Model and the microphone would leave only one or
      two letters of the Model name. The default glyph still fits inline. */
   @media (max-width: 360px) {
-    .chat--single .composer__pill:has(.composer__voice),
     .chat--single
       .composer__pill:has(.chat-model):not(
         :has(.bot-model__trigger--compact, .chat-model__value--compact)
@@ -3920,23 +3894,13 @@
   }
 
   .chat__canvas-entry {
-    display: inline-flex;
+    position: relative;
     flex: none;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
+    width: var(--h-pill-bar);
+    min-width: var(--h-pill-bar);
     height: var(--h-pill-bar);
-    padding: 0 12px;
-    border: 1px solid var(--line);
-    border-radius: var(--r-pill);
-    background: var(--raised);
-    color: var(--ink-2);
-    font-size: var(--text-sm);
-    font-weight: 500;
-    white-space: nowrap;
-    transition:
-      background-color var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft);
+    padding: 0;
+    border-color: var(--line);
   }
 
   .chat__canvas-entry:hover,
@@ -3945,8 +3909,11 @@
     color: var(--ink);
   }
 
-  .chat__canvas-entry-label {
-    line-height: 1;
+  .chat__canvas-entry .chat__group-view-dot {
+    position: absolute;
+    top: 4px;
+    inset-inline-end: 4px;
+    margin-inline-start: 0;
   }
 
   .chat__composer-stub {
@@ -4173,7 +4140,6 @@
       padding: 0;
     }
 
-    .chat__canvas-entry-label,
     .chat__thread-peek {
       display: none;
     }

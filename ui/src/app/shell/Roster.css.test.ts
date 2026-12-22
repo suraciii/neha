@@ -18,7 +18,10 @@ function rulesWith(selector: string | RegExp, media?: string): FlatRule[] {
 }
 
 function declarationsFor(selector: string, media?: string): Map<string, string> {
-  const found = rulesWith(selector, media);
+  const found =
+    media === ""
+      ? rulesWith(selector).filter((rule) => rule.media.length === 0)
+      : rulesWith(selector, media);
   const declarations = new Map<string, string>();
   for (const rule of found) {
     for (const declaration of rule.declarations) {
@@ -29,10 +32,13 @@ function declarationsFor(selector: string, media?: string): Map<string, string> 
 }
 
 describe("the roster's Workspace entry", () => {
-  it("leaves only the layers mark on a phone", () => {
-    for (const part of [".roster__apps-label", ".roster__apps-caret"]) {
-      expect(declarationsFor(part, PHONE).get("display"), part).toBe("none");
-    }
+  it("sizes the icon-only layers mark to a full touch target on a phone", () => {
+    const desktop = declarationsFor(".roster__apps", "");
+    expect(desktop.get("width")).toBe("var(--h-composer)");
+    expect(desktop.get("height")).toBe("var(--h-composer)");
+    const phone = declarationsFor(".roster__apps", PHONE);
+    expect(phone.get("width")).toBe("var(--h-ctl-lg)");
+    expect(phone.get("height")).toBe("var(--h-ctl-lg)");
   });
 
   it("never paints over the shared focus ring", () => {

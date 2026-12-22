@@ -8,6 +8,7 @@ import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import { Field, Input } from "@/shared/ui/Field";
+import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { LoadingState } from "@/shared/ui/Spinner";
 import type { createAccountSectionState, ReadStatus } from "./state";
@@ -329,19 +330,18 @@ export default function AccountPasskeys(props: {
                         <Badge tone="accent">{t("settings.account.passkeys.currentSession")}</Badge>
                       </Show>
                       <Show when={renaming() !== key.id}>
-                        <Button
-                          variant="quiet"
+                        <IconButton
+                          icon="edit"
+                          size="sm"
                           ref={(element) => {
                             renameTriggers.set(key.id, element);
                           }}
                           disabled={busy() || armedPasskeyRemove() !== null}
-                          ariaLabel={t("settings.account.passkeys.rename.aria", {
+                          label={t("settings.account.passkeys.rename.aria", {
                             name: passkeyName(key),
                           })}
                           onClick={() => beginRename(key)}
-                        >
-                          {t("settings.account.passkeys.rename")}
-                        </Button>
+                        />
                         <InlineConfirm
                           armed={armedPasskeyRemove() === key.id}
                           label={t("settings.account.passkeys.remove")}

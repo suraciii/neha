@@ -11,6 +11,7 @@ import Checkbox from "@/shared/ui/Checkbox";
 import Disclosure from "@/shared/ui/Disclosure";
 import EmptyState from "@/shared/ui/EmptyState";
 import { Field, Input, Select } from "@/shared/ui/Field";
+import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import PasswordInput from "@/shared/ui/PasswordInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
@@ -564,13 +565,15 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
                             <span class="host__num">
                               {rate() ?? t("settings.models.pricing.unpriced")}
                             </span>
-                            <Button
-                              variant="quiet"
+                            <IconButton
+                              icon="edit"
+                              size="sm"
+                              label={t("console.admin.models.edit_aria", {
+                                name: model.display_name ?? model.name,
+                              })}
                               disabled={props.busy}
                               onClick={() => setConfiguringModel(model)}
-                            >
-                              {t("settings.models.edit")}
-                            </Button>
+                            />
                           </div>
                         </td>
                         <td data-label={t("console.admin.credits.col.status")}>

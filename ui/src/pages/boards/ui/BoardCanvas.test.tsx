@@ -80,7 +80,8 @@ function renderCanvas(
 
 function button(view: { container: HTMLElement }, text: string): HTMLButtonElement {
   const found = [...view.container.querySelectorAll<HTMLButtonElement>("button")].find(
-    (known) => known.textContent?.trim() === text,
+    (known) =>
+      known.textContent?.trim() === text || known.getAttribute("aria-label")?.trim() === text,
   );
   if (!found) throw new Error(`no "${text}" button`);
   return found;

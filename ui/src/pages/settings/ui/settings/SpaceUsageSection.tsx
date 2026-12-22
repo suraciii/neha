@@ -27,6 +27,7 @@ import CreditSupportLink from "@/shared/ui/CreditSupportLink";
 import Disclosure from "@/shared/ui/Disclosure";
 import EmptyState from "@/shared/ui/EmptyState";
 import { Input, Select } from "@/shared/ui/Field";
+import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import Meter from "@/shared/ui/Meter";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
@@ -1095,20 +1096,18 @@ export default function SpaceUsageSection(props: {
                           </dl>
                           <div class="space-usage__member-actions">
                             <Show when={editable() && !editing()}>
-                              <Button
-                                variant="ghost"
+                              <IconButton
+                                icon="edit"
                                 size="sm"
                                 disabled={busy()}
-                                ariaLabel={t("settings.spaceUsage.members.editNamed", {
+                                label={t("settings.spaceUsage.members.editNamed", {
                                   name: entry.line.name,
                                 })}
                                 onClick={() => {
                                   const row = roster();
                                   if (row) startEditMember(row);
                                 }}
-                              >
-                                {t("settings.models.edit")}
-                              </Button>
+                              />
                             </Show>
                             <Show when={editing() && armedClearMember() !== roster()?.user_id}>
                               <Button
@@ -1291,9 +1290,13 @@ export default function SpaceUsageSection(props: {
             <div class="space-usage__block-head">
               <h3 class="space-usage__title">{t("settings.spaceUsage.defaultLimit.title")}</h3>
               <Show when={isOwner() && !editingDefault()}>
-                <Button variant="quiet" size="sm" disabled={busy()} onClick={startEditDefault}>
-                  {t("settings.models.edit")}
-                </Button>
+                <IconButton
+                  icon="edit"
+                  size="sm"
+                  label={t("settings.models.edit")}
+                  disabled={busy()}
+                  onClick={startEditDefault}
+                />
               </Show>
             </div>
 

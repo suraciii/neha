@@ -1999,7 +1999,6 @@ const app = {
   "roster.signOut.failed": "Could not sign out. {reason}",
   "roster.start": "Start a Chat",
   "roster.startChat": "Start a Chat with {name}",
-  "roster.workspace": "Workspace",
   "roster.workspaceNav": "Workspace navigation",
   "runDetails.actionError": "The action details could not be loaded.",
   "runDetails.calls": "{count} calls",

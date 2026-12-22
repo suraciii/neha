@@ -82,4 +82,28 @@ describe("CatalogSection", () => {
     expect(body?.textContent).toContain("42");
     expect(body?.textContent).toContain("900");
   });
+
+  it("shows a loading state and blocks re-entry while Refresh is in flight", async () => {
+    let settle: ((ok: boolean) => void) | undefined;
+    const onCatalog = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          settle = resolve;
+        }),
+    );
+    const { view, onNote } = renderSection({ busy: false, onCatalog });
+    const refresh = view.getByRole("button", { name: "Refresh catalog" }) as HTMLButtonElement;
+    flush(() => fireEvent.click(refresh));
+    expect(onCatalog).toHaveBeenCalledTimes(1);
+    expect(refresh.disabled).toBe(true);
+    expect(refresh.getAttribute("aria-busy")).toBe("true");
+
+    flush(() => fireEvent.click(refresh));
+    expect(onCatalog).toHaveBeenCalledTimes(1);
+
+    settle?.(true);
+    await waitFor(() => expect(refresh.disabled).toBe(false));
+    expect(refresh.getAttribute("aria-busy")).toBeNull();
+    expect(onNote).toHaveBeenCalledWith("settings.catalog.updated");
+  });
 });
