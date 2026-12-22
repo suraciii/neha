@@ -44,7 +44,7 @@ export default function ThisComputerSetup(props: { ctx: ComputersViewContext }) 
             </span>
           </Show>
         </div>
-        <Show when={!connectedHere() && !(localSpacePage() && pairing.pairedHereNow())}>
+        <Show when={!connectedHere() && !pairing.pairedHereNow()}>
           <Button
             variant="primary"
             class="computer-setup__action"

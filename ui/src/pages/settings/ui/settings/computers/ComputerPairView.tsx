@@ -355,8 +355,15 @@ export default function ComputerPairView(props: { ctx: ComputersViewContext }) {
     untrack(ctx.state.pairingCode) ? "code" : null,
   );
   const origin = () => remoteSpaceOrigin(ctx.props.externalOrigin);
-  const method = (): PairMethod =>
-    picked() ?? (ctx.props.isLocalDeployment && !origin() ? "direct" : "code");
+  // A token needs a usable --space argument. A direct code carries its own
+  // destination; entering an existing short code needs neither address.
+  const available = (kind: PairMethod) =>
+    kind === "code" || (kind === "direct" ? ctx.props.isLocalDeployment : !!origin());
+  const method = (): PairMethod => {
+    const requested = picked();
+    if (requested && available(requested)) return requested;
+    return ctx.props.isLocalDeployment && !origin() ? "direct" : "code";
+  };
   const runHeadingId = createUniqueId();
   const command = () =>
     [
@@ -367,10 +374,7 @@ export default function ComputerPairView(props: { ctx: ComputersViewContext }) {
     ]
       .filter(Boolean)
       .join(" ");
-  const alternatives = () =>
-    methods.filter(
-      (o) => o.method !== method() && (o.method !== "direct" || ctx.props.isLocalDeployment),
-    );
+  const alternatives = () => methods.filter((o) => o.method !== method() && available(o.method));
   let root: HTMLDivElement | undefined;
   function chooseMethod(next: PairMethod) {
     setPicked(next);

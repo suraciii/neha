@@ -13,6 +13,7 @@ import type {
   SshUpgradeJob,
 } from "@/shared/api";
 import { api, ProtocolError } from "@/shared/api";
+import type { LocalComputerState } from "@/shared/desktop";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
 import { botUsageOf } from "@/test/fakeSpace";
@@ -243,7 +244,7 @@ function deferred<T>() {
 }
 
 function desktopBridge(overrides: Record<string, unknown> = {}) {
-  const states: Array<(state: { phase: "connected" | "failed"; message?: string }) => void> = [];
+  const states: Array<(state: LocalComputerState) => void> = [];
   return {
     states,
     isLocalSpace: false,
@@ -260,7 +261,7 @@ function desktopBridge(overrides: Record<string, unknown> = {}) {
       phase: "offline",
       message: null,
     }),
-    onLocalComputerState: (callback: (state: { phase: "connected" | "failed" }) => void) => {
+    onLocalComputerState: (callback: (state: LocalComputerState) => void) => {
       states.push(callback);
       return () => {};
     },
@@ -1389,6 +1390,7 @@ describe("ComputersSection confirmations", () => {
     openPairAdd(view);
     expect(view.getByText("neha computer pair --connect")).toBeTruthy();
     expect(view.container.textContent).not.toContain("localhost");
+    expect(view.queryByRole("button", { name: "Use a one-time token" })).toBeNull();
     expect(pair).not.toHaveBeenCalled();
     press(view.getByRole("button", { name: "Generate direct code" }));
     await view.findByText("Direct access is not available for this Space.");
@@ -1396,6 +1398,7 @@ describe("ComputersSection confirmations", () => {
     press(view.getByRole("button", { name: "Enter a pairing code" }));
     expect(view.getByRole("textbox")).toBeTruthy();
     expect(view.container.querySelector(".command-snippet")).toBeNull();
+    expect(view.queryByRole("button", { name: "Use a one-time token" })).toBeNull();
   });
 
   it("opens the add flow once for a navigation request", async () => {
@@ -1433,7 +1436,7 @@ describe("ComputersSection confirmations", () => {
     expect(view.queryByRole("button", { name: /Add this computer/ })).toBeNull();
   });
 
-  it("adds this computer to the named Space and shows it in the list with its badge", async () => {
+  it("keeps the same offline Computer after a failed daemon start until it connects", async () => {
     let pairedId: string | null = null;
     const bridge = desktopBridge({ localComputerId: async () => pairedId });
     Object.defineProperty(window, "nehaDesktop", {
@@ -1467,20 +1470,32 @@ describe("ComputersSection confirmations", () => {
     await waitFor(() => expect(onAdd).toHaveBeenCalledWith("ABCD2345"));
     expect(view.getByRole("button", { name: "Connecting…" })).toBeTruthy();
 
-    const notifyConnected = bridge.states[0];
-    if (!notifyConnected) throw new Error("the section did not subscribe to shell state");
-    notifyConnected({ phase: "connected" });
+    const notify = bridge.states[0];
+    if (!notify) throw new Error("the section did not subscribe to shell state");
+    notify({ phase: "paired" });
+    notify({ phase: "failed" });
     await waitFor(() => expect(view.container.querySelector(".computer-setup")).toBeNull());
     const row = view.container.querySelector<HTMLElement>(".computers-row");
     expect(row?.textContent).toContain("Desktop");
     expect(row?.textContent).toContain("This computer");
     expect(row?.textContent).toContain("Offline");
+    expect(view.queryByRole("button", { name: /Add this computer/ })).toBeNull();
+    expect(onNote).toHaveBeenCalledWith("settings.computers.add.done");
+    expect(onNote).not.toHaveBeenCalledWith("settings.computers.connect.done");
+    flush(() => setComputers((list) => list.map((c) => ({ ...c, online: true }))));
+    notify({ phase: "connected" });
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-computer="paired"]')?.textContent).toContain(
+        "Online",
+      ),
+    );
+    expect(onAdd).toHaveBeenCalledOnce();
     expect(onNote).toHaveBeenCalledWith("settings.computers.connect.done");
   });
 
-  it("keeps a failed shell transaction retryable after the server approval", async () => {
-    const onAdd = vi.fn(async () => "c1");
-    const bridge = desktopBridge();
+  it("offers a fresh attempt if pairing failed before the Space approved it", async () => {
+    const onAdd = vi.fn(async () => null);
+    const bridge = desktopBridge({ localComputerId: async () => "not-in-this-account" });
     Object.defineProperty(window, "nehaDesktop", {
       configurable: true,
       value: bridge,

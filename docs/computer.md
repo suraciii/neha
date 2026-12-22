@@ -194,7 +194,7 @@ Open **Settings → Computers** (**Personal Computers** on a multi-member or Hos
 
 For a machine with a terminal, choose **Pair via command line**. A Space with an HTTPS address shows the command to get a short code. On Linux with systemd, select the background service before copying to include `--install-service`. If this Space has no reachable address, use [direct access](#pair-over-encrypted-direct-access) or enter a code you already have. The browser's loopback address would point at the wrong machine.
 
-If you prefer to paste a one-time token into the terminal, switch to that method and generate a token. On the target computer run:
+If the Space has an HTTPS address, you can instead choose **Use a one-time token** and generate a token. On the target computer run:
 
 ```bash
 neha computer pair --connect --space https://neha.example.com
