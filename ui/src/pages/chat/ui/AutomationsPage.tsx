@@ -13,6 +13,7 @@ import {
   Show,
   untrack,
 } from "solid-js";
+import { BotAvatar } from "@/entities/bot";
 import type { Account, Bot, Commands, StandingWorkFireView, StandingWorkView } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
@@ -20,7 +21,6 @@ import { compareSeq } from "@/shared/lib/primitives";
 import ActionMenu from "@/shared/ui/ActionMenu";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
-import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
 import FilterChip from "@/shared/ui/FilterChip";

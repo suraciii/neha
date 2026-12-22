@@ -21,7 +21,7 @@ import ProviderConnectForm, {
   type CustomProviderInput,
   type ProviderConnectInput,
   type ProviderPreviewInput,
-} from "@/shared/ui/ProviderConnectForm";
+} from "@/widgets/provider-connect";
 import { consumeModelConfig, modelConfigRequest } from "../../model/route";
 import type { SettingsReadStatus } from "../../model/store";
 import ModelConfigDialog from "../ModelConfigDialog";

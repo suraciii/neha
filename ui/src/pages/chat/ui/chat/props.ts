@@ -39,7 +39,7 @@ import type {
   CustomProviderInput,
   ProviderConnectFormProps,
   ProviderConnectInput,
-} from "@/shared/ui/ProviderConnectForm";
+} from "@/widgets/provider-connect";
 import type { GroupMembersRequest } from "../../model/groupView";
 import type { ChatLocateRequest } from "../../model/libraryOrigin";
 import type { DigestCardView } from "../../model/surface";

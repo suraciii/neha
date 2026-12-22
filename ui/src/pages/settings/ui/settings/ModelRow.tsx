@@ -1,4 +1,5 @@
 import { createEffect, createSignal, Show } from "solid-js";
+import ModelCaps from "@/entities/provider-model";
 import type { Model, ModelOverrideField, ModelOverrides } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { deprecated, maxOutputIsAuto, metadataUnavailable } from "@/shared/lib/domain";
@@ -8,7 +9,6 @@ import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
-import ModelCaps from "@/shared/ui/ModelCaps";
 import Switch from "@/shared/ui/Switch";
 import Tooltip from "@/shared/ui/Tooltip";
 

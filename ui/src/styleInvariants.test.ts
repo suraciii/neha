@@ -578,17 +578,17 @@ const GRAPHIC_SHADOWS: readonly { path: string; selector: string; value: RegExp 
     value: /^0 1px 2px color-mix\(in srgb, var\(--ink\) 14%, transparent\)$/,
   },
   {
-    path: "shared/ui/BotAvatar/BotAvatar.css",
+    path: "entities/bot/ui/BotAvatar/BotAvatar.css",
     selector: ".bav__dot",
     value: /^0 0 0 2px var\(--dot-cutout, var\(--sidebar\)\)$/,
   },
   {
-    path: "shared/ui/BotAvatar/BotAvatar.css",
+    path: "entities/bot/ui/BotAvatar/BotAvatar.css",
     selector: ".bpe__colour.is-selected",
     value: /^0 0 0 2px var\(--raised\), 0 0 0 3\.5px var\(--ink\)$/,
   },
   {
-    path: "shared/ui/MemberPictures/MemberPictures.css",
+    path: "entities/bot/ui/MemberPictures/MemberPictures.css",
     selector: ".member-pictures--pair > *",
     value: /^0 0 0 2px var\(--mp-ground\)$/,
   },
@@ -1581,7 +1581,7 @@ const HEIGHT_EXCEPTIONS: readonly HeightException[] = [
     reason: "multi-line Question answer textarea growth cap",
   },
   {
-    path: "shared/ui/AnswerCards/ApprovalCard.css",
+    path: "widgets/answer-cards/ui/ApprovalCard.css",
     selector: ".question__text",
     prop: "min-height",
     value: "88px",
@@ -1605,7 +1605,7 @@ const HEIGHT_EXCEPTIONS: readonly HeightException[] = [
     reason: "multi-line textarea field",
   },
   {
-    path: "shared/ui/GroupCanvas/GroupCanvas.css",
+    path: "pages/chat/ui/GroupCanvas/GroupCanvas.css",
     selector: ".group-canvas__textarea",
     prop: "min-height",
     value: "220px",
@@ -1613,7 +1613,7 @@ const HEIGHT_EXCEPTIONS: readonly HeightException[] = [
     reason: "multi-line group canvas textarea",
   },
   {
-    path: "shared/ui/ProviderConnectForm/ProviderConnectForm.css",
+    path: "widgets/provider-connect/ui/ProviderConnectForm.css",
     selector: ".provider-manual__input",
     prop: "min-height",
     value: "44px",
@@ -1621,7 +1621,7 @@ const HEIGHT_EXCEPTIONS: readonly HeightException[] = [
     reason: "multi-line manual model input",
   },
   {
-    path: "shared/ui/TaskFormSheet/TaskFormSheet.css",
+    path: "widgets/task-form-sheet/ui/TaskFormSheet.css",
     selector: ".task-form__text",
     prop: "min-height",
     value: "104px",
@@ -1743,7 +1743,7 @@ const HEIGHT_EXCEPTIONS: readonly HeightException[] = [
     reason: "Vault detail action row hit area",
   },
   {
-    path: "shared/ui/AnswerCards/ApprovalCard.css",
+    path: "widgets/answer-cards/ui/ApprovalCard.css",
     selector: ".question__option",
     prop: "min-height",
     value: "48px",
@@ -1751,7 +1751,7 @@ const HEIGHT_EXCEPTIONS: readonly HeightException[] = [
     reason: "Question choice row hit area",
   },
   {
-    path: "shared/ui/SpaceList/SpaceList.css",
+    path: "widgets/space-switcher/ui/SpaceList/SpaceList.css",
     selector: ".spacelist__open",
     prop: "min-height",
     value: "48px",
@@ -1759,15 +1759,7 @@ const HEIGHT_EXCEPTIONS: readonly HeightException[] = [
     reason: "space list row hit area",
   },
   {
-    path: "shared/ui/TaskList/TaskList.css",
-    selector: ".task-list__row",
-    prop: "min-height",
-    value: "44px",
-    media: [""],
-    reason: "task list row hit area",
-  },
-  {
-    path: "shared/ui/TaskList/BoardLanes.css",
+    path: "pages/boards/ui/BoardLanes.css",
     selector: ".board-lanes__card",
     prop: "min-height",
     value: "44px",
@@ -1775,7 +1767,7 @@ const HEIGHT_EXCEPTIONS: readonly HeightException[] = [
     reason: "lane card hit area",
   },
   {
-    path: "shared/ui/TaskList/BoardLanes.css",
+    path: "pages/boards/ui/BoardLanes.css",
     selector: ".board-lanes--sparse .board-lanes__card",
     prop: "min-height",
     value: "132px",
@@ -1856,7 +1848,7 @@ const HEIGHT_EXCEPTIONS: readonly HeightException[] = [
     reason: "24px clear icon; ::after expands the hit area to 40px",
   },
   {
-    path: "shared/ui/BotAvatar/BotAvatar.css",
+    path: "entities/bot/ui/BotAvatar/BotAvatar.css",
     selector: ".bpe__colour",
     prop: "height",
     value: "22px",
@@ -1864,7 +1856,7 @@ const HEIGHT_EXCEPTIONS: readonly HeightException[] = [
     reason: "colour swatch dot; ::before expands the hit area",
   },
   {
-    path: "shared/ui/BotAvatar/BotAvatar.css",
+    path: "entities/bot/ui/BotAvatar/BotAvatar.css",
     selector: ".bpe__colour",
     prop: "height",
     value: "28px",
@@ -2511,7 +2503,7 @@ const TOUCH_FLOOR_EXCEPTIONS: readonly FloorException[] = [
     reason: "24px clear glyph; ::after expands the hit area to 40px",
   },
   {
-    path: "shared/ui/BotAvatar/BotAvatar.css",
+    path: "entities/bot/ui/BotAvatar/BotAvatar.css",
     selector: ".bpe__colour",
     prop: "width",
     value: "28px",
@@ -2519,7 +2511,7 @@ const TOUCH_FLOOR_EXCEPTIONS: readonly FloorException[] = [
     reason: "28px colour dot; ::before expands the hit area to 40px",
   },
   {
-    path: "shared/ui/BotAvatar/BotAvatar.css",
+    path: "entities/bot/ui/BotAvatar/BotAvatar.css",
     selector: ".bpe__colour",
     prop: "height",
     value: "28px",
@@ -3508,6 +3500,77 @@ describe("the stylesheet invariants", () => {
       }
     }
     expect(findings).toEqual([]);
+  });
+
+  it("keeps every shared/ui stylesheet strictly inside @layer primitives", () => {
+    const sharedUiLayerFindings = (list = sheets): string[] => {
+      const findings: string[] = [];
+      for (const sheet of list) {
+        if (!sheet.path.startsWith("shared/ui/")) continue;
+        let sawPrimitives = false;
+        sheet.root.walkAtRules("layer", (atRule) => {
+          const name = atRule.params.trim();
+          const opensBlock = atRule.nodes !== undefined && atRule.nodes !== null;
+          const atTopLevel = atRule.parent === sheet.root;
+          if (name === "primitives" && opensBlock && atTopLevel) {
+            sawPrimitives = true;
+          } else if (!atTopLevel) {
+            findings.push(`${sheet.path}: nested @layer ${name || "(anonymous)"}`);
+          } else if (!opensBlock) {
+            findings.push(`${sheet.path}: statement @layer ${name || "(anonymous)"}`);
+          } else {
+            findings.push(`${sheet.path}: @layer ${name || "(anonymous)"}`);
+          }
+        });
+        sheet.root.walkAtRules("import", (atRule) => {
+          const layerMatch = atRule.params.match(/\blayer\s*\(([^)]*)\)/i);
+          if (layerMatch && layerMatch[1]?.trim() !== "primitives") {
+            findings.push(
+              `${sheet.path}: @import layer(${layerMatch[1]?.trim() || "(anonymous)"})`,
+            );
+          } else if (/\blayer\b(?!\s*\()/i.test(atRule.params)) {
+            findings.push(`${sheet.path}: @import anonymous layer`);
+          }
+        });
+        if (!sawPrimitives) {
+          findings.push(`${sheet.path}: missing @layer primitives`);
+        }
+      }
+      return findings;
+    };
+
+    const sharedUiSheets = sheets.filter((sheet) => sheet.path.startsWith("shared/ui/"));
+    expect(sharedUiSheets.length).toBeGreaterThan(0);
+    expect(sharedUiLayerFindings()).toEqual([]);
+
+    const fixtures = [
+      parseSheet("shared/ui/Ok/Ok.css", "@layer primitives { .ok { color: var(--ink); } }"),
+      parseSheet("shared/ui/Pages/Pages.css", "@layer pages { .bad { color: var(--ink); } }"),
+      parseSheet("shared/ui/Multi/Multi.css", "@layer primitives { .a {} } @layer pages { .b {} }"),
+      parseSheet("shared/ui/Anon/Anon.css", "@layer { .bad {} }"),
+      parseSheet(
+        "shared/ui/Nested/Nested.css",
+        "@layer primitives { @layer primitives { .bad {} } }",
+      ),
+      parseSheet("shared/ui/Stmt/Stmt.css", "@layer primitives;"),
+      parseSheet(
+        "shared/ui/Import/Import.css",
+        '@import "./x.css" layer(pages); @layer primitives { .ok {} }',
+      ),
+      parseSheet("shared/ui/Bare/Bare.css", ".bare { color: var(--ink); }"),
+    ];
+    expect(sharedUiLayerFindings(fixtures)).toEqual([
+      "shared/ui/Pages/Pages.css: @layer pages",
+      "shared/ui/Pages/Pages.css: missing @layer primitives",
+      "shared/ui/Multi/Multi.css: @layer pages",
+      "shared/ui/Anon/Anon.css: @layer (anonymous)",
+      "shared/ui/Anon/Anon.css: missing @layer primitives",
+      "shared/ui/Nested/Nested.css: nested @layer primitives",
+      "shared/ui/Stmt/Stmt.css: statement @layer primitives",
+      "shared/ui/Stmt/Stmt.css: missing @layer primitives",
+      "shared/ui/Import/Import.css: @import layer(pages)",
+      "shared/ui/Bare/Bare.css: missing @layer primitives",
+    ]);
   });
 
   it("stacks through the four z tokens, never a bare tier number", () => {

@@ -2,8 +2,8 @@ import { createEffect, Show } from "solid-js";
 import type { Commands, FileSummary } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { createProcessList, type ProcessSessionItem } from "@/shared/lib/computers";
-import { BackgroundProcessSection } from "@/shared/ui/BackgroundProcesses";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import { BackgroundProcessSection } from "@/widgets/background-processes";
 import ComputerFiles from "./ComputerFiles";
 import type { WorkbenchTab, WorkbenchView } from "./screenSupport";
 

@@ -242,25 +242,18 @@ export function createBotPage(deps: BotPageDeps) {
   // the Space answers with the Bot as its owner sees it, so the page reads the
   // Bot and the roster again. The acknowledged command is the save result; a
   // read an event overtook, a failed read, or a read for a page the User left
-  // never turns the save into a refusal. A write refusal belongs beside the
-  // sharing controls unless a caller explicitly asks for the page error too.
-  async function updateBotAccess(
-    access: BotAccess,
-    options?: { surfaceError?: boolean },
-  ): Promise<WriteOutcome> {
+  // never turns the save into a refusal.
+  async function updateBotAccess(access: BotAccess): Promise<boolean> {
     const id = pageBot()?.id;
-    if (!id) return { ok: false, error: null };
+    if (!id) return false;
     const gen = pageGen;
     updateSettings({ managing: true, manageError: null });
     try {
       await commands.write("bot_sharing", { bot: id, access });
     } catch (reason) {
-      if (gen !== pageGen) return { ok: false, error: reason };
-      updateSettings({
-        ...(options?.surfaceError === true ? { manageError: reason } : {}),
-        managing: false,
-      });
-      return { ok: false, error: reason };
+      if (gen !== pageGen) return false;
+      updateSettings({ manageError: reason, managing: false });
+      return false;
     }
     // The write landed. The read that follows keeps the sharing answer's
     // Models on the page; a newer read owns the page when an event overtook it.
@@ -284,7 +277,7 @@ export function createBotPage(deps: BotPageDeps) {
         }
       }
     }
-    return { ok: true };
+    return true;
   }
 
   async function moveBotTo(computer: string) {

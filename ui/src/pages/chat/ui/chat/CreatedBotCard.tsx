@@ -1,7 +1,7 @@
 import { Show } from "solid-js";
+import { BotAvatar } from "@/entities/bot";
 import type { Bot } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import "./CreatedBotCard.css";

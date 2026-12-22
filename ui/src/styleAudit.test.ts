@@ -75,7 +75,7 @@ describe("the static style audit", () => {
 
   it("keeps message image container queries off a single image and gives enhanced Files a definite width", () => {
     const sheet = readAllSheets().find((entry) =>
-      entry.path.endsWith("shared/ui/MessageFiles/MessageFiles.css"),
+      entry.path.endsWith("widgets/message-files/ui/MessageFiles.css"),
     );
     expect(sheet).toBeTruthy();
     if (!sheet) return;
@@ -181,38 +181,38 @@ describe("the static style audit", () => {
     // set re-reads and re-parses the whole tree for each check below.
     const sheets = all;
     const moved: [string, string][] = [
-      ["Icon/Icon.css", ".icon"],
-      ["Field/Field.css", ".field"],
-      ["SearchInput/SearchInput.css", ".search-input"],
-      ["Button/Button.css", ".btn"],
-      ["Badge/Badge.css", ".badge"],
-      ["FilterChip/FilterChip.css", ".chip"],
-      ["TabBar/TabBar.css", ".tab-pill"],
-      ["Banner/Banner.css", ".banner"],
-      ["Brand/Brand.css", ".brand"],
-      ["MemberPictures/MemberPictures.css", ".member-pictures"],
-      ["DialogShell/DialogShell.css", ".dialog"],
-      ["LocaleSwitch/LocaleSwitch.css", ".locale-switch"],
-      ["SwitchRow/SwitchRow.css", ".detail-row.switch-row"],
-      ["CopyableValue/CopyableValue.css", ".copyable-value"],
-      ["Checkbox/Checkbox.css", ".check"],
-      ["Radio/Radio.css", ".radio"],
-      ["Switch/Switch.css", ".switch"],
-      ["EmptyState/EmptyState.css", ".empty-state"],
-      ["Avatar/Avatar.css", ".avatar"],
-      ["DetailRow/DetailRow.css", ".detail-row"],
-      ["UsageCounts/UsageCounts.css", ".usage-counts"],
-      ["InlineConfirm/InlineConfirm.css", ".inline-confirm"],
-      ["Menu/Menu.css", ".action-menu"],
-      ["IconButton/IconButton.css", ".icon-btn"],
-      ["StatePill/StatePill.css", ".badge.state-pill--connected"],
-      ["SegmentedControl/SegmentedControl.css", ".segmented"],
-      ["Popover/Popover.css", ".popover"],
-      ["PageHeader/PageHeader.css", ".page__head"],
+      ["shared/ui/Icon/Icon.css", ".icon"],
+      ["shared/ui/Field/Field.css", ".field"],
+      ["shared/ui/SearchInput/SearchInput.css", ".search-input"],
+      ["shared/ui/Button/Button.css", ".btn"],
+      ["shared/ui/Badge/Badge.css", ".badge"],
+      ["shared/ui/FilterChip/FilterChip.css", ".chip"],
+      ["shared/ui/TabBar/TabBar.css", ".tab-pill"],
+      ["shared/ui/Banner/Banner.css", ".banner"],
+      ["shared/ui/Brand/Brand.css", ".brand"],
+      ["entities/bot/ui/MemberPictures/MemberPictures.css", ".member-pictures"],
+      ["shared/ui/DialogShell/DialogShell.css", ".dialog"],
+      ["shared/ui/LocaleSwitch/LocaleSwitch.css", ".locale-switch"],
+      ["shared/ui/SwitchRow/SwitchRow.css", ".detail-row.switch-row"],
+      ["shared/ui/CopyableValue/CopyableValue.css", ".copyable-value"],
+      ["shared/ui/Checkbox/Checkbox.css", ".check"],
+      ["shared/ui/Radio/Radio.css", ".radio"],
+      ["shared/ui/Switch/Switch.css", ".switch"],
+      ["shared/ui/EmptyState/EmptyState.css", ".empty-state"],
+      ["shared/ui/Avatar/Avatar.css", ".avatar"],
+      ["shared/ui/DetailRow/DetailRow.css", ".detail-row"],
+      ["entities/usage/ui/UsageCounts/UsageCounts.css", ".usage-counts"],
+      ["shared/ui/InlineConfirm/InlineConfirm.css", ".inline-confirm"],
+      ["shared/ui/Menu/Menu.css", ".action-menu"],
+      ["shared/ui/IconButton/IconButton.css", ".icon-btn"],
+      ["shared/ui/StatePill/StatePill.css", ".badge.state-pill--connected"],
+      ["shared/ui/SegmentedControl/SegmentedControl.css", ".segmented"],
+      ["shared/ui/Popover/Popover.css", ".popover"],
+      ["shared/ui/PageHeader/PageHeader.css", ".page__head"],
     ];
     for (const [file, selector] of moved) {
       expect(
-        findRules(selector, { path: `shared/ui/${file}` }, sheets).length,
+        findRules(selector, { path: file }, sheets).length,
         `${file} defines ${selector}`,
       ).toBeGreaterThan(0);
       expect(

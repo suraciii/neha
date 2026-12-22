@@ -1,8 +1,8 @@
 import { createEffect, createSignal, createUniqueId, For } from "solid-js";
+import { BotAvatar } from "@/entities/bot";
 import type { Bot } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { botDisplayName } from "@/shared/lib/computers";
-import BotAvatar from "@/shared/ui/BotAvatar";
 import Switch from "@/shared/ui/Switch";
 import { botUsesWholePackage, type PackageContents } from "../model/selectors";
 

@@ -1,8 +1,8 @@
 import { For, Show } from "solid-js";
+import UsageCounts from "@/entities/usage";
 import type { Usage } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Disclosure from "@/shared/ui/Disclosure";
-import UsageCounts from "@/shared/ui/UsageCounts";
 import "./UsageBill.css";
 
 export interface UsageBillSource {

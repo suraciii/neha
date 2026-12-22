@@ -11,6 +11,7 @@ import {
   Switch,
   untrack,
 } from "solid-js";
+import { BotAvatar, BotPictureDialog, describePicture } from "@/entities/bot";
 import type {
   Account,
   BoardView,
@@ -44,13 +45,11 @@ import {
   mcpStateKey,
   mcpToolsLabel,
 } from "@/shared/lib/computers";
-import { messageFor, type WriteOutcome } from "@/shared/lib/errors";
 import { openShortcutLayer } from "@/shared/lib/interaction";
 import { modelSourceLabel } from "@/shared/lib/models";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
 import Avatar from "@/shared/ui/Avatar";
 import Banner from "@/shared/ui/Banner";
-import BotAvatar, { BotPictureDialog, describePicture } from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
 import Row from "@/shared/ui/DetailRow";
@@ -110,27 +109,10 @@ export type { BotPanelEntry };
 const ADVANCED = new Set<Section>(["computer", "tools", "rules"]);
 
 const ACCESS_CHOICES: readonly { value: BotAccess["kind"]; label: MessageKey }[] = [
-  { value: "owner_only", label: "bot.access.onlyYou" },
+  { value: "owner_only", label: "bot.access.ownerOnly" },
   { value: "everyone", label: "bot.access.everyone" },
   { value: "named", label: "bot.access.named" },
 ];
-
-// A refusal keeps the Space's reader-facing reason. An unknown key or an
-// implementation code is not a reason to show beside the sharing controls.
-function specificAccessError(reason: unknown): string {
-  const message = messageFor(reason).trim();
-  if (
-    message === "" ||
-    message === "undefined" ||
-    message === "null" ||
-    message === t("error.generic") ||
-    /^(?:Error:\s*)?[a-z][A-Za-z0-9]*(?:\.[A-Za-z][A-Za-z0-9]*)+$/i.test(message) ||
-    /^(?:Error:\s*)?[A-Za-z][A-Za-z0-9]*(?:[_-][A-Za-z0-9]+)+$/i.test(message)
-  ) {
-    return "";
-  }
-  return message;
-}
 
 // One plain snapshot of an access, so a comparison in an effect never reads a
 // reactive record. A named list is copied; the other kinds keep only the kind.
@@ -255,9 +237,9 @@ interface BotPanelProps {
   onDescription: (text: string) => Promise<boolean>;
   onInstructions: (text: string) => Promise<boolean>;
   onPicture: (picture: BotPicture) => Promise<boolean>;
-  // Changes who else may use the Bot. Only the owner's page offers it. A
-  // refusal keeps its reason for the inline sharing error.
-  onAccess: (access: BotAccess) => WriteOutcome | Promise<WriteOutcome>;
+  // Changes who else may use the Bot. Only the owner's page offers it.
+  // False, or a rejected promise, means the Space refused the change.
+  onAccess: (access: BotAccess) => boolean | Promise<boolean>;
   onResponseMode: (mode: ResponseMode) => Promise<boolean>;
   onManagePlugins: () => void;
   onRequestDelete: () => void;
@@ -499,16 +481,14 @@ export default function BotPanel(props: BotPanelProps) {
   let responseBaseline: ResponseMode = untrack(
     () => props.bot?.response_mode ?? ("mentions" as ResponseMode),
   );
-  // The selection the owner last left on the Specific members radio, kept while
+  // The selection the owner last left on the Named Users radio, kept while
   // another scope is chosen so returning to it does not lose the pick.
   let lastNamedUsers: string[] | null = null;
   // Answers that outlive the Bot they were asked for cannot write to the page
   // the User opened since.
   let accessRequest = 0;
   let responseRequest = 0;
-  // The reader-facing reason for the last refused access write. An empty
-  // string asks for the calm fallback; only null means there is no error.
-  const [accessError, setAccessError] = createSignal<string | null>(null);
+  const [accessError, setAccessError] = createSignal(false);
   const [accessPending, setAccessPending] = createSignal(false);
   // The range the Space accepted from this page's last save. The write is the
   // save result; the page read that follows may lose to an event or fail, and
@@ -541,7 +521,7 @@ export default function BotPanel(props: BotPanelProps) {
     responseRequest += 1;
     setAccessPending(false);
     setResponsePending(false);
-    setAccessError(null);
+    setAccessError(false);
     setSavedAccess(null);
     setPickerOpen(false);
     setPickerQuery("");
@@ -723,9 +703,7 @@ export default function BotPanel(props: BotPanelProps) {
 
   // The bare scope of an access, for a row whose sibling names the Members.
   function accessScopeLabel(access: BotAccess): string {
-    if (access.kind === "owner_only") {
-      return t(isOwner() ? "bot.access.onlyYou" : "bot.access.ownerOnly");
-    }
+    if (access.kind === "owner_only") return t("bot.access.ownerOnly");
     if (access.kind === "everyone") return t("bot.access.everyone");
     return t("bot.access.named");
   }
@@ -820,7 +798,7 @@ export default function BotPanel(props: BotPanelProps) {
     ];
   }
 
-  // The summary on the Specific members row: who is picked, or what to do when the
+  // The summary on the Named Users row: who is picked, or what to do when the
   // list is empty. A long list keeps its first two names and its total.
   function namedSummary(): string {
     const names = namedUsers().map(userName);
@@ -883,7 +861,7 @@ export default function BotPanel(props: BotPanelProps) {
     return (model.scope ?? provider?.scope ?? "space") === "personal";
   };
   // Only an access that actually reaches another person shares the Bot;
-  // choosing "Specific members" alone does not.
+  // choosing "Named Users" alone does not.
   const willShare = () => {
     const access = draft().access;
     if (access.kind === "everyone") return true;
@@ -1007,72 +985,6 @@ export default function BotPanel(props: BotPanelProps) {
     closePicker();
   }
 
-  function accessErrorMessage(): string {
-    const reason = accessError();
-    if (reason === null) return "";
-    return t(reason === "" ? "bot.access.save.error.fallback" : "bot.access.save.error", {
-      reason,
-      access: accessLabel(props.bot?.access ?? { kind: "owner_only" }),
-    });
-  }
-
-  // Both the sharing page's Save and the Primary Bot's one-press withdrawal
-  // keep a refusal here. The write's result is separate from every later read,
-  // and a retry leaves the old reason visible until it succeeds or replaces it.
-  async function writeAccess(access: BotAccess): Promise<boolean> {
-    const botAtStart = props.bot;
-    const botId = botAtStart?.id;
-    if (!botId) return false;
-    const owner = props.bot?.owner;
-    const heldBefore = cloneBotAccess(props.bot?.access ?? { kind: "owner_only" as const });
-    const request = ++accessRequest;
-    setSavedAccess(null);
-    setAccessPending(true);
-    let outcome: WriteOutcome;
-    try {
-      outcome = await props.onAccess(access);
-    } catch (error) {
-      outcome = { ok: false, error };
-    }
-    if (request !== accessRequest) return outcome?.ok === true;
-    setAccessPending(false);
-    if (props.bot?.id !== botId) return outcome?.ok === true;
-    if (!outcome?.ok) {
-      setAccessError(specificAccessError(outcome?.error));
-      return false;
-    }
-    setAccessError(null);
-    // The Primary Bot has no access draft to edit. Keep its snapshot on the
-    // accepted range even when the read after the write fails. That accepted
-    // range, rather than a possibly stale Bot prop, hides the reclaim block.
-    if (botAtStart.primary === true) {
-      patch({ access: cloneBotAccess(access) });
-      setSavedAccess(cloneBotAccess(access));
-      return true;
-    }
-    // The write is the save result, but the page may already show another
-    // range: an event read can have moved the Space while the save was on its
-    // way. Only the range saved or a range the page knew before the save can
-    // have the read that follows the write still on its way or failed.
-    const held = props.bot?.access ?? { kind: "owner_only" as const };
-    if (sameBotAccess(held, heldBefore, owner) && props.bot !== botAtStart) {
-      // A fresh page answer arrived while the write was pending and still says
-      // the old range. That is the Space's current word, not a failed read.
-      setSavedAccess(null);
-      return true;
-    }
-    if (!sameBotAccess(held, access, owner) && !sameBotAccess(held, heldBefore, owner)) {
-      setSavedAccess(null);
-      return true;
-    }
-    // The read after an accepted write may lose to an event or fail. Mark the
-    // accepted range as confirmed so a later read of any earlier range is
-    // recognized as the Space moving, rather than matching the baseline.
-    accessBaseline = cloneBotAccess(access);
-    setSavedAccess(cloneBotAccess(access));
-    return true;
-  }
-
   async function saveAccess() {
     if (
       props.busy ||
@@ -1088,7 +1000,45 @@ export default function BotPanel(props: BotPanelProps) {
     // A named access that names nobody is the same as the owner alone, and the
     // Space refuses it: the control asks for a name instead.
     if (access.kind === "named" && access.users.length === 0) return;
-    await writeAccess(access);
+    const owner = props.bot?.owner;
+    const heldBefore = cloneBotAccess(props.bot?.access ?? { kind: "owner_only" as const });
+    const botAtStart = props.bot;
+    const botId = props.bot?.id;
+    const request = ++accessRequest;
+    setAccessError(false);
+    setSavedAccess(null);
+    setAccessPending(true);
+    let saved = false;
+    try {
+      saved = (await props.onAccess(access)) === true;
+    } catch {
+      saved = false;
+    }
+    if (request !== accessRequest) return;
+    setAccessPending(false);
+    if (props.bot?.id !== botId) return;
+    setAccessError(!saved);
+    if (!saved) return;
+    // The write is the save result, but the page may already show another
+    // range: an event read can have moved the Space while the save was on its
+    // way. Only the range saved or a range the page knew before the save can
+    // have the read that follows the write still on its way or failed.
+    const held = props.bot?.access ?? { kind: "owner_only" as const };
+    if (sameBotAccess(held, heldBefore, owner) && props.bot !== botAtStart) {
+      // A fresh page answer arrived while the write was pending and still says
+      // the old range. That is the Space's current word, not a failed read.
+      setSavedAccess(null);
+      return;
+    }
+    if (!sameBotAccess(held, access, owner) && !sameBotAccess(held, heldBefore, owner)) {
+      setSavedAccess(null);
+      return;
+    }
+    // The read after an accepted write may lose to an event or fail. Mark the
+    // accepted range as confirmed so a later read of any earlier range is
+    // recognized as the Space moving, rather than matching the baseline.
+    accessBaseline = cloneBotAccess(access);
+    setSavedAccess(cloneBotAccess(access));
   }
 
   // A Member who leaves the Space, or a fresh Users read, recalculates a named
@@ -1134,10 +1084,11 @@ export default function BotPanel(props: BotPanelProps) {
       owner: props.bot?.owner,
       access: cloneBotAccess(props.bot?.access ?? { kind: "owner_only" as const }),
       responseMode: props.bot?.response_mode ?? ("mentions" as ResponseMode),
+      error: accessError(),
       draftAccess: cloneBotAccess(draft().access),
       validUsers: nameableIds(),
     }),
-    ({ id, owner, access, responseMode, draftAccess, validUsers }) => {
+    ({ id, owner, access, responseMode, error, draftAccess, validUsers }) => {
       if (!id || id !== shown) return;
       if (!sameBotAccess(access, accessBaseline, owner)) {
         const previous = accessBaseline;
@@ -1157,6 +1108,7 @@ export default function BotPanel(props: BotPanelProps) {
             current.kind === "named" && !sameBotAccess(current, access, owner, valid),
           );
         }
+        if (error) setAccessError(false);
         // A range the Space moved to elsewhere is no longer the saved one.
         const saved = untrack(savedAccess);
         if (saved !== null && !sameBotAccess(access, saved, owner)) setSavedAccess(null);
@@ -1179,22 +1131,11 @@ export default function BotPanel(props: BotPanelProps) {
   );
 
   // A failed save stops being news once the draft matches what the Space holds
-  // again. The Primary Bot has no draft: its refusal stays until the Space
-  // reaches the private range, another Bot opens, or a retry succeeds.
+  // again.
   createEffect(
-    () => {
-      const primary = props.bot?.primary === true;
-      const held = props.bot?.access ?? { kind: "owner_only" as const };
-      return {
-        error: accessError() !== null,
-        changed: primary
-          ? !sameBotAccess(held, { kind: "owner_only" }, props.bot?.owner)
-          : accessChanged(),
-        pending: accessPending(),
-      };
-    },
+    () => ({ error: accessError(), changed: accessChanged(), pending: accessPending() }),
     ({ error, changed, pending }) => {
-      if (error && !changed && !pending) setAccessError(null);
+      if (error && !changed && !pending) setAccessError(false);
     },
   );
 
@@ -2095,12 +2036,7 @@ export default function BotPanel(props: BotPanelProps) {
                       as its owner's own: one gentle note and one press makes it
                       private again. */}
                   <Show
-                    when={
-                      isOwner() &&
-                      bot().primary === true &&
-                      bot().access.kind !== "owner_only" &&
-                      savedAccess()?.kind !== "owner_only"
-                    }
+                    when={isOwner() && bot().primary === true && bot().access.kind !== "owner_only"}
                   >
                     <div class="bot-settings__group" data-bot-primary-shared>
                       <div class="bot-settings__row">
@@ -2110,21 +2046,12 @@ export default function BotPanel(props: BotPanelProps) {
                         <Button
                           size="sm"
                           variant="soft"
-                          disabled={props.busy || accessPending()}
-                          onClick={() => void writeAccess({ kind: "owner_only" })}
+                          disabled={props.busy}
+                          onClick={() => void props.onAccess({ kind: "owner_only" })}
                         >
                           {t("bot.access.primary.reclaim")}
                         </Button>
                       </div>
-                      <Show when={accessError() !== null}>
-                        <p
-                          class="field__error bot-access__error"
-                          role="alert"
-                          data-bot-access-error
-                        >
-                          {accessErrorMessage()}
-                        </p>
-                      </Show>
                     </div>
                   </Show>
 
@@ -2337,13 +2264,15 @@ export default function BotPanel(props: BotPanelProps) {
                               </Button>
                             </div>
                           </Show>
-                          <Show when={accessError() !== null}>
+                          <Show when={accessError() && accessChanged()}>
                             <p
                               class="field__error bot-access__error"
                               role="alert"
                               data-bot-access-error
                             >
-                              {accessErrorMessage()}
+                              {t("bot.access.save.error", {
+                                access: accessLabel(bot().access),
+                              })}
                             </p>
                           </Show>
                           <Show when={accessSavedShown()}>
@@ -2377,7 +2306,7 @@ export default function BotPanel(props: BotPanelProps) {
                                 ? t("bot.access.saving")
                                 : accessSavedShown()
                                   ? t("bot.access.saved")
-                                  : accessError() !== null
+                                  : accessError()
                                     ? t("bot.access.save.retry")
                                     : t("bot.access.save")}
                             </Button>

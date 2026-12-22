@@ -1,8 +1,8 @@
 import type { JSX } from "@solidjs/web";
 import { For, Show } from "solid-js";
+import { BotAvatar } from "@/entities/bot";
 import type { Account, BoardView, Bot, Commands, Group, Message, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import BotAvatar from "@/shared/ui/BotAvatar";
 import IconButton from "@/shared/ui/IconButton";
 import TabBar, { Tab, TabPanel } from "@/shared/ui/TabBar";
 import type { LibraryOrigin } from "../model/libraryOrigin";

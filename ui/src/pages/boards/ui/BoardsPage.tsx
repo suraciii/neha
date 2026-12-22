@@ -21,7 +21,7 @@ import EmptyState from "@/shared/ui/EmptyState";
 import PageHeader from "@/shared/ui/PageHeader";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import { LoadingState } from "@/shared/ui/Spinner";
-import type { TaskFormResult } from "@/shared/ui/TaskFormSheet";
+import type { TaskFormResult } from "@/widgets/task-form-sheet";
 import type { BoardsStatus } from "../model/boards";
 import AllTasksView from "./AllTasksView";
 import BoardFormSheet from "./BoardFormSheet";

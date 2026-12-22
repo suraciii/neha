@@ -89,6 +89,6 @@ export interface AllTasksViewProps {
   // The phone's one-surface Back step, matching the other workspace views.
   // Absent leaves the header without a Back control.
   onBack?: () => void;
-  onTaskCreated?: (result: import("@/shared/ui/TaskFormSheet").TaskFormResult) => void;
+  onTaskCreated?: (result: import("@/widgets/task-form-sheet").TaskFormResult) => void;
   soloLocal?: boolean;
 }

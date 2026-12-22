@@ -34,7 +34,7 @@ import {
   projectAttentionGroups,
 } from "@/shared/lib/domain";
 import type { ActionTarget } from "@/shared/lib/navigation";
-import type { ProviderPreviewInput } from "@/shared/ui/ProviderConnectForm";
+import type { ProviderPreviewInput } from "@/widgets/provider-connect";
 import type { GroupMembersRequest } from "./groupView";
 import type { BotPanelEntry } from "./panels";
 import type { ChatRuntime } from "./runtime";

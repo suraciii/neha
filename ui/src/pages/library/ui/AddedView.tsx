@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import type { Accessor } from "solid-js";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { BotAvatar } from "@/entities/bot";
 import type {
   Bot,
   InstalledPackage,
@@ -11,7 +12,6 @@ import type {
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Badge from "@/shared/ui/Badge";
-import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
 import Icon, { type IconName } from "@/shared/ui/Icon";

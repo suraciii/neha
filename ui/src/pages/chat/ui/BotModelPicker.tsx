@@ -13,6 +13,7 @@ import {
   onCleanup,
   Show,
 } from "solid-js";
+import ModelCaps from "@/entities/provider-model";
 import type { CatalogVendor, Model, Provider, ProviderScope, ThinkingLevel } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { deprecated, metadataUnavailable } from "@/shared/lib/domain";
@@ -30,7 +31,6 @@ import {
 import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
-import ModelCaps from "@/shared/ui/ModelCaps";
 import Popover from "@/shared/ui/Popover";
 import ProviderMark from "@/shared/ui/ProviderMark";
 import Radio from "@/shared/ui/Radio";

@@ -1,9 +1,9 @@
 import { For, Show } from "solid-js";
+import UsageCounts from "@/entities/usage";
 import type { Usage } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { hasUsage } from "@/shared/lib/usage";
 import Disclosure from "@/shared/ui/Disclosure";
-import UsageCounts from "@/shared/ui/UsageCounts";
 import "./UsageLedger.css";
 
 export interface UsageLedgerFact {

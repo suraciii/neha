@@ -11,6 +11,8 @@ import {
   onCleanup,
   Show,
 } from "solid-js";
+import { FileLightbox } from "@/entities/file";
+import UsageCounts from "@/entities/usage";
 import type {
   ActionDetail,
   Commands,
@@ -34,11 +36,9 @@ import Button from "@/shared/ui/Button";
 import CodeBlock from "@/shared/ui/CodeBlock";
 import DialogShell from "@/shared/ui/DialogShell";
 import Disclosure from "@/shared/ui/Disclosure";
-import FileLightbox from "@/shared/ui/FileLightbox";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import { LoadingState } from "@/shared/ui/Spinner";
-import UsageCounts from "@/shared/ui/UsageCounts";
 import { localizeResultHint, localizeScreenActFallback } from "../model/actionIntent";
 import RunStatusMark, { type RunMarkStatus } from "./RunStatusMark";
 import "./RunDetailsView.css";

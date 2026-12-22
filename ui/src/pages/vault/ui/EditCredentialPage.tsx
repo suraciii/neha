@@ -4,6 +4,7 @@
 // part of this form; it has its own Replace secret page.
 
 import { createEffect, createSignal, Show, untrack } from "solid-js";
+import VaultFieldForm from "@/entities/vault";
 import type { Bot, VaultBots, VaultEntry, VaultUpdate } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { sameVaultBots, vaultTemplateLabel } from "@/shared/lib/vault";
@@ -12,7 +13,6 @@ import Button from "@/shared/ui/Button";
 import { Field, Input } from "@/shared/ui/Field";
 import PageHeader from "@/shared/ui/PageHeader";
 import SubpageFormFoot from "@/shared/ui/SubpageFormFoot";
-import VaultFieldForm from "@/shared/ui/VaultFieldForm";
 import { chosenBotIds } from "../model/display";
 import { entrySchemaSide, structuredEntry } from "../model/templates";
 import BotAccessFields from "./BotAccessFields";

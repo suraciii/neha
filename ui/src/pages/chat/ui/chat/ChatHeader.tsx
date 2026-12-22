@@ -8,6 +8,7 @@ import {
   onCleanup,
   Show,
 } from "solid-js";
+import { BotAvatar, type BotState as BotAvatarState, MemberPictures } from "@/entities/bot";
 import type { ChatStatus, Commands, RunStatus } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/bots";
@@ -16,15 +17,13 @@ import { canManageGroup } from "@/shared/lib/domain";
 import { dateTimeLabel } from "@/shared/lib/format";
 import type { AudioPlaybackController, AudioPlaybackInstance } from "@/shared/lib/interaction";
 import { createMediaQuery } from "@/shared/lib/interaction";
-import { BackgroundProcessPill } from "@/shared/ui/BackgroundProcesses";
-import BotAvatar, { type BotState as BotAvatarState } from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
-import MemberPictures from "@/shared/ui/MemberPictures";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import Popover from "@/shared/ui/Popover";
 import StatePill from "@/shared/ui/StatePill";
+import { BackgroundProcessPill } from "@/widgets/background-processes";
 import { computerCanControl } from "../../model/computer";
 import type { GroupView } from "../../model/groupView";
 import type { createNotificationMuteToggle } from "../../model/notifications";

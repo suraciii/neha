@@ -6,7 +6,7 @@ import { openLocalWorkspaceOnThisComputer } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { invalidArgumentReason, type WriteOutcome } from "@/shared/lib/errors";
 import Button from "@/shared/ui/Button";
-import FolderField from "@/shared/ui/FolderField";
+import FolderField from "../../FolderField";
 import type { ComputersSectionProps, WorkspaceDetailState } from "./types";
 
 interface ComputerWorkspaceSectionProps {

@@ -2,8 +2,7 @@
 // hand-rolled controls, button classes, and inline styles. The audit reads the
 // real Oxc AST and resolves same-file constants for five contracts: native
 // control isolation, hand-written button classes, dynamic-only inline styles,
-// CSS modifiers, and general-primitive domain imports.
-import { readdirSync } from "node:fs";
+// CSS modifiers, and shared/ui domain-layer isolation.
 import { relative, resolve, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -58,43 +57,19 @@ const DYNAMIC_STYLE_PROPERTIES = new Set(
   ),
 );
 
-// General primitives: every shared/ui component that is not a domain
-// composite. Domain composites model a record or platform bridge.
-const GENERAL_PRIMITIVES = new Set(
-  "ActionMenu Avatar Badge Banner Brand Button Checkbox CodeBlock Combobox CommandSnippet ConfirmDialog CopyButton CopyableValue DetailRow DialogShell Disclosure EmptyState Field FilterChip Icon IconButton InlineConfirm Kbd LocaleSwitch Markdown Menu Meter PageHeader PasswordInput Popover ProviderMark Radio SearchInput SegmentedControl Spinner StatePill SubpageFormFoot Switch SwitchRow TabBar Tooltip VendorPicker VerificationCode".split(
-    " ",
-  ),
-);
-
-const DOMAIN_COMPOSITES: Readonly<Record<string, string>> = {
-  AnswerCards:
-    "approval, credential, question, and takeover cards model record entities from @/shared/api",
-  AudioPlayer:
-    "the audio player reads FileSummary from @/shared/api and the desktop save/open bridge",
-  BackgroundProcesses: "the process panel reads Commands and process records from @/shared/api",
-  BotAvatar: "draws and edits Bot pictures from @/shared/api types",
-  DesktopUpdateFooter: "the desktop shell updater is bound to the @/shared/desktop bridge",
-  FileCard: "renders FileSummary and formats bytes through @/shared/api",
-  FileLightbox: "the file viewer uses the @/shared/desktop save/reveal bridge for Space Files",
-  FolderField:
-    "the folder picker uses the local computer id and Space page bridge from @/shared/desktop",
-  GroupCanvas: "the group canvas models Group, Author, Bot, and Commands from @/shared/api",
-  MemberPictures: "the member avatar strip models Bot, Group, and User from @/shared/api",
-  MessageFiles: "the message attachment list renders FileSummary records from @/shared/api",
-  ModelCaps: "model capability marks read the Model type from @/shared/api",
-  PageViewer: "the page viewer models Page, PageAccess, BoardView, and Commands from @/shared/api",
-  ProviderConnectForm: "provider setup drives provider commands and records from @/shared/api",
-  SpaceList: "the Space list uses SpaceEntry from @/shared/desktop",
-  TaskCard: "a task card models TaskView and Commands from @/shared/api",
-  TaskFormSheet: "the task sheet models Account, Bot, Group, and Commands from @/shared/api",
-  TaskList: "the task list and board lanes model TaskView, Bot, and User from @/shared/api",
-  UsageCounts: "usage totals read Model and Usage from @/shared/api",
-  VaultFieldForm: "vault field controls model VaultFieldSpec and VaultSchema from @/shared/api",
-  ViewCard: "renders declarative view Card records from @/shared/api",
-};
-
-const DOMAIN_IMPORT_PREFIXES = ["@/shared/api", "@/shared/desktop", "@/pages"];
-const DOMAIN_MODULE_PREFIXES = ["shared/api", "shared/desktop", "pages"];
+const DOMAIN_MODULE_PREFIXES = [
+  "app",
+  "pages",
+  "widgets",
+  "entities",
+  "generated",
+  "shared/api",
+  "shared/desktop",
+  "shared/account",
+  "shared/authentication",
+  "shared/audio",
+  "shared/terminal",
+];
 
 // Dynamic native input types and roles stay fail-closed; these two reviewed
 // exceptions are exact to file, tag, and expression.
@@ -726,17 +701,15 @@ function modifierViolations(files: TsxFile[]): Violation[] {
 }
 
 function importViolation(file: TsxFile, specifier: string): Violation | null {
-  if (
-    DOMAIN_IMPORT_PREFIXES.some(
-      (prefix) => specifier === prefix || specifier.startsWith(`${prefix}/`),
-    )
-  ) {
-    return `${file.path} imports ${specifier}`;
+  let resolved: string;
+  if (specifier.startsWith("@/")) {
+    resolved = resolve(srcRoot, specifier.slice(2));
+  } else if (specifier.startsWith(".")) {
+    resolved = resolve(srcRoot, file.path, "..", specifier);
+  } else {
+    return null;
   }
-  if (!specifier.startsWith(".")) return null;
-  const target = relative(srcRoot, resolve(srcRoot, file.path, "..", specifier))
-    .split(sep)
-    .join("/");
+  const target = relative(srcRoot, resolved).split(sep).join("/");
   if (
     DOMAIN_MODULE_PREFIXES.some((prefix) => target === prefix || target.startsWith(`${prefix}/`))
   ) {
@@ -772,18 +745,17 @@ function domainImportViolations(file: TsxFile): Violation[] {
   return violations;
 }
 
-function underGeneralPrimitive(path: string): boolean {
-  const parts = path.split("/");
-  return parts[0] === "shared" && parts[1] === "ui" && GENERAL_PRIMITIVES.has(parts[2] ?? "");
+function underSharedUi(path: string): boolean {
+  return path.startsWith("shared/ui/");
 }
 
-const generalPrimitiveFiles: TsxFile[] = [
-  ...productionTsx.filter((file) => underGeneralPrimitive(file.path)),
-  ...readProduction(".ts", underGeneralPrimitive),
+const sharedUiFiles: TsxFile[] = [
+  ...productionTsx.filter((file) => underSharedUi(file.path)),
+  ...readProduction(".ts", underSharedUi),
 ];
 
-function generalPrimitiveImportViolations(): Violation[] {
-  return generalPrimitiveFiles.flatMap(domainImportViolations);
+function sharedUiImportViolations(): Violation[] {
+  return sharedUiFiles.flatMap(domainImportViolations);
 }
 
 function fixtureAudit(path: string, source: string) {
@@ -821,19 +793,9 @@ describe("the TSX primitive contract", () => {
     expect(modifierViolations(productionTsx)).toEqual([]);
   });
 
-  it("keeps general primitives free of domain-layer imports", () => {
-    expect(generalPrimitiveImportViolations()).toEqual([]);
-  });
-
-  it("classifies every shared/ui slice as a general primitive or a domain composite", () => {
-    const directories = readdirSync(resolve(srcRoot, "shared/ui"), { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => entry.name)
-      .sort();
-    const general = [...GENERAL_PRIMITIVES].sort();
-    const domain = Object.keys(DOMAIN_COMPOSITES).sort();
-    expect(general.filter((name) => DOMAIN_COMPOSITES[name] !== undefined)).toEqual([]);
-    expect([...general, ...domain].sort()).toEqual(directories);
+  it("keeps every shared/ui module free of domain-layer imports", () => {
+    expect(sharedUiFiles.length).toBeGreaterThan(0);
+    expect(sharedUiImportViolations()).toEqual([]);
   });
 
   it("scans production TSX only, not tests, testkits, or test helpers", () => {
@@ -1308,21 +1270,37 @@ const a = <>
     ).toEqual([]);
   });
 
-  it("flags generic-primitive imports of domain layers", () => {
+  it("flags shared/ui imports of domain layers", () => {
     const fixture = (source: string) =>
       domainImportViolations(parseFile("shared/ui/Button/Fixture.tsx", source));
     const at = "shared/ui/Button/Fixture.tsx imports ";
     const flagged = [
       ['import type { Bot } from "@/shared/api";', "@/shared/api"],
       ['import { bridge } from "@/shared/desktop";', "@/shared/desktop"],
+      ['import { auth } from "@/shared/authentication";', "@/shared/authentication"],
+      ['import { account } from "@/shared/account";', "@/shared/account"],
+      ['import { voice } from "@/shared/audio";', "@/shared/audio"],
+      ['import { term } from "@/shared/terminal";', "@/shared/terminal"],
+      ['import type { WireBot } from "@/generated/record";', "@/generated/record"],
+      ['import App from "@/app/App";', "@/app/App"],
       ['import Page from "@/pages/page";', "@/pages/page"],
+      ['import { ViewCard } from "@/widgets/view-card";', "@/widgets/view-card"],
+      ['import { BotAvatar } from "@/entities/bot";', "@/entities/bot"],
+      ['import { api } from "@/shared/ui/../../shared/api";', "@/shared/ui/../../shared/api"],
       ['const load = () => import("@/shared/api");', "@/shared/api"],
       ["const load = () => import(`@/shared/api`);", "@/shared/api"],
       ['const path = "@/shared/api"; const load = () => import(path);', "@/shared/api"],
+      ['const load = () => import("@/widgets/page-viewer");', "@/widgets/page-viewer"],
       ['import Page from "../../../pages/page";', "../../../pages/page"],
+      ['import type { WireBot } from "../../../generated/record";', "../../../generated/record"],
+      ['import { PageCard } from "../../../widgets/page-viewer";', "../../../widgets/page-viewer"],
+      ['import { BotAvatar } from "../../../entities/bot";', "../../../entities/bot"],
       ['export { Bot } from "@/shared/api";', "@/shared/api"],
+      ['export { BotAvatar } from "@/entities/bot";', "@/entities/bot"],
       ['type Bot = import("@/shared/api").Bot;', "@/shared/api"],
       ['type Page = import("@/pages/page").Page;', "@/pages/page"],
+      ['type Card = import("@/widgets/view-card").ViewCardProps;', "@/widgets/view-card"],
+      ['type Caps = import("@/entities/provider-model").default;', "@/entities/provider-model"],
     ] as const;
     for (const [source, specifier] of flagged) {
       expect(fixture(source)).toEqual([`${at}${specifier}`]);

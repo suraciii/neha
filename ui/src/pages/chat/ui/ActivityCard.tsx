@@ -7,6 +7,8 @@ import {
   Show,
   untrack,
 } from "solid-js";
+import { BotAvatar } from "@/entities/bot";
+import { FileCard } from "@/entities/file";
 import type {
   BotPicture,
   Computer,
@@ -27,9 +29,7 @@ import {
 } from "@/shared/lib/errors";
 import { createNarrowViewport } from "@/shared/lib/interaction";
 import { toolDisplayName } from "@/shared/lib/tools";
-import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
-import FileCard from "@/shared/ui/FileCard";
 import Icon from "@/shared/ui/Icon";
 import Spinner from "@/shared/ui/Spinner";
 import {

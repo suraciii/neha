@@ -1,17 +1,18 @@
 import { createSignal, createTrackedEffect, createUniqueId, For, Show } from "solid-js";
-import { computerIsOwnMachine, computerLabel } from "@/pages/chat";
-import type { BotPicture, Computer } from "@/shared/api";
-import { t } from "@/shared/i18n";
-import { isCurrentComputer } from "@/shared/lib/computers";
-import BotAvatar, {
+import {
   type AvatarChangeMeta,
+  BotAvatar,
   type BotState as BotAvatarState,
   BotPictureEditor,
   botColour,
   loadPreferredEngine,
   randomPicture,
   savePreferredEngine,
-} from "@/shared/ui/BotAvatar";
+} from "@/entities/bot";
+import { computerIsOwnMachine, computerLabel } from "@/pages/chat";
+import type { BotPicture, Computer } from "@/shared/api";
+import { t } from "@/shared/i18n";
+import { isCurrentComputer } from "@/shared/lib/computers";
 import DialogShell from "@/shared/ui/DialogShell";
 import { Field, Input, Select, Textarea } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";

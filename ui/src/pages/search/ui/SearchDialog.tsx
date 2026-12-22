@@ -7,6 +7,7 @@ import {
   onCleanup,
   Show,
 } from "solid-js";
+import { BotAvatar } from "@/entities/bot";
 import type {
   Account,
   BoardView,
@@ -21,7 +22,6 @@ import type {
 import { locale, type MessageKey, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import { dayLabel, plainPreview, timeOfDay } from "@/shared/lib/format";
-import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
 import EmptyState from "@/shared/ui/EmptyState";

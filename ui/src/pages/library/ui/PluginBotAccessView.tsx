@@ -1,9 +1,9 @@
 import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js";
+import { BotAvatar } from "@/entities/bot";
 import type { Bot, PackageView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { botDisplayName } from "@/shared/lib/computers";
 import Banner from "@/shared/ui/Banner";
-import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
 import SearchInput from "@/shared/ui/SearchInput";

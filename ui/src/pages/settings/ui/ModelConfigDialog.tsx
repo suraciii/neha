@@ -4,6 +4,7 @@
 // form with what the Model held and sends one sparse set of overrides, so an
 // untouched field keeps inheriting.
 import { createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import { shortTokens } from "@/entities/provider-model";
 import type {
   CatalogModelMatch,
   Model,
@@ -36,7 +37,6 @@ import { Field, Input } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
-import { shortTokens } from "@/shared/ui/ModelCaps";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import "./ModelConfigDialog.css";
 

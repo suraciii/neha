@@ -6,7 +6,7 @@ import {
   type MessageDocumentGroup,
   sharedTitle,
 } from "@/shared/lib/chat";
-import { segmentMessageFiles } from "@/shared/ui/MessageFiles";
+import { segmentMessageFiles } from "@/widgets/message-files";
 
 export interface DocumentMessageInput {
   message: Message;

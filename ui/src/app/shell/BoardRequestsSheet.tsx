@@ -37,6 +37,11 @@ import {
 import { messageFor } from "@/shared/lib/errors";
 import { escapeControls } from "@/shared/lib/format";
 import { type CredentialSubmission, submitCredentialAnswer } from "@/shared/lib/vault";
+import Button from "@/shared/ui/Button";
+import DialogShell from "@/shared/ui/DialogShell";
+import EmptyState from "@/shared/ui/EmptyState";
+import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import {
   ApprovalCard,
   CredentialCard,
@@ -44,12 +49,7 @@ import {
   OutgoingDraftCard,
   QuestionCard,
   TakeoverCard,
-} from "@/shared/ui/AnswerCards";
-import Button from "@/shared/ui/Button";
-import DialogShell from "@/shared/ui/DialogShell";
-import EmptyState from "@/shared/ui/EmptyState";
-import Icon from "@/shared/ui/Icon";
-import IconButton from "@/shared/ui/IconButton";
+} from "@/widgets/answer-cards";
 import "./BoardRequestsSheet.css";
 
 // How long one handled row shows its "Handled" line before it leaves.

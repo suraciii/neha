@@ -111,7 +111,7 @@ import {
   parseLandingQuery,
 } from "@/shared/lib/navigation";
 import Banner from "@/shared/ui/Banner";
-import PageViewer from "@/shared/ui/PageViewer";
+import PageViewer from "@/widgets/page-viewer";
 
 const ConsoleApp = lazy(() => import("@/pages/console"));
 
@@ -1780,9 +1780,7 @@ export default function App() {
                                   onDescription={saveBotDescription}
                                   onInstructions={saveBotInstructions}
                                   onPicture={saveBotPicture}
-                                  onAccess={(access) =>
-                                    updateBotAccess(access, { surfaceError: false })
-                                  }
+                                  onAccess={(access) => updateBotAccess(access)}
                                   onResponseMode={(mode) => setResponseMode(mode)}
                                   onManagePlugins={() => openPluginsTab("added")}
                                   onOpenChannels={() => {

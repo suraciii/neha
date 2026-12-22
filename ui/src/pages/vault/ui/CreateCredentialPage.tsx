@@ -4,6 +4,7 @@
 // apart from the readable ones and never reads a saved secret back.
 
 import { createMemo, createSignal, For, Show } from "solid-js";
+import VaultFieldForm from "@/entities/vault";
 import type { Bot, VaultEntry, VaultSchema, VaultSet, VaultTemplate } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import {
@@ -20,7 +21,6 @@ import { Field, Input, Select } from "@/shared/ui/Field";
 import IconButton from "@/shared/ui/IconButton";
 import PageHeader from "@/shared/ui/PageHeader";
 import SubpageFormFoot from "@/shared/ui/SubpageFormFoot";
-import VaultFieldForm from "@/shared/ui/VaultFieldForm";
 import {
   CUSTOM_FIELD_TYPES,
   type CustomFieldRow,

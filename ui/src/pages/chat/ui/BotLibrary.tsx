@@ -37,9 +37,9 @@ import { dayLabel, timeOfDay } from "@/shared/lib/format";
 import Banner from "@/shared/ui/Banner";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
-import PageViewer from "@/shared/ui/PageViewer";
 import SearchInput from "@/shared/ui/SearchInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import PageViewer from "@/widgets/page-viewer";
 import "./BotLibrary.css";
 import {
   fileDownloadUrl,

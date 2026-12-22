@@ -1,16 +1,16 @@
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
+import { BotAvatar } from "@/entities/bot";
 import type { Account, Bot, CatalogVendor } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import type { BotModelReadiness } from "@/shared/lib/models";
 import Banner from "@/shared/ui/Banner";
-import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 import ProviderConnectForm, {
   type CustomProviderInput,
   type ProviderConnectFormProps,
   type ProviderConnectInput,
-} from "@/shared/ui/ProviderConnectForm";
+} from "@/widgets/provider-connect";
 import "./ChatModelOnboarding.css";
 
 export interface ChatModelOnboardingProps {

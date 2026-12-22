@@ -869,7 +869,7 @@
     font-weight: 500;
   }
 
-  /* The Specific members row opens the member picker. It carries the summary as a
+  /* The Named Users row opens the member picker. It carries the summary as a
      quiet full-width control so the names read as the value of the scope. */
 
   .bot-access__pick {

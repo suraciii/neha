@@ -15,8 +15,7 @@ import Button from "@/shared/ui/Button";
 import IconButton from "@/shared/ui/IconButton";
 import PageHeader from "@/shared/ui/PageHeader";
 import { LoadingState } from "@/shared/ui/Spinner";
-import TaskFormSheet from "@/shared/ui/TaskFormSheet";
-import { BoardTaskFilter, BoardTaskLanes, focusTaskFilterAfterClear } from "@/shared/ui/TaskList";
+import TaskFormSheet from "@/widgets/task-form-sheet";
 import {
   type AllTasksSource,
   dependentCounts,
@@ -26,6 +25,7 @@ import {
   taskTitlesFromThreads,
 } from "../model/allTasks";
 import type { AllTasksViewProps } from "../model/taskDialog";
+import BoardTaskLanes, { BoardTaskFilter, focusTaskFilterAfterClear } from "./BoardLanes";
 import BoardScopeMenu from "./BoardScopeMenu";
 import "./AllTasksView.css";
 
