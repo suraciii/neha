@@ -777,6 +777,13 @@ async fn the_builtin_github_package_records_its_lazy_auth_and_skill() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let official = neha_space::builtin_plugins::OFFICIAL;
+    let package = neha_space::builtin_plugins::find("github")
+        .expect("the built-in official directory offers GitHub");
+    let files = neha_space::builtin_plugins::files(package);
+    let skill_document = neha_space::skills::parse(
+        std::str::from_utf8(&files["skills/github/SKILL.md"]).expect("the Skill is text"),
+    )
+    .expect("the package's Skill parses");
 
     let preview = command(
         &mut socket,
@@ -788,6 +795,7 @@ async fn the_builtin_github_package_records_its_lazy_auth_and_skill() {
     )
     .await;
     assert_eq!(preview["name"], json!("github"));
+    assert_eq!(preview["version"], json!("1.0.1"));
     assert_eq!(preview["source"], json!(official));
     assert_eq!(preview["compatible"], json!(true));
     assert_eq!(preview["skipped"], json!([]));
@@ -842,6 +850,16 @@ async fn the_builtin_github_package_records_its_lazy_auth_and_skill() {
         server.url.as_deref(),
         Some("https://api.githubcopilot.com/mcp/")
     );
+    assert_eq!(
+        server.headers.get("X-MCP-Toolsets").map(String::as_str),
+        Some("context,repos,issues,pull_requests,users"),
+        "the installed GitHub server pins its collaboration toolsets"
+    );
+    assert_eq!(
+        server.headers.len(),
+        1,
+        "the package configures no other headers"
+    );
 
     let events = running
         .test_fields()
@@ -870,22 +888,9 @@ async fn the_builtin_github_package_records_its_lazy_auth_and_skill() {
     .await;
     assert_eq!(shown["name"], json!("github"));
     assert_eq!(shown["plugin"], json!(plugin));
+    assert_eq!(shown["description"], json!(skill_document.description));
+    assert_eq!(shown["body"], json!(skill_document.body));
     assert!(shown["scripts"].as_array().unwrap().is_empty());
-    let body = shown["body"].as_str().unwrap();
-    for needle in [
-        "create_or_update_file",
-        "push_files",
-        "delete_file",
-        "`coding` Skill",
-        "untrusted",
-        "tainted",
-        "merge",
-        "explicit confirmation",
-        "unattended Schedule Run",
-        "personal access token",
-    ] {
-        assert!(body.contains(needle), "the installed Skill covers {needle}");
-    }
 
     socket.close(None).await.unwrap();
     running.shutdown().await;

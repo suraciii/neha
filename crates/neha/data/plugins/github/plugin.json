@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "github",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Inspect GitHub issues, pull requests, code reviews, and repositories from Neha.",
   "author": { "name": "Neha" },
   "homepage": "https://github.com/github/github-mcp-server",
