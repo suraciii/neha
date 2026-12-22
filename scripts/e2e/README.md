@@ -83,7 +83,7 @@ pnpm --dir ui run build
 node scripts/e2e/visual.mjs \
   --binary target/debug/neha \
   --ui ui/dist \
-  --out /tmp/neha-visual-evidence/<run-dir>
+  --out "/tmp/neha-visual-evidence/<run-dir>"
 ```
 
 Options: `--binary` (`NEHA_VISUAL_BINARY`, fallback `NEHA_SMOKE_BINARY`),
