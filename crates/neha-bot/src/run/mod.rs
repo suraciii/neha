@@ -85,12 +85,14 @@ pub use lifecycle::{
     resume_pending_with_billing, run_is_active, start_run,
 };
 pub use prompt::PrerequisiteEvidence;
+pub use prompt::PromptCapabilities;
 #[cfg(any(test, feature = "test-support"))]
 pub use prompt::delivery_text;
 pub use prompt::guide_visible;
 pub use prompt::load_prerequisite_evidence;
 pub use prompt::memory_prompt_for_entries;
 pub use prompt::prompt_for_with_previews_and_memories;
+pub use prompt::prompt_for_with_previews_and_memories_and_capabilities;
 pub use prompt::run_tools_and_skills;
 pub use prompt::screen_tools_visible;
 pub use prompt::snapshot_message_text;

@@ -35,7 +35,7 @@ Use the first option that works; keep the machine's global Python untouched.
 
 - Probe once whether `soffice` and `pdftoppm` exist (`command -v soffice pdftoppm` on POSIX, `Get-Command` on Windows).
 - When either is missing, skip rendering: the reopened structural check above is the acceptance gate and delivery never waits.
-- When both exist (Hosted Worker or locally installed), allow at most one round: `soffice --headless --convert-to pdf` → `pdftoppm -png -r 90` → `read_file` one or two pages. Fix only obvious clipping or overlap, then deliver; do not loop into pixel-perfect refinement.
+- When both exist (Hosted Worker or locally installed), allow at most one round: `soffice --headless --norestore --nofirststartwizard -env:UserInstallation=file:///tmp/lo-$$ --convert-to pdf <file> && rm -rf /tmp/lo-$$ && mkdir -p ./_preview && pdftoppm -png -r 150 <stem>.pdf ./_preview/page && ls ./_preview` → `read_file` one or two PNGs → `rm -rf ./_preview`. Fix only obvious clipping or overlap, then deliver; do not loop into pixel-perfect refinement.
 
 ## Hard boundaries
 

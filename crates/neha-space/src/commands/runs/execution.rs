@@ -289,6 +289,10 @@ pub(crate) async fn finish_quiet_run(
             skills: String::new(),
             unavailable_mcps: Vec::new(),
             prerequisite_evidence: HashMap::new(),
+            capabilities: neha_bot::run::PromptCapabilities {
+                reads_images: false,
+                screens: neha_bot::run::ScreenOffer::None,
+            },
             runtime: deps.plane.runtime.clone(),
         },
         // A quiet check runs one recorded command and never enters the model
@@ -813,6 +817,10 @@ pub(crate) async fn finish_run(
             skills: offered.skills.clone(),
             unavailable_mcps: offered.unavailable_mcps.clone(),
             prerequisite_evidence,
+            capabilities: neha_bot::run::PromptCapabilities {
+                reads_images: pending.model.reads_images,
+                screens: offered.screens,
+            },
             runtime: deps.plane.runtime.clone(),
         },
         history_cursors: history_cursors.clone(),
@@ -1186,6 +1194,10 @@ pub(crate) async fn finish_run_with(
             skills: offered.skills.clone(),
             unavailable_mcps: offered.unavailable_mcps.clone(),
             prerequisite_evidence,
+            capabilities: neha_bot::run::PromptCapabilities {
+                reads_images: pending.model.reads_images,
+                screens: offered.screens,
+            },
             runtime: deps.plane.runtime.clone(),
         },
         history_cursors,
@@ -1372,10 +1384,11 @@ pub(crate) fn offer_subagent_tools(
     origin: neha::record::RunOrigin,
 ) {
     if subagent.is_some() {
-        // A Subagent never reaches a built-in group: its loader, when it keeps
-        // one for an on-demand MCP catalog, reaches only MCP.
+        // A Subagent never reaches a built-in group or any interactive UI
+        // surface (screen, browser, desktop app, or takeover).
         offered.mcp.remove_neha_group();
         offered.mcp.remove_automation_group();
+        offered.screens = neha_bot::run::ScreenOffer::None;
         offered.tools.retain(|tool| match tool.name.as_str() {
             neha_loop::tools::ASK_USER
             | neha_loop::tools::HANDOFF_TO_BOT
@@ -1482,6 +1495,7 @@ mod tests {
             skills: String::new(),
             mcp: McpCatalog::default(),
             unavailable_mcps: Vec::new(),
+            screens: neha_bot::run::ScreenOffer::None,
         }
     }
 

@@ -229,13 +229,15 @@ describe("the Board Library's row menus", () => {
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
   }
 
-  function pageDownloads(answer: (url: string) => Response | undefined) {
+  function pageDownloads(
+    answer: (url: string) => Response | undefined | Promise<Response | undefined>,
+  ) {
     const requests: string[] = [];
     const saved: Array<{ href: string; name: string }> = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       requests.push(url);
-      return answer(url) ?? new Response("not found", { status: 404 });
+      return (await answer(url)) ?? new Response("not found", { status: 404 });
     });
     Object.defineProperty(URL, "createObjectURL", {
       configurable: true,
@@ -394,6 +396,8 @@ describe("the Board Library's row menus", () => {
 
     await openMenu(pageRow()!);
     expect(actionsFor("rowMenuAction")).toEqual(["open", "export", "pin"]);
+    expect(menuItem("rowMenuAction", "pin").textContent?.trim()).toBe("Pin");
+    expect(menuItem("rowMenuAction", "pin").getAttribute("aria-label")).toBe("Pin Plan");
     flush(() => fireEvent.click(menuItem("rowMenuAction", "export")));
     await waitFor(() => expect(download.saved).toHaveLength(1));
     expect(download.requests).toEqual(["/api/pages/pg1/download"]);
@@ -433,5 +437,36 @@ describe("the Board Library's row menus", () => {
       ),
     );
     expect(download.requests).toEqual(["/api/pages/pg1/download", "/api/pages/pg1/content?v=1"]);
+  });
+
+  it("ignores overlapping Page export requests while one download is already in flight", async () => {
+    setLocale("en-US");
+    const command = vi.fn(async (name: string, args: { board?: string }) => {
+      if (name !== "board_library") throw new Error(`unexpected ${name}`);
+      return { board: args.board, pages: [pageOne], files: [], pins: [] };
+    });
+    let releaseDownload: ((response: Response) => void) | undefined;
+    const download = pageDownloads(
+      () =>
+        new Promise<Response>((resolve) => {
+          releaseDownload = resolve;
+        }),
+    );
+    const view = renderLibrary({ command } as unknown as Commands);
+    const pageRow = () => view.container.querySelector<HTMLButtonElement>(".board-library__row");
+    await waitFor(() => expect(pageRow()).toBeTruthy());
+
+    await openMenu(pageRow()!);
+    flush(() => fireEvent.click(menuItem("rowMenuAction", "export")));
+    expect(download.requests).toEqual(["/api/pages/pg1/download"]);
+
+    await openMenu(pageRow()!);
+    const exportItem = menuItem("rowMenuAction", "export");
+    expect(exportItem.disabled).toBe(true);
+    flush(() => fireEvent.click(exportItem));
+    expect(download.requests).toEqual(["/api/pages/pg1/download"]);
+
+    releaseDownload?.(new Response("<html>offline</html>", { status: 200 }));
+    await waitFor(() => expect(download.saved).toHaveLength(1));
   });
 });

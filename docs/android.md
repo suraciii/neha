@@ -1,5 +1,7 @@
 # Use Neha on Android
 
+[English](android.md) | [简体中文](zh-CN/android.md)
+
 Neha for Android is the browser client in an app shell. It connects to a Space
 you already run or join, and the Space serves every page, so the client and its
 record stay the Space's. The app holds no copy of the record.

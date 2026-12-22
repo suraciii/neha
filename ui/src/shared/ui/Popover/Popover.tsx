@@ -197,7 +197,14 @@ export default function Popover(props: PopoverProps) {
       }
       const dismiss = (event: PointerEvent) => {
         const target = event.target as Node | null;
-        if (target && (currentPanel.contains(target) || anchor?.contains(target))) return;
+        if (target && currentPanel.contains(target)) return;
+        // An anchor-placed menu exempts its trigger button so a click on that
+        // button toggles the menu instead of closing and reopening it. A
+        // pointer-placed context menu has no toggle trigger: pressing anywhere
+        // outside the menu (including the row or card underneath it) dismisses
+        // it before the click activates or opens a native menu.
+        const pointerPlaced = untrack(() => props.point ?? null) !== null;
+        if (!pointerPlaced && target && anchor?.contains(target)) return;
         props.onClose("outside");
       };
       const dismissFromIframe = () => {

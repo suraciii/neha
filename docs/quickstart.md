@@ -1,5 +1,7 @@
 # Quick start
 
+[English](quickstart.md) | [简体中文](zh-CN/quickstart.md)
+
 This guide gets you from a fresh Neha installation to your first conversation with a Bot—including running real tools on a Computer, attaching files, and inviting a teammate.
 
 If you have not installed Neha yet, pick a download or deployment path in [Install Neha](install.md).

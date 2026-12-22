@@ -41,6 +41,7 @@ export {
   hardTemplateWarnings,
   installedTemplatePlugins,
   latestDraftTemplateIsPublished,
+  latestDraftTemplateIsRevoked,
   MAX_BOT_TEMPLATE_BYTES,
   parseBotTemplateBytes,
   parseBotTemplateValue,

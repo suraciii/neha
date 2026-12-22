@@ -28,10 +28,17 @@
     color: var(--danger);
   }
 
-  @media (hover: none) {
+  @media (max-width: 900px), (hover: none) {
     .task-dialog__message-copy {
       opacity: 1;
       pointer-events: auto;
+    }
+  }
+
+  @media (hover: none) {
+    .task-dialog__message-copy {
+      min-width: var(--h-ctl-md);
+      min-height: var(--h-ctl-md);
     }
   }
 }

@@ -1,5 +1,7 @@
 # Email
 
+[English](email.md) | [简体中文](zh-CN/email.md)
+
 Neha can read, search, and draft mail in any IMAP/SMTP mailbox through the
 official **Email** Plugin, and can also use Fastmail and Gmail through their
 official remote MCP plugins. Every path keeps the credential boundary: the

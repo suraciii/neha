@@ -371,9 +371,7 @@ describe("Message bubble context menu", () => {
     expect(onOpenRun).toHaveBeenCalledTimes(1);
     const runCall = onOpenRun.mock.calls[0];
     expect(runCall?.[0]).toBe("r1");
-    expect((runCall?.[1] as HTMLElement | undefined)?.classList.contains("chat__bubble")).toBe(
-      true,
-    );
+    expect(runCall?.[1]).toBe(view.container.querySelector(".chat__message-menu"));
 
     // Escape closes the menu and hands the keyboard back to the message's own
     // action control, never the page body.

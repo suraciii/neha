@@ -116,9 +116,10 @@ async fn a_long_chat_compacts_before_the_run() {
         "the request reads the text after the cut: {history:?}"
     );
     assert_eq!(history[0]["role"], "system");
-    assert_eq!(
-        history.last().unwrap()["content"].as_str().unwrap(),
-        sent[2]
+    let last_text = history.last().unwrap()["content"].as_str().unwrap();
+    assert!(
+        last_text == sent[2] || last_text.starts_with(&format!("{}\n\n[Current date: ", sent[2])),
+        "last message carries the new Message: {last_text}"
     );
     let mut summaries = Vec::new();
     let mut after_cut = Vec::new();
@@ -434,7 +435,11 @@ async fn a_provider_that_says_the_input_is_too_long_compacts_and_retries() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|message| message["content"] == "third"),
+            .any(|message| {
+                message["content"].as_str().is_some_and(|text| {
+                    text == "third" || text.starts_with("third\n\n[Current date: ")
+                })
+            }),
         "the first request held the whole Chat"
     );
     for request in &requests {

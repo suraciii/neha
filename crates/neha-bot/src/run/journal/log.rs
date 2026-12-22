@@ -754,19 +754,22 @@ impl<'a> RunLog<'a> {
                 .unwrap_or_default();
             messages.insert(
                 0,
-                LoopMessage::system(crate::run::prompt::prompt_for_with_previews_and_memories(
-                    self.state(),
-                    &self.parts.bot_name,
-                    self.parts.bot,
-                    self.parts.chat,
-                    self.parts.run,
-                    self.parts.acting,
-                    &self.parts.skills,
-                    mcp_catalog,
-                    &self.parts.unavailable_mcps,
-                    Some(self.links()),
-                    &bot_memories,
-                )),
+                LoopMessage::system(
+                    crate::run::prompt::prompt_for_with_previews_and_memories_and_capabilities(
+                        self.state(),
+                        &self.parts.bot_name,
+                        self.parts.bot,
+                        self.parts.chat,
+                        self.parts.run,
+                        self.parts.acting,
+                        &self.parts.skills,
+                        mcp_catalog,
+                        &self.parts.unavailable_mcps,
+                        Some(self.links()),
+                        &bot_memories,
+                        self.parts.capabilities,
+                    ),
+                ),
             );
         }
         messages

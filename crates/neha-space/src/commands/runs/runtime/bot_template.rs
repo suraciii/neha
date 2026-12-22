@@ -630,6 +630,7 @@ mod tests {
                     skills: String::new(),
                     unavailable_mcps: Vec::new(),
                     prerequisite_evidence: HashMap::new(),
+                    capabilities: neha_bot::run::PromptCapabilities::default(),
                     runtime: self.space.plane.bot_runtime.clone(),
                 },
                 history_cursors: Vec::new(),

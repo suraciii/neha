@@ -400,7 +400,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
   const [jumpOpen, setJumpOpen] = createSignal(false);
   const [jumpAnchor, setJumpAnchor] = createSignal<HTMLButtonElement>();
   const [menuTarget, setMenuTarget] = createSignal<{
-    task: TaskView;
+    taskId: string;
     anchor: HTMLElement;
     point: { x: number; y: number } | null;
     commands: Commands;
@@ -774,6 +774,20 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
   // the browser's native menu.
   const menuAvailable = (task: TaskView) => menuReady() && menuActionCount(task) >= 2;
 
+  const menuTask = createMemo(() => {
+    const target = menuTarget();
+    return target === null ? null : (byTask().get(target.taskId) ?? null);
+  });
+
+  // A Task deleted or removed from the lanes while its menu is open closes the
+  // menu instead of leaving a dead anchor and stale task actions on screen.
+  createEffect(
+    () => menuOpen() && menuTask() === null,
+    (orphaned) => {
+      if (orphaned) setMenuOpen(false);
+    },
+  );
+
   function openCardMenu(
     task: TaskView,
     anchor: HTMLElement,
@@ -782,7 +796,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
     const commands = props.commands;
     if (!menuAvailable(task) || commands === undefined) return false;
     setActionError(null);
-    setMenuTarget({ task, anchor, point, commands });
+    setMenuTarget({ taskId: task.task, anchor, point, commands });
     setMenuOpen(true);
     return true;
   }
@@ -929,7 +943,11 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
           class="board-lanes__card"
           type="button"
           data-task={card.task.task}
-          onClick={() => props.onOpen(card.task)}
+          aria-keyshortcuts={menuAvailable(card.task) ? "ContextMenu Shift+F10" : undefined}
+          onClick={() => {
+            if (menuOpen()) setMenuOpen(false);
+            props.onOpen(card.task);
+          }}
           onContextMenu={(event) => {
             if (shouldYieldToNativeContextMenu(event)) return;
             if (
@@ -1024,9 +1042,9 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
             label={t("task.menu.label", { name: titleOf(card.task) })}
             data-task-menu={card.task.task}
             ariaHasPopup="menu"
-            ariaExpanded={menuOpen() && menuTarget()?.task.task === card.task.task}
+            ariaExpanded={menuOpen() && menuTarget()?.taskId === card.task.task}
             onClick={(event) => {
-              if (menuOpen() && menuTarget()?.task.task === card.task.task) {
+              if (menuOpen() && menuTarget()?.taskId === card.task.task) {
                 setMenuOpen(false);
                 return;
               }
@@ -1047,7 +1065,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
     >
       <Show when={actionError()}>
         {(said) => (
-          <Banner tone="error" class="board-lanes__banner">
+          <Banner tone="error" class="board-lanes__banner" onDismiss={() => setActionError(null)}>
             {said()}
           </Banner>
         )}
@@ -1194,23 +1212,23 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
           </For>
         </MenuPanel>
       </Show>
-      <Show when={menuTarget()}>
-        {(target) => (
+      <Show when={menuTask()}>
+        {(task) => (
           <TaskCardMenu
             open={menuOpen()}
-            anchor={target().anchor}
-            point={target().point}
-            task={target().task}
-            title={titleOf(target().task)}
-            permissions={permissionsFor(target().task)}
-            commands={target().commands}
-            source={sourceMenuFor(target().task)}
+            anchor={menuTarget()?.anchor}
+            point={menuTarget()?.point ?? null}
+            task={task()}
+            title={titleOf(task())}
+            permissions={permissionsFor(task())}
+            commands={menuTarget()!.commands}
+            source={sourceMenuFor(task())}
             onClose={closeCardMenu}
             onOpen={props.onOpen}
             onEdit={props.onEdit}
-            onChanged={(task) => {
+            onChanged={(changed) => {
               setActionError(null);
-              props.onTaskChanged?.(task);
+              props.onTaskChanged?.(changed);
             }}
             onError={(message) => setActionError(message)}
           />

@@ -817,15 +817,21 @@ function createWindows({ ctx, electron, lib }) {
       openExternalLink(options.url);
       return { action: "deny" };
     });
-    // Native editing, selection, image, and whitelisted-link actions. The view
-    // kind keeps the same trust boundary as the preload bridge: trusted pages
-    // never get image or external-link actions.
-    contents.on("context-menu", (_event, params) => showContextMenu(contents, kind, params));
     // A Space page keeps its own origin, except the loopback-to-canonical
     // `*.localhost` redirect and the deployment root's one Space sign-in page.
     // The root page has its own view and may only return through one handoff.
     const spaceKey = kind === "space" ? selection.originKey(url) : null;
     const viewRoot = kind === "root" ? selection.normalizedRoot(url) : null;
+    // Native editing, selection, image, and whitelisted-link actions. The view
+    // kind keeps the same trust boundary as the preload bridge: trusted pages
+    // never get image or external-link actions, and internal Space/root URLs
+    // never get "Open in Browser".
+    contents.on("context-menu", (_event, params) =>
+      showContextMenu(contents, kind, params, {
+        spaceOrigin: kind === "space" ? (entry?.origin ?? spaceKey) : null,
+        rootOrigin: viewRoot,
+      }),
+    );
     const initialRoot =
       kind === "space" &&
       knownRoot !== null &&
@@ -1249,6 +1255,7 @@ function createWindows({ ctx, electron, lib }) {
    */
   function systemClipboard() {
     if (injectedClipboard !== null) return injectedClipboard;
+    if (loadedClipboard !== null) return loadedClipboard;
     if (!(/** @type {{ versions?: { electron?: string } }} */ (process).versions?.electron)) {
       return null;
     }
@@ -1302,6 +1309,33 @@ function createWindows({ ctx, electron, lib }) {
   }
 
   /**
+   * Whether `value` points back into this view's own Space or deployment root
+   * origin (including a Local Space's loopback-to-canonical redirect).
+   * @param {string | null} spaceOrigin
+   * @param {string | null} rootOrigin
+   * @param {string} value
+   */
+  function isInternalViewLink(spaceOrigin, rootOrigin, value) {
+    let target;
+    try {
+      target = new URL(value);
+    } catch {
+      return false;
+    }
+    if (target.origin === "" || target.origin === "null") return false;
+    if (spaceOrigin !== null) {
+      if (
+        target.origin === spaceOrigin ||
+        selection.canonicalLocalRedirect(spaceOrigin, target.href) ||
+        selection.canonicalLocalRedirect(target.origin, spaceOrigin)
+      ) {
+        return true;
+      }
+    }
+    return rootOrigin !== null && target.origin === rootOrigin;
+  }
+
+  /**
    * Builds and pops the native context menu for one view's webContents. An
    * empty template means this click has no shell action and no menu appears.
    * The clipboard and image actions act on this view's contents; opening a
@@ -1309,10 +1343,13 @@ function createWindows({ ctx, electron, lib }) {
    * @param {import("electron").WebContents} contents
    * @param {string} kind
    * @param {import("./context-menu").ContextMenuParams} params
+   * @param {{ spaceOrigin?: string | null, rootOrigin?: string | null }} [scope]
    */
-  function showContextMenu(contents, kind, params) {
+  function showContextMenu(contents, kind, params, scope = {}) {
     if (contents.isDestroyed?.()) return;
     if (!Menu || typeof Menu.buildFromTemplate !== "function") return;
+    const spaceOrigin = scope.spaceOrigin ?? null;
+    const rootOrigin = scope.rootOrigin ?? null;
     const template = buildContextMenuTemplate(
       { ...params, ...contextMenuFrame(params) },
       {
@@ -1320,10 +1357,15 @@ function createWindows({ ctx, electron, lib }) {
         copy: desktopMessages(ctx.effectiveLocale(), ctx.appIdentity?.productName),
         platform: process.platform,
         isAllowedExternalLink,
-        copyImageAt: (x, y) => contents.copyImageAt?.(x, y),
+        isInternalLink: (url) => isInternalViewLink(spaceOrigin, rootOrigin, url),
+        copyImageAt: (x, y) => {
+          if (!contents.isDestroyed?.()) contents.copyImageAt?.(x, y);
+        },
         openExternal: (url) => openExternalLink(url),
         copyText: (text) => copyText(text),
-        replaceMisspelling: (suggestion) => contents.replaceMisspelling?.(suggestion),
+        replaceMisspelling: (suggestion) => {
+          if (!contents.isDestroyed?.()) contents.replaceMisspelling?.(suggestion);
+        },
         log: (...args) => ctx.log?.(...args),
       },
     );

@@ -1,0 +1,193 @@
+# 快速上手
+
+[English](../quickstart.md) | [简体中文](quickstart.md)
+
+本指南带你从全新的 Neha 安装起步，完成与 Bot 的首次对话——包括在电脑上调用真实工具、收发文件以及邀请协作者。
+
+如果你尚未安装 Neha，请先在[安装 Neha](install.md)中选择适合你的下载或部署方式。
+
+## 启动 Neha 并创建账号
+
+### 使用 Neha 桌面端（macOS 或 Windows）
+
+1. 打开 **Neha**，选择**在这台电脑上开始**。
+2. Neha 会创建一个本地 Space，自动完成账号初始化，并打开你与 **Neha**（内置主 Bot）的聊天。
+3. 你的电脑会自动以**首次确认**模式配对为一台本地电脑，因此当 Bot 首次尝试运行命令时，Neha 会在聊天中向你征求同意。
+
+### 使用 Linux 二进制文件或 CLI
+
+使用独立的数据目录启动一个 Space：
+
+```bash
+export NEHA_HOME="$HOME/.local/state/neha"
+neha serve
+```
+
+数据目录为空时，`neha serve` 会打印一条一次性 `Setup:` 链接：
+
+```text
+Neha is listening on http://127.0.0.1:7337
+Setup: http://neha-<hash>.localhost:7337/setup#<secret>
+Local browser: http://neha-<hash>.localhost:7337
+```
+
+在浏览器中打开该 `Setup:` 链接，设置用户名与密码（至少 8 个字符）并登录。首位用户将成为 Space 所有者与运维管理员。
+
+你可以在登录页或随时在**设置 → 偏好设置**中将界面语言切换为**英文**或**简体中文**。
+
+### 从 CLI 以 Space 所有者身份加入
+
+如果也希望在终端中操作该 Space，可使用同一条一次性 `Setup:` 链接加入（或稍后通过 `neha login` 登录）：
+
+```bash
+neha join 'http://neha-<hash>.localhost:7337/setup#<secret>' --name Ada
+neha whoami
+```
+
+凭证会以 `0600` 权限保存在 `$XDG_CONFIG_HOME/neha/credential.json` 中。在无浏览器的终端环境下，可运行 `neha login --url <origin> --device-code`，随后在浏览器或另一台已登录的终端中执行 `neha device approve <code>` 批准该授权码。
+
+## 接入模型提供商
+
+在配置好可用模型之前，主 Bot 的聊天底部会显示模型提供商配置表单，替代常规输入框。
+
+### 在浏览器中配置
+
+1. 从内置目录中选择一个模型提供商（如 OpenAI、Anthropic 或其他受支持的提供商），或添加自定义的 OpenAI 兼容端点或 Anthropic 端点。
+2. 粘贴 API 密钥并保存。你的 API 密钥会使用 Space 主密钥加密存储。
+3. 在**设置 → 模型**中为 Space 选择默认模型。
+
+### 从 CLI 配置
+
+从内置目录接入模型提供商：
+
+```bash
+neha catalog list
+NEHA_PROVIDER_KEY=sk-... neha provider connect openai
+```
+
+或添加任意自定义 OpenAI 兼容、OpenAI Responses 或 Anthropic 端点：
+
+```bash
+NEHA_PROVIDER_KEY=sk-... neha provider add \
+  --base-url https://api.example.com/v1 --discover
+```
+
+查看已接入的提供商与模型，并设置默认模型：
+
+```bash
+neha provider list
+neha model list
+neha model default <model-id>
+```
+
+## 与 Neha 对话并创建 Bot
+
+每位成员的侧栏顶部都有一个内置主 Bot（**Neha**）。你的主 Bot 可以日常对话、使用工具，还能协助管理你的 Bot、群聊和看板（涉及破坏性或敏感变更时会发起审批）。
+
+在浏览器中发送第一条消息。用手机聊天时，单行文字和发送按钮在同一行。手动换行或文字自动折行后，输入框会在按钮上方展开。删回一行时，输入框就会收起。
+
+也可以通过 CLI 发送：
+
+```bash
+neha chat send "Hello! Summarize what you can do."
+```
+
+为特定角色（例如调研员或开发者）创建专用 Bot：
+
+- **在浏览器中**：点击侧栏顶部的 **+**（或按 `Cmd/Ctrl+Alt+N`），填写 Bot 名称、选择图标颜色与电脑，即可开始聊天。
+- **从 CLI**：
+
+  ```bash
+  neha bot create Scout --description "Research and release notes"
+  BOT_ID=$(neha bot list | awk '$2 == "Scout" {print $1; exit}')
+  neha chat send --bot "$BOT_ID" "Check the files in your workspace."
+  ```
+
+每个 Bot 在其电脑的工作目录下拥有独立文件夹。Bot 一次只处理一个请求；在它忙碌期间发出的消息会并入当前工作，除非你在**设置 → 偏好设置**中选择了**稍后排队**（`neha preference set queue`）。随时可点击输入框上方的**停止**（或运行 `neha run stop <run-id>`）取消正在进行的运行。
+
+## 在浏览器中管理 Bot
+
+点击聊天顶栏中的 Bot 名称即可打开概览侧栏：
+
+- **活动**展示实时进度、Bot 所用电脑的状态以及定时自动化任务。
+- **资料库**汇总本次会话中的页面和文件，置顶项固定在最上方。
+- **Bot 设置**允许 Bot 所有者编辑其名称、描述、**工作指令**、**模型**、**记忆**、**朗读音色**、**自动化**、**谁能使用**以及**工具与权限**（电脑、MCP 工具、凭证与审批规则）。
+
+你也可以在 Bot 设置中通过**分享副本**（或通过 `neha bot template export` 与 `neha bot import`）将 Bot 配置导出为 `.neha-bot` 模板进行离线分享（不含凭证与个人笔记）。
+
+## 让 Bot 在本地电脑上工作
+
+在 Neha 桌面端中，本机会自动配对为本地电脑。在 Linux 或远程机器上通过 CLI 配对与运行：
+
+```bash
+neha computer pair
+neha computer run
+```
+
+创建一个使用该本地电脑的 Bot：
+
+```bash
+neha bot create Runner --computer local
+neha chat send --bot Runner "pwd && echo hello > hello.txt"
+```
+
+由于本地电脑直接以你的操作系统用户身份执行命令，它默认以**首次确认**模式启动，在首次执行操作前会暂停并弹出审批卡片等待确认。请参阅[电脑环境](../computer.md)和[审批机制](../approvals.md)了解如何配置执行策略、SSH 电脑以及基于容器的托管电脑。
+
+## 发送和查看文件
+
+可将最多 10 个文件（单个不超过 32 MiB）拖放到任意聊天中，或通过 CLI 添加附件：
+
+```bash
+printf 'remember the milk\n' > notes.txt
+neha chat send --file notes.txt "Summarize the attached file."
+```
+
+图片和音频可在浏览器中直接预览或播放，PDF 会在应用内预览弹窗中打开；其他文件类型提供一键下载按钮。在 CLI 中，可用 `neha chat files` 列出聊天文件，用 `neha file get <file-id>` 下载。详见[收发文件](../files.md)。
+
+## 搜索记录
+
+按 `Cmd/Ctrl+K`（或点击侧栏中的**搜索**）即可搜索你有权访问的消息、文件、页面、Bot、群聊和看板。支持按 Bot、附件或时间范围筛选，并可使用方向键和回车浏览结果。
+
+从 CLI 搜索：
+
+```bash
+neha search budget
+neha search release --kind page --since 2026-01-01T00:00:00Z
+```
+
+其他用户的私聊、凭证库密钥以及 Bot 记忆永远不会出现在搜索结果中。
+
+## 键盘快捷键
+
+| 快捷键 | 操作 |
+| --- | --- |
+| `Cmd/Ctrl+K` | 打开搜索 |
+| `Cmd/Ctrl+Alt+N` | 新建 Bot |
+| `Cmd/Ctrl+1`–`9` | 切换到侧栏第 N 个会话 |
+| `Alt+↑` / `Alt+↓` | 切换到侧栏上一个或下一个会话 |
+| `Cmd/Ctrl+D` | 输入框为空时启动语音听写 |
+| `Escape` | 关闭当前浮层或弹窗 |
+
+## 邀请协作者与共享 Bot
+
+如需在同一个 Space 中协作：
+
+1. 在**设置 → 成员与邀请**中创建邀请（或在 CLI 中运行 `neha invitation create --for "Alice"`）。
+2. 将一次性邀请链接或二维码分享给对方（有效期 7 天）。
+3. 要共享你拥有的 Bot，可打开 **Bot 设置 → 谁能使用**，或运行 `neha bot share "$BOT_ID" --everyone`。每位成员都会拥有自己与该共享 Bot 的独立聊天。
+
+详见[与他人共享 Space](../users.md)、[群聊协作](groups.md)与[看板与任务](boards.md)。
+
+## 通过网络远程连接
+
+如需从手机或另一台笔记本电脑访问本地 Space，可使用直连访问、自托管中继、Tailscale Serve 或反向代理——详见[从手机或其他电脑远程访问本地 Space](remote-access.md)。
+
+如需在自有域名上通过 Caddy 或 Nginx 长期托管 Space，请参阅[绑定域名对外提供服务](../deploying.md)或[容器化部署](../container.md)。
+
+## 延伸阅读
+
+- [观看与接管 Bot 屏幕](../screen.md) — 实时观看操作过程并随时接管控制。
+- [自动化任务](../automations.md) — 配置周期性任务与命令监听。
+- [凭证库](../vault.md) — 安全地向 Bot 授权凭证，同时避免密钥暴露给模型。
+- [聊天渠道](channels.md) — 在微信或 Telegram 中与你的 Bot 对话。
+- [升级与回滚](../upgrading.md) — 安全完成备份、校验、升级与回滚。

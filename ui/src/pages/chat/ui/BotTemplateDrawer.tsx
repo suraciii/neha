@@ -10,6 +10,7 @@ import DialogShell from "@/shared/ui/DialogShell";
 import {
   type BotTemplate,
   type BotTemplateCardReference,
+  type BotTemplateCardStatus,
   type BotTemplateImportResult,
   type BotTemplatePreviewResult,
   botTemplateImport,
@@ -22,6 +23,7 @@ import {
   softTemplateWarnings,
   type TemplateSecretHit,
   templateErrorText,
+  templateLinkIsActive,
 } from "../model/botTemplate";
 import { newBotComputerAvailable, newBotComputers } from "../model/computer";
 import BotTemplateDraftReview from "./BotTemplateDraftReview";
@@ -46,6 +48,9 @@ export interface BotTemplateDrawerProps {
   // The owner's shared link status for this Bot; null when it is not loaded
   // or this reader is not the owner.
   templateLink?: BotTemplateStatusResult | null;
+  // The Card's status when opened from a Chat Card; published, replaced, and
+  // revoked Cards open as Copy details rather than Share a copy.
+  cardStatus?: BotTemplateCardStatus;
   // Re-reads the shared link status after a publish.
   onPublished?: () => Promise<void> | void;
   onClose: () => void;
@@ -215,12 +220,27 @@ export default function BotTemplateDrawer(props: BotTemplateDrawerProps) {
     }
   }
 
+  const draftDialogTitle = () => {
+    if (
+      props.cardStatus === "published" ||
+      props.cardStatus === "replaced" ||
+      props.cardStatus === "revoked"
+    ) {
+      return t("bot.template.drawer.detailsTitle");
+    }
+    const link = props.templateLink ?? null;
+    if (link !== null && templateLinkIsActive(link) && link.snapshot === props.reference.file) {
+      return t("bot.template.drawer.detailsTitle");
+    }
+    return t("bot.template.drawer.draftTitle");
+  };
+
   return (
     <Show
       when={mode() === "import"}
       fallback={
         <DialogShell
-          title={t("bot.template.drawer.draftTitle")}
+          title={draftDialogTitle()}
           closeLabel={t("common.close")}
           size="lg"
           class="bot-template-drawer"

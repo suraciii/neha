@@ -1655,7 +1655,8 @@
       pointer-events: auto;
     }
 
-    .chat__turn-actions .icon-btn {
+    .chat__turn-actions .icon-btn,
+    .chat__user-actions .chat__copy {
       min-width: var(--h-ctl-md);
       min-height: var(--h-ctl-md);
     }

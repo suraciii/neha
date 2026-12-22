@@ -273,6 +273,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       publicPagesEnabled: props.publicPagesEnabled === true,
       owned,
       link,
+      messageAt: message.at,
     });
   }
   // Three starting prompts open the empty Chat at once. The static copy
@@ -1648,7 +1649,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                   author: author(),
                   reply: () => props.onReply(message),
                   promote: () => props.onPromoteTask?.(message),
-                  runTrigger: () => bubbleEl,
+                  runTrigger: () => (bubbleEl ? messageMenuAnchor(bubbleEl) : undefined),
                 },
                 actions,
               );
@@ -2047,6 +2048,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                     message.author.kind === "bot"
                                       ? message.author.id
                                       : (props.bot?.id ?? ""),
+                                    templateCardState(message, card()).status,
                                   )
                                 }
                               />

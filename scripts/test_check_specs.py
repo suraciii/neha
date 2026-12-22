@@ -539,6 +539,69 @@ def test_product_doc_hygiene() -> None:
         assert clean.returncode == 0, clean.stdout + clean.stderr
 
 
+def test_localized_zh_cn_product_docs() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_fixture(root)
+        write(
+            root,
+            "README.md",
+            "# Neha\n\n[English](README.md) | [简体中文](README.zh-CN.md)\n\n"
+            "Run `neha serve`.\n",
+        )
+        write(
+            root,
+            "README.zh-CN.md",
+            "# Neha\n\n[English](README.md) | [简体中文](README.zh-CN.md)\n\n"
+            "## 快速开始\n\n运行 `neha serve`，见 [安装指南](docs/zh-CN/install.md#开始安装)。\n",
+        )
+        write(
+            root,
+            "docs/install.md",
+            "# Install\n\n[English](install.md) | [简体中文](zh-CN/install.md)\n\nRun `neha serve`.\n",
+        )
+        write(
+            root,
+            "docs/zh-CN/install.md",
+            "# 安装指南\n\n[English](../install.md) | [简体中文](install.md)\n\n## 开始安装\n\n运行 `neha serve`。\n",
+        )
+        ok = run(root, "--strict", "--all")
+        assert ok.returncode == 0, ok.stdout + ok.stderr
+
+        # Localized docs still fail on dev paths, internal versions, and orphan files.
+        write(
+            root,
+            "docs/zh-CN/install.md",
+            "# 安装指南\n\n运行 `target/debug/neha serve`（schema 58）。\n",
+        )
+        write(
+            root,
+            "docs/zh-CN/orphan.md",
+            "# 孤儿文档\n\n没有英文源文件。\n",
+        )
+        bad = run(root, "--strict", "--all")
+        assert bad.returncode == 1, bad.stdout
+        assert "docs/zh-CN/install.md:3: developer build path 'target/debug/neha'" in bad.stdout
+        assert "docs/zh-CN/install.md:3: internal schema/protocol/channel version" in bad.stdout
+        assert "docs/zh-CN/orphan.md:1: localized doc has no matching English source: docs/orphan.md" in bad.stdout
+
+        # Extra CJK prose alongside a valid switcher in an English doc, and switchers in specs/, still fail.
+        write(
+            root,
+            "docs/install.md",
+            "# Install\n\n[English](install.md) | [简体中文](zh-CN/install.md)\n\nExtra 中文 prose.\n",
+        )
+        write(
+            root,
+            "specs/topic/spec.md",
+            "# Topic\n\n[简体中文](../../README.zh-CN.md)\n",
+        )
+        leak = run(root, "--strict", "--all")
+        assert leak.returncode == 1, leak.stdout
+        assert "docs/install.md:5: write active prose in product docs in English" in leak.stdout
+        assert "specs/topic/spec.md:3: write active prose in specs in English" in leak.stdout
+
+
 def main() -> int:
     tests = (
         test_clean,
@@ -561,6 +624,7 @@ def main() -> int:
         test_tracked_corpus_excludes_untracked_files,
         test_anti_code_cache_rules_and_strict_terms,
         test_product_doc_hygiene,
+        test_localized_zh_cn_product_docs,
     )
     for test in tests:
         test()

@@ -146,7 +146,10 @@ export default function PageCard(props: PageCardProps) {
                   aria-label={t("page.card.open", { title: shown().title })}
                   aria-keyshortcuts="ContextMenu Shift+F10"
                   ref={(element) => setMenuAnchor(element)}
-                  onClick={() => props.onOpen(shown().id)}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    props.onOpen(shown().id);
+                  }}
                   onContextMenu={(event) => {
                     // The Card's own menu never opens the Message bubble's menu
                     // beside it, even while the reader selects text to copy.

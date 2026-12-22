@@ -1,5 +1,7 @@
 # Reach a Local Space from a phone or another computer
 
+[English](remote-access.md) | [简体中文](zh-CN/remote-access.md)
+
 A Local Space runs on your computer. You can keep using it on that computer and also reach it from a phone over HTTPS. This guide covers one Space on one computer; a deployment with several Spaces uses [Serve a Space on a domain](deploying.md). Neha serves both addresses at the same time, and the phone reaches the Space through one of three paths: Neha Relay, Tailscale Serve, or a reverse proxy you run.
 
 This guide compares the paths, covers the `NEHA_TRUSTED_PROXIES` setting, the QR connection ceremony, and the failures you are likely to meet.
