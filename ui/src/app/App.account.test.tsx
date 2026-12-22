@@ -582,28 +582,70 @@ describe("Settings Account", () => {
 
   it("signs this client out and keeps the other sessions signed in", async () => {
     serveFiles();
-    const view = await openAccount();
+    const meta = document.createElement("meta");
+    meta.name = "apple-mobile-web-app-title";
+    meta.content = "Studio & Mac";
+    document.head.append(meta);
+    try {
+      const view = await openAccount();
 
-    press(view, "Sign out this client");
-    await waitFor(() => expect(view.baseElement.querySelector(".auth")).toBeTruthy());
-    expect(space.loggedOut).toBe("current");
-    expect(space.sessionRevokes).toEqual([]);
-    expect(api.revokeOtherSessions).not.toHaveBeenCalled();
-    expect(space.sessions).toHaveLength(2);
-    expect(view.baseElement.querySelector(".settings")).toBeNull();
+      press(view, "Sign out this client");
+      await waitFor(() => expect(view.baseElement.querySelector(".auth")).toBeTruthy());
+      expect(meta.getAttribute("content")).toBe("Neha");
+      expect(space.loggedOut).toBe("current");
+      expect(space.sessionRevokes).toEqual([]);
+      expect(api.revokeOtherSessions).not.toHaveBeenCalled();
+      expect(space.sessions).toHaveLength(2);
+      expect(view.baseElement.querySelector(".settings")).toBeNull();
+    } finally {
+      meta.remove();
+    }
   });
 
-  it("sends a Space subdomain's global sign-out to the root Account page", async () => {
+  it("sends a Space subdomain's global sign-out to the root Account page after dropping its cache", async () => {
     const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
-    const view = await openAccount({ address_mode: "subdomain", root_origin: "https://neha.test" });
+    const meta = document.createElement("meta");
+    meta.name = "apple-mobile-web-app-title";
+    meta.content = "Studio & Mac";
+    document.head.append(meta);
+    let releaseCache = () => {};
+    const cacheDelete = new Promise<void>((resolve) => {
+      releaseCache = resolve;
+    });
+    const deleted: string[] = [];
+    vi.stubGlobal("caches", {
+      keys: async () => ["neha-shell-v10"],
+      open: async () => ({
+        delete: async (key: string) => {
+          deleted.push(key);
+          await cacheDelete;
+          return true;
+        },
+      }),
+    });
+    try {
+      const view = await openAccount({
+        address_mode: "subdomain",
+        root_origin: "https://neha.test",
+      });
 
-    press(view, "Sign out everywhere");
-    await waitFor(() => expect(button(view, "Sign out everywhere?")).toBeTruthy());
-    press(view, "Sign out everywhere?");
+      press(view, "Sign out everywhere");
+      await waitFor(() => expect(button(view, "Sign out everywhere?")).toBeTruthy());
+      press(view, "Sign out everywhere?");
+      await waitFor(() => expect(deleted).toContain("/"));
+      expect(meta.getAttribute("content")).toBe("Neha");
+      expect(assign).not.toHaveBeenCalled();
+      releaseCache();
 
-    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://neha.test/console/account"));
-    expect(space.loggedOut).toBeNull();
-    expect(space.sessions).toHaveLength(2);
+      await waitFor(() => expect(assign).toHaveBeenCalledWith("https://neha.test/console/account"));
+      expect(deleted).toContain("/manifest.webmanifest");
+      expect(space.loggedOut).toBeNull();
+      expect(space.sessions).toHaveLength(2);
+    } finally {
+      releaseCache();
+      meta.remove();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("stays signed in when the Space could not be reached to sign out", async () => {

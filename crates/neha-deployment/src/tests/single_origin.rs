@@ -4189,6 +4189,29 @@ async fn a_hosted_single_origin_space_ignores_the_local_machine_name() {
         json!("Owner"),
         "a Hosted Space keeps the Owner's display name, never the machine name"
     );
+
+    // A visitor with no session reads the static shell and manifest: both
+    // keep the "Neha" fallback and neither carries the machine name.
+    let page = hosted.get("/", None).await;
+    assert_eq!(page.status(), StatusCode::OK);
+    let body = page.text().await.expect("the anonymous shell");
+    assert!(
+        body.contains("<title>Neha</title>")
+            && body.contains(r#"<meta name="apple-mobile-web-app-title" content="Neha" />"#),
+        "{body}"
+    );
+    assert!(!body.contains("Studio Mac"), "{body}");
+    let manifest = hosted.get("/manifest.webmanifest", None).await;
+    assert_eq!(manifest.status(), StatusCode::OK);
+    let manifest: Value = manifest.json().await.expect("the anonymous manifest");
+    assert_eq!(manifest["name"], json!("Neha"));
+
+    // The signed-in page names the Space after its Owner alone.
+    let page = hosted.get("/", Some(&cookie)).await;
+    assert_eq!(page.status(), StatusCode::OK);
+    let body = page.text().await.expect("the signed-in shell");
+    assert!(body.contains("<title>Owner</title>"), "{body}");
+    assert!(!body.contains("Studio Mac"), "{body}");
 }
 
 #[tokio::test]

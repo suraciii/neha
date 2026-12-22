@@ -165,6 +165,11 @@ fn escape_html(value: &str) -> String {
 
 /// Rewrites the home-screen title meta tag and the document title in the
 /// Space shell with one HTML-escaped Space name.
+///
+/// A comment and the raw text of a `script` or `style` element are content,
+/// not markup: a `<title>` or `<meta>` inside either reaches the browser as
+/// it was written. One that never closes hides the rest of the document from
+/// a browser, so the rest is left as it is too.
 fn pwa_titled_html(html: &str, name: &str) -> String {
     let escaped = escape_html(name);
     let mut output = String::with_capacity(html.len() + escaped.len());
@@ -175,6 +180,14 @@ fn pwa_titled_html(html: &str, name: &str) -> String {
     let mut titled = false;
     while let Some(relative) = html[scan..].find('<') {
         let start = scan + relative;
+        // A comment may hold quotes and `>` that would mislead `tag_end`.
+        if html[start + 1..].starts_with("!--") {
+            let Some(close) = html[start + 4..].find("-->") else {
+                break;
+            };
+            scan = start + 4 + close + "-->".len();
+            continue;
+        }
         let Some(end) = tag_end(&html[start + 1..]) else {
             break;
         };
@@ -207,11 +220,54 @@ fn pwa_titled_html(html: &str, name: &str) -> String {
                 titled = true;
                 continue;
             }
+        } else if let Some(closing) = raw_text_closing(tag_name) {
+            let Some(close) = raw_text_end(html, end + 1, closing) else {
+                break;
+            };
+            scan = close;
+            continue;
         }
         scan = end + 1;
     }
     output.push_str(&html[cursor..]);
     output
+}
+
+/// Returns the opening of the closing tag of the element whose text a browser
+/// never reads as markup, or `None` for any other tag name.
+fn raw_text_closing(tag_name: &str) -> Option<&'static [u8]> {
+    if tag_name.eq_ignore_ascii_case("script") {
+        Some(b"</script")
+    } else if tag_name.eq_ignore_ascii_case("style") {
+        Some(b"</style")
+    } else {
+        None
+    }
+}
+
+/// Returns the byte just past the closing tag that ends the raw text starting
+/// at `content_start`, matched without regard to case as a browser does, or
+/// `None` when the document ends first.
+fn raw_text_end(html: &str, content_start: usize, closing: &[u8]) -> Option<usize> {
+    let body = &html.as_bytes()[content_start..];
+    let mut from = 0;
+    while let Some(relative) = body[from..]
+        .windows(closing.len())
+        .position(|window| window.eq_ignore_ascii_case(closing))
+    {
+        let close = from + relative;
+        let after = &body[close + closing.len()..];
+        // `</scriptx>` is text, not a closing tag.
+        if after
+            .first()
+            .is_none_or(|byte| byte.is_ascii_whitespace() || matches!(byte, b'/' | b'>'))
+        {
+            let close = content_start + close;
+            return Some(close + html[close..].find('>')? + 1);
+        }
+        from = close + 1;
+    }
+    None
 }
 
 /// Rewrites the manifest's `name` and `short_name` through `serde_json`, so
@@ -544,7 +600,7 @@ pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{pwa_titled_html, release_from_html};
+    use super::{pwa_named_manifest, pwa_titled_html, release_from_html};
 
     #[test]
     fn pwa_titled_html_replaces_only_the_title_meta_and_title() {
@@ -570,6 +626,47 @@ mod tests {
             "the body must stay intact: {output}"
         );
         assert!(!output.contains("Neha"), "{output}");
+    }
+
+    #[test]
+    fn pwa_titled_html_leaves_a_comment_as_it_was_written() {
+        let html = r#"<!doctype html><head><!-- <meta name="apple-mobile-web-app-title" content="Fake"> <title>Fake</title> --><meta name="apple-mobile-web-app-title" content="Neha" /><title>Neha</title><meta name="neha-build" content="build-42"></head>"#;
+        let output = pwa_titled_html(html, "Studio");
+        assert_eq!(
+            output,
+            r#"<!doctype html><head><!-- <meta name="apple-mobile-web-app-title" content="Fake"> <title>Fake</title> --><meta name="apple-mobile-web-app-title" content="Studio" /><title>Studio</title><meta name="neha-build" content="build-42"></head>"#
+        );
+    }
+
+    #[test]
+    fn pwa_titled_html_leaves_script_and_style_text_as_it_was_written() {
+        let html = r#"<!doctype html><head><script>const title = "<title>Fake</title><meta name=\"apple-mobile-web-app-title\" content=\"Fake\">"; const not_a_close = "</scriptx>";</script><title>Neha</title><SCRIPT TYPE="module">const title = '<title>Fake</title>';</SCRIPT><meta name="apple-mobile-web-app-title" content="Neha" /><style>/* <title>Fake</title> */ a[title="</style"]::after { content: "<title>Fake</title>" }</style><meta name="neha-build" content="build-42"></head>"#;
+        let output = pwa_titled_html(html, "Studio");
+        assert_eq!(
+            output,
+            r#"<!doctype html><head><script>const title = "<title>Fake</title><meta name=\"apple-mobile-web-app-title\" content=\"Fake\">"; const not_a_close = "</scriptx>";</script><title>Studio</title><SCRIPT TYPE="module">const title = '<title>Fake</title>';</SCRIPT><meta name="apple-mobile-web-app-title" content="Studio" /><style>/* <title>Fake</title> */ a[title="</style"]::after { content: "<title>Fake</title>" }</style><meta name="neha-build" content="build-42"></head>"#
+        );
+    }
+
+    #[test]
+    fn pwa_titled_html_stops_at_an_unterminated_comment_or_raw_text() {
+        for html in [
+            r#"<!doctype html><head><!-- <title>Fake</title><title>Neha</title>"#,
+            r#"<!doctype html><head><script>const title = "<title>Neha</title>"#,
+            r#"<!doctype html><head><style>a::after { content: "</style""#,
+        ] {
+            assert_eq!(pwa_titled_html(html, "Studio"), html);
+        }
+    }
+
+    #[test]
+    fn pwa_named_manifest_returns_what_is_not_a_json_object_as_it_was_read() {
+        for body in ["not json", "[]", "null", "\"Neha\""] {
+            assert_eq!(
+                pwa_named_manifest(body.as_bytes(), "Studio"),
+                body.as_bytes()
+            );
+        }
     }
 
     #[test]

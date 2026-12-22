@@ -242,11 +242,41 @@ describe("Subdomain Space sign-out", () => {
     const logoutSpace = vi.spyOn(api, "logoutSpace").mockResolvedValue(undefined);
     const view = await openChat();
     const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
+    const meta = document.createElement("meta");
+    meta.name = "apple-mobile-web-app-title";
+    meta.content = "Studio & Mac";
+    document.head.append(meta);
+    let releaseCache = () => {};
+    const cacheDelete = new Promise<void>((resolve) => {
+      releaseCache = resolve;
+    });
+    const deleted: string[] = [];
+    vi.stubGlobal("caches", {
+      keys: async () => ["neha-shell-v10"],
+      open: async () => ({
+        delete: async (key: string) => {
+          deleted.push(key);
+          await cacheDelete;
+          return true;
+        },
+      }),
+    });
+    try {
+      openSignOut(view);
 
-    openSignOut(view);
-
-    await waitFor(() => expect(logoutSpace).toHaveBeenCalledOnce());
-    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://neha.test/console/spaces"));
+      await waitFor(() => expect(logoutSpace).toHaveBeenCalledOnce());
+      expect(meta.getAttribute("content")).toBe("Neha");
+      // The root navigation must wait for the cached Space name to be dropped.
+      expect(assign).not.toHaveBeenCalled();
+      releaseCache();
+      await waitFor(() => expect(assign).toHaveBeenCalledWith("https://neha.test/console/spaces"));
+      expect(deleted).toContain("/");
+      expect(deleted).toContain("/manifest.webmanifest");
+    } finally {
+      releaseCache();
+      meta.remove();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("posts an empty JSON body and leaves the Space after the Space signs out", async () => {

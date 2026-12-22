@@ -9,6 +9,7 @@ import {
   SpaceInviteView,
 } from "@/shared/authentication";
 import { t } from "@/shared/i18n";
+import { clearPwaShellCache } from "@/shared/lib/browser";
 import { messageFor } from "@/shared/lib/errors";
 import { closeShortcutLayer, watchSystemTheme } from "@/shared/lib/interaction";
 import { browserLocation } from "@/shared/lib/navigation";
@@ -941,6 +942,9 @@ export default function ConsoleApp() {
         // successful sign-out would instead of leaving an error it cannot fix.
         if (!(reason instanceof HostError) || reason.status !== 401) throw reason;
       }
+      // A Single-Origin Console shares this origin with the Space it manages;
+      // a cached Space shell must not keep a name after this sign-out.
+      void clearPwaShellCache();
       beginConfigSession(null);
       clearConfigAccount();
       clearConsoleData();
@@ -948,6 +952,9 @@ export default function ConsoleApp() {
   }
 
   function signedOut() {
+    // A Session ended from the Account page (or already gone) leaves the same
+    // Space shell cache behind on a Single-Origin deployment.
+    void clearPwaShellCache();
     beginConfigSession(null);
     clearConfigAccount();
     clearConsoleData();

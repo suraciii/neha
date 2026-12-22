@@ -438,15 +438,57 @@ describe("ConsoleApp account lifecycle", () => {
   it("leaves the Account page when its Session already ended before sign-out", async () => {
     window.history.replaceState(null, "", "/console/account");
     mockLifecycle({ current: operator, logoutStatus: 401 });
-    const view = render(() => <ConsoleApp />);
+    const deleted: string[] = [];
+    vi.stubGlobal("caches", {
+      keys: async () => ["neha-shell-v10"],
+      open: async () => ({
+        delete: async (key: string) => {
+          deleted.push(key);
+          return true;
+        },
+      }),
+    });
+    try {
+      const view = render(() => <ConsoleApp />);
 
-    await waitFor(() =>
-      expect(view.getByRole("button", { name: "Sign out this client" })).toBeTruthy(),
-    );
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Sign out this client" })));
+      await waitFor(() =>
+        expect(view.getByRole("button", { name: "Sign out this client" })).toBeTruthy(),
+      );
+      flush(() => fireEvent.click(view.getByRole("button", { name: "Sign out this client" })));
 
-    await waitFor(() => expect(view.getByLabelText("Email")).toBeTruthy());
-    expect(view.queryByRole("button", { name: "Sign out this client" })).toBeNull();
+      await waitFor(() => expect(view.getByLabelText("Email")).toBeTruthy());
+      expect(view.queryByRole("button", { name: "Sign out this client" })).toBeNull();
+      await waitFor(() => expect(deleted).toContain("/"));
+      expect(deleted).toContain("/manifest.webmanifest");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("drops a cached Space shell when the Console signs out on its origin", async () => {
+    window.history.replaceState(null, "", "/console/spaces");
+    mockLifecycle({ current: operator });
+    const deleted: string[] = [];
+    vi.stubGlobal("caches", {
+      keys: async () => ["neha-shell-v10"],
+      open: async () => ({
+        delete: async (key: string) => {
+          deleted.push(key);
+          return true;
+        },
+      }),
+    });
+    try {
+      const view = render(() => <ConsoleApp />);
+      await waitFor(() => expect(view.getByRole("button", { name: "Sign out" })).toBeTruthy());
+      flush(() => fireEvent.click(view.getByRole("button", { name: "Sign out" })));
+
+      await waitFor(() => expect(view.getByLabelText("Email")).toBeTruthy());
+      await waitFor(() => expect(deleted).toContain("/"));
+      expect(deleted).toContain("/manifest.webmanifest");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("lists Hosted Account sessions and signs out only the chosen id", async () => {

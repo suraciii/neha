@@ -18,7 +18,7 @@ import type {
 } from "@/shared/api";
 import { api, consoleUrl, isLocalDeployment, isSoloLocal, resolveDeployment } from "@/shared/api";
 import { spacePageBridge } from "@/shared/desktop";
-import { clearPwaShellCache } from "@/shared/lib/browser";
+import { clearPwaShellCache, syncPwaSpaceName } from "@/shared/lib/browser";
 import { computerDisplayName } from "@/shared/lib/computers";
 import { failureLooksLikeOfflineComputer, messageFor } from "@/shared/lib/errors";
 import type { ShellState } from "./store";
@@ -117,6 +117,10 @@ export function createAppReads(inputs: AppReadsInputs) {
   function handleSpaceRenamed(name: string): void {
     setHostedSpace((current) => (current ? { ...current, name } : current));
     setDeployment((current) => (current ? { ...current, space_name: name } : current));
+    // The open document's Home Screen title changes only when a fresh page
+    // names it; keep the parsed page in step too, so adding it again right
+    // after the rename does not offer the old name.
+    syncPwaSpaceName(name);
     // The cached shell and manifest carry the old name; adding the Space to a
     // home screen again must read the new one.
     void clearPwaShellCache();
