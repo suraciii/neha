@@ -605,18 +605,6 @@ impl OfflineSpace {
         }
     }
 
-    /// Ends one connection: removes its row, token, and auxiliary rows
-    /// together.
-    ///
-    /// A lifecycle end never leaves a `disabled` row behind: the row would
-    /// hold the unique `(space_id, user_id, channel_kind)` key and make the
-    /// next scan collide. The name is the one the hosting manager already
-    /// calls; the answer reports that the revocation ran.
-    pub async fn disable_connection_with_secret(&self, id: Id) -> Result<bool, String> {
-        self.delete_connection_with_secret(id).await?;
-        Ok(true)
-    }
-
     /// Removes one connection, its origins, markers, and sealed token together.
     pub async fn delete_connection_with_secret(&self, id: Id) -> Result<(), String> {
         match &self.inner {

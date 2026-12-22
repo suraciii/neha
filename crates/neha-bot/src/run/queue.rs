@@ -1426,18 +1426,6 @@ impl RunQueue {
         }
     }
 
-    /// Returns whether one in-flight Run's cancellation was signalled, for
-    /// tests that prove a stop reached the queue.
-    #[cfg(any(test, feature = "test-support"))]
-    #[must_use]
-    pub fn is_run_cancelled_for_test(&self, run: Id) -> bool {
-        self.cancels
-            .lock()
-            .expect("run cancel lock")
-            .get(&run)
-            .is_some_and(|entry| *entry.sender.borrow())
-    }
-
     fn release_cancel(&self, run: Id) {
         let mut cancels = self.cancels.lock().expect("run cancel lock");
         let Some(entry) = cancels.get_mut(&run) else {

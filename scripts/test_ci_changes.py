@@ -33,6 +33,7 @@ def test_pure_docs_skips_code_builds() -> None:
         "specs/space/README.md",
         "eng/testing.md",
         "eng/agent-desktop/README.md",
+        "eng/dsh-cua/README.md",
         ".github/PULL_REQUEST_TEMPLATE.md",
         ".github/ISSUE_TEMPLATE/bug_report.yml",
         ".agents/skills/verify-neha/SKILL.md",
@@ -195,6 +196,10 @@ def test_shells_deploy_and_auxiliary_workflows_stay_scoped() -> None:
     assert active(classify_paths(["apps/android/www/chooser.js"])) == {"docs", "android"}
     assert active(classify_paths(["scripts/android_release.py"])) == {"docs", "android"}
     assert active(classify_paths(["deploy/k8s/tests/audit.py"])) == {"docs", "deploy"}
+    assert active(classify_paths(["deploy/tests/test_cluster_scripts.py"])) == {
+        "docs",
+        "deploy",
+    }
     assert active(classify_paths([".github/workflows/nightly.yml"])) == {"docs", "workflows"}
     assert active(classify_paths(["scripts/e2e/smoke.mjs"])) == {
         "docs",
@@ -240,6 +245,17 @@ def test_root_cargo_manifest_triggers_version_consumers() -> None:
         "android",
         "deploy",
     }
+
+
+def test_pinned_helper_distributions_run_desktop_checks() -> None:
+    for path in (
+        "eng/dsh-cua/checksums-v0.3.0-rc.3.txt",
+        "eng/dsh-cua/install.ps1",
+        "eng/dsh-cua/install.sh",
+        "eng/dsh-cua/manifest-v0.3.0-rc.3.json",
+        "eng/office-runtime/manifest-v1.json",
+    ):
+        assert active(classify_paths([path])) == {"docs", "desktop"}, path
 
 
 def test_ci_infrastructure_and_unknown_paths_fail_closed() -> None:
@@ -472,6 +488,7 @@ def main() -> int:
         test_shells_deploy_and_auxiliary_workflows_stay_scoped,
         test_board_lanes_browser_gate_selects_ui_checks,
         test_root_cargo_manifest_triggers_version_consumers,
+        test_pinned_helper_distributions_run_desktop_checks,
         test_ci_infrastructure_and_unknown_paths_fail_closed,
         test_platform_runtime_fails_closed_and_can_be_forced,
         test_git_diff_and_github_output,

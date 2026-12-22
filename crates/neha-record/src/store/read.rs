@@ -297,14 +297,6 @@ impl HistorySnapshot {
     }
 }
 
-/// Renders one Message as the Model reads it, with one line per File.
-///
-/// This wrapper carries the legacy single-File call shape; a snapshot uses
-/// [`HistorySnapshot::model_text`] so every attachment prints.
-pub fn message_model_text(message: &MessageView, file: Option<&FileView>) -> String {
-    crate::state::chats::format_message_for_model(message, file)
-}
-
 impl HistorySnapshot {
     /// Builds the same bundle from a complete replay projection for synchronous
     /// unit-test fixtures.
@@ -603,7 +595,6 @@ impl StoreReader {
     /// The commit reactor reads Hot state for the same answer, so only recovery
     /// tests still ask the projection; the read stays part of the projection
     /// contract both backends implement.
-    #[allow(dead_code)]
     pub async fn active_task_for_run(&self, run: Id) -> Result<Option<Id>, StoreError> {
         self.backend
             .projection_read(ReadRequest::ActiveTaskForRun { run })

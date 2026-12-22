@@ -481,34 +481,6 @@ impl<'a> Sql<'a> {
         self
     }
 
-    /// Emits a JSON string-only extraction that returns `NULL` when the field
-    /// is missing or not a JSON string (objects, arrays, numbers, booleans),
-    /// matching `serde_json::Value::as_str` on both SQLite and PostgreSQL.
-    pub fn json_string_field(&mut self, col: &'static str, key: &'static str) -> &mut Self {
-        if self.dialect.is_postgres() {
-            self.sql.push_str("(CASE WHEN jsonb_typeof((");
-            self.sql.push_str(col);
-            self.sql.push_str("::jsonb) -> '");
-            self.sql.push_str(key);
-            self.sql.push_str("') = 'string' THEN (");
-            self.sql.push_str(col);
-            self.sql.push_str("::jsonb ->> '");
-            self.sql.push_str(key);
-            self.sql.push_str("') ELSE NULL END)");
-        } else {
-            self.sql.push_str("(CASE WHEN json_type(");
-            self.sql.push_str(col);
-            self.sql.push_str(", '$.");
-            self.sql.push_str(key);
-            self.sql.push_str("') = 'text' THEN json_extract(");
-            self.sql.push_str(col);
-            self.sql.push_str(", '$.");
-            self.sql.push_str(key);
-            self.sql.push_str("') ELSE NULL END)");
-        }
-        self
-    }
-
     /// Emits a JSON array length expression: `json_array_length(<col>)` on
     /// SQLite or `jsonb_array_length(<col>::jsonb)` on PostgreSQL.
     pub fn json_array_len(&mut self, col: &'static str) -> &mut Self {
@@ -754,14 +726,6 @@ impl DbRow {
         }
     }
 
-    pub fn get_i32(&self, col: &str) -> Result<i32, sqlx::Error> {
-        match self {
-            Self::Sqlite(row) => row.try_get(col),
-            #[cfg(feature = "postgres")]
-            Self::Postgres(row) => row.try_get(col),
-        }
-    }
-
     /// Reads an `INTEGER` column declared `INT4` on PostgreSQL and `INTEGER` on
     /// SQLite, widening PostgreSQL `i32` to `i64`.
     pub fn get_int(&self, col: &str) -> Result<i64, sqlx::Error> {
@@ -785,22 +749,6 @@ impl DbRow {
     /// Reads an `INT4` (PG) / `INTEGER` (SQLite) `0`/`1` flag column.
     pub fn get_int_flag(&self, col: &str) -> Result<bool, sqlx::Error> {
         Ok(self.get_int(col)? != 0)
-    }
-
-    pub fn col_int(&self, index: usize) -> Result<i64, sqlx::Error> {
-        match self {
-            Self::Sqlite(row) => row.try_get(index),
-            #[cfg(feature = "postgres")]
-            Self::Postgres(row) => row.try_get::<i32, _>(index).map(i64::from),
-        }
-    }
-
-    pub fn col_opt_int(&self, index: usize) -> Result<Option<i64>, sqlx::Error> {
-        match self {
-            Self::Sqlite(row) => row.try_get(index),
-            #[cfg(feature = "postgres")]
-            Self::Postgres(row) => Ok(row.try_get::<Option<i32>, _>(index)?.map(i64::from)),
-        }
     }
 
     pub fn get_bytes(&self, col: &str) -> Result<Vec<u8>, sqlx::Error> {
@@ -940,15 +888,6 @@ impl<'a> DbExec<'a> {
             Self::Sqlite(conn) => Some(conn),
             #[cfg(feature = "postgres")]
             Self::Postgres { .. } => None,
-        }
-    }
-
-    /// Borrows the underlying PostgreSQL connection and Space UUID for dialect-specific SQL.
-    #[cfg(feature = "postgres")]
-    pub fn pg_conn_mut(&mut self) -> Option<(&mut PgConnection, Option<Uuid>)> {
-        match self {
-            Self::Sqlite(_) => None,
-            Self::Postgres { conn, space_id } => Some((conn, *space_id)),
         }
     }
 
@@ -1226,16 +1165,6 @@ impl DbRead {
     pub async fn begin_space_postgres(pool: &PgPool, space_id: Id) -> Result<Self, sqlx::Error> {
         Ok(Self::ScopedPostgres(
             ScopedPgTx::begin_read(pool, space_id).await?,
-        ))
-    }
-
-    #[cfg(feature = "postgres")]
-    pub async fn begin_space_postgres_repeatable(
-        pool: &PgPool,
-        space_id: Id,
-    ) -> Result<Self, sqlx::Error> {
-        Ok(Self::ScopedPostgres(
-            ScopedPgTx::begin_repeatable_read(pool, space_id).await?,
         ))
     }
 

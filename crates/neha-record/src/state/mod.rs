@@ -979,9 +979,6 @@ pub type StateRef<'a> = &'a SharedState;
 /// A read guard for the Hot control state.
 pub type StateRead<'a> = RwLockReadGuard<'a, HotControlState>;
 
-/// A write guard for the Hot control state.
-pub type StateWrite<'a> = RwLockWriteGuard<'a, HotControlState>;
-
 /// The Space's record, projected into memory.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct State {
@@ -1494,11 +1491,6 @@ impl State {
     #[must_use]
     pub fn can_read_page(&self, access: &PageAccess, owner: Id, chat: Id, account: Id) -> bool {
         self.page_audience_readable(access, owner, chat, account)
-    }
-
-    /// Returns whether one Page ACL lets the account read it.
-    pub fn page_acl_readable(&self, acl: &PageAcl, account: Id) -> bool {
-        self.page_audience_readable(&acl.access, acl.owner, acl.source_chat, account)
     }
 
     fn page_audience_readable(
@@ -2064,13 +2056,6 @@ pub fn may_consume_with_chain(run: &RunView, task: &TaskView, chain: &TaskChain)
         }
         Relation::Unknown => false,
     }
-}
-
-/// Inserts one process-local resume note for a runtime consumption test.
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub fn push_resume_note_for_test(state: &mut State, run: Id, note: String) {
-    state.resume_notes.insert(run, note);
 }
 
 #[cfg(test)]

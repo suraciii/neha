@@ -1336,11 +1336,6 @@ where
     pub fn materialize(&self, _base: &[T]) -> Vec<T> {
         self.iter().cloned().collect()
     }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn changed_len(&self) -> usize {
-        self.slots.len() + self.appended.len()
-    }
 }
 
 /// A set overlay with insert/delete tombstones.

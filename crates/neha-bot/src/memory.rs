@@ -57,17 +57,6 @@ pub fn memory_used_json_for_entries(
     Value::Object(used)
 }
 
-/// The Unicode characters each kind of one Bot's memory uses, keyed by kind.
-pub fn memory_used_json(
-    state: &ReplayState,
-    bot: Id,
-    scope: MemoryScope,
-    scope_id: Option<Id>,
-) -> Value {
-    let entries: Vec<MemoryView> = state.memories_of(bot).into_iter().cloned().collect();
-    memory_used_json_for_entries(state, &entries, bot, scope, scope_id)
-}
-
 /// The Unicode characters each kind of one Bot's memory may hold, keyed by kind.
 pub fn memory_limits_json() -> Value {
     let mut limits = serde_json::Map::new();
@@ -145,17 +134,6 @@ pub fn memory_remaining_json_for_entries(
     }
 
     Value::Object(remaining)
-}
-
-/// The Unicode characters each kind of one Bot's memory has left.
-pub fn memory_remaining_json(
-    state: &ReplayState,
-    bot: Id,
-    scope: MemoryScope,
-    scope_id: Option<Id>,
-) -> Value {
-    let entries: Vec<MemoryView> = state.memories_of(bot).into_iter().cloned().collect();
-    memory_remaining_json_for_entries(state, &entries, bot, scope, scope_id)
 }
 
 /// Returns whether a memory entry applies to one request.
@@ -236,22 +214,6 @@ pub fn remember_output_with_entries(
         "remaining": memory_remaining_json_for_entries(state, entries, bot, scope, scope_id),
     })
     .to_string()
-}
-
-/// The JSON a `remember` answers with.
-pub fn remember_output(
-    state: &ReplayState,
-    bot: Id,
-    memory: Id,
-    kind: MemoryKind,
-    scope: MemoryScope,
-    scope_id: Option<Id>,
-    replaced: &[Id],
-) -> String {
-    let entries: Vec<MemoryView> = state.memories_of(bot).into_iter().cloned().collect();
-    remember_output_with_entries(
-        state, &entries, bot, memory, kind, scope, scope_id, replaced,
-    )
 }
 
 /// What one memory tool call writes.

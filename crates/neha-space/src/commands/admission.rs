@@ -18,10 +18,10 @@ use super::CommandContext;
 
 /// Admits a command through the first layer.
 ///
-/// `check_member` stays false where the caller already owns the Membership
-/// check (the Bot HTTP bearer, an in-loop `action_started`) or where it cannot
-/// apply (the departure cleanup's subject has already left). The error texts
-/// are the ones the command surface has always answered with.
+/// `check_member` is true for every command-surface caller, so the gate checks
+/// the acting Member. Only a caller that already verified Membership — or a
+/// unit test of the skip — passes false; the error texts are the command
+/// surface's own refusal.
 pub(crate) async fn admit_write_gate(
     context: &CommandContext<'_>,
     acting: Id,

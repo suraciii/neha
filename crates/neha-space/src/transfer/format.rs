@@ -294,12 +294,6 @@ pub enum BlobKind {
     Plugin,
 }
 
-/// Alias for one manifest table entry.
-pub type TableEntry = ExportTable;
-
-/// Alias for one manifest blob entry.
-pub type BlobEntry = ExportBlob;
-
 /// The trailing manifest that closes every archive.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportManifest {
@@ -1361,11 +1355,6 @@ impl<R: AsyncRead + Unpin> ArchiveReader<R> {
             }
         }
         Ok(())
-    }
-
-    /// Skips any unread bytes of the current entry and its tar padding.
-    pub async fn skip_entry(&mut self) -> Result<(), TransferError> {
-        self.finish_current().await
     }
 
     /// Advances to the next tar entry header.

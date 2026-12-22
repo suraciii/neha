@@ -30,7 +30,6 @@ tracing.workspace = true
 uuid = { workspace = true, optional = true, features = ["v7"] }
 
 [dev-dependencies]
-jiff = { workspace = true, features = ["tzdb-bundle-platform", "tzdb-zoneinfo", "tzdb-concatenated"] }
 neha = { path = "../neha", features = ["test-support"] }
 neha-record = { path = "../neha-record", features = ["test-support"] }
 neha-sql = { path = "../neha-sql", features = ["test-support"] }

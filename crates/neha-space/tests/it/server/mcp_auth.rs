@@ -903,10 +903,9 @@ async fn a_browser_bind_and_callback_must_stay_on_the_origin_that_started_the_fl
     let state = query_parameter(location, "state").expect("the redirect carries a state");
     let cursor = running.test_fields().store.last_seq().await.unwrap();
 
-    // A callback delivered to the local origin without the nonce cookie is
-    // refused before the flow is consumed: the former bug read the flow's
-    // nonce under the callback's origin, found none on both sides, and
-    // exchanged the code as if the browser had been bound.
+    // A callback delivered to the local origin without the nonce cookie stays
+    // bound to the origin that started the flow, so a missing cookie on either
+    // side cannot exchange the code as if the browser had been bound.
     let cross = client
         .get(&local_callback)
         .query(&[

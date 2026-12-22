@@ -63,37 +63,29 @@ hyper = { version = "1", default-features = false }
 hyper-util = { version = "0.1", default-features = false }
 iroh = { version = "=1.7.0", default-features = false, features = ["tls-aws-lc-rs"] }
 iroh-relay = { version = "=1.7.0", default-features = false, features = ["tls-aws-lc-rs"] }
-jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 jiff = { version = "1.0", default-features = false, features = ["std", "serde"] }
 json-subscriber = { version = "0.3.1", features = ["tracing-log"] }
-# Native SMTP delivery next to the HTTP JSON gateway. The defaults would pull
-# native-tls and the hostname crate; rustls matches the rest of the workspace.
-lettre = { version = "0.11.26", default-features = false, features = [
-  "builder",
-  "smtp-transport",
-  "pool",
-  "tokio1",
-  "tokio1-rustls-tls",
-] }
 libc = "0.2"
 netwatch = "0.20"
 proptest = "1"
 rand = "0.10"
 rustls = { version = "0.23", default-features = false }
+rsa = "0.10"
 sha1 = "0.11"
 sha2 = "0.11"
+socket2 = "0.6"
 sqlx = { version = "0.9", default-features = false }
 subtle = "2"
+sysinfo = { version = "0.38.4", default-features = false, features = ["system"] }
 tar = "0.4"
 tempfile = "3"
 tokio-tungstenite = "0.30"
 tokio-util = { version = "0.7", features = ["compat"] }
 toml = "1.2"
-unicode-normalization = "0.1"
-yamux = "0.14"
 tower = "0.5"
 url = "2.5"
 uuid = "1"
+webauthn-authenticator-rs = { version = "0.6.2", default-features = false, features = ["softpasskey"] }
 windows-sys = "0.61"
 x11rb = { version = "0.14", features = ["xtest"] }
 reqwest = { version = "0.13", default-features = false }

@@ -33,9 +33,9 @@
 //
 // Usage:
 //   node scripts/e2e/visual.mjs \
-//     --binary /data/repos/neha/target/debug/neha \
+//     --binary target/debug/neha \
 //     --ui ui/dist \
-//     --out /data/workspaces/neha-project-context/evidence/<run-dir>
+//     --out "/tmp/neha-visual-evidence/<run-dir>"
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import {

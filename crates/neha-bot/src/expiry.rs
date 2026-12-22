@@ -404,12 +404,6 @@ pub fn take_due(deadlines: &mut BTreeSet<Deadline>, now: Timestamp) -> Vec<Expir
     due
 }
 
-pub fn schedule_request(state: &State, deadlines: &mut BTreeSet<Deadline>, wait: ExpirableWait) {
-    if let Some(at) = wait.lookup(state).and_then(|meta| meta.expires_at) {
-        deadlines.insert((at, wait));
-    }
-}
-
 pub fn schedule_request_with(
     state: &State,
     deadlines: &mut BTreeSet<Deadline>,
@@ -431,13 +425,6 @@ pub fn schedule_request_with(
     }
 }
 
-pub fn initial_deadlines(state: &State) -> BTreeSet<Deadline> {
-    pending_expiries(state)
-        .into_iter()
-        .map(|(at, request)| (at, request.wait))
-        .collect()
-}
-
 pub fn initial_deadlines_with(
     state: &State,
     approvals: &[neha_record::state::ApprovalView],
@@ -455,10 +442,6 @@ pub fn next_backoff(current: Duration) -> Duration {
     } else {
         (current * 2).min(Duration::from_secs(30))
     }
-}
-
-pub fn pending_expiries(state: &State) -> Vec<(Timestamp, DueRequest)> {
-    ExpirableWait::all_pending(state)
 }
 
 /// Collects all pending expirable waits combining Hot Questions with

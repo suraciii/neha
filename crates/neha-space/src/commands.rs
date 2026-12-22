@@ -181,7 +181,7 @@ use crate::commands::runs::prepare_recovery_replay;
 use crate::commands::runs::prepare_resume_replay;
 #[cfg(test)]
 pub(crate) use crate::commands::runs::reasoning_row;
-#[allow(unused_imports)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use crate::commands::runs::resume_run;
 pub(crate) use crate::commands::runs::stop_end_events;
 #[cfg(test)]
@@ -3429,12 +3429,6 @@ pub mod test_support {
                 secret,
                 vault_values: Vec::new(),
             }
-        }
-
-        /// Adds the Vault values the wrapped actions carry.
-        pub fn with_vault_values(mut self, values: Vec<String>) -> Self {
-            self.vault_values = values;
-            self
         }
     }
 

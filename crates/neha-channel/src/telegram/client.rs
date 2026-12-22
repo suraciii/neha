@@ -247,11 +247,6 @@ impl MediaGroupBuffer {
     pub fn is_empty(&self) -> bool {
         self.groups.is_empty()
     }
-
-    /// Returns the earliest timestamp among buffered groups, if any.
-    pub fn earliest_opened_ms(&self) -> Option<u64> {
-        self.groups.values().map(|group| group.opened_at_ms).min()
-    }
 }
 
 /// The Telegram Bot API HTTP client.

@@ -800,7 +800,7 @@ mod tests {
     }
 
     /// The typed Host CLI must read the N-1 Host answers that predate the
-    /// Hosted Compute fields (#731/#740) instead of reporting invalid JSON.
+    /// Hosted Compute fields instead of reporting invalid JSON.
     #[test]
     fn an_n_minus_one_host_answer_deserializes_with_defaults() {
         let space_id = Id::new();

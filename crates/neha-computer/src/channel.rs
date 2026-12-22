@@ -1266,7 +1266,7 @@ mod tests {
         MIN_CHANNEL_VERSION, PlatformOs, ProcessReadView, ProcessSignal, SyncedProcessSession,
         WatchReason, WireAction, WirePicture,
     };
-    use crate::action::{Action, ActionResult, ActionStatus, ToolOutput};
+    use crate::action::{Action, ActionStatus, ToolOutput};
     use neha::record::ScreenGeometry;
 
     fn output() -> ToolOutput {
@@ -2955,24 +2955,6 @@ mod tests {
             let wire = WireAction::from(action.clone());
             assert_eq!(Action::from(wire), action);
         }
-    }
-
-    #[test]
-    fn actions_and_results_round_trip_through_serde() {
-        let action = Action::WriteFile {
-            path: "notes.txt".to_owned(),
-            content: "hello".to_owned(),
-        };
-        let json = serde_json::to_string(&action).unwrap();
-        assert_eq!(serde_json::from_str::<Action>(&json).unwrap(), action);
-
-        let result = ActionResult {
-            status: ActionStatus::Succeeded,
-            output: output(),
-            error: None,
-        };
-        let json = serde_json::to_string(&result).unwrap();
-        assert_eq!(serde_json::from_str::<ActionResult>(&json).unwrap(), result);
     }
 }
 

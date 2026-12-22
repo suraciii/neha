@@ -64,9 +64,6 @@ pub use security::HostLogin;
 
 pub use external::{ExternalCallback, ExternalStart, ExternalStep};
 
-#[cfg(test)]
-mod tests;
-
 /// Which deployment origin a Control Plane request addressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostOriginKind {

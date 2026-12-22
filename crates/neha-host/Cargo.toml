@@ -24,8 +24,16 @@ bytes.workspace = true
 data-encoding.workspace = true
 futures-util.workspace = true
 hmac.workspace = true
-jsonwebtoken.workspace = true
-lettre.workspace = true
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
+# Native SMTP delivery next to the HTTP JSON gateway. The defaults would pull
+# native-tls and the hostname crate; rustls matches the rest of the workspace.
+lettre = { version = "0.11.26", default-features = false, features = [
+  "builder",
+  "smtp-transport",
+  "pool",
+  "tokio1",
+  "tokio1-rustls-tls",
+] }
 neha = { path = "../neha", features = ["cluster"] }
 neha-crypto = { path = "../neha-crypto" }
 neha-host-api = { path = "../neha-host-api" }
@@ -45,18 +53,16 @@ sqlx = { workspace = true, features = ["runtime-tokio", "sqlite"] }
 subtle.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "net", "process", "rt", "sync", "time"] }
-tower = { workspace = true, features = ["util"] }
 tracing.workspace = true
-uuid = { workspace = true, features = ["v7"] }
 webauthn-rs = { version = "0.6.2", default-features = false, features = ["danger-allow-state-serialisation"] }
 
 [dev-dependencies]
 p256.workspace = true
 proptest.workspace = true
-rsa = "0.10"
+rsa.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
-webauthn-authenticator-rs = { version = "0.6.2", default-features = false, features = ["softpasskey"] }
+webauthn-authenticator-rs.workspace = true
 
 [lints]
 workspace = true

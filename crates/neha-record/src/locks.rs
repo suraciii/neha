@@ -469,12 +469,6 @@ impl GroupLocks {
         }
         guards
     }
-
-    #[cfg(any(test, feature = "test-support"))]
-    #[must_use]
-    pub fn tracked_for_test(&self) -> usize {
-        self.locks.tracked()
-    }
 }
 
 /// Runs `future` as a command root: a task that may take command-plane locks.

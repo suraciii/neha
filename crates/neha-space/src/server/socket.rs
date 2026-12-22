@@ -302,9 +302,9 @@ async fn handle_socket(
     // first connection after the upgrade is enough. Run the offer before the
     // hello frame so the client's first bot/chat reads already observe Neha.
     // The offer is recorded once per account, so a reconnect or a second
-    // device changes nothing. The offer is a write, so a frozen Space or a
-    // Member who left refuses it the same way a command is refused; the
-    // connection itself stays open.
+    // device changes nothing. The offer is a write, so a Member who left
+    // refuses it the same way a command is refused; the connection itself
+    // stays open.
     let context = server.command_context();
     match commands::admit_write_gate(&context, account.id, true).await {
         Ok(()) => match commands::ensure_primary_bot(&context, &account).await {

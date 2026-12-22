@@ -81,9 +81,9 @@ temporary directory, and rewrites the evidence directory's `screenshots/`.
 ```bash
 pnpm --dir ui run build
 node scripts/e2e/visual.mjs \
-  --binary /data/repos/neha/target/debug/neha \
+  --binary target/debug/neha \
   --ui ui/dist \
-  --out /data/workspaces/neha-project-context/evidence/<run-dir>
+  --out "/tmp/neha-visual-evidence/<run-dir>"
 ```
 
 Options: `--binary` (`NEHA_VISUAL_BINARY`, fallback `NEHA_SMOKE_BINARY`),

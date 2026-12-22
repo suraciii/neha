@@ -2032,18 +2032,6 @@ impl State {
         self.resume_notes.get(&run).map(String::as_str)
     }
 
-    /// Returns the earliest run of one Bot ready to resume after a settled
-    /// Approval, Question, or Credential request.
-    ///
-    /// See [`State::is_resumable`].
-    #[must_use]
-    pub fn resumable_run(&self, bot: Id) -> Option<&RunView> {
-        self.runs
-            .values()
-            .filter(|run| run.bot == bot && self.is_resumable(run))
-            .min_by_key(|run| run.seq)
-    }
-
     /// Returns a run of one Bot that waits on a denied approval.
     #[must_use]
     pub fn denied_run(&self, bot: Id) -> Option<&RunView> {

@@ -13,7 +13,6 @@ pub(crate) mod schema;
 use std::sync::Arc;
 
 use neha_record_sql::postgres::{Database, PostgresError, open_database_with_init};
-use neha_space::config::{DeploymentMode, Storage};
 use sqlx::postgres::PgPool;
 
 pub use migrate_schema::{SchemaMigration, SchemaMigrationReport, migrate_schema};
@@ -53,23 +52,6 @@ pub(crate) async fn startup_database_with_plan(
     })
     .await?;
     Ok(database)
-}
-
-/// Starts the PostgreSQL database after validating one Hosting request plane.
-pub async fn startup_database_with_resources(
-    deployment: DeploymentMode,
-    storage: Option<&Storage>,
-    space_resources: bool,
-) -> Result<Database, PostgresError> {
-    neha_space::config::validate_startup_config_with_resources(
-        deployment,
-        storage,
-        space_resources,
-    )
-    .map_err(|error| PostgresError::Config(error.to_string()))?;
-    let plan = neha_space::DatabasePlan::from_env(deployment)
-        .map_err(|error| PostgresError::Config(error.to_string()))?;
-    startup_database_with_plan(&plan).await
 }
 
 /// Reads both the Space and Host baseline versions without performing owner DDL.

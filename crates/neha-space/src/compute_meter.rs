@@ -315,15 +315,6 @@ impl ComputeMeter {
         lock.lock_owned().await
     }
 
-    /// Shortens or lengthens the slice interval; tests inject a short one.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_settle_interval(&self, interval: Duration) {
-        self.settle_interval_micros.store(
-            u64::try_from(interval.as_micros()).unwrap_or(u64::MAX),
-            Ordering::Relaxed,
-        );
-    }
-
     fn settle_interval(&self) -> Duration {
         Duration::from_micros(self.settle_interval_micros.load(Ordering::Relaxed))
     }

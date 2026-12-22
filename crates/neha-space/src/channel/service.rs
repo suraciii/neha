@@ -1945,14 +1945,6 @@ impl Channels {
             .flatten()
     }
 
-    /// Drops one connection from the open Space after its row was revoked.
-    pub fn forget_connection(&self, id: Id) {
-        if let Ok(mut state) = self.state.write() {
-            state.connections.remove(&id);
-        }
-        self.forget_connection_runtime(id);
-    }
-
     /// Returns one connection's typing ticket, fetching and caching it once.
     ///
     /// The ticket is cosmetic: a failure answers `None` and the caller stays

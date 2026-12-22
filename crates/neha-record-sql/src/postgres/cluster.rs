@@ -422,7 +422,7 @@ pub async fn write_next_wakeup(
 }
 
 /// Returns one Space's persisted wakeup deadline.
-#[allow(dead_code)]
+#[cfg(any(test, feature = "test-support"))]
 pub async fn next_wakeup(pool: &PgPool, space_id: Id) -> Result<Option<Timestamp>, StoreError> {
     let mut tx = ScopedPgTx::begin_read(pool, space_id).await?;
     let due: Option<i64> =

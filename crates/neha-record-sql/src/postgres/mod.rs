@@ -17,7 +17,6 @@ pub mod schema;
 
 use std::sync::Arc;
 
-use neha::deployment::DeploymentMode;
 #[cfg(any(test, feature = "test-support"))]
 use sqlx::Connection;
 use sqlx::postgres::{PgConnectOptions, PgPool};
@@ -101,23 +100,6 @@ where
 /// for a standalone Space server.
 pub async fn open_database(plan: &neha::config::DatabasePlan) -> Result<Database, PostgresError> {
     open_database_with_init(plan, |owner| async move { initialize(&owner).await }).await
-}
-
-/// Reads and validates `NEHA_DATABASE_URL` for the selected topology, running
-/// `init_owner` when `NEHA_PG_INIT_DATABASE_URL` is configured.
-pub async fn database_from_env_with_init<F, Fut>(
-    deployment: DeploymentMode,
-    init_owner: F,
-) -> Result<Database, PostgresError>
-where
-    F: FnOnce(PgPool) -> Fut,
-    Fut: std::future::Future<Output = Result<(), crate::schema::SchemaError>>,
-{
-    let plan = neha::config::DatabasePlan::from_env(deployment).map_err(|error| match error {
-        neha::config::ConfigError::Invalid(message) => PostgresError::Config(message),
-        other => PostgresError::Config(other.to_string()),
-    })?;
-    open_database_with_init(&plan, init_owner).await
 }
 
 /// Opens and schema-checks the Space database from a pre-parsed [`neha::config::DatabasePlan`].

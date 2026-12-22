@@ -547,7 +547,7 @@ fn parse_ca_sha256(raw: &str) -> Result<[u8; 32]> {
 }
 
 async fn run_gateway(port: u16, stop: signals::Stop) -> Result<()> {
-    #[cfg(feature = "gateway")]
+    #[cfg(feature = "postgres")]
     {
         let mut stop = stop;
         let deployment = neha_space::DeploymentMode::from_env()?;
@@ -598,10 +598,10 @@ async fn run_gateway(port: u16, stop: signals::Stop) -> Result<()> {
         running.shutdown().await;
         Ok(())
     }
-    #[cfg(not(feature = "gateway"))]
+    #[cfg(not(feature = "postgres"))]
     {
         let _ = (port, stop);
-        bail!("--role gateway requires a build with --features gateway or --features postgres")
+        bail!("--role gateway requires a build with --features postgres")
     }
 }
 

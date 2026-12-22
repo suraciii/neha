@@ -821,9 +821,9 @@ fn hydrate_hot_projections(
         ))
     };
 
-    // 3. Batch 1 canonical core entities (`bots`, `computers`,
-    //    `computer_grants`, `chats`, `groups`, `group_members`, `boards`,
-    //    `board_grants`, `standing_works`).
+    // 3. Canonical core entities (`bots`, `computers`, `computer_grants`,
+    //    `chats`, `groups`, `group_members`, `boards`, `board_grants`,
+    //    `standing_works`).
     for row in &hot_projections.bots {
         let id = parse_id("bots", &row.bot_id, "bot_id", &row.bot_id)?;
         let owner = parse_id("bots", &row.bot_id, "owner_id", &row.owner_id)?;
@@ -1359,8 +1359,8 @@ fn hydrate_hot_projections(
         }
     }
 
-    // 4. Batch 2 canonical config, security, preference, consent, screen, and
-    //    question tables.
+    // 4. Canonical config, security, preference, consent, screen, and question
+    //    tables.
     if hot_projections.space_settings.len() != 1 {
         return Err(format!(
             "required space_settings(singleton) row count is {}, expected 1",

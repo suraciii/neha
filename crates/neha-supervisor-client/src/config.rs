@@ -454,14 +454,6 @@ impl WorkerConfig {
         self.max_desktops_per_space = per_space;
         self
     }
-
-    /// Sets how often a billed Worker session settles Hosted Compute usage.
-    #[must_use]
-    pub fn with_compute_settle(mut self, settle: Duration) -> Self {
-        self.compute_settle = settle;
-        self
-    }
-
     /// Sets how long a draining Worker may finish an in-flight Action.
     #[must_use]
     pub fn with_compute_drain_grace(mut self, grace: Duration) -> Self {

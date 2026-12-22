@@ -42,8 +42,7 @@ use neha::time::Timestamp;
 
 use crate::projection::{RunScope, manifest_version_compatible};
 use crate::state::{
-    ColdSnapshot, FileLog, FileView, MessageLog, MessageView, QuestionView, ReadSet, RunView,
-    State, StateAccess,
+    ColdSnapshot, FileLog, FileView, MessageLog, MessageView, ReadSet, State, StateAccess,
 };
 use crate::store_error::StoreError;
 
@@ -858,20 +857,6 @@ impl ColdReadBatch {
             cold.questions = self.cold.questions;
         }
         self.cold = cold;
-        self
-    }
-
-    /// Attaches cold-read terminal Runs.
-    #[must_use]
-    pub fn with_runs(mut self, runs: HashMap<Id, RunView>) -> Self {
-        self.cold.terminal_runs = runs;
-        self
-    }
-
-    /// Attaches cold-read historical Questions.
-    #[must_use]
-    pub fn with_questions(mut self, questions: HashMap<Id, QuestionView>) -> Self {
-        self.cold.questions = questions;
         self
     }
 

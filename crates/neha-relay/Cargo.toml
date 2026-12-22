@@ -63,7 +63,7 @@ tower = { workspace = true, features = ["util"], optional = true }
 tracing.workspace = true
 tracing-subscriber = { workspace = true, optional = true }
 url.workspace = true
-yamux.workspace = true
+yamux = "0.14"
 zeroize.workspace = true
 
 [dev-dependencies]

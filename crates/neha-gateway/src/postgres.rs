@@ -80,15 +80,6 @@ impl PostgresDirectory {
         .await
     }
 
-    /// Connects with validated [`GatewayDatabaseConfig`] settings and validates
-    /// the Gateway role's privileges and routing policy.
-    pub async fn connect_with_config(
-        config: &GatewayDatabaseConfig,
-    ) -> Result<Self, DirectoryError> {
-        Self::connect_with_config_and_compute_pools(config, &[DEFAULT_COMPUTE_POOL.to_owned()])
-            .await
-    }
-
     /// Connects with validated [`GatewayDatabaseConfig`] settings and loads only
     /// the given local compute pools into the routing snapshot.
     pub async fn connect_with_config_and_compute_pools(

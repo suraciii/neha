@@ -757,16 +757,6 @@ pub fn needs_startup_recovery_with(
         && (run.status == RunStatus::Running || startup_screen_resume(run).is_some())
 }
 
-/// Returns whether a Run left unfinished by a prior Space process needs startup
-/// recovery.
-///
-/// Runs classified as [`ResumeKind::Resumable`] continue directly through the
-/// normal pump's `prepare_resume` path and are skipped by startup recovery.
-#[must_use]
-pub fn needs_startup_recovery(state: &State, run: &RunView) -> bool {
-    needs_startup_recovery_with_cold(state, &ColdStore::complete(), run)
-}
-
 /// Returns whether a Run left unfinished by a prior Space process needs
 /// startup recovery, consulting a cold snapshot for settled waits.
 #[must_use]

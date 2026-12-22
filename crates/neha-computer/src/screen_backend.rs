@@ -61,12 +61,6 @@ impl InjectError {
             Self::Unsupported(reason) | Self::Protected(reason) => reason,
         }
     }
-
-    /// Whether the control route is still safe to use after this refusal.
-    #[must_use]
-    pub fn is_unsupported(&self) -> bool {
-        matches!(self, Self::Unsupported(_))
-    }
 }
 
 impl fmt::Display for InjectError {

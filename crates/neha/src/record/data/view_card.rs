@@ -379,17 +379,6 @@ impl ViewCardInput {
         Ok(input)
     }
 
-    /// Parses strict tool-call JSON, normalizes whitespace and line endings,
-    /// and validates the resulting Card.
-    pub fn parse_and_normalize(value: &Value) -> Result<Self, EventDataError> {
-        reject_nulls(value)?;
-        let input: Self = serde_json::from_value(value.clone())
-            .map_err(|error| EventDataError::Data(error.to_string()))?;
-        let input = input.normalized_preserving_blanks();
-        input.validate()?;
-        Ok(input)
-    }
-
     /// Returns a trimmed, line-ending-normalized copy, dropping empty optionals.
     #[must_use]
     pub fn normalized(self) -> Self {
@@ -400,21 +389,6 @@ impl ViewCardInput {
                 .body
                 .into_iter()
                 .map(|node| normalize_node(node, true))
-                .collect(),
-            actions: self.actions.into_iter().map(normalize_action).collect(),
-        }
-    }
-
-    /// Normalizes whitespace and `\r\n` line endings while keeping explicitly
-    /// provided blank optionals so strict validation still refuses them.
-    fn normalized_preserving_blanks(self) -> Self {
-        Self {
-            title: self.title.trim().to_owned(),
-            subtitle: normalize_optional_single_line(self.subtitle, false),
-            body: self
-                .body
-                .into_iter()
-                .map(|node| normalize_node(node, false))
                 .collect(),
             actions: self.actions.into_iter().map(normalize_action).collect(),
         }
