@@ -2,7 +2,10 @@
 
 use super::test_support::*;
 
-use neha::record::{BOT_TEMPLATE_CARD_KIND, BotTemplateCardMode, BotTemplateCardReference};
+use neha::record::{
+    Author, BOT_TEMPLATE_CARD_KIND, BotTemplateCardMode, BotTemplateCardReference, EventDraft,
+    EventKind,
+};
 use neha::role::Role;
 use neha::surface::{
     BotPicture, BotTemplateExport, BotTemplatePreview, CommandCall, GummyMaterial,
@@ -46,6 +49,9 @@ async fn space_with_bot_seeded(name: &str, description: &str, instructions: &str
     let bot = Id::new();
     let chat = Id::new();
     let computer = Id::new();
+    let primary = Id::new();
+    let primary_chat = Id::new();
+    let primary_computer = Id::new();
     space
         .record(
             Id::new(),
@@ -88,6 +94,39 @@ async fn space_with_bot_seeded(name: &str, description: &str, instructions: &str
                     EventKind::ChatCreated,
                     Author::User(owner_id),
                     json!({"chat": chat, "owner": owner_id, "bot": bot}),
+                ),
+                // Every User has a built-in Primary Bot; the tested Bot is a
+                // specialist one and may be curated and exported.
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner_id),
+                    json!({
+                        "computer": primary_computer,
+                        "owner": owner_id,
+                        "kind": "hosted",
+                        "workspace": "/tmp/primary-workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner_id),
+                    json!({
+                        "bot": primary,
+                        "owner": owner_id,
+                        "name": "Neha",
+                        "computer": primary_computer,
+                        "chat": primary_chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner_id),
+                    json!({"chat": primary_chat, "owner": owner_id, "bot": primary}),
+                ),
+                EventDraft::new(
+                    EventKind::UserPrimaryBotSet,
+                    Author::User(owner_id),
+                    json!({"user": owner_id, "bot": primary}),
                 ),
             ],
             json!({}),
@@ -465,6 +504,56 @@ async fn preview_refuses_missing_malformed_invalid_and_oversize_files() {
     let error = refused(preview(&space, &member, &oversize_digest).await);
     assert_eq!(error.code(), ErrorCode::InvalidArgument);
     assert!(error.message().starts_with("the template is not valid:"));
+}
+
+#[tokio::test]
+async fn preview_masks_hard_blocked_text_in_its_summary_and_plugin_fields() {
+    let space = TestSpace::open().await;
+    let member = account(false);
+    space
+        .record(
+            Id::new(),
+            "preview-masking-member",
+            vec![EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(member.id),
+                json!({"display_name": "Eve", "is_admin": false}),
+            )],
+            json!({}),
+        )
+        .await;
+    let secret = "sk-live-ABCDEFGH12345678";
+    let template = json!({
+        "format": BOT_TEMPLATE_FORMAT,
+        "version": BOT_TEMPLATE_VERSION,
+        "name": format!("Cart {secret}"),
+        "description": format!("A helper for {secret}."),
+        "recommended_plugins": [{
+            "plugin_id": format!("office-{secret}"),
+            "name": format!("Office {secret}"),
+            "reason": format!("Recommended by {secret}."),
+        }],
+    });
+    let bytes = serde_json::to_vec(&template).unwrap();
+    let digest = store_template(&space, &bytes).await;
+
+    let outcome = preview(&space, &member, &digest).await.unwrap();
+    let raw = outcome.result.to_string();
+    assert!(
+        !raw.contains(secret),
+        "preview echoed the credential: {raw}"
+    );
+    assert!(raw.contains("[redacted]"), "{raw}");
+    let result: BotTemplatePreviewResult = serde_json::from_value(outcome.result).unwrap();
+    assert!(result.hard_blocked);
+    assert!(!result.template.name.contains(secret));
+    assert!(!result.template.description.contains(secret));
+    assert!(result.template.validate().is_ok());
+    for plugin in &result.plugins {
+        assert!(!plugin.plugin_id.contains(secret), "{}", plugin.plugin_id);
+        assert!(!plugin.name.contains(secret), "{}", plugin.name);
+        assert!(!plugin.reason.contains(secret), "{}", plugin.reason);
+    }
 }
 
 #[tokio::test]
@@ -1226,6 +1315,57 @@ async fn export_is_owner_only() {
     );
     assert_eq!(missing.code(), ErrorCode::NotFound);
     assert_eq!(missing.message(), "no such Bot");
+}
+
+#[tokio::test]
+async fn the_primary_bot_cannot_be_exported_as_a_template() {
+    let fixture = space_with_bot().await;
+    let space = &fixture.space;
+    let owner = &fixture.owner;
+    space
+        .record(
+            Id::new(),
+            "bot-template-primary-fixture",
+            vec![EventDraft::new(
+                EventKind::UserPrimaryBotSet,
+                Author::User(owner.id),
+                json!({"user": owner.id, "bot": fixture.bot}),
+            )],
+            json!({}),
+        )
+        .await;
+    let bytes = parse_bot_template(
+        &serde_json::to_vec(&template_json("Cart", "Helper.", "Help.")).unwrap(),
+    )
+    .unwrap()
+    .to_canonical_bytes()
+    .unwrap();
+    let digest = store_template(space, &bytes).await;
+
+    for arguments in [
+        BotTemplateExport {
+            bot: fixture.bot,
+            raw: true,
+            file: None,
+        },
+        BotTemplateExport {
+            bot: fixture.bot,
+            raw: false,
+            file: Some(digest),
+        },
+        BotTemplateExport {
+            bot: fixture.bot,
+            raw: false,
+            file: None,
+        },
+    ] {
+        let error = refused(export(space, owner, arguments).await);
+        assert_eq!(error.code(), ErrorCode::Forbidden);
+        assert_eq!(
+            error.message(),
+            "the Primary Bot cannot be shared as a template"
+        );
+    }
 }
 
 #[tokio::test]

@@ -105,15 +105,17 @@ pub(super) async fn import(credential: &Credential, arguments: ImportTemplate) -
         }),
     )
     .await?;
-    for line in preview_lines(&preview) {
-        println!("{line}");
-    }
     let blocked = preview.hard_blocked
         || preview
             .warnings
             .iter()
             .any(|hit| matches!(hit.severity, TemplateSecretSeverity::HardBlock));
     if blocked {
+        // Report only the masked scan rows; never print the rejected template
+        // summary before the caller removes the credentials.
+        for line in warning_rows(&preview.warnings) {
+            println!("{line}");
+        }
         let paths = hard_blocked_paths(&preview.warnings);
         if paths.is_empty() {
             bail!(
@@ -124,6 +126,9 @@ pub(super) async fn import(credential: &Credential, arguments: ImportTemplate) -
             "the template contains credentials at {}; remove them and try again",
             paths.join(", ")
         );
+    }
+    for line in preview_lines(&preview) {
+        println!("{line}");
     }
     let computer = match computer {
         Some(computer) => Some(resolve_computer(credential, &computer).await?),

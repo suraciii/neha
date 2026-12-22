@@ -42,10 +42,14 @@ fn template_too_large() -> ApiError {
     )
 }
 
-/// Stores one uploaded `.neha-bot` file and returns its digest and length.
+/// Validates and stores one uploaded `.neha-bot` file, returning its digest
+/// and canonical length.
 ///
-/// The handler does not parse or validate the template JSON: `preview` and
-/// `import` read the stored bytes by digest and do the authoritative check.
+/// Only a valid template with no hard-blocked credential enters the template
+/// store: a rejected upload leaves no bytes behind, so a raw secret can never
+/// be fetched back from the template HTTP route. Soft warnings are allowed and
+/// stay in the file for the reviewer to confirm. `preview` and `import` still
+/// re-read and re-check the stored bytes by digest.
 pub(super) async fn upload_bot_template(
     State(server): State<Arc<SpaceServer>>,
     Authed { account, .. }: Authed,
@@ -67,10 +71,36 @@ pub(super) async fn upload_bot_template(
     if bytes.len() > MAX_BOT_TEMPLATE_BYTES {
         return Err(template_too_large());
     }
-    let digest = neha::blob::digest(&bytes);
+    let template = neha::template::parse_bot_template(&bytes).map_err(|error| {
+        ApiError::invalid_argument(format!("the template is not valid: {error}"))
+    })?;
+    let scan = neha::template::scan_template_secrets(&template);
+    if scan.hard_blocked() {
+        let mut paths: Vec<&str> = Vec::new();
+        for hit in &scan.hits {
+            if hit.severity == neha::template::TemplateSecretSeverity::HardBlock
+                && !paths.contains(&hit.path.as_str())
+            {
+                paths.push(hit.path.as_str());
+            }
+        }
+        let places = if paths.is_empty() {
+            "a field".to_owned()
+        } else {
+            paths.join(", ")
+        };
+        return Err(ApiError::invalid_argument(format!(
+            "the template carries credentials at {places}"
+        )));
+    }
+    let canonical = template.to_canonical_bytes().map_err(|error| {
+        ApiError::invalid_argument(format!("the template is not valid: {error}"))
+    })?;
+    let digest = neha::blob::digest(&canonical);
+    let size = canonical.len() as u64;
     server
         .blobs
-        .put_bot_template(&digest, &bytes)
+        .put_bot_template(&digest, &canonical)
         .await
         .map_err(|error| match error {
             BlobsError::BotTemplateTooLarge => template_too_large(),
@@ -79,7 +109,7 @@ pub(super) async fn upload_bot_template(
 
     Ok(Json(json!({
         "file": digest,
-        "size": bytes.len(),
+        "size": size,
     })))
 }
 
@@ -152,6 +182,25 @@ mod tests {
         reqwest::Client::new()
     }
 
+    /// Builds one canonical `.neha-bot` template for the HTTP routes.
+    fn template_bytes(name: &str, guidelines: Vec<String>) -> Vec<u8> {
+        neha::template::BotTemplate {
+            format: neha::template::BOT_TEMPLATE_FORMAT.to_owned(),
+            version: neha::template::BOT_TEMPLATE_VERSION,
+            name: name.to_owned(),
+            description: "A template for HTTP verification.".to_owned(),
+            picture: None,
+            instructions: None,
+            guidelines,
+            starter_prompts: Vec::new(),
+            skills: Vec::new(),
+            recommended_plugins: Vec::new(),
+            setup_notes: Vec::new(),
+        }
+        .to_canonical_bytes()
+        .unwrap()
+    }
+
     #[tokio::test]
     async fn template_files_require_a_session() {
         let (_directory, running) = running().await;
@@ -187,14 +236,14 @@ mod tests {
         let (_directory, running) = running().await;
         let owner = sign_in(&running, "Owner").await;
         let member = sign_in(&running, "Member").await;
-        let payload = b"{\"format\":\"neha-bot-template\",\"version\":1,\"name\":\"Cart\"}";
-        let digest = neha::blob::digest(payload);
+        let payload = template_bytes("Cart", Vec::new());
+        let digest = neha::blob::digest(&payload);
         let url = running.url();
 
         let uploaded = client()
             .post(format!("{url}/api/bot-template/files"))
             .bearer_auth(&member)
-            .body(payload.to_vec())
+            .body(payload.clone())
             .send()
             .await
             .unwrap();
@@ -209,7 +258,7 @@ mod tests {
                 .get_bot_template(&digest)
                 .await
                 .unwrap(),
-            Some(payload.to_vec()),
+            Some(payload.clone()),
             "the template bytes are stored under their digest"
         );
 
@@ -217,7 +266,7 @@ mod tests {
         let again = client()
             .post(format!("{url}/api/bot-template/files"))
             .bearer_auth(&owner)
-            .body(payload.to_vec())
+            .body(payload.clone())
             .send()
             .await
             .unwrap();
@@ -244,19 +293,22 @@ mod tests {
             downloaded.headers()[CONTENT_LENGTH],
             payload.len().to_string()
         );
-        assert_eq!(downloaded.bytes().await.unwrap().as_ref(), payload);
+        assert_eq!(
+            downloaded.bytes().await.unwrap().as_ref(),
+            payload.as_slice()
+        );
 
         // A browser uploads and downloads with its session cookie on the
         // browser origin, as the Web client does.
         let page = running.browser_url();
         let cookie = crate::server::test_support::session_cookie(&running, &member);
-        let browser_payload = b"{\"format\":\"neha-bot-template\",\"version\":1}";
-        let browser_digest = neha::blob::digest(browser_payload);
+        let browser_payload = template_bytes("Browser Cart", Vec::new());
+        let browser_digest = neha::blob::digest(&browser_payload);
         let browser_upload = client()
             .post(format!("{page}/api/bot-template/files"))
             .header("cookie", cookie.clone())
             .header("origin", page.clone())
-            .body(browser_payload.to_vec())
+            .body(browser_payload.clone())
             .send()
             .await
             .unwrap();
@@ -273,14 +325,14 @@ mod tests {
         assert_eq!(browser_download.status(), ClientStatus::OK);
         assert_eq!(
             browser_download.bytes().await.unwrap().as_ref(),
-            browser_payload
+            browser_payload.as_slice()
         );
         // A foreign Origin never runs a cookie-authenticated upload.
         let foreign = client()
             .post(format!("{page}/api/bot-template/files"))
             .header("cookie", cookie)
             .header("origin", "http://evil.example")
-            .body(browser_payload.to_vec())
+            .body(browser_payload)
             .send()
             .await
             .unwrap();
@@ -325,21 +377,16 @@ mod tests {
         let owner = sign_in(&running, "Owner").await;
         let url = running.url();
 
-        // Exactly the limit is accepted, even though it is above the server's
-        // default body limit.
-        let at_limit = vec![b'a'; MAX_BOT_TEMPLATE_BYTES];
-        let digest = neha::blob::digest(&at_limit);
+        let payload = template_bytes("Gate Cart", Vec::new());
+        let digest = neha::blob::digest(&payload);
         let uploaded = client()
             .post(format!("{url}/api/bot-template/files"))
             .bearer_auth(&owner)
-            .body(at_limit)
+            .body(payload.clone())
             .send()
             .await
             .unwrap();
         assert_eq!(uploaded.status(), ClientStatus::OK);
-        let body: Value = uploaded.json().await.unwrap();
-        assert_eq!(body["file"], digest);
-        assert_eq!(body["size"], MAX_BOT_TEMPLATE_BYTES as u64);
 
         let over = client()
             .post(format!("{url}/api/bot-template/files"))
@@ -362,7 +409,7 @@ mod tests {
         let frozen = client()
             .post(format!("{url}/api/bot-template/files"))
             .bearer_auth(&owner)
-            .body("another template")
+            .body(template_bytes("Frozen Cart", Vec::new()))
             .send()
             .await
             .unwrap();
@@ -375,7 +422,105 @@ mod tests {
             .unwrap();
         assert_eq!(still.status(), ClientStatus::OK);
         assert_eq!(still.headers()[CONTENT_TYPE], BOT_TEMPLATE_MEDIA_TYPE);
-        assert_eq!(still.bytes().await.unwrap().len(), MAX_BOT_TEMPLATE_BYTES);
+        assert_eq!(still.bytes().await.unwrap().as_ref(), payload.as_slice());
+
+        running.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn an_invalid_or_hard_blocked_upload_writes_no_template_blob() {
+        let (_directory, running) = running().await;
+        let owner = sign_in(&running, "Owner").await;
+        let url = running.url();
+
+        let invalid = b"{not a template";
+        let invalid_digest = neha::blob::digest(invalid);
+        let refused = client()
+            .post(format!("{url}/api/bot-template/files"))
+            .bearer_auth(&owner)
+            .body(invalid.to_vec())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), ClientStatus::BAD_REQUEST);
+        let body: Value = refused.json().await.unwrap();
+        assert_eq!(body["code"], "invalid_argument");
+        assert!(
+            running
+                .server
+                .blobs
+                .get_bot_template(&invalid_digest)
+                .await
+                .unwrap()
+                .is_none(),
+            "an invalid upload leaves no blob"
+        );
+
+        let secret = "sk-live-ABCDEFGH12345678";
+        let blocked = template_bytes(
+            "Blocked Cart",
+            vec![format!("Use {secret} when calling the billing API.")],
+        );
+        let blocked_digest = neha::blob::digest(&blocked);
+        let refused = client()
+            .post(format!("{url}/api/bot-template/files"))
+            .bearer_auth(&owner)
+            .body(blocked)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), ClientStatus::BAD_REQUEST);
+        let body: Value = refused.json().await.unwrap();
+        let message = body["message"].as_str().unwrap_or_default();
+        assert!(message.contains("guidelines[0]"), "{body}");
+        assert!(
+            !message.contains(secret),
+            "the refusal never echoes the credential: {body}"
+        );
+        assert!(
+            running
+                .server
+                .blobs
+                .get_bot_template(&blocked_digest)
+                .await
+                .unwrap()
+                .is_none(),
+            "a hard-blocked upload leaves no blob"
+        );
+        let missing = client()
+            .get(format!("{url}/api/bot-template/files/{blocked_digest}"))
+            .bearer_auth(&owner)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), ClientStatus::NOT_FOUND);
+
+        // A soft warning is allowed to upload and stays part of the stored
+        // template for the reviewer to confirm.
+        let soft = template_bytes(
+            "Soft Cart",
+            vec!["Email ada@example.com for receipts.".to_owned()],
+        );
+        let soft_digest = neha::blob::digest(&soft);
+        let allowed = client()
+            .post(format!("{url}/api/bot-template/files"))
+            .bearer_auth(&owner)
+            .body(soft.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(allowed.status(), ClientStatus::OK);
+        let body: Value = allowed.json().await.unwrap();
+        assert_eq!(body["file"], soft_digest);
+        assert_eq!(
+            running
+                .server
+                .blobs
+                .get_bot_template(&soft_digest)
+                .await
+                .unwrap(),
+            Some(soft)
+        );
 
         running.shutdown().await;
     }

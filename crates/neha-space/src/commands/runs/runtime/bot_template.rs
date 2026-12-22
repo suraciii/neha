@@ -345,18 +345,24 @@ impl RedactingRuntime<'_> {
         let entries = self
             .store
             .reader()
-            .bot_memories(self.bot, true)
+            .bot_memories_where(
+                self.bot,
+                true,
+                Some(MemoryKind::Rule),
+                Some(MemoryScope::Owner),
+            )
             .await
             .map_err(|_| "the Bot's memory could not be read".to_owned())?;
-        let mut guidelines = Vec::new();
-        let mut excluded_notes = 0u32;
-        for entry in entries {
-            match (entry.kind, entry.scope) {
-                (MemoryKind::Rule, MemoryScope::Owner) => guidelines.push(entry.text),
-                (MemoryKind::Note, _) => excluded_notes = excluded_notes.saturating_add(1),
-                _ => {}
-            }
-        }
+        let guidelines: Vec<String> = entries.into_iter().map(|entry| entry.text).collect();
+        // Count the excluded Notes without reading their text; the store
+        // returns only the number.
+        let excluded_notes = self
+            .store
+            .reader()
+            .bot_memory_count(self.bot, true, MemoryKind::Note)
+            .await
+            .map_err(|_| "the Bot's memory could not be read".to_owned())?;
+        let excluded_notes = u32::try_from(excluded_notes).unwrap_or(u32::MAX);
 
         let mut skills_json = Vec::with_capacity(skills.len());
         for skill in skills {
@@ -1054,6 +1060,30 @@ mod tests {
             !text.contains("https://") && !text.contains("private.txt"),
             "inspect returns no plugin URL or File name: {text}"
         );
+        // The filtered store read never returns another kind or scope; the
+        // excluded counter comes from a text-free COUNT query.
+        let reader = harness.space.plane.store.reader();
+        let rules = reader
+            .bot_memories_where(
+                harness.bot,
+                true,
+                Some(MemoryKind::Rule),
+                Some(MemoryScope::Owner),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rules.len(), 1, "{rules:?}");
+        assert!(
+            rules
+                .iter()
+                .all(|entry| entry.kind == MemoryKind::Rule && entry.scope == MemoryScope::Owner)
+        );
+        assert_eq!(rules[0].text, "Prefer trains to flights.");
+        let notes = reader
+            .bot_memory_count(harness.bot, true, MemoryKind::Note)
+            .await
+            .unwrap();
+        assert_eq!(notes, 2);
     }
 
     #[tokio::test]
@@ -1203,6 +1233,45 @@ mod tests {
         let parsed = neha::template::parse_bot_template(&stored).unwrap();
         assert_eq!(parsed.name, "Trip Scout");
         assert_eq!(staged_json["size"], stored.len());
+    }
+
+    #[tokio::test]
+    async fn stage_validation_errors_never_echo_credentials() {
+        let harness = Harness::new().await;
+        let cards = Arc::new(Mutex::new(HashMap::new()));
+        let runtime = harness.runtime(Arc::clone(&cards));
+        let log = harness.log(Arc::clone(&cards));
+
+        let mut unknown_field = serde_json::Map::new();
+        unknown_field.insert("format".to_owned(), json!("neha-bot-template"));
+        unknown_field.insert("version".to_owned(), json!(1));
+        unknown_field.insert("name".to_owned(), json!("Trip Scout"));
+        unknown_field.insert("description".to_owned(), json!(""));
+        unknown_field.insert(HARD_BLOCK_SECRET.to_owned(), json!({"nested": true}));
+        for invalid in [
+            json!({
+                "format": HARD_BLOCK_SECRET,
+                "version": 1,
+                "name": "Trip Scout",
+                "description": "",
+            }),
+            Value::Object(unknown_field),
+        ] {
+            let refused = runtime
+                .bot_template_stage(&log, Id::new(), invalid, 0, 0)
+                .await;
+            assert_eq!(refused.status, ComputerStatus::Failed);
+            let error = refused.error.unwrap_or_default();
+            assert!(
+                !error.contains(HARD_BLOCK_SECRET),
+                "a validation error never echoes the credential: {error}"
+            );
+            assert!(error.contains("[redacted]"), "{error}");
+        }
+        assert!(
+            cards.lock().unwrap().is_empty(),
+            "no invalid template stages a Card"
+        );
     }
 
     #[tokio::test]

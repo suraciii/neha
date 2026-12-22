@@ -16,8 +16,8 @@ use neha::template::{
     BOT_TEMPLATE_FILE_SUFFIX, BOT_TEMPLATE_FORMAT, BOT_TEMPLATE_VERSION, BotTemplate,
     BotTemplatePlugin, BotTemplateReference, BotTemplateSkill, BotTemplateSkillScript,
     BotTemplateSummary, MAX_TEMPLATE_PLUGIN_REASON_CHARS, MAX_TEMPLATE_SKILL_FILE_BYTES,
-    TemplateSecretHit, TemplateSecretScan, TemplateSecretSeverity, parse_bot_template,
-    scan_template_secrets,
+    TemplateSecretHit, TemplateSecretScan, TemplateSecretSeverity, mask_template_credentials,
+    parse_bot_template, scan_template_secrets,
 };
 
 use crate::commands::responses::{
@@ -47,8 +47,17 @@ pub(super) async fn bot_template_export(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        if state.owned_bot(arguments.bot, account.id).is_none() {
+        let Some(bot) = state.owned_bot(arguments.bot, account.id) else {
             return Err(ApiError::not_found("no such Bot"));
+        };
+        // The built-in Primary Bot manages the Space and never shares itself
+        // as a template, even through the CLI `--raw` fallback.
+        if state.primary_bot(bot.owner) == Some(arguments.bot)
+            || state.manages_space(arguments.bot, account.id)
+        {
+            return Err(ApiError::forbidden(
+                "the Primary Bot cannot be shared as a template",
+            ));
         }
     }
     if arguments.raw && arguments.file.is_some() {
@@ -107,9 +116,9 @@ pub(super) async fn bot_template_preview(
                     && installed.is_none()
                     && matches!(&plugin_state, BotTemplatePluginState::Available);
                 BotTemplatePluginStatus {
-                    plugin_id: plugin.plugin_id.clone(),
-                    name: plugin.name.clone(),
-                    reason: plugin.reason.clone(),
+                    plugin_id: masked_plugin_text(&plugin.plugin_id, 120),
+                    name: masked_plugin_text(&plugin.name, 120),
+                    reason: masked_plugin_text(&plugin.reason, MAX_TEMPLATE_PLUGIN_REASON_CHARS),
                     state: plugin_state,
                     installed_plugin: installed.map(|view| view.plugin),
                     can_install,
@@ -128,6 +137,16 @@ pub(super) async fn bot_template_preview(
         hard_blocked,
     };
     read_outcome(result)
+}
+
+/// Masks credentials in one template-derived plugin string and bounds it.
+fn masked_plugin_text(text: &str, max_chars: usize) -> String {
+    let masked = mask_template_credentials(text);
+    if masked.chars().count() > max_chars {
+        masked.chars().take(max_chars).collect()
+    } else {
+        masked
+    }
 }
 
 /// Reads and validates one stored template file, answering a missing file as
@@ -224,15 +243,15 @@ async fn export_raw(
     let guidelines = context
         .store
         .reader()
-        .bot_memories(bot_id, true)
+        .bot_memories_where(
+            bot_id,
+            true,
+            Some(MemoryKind::Rule),
+            Some(MemoryScope::Owner),
+        )
         .await
         .map_err(store_error)?
         .into_iter()
-        .filter(|memory| {
-            memory.kind == MemoryKind::Rule
-                && memory.scope == MemoryScope::Owner
-                && !memory.superseded
-        })
         .map(|memory| memory.text)
         .collect::<Vec<_>>();
     let mut template_skills = Vec::with_capacity(skills.len());

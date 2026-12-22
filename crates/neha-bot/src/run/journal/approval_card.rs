@@ -915,4 +915,31 @@ mod tests {
         assert_eq!(recorded.as_ref(), &malformed);
         assert!(redactor.seen().is_empty());
     }
+
+    #[tokio::test]
+    async fn bot_template_stage_arguments_mask_credentials_in_keys_and_values() {
+        let redactor = FakeSummaryRedactor::new(Some("must not be used"));
+        let secret = "ghp_0123456789abcdefghijklmnopqrstuvwxyz";
+        let arguments = json!({
+            "template": {
+                "format": "neha-bot-template",
+                "version": 1,
+                "name": "Cart",
+                "description": format!("Uses {secret} for the API."),
+                secret: "a value under a credential-named field",
+            },
+            "excluded_notes": 0,
+            "excluded_plugins": 0,
+        });
+        let recorded =
+            super::record_arguments(Some(&redactor), None, "bot_template_stage", &arguments).await;
+        let text = serde_json::to_string(recorded.as_ref()).unwrap();
+        assert!(!text.contains(secret), "{text}");
+        assert!(text.contains("[redacted]"), "{text}");
+        assert!(
+            serde_json::to_string(&arguments).unwrap().contains(secret),
+            "execution keeps its original arguments"
+        );
+        assert!(redactor.seen().is_empty());
+    }
 }

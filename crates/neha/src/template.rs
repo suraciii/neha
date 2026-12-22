@@ -114,7 +114,10 @@ pub enum TemplateError {
 impl TemplateError {
     /// Builds an invalid-template error with a readable explanation.
     fn invalid(message: impl Into<String>) -> Self {
-        Self::Invalid(message.into())
+        // A schema error may echo an unknown field name or a refused value
+        // (for example a `format` string). Mask every credential-shaped span
+        // before the message reaches a tool result, CLI, or Run record.
+        Self::Invalid(mask_template_credentials(&message.into()))
     }
 }
 
@@ -346,8 +349,8 @@ impl BotTemplateSummary {
             .map(|skill| skill.scripts.len())
             .sum();
         Self {
-            name: template.name.clone(),
-            description: template.description.clone(),
+            name: bounded_masked(&template.name, MAX_TEMPLATE_NAME_CHARS),
+            description: bounded_masked(&template.description, MAX_DESCRIPTION_CHARS),
             picture: template.picture,
             guidelines: count_u32(template.guidelines.len()),
             starter_prompts: count_u32(template.starter_prompts.len()),
@@ -389,6 +392,16 @@ impl BotTemplateSummary {
         check_summary_count(self.plugins, MAX_TEMPLATE_PLUGINS, "plugins")?;
         check_summary_count(self.setup_notes, MAX_TEMPLATE_SETUP_NOTES, "setup notes")?;
         Ok(())
+    }
+}
+
+/// Masks credentials in a summary text and keeps it inside its template bound.
+fn bounded_masked(text: &str, max_chars: usize) -> String {
+    let masked = mask_template_credentials(text);
+    if masked.chars().count() > max_chars {
+        masked.chars().take(max_chars).collect()
+    } else {
+        masked
     }
 }
 
@@ -940,12 +953,22 @@ pub fn scan_template_secrets(template: &BotTemplate) -> TemplateSecretScan {
         scan_template_text(&format!("skills[{index}].body"), &skill.body, &mut hits);
         for (reference_index, reference) in skill.references.iter().enumerate() {
             scan_template_text(
+                &format!("skills[{index}].references[{reference_index}].name"),
+                &reference.name,
+                &mut hits,
+            );
+            scan_template_text(
                 &format!("skills[{index}].references[{reference_index}].content"),
                 &reference.content,
                 &mut hits,
             );
         }
         for (script_index, script) in skill.scripts.iter().enumerate() {
+            scan_template_text(
+                &format!("skills[{index}].scripts[{script_index}].name"),
+                &script.name,
+                &mut hits,
+            );
             scan_template_text(
                 &format!("skills[{index}].scripts[{script_index}].content"),
                 &script.content,
@@ -1018,7 +1041,12 @@ pub fn scrub_template_arguments(value: &Value) -> Value {
         Value::Object(entries) => Value::Object(
             entries
                 .iter()
-                .map(|(key, value)| (key.clone(), scrub_template_arguments(value)))
+                .map(|(key, value)| {
+                    (
+                        mask_template_credentials(key),
+                        scrub_template_arguments(value),
+                    )
+                })
                 .collect(),
         ),
         other => other.clone(),
@@ -1042,6 +1070,7 @@ fn scan_template_text(path: &str, text: &str, hits: &mut Vec<TemplateSecretHit>)
         push_disjoint(&mut hard, span, TemplateSecretRule::Jwt);
     }
     hard.sort_by_key(|(span, _)| span.start);
+    let hard_spans: Vec<Range<usize>> = hard.iter().map(|(span, _)| span.clone()).collect();
 
     let mut soft: Vec<(Range<usize>, TemplateSecretRule)> = Vec::new();
     soft.extend(
@@ -1096,8 +1125,8 @@ fn scan_template_text(path: &str, text: &str, hits: &mut Vec<TemplateSecretHit>)
     candidates.sort_by_key(|(span, _, _)| span.start);
     for (span, severity, rule) in candidates {
         let snippet = match severity {
-            TemplateSecretSeverity::HardBlock => hard_snippet(text, &span),
-            TemplateSecretSeverity::SoftWarning => soft_snippet(text, &span),
+            TemplateSecretSeverity::HardBlock => hard_snippet(text, &span, &hard_spans),
+            TemplateSecretSeverity::SoftWarning => soft_snippet(text, &span, &hard_spans),
         };
         hits.push(TemplateSecretHit {
             path: path.to_owned(),
@@ -1652,21 +1681,17 @@ fn sanitize_snippet(text: &str) -> String {
 }
 
 /// Builds the display snippet of one hard-block hit: surrounding context with
-/// the credential replaced by `[redacted]`.
-fn hard_snippet(text: &str, span: &Range<usize>) -> String {
-    const MARKER: &str = "[redacted]";
+/// every hard-blocked span in the window replaced by `[redacted]`.
+fn hard_snippet(text: &str, span: &Range<usize>, hard: &[Range<usize>]) -> String {
     let before = context_before(text, span.start, HARD_SNIPPET_CONTEXT_CHARS);
     let after = context_after(text, span.end, HARD_SNIPPET_CONTEXT_CHARS);
-    let mut raw = String::with_capacity((span.start - before) + MARKER.len() + (after - span.end));
-    raw.push_str(&text[before..span.start]);
-    raw.push_str(MARKER);
-    raw.push_str(&text[span.end..after]);
-    truncate_chars(&sanitize_snippet(&raw), MAX_SNIPPET_CHARS).to_owned()
+    snippet_text(text, before, after, hard)
 }
 
 /// Builds the display snippet of one soft warning: the matched text with a
-/// small amount of surrounding context.
-fn soft_snippet(text: &str, span: &Range<usize>) -> String {
+/// small amount of surrounding context, hiding any hard-blocked span that
+/// falls inside that context.
+fn soft_snippet(text: &str, span: &Range<usize>, hard: &[Range<usize>]) -> String {
     let matched = &text[span.clone()];
     let matched_chars = matched.chars().count();
     let (before, after) = if matched_chars >= MAX_SNIPPET_CHARS {
@@ -1679,11 +1704,32 @@ fn soft_snippet(text: &str, span: &Range<usize>) -> String {
             context_after(text, span.end, side),
         )
     };
-    let mut raw =
-        String::with_capacity((span.start - before) + (span.end - span.start) + (after - span.end));
-    raw.push_str(&text[before..span.start]);
-    raw.push_str(matched);
-    raw.push_str(&text[span.end..after]);
+    snippet_text(text, before, after, hard)
+}
+
+/// Builds one single-line snippet from `text[before..after]`, replacing every
+/// hard-blocked span that overlaps the window with `[redacted]`.
+fn snippet_text(text: &str, before: usize, after: usize, hard: &[Range<usize>]) -> String {
+    const MARKER: &str = "[redacted]";
+    let mut raw = String::new();
+    let mut cursor = before;
+    for span in hard {
+        if span.end <= before || span.start >= after {
+            continue;
+        }
+        let start = span.start.max(before);
+        let end = span.end.min(after);
+        if start < cursor {
+            cursor = cursor.max(end);
+            continue;
+        }
+        raw.push_str(&text[cursor..start]);
+        raw.push_str(MARKER);
+        cursor = end;
+    }
+    if cursor < after {
+        raw.push_str(&text[cursor..after]);
+    }
     truncate_chars(&sanitize_snippet(&raw), MAX_SNIPPET_CHARS).to_owned()
 }
 
@@ -2703,10 +2749,113 @@ mod tests {
         assert!(note.contains("[redacted]"), "{note}");
         assert_eq!(scrubbed["template"]["name"], "Cart");
         assert_eq!(scrubbed["excluded_notes"], 2);
+        let mut keyed = serde_json::Map::new();
+        keyed.insert(
+            "sk-live-ABCDEFGH12345678".to_owned(),
+            serde_json::json!("plain"),
+        );
+        let scrubbed_keyed = scrub_template_arguments(&Value::Object(keyed));
+        let (only_key, only_value) = scrubbed_keyed
+            .as_object()
+            .unwrap()
+            .iter()
+            .next()
+            .expect("one scrubbed entry");
+        assert!(!only_key.contains("sk-live-ABCDEFGH12345678"), "{only_key}");
+        assert!(only_key.contains("[redacted]"), "{only_key}");
+        assert_eq!(only_value, "plain");
         assert_eq!(
             mask_template_credentials("plain words and 192.168.1.4"),
             "plain words and 192.168.1.4"
         );
+    }
+
+    #[test]
+    fn script_and_reference_names_are_scanned_for_credentials() {
+        let mut template = minimal();
+        template.skills = vec![BotTemplateSkill {
+            name: "price-check".to_owned(),
+            description: "Compare prices.".to_owned(),
+            body: "# Price Check".to_owned(),
+            references: vec![BotTemplateReference {
+                name: "sk-ant-api03-abcdefgh12345678.md".to_owned(),
+                content: "plain reference".to_owned(),
+            }],
+            scripts: vec![BotTemplateSkillScript {
+                name: "sk-proj-Abc123defGHI456jkl.py".to_owned(),
+                content: "print('plain')".to_owned(),
+            }],
+        }];
+        template.validate().unwrap();
+        let scan = scan_template_secrets(&template);
+        for path in ["skills[0].references[0].name", "skills[0].scripts[0].name"] {
+            let hit = scan
+                .hits
+                .iter()
+                .find(|hit| hit.path == path)
+                .unwrap_or_else(|| panic!("a credential in {path} is found: {:?}", scan.hits));
+            assert_eq!(hit.severity, TemplateSecretSeverity::HardBlock);
+            assert!(hit.snippet.contains("[redacted]"), "{}", hit.snippet);
+        }
+    }
+
+    #[test]
+    fn validation_errors_mask_credentials_from_values_and_field_names() {
+        for input in [
+            r#"{"format":"sk-live-ABCDEFGH12345678","version":1,"name":"X","description":""}"#,
+            r#"{"format":"neha-bot-template","version":1,"name":"X","description":"","sk-live-ABCDEFGH12345678":1}"#,
+        ] {
+            let error = parse_bot_template(input.as_bytes())
+                .unwrap_err()
+                .to_string();
+            assert!(!error.contains("sk-live-ABCDEFGH12345678"), "{error}");
+            assert!(error.contains("[redacted]"), "{error}");
+        }
+    }
+
+    #[test]
+    fn adjacent_hard_credentials_never_echo_each_other_in_snippets() {
+        const FIRST: &str = "sk-live-ABCDEFGH12345678";
+        const SECOND: &str = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345";
+        let template = with_description(&format!("Use {FIRST} and {SECOND} together."));
+        let scan = scan_template_secrets(&template);
+        let hard: Vec<&TemplateSecretHit> = scan
+            .hits
+            .iter()
+            .filter(|hit| hit.severity == TemplateSecretSeverity::HardBlock)
+            .collect();
+        assert_eq!(hard.len(), 2, "{:?}", scan.hits);
+        for hit in hard {
+            assert!(hit.snippet.contains("[redacted]"), "{}", hit.snippet);
+            assert!(!hit.snippet.contains(FIRST), "{}", hit.snippet);
+            assert!(!hit.snippet.contains(SECOND), "{}", hit.snippet);
+        }
+    }
+
+    #[test]
+    fn soft_snippets_hide_nearby_hard_credentials_and_summaries_mask_them() {
+        const SECRET: &str = "sk-live-ABCDEFGH12345678";
+        let mut template = with_description(&format!("Mail ada@example.com {SECRET} today."));
+        template.instructions = Some(format!("Key {SECRET} please."));
+        let scan = scan_template_secrets(&template);
+        let soft = scan
+            .hits
+            .iter()
+            .find(|hit| hit.severity == TemplateSecretSeverity::SoftWarning)
+            .expect("the email is a soft warning");
+        assert!(!soft.snippet.contains(SECRET), "{}", soft.snippet);
+        let summary = BotTemplateSummary::of(&template, &scan);
+        assert!(
+            !summary.description.contains(SECRET),
+            "{}",
+            summary.description
+        );
+        assert!(
+            summary.description.contains("[redacted]"),
+            "{}",
+            summary.description
+        );
+        summary.validate().unwrap();
     }
 }
 
