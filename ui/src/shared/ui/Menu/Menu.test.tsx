@@ -376,4 +376,66 @@ describe("the menu panel", () => {
     fireEvent.keyDown(document.activeElement as Element, { key: "ArrowDown" });
     expect(activeLabel()).toBe("Delete");
   });
+
+  it("opens at the pointer, keeps the modal owner, and returns focus to its anchor", async () => {
+    const [anchor, setAnchor] = createSignal<HTMLButtonElement>();
+    const [open, setOpen] = createSignal(true);
+    const closed = vi.fn<(reason: MenuCloseReason) => void>();
+    const view = render(() => (
+      <div data-focus-owner="row-modal">
+        <button ref={setAnchor} type="button">
+          Row
+        </button>
+        <MenuPanel
+          anchor={anchor()}
+          point={{ x: 120, y: 240 }}
+          open={open()}
+          label="Row actions"
+          onClose={(reason) => {
+            closed(reason);
+            setOpen(false);
+          }}
+        >
+          <MenuItem label="Rename" />
+        </MenuPanel>
+      </div>
+    ));
+    await settle();
+    const panel = document.querySelector<HTMLElement>(".popover");
+    if (!panel) throw new Error("no menu panel");
+    // The pointer place the panel 2px below the click, while the anchor still
+    // tells a modal focus trap that the portaled menu belongs to it.
+    expect(Number.parseFloat(panel.style.top)).toBe(242);
+    expect(Number.parseFloat(panel.style.left)).toBe(120);
+    expect(panel.dataset.focusOwner).toBe("row-modal");
+
+    expect(closeShortcutLayer()).toBe(true);
+    await settle();
+    expect(closed).toHaveBeenCalledWith("escape");
+    expect(document.activeElement).toBe(view.getByText("Row"));
+  });
+
+  it("closes a pointer-opened menu when the page scrolls", async () => {
+    const [anchor, setAnchor] = createSignal<HTMLButtonElement>();
+    const closed = vi.fn<(reason: MenuCloseReason) => void>();
+    render(() => (
+      <div>
+        <button ref={setAnchor} type="button">
+          Row
+        </button>
+        <MenuPanel
+          anchor={anchor()}
+          point={{ x: 80, y: 120 }}
+          open={true}
+          label="Row actions"
+          onClose={closed}
+        >
+          <MenuItem label="Rename" />
+        </MenuPanel>
+      </div>
+    ));
+    await settle();
+    window.dispatchEvent(new Event("scroll"));
+    expect(closed).toHaveBeenCalledWith("outside");
+  });
 });

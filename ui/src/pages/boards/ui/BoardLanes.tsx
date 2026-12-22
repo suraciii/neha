@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
-import type { Bot, BotPicture, TaskView } from "@/shared/api";
+import type { Account, Bot, BotPicture, Commands, TaskView } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { botDisplayName } from "@/shared/lib/computers";
 import {
@@ -10,6 +10,7 @@ import {
   openNeeds,
   sortBoardTasks,
   type TaskFilter,
+  type TaskPermissions,
   type TaskRequestItem,
   taskExecutor,
   taskFilterActive,
@@ -19,8 +20,14 @@ import {
   tasksById,
   unknownNeeds,
 } from "@/shared/lib/domain";
-import { createNarrowViewport, useReducedMotion } from "@/shared/lib/interaction";
+import {
+  createNarrowViewport,
+  isContextMenuKey,
+  shouldYieldToNativeContextMenu,
+  useReducedMotion,
+} from "@/shared/lib/interaction";
 import Badge from "@/shared/ui/Badge";
+import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import Disclosure from "@/shared/ui/Disclosure";
 import EmptyState from "@/shared/ui/EmptyState";
@@ -29,6 +36,7 @@ import FilterChip from "@/shared/ui/FilterChip";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
+import TaskCardMenu, { type TaskMenuSource, taskMenuActionCount } from "@/widgets/task-card-menu";
 import "./BoardLanes.css";
 
 // The container a Task belongs to, as a card in the All Tasks overview names
@@ -66,6 +74,21 @@ interface BoardTaskLanesProps {
   // result returns the keyboard there, or to a control in the still-open panel.
   onFilterCleared?: () => void;
   onOpen: (task: TaskView) => void;
+  // Task-card quick actions. Every capability is optional: a caller that does
+  // not supply the Account, commands, and permission table keeps the plain
+  // cards it always had.
+  account?: Account;
+  commands?: Commands;
+  permissionsOf?: (task: TaskView) => TaskPermissions | null;
+  onEdit?: (task: TaskView) => void;
+  // Runs after a quick action wrote, so the Board or overview rereads its Tasks.
+  onTaskChanged?: (task: TaskView) => void;
+  // Show the source jump when the Task's Board or Group can be resolved.
+  // BoardView omits it because the card already sits in its Board.
+  showOpenSource?: boolean;
+  onOpenSource?: (task: TaskView) => void;
+  // Restricts the source jump per Task when only some containers are openable.
+  canOpenSource?: (task: TaskView) => boolean;
   // The Task the reader came back from. Focus lands on its card, or on the
   // list itself when the Task left the lanes.
   restoreFocus?: string | null;
@@ -376,6 +399,14 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
   const [current, setCurrent] = createSignal<BoardTaskLane | null>(null);
   const [jumpOpen, setJumpOpen] = createSignal(false);
   const [jumpAnchor, setJumpAnchor] = createSignal<HTMLButtonElement>();
+  const [menuTarget, setMenuTarget] = createSignal<{
+    task: TaskView;
+    anchor: HTMLElement;
+    point: { x: number; y: number } | null;
+    commands: Commands;
+  } | null>(null);
+  const [menuOpen, setMenuOpen] = createSignal(false);
+  const [actionError, setActionError] = createSignal<string | null>(null);
   const narrowViewport = createNarrowViewport();
   const reducedMotion = useReducedMotion();
   let root: HTMLDivElement | undefined;
@@ -709,6 +740,57 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
     return props.sourceOf?.(task) ?? null;
   }
 
+  const menuReady = () =>
+    props.account !== undefined &&
+    props.commands !== undefined &&
+    props.permissionsOf !== undefined;
+
+  function permissionsFor(task: TaskView): TaskPermissions | null {
+    if (!menuReady()) return null;
+    return props.permissionsOf?.(task) ?? null;
+  }
+
+  function sourceMenuFor(task: TaskView): TaskMenuSource | null {
+    if (props.showOpenSource !== true || props.onOpenSource === undefined) return null;
+    if (props.canOpenSource !== undefined && !props.canOpenSource(task)) return null;
+    const source = sourceFor(task);
+    if (source === null) return null;
+    return {
+      kind: source.icon === "users" ? "group" : "board",
+      onOpen: (opened) => props.onOpenSource?.(opened),
+    };
+  }
+
+  function menuActionCount(task: TaskView): number {
+    return taskMenuActionCount({
+      permissions: permissionsFor(task),
+      canOpen: true,
+      canEdit: props.onEdit !== undefined,
+      hasSource: sourceMenuFor(task) !== null,
+    });
+  }
+
+  // A menu with fewer than two actions never replaces the card's own click or
+  // the browser's native menu.
+  const menuAvailable = (task: TaskView) => menuReady() && menuActionCount(task) >= 2;
+
+  function openCardMenu(
+    task: TaskView,
+    anchor: HTMLElement,
+    point: { x: number; y: number } | null,
+  ): boolean {
+    const commands = props.commands;
+    if (!menuAvailable(task) || commands === undefined) return false;
+    setActionError(null);
+    setMenuTarget({ task, anchor, point, commands });
+    setMenuOpen(true);
+    return true;
+  }
+
+  function closeCardMenu(): void {
+    setMenuOpen(false);
+  }
+
   function clearFilters() {
     props.onFilterChange({ tags: [], assignee: null });
     props.onFilterCleared?.();
@@ -842,78 +924,117 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
   function Card(card: { task: TaskView }) {
     const dependents = () => props.dependentsByTask?.[card.task.task] ?? 0;
     return (
-      <button
-        class="board-lanes__card"
-        type="button"
-        data-task={card.task.task}
-        onClick={() => props.onOpen(card.task)}
-      >
-        <span class="board-lanes__card-copy">
-          <span class="board-lanes__card-head">
-            <span class="board-lanes__card-name">{titleOf(card.task)}</span>
-            <Show when={itemsFor(card.task).length > 0}>
-              <Badge
-                tone="accent"
-                class="board-lanes__request"
-                icon={itemsFor(card.task)[0]?.kind === "approval" ? "shield" : "message"}
-              >
-                {requestChipLabel(itemsFor(card.task))}
-              </Badge>
-            </Show>
-          </span>
-          <Show when={requestSummary(card.task)}>
-            {(summary) => <span class="board-lanes__preview">{summary()}</span>}
-          </Show>
-          <Show when={reasonFor(card.task) !== null || dependents() > 0}>
-            <span class="board-lanes__reasons">
-              <Show when={reasonFor(card.task)}>
-                {(reason) => (
-                  <Show when={!(requestCount(card.task) > 0 && reason().tone === "blocked")}>
-                    <span class={`board-lanes__why board-lanes__why--${reason().tone}`}>
-                      <Show when={reason().icon}>{(icon) => <Icon name={icon()} size="sm" />}</Show>
-                      <span>{reason().text}</span>
-                    </span>
-                  </Show>
-                )}
-              </Show>
-              <Show when={dependents() > 0}>
-                <span class="board-lanes__ahead">
-                  <Icon name="branch" size="sm" />
-                  {t("boards.task.dependents", { count: dependents() })}
-                </span>
+      <div class="board-lanes__card-row">
+        <button
+          class="board-lanes__card"
+          type="button"
+          data-task={card.task.task}
+          onClick={() => props.onOpen(card.task)}
+          onContextMenu={(event) => {
+            if (shouldYieldToNativeContextMenu(event)) return;
+            if (
+              !openCardMenu(card.task, event.currentTarget, {
+                x: event.clientX,
+                y: event.clientY,
+              })
+            ) {
+              return;
+            }
+            event.preventDefault();
+          }}
+          onKeyDown={(event) => {
+            if (!isContextMenuKey(event)) return;
+            if (!openCardMenu(card.task, event.currentTarget, null)) return;
+            event.preventDefault();
+          }}
+        >
+          <span class="board-lanes__card-copy">
+            <span class="board-lanes__card-head">
+              <span class="board-lanes__card-name">{titleOf(card.task)}</span>
+              <Show when={itemsFor(card.task).length > 0}>
+                <Badge
+                  tone="accent"
+                  class="board-lanes__request"
+                  icon={itemsFor(card.task)[0]?.kind === "approval" ? "shield" : "message"}
+                >
+                  {requestChipLabel(itemsFor(card.task))}
+                </Badge>
               </Show>
             </span>
-          </Show>
-          <Show when={props.attachmentOf?.(card.task)}>
-            {(attachment) => (
-              <span class="board-lanes__attachment">
-                <Icon name={attachment().icon} size="sm" />
-                <span>{attachment().label}</span>
+            <Show when={requestSummary(card.task)}>
+              {(summary) => <span class="board-lanes__preview">{summary()}</span>}
+            </Show>
+            <Show when={reasonFor(card.task) !== null || dependents() > 0}>
+              <span class="board-lanes__reasons">
+                <Show when={reasonFor(card.task)}>
+                  {(reason) => (
+                    <Show when={!(requestCount(card.task) > 0 && reason().tone === "blocked")}>
+                      <span class={`board-lanes__why board-lanes__why--${reason().tone}`}>
+                        <Show when={reason().icon}>
+                          {(icon) => <Icon name={icon()} size="sm" />}
+                        </Show>
+                        <span>{reason().text}</span>
+                      </span>
+                    </Show>
+                  )}
+                </Show>
+                <Show when={dependents() > 0}>
+                  <span class="board-lanes__ahead">
+                    <Icon name="branch" size="sm" />
+                    {t("boards.task.dependents", { count: dependents() })}
+                  </span>
+                </Show>
               </span>
-            )}
-          </Show>
-        </span>
-        <span class="board-lanes__card-meta">
-          <TaskPerson task={card.task} />
-          <Show
-            when={props.sourceOf !== undefined}
-            fallback={
-              <Show when={card.task.tags.length > 0}>
-                <span class="board-lanes__labels">{card.task.tags.join(" · ")}</span>
-              </Show>
-            }
-          >
-            <Show when={sourceFor(card.task)}>
-              {(source) => (
-                <span class="board-lanes__source">
-                  <Icon name={source().icon} size="sm" />
-                  <span class="board-lanes__source-name">{source().label}</span>
+            </Show>
+            <Show when={props.attachmentOf?.(card.task)}>
+              {(attachment) => (
+                <span class="board-lanes__attachment">
+                  <Icon name={attachment().icon} size="sm" />
+                  <span>{attachment().label}</span>
                 </span>
               )}
             </Show>
-          </Show>
-        </span>
-      </button>
+          </span>
+          <span class="board-lanes__card-meta">
+            <TaskPerson task={card.task} />
+            <Show
+              when={props.sourceOf !== undefined}
+              fallback={
+                <Show when={card.task.tags.length > 0}>
+                  <span class="board-lanes__labels">{card.task.tags.join(" · ")}</span>
+                </Show>
+              }
+            >
+              <Show when={sourceFor(card.task)}>
+                {(source) => (
+                  <span class="board-lanes__source">
+                    <Icon name={source().icon} size="sm" />
+                    <span class="board-lanes__source-name">{source().label}</span>
+                  </span>
+                )}
+              </Show>
+            </Show>
+          </span>
+        </button>
+        <Show when={menuAvailable(card.task)}>
+          <IconButton
+            icon="more"
+            size="sm"
+            class="board-lanes__card-more"
+            label={t("task.menu.label", { name: titleOf(card.task) })}
+            data-task-menu={card.task.task}
+            ariaHasPopup="menu"
+            ariaExpanded={menuOpen() && menuTarget()?.task.task === card.task.task}
+            onClick={(event) => {
+              if (menuOpen() && menuTarget()?.task.task === card.task.task) {
+                setMenuOpen(false);
+                return;
+              }
+              openCardMenu(card.task, event.currentTarget, null);
+            }}
+          />
+        </Show>
+      </div>
     );
   }
 
@@ -924,6 +1045,13 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
       tabindex="-1"
       aria-label={t("boards.tab.tasks")}
     >
+      <Show when={actionError()}>
+        {(said) => (
+          <Banner tone="error" class="board-lanes__banner">
+            {said()}
+          </Banner>
+        )}
+      </Show>
       <Show
         when={visible().length > 0}
         fallback={
@@ -1065,6 +1193,28 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
             )}
           </For>
         </MenuPanel>
+      </Show>
+      <Show when={menuTarget()}>
+        {(target) => (
+          <TaskCardMenu
+            open={menuOpen()}
+            anchor={target().anchor}
+            point={target().point}
+            task={target().task}
+            title={titleOf(target().task)}
+            permissions={permissionsFor(target().task)}
+            commands={target().commands}
+            source={sourceMenuFor(target().task)}
+            onClose={closeCardMenu}
+            onOpen={props.onOpen}
+            onEdit={props.onEdit}
+            onChanged={(task) => {
+              setActionError(null);
+              props.onTaskChanged?.(task);
+            }}
+            onError={(message) => setActionError(message)}
+          />
+        )}
       </Show>
     </section>
   );

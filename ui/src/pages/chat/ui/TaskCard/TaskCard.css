@@ -64,6 +64,14 @@
     text-underline-offset: 3px;
   }
 
+  /* The head keeps the Task's quiet `...` action at the far end, apart from
+     the title so a long name still ellipsises inside its own column. */
+  .task-card__more {
+    flex: none;
+    margin-inline-start: auto;
+    color: var(--ink-3);
+  }
+
   .task-card__facts {
     display: flex;
     flex-wrap: wrap;

@@ -68,6 +68,7 @@ export const BotPanel = lazy(() => import("./ui/BotPanel"));
 export { default as ChatPage } from "./ui/ChatPage";
 export { COMPUTER_PANEL_MEDIA } from "./ui/ComputerPanel";
 export { default as DeleteBotDialog } from "./ui/DeleteBotDialog";
+export { default as GroupActionDialog, type GroupAction } from "./ui/GroupActionDialog";
 export const RunDetailsView = lazy(() => import("./ui/RunDetailsView"));
 export { default as BotTemplateDrawer } from "./ui/BotTemplateDrawer";
 export {

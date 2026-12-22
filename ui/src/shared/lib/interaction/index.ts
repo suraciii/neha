@@ -1,4 +1,5 @@
 export * from "./audioPlayback";
+export * from "./contextMenu";
 export * from "./copyFeedback";
 export * from "./dataAttrs";
 export * from "./focusTrap";

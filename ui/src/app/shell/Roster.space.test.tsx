@@ -467,7 +467,9 @@ describe("retained Chat rows", () => {
     expect(
       Array.from(view.container.querySelectorAll(".roster__name")).map((name) => name.textContent),
     ).toEqual(["Scout", "Aria", "Zed", "Launch"]);
-    expect(view.container.querySelectorAll(".roster__row-more")).toHaveLength(1);
+    // Every Bot and Group row carries its quiet row action; the revoked Chat
+    // keeps none.
+    expect(view.container.querySelectorAll(".roster__row-more")).toHaveLength(2);
   });
 });
 

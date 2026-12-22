@@ -19,6 +19,7 @@ import {
   openSettingsSurface,
   record,
   renderApp,
+  rosterRow,
   setViewWidth,
   useView,
   type View,
@@ -404,6 +405,39 @@ describe("a personal Local Deployment", () => {
     );
     expect(labels).toContain("Board settings");
     expect(labels).not.toContain("Share");
+  });
+
+  it("drops Share from a Board row menu in the roster and the Boards index", async () => {
+    soloUsers();
+    space.boards = [boardFixture()];
+    const view = await openLocal();
+    await waitFor(() => expect(rosterRow(view, "Launch Board")).toBeTruthy());
+    const labels = () =>
+      [
+        ...view.baseElement.querySelectorAll<HTMLElement>(
+          '[data-board-menu-panel="board1"] [role="menuitem"]',
+        ),
+      ].map((item) => item.textContent?.trim() ?? "");
+
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, '[data-board-menu="board1"]')));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-board-menu-panel="board1"]')).toBeTruthy(),
+    );
+    expect(labels()).toEqual(["Board settings", "Mute notifications", "Archive", "Delete Board"]);
+    expect(labels()).not.toContain("Share");
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-board-menu-panel]")).toBeNull(),
+    );
+
+    await chooseWorkspace(view, "Boards");
+    await waitFor(() => expect(element(view, ".boards-page__row")).toBeTruthy());
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".boards-page__row-more")));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-board-menu-panel="board1"]')).toBeTruthy(),
+    );
+    expect(labels()).toEqual(["Board settings", "Mute notifications", "Archive", "Delete Board"]);
+    expect(labels()).not.toContain("Share");
   });
 
   it("drops Share and the access label from a Page while keeping the exports, Rename, Delete, and version", async () => {

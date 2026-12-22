@@ -288,6 +288,13 @@
       pointer-events: auto;
     }
 
+    .roster__board-item:hover .roster__row-more,
+    .roster__board-item .roster__row-more:focus-visible,
+    .roster__board-item .roster__row-more[aria-expanded="true"] {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
     /* A normal row keeps its time quiet until the reader points at it or
        reaches it from the keyboard. The revealed time reserves the `…`'s slot
        so the two never share a pixel, and the open menu hides the time
@@ -1099,6 +1106,15 @@
 
   .roster__board-item .roster__row {
     padding-inline-end: 52px;
+  }
+
+  .roster__board-item:has(> .roster__row-more) .roster__board-requests-count--row {
+    right: 40px;
+  }
+
+  .roster__board-item:has(> .roster__row-more):has(> .roster__board-requests-count--row)
+    .roster__row {
+    padding-inline-end: 80px;
   }
 
   .roster__board-requests {

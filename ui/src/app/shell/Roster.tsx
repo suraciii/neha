@@ -10,6 +10,8 @@ import {
   untrack,
 } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
+import { type BoardMenuAction, boardMenuItems } from "@/pages/boards";
+import type { GroupAction } from "@/pages/chat";
 import type {
   Account,
   AttentionEntry,
@@ -40,6 +42,7 @@ import {
 } from "@/shared/lib/domain";
 import { failureCodeOf, failureKey } from "@/shared/lib/errors";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
+import { isContextMenuKey, shouldYieldToNativeContextMenu } from "@/shared/lib/interaction";
 import { botModelReadiness } from "@/shared/lib/models";
 import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
@@ -47,7 +50,7 @@ import EmptyState from "@/shared/ui/EmptyState";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import { type MenuCloseReason, MenuItem, MenuPanel, MenuSeparator } from "@/shared/ui/Menu";
-import Popover from "@/shared/ui/Popover";
+import Popover, { type PopoverPoint } from "@/shared/ui/Popover";
 import type { ConsoleLinks } from "./consoleLinks";
 import { GroupRow, NewGroupSheet } from "./Groups";
 import HostedSpaceChip from "./HostedSpaceChip";
@@ -69,6 +72,17 @@ const LONG_PRESS_MOVE_PX = 10;
 // pointer can cross the gap into it.
 const PEEK_DELAY_MS = 260;
 const PEEK_HIDE_MS = 110;
+
+type RowMenuKind = "bot" | "group" | "board";
+
+interface RowMenuState {
+  kind: RowMenuKind;
+  id: string;
+  anchor: HTMLElement;
+  // A context-menu press places the panel at the pointer; every other trigger
+  // keeps the panel beside its anchor.
+  point: PopoverPoint | null;
+}
 
 interface RosterProps {
   account: Account;
@@ -190,6 +204,9 @@ interface RosterProps {
   ) => Promise<string | null>;
   // Opens the one Group's settings sheet: its name and description.
   onGroupSettings?: (group: Group) => void;
+  // Asks the shell to confirm leaving or deleting this Group. The action never
+  // switches the conversation on screen by itself.
+  onGroupAction?: (group: Group, action: GroupAction) => void;
   // Opens the Chat a Bot names when this page has not read it yet.
   onStart: (bot: Bot) => void;
   // Reads the Computers the roster's forms describe, before they offer them.
@@ -204,6 +221,14 @@ interface RosterProps {
   onPlugins: () => void;
   onBoards?: () => void;
   onBoard?: (board: BoardView) => void;
+  // Board row actions open the shell's sheets and confirmations, so a Board
+  // that is not on screen still shares, archives, restores, or deletes in
+  // place.
+  onBoardSettings?: (board: BoardView, tab: "settings" | "share") => void;
+  onBoardInfo?: (board: BoardView) => void;
+  onBoardArchive?: (board: BoardView) => void;
+  onBoardRestore?: (board: BoardView) => Promise<string | null>;
+  onBoardDelete?: (board: BoardView) => void;
   onBoardRequests?: (board?: BoardView) => void;
   // Opens the Space-wide waiting sheet from the compact bar above the list.
   onOpenAttention?: () => void;
@@ -322,12 +347,32 @@ export default function Roster(props: RosterProps) {
   // any of them owns the keyboard. The count lets one menu close without
   // clearing a menu another one still has open.
   const [residentMenuCount, setResidentMenuCount] = createSignal(0);
-  const [botMenu, setBotMenu] = createSignal<string | null>(null);
-  const [botMenuAnchor, setBotMenuAnchor] = createSignal<HTMLElement | undefined>(undefined);
-  // One Group's row menu at a time, anchored to the many-dot trigger beside it.
-  const [groupMenu, setGroupMenu] = createSignal<string | null>(null);
-  const [groupMenuAnchor, setGroupMenuAnchor] = createSignal<HTMLElement | undefined>(undefined);
-  const [botMuteError, setBotMuteError] = createSignal(false);
+  // One row menu at a time across Bots, Groups, and Boards, so opening one
+  // always puts the previous one away.
+  const [rowMenu, setRowMenu] = createSignal<RowMenuState | null>(null);
+  // A refusal shown inside the open menu, such as a notification change the
+  // Space refused or a failed Board restore.
+  const [rowMenuError, setRowMenuError] = createSignal<string | null>(null);
+  // The Board row menu's Restore write keeps that Board's item unavailable
+  // until it settles, like the notification toggle. It is tracked by Board so
+  // closing and reopening the menu cannot start a second archive write.
+  const [restoringBoard, setRestoringBoard] = createSignal<string | null>(null);
+  // The Board row menu's single panel keeps its data hooks in step when the
+  // reader opens another Board's menu without closing the first.
+  let boardMenuPanel: HTMLDivElement | undefined;
+  createEffect(
+    () => rowMenu(),
+    (menu) => {
+      if (boardMenuPanel === undefined) return;
+      if (menu?.kind === "board") {
+        boardMenuPanel.dataset.boardMenu = menu.id;
+        boardMenuPanel.dataset.boardMenuPanel = menu.id;
+      } else {
+        delete boardMenuPanel.dataset.boardMenu;
+        delete boardMenuPanel.dataset.boardMenuPanel;
+      }
+    },
+  );
 
   function noteResidentMenu(open: boolean) {
     setResidentMenuCount((count) => Math.max(0, count + (open ? 1 : -1)));
@@ -348,7 +393,6 @@ export default function Roster(props: RosterProps) {
       if (!archived) setShowArchivedBoards(false);
     },
   );
-  let botMenuTrigger: HTMLElement | undefined;
   let pendingLongPress: { row: HTMLElement; cancel: () => void } | null = null;
   let longPressTrigger: HTMLElement | null = null;
   let longPressMouseDown: HTMLElement | null = null;
@@ -582,7 +626,7 @@ export default function Roster(props: RosterProps) {
   function openPeek(row: HTMLButtonElement) {
     if (props.mobile || peek() === row || !row.isConnected) return;
     // Another surface owns the keyboard or the screen; the preview waits.
-    if (botMenu() !== null || residentMenuCount() > 0) return;
+    if (rowMenu() !== null || residentMenuCount() > 0) return;
     const box = row.getBoundingClientRect();
     if (box.top < 0 || box.bottom > window.innerHeight) return;
     clearPeekTimers();
@@ -657,53 +701,231 @@ export default function Roster(props: RosterProps) {
     else props.onChat(chat, waiting);
   }
 
-  function openBotMenu(bot: Bot, row: HTMLElement) {
-    closePeek();
-    botMenuTrigger = row;
-    setBotMenuAnchor(row);
-    setBotMuteError(false);
-    setBotMenu(bot.id);
+  function rowMenuFor(kind: RowMenuKind, id: string) {
+    const menu = rowMenu();
+    return menu?.kind === kind && menu.id === id ? menu : null;
   }
 
-  function closeBotMenu(returnFocus = true) {
-    const id = botMenu();
-    setBotMenu(null);
-    setBotMenuAnchor(undefined);
-    if (id !== null && returnFocus) {
-      const trigger = botMenuTrigger;
-      botMenuTrigger = undefined;
-      focusQuiet(trigger ?? list?.querySelector<HTMLElement>(`[data-bot-row="${id}"]`));
-    } else if (id !== null) {
-      botMenuTrigger = undefined;
-    }
+  // Opening any row menu closes the preview and clears the refusal an earlier
+  // menu showed.
+  function openRowMenu(
+    kind: RowMenuKind,
+    id: string,
+    anchor: HTMLElement,
+    point: PopoverPoint | null,
+  ) {
+    closePeek();
+    setRowMenuError(null);
+    setRowMenu({ kind, id, anchor, point });
+  }
+
+  function closeRowMenu(returnFocus = true) {
+    const menu = rowMenu();
+    setRowMenu(null);
+    setRowMenuError(null);
+    if (menu === null || !returnFocus) return;
+    const fallback =
+      menu.kind === "bot"
+        ? `[data-bot-row="${menu.id}"]`
+        : menu.kind === "group"
+          ? `[data-group-row="${menu.id}"]`
+          : `[data-board-row="${menu.id}"]`;
+    focusQuiet(menu.anchor.isConnected ? menu.anchor : list?.querySelector<HTMLElement>(fallback));
   }
 
   // The menu panel closes itself on Escape, an outside press, or Tab; a
   // chosen item waits for its own action to close the menu, so a refused
-  // Mute keeps its explanation on screen.
-  function onBotMenuClose(reason: MenuCloseReason) {
+  // Mute or Restore keeps its explanation on screen.
+  function onRowMenuClose(reason: MenuCloseReason) {
     if (reason === "select") return;
-    closeBotMenu(reason === "escape");
+    closeRowMenu(reason === "escape");
   }
 
-  function openGroupMenu(group: Group, trigger: HTMLElement) {
-    closePeek();
-    setGroupMenuAnchor(trigger);
-    setGroupMenu(group.id);
-  }
-
-  function closeGroupMenu() {
-    setGroupMenu(null);
-    setGroupMenuAnchor(undefined);
+  // One row's pointer and keyboard triggers: a plain click activates the row,
+  // a right-click or the keyboard menu key opens its menu, and a touch long
+  // press opens the same menu without a following click switching the screen.
+  function rowPressHandlers(kind: RowMenuKind, id: () => string, activate: () => void) {
+    let longPress: ReturnType<typeof setTimeout> | undefined;
+    let pressPoint: { x: number; y: number } | null = null;
+    let pressPointer: number | null = null;
+    function cancel() {
+      if (longPress !== undefined) clearTimeout(longPress);
+      longPress = undefined;
+      pressPoint = null;
+      pressPointer = null;
+      if (pendingLongPress?.cancel === cancel) pendingLongPress = null;
+    }
+    function startLongPress(event: PointerEvent & { currentTarget: HTMLButtonElement }) {
+      if (event.pointerType !== "touch" && event.pointerType !== "pen") return;
+      if (event.isPrimary === false) {
+        cancel();
+        return;
+      }
+      cancel();
+      const row = event.currentTarget;
+      pressPointer = event.pointerId;
+      pressPoint = { x: event.clientX, y: event.clientY };
+      pendingLongPress = { row, cancel };
+      longPress = setTimeout(() => {
+        longPress = undefined;
+        pressPoint = null;
+        pressPointer = null;
+        if (pendingLongPress?.cancel === cancel) pendingLongPress = null;
+        longPressTrigger = row;
+        longPressMouseDown = row;
+        openRowMenu(kind, id(), row, null);
+      }, LONG_PRESS_MS);
+    }
+    function moveLongPress(event: PointerEvent) {
+      if (pressPoint === null) return;
+      if (
+        event.pointerId !== pressPointer ||
+        Math.hypot(event.clientX - pressPoint.x, event.clientY - pressPoint.y) > LONG_PRESS_MOVE_PX
+      ) {
+        cancel();
+      }
+    }
+    return {
+      cancel,
+      handlers: {
+        onClick: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
+          if (longPressTrigger === event.currentTarget) {
+            longPressTrigger = null;
+            longPressMouseDown = null;
+            event.preventDefault();
+            event.stopPropagation();
+            return;
+          }
+          activate();
+        },
+        onMouseDown: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
+          if (longPressMouseDown !== event.currentTarget) return;
+          longPressMouseDown = null;
+          event.preventDefault();
+          event.stopPropagation();
+        },
+        onPointerDown: (event: PointerEvent & { currentTarget: HTMLButtonElement }) => {
+          if (longPressTrigger === event.currentTarget) {
+            longPressTrigger = null;
+            longPressMouseDown = null;
+          }
+          startLongPress(event);
+        },
+        onPointerMove: (event: PointerEvent) => moveLongPress(event),
+        onPointerUp: cancel,
+        onPointerCancel: cancel,
+        onPointerLeave: cancel,
+        onContextMenu: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
+          if (shouldYieldToNativeContextMenu(event)) return;
+          event.preventDefault();
+          openRowMenu(kind, id(), event.currentTarget, {
+            x: event.clientX,
+            y: event.clientY,
+          });
+        },
+        onKeyDown: (event: KeyboardEvent & { currentTarget: HTMLButtonElement }) => {
+          if (!isContextMenuKey(event)) return;
+          event.preventDefault();
+          openRowMenu(kind, id(), event.currentTarget, null);
+        },
+      },
+    };
   }
 
   async function toggleBotMute(bot: Bot) {
     const scope: NotificationScope = { kind: "bot", bot: bot.id };
     if (props.notificationBusy(scope)) return;
-    setBotMuteError(false);
+    setRowMenuError(null);
     const saved = await props.onNotificationMute(scope, !props.notificationMuted(scope));
-    if (saved) closeBotMenu();
-    else setBotMuteError(true);
+    if (rowMenu()?.kind !== "bot" || rowMenu()?.id !== bot.id) return;
+    if (saved) closeRowMenu();
+    else setRowMenuError(t("notify.error"));
+  }
+
+  async function toggleGroupMute(group: Group) {
+    const scope: NotificationScope = { kind: "group", group: group.id };
+    if (props.notificationBusy(scope)) return;
+    setRowMenuError(null);
+    const saved = await props.onNotificationMute(scope, !props.notificationMuted(scope));
+    if (rowMenu()?.kind !== "group" || rowMenu()?.id !== group.id) return;
+    if (saved) closeRowMenu();
+    else setRowMenuError(t("notify.error"));
+  }
+
+  async function toggleBoardMute(board: BoardView) {
+    const scope: NotificationScope = { kind: "board", board: board.board };
+    if (props.notificationBusy(scope)) return;
+    setRowMenuError(null);
+    const saved = await props.onNotificationMute(scope, !props.notificationMuted(scope));
+    if (rowMenu()?.kind !== "board" || rowMenu()?.id !== board.board) return;
+    if (saved) closeRowMenu();
+    else setRowMenuError(t("notify.error"));
+  }
+
+  async function restoreBoardFromMenu(board: BoardView) {
+    if (props.onBoardRestore === undefined || restoringBoard() !== null) return;
+    setRowMenuError(null);
+    setRestoringBoard(board.board);
+    let refused: string | null;
+    try {
+      refused = await props.onBoardRestore(board);
+    } finally {
+      setRestoringBoard((current) => (current === board.board ? null : current));
+    }
+    if (rowMenu()?.kind !== "board" || rowMenu()?.id !== board.board) return;
+    if (refused === null) closeRowMenu();
+    else setRowMenuError(refused);
+  }
+
+  // The open Board row menu resolves its Board from the current lists, so an
+  // archived or renamed Board shows its latest state.
+  const boardMenuBoard = () => {
+    const menu = rowMenu();
+    if (menu?.kind !== "board") return null;
+    return (
+      [...(props.boards ?? []), ...(props.archivedBoards ?? [])].find(
+        (known) => known.board === menu.id,
+      ) ?? null
+    );
+  };
+  // A Board removed by another client while its row menu is open closes the
+  // menu instead of leaving a dead anchor and a stranded `rowMenu`.
+  createEffect(
+    () => rowMenu()?.kind === "board" && boardMenuBoard() === null,
+    (orphaned) => {
+      if (orphaned) closeRowMenu(false);
+    },
+  );
+
+  function runBoardMenuAction(board: BoardView, action: BoardMenuAction) {
+    switch (action) {
+      case "share":
+        closeRowMenu();
+        props.onBoardSettings?.(board, "share");
+        return;
+      case "settings":
+        closeRowMenu();
+        props.onBoardSettings?.(board, "settings");
+        return;
+      case "info":
+        closeRowMenu();
+        props.onBoardInfo?.(board);
+        return;
+      case "mute":
+        void toggleBoardMute(board);
+        return;
+      case "archive":
+        closeRowMenu();
+        props.onBoardArchive?.(board);
+        return;
+      case "restore":
+        void restoreBoardFromMenu(board);
+        return;
+      case "delete":
+        closeRowMenu();
+        props.onBoardDelete?.(board);
+        return;
+    }
   }
 
   function nameBot() {
@@ -749,7 +971,7 @@ export default function Roster(props: RosterProps) {
   createEffect(
     () => props.activeChat?.id ?? props.activeGroup?.id ?? null,
     () => {
-      setBotMuteError(false);
+      setRowMenuError(null);
     },
   );
 
@@ -997,50 +1219,12 @@ export default function Roster(props: RosterProps) {
                     chatSurfaceActive() && chat() !== null && props.activeChat?.id === chat()?.id;
                   const preview = () => previewOf(bot, chat());
                   const time = () => timeOf(chat());
-                  let longPress: ReturnType<typeof setTimeout> | undefined;
-                  let pressPoint: { x: number; y: number } | null = null;
-                  let pressPointer: number | null = null;
-                  function cancelLongPress() {
-                    if (longPress !== undefined) clearTimeout(longPress);
-                    longPress = undefined;
-                    pressPoint = null;
-                    pressPointer = null;
-                    if (pendingLongPress?.cancel === cancelLongPress) pendingLongPress = null;
-                  }
-                  function startLongPress(
-                    event: PointerEvent & { currentTarget: HTMLButtonElement },
-                  ) {
-                    if (event.pointerType !== "touch" && event.pointerType !== "pen") return;
-                    if (event.isPrimary === false) {
-                      cancelLongPress();
-                      return;
-                    }
-                    cancelLongPress();
-                    const row = event.currentTarget;
-                    pressPointer = event.pointerId;
-                    pressPoint = { x: event.clientX, y: event.clientY };
-                    pendingLongPress = { row, cancel: cancelLongPress };
-                    longPress = setTimeout(() => {
-                      longPress = undefined;
-                      pressPoint = null;
-                      pressPointer = null;
-                      if (pendingLongPress?.cancel === cancelLongPress) pendingLongPress = null;
-                      longPressTrigger = row;
-                      longPressMouseDown = row;
-                      openBotMenu(bot, row);
-                    }, LONG_PRESS_MS);
-                  }
-                  function moveLongPress(event: PointerEvent) {
-                    if (pressPoint === null) return;
-                    if (
-                      event.pointerId !== pressPointer ||
-                      Math.hypot(event.clientX - pressPoint.x, event.clientY - pressPoint.y) >
-                        LONG_PRESS_MOVE_PX
-                    ) {
-                      cancelLongPress();
-                    }
-                  }
-                  onCleanup(cancelLongPress);
+                  const press = rowPressHandlers(
+                    "bot",
+                    () => bot.id,
+                    () => open(bot, chat(), entry()),
+                  );
+                  onCleanup(press.cancel);
                   const isPrimary = () => bot.primary === true && bot.owner === props.account.id;
                   let primaryRow: HTMLButtonElement | undefined;
                   const peeked = () => isPrimary() && peek() === primaryRow;
@@ -1103,37 +1287,14 @@ export default function Roster(props: RosterProps) {
                         aria-current={active() ? "page" : undefined}
                         aria-keyshortcuts="ContextMenu Shift+F10"
                         data-bot-row={bot.id}
-                        onClick={(event) => {
-                          if (longPressTrigger === event.currentTarget) {
-                            longPressTrigger = null;
-                            longPressMouseDown = null;
-                            event.preventDefault();
-                            event.stopPropagation();
-                            return;
-                          }
-                          open(bot, chat(), entry());
-                        }}
-                        onMouseDown={(event) => {
-                          if (longPressMouseDown !== event.currentTarget) return;
-                          longPressMouseDown = null;
-                          event.preventDefault();
-                          event.stopPropagation();
-                        }}
-                        onPointerDown={(event) => {
-                          if (longPressTrigger === event.currentTarget) {
-                            longPressTrigger = null;
-                            longPressMouseDown = null;
-                          }
-                          startLongPress(event);
-                        }}
-                        onPointerMove={moveLongPress}
-                        onPointerUp={cancelLongPress}
-                        onPointerCancel={cancelLongPress}
-                        onPointerLeave={cancelLongPress}
-                        onContextMenu={(event) => {
-                          event.preventDefault();
-                          openBotMenu(bot, event.currentTarget);
-                        }}
+                        onClick={press.handlers.onClick}
+                        onMouseDown={press.handlers.onMouseDown}
+                        onPointerDown={press.handlers.onPointerDown}
+                        onPointerMove={press.handlers.onPointerMove}
+                        onPointerUp={press.handlers.onPointerUp}
+                        onPointerCancel={press.handlers.onPointerCancel}
+                        onPointerLeave={press.handlers.onPointerLeave}
+                        onContextMenu={press.handlers.onContextMenu}
                         onKeyDown={(event) => {
                           // The preview is portaled to the end of the body, so
                           // Tab from the row steps into it instead of skipping
@@ -1152,13 +1313,7 @@ export default function Roster(props: RosterProps) {
                               return;
                             }
                           }
-                          if (
-                            event.key !== "ContextMenu" &&
-                            !(event.shiftKey && event.key === "F10")
-                          )
-                            return;
-                          event.preventDefault();
-                          openBotMenu(bot, event.currentTarget);
+                          press.handlers.onKeyDown(event);
                         }}
                       >
                         <span class="roster__avatar">
@@ -1293,10 +1448,10 @@ export default function Roster(props: RosterProps) {
                             class="roster__row-more roster__peek-more"
                             data-bot-menu={bot.id}
                             ariaHasPopup="menu"
-                            ariaExpanded={botMenu() === bot.id}
+                            ariaExpanded={rowMenuFor("bot", bot.id) !== null}
                             onClick={() => {
                               const row = primaryRow;
-                              if (row) openBotMenu(bot, row);
+                              if (row) openRowMenu("bot", bot.id, row, null);
                             }}
                           />
                         </div>
@@ -1309,20 +1464,21 @@ export default function Roster(props: RosterProps) {
                           class={`roster__row-more${props.mobile ? " roster__row-more--always" : ""}`}
                           data-bot-menu={bot.id}
                           ariaHasPopup="menu"
-                          ariaExpanded={botMenu() === bot.id}
+                          ariaExpanded={rowMenuFor("bot", bot.id) !== null}
                           onClick={(event) => {
-                            if (botMenu() === bot.id) {
-                              closeBotMenu();
+                            if (rowMenuFor("bot", bot.id) !== null) {
+                              closeRowMenu();
                               return;
                             }
-                            openBotMenu(bot, event.currentTarget);
+                            openRowMenu("bot", bot.id, event.currentTarget, null);
                           }}
                         />
                       </Show>
                       <MenuPanel
-                        anchor={botMenuAnchor()}
-                        open={botMenu() === bot.id}
-                        onClose={onBotMenuClose}
+                        anchor={rowMenuFor("bot", bot.id)?.anchor}
+                        point={rowMenuFor("bot", bot.id)?.point ?? null}
+                        open={rowMenuFor("bot", bot.id) !== null}
+                        onClose={onRowMenuClose}
                         retainFocusOnSelect
                         align="start"
                         minWidth={200}
@@ -1348,7 +1504,7 @@ export default function Roster(props: RosterProps) {
                             { name: bot.name },
                           )}
                           onSelect={() => {
-                            closeBotMenu();
+                            closeRowMenu();
                             props.onDetails(bot);
                           }}
                         />
@@ -1366,9 +1522,9 @@ export default function Roster(props: RosterProps) {
                             void toggleBotMute(bot);
                           }}
                         />
-                        <Show when={botMuteError()}>
+                        <Show when={rowMenuError()}>
                           <p class="field__error" role="alert">
-                            {t("notify.error")}
+                            {rowMenuError()}
                           </p>
                         </Show>
                         <Show when={bot.owner === props.account.id && bot.primary !== true}>
@@ -1379,7 +1535,7 @@ export default function Roster(props: RosterProps) {
                             label={t("roster.menu.delete", { name: bot.name })}
                             data-delete-action={bot.id}
                             onSelect={() => {
-                              closeBotMenu();
+                              closeRowMenu();
                               props.onDelete(bot);
                             }}
                           />
@@ -1425,29 +1581,35 @@ export default function Roster(props: RosterProps) {
                 <h2 class="roster__group-heading">{t("roster.groups")}</h2>
               </Show>
               <For each={props.groups ?? []}>
-                {(group) => (
-                  <div class="roster__item" data-group-item={group.id}>
-                    <GroupRow
-                      group={group}
-                      collapsed={props.collapsed}
-                      account={props.account}
-                      soloLocal={props.soloLocal}
-                      bots={props.bots}
-                      users={props.users ?? []}
-                      active={chatSurfaceActive() && props.activeGroup?.id === group.id}
-                      status={props.groupStatuses?.[group.id] ?? "idle"}
-                      progress={props.groupProgress?.[group.id]}
-                      preview={props.previews[group.id]}
-                      unread={props.unread[group.id] === true}
-                      waitingOn={props.groupWaitingOn?.(group)}
-                      onOpen={() =>
-                        props.onGroup?.(
-                          group,
-                          props.attention.find((entry) => entry.conversation?.id === group.id),
-                        )
-                      }
-                    />
-                    <Show when={props.onGroupSettings && canManageGroup(group, props.account)}>
+                {(group) => {
+                  const entry = () =>
+                    props.attention.find((known) => known.conversation?.id === group.id);
+                  const press = rowPressHandlers(
+                    "group",
+                    () => group.id,
+                    () => props.onGroup?.(group, entry()),
+                  );
+                  onCleanup(press.cancel);
+                  const menu = () => rowMenuFor("group", group.id);
+                  const scope = (): NotificationScope => ({ kind: "group", group: group.id });
+                  return (
+                    <div class="roster__item" data-group-item={group.id}>
+                      <GroupRow
+                        group={group}
+                        collapsed={props.collapsed}
+                        account={props.account}
+                        soloLocal={props.soloLocal}
+                        bots={props.bots}
+                        users={props.users ?? []}
+                        active={chatSurfaceActive() && props.activeGroup?.id === group.id}
+                        status={props.groupStatuses?.[group.id] ?? "idle"}
+                        progress={props.groupProgress?.[group.id]}
+                        preview={props.previews[group.id]}
+                        unread={props.unread[group.id] === true}
+                        waitingOn={props.groupWaitingOn?.(group)}
+                        onOpen={() => props.onGroup?.(group, entry())}
+                        triggers={press.handlers}
+                      />
                       <IconButton
                         icon="more"
                         label={t("group.more", { name: group.name })}
@@ -1455,34 +1617,90 @@ export default function Roster(props: RosterProps) {
                         class={`roster__row-more${props.mobile ? " roster__row-more--always" : ""}`}
                         data-group-menu={group.id}
                         ariaHasPopup="menu"
-                        ariaExpanded={groupMenu() === group.id}
+                        ariaExpanded={menu() !== null}
                         onClick={(event) => {
-                          if (groupMenu() === group.id) {
-                            closeGroupMenu();
+                          if (menu() !== null) {
+                            closeRowMenu();
                             return;
                           }
-                          openGroupMenu(group, event.currentTarget);
+                          openRowMenu("group", group.id, event.currentTarget, null);
                         }}
                       />
-                    </Show>
-                    <MenuPanel
-                      anchor={groupMenuAnchor()}
-                      open={groupMenu() === group.id}
-                      onClose={() => closeGroupMenu()}
-                      align="start"
-                      minWidth={200}
-                      maxWidth={248}
-                      label={t("group.more", { name: group.name })}
-                    >
-                      <MenuItem
-                        icon="gear"
-                        label={t("group.settings.open")}
-                        data-group-settings={group.id}
-                        onSelect={() => props.onGroupSettings?.(group)}
-                      />
-                    </MenuPanel>
-                  </div>
-                )}
+                      <MenuPanel
+                        anchor={menu()?.anchor}
+                        point={menu()?.point ?? null}
+                        open={menu() !== null}
+                        onClose={onRowMenuClose}
+                        retainFocusOnSelect
+                        align="start"
+                        minWidth={200}
+                        maxWidth={248}
+                        label={t("group.more", { name: group.name })}
+                        panelRef={(element) => {
+                          element.dataset.groupMenu = group.id;
+                          element.dataset.groupMenuPanel = group.id;
+                        }}
+                      >
+                        <Show when={canManageGroup(group, props.account)}>
+                          <MenuItem
+                            icon="gear"
+                            label={t("group.settings.open")}
+                            data-group-settings={group.id}
+                            onSelect={() => {
+                              closeRowMenu();
+                              props.onGroupSettings?.(group);
+                            }}
+                          />
+                        </Show>
+                        <MenuItem
+                          icon="bell"
+                          label={
+                            props.notificationMuted(scope())
+                              ? t("notify.group.unmute", { name: group.name })
+                              : t("notify.group.mute", { name: group.name })
+                          }
+                          data-group-mute={group.id}
+                          ariaDisabled={props.notificationBusy(scope())}
+                          onSelect={() => void toggleGroupMute(group)}
+                        />
+                        <Show when={rowMenuError()}>
+                          <p class="field__error" role="alert">
+                            {rowMenuError()}
+                          </p>
+                        </Show>
+                        <Show
+                          when={group.owner === props.account.id || group.everyone === undefined}
+                        >
+                          <MenuSeparator />
+                          <Show when={group.owner === props.account.id}>
+                            <MenuItem
+                              icon="trash"
+                              danger
+                              label={t("group.delete.action")}
+                              data-group-delete={group.id}
+                              onSelect={() => {
+                                closeRowMenu();
+                                props.onGroupAction?.(group, "delete");
+                              }}
+                            />
+                          </Show>
+                          <Show when={group.owner !== props.account.id}>
+                            <MenuItem
+                              icon="arrow-right"
+                              danger
+                              label={t("group.leave.action")}
+                              data-group-leave={group.id}
+                              onSelect={() => {
+                                closeRowMenu();
+                                props.onGroupAction?.(group, "leave");
+                              }}
+                            />
+                          </Show>
+                        </Show>
+                      </MenuPanel>
+                    </div>
+                  );
+                }}
               </For>
             </Show>
             <RosterBoardsSection
@@ -1496,10 +1714,73 @@ export default function Roster(props: RosterProps) {
               onBoardRequests={props.onBoardRequests}
               showArchived={showArchivedBoards()}
               onShowArchived={setShowArchivedBoards}
+              mobile={props.mobile}
+              onOpenMenu={(board, anchor, point) =>
+                openRowMenu("board", board.board, anchor, point)
+              }
+              onCloseMenu={() => closeRowMenu()}
+              menuOpen={(board) => rowMenuFor("board", board.board) !== null}
             />
           </div>
         </div>
       </nav>
+
+      <MenuPanel
+        anchor={rowMenu()?.kind === "board" ? rowMenu()?.anchor : undefined}
+        point={rowMenu()?.kind === "board" ? (rowMenu()?.point ?? null) : null}
+        open={rowMenu()?.kind === "board" && boardMenuBoard() !== null}
+        onClose={onRowMenuClose}
+        retainFocusOnSelect
+        align="start"
+        minWidth={200}
+        maxWidth={248}
+        label={t("boards.more", { name: boardMenuBoard()?.name ?? "" })}
+        panelRef={(element) => {
+          boardMenuPanel = element;
+          const menu = rowMenu();
+          if (menu?.kind === "board") {
+            element.dataset.boardMenu = menu.id;
+            element.dataset.boardMenuPanel = menu.id;
+          }
+        }}
+      >
+        <Show when={boardMenuBoard()}>
+          {(board) => (
+            <For
+              keyed={false}
+              each={boardMenuItems({
+                board: board(),
+                account: props.account,
+                soloLocal: props.soloLocal,
+                muted: props.notificationMuted({ kind: "board", board: board().board }),
+                muteBusy: props.notificationBusy({ kind: "board", board: board().board }),
+                actionBusy: restoringBoard() === board().board,
+              })}
+            >
+              {(item) => (
+                <>
+                  <Show when={item().separatorBefore}>
+                    <MenuSeparator />
+                  </Show>
+                  <MenuItem
+                    icon={item().icon}
+                    label={item().label}
+                    danger={item().danger}
+                    ariaDisabled={item().disabled}
+                    data-board-action={item().action}
+                    onSelect={() => runBoardMenuAction(board(), item().action)}
+                  />
+                </>
+              )}
+            </For>
+          )}
+        </Show>
+        <Show when={rowMenuError()}>
+          <p class="field__error" role="alert">
+            {rowMenuError()}
+          </p>
+        </Show>
+      </MenuPanel>
 
       <footer class="roster__foot">
         <RosterAccountMenu

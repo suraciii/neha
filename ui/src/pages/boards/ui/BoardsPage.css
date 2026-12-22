@@ -61,6 +61,44 @@
     background: var(--ink-hover-soft);
   }
 
+  /* The Board row's quiet action sits beside the row, revealed on hover or
+     keyboard focus on a wide screen and kept visible on a phone. */
+  .boards-page__row-item {
+    position: relative;
+  }
+
+  .boards-page__row-item .boards-page__row {
+    padding-inline-end: 48px;
+  }
+
+  .boards-page__row-more {
+    position: absolute;
+    top: 50%;
+    right: 8px;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(-50%);
+    transition:
+      opacity var(--dur-fast) var(--ease-soft),
+      background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  @media (width > 900px) {
+    .boards-page__row-item:hover .boards-page__row-more,
+    .boards-page__row-item .boards-page__row-more:focus-visible,
+    .boards-page__row-item .boards-page__row-more[aria-expanded="true"] {
+      opacity: 1;
+      pointer-events: auto;
+    }
+  }
+
+  @media (max-width: 900px) {
+    .boards-page__row-more {
+      opacity: 1;
+      pointer-events: auto;
+    }
+  }
+
   .boards-page__row-head {
     display: flex;
     align-items: center;

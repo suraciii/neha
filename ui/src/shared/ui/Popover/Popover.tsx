@@ -6,6 +6,13 @@ import "./Popover.css";
 
 export interface PopoverProps {
   anchor?: HTMLElement;
+  /**
+   * A pointer landing position for a context menu. It positions the panel the
+   * way a zero-size rect at the pointer would; `anchor` still owns focus, the
+   * modal's `data-focus-owner`, and keyboard return. While a pointer position
+   * places the panel, scrolling closes it instead of letting it drift away.
+   */
+  point?: PopoverPoint | null;
   open: boolean;
   onClose: (reason?: "escape" | "outside") => void;
   align?: "start" | "end";
@@ -32,6 +39,11 @@ export interface PopoverProps {
   [key: `data-${string}`]: string | boolean | undefined;
 }
 
+export interface PopoverPoint {
+  x: number;
+  y: number;
+}
+
 // One portaled surface under an anchor. It opens below the anchor with a 6px
 // gap, flips above when the bottom is too tight, clamps 12px inside the
 // viewport on both axes, and follows scroll and resize. Escape and an outside
@@ -50,10 +62,22 @@ export default function Popover(props: PopoverProps) {
 
   function place(): void {
     const element = untrack(panel);
+    const point = untrack(() => props.point ?? null);
     const anchor = untrack(() => props.anchor);
-    if (!element || !anchor) return;
-    const box = anchor.getBoundingClientRect();
-    const gap = untrack(() => props.gap ?? 6);
+    if (!element || (!point && !anchor)) return;
+    const box = point
+      ? {
+          left: point.x,
+          right: point.x,
+          top: point.y,
+          bottom: point.y,
+          width: 0,
+          height: 0,
+        }
+      : (anchor as HTMLElement).getBoundingClientRect();
+    // A menu opened at the pointer sits just below it; an anchor-opened menu
+    // keeps the caller's gap.
+    const gap = point ? 2 : untrack(() => props.gap ?? 6);
     const placement = untrack(() => props.placement ?? "below");
     // Apply the viewport caps before measuring: a first-frame wider panel
     // would otherwise flash at the wrong place and re-wrap one frame later.
@@ -121,7 +145,7 @@ export default function Popover(props: PopoverProps) {
     }
     // The portal records the modal whose anchor opened it, so that modal's
     // focus trap can accept the popover's controls and no other surface's.
-    const owner = anchor.closest<HTMLElement>("[data-focus-owner]");
+    const owner = anchor?.closest<HTMLElement>("[data-focus-owner]");
     if (owner?.dataset.focusOwner) element.dataset.focusOwner = owner.dataset.focusOwner;
     else delete element.dataset.focusOwner;
     if (maxHeight !== null) {
@@ -137,9 +161,21 @@ export default function Popover(props: PopoverProps) {
   }
 
   createEffect(
-    () => [props.open ? props.anchor : undefined, panel(), props.escapeLayer] as const,
-    ([anchor, currentPanel, escapeLayer]) => {
-      if (!anchor || !currentPanel) return;
+    () => {
+      const open = props.open;
+      const point = open ? (props.point ?? null) : undefined;
+      return [
+        open ? point : undefined,
+        open ? (point?.x ?? null) : undefined,
+        open ? (point?.y ?? null) : undefined,
+        open ? props.anchor : undefined,
+        panel(),
+        props.escapeLayer,
+      ] as const;
+    },
+    ([point, , , anchor, currentPanel, escapeLayer]) => {
+      if (!currentPanel || (anchor === undefined && (point === null || point === undefined)))
+        return;
       // Claim the owner and size before a consumer's own focus microtask can
       // fire, then measure again once the content has laid out.
       place();
@@ -161,16 +197,28 @@ export default function Popover(props: PopoverProps) {
       }
       const dismiss = (event: PointerEvent) => {
         const target = event.target as Node | null;
-        if (target && (currentPanel.contains(target) || anchor.contains(target))) return;
+        if (target && (currentPanel.contains(target) || anchor?.contains(target))) return;
         props.onClose("outside");
       };
       const dismissFromIframe = () => {
         if (document.activeElement?.tagName === "IFRAME") props.onClose("outside");
       };
+      // A pointer-placed menu is tied to the pointer, not to a document
+      // position, so a page scroll closes it rather than leaving it floating.
+      // Scrolling inside the panel itself (a tall menu) must not close it.
+      const onScroll = (event: Event) => {
+        if (untrack(() => props.point ?? null) === null) {
+          place();
+          return;
+        }
+        const target = event.target;
+        if (target instanceof Node && currentPanel.contains(target)) return;
+        props.onClose("outside");
+      };
       document.addEventListener("pointerdown", dismiss, true);
       window.addEventListener("blur", dismissFromIframe);
       window.addEventListener("resize", place);
-      window.addEventListener("scroll", place, { capture: true, passive: true });
+      window.addEventListener("scroll", onScroll, { capture: true, passive: true });
       const release =
         escapeLayer === false
           ? () => {}
@@ -180,7 +228,7 @@ export default function Popover(props: PopoverProps) {
         document.removeEventListener("pointerdown", dismiss, true);
         window.removeEventListener("blur", dismissFromIframe);
         window.removeEventListener("resize", place);
-        window.removeEventListener("scroll", place, { capture: true });
+        window.removeEventListener("scroll", onScroll, { capture: true });
         release();
       };
     },

@@ -70,6 +70,11 @@ export {
   taskTargetFor,
 } from "./taskCard";
 export {
+  type TaskPermissions,
+  taskBotOwner,
+  taskPermissions,
+} from "./taskPermissions";
+export {
   assignableBots,
   BOARD_TASK_LANES,
   type BoardTaskLane,

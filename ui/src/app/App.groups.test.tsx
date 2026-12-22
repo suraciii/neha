@@ -132,6 +132,16 @@ function groupThread(preview = "Kickoff notes", id = "t1"): ThreadSummary {
   };
 }
 
+function touchPointer(type: string, x = 0, y = 0): MouseEvent {
+  const event = new MouseEvent(type, { bubbles: true, clientX: x, clientY: y });
+  Object.defineProperties(event, {
+    pointerId: { value: 1 },
+    pointerType: { value: "touch" },
+    isPrimary: { value: true },
+  });
+  return event;
+}
+
 async function openGroup(messages: Message[] = [], group = groupFixture()): Promise<View> {
   space.extraBots = [
     space.otherBot,
@@ -402,6 +412,231 @@ describe("App Groups", () => {
     // The sheet took the trigger as its opener, so closing it gives the row
     // menu back instead of dropping the keyboard on the page body.
     await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it("offers each Group row its own menu and never offers Leave on a public Group", async () => {
+    const owned = groupFixture();
+    const publicRoom: Group = {
+      ...groupFixture(),
+      id: "g2",
+      owner: "u3",
+      name: "Public room",
+      everyone: "read",
+      members: [{ member: { kind: "user", id: "u1" }, role: "read" }],
+    };
+    const privateRoom: Group = {
+      ...groupFixture(),
+      id: "g3",
+      owner: "u3",
+      name: "Private room",
+      members: [{ member: { kind: "user", id: "u1" }, role: "read" }],
+    };
+    space.groups = [owned, publicRoom, privateRoom];
+    const view = await openChat();
+    const labels = (panel: HTMLElement) =>
+      [...panel.querySelectorAll<HTMLElement>('[role="menuitem"]')].map(
+        (item) => item.textContent?.trim() ?? "",
+      );
+
+    // One open menu at a time: choosing a Group row puts a Bot menu away.
+    flush(() =>
+      fireEvent.contextMenu(rosterRow(view, space.bot.name), {
+        button: 2,
+        clientX: 40,
+        clientY: 40,
+      }),
+    );
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeTruthy(),
+    );
+    const ownerRow = rosterRow(view, "Launch");
+    flush(() => fireEvent.contextMenu(ownerRow, { button: 2, clientX: 120, clientY: 140 }));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-group-menu-panel="g1"]')).toBeTruthy(),
+    );
+    expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeNull();
+    const ownerPanel = element<HTMLElement>(view, '[data-group-menu-panel="g1"]');
+    expect(labels(ownerPanel)).toEqual(["Group settings", "Mute notifications", "Delete Group"]);
+    expect(
+      ownerPanel.querySelector('[data-group-delete="g1"]')?.previousElementSibling?.tagName,
+    ).toBe("HR");
+
+    // Opening another row's menu closes the first one.
+    const privateTrigger = rosterRow(
+      view,
+      "Private room",
+    ).parentElement?.querySelector<HTMLButtonElement>('[data-group-menu="g3"]');
+    if (!privateTrigger) throw new Error("no Private room row menu trigger");
+    flush(() => fireEvent.click(privateTrigger));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-group-menu-panel="g3"]')).toBeTruthy(),
+    );
+    expect(view.baseElement.querySelector('[data-group-menu-panel="g1"]')).toBeNull();
+    const privatePanel = element<HTMLElement>(view, '[data-group-menu-panel="g3"]');
+    expect(labels(privatePanel)).toEqual(["Mute notifications", "Leave Group"]);
+    expect(
+      privatePanel.querySelector('[data-group-leave="g3"]')?.previousElementSibling?.tagName,
+    ).toBe("HR");
+
+    // A public Group's non-owner member never sees Leave, and cannot manage it.
+    const publicRow = rosterRow(view, "Public room");
+    flush(() => fireEvent.contextMenu(publicRow, { button: 2, clientX: 100, clientY: 100 }));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-group-menu-panel="g2"]')).toBeTruthy(),
+    );
+    expect(view.baseElement.querySelector('[data-group-menu-panel="g3"]')).toBeNull();
+    const publicPanel = element<HTMLElement>(view, '[data-group-menu-panel="g2"]');
+    expect(labels(publicPanel)).toEqual(["Mute notifications"]);
+    expect(publicPanel.querySelector("[data-group-leave]")).toBeNull();
+    expect(publicPanel.querySelector("[data-group-settings]")).toBeNull();
+
+    // Escape returns the keyboard to the row that opened the menu.
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-group-menu-panel="g2"]')).toBeNull(),
+    );
+    expect(document.activeElement).toBe(publicRow);
+
+    // The keyboard menu key opens the same menu from the focused row.
+    const privateRow = rosterRow(view, "Private room");
+    flush(() => privateRow.focus());
+    flush(() => fireEvent.keyDown(privateRow, { key: "ContextMenu" }));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-group-menu-panel="g3"]')).toBeTruthy(),
+    );
+    expect(document.activeElement?.textContent?.trim()).toBe("Mute notifications");
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-group-menu-panel="g3"]')).toBeNull(),
+    );
+    expect(document.activeElement).toBe(privateRow);
+  });
+
+  it("mutes a Group from its row menu and keeps a refused mute inline", async () => {
+    const view = await openGroup();
+    const open = () =>
+      flush(() => fireEvent.click(element<HTMLButtonElement>(view, '[data-group-menu="g1"]')));
+    open();
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-group-menu-panel="g1"]')).toBeTruthy(),
+    );
+    const mute = element<HTMLButtonElement>(view, '[data-group-mute="g1"]');
+    expect(mute.textContent).toContain("Mute notifications");
+    flush(() => fireEvent.click(mute));
+    await waitFor(() =>
+      expect(space.notificationMutes).toContainEqual({
+        scope: { kind: "group", group: "g1" },
+        muted: true,
+      }),
+    );
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-group-menu-panel="g1"]')).toBeNull(),
+    );
+
+    open();
+    await waitFor(() =>
+      expect(element(view, '[data-group-mute="g1"]').textContent).toContain("Unmute notifications"),
+    );
+    space.refuse.notification_mute = new Error("the Space said no");
+    await Promise.resolve();
+    await Promise.resolve();
+    const refused = element<HTMLButtonElement>(view, '[data-group-mute="g1"]');
+    flush(() => refused.focus());
+    flush(() => fireEvent.click(refused));
+    await waitFor(() =>
+      expect(element(view, '[data-group-menu-panel="g1"] [role="alert"]')).toBeTruthy(),
+    );
+    expect(element(view, '[data-group-menu-panel="g1"]').textContent).toContain(
+      "Unmute notifications",
+    );
+    expect(document.activeElement).toBe(refused);
+  });
+
+  it("confirms deleting an inactive Group without switching the Chat", async () => {
+    const active = groupFixture();
+    const other: Group = { ...groupFixture(), id: "g2", name: "Ops" };
+    space.groups = [active, other];
+    space.extraBots = [space.otherBot];
+    const view = await openChat();
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe(space.bot.name));
+    const otherRow = rosterRow(view, "Ops");
+    flush(() => fireEvent.contextMenu(otherRow, { button: 2 }));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-group-menu-panel="g2"]')).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(element(view, '[data-group-delete="g2"]')));
+    const dialog = element<HTMLElement>(view, ".group-action");
+    expect(dialog.textContent).toContain("Delete Ops?");
+    flush(() => fireEvent.click(dialog.querySelector<HTMLButtonElement>(".btn--danger")!));
+    await waitFor(() => expect(space.groupDeletes).toEqual(["g2"]));
+    await waitFor(() => expect(view.container.querySelector('[data-group-row="g2"]')).toBeNull());
+    expect(element(view, ".chat__name-text").textContent).toBe(space.bot.name);
+  });
+
+  it("opens a Group row menu on a touch long press and swallows the following click", async () => {
+    const active = groupFixture();
+    const other: Group = { ...groupFixture(), id: "g2", name: "Ops" };
+    space.groups = [active, other];
+    const view = await openChat();
+    flush(() => fireEvent.click(rosterRow(view, "Launch")));
+    await waitFor(() =>
+      expect(element(view, ".chat__name--group").textContent).toContain("Launch"),
+    );
+    const opsRow = rosterRow(view, "Ops");
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      fireEvent(opsRow, touchPointer("pointerdown"));
+      vi.advanceTimersByTime(500);
+      await drain();
+      expect(view.baseElement.querySelector('[data-group-menu-panel="g2"]')).toBeTruthy();
+      fireEvent(opsRow, touchPointer("pointerup"));
+      fireEvent.mouseDown(opsRow, { button: 0 });
+      flush(() => fireEvent.click(opsRow));
+      await drain();
+      // The long press suppressed the click, so the Group on screen stays put.
+      expect(element(view, ".chat__name--group").textContent).toContain("Launch");
+      expect(view.baseElement.querySelector('[data-group-menu-panel="g2"]')).toBeTruthy();
+      flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+      await drain();
+      expect(view.baseElement.querySelector('[data-group-menu-panel="g2"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("leaves or deletes the open Group from its row menu and returns to the list", async () => {
+    const owned = await openGroup();
+    flush(() => fireEvent.click(element<HTMLButtonElement>(owned, '[data-group-menu="g1"]')));
+    await waitFor(() =>
+      expect(owned.baseElement.querySelector('[data-group-menu-panel="g1"]')).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(element(owned, '[data-group-delete="g1"]')));
+    const deleted = element<HTMLElement>(owned, ".group-action");
+    expect(deleted.textContent).toContain("Delete Launch?");
+    flush(() => fireEvent.click(deleted.querySelector<HTMLButtonElement>(".btn--danger")!));
+    await waitFor(() => expect(space.groupDeletes).toEqual(["g1"]));
+    await waitFor(() => expect(owned.baseElement.querySelector(".chat__name--group")).toBeNull());
+    expect(owned.baseElement.querySelector(".select-chat")).toBeTruthy();
+    owned.unmount();
+
+    const joined: Group = {
+      ...groupFixture(),
+      owner: "u3",
+      members: [{ member: { kind: "user", id: "u1" }, role: "read" }],
+    };
+    const left = await openGroup([], joined);
+    flush(() => fireEvent.click(element<HTMLButtonElement>(left, '[data-group-menu="g1"]')));
+    await waitFor(() =>
+      expect(left.baseElement.querySelector('[data-group-menu-panel="g1"]')).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(element(left, '[data-group-leave="g1"]')));
+    const leaving = element<HTMLElement>(left, ".group-action");
+    expect(leaving.textContent).toContain("Leave Launch?");
+    flush(() => fireEvent.click(leaving.querySelector<HTMLButtonElement>(".btn--primary")!));
+    await waitFor(() => expect(space.groupLeaves).toEqual(["g1"]));
+    await waitFor(() => expect(left.baseElement.querySelector(".chat__name--group")).toBeNull());
+    expect(left.baseElement.querySelector(".select-chat")).toBeTruthy();
   });
 
   it("applies a Group update to the roster row and the open Group in place", async () => {
