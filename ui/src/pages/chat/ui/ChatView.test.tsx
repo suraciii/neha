@@ -325,6 +325,7 @@ interface Overrides {
   onRecheckWorkspace?: ChatViewProps["onRecheckWorkspace"];
   onRefreshComputers?: () => Promise<void> | void;
   commands?: Commands;
+  featureFlags?: ChatViewProps["featureFlags"];
   files?: Record<string, FileSummary>;
   focusMessage?: string | null | Accessor<string | null>;
   locate?: ChatLocateRequest | null | Accessor<ChatLocateRequest | null>;
@@ -366,6 +367,7 @@ function view(overrides: Overrides = {}) {
     onBotModel: overrides.onBotModel,
     onOpenModelsSettings: overrides.onOpenModelsSettings,
     commands: overrides.commands ?? commands,
+    featureFlags: overrides.featureFlags,
     pageEvents: 0,
     chat: overrides.chat ?? null,
     bots: overrides.bots,
@@ -514,6 +516,7 @@ async function openVoiceChat(overrides: Overrides = {}) {
   );
   const screen = view({
     chat: { id: "h1", bot: "b1" } as Chat,
+    featureFlags: { voice_realtime: true },
     commands: {
       command: vi.fn(async () => ({})),
       supportsVoiceInput: () => true,
@@ -1969,6 +1972,29 @@ describe("ChatView", () => {
       ),
     );
     expect(talk().disabled).toBe(true);
+  });
+
+  it("never guesses which of two concurrent Approvals the voice wait means", async () => {
+    const [approvals, setApprovals] = createSignal<Approval[]>([]);
+    const { screen, callbacks } = await openVoiceChat({ approvals });
+    const second = { ...firstUse, approval: "a2", run: "r2" };
+    flush(() => {
+      setApprovals([firstUse]);
+      callbacks?.onWaiting?.({ kind: "approval", summary: "Approve the write" });
+      callbacks?.onPhase?.("waiting");
+    });
+    const jump = await screen.findByRole("button", { name: "View card" });
+    jump.focus();
+    flush(() => setApprovals([firstUse, second]));
+    expect(screen.queryByRole("button", { name: "View card" })).toBeNull();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(element(screen.container, ".voice-dock")),
+    );
+    flush(() => setApprovals([second]));
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "View card" })));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(element(screen.container, '[data-approval="a2"]')),
+    );
   });
 
   it("shows the Dock's jump only when a waiting Card's actions are out of view", async () => {

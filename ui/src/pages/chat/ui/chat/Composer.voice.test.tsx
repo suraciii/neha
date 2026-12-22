@@ -12,8 +12,6 @@ import {
   type Group,
   type Model,
   type Provider,
-  type QuestionView,
-  type VaultRequest,
 } from "@/shared/api";
 import type {
   VoiceSessionCallbacks,
@@ -133,11 +131,6 @@ function mount(
     group?: Group | null;
     modelBlockedPlaceholder?: string;
     onOpenModelsSettings?: () => void;
-    status?: ChatStatus;
-    approvals?: Approval[];
-    credentials?: VaultRequest[];
-    questions?: Record<string, QuestionView>;
-    canAnswerAloud?: boolean;
     waitInView?: (kind: VoiceSessionWaitKind) => boolean;
     onJumpToWait?: (kind?: VoiceSessionWaitKind) => void;
   } = {},
@@ -153,12 +146,8 @@ function mount(
   const [featureFlags, setFeatureFlags] = createSignal<Record<string, boolean>>(
     options.featureFlags ?? { voice_realtime: true },
   );
-  const [statusValue, setStatusValue] = createSignal<ChatStatus>(options.status ?? "idle");
-  const [approvals, setApprovals] = createSignal<Approval[]>(options.approvals ?? []);
-  const [credentials, setCredentials] = createSignal<VaultRequest[]>(options.credentials ?? []);
-  const [questions, setQuestions] = createSignal<Record<string, QuestionView>>(
-    options.questions ?? {},
-  );
+  const [statusValue, setStatusValue] = createSignal<ChatStatus>("idle");
+  const [approvals, setApprovals] = createSignal<Approval[]>([]);
   const edits = { count: 0 };
   const onOpenModelsSettings = options.onOpenModelsSettings ?? vi.fn();
   const onOpenPersonalModelsSettings = vi.fn();
@@ -188,12 +177,8 @@ function mount(
         get approvals() {
           return approvals();
         },
-        get credentials() {
-          return credentials();
-        },
-        get questions() {
-          return questions();
-        },
+        credentials: [],
+        questions: {},
         get status() {
           return statusValue();
         },
@@ -253,7 +238,6 @@ function mount(
         onOpenPersonalModelsSettings={onOpenPersonalModelsSettings}
         commands={commands}
         featureFlags={featureFlags()}
-        canAnswerAloud={options.canAnswerAloud}
         waitInView={options.waitInView}
         canJumpToWait={() => true}
         onJumpToWait={options.onJumpToWait}
@@ -276,8 +260,6 @@ function mount(
     setFeatureFlags,
     setStatus: (value: ChatStatus) => flush(() => setStatusValue(value)),
     setApprovals: (value: Approval[]) => flush(() => setApprovals(value)),
-    setCredentials: (value: VaultRequest[]) => flush(() => setCredentials(value)),
-    setQuestions: (value: Record<string, QuestionView>) => flush(() => setQuestions(value)),
     onOpenModelsSettings,
   };
 }
@@ -590,6 +572,7 @@ describe("the composer's voice conversation entry", () => {
     const screen = mount({ featureFlags: {} });
     expect(query(screen.container, ".composer__voice")).toBeNull();
     expect(query(screen.container, ".composer__mic")).not.toBeNull();
+    expect(query(screen.container, ".composer__mic-label")).toBeNull();
   });
 
   it("hangs up an active voice conversation when voice_realtime turns off", async () => {

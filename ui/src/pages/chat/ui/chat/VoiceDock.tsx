@@ -273,20 +273,17 @@ export default function VoiceDock(props: VoiceDockProps) {
     },
   );
 
-  // A wait pauses input and retires the unused controls. If focus was on one
-  // of them, keep the keyboard inside the Dock instead of dropping it to the
-  // page body.
-  let previousPaused = false;
+  // A wait may retire the focused controls, and a scroll or remote decision
+  // may retire View card. Don't steal focus from a successful Card jump.
+  let lastFocused: Element | undefined;
   createEffect(
-    () => pausedWait() || ended(),
-    (paused) => {
-      if (paused && !previousPaused) {
-        queueMicrotask(() => {
-          if (!(pausedWait() || ended()) || !dock) return;
-          if (document.activeElement === document.body) dock.focus();
-        });
-      }
-      previousPaused = paused;
+    () => ({ paused: pausedWait() || ended(), jump: jumpKind() }),
+    () => {
+      queueMicrotask(() => {
+        if (!lastFocused || lastFocused.isConnected || !dock?.isConnected) return;
+        if (document.activeElement === document.body) dock.focus({ preventScroll: true });
+        lastFocused = undefined;
+      });
     },
   );
 
@@ -357,6 +354,9 @@ export default function VoiceDock(props: VoiceDockProps) {
       data-wait={pausedWait() ? "paused" : questionWait() ? "question" : undefined}
       ref={bindDock}
       tabindex="-1"
+      onFocusIn={(event) => {
+        lastFocused = event.target;
+      }}
     >
       <div class="voice-dock__row">
         <span class="voice-dock__indicator" aria-hidden="true">

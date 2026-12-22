@@ -439,29 +439,28 @@ export function createMessageTimeline(
     "takeover",
   ];
 
-  function answerableQuestion() {
-    return Object.values(props.questions).find(
-      (known) =>
-        known.acting === props.account.id && !known.decision && !known.expired && !known.closed,
-    );
-  }
-
-  function openCredentialRequest() {
-    return props.credentials.find((known) => !isRequestClosed(known));
-  }
-
-  function waitFor(kind: VoiceSessionWaitKind): LiveWait | null {
+  // A voice frame carries a kind and a summary, not a Run or Card id. Never
+  // guess between concurrent requests, even if their summaries look alike.
+  // The header is different: it explicitly navigates the current queue.
+  function waitFor(kind: VoiceSessionWaitKind, unique: boolean): LiveWait | null {
     switch (kind) {
       case "question": {
-        const id = answerableQuestion()?.question;
+        const pending = Object.values(props.questions).filter(
+          (q) => !q.decision && !q.expired && !q.closed,
+        );
+        if (unique && pending.length !== 1) return null;
+        const id = pending.find((q) => q.acting === props.account.id)?.question;
         return id === undefined ? null : { kind, attribute: "data-question", id };
       }
       case "approval": {
+        if (unique && status.waiting().length !== 1) return null;
         const id = current()?.approval;
         return id === undefined ? null : { kind, attribute: "data-approval", id };
       }
       case "credential": {
-        const id = openCredentialRequest()?.request;
+        const pending = props.credentials.filter((request) => !isRequestClosed(request));
+        if (unique && pending.length !== 1) return null;
+        const id = pending[0]?.request;
         return id === undefined ? null : { kind, attribute: "data-request", id };
       }
       case "takeover":
@@ -470,9 +469,9 @@ export function createMessageTimeline(
   }
 
   function resolveWait(kind?: VoiceSessionWaitKind): LiveWait | null {
-    if (kind !== undefined) return waitFor(kind);
+    if (kind !== undefined) return waitFor(kind, true);
     for (const candidate of WAIT_ORDER) {
-      const wait = waitFor(candidate);
+      const wait = waitFor(candidate, false);
       if (wait) return wait;
     }
     return null;
@@ -480,7 +479,7 @@ export function createMessageTimeline(
 
   function watchedWait(): LiveWait | null {
     const kind = watchWait();
-    return kind === null ? null : waitFor(kind);
+    return kind === null ? null : resolveWait(kind);
   }
 
   function hasWaitTarget(kind?: VoiceSessionWaitKind): boolean {
@@ -600,6 +599,11 @@ export function createMessageTimeline(
     // either way focus lands on the Card, never on a decision button.
     const fromVoice = kind !== undefined;
     queueMicrotask(() => {
+      if (fromVoice) {
+        const active = watchedWait();
+        if (active?.kind !== wait.kind) return;
+        if (wait.kind !== "takeover" && !("id" in active && active.id === wait.id)) return;
+      }
       const located = locateWaitCard(wait);
       if (located === null) return;
       scrollIntoCenter(fromVoice ? located.action : located.card);

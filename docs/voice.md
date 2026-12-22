@@ -12,9 +12,10 @@ still appear as ordinary Messages.
 
 ## Dictate a message
 
-1. Open the composer and select the microphone. In an idle, empty one-to-one
-   Chat it is labelled **Dictate** beside the dark **Talk** button; its
-   accessible name is **Dictate · Voice input**. You can also press `Cmd+D` on
+1. Open the composer and select the microphone. When real-time voice is enabled
+   in an idle, empty one-to-one Chat, it is labelled **Dictate** beside the
+   dark **Talk** button. Otherwise, use the microphone icon. Its accessible
+   name is **Dictate · Voice input**. You can also press `Cmd+D` on
    macOS or `Ctrl+D` on Windows and Linux while the composer is empty.
 2. Speak. The pill becomes an in-place recording strip with **Dictating**, a
    monochrome level meter, a timer, **Cancel dictation**, and **Finish
@@ -246,9 +247,10 @@ When a Run waits for an Approval, a credential, or a takeover, the Dock shows
 on the card**, **Fill in the credential on the card**, or **Take over on the
 card**) and keeps only **Switch to keyboard** and **Hang up**. It never
 reviews or resolves that card for you; answer it with the button or form on the
-card. When the card's actions are out of view, **View card** scrolls its action
-area into view and focuses the card itself. Approval and credential decisions
-are never accepted by voice.
+card. **View card** brings off-screen actions into view and focuses the card
+itself. If several cards of that kind are waiting, use the Chat's waiting
+control to review them instead. Approval and credential decisions are never
+accepted by voice.
 
 A Question is different. When it is the Chat's only pending wait, its options
 can be answered aloud, and the Dock shows **Your turn** with **Answer aloud, or
