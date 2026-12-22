@@ -1,5 +1,5 @@
-//! Process-local and PostgreSQL authentication state tests moved from
-//! `neha-host` with the Deployment runtime database.
+//! Process-local and PostgreSQL authentication state tests for the Deployment
+//! runtime database.
 
 use neha::auth_state::{local, unix_micros_now};
 use neha_host::auth::state::{RATE_LIMIT_LOCK_SQL, postgres};

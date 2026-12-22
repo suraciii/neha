@@ -12,10 +12,6 @@ use crate::id::Id;
 /// Micro-USD in one US dollar (`$1.00 = 1_000_000`).
 pub const MICRO_USD_PER_USD: u64 = 1_000_000;
 
-/// The hourly rate a worker-backed Hosted Computer is billed at when the
-/// deployment does not configure one: free.
-pub const DEFAULT_HOSTED_COMPUTE_RATE_MICRO_USD_PER_HOUR: u64 = 0;
-
 /// Token threshold above which `context_over_200k` tier pricing applies.
 pub const LONG_CONTEXT_THRESHOLD_TOKENS: u64 = 200_000;
 
@@ -54,12 +50,6 @@ impl ProviderScope {
             "deployment" => Some(Self::Deployment),
             _ => None,
         }
-    }
-
-    /// Whether this scope counts toward Space Member monthly quotas.
-    #[must_use]
-    pub const fn is_space_provided(self) -> bool {
-        matches!(self, Self::Space | Self::Deployment)
     }
 }
 

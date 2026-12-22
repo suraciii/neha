@@ -487,9 +487,7 @@ const V51_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS standing_works_next_due ON standing_works(space_id, next_due ASC) WHERE paused = 0 AND done = 0 AND next_due IS NOT NULL",
 ];
 
-/// The schema 52 canonical Batch 2 entity tables (promoting all remaining 31
-/// entity kinds out of `space_entities`) and their indexes (baseline/convergence
-/// DDL).
+/// The canonical entity tables and their indexes (baseline/convergence DDL).
 const V52_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS space_settings (space_id UUID NOT NULL, singleton TEXT NOT NULL, default_thinking TEXT, review_model_id TEXT, welcome_bot_setting INTEGER, standing_work_paused INTEGER NOT NULL, allow_personal_providers_setting INTEGER, desktop_quotas_json TEXT, user_order_json TEXT NOT NULL, computer_order_json TEXT NOT NULL, group_order_json TEXT NOT NULL, updated_seq BIGINT NOT NULL, PRIMARY KEY(space_id, singleton))",
     "CREATE TABLE IF NOT EXISTS space_users (space_id UUID NOT NULL, user_id TEXT NOT NULL, display_name TEXT NOT NULL, role TEXT NOT NULL, authenticator INTEGER NOT NULL, updated_seq BIGINT NOT NULL, PRIMARY KEY(space_id, user_id))",

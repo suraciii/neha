@@ -128,13 +128,6 @@ impl Timestamp {
             .unwrap_or(Self::UNIX_EPOCH)
     }
 
-    /// Returns `23:59:59.999999Z` on this instant's UTC calendar day.
-    #[must_use]
-    pub fn utc_day_end(self) -> Self {
-        Self::from_microseconds(self.utc_day_start().as_microseconds() + 86_400_000_000 - 1)
-            .unwrap_or(Self::UNIX_EPOCH)
-    }
-
     /// Parses one history range bound: an RFC 3339 instant or a `YYYY-MM-DD`
     /// UTC date.
     ///

@@ -130,6 +130,8 @@ jobs:
         run: |
           node --check scripts/e2e/smoke.mjs
           node --check scripts/e2e/board-lanes.mjs
+          node --check scripts/e2e/smoke-screen.mjs
+          node --check scripts/e2e/visual.mjs
           node --check .agents/skills/verify-neha/control-neha.mjs
 
       - name: Preserve verification evidence
@@ -536,7 +538,7 @@ jobs:
           exit "$failed"
 
   # Only this half starts the sandbox and the S3 store, so it runs `just test`
-  # and nothing else. All runs exercise Local X11 capture. Main also exercises Hosted desktops.
+  # and nothing else. All runs exercise Local X11 capture and hosted desktops.
   tests:
     name: Tests
     needs: preflight
@@ -619,10 +621,9 @@ jobs:
       # unprivileged user namespaces, and this bubblewrap is not setuid.
       - name: Prepare sandbox, display server, and S3 test store
         env:
-          # Hosted desktop tests run in this job and must also run on pull
-          # requests; otherwise a screen regression can merge on a green PR
-          # and fail only after it reaches main.
-          INCLUDE_HOSTED_DESKTOP: 'true'
+          # Hosted desktop packages and tests run on pull requests as well as
+          # main; otherwise a screen regression can merge on a green PR and
+          # fail only after it reaches main.
           NEHA_S3_IMAGE_TAR: ${{ runner.temp }}/s3-image/seaweedfs.tar
           NEHA_S3_SAVE_IMAGE_TAR: ${{ github.ref == 'refs/heads/main' && '1' || '0' }}
         run: |
@@ -631,10 +632,10 @@ jobs:
           eng/s3.sh up >"$s3_log" 2>&1 &
           s3_pid=$!
 
-          pkgs=(bubblewrap tigervnc-standalone-server x11-xserver-utils mold postgresql-client)
-          if [ "$INCLUDE_HOSTED_DESKTOP" = "true" ]; then
-            pkgs+=(openbox xterm x11-utils ibus ibus-gtk3)
-          fi
+          pkgs=(
+            bubblewrap tigervnc-standalone-server x11-xserver-utils mold postgresql-client
+            openbox xterm x11-utils ibus ibus-gtk3
+          )
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends "${pkgs[@]}"
           # RUSTFLAGS links every test binary through mold. Prove the C driver
@@ -645,9 +646,7 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --ro-bind / / --dev-bind /dev /dev --proc /proc -- /bin/true
           command -v Xvnc && command -v xsetroot
-          if [ "$INCLUDE_HOSTED_DESKTOP" = "true" ]; then
-            command -v openbox && command -v xterm
-          fi
+          command -v openbox && command -v xterm
           # SQLite databases and other test temporary files live under
           # TMPDIR. A separate exec-capable tmpfs keeps them off the runner's
           # disk without depending on /dev/shm's noexec policy.

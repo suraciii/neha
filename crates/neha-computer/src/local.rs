@@ -1404,16 +1404,6 @@ pub mod test_support {
         runtime.with_request_access(full_access, write, read, cwd, Some(write), Some(read))
     }
 
-    /// Applies one request's roots when none of them is a standing grant.
-    pub fn request_access_once(
-        runtime: &LocalRuntime,
-        write: &[String],
-        read: &[String],
-        cwd: Option<&str>,
-    ) -> Result<LocalRuntime, RuntimeError> {
-        runtime.with_request_access(false, write, read, cwd, Some(&[]), Some(&[]))
-    }
-
     /// The Computer's own configuration roots a runtime hides.
     pub fn system_hidden(runtime: &LocalRuntime) -> &[PathBuf] {
         &runtime.system_hidden

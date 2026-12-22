@@ -8,10 +8,10 @@ use neha::time::Timestamp;
 
 use crate::state::access::ReadSet;
 use crate::state::{
-    ApprovalAudienceView, ApprovalView, BotUsage, CompactionView, FileView, HistoryError,
-    MemoryView, MessageView, OverlayState, PageAcl, PageRecord, PageSummaryView, PageView,
-    Projection, QuestionView, RunStatus, RunView, StandingWorkFireView, State, StateAccess,
-    TaskView, ThreadSummary, ThreadView, VaultRequestView, apply_event,
+    ApprovalView, BotUsage, CompactionView, FileView, HistoryError, MemoryView, MessageView,
+    OverlayState, PageAcl, PageRecord, PageView, Projection, QuestionView, RunStatus, RunView,
+    StandingWorkFireView, State, StateAccess, TaskView, ThreadSummary, ThreadView,
+    VaultRequestView, apply_event,
 };
 
 use super::ColdAccess;
@@ -46,12 +46,6 @@ impl ReplayState {
             hot,
             cold: ColdStore::from_snapshot(snapshot, ReadSet::all()),
         }
-    }
-
-    /// Builds a replay state from a Hot state and a complete cold store.
-    #[must_use]
-    pub fn from_cold_store(hot: State, cold: ColdStore) -> Self {
-        Self { hot, cold }
     }
 
     /// Returns the Hot projection half.
@@ -319,26 +313,6 @@ impl ReplayState {
         requests
     }
 
-    /// Returns every credential request one Chat holds for one User.
-    #[must_use]
-    pub fn vault_requests_in(&self, acting: Id, chat: Id) -> Vec<&VaultRequestView> {
-        let mut requests: Vec<&VaultRequestView> = self
-            .cold
-            .vault_requests_iter()
-            .filter(|view| view.acting == acting && view.chat == chat)
-            .filter(|view| {
-                !view.pending()
-                    || self
-                        .hot
-                        .runs
-                        .get(&view.run)
-                        .is_some_and(|run| run.status == RunStatus::Waiting)
-            })
-            .collect();
-        requests.sort_by_key(|view| view.seq);
-        requests
-    }
-
     /// Returns the credential request one run waits to resume from.
     #[must_use]
     pub fn vault_request_for(&self, run: Id) -> Option<&VaultRequestView> {
@@ -354,36 +328,10 @@ impl ReplayState {
         self.vault_request_for(run)
     }
 
-    /// Returns the saved or expired credential request one run resumes from.
-    #[must_use]
-    pub fn resumable_vault_request(&self, run: Id) -> Option<&VaultRequestView> {
-        self.cold
-            .vault_requests_iter()
-            .filter(|view| {
-                view.run == run
-                    && !view.answered
-                    && (view.saved || view.expired || view.declined || view.granted_entry.is_some())
-            })
-            .min_by_key(|view| view.seq)
-    }
-
     /// Returns whether one Vault entry was delivered to one Computer before.
     #[must_use]
     pub fn vault_use_seen(&self, entry: Id, computer: Id) -> bool {
         self.cold.vault_use_seen(entry, computer)
-    }
-
-    /// Returns every Vault entry one Computer was delivered before, each once.
-    #[must_use]
-    pub fn vault_uses_on(&self, computer: Id) -> Vec<Id> {
-        let mut entries: Vec<Id> = self
-            .cold
-            .vault_uses_iter()
-            .filter(|(_, used_on)| *used_on == computer)
-            .map(|(entry, _)| entry)
-            .collect();
-        entries.sort_unstable();
-        entries
     }
 
     /// Returns one recorded Approval card.
@@ -395,34 +343,6 @@ impl ReplayState {
     /// Iterates every recorded Approval card.
     pub fn approvals(&self) -> impl Iterator<Item = &ApprovalView> {
         self.cold.approvals_iter()
-    }
-
-    /// Returns the approvals that still wait for their acting User.
-    #[must_use]
-    pub fn approvals_for(&self, acting: Id, chat: Option<Id>) -> Vec<&ApprovalView> {
-        self.cold
-            .approvals_iter()
-            .filter(|view| view.acting == acting && view.decided.is_none())
-            .filter(|view| chat.is_none_or(|chat| view.chat == chat))
-            .filter(|view| {
-                self.hot.runs.get(&view.run).is_some_and(|run| {
-                    run.status == RunStatus::Waiting && run.approval == Some(view.approval)
-                })
-            })
-            .collect()
-    }
-
-    /// Returns the Approval projections visible in a Conversation.
-    #[must_use]
-    pub fn approvals_visible_in(&self, conversation: Id, account: Id) -> Vec<ApprovalAudienceView> {
-        if !self.hot.reads_conversation(conversation, account) {
-            return Vec::new();
-        }
-        self.cold
-            .approvals_iter()
-            .filter(|view| view.chat == conversation)
-            .filter_map(|view| self.hot.approval_audience(view, account))
-            .collect()
     }
 
     /// Returns the latest approval of one Run.
@@ -521,37 +441,6 @@ impl ReplayState {
         self.page_readable(page, account)
             .then(|| self.page(page))
             .flatten()
-    }
-
-    /// Returns the Pages one Bot hosts that the account may read.
-    #[must_use]
-    pub fn pages_for(&self, bot: Id, account: Id) -> Vec<PageSummaryView> {
-        let mut pages: Vec<PageSummaryView> = self
-            .cold
-            .pages_iter()
-            .filter_map(|(_, record)| {
-                let page = &record.view;
-                let acl = self.cold.page_acl_value(&page.id)?;
-                (page.bot == bot && self.page_readable(page.id, account)).then(|| PageSummaryView {
-                    id: page.id,
-                    chat: acl.source_chat,
-                    title: page.title.clone(),
-                    current_version: page.current_version,
-                    owner: acl.owner,
-                    bot: page.bot,
-                    access: acl.access.clone(),
-                    shared: acl.owner != account,
-                    updated: page.updated,
-                })
-            })
-            .collect();
-        pages.sort_by(|left, right| {
-            right
-                .updated
-                .cmp(&left.updated)
-                .then_with(|| left.id.cmp(&right.id))
-        });
-        pages
     }
 
     /// Returns one Task.

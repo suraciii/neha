@@ -581,6 +581,3 @@ pub(super) async fn ready_dependents(
     }
     Ok(drafts)
 }
-
-#[allow(dead_code)]
-fn _assert_state_used(_: &State) {}

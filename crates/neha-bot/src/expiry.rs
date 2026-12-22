@@ -404,12 +404,6 @@ pub fn take_due(deadlines: &mut BTreeSet<Deadline>, now: Timestamp) -> Vec<Expir
     due
 }
 
-pub fn schedule_request(state: &State, deadlines: &mut BTreeSet<Deadline>, wait: ExpirableWait) {
-    if let Some(at) = wait.lookup(state).and_then(|meta| meta.expires_at) {
-        deadlines.insert((at, wait));
-    }
-}
-
 pub fn schedule_request_with(
     state: &State,
     deadlines: &mut BTreeSet<Deadline>,
@@ -429,13 +423,6 @@ pub fn schedule_request_with(
     if let Some(at) = at {
         deadlines.insert((at, wait));
     }
-}
-
-pub fn initial_deadlines(state: &State) -> BTreeSet<Deadline> {
-    pending_expiries(state)
-        .into_iter()
-        .map(|(at, request)| (at, request.wait))
-        .collect()
 }
 
 pub fn initial_deadlines_with(

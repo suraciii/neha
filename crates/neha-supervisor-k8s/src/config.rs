@@ -551,13 +551,6 @@ impl Config {
         self
     }
 
-    /// Sets the namespace of the Supervisor Pod and its leader Lease.
-    #[must_use]
-    pub fn with_leader_namespace(mut self, namespace: impl Into<String>) -> Self {
-        self.leader_namespace = namespace.into();
-        self
-    }
-
     /// Sets the leader Lease timing for embedded tests.
     #[must_use]
     pub fn with_leader_timing(

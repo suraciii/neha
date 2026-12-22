@@ -12,7 +12,6 @@ use crate::resident::{RuntimeKey, Runtimes, folder_for as resident_folder_for};
 use crate::{DeviceFrame, HostFrame, LocalRuntime};
 
 use super::Config;
-use super::WorkspaceStore;
 use super::channel;
 use super::screen;
 
@@ -62,11 +61,6 @@ pub fn runtimes_with(bot: &str, runtime: LocalRuntime) -> TestRuntimes {
 /// Whether the cache holds no runtime.
 pub fn runtimes_is_empty(runtimes: &TestRuntimes) -> bool {
     runtimes.0.lock().unwrap().is_empty()
-}
-
-/// How many runtimes the cache holds.
-pub fn runtimes_len(runtimes: &TestRuntimes) -> usize {
-    runtimes.0.lock().unwrap().len()
 }
 
 /// The worker's view of who controls a screen, for a fixture that stands in
@@ -259,11 +253,6 @@ pub async fn serve_channel(
 /// Returns a Bot's folder, refusing a name that is not an identifier.
 pub fn folder_for(workspace: &Path, bot: &str) -> Result<PathBuf, String> {
     resident_folder_for(workspace, bot, None)
-}
-
-/// Builds a workspace store that persists the canonical directory it is given.
-pub fn accepting_workspace_store() -> WorkspaceStore {
-    Arc::new(|path: &Path| Ok(path.to_path_buf()))
 }
 
 /// Answers a Write that succeeded.

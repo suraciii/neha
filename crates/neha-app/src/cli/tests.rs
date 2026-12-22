@@ -4761,15 +4761,12 @@ fn a_plaintext_pairing_token_flag_is_refused_without_echoing_it() {
 }
 
 #[test]
-fn track5c_p1_p2_and_ergonomics_commands_parse_and_hide_retired() {
+fn commands_parse_and_hide_retired() {
     use clap::CommandFactory as _;
 
     let id = Id::new();
     let id_text = id.to_string();
 
-    // P1: automation create/update, page get/download, notification, provider update,
-    // skill show/update, computer rename/admin, mcp tools/connect, session revoke-others,
-    // device deny, operator system/catalog/provider preview|edit|test|enable|disable.
     for argv in [
         vec![
             "automation",
@@ -4822,8 +4819,6 @@ fn track5c_p1_p2_and_ergonomics_commands_parse_and_hide_retired() {
         vec!["operator", "provider", "test", &id_text, "--json"],
         vec!["operator", "provider", "enable", &id_text],
         vec!["operator", "provider", "disable", &id_text],
-        // P2: takeover decline, passkeys, bot set response-mode/picture,
-        // approval allow draft edits, digest, login --email-code, signup.
         vec!["takeover", "decline", &id_text],
         vec![
             "takeover",
@@ -4876,7 +4871,7 @@ fn track5c_p1_p2_and_ergonomics_commands_parse_and_hide_retired() {
             "--name",
             "Ada",
         ],
-        // Issue #302: positional or --file dual-mode on canvas/upload/import.
+        // Positional or --file dual-mode on canvas/upload/import.
         vec!["group", "canvas", "write", &id_text, "notes.md"],
         vec!["group", "canvas", "write", &id_text, "--file", "notes.md"],
         vec!["board", "canvas", "write", &id_text, "notes.md"],
@@ -4904,7 +4899,7 @@ fn track5c_p1_p2_and_ergonomics_commands_parse_and_hide_retired() {
         );
     }
 
-    // Issue #302: passing both positional FILE and --file is refused.
+    // Passing both positional FILE and --file is refused.
     for conflict in [
         vec![
             "group", "canvas", "write", &id_text, "a.md", "--file", "b.md",

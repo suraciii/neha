@@ -411,15 +411,6 @@ pub mod test_support {
             .expect("a base32 seed");
         super::code(&seed, super::unix_now())
     }
-
-    /// The code the seed shows `steps` from now. A code passes once, so a
-    /// test that used one takes the next.
-    pub fn code_after(secret: &str, steps: u64) -> String {
-        let seed = super::BASE32
-            .decode(secret.as_bytes())
-            .expect("a base32 seed");
-        super::code(&seed, super::unix_now() + steps * super::PERIOD_SECS)
-    }
 }
 
 #[cfg(test)]

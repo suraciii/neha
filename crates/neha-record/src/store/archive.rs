@@ -109,7 +109,6 @@ impl WorkspaceArchiveRow {
     /// Bot owns is eligible immediately (`min`), while an assigned Computer
     /// waits for the full idle window. A wake or a new Bot clears
     /// `unassigned_since`, so the ordinary idle deadline applies again.
-    #[allow(dead_code)]
     pub fn archive_due_at(&self, idle_days: u32) -> Option<Timestamp> {
         if self.state != WorkspaceArchiveState::Active {
             return None;

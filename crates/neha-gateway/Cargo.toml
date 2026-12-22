@@ -36,8 +36,7 @@ uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
 reqwest = { workspace = true, features = ["rustls", "stream"] }
-socket2 = "0.6"
-tempfile.workspace = true
+socket2.workspace = true
 tokio = { workspace = true, features = ["process", "test-util"] }
 tokio-tungstenite.workspace = true
 tokio-rustls = "0.26"

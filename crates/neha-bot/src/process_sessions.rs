@@ -276,13 +276,6 @@ impl ProcessSessions {
             .unwrap_or_else(|error| error.into_inner()) = Some(factory);
     }
 
-    /// Builds an empty registry with one manager factory.
-    pub fn with_manager_factory(factory: Arc<dyn BotProcessManagerFactory>) -> Self {
-        let sessions = Self::default();
-        sessions.set_manager_factory(factory);
-        sessions
-    }
-
     /// Returns the session manager of a Computer this process runs itself.
     ///
     /// A Computer that runs in this process has no channel, so the Space owns

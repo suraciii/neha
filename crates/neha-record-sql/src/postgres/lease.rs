@@ -95,14 +95,12 @@ impl SpaceLease {
     }
 
     /// Returns the Space this lease protects.
-    #[allow(dead_code)]
     #[must_use]
     pub fn space_id(&self) -> Id {
         self.inner.space_id
     }
 
     /// Returns the Pod that owns this lease.
-    #[allow(dead_code)]
     #[must_use]
     pub fn owner_pod_id(&self) -> Uuid {
         self.inner.owner_pod_id

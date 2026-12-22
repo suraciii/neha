@@ -21,7 +21,6 @@ test-support = [
     "neha-space/test-support",
     "neha-channel/test-support",
     "neha-supervisor-client/test-support",
-    "neha-telemetry/test-support",
 ]
 # PostgreSQL is opt-in so Local desktop builds keep zero PostgreSQL dependencies.
 postgres = [
@@ -29,7 +28,6 @@ postgres = [
     "neha-host/postgres",
     "neha-space/postgres",
     "neha-sql/postgres",
-    "neha-net/cluster",
     "sqlx/postgres",
     "sqlx/uuid",
 ]
@@ -40,7 +38,6 @@ base64.workspace = true
 bytes.workspace = true
 data-encoding.workspace = true
 futures-util.workspace = true
-hmac.workspace = true
 neha = { path = "../neha", features = ["cluster"] }
 neha-blob = { path = "../neha-blob" }
 neha-channel = { path = "../neha-channel" }
@@ -55,22 +52,19 @@ neha-record-sql = { path = "../neha-record-sql" }
 neha-space = { path = "../neha-space" }
 neha-sql = { path = "../neha-sql" }
 neha-supervisor-client = { path = "../neha-supervisor-client" }
-neha-telemetry = { path = "../neha-telemetry" }
-rand.workspace = true
 reqwest = { workspace = true, features = ["form", "json", "query", "rustls", "stream"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha1.workspace = true
 sha2.workspace = true
 sqlx = { workspace = true, features = ["runtime-tokio", "sqlite"] }
-subtle.workspace = true
-thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "net", "process", "rt", "sync", "time"] }
 tower = { workspace = true, features = ["util"] }
 tracing.workspace = true
 uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
+hmac.workspace = true
 neha-blob = { path = "../neha-blob", features = ["test-support"] }
 neha-computer = { path = "../neha-computer" }
 neha-host = { path = "../neha-host", features = ["test-support"] }
@@ -78,14 +72,12 @@ neha-gateway = { path = "../neha-gateway", features = ["postgres", "test-support
 neha-record-sql = { path = "../neha-record-sql", features = ["test-support"] }
 neha-space = { path = "../neha-space", features = ["test-support"] }
 neha-supervisor-client = { path = "../neha-supervisor-client", features = ["test-support"] }
-p256.workspace = true
-proptest.workspace = true
-rsa = "0.10"
+rsa.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 tokio-tungstenite.workspace = true
 tracing-subscriber.workspace = true
-webauthn-authenticator-rs = { version = "0.6.2", default-features = false, features = ["softpasskey"] }
+webauthn-authenticator-rs.workspace = true
 
 # The Deployment integration tests, one binary.
 [[test]]

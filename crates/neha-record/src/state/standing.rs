@@ -409,16 +409,6 @@ impl State {
         self.runs.get(&run)?.standing_instruction.as_deref()
     }
 
-    /// Returns the most recent action output of a quiet check.
-    #[must_use]
-    pub fn standing_run_output(&self, run: Id) -> Option<&str> {
-        self.runs
-            .get(&run)?
-            .actions
-            .last()
-            .map(|action| action.output.as_str())
-    }
-
     /// Returns the structured shell result of a quiet check.
     #[must_use]
     pub fn standing_run_shell(&self, run: Id) -> Option<&neha::computer::ShellOutput> {

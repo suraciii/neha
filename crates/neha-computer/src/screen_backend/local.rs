@@ -1027,12 +1027,6 @@ impl LocalApps {
         self.probe().await.1
     }
 
-    /// Reports which application driver this Local Computer currently offers.
-    #[allow(dead_code)]
-    pub async fn driver(&self) -> AppControlDriver {
-        self.app_ready().await.2
-    }
-
     /// Shows the DSH helper's permission guide or opens the operating
     /// system's permission settings for one reported permission kind.
     ///

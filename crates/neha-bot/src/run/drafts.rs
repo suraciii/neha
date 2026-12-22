@@ -83,13 +83,6 @@ pub fn close_pending_approval_draft_with(
     )
 }
 
-/// Builds an `ApprovalExpired` draft when ending an active Run that is still
-/// waiting on an undecided Approval, so the pending card closes atomically in
-/// the same commit and leaves `approvals_pending` and hot state.
-pub fn close_pending_approval_draft(state: &State, run_id: Id) -> Option<EventDraft> {
-    close_pending_approval_draft_with(state, run_id, None)
-}
-
 /// Builds a `QuestionExpired` draft when ending an active Run that is still
 /// waiting on an undecided Question, so the pending card closes atomically in
 /// the same commit and leaves the hot Question state.

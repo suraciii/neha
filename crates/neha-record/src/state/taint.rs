@@ -541,28 +541,6 @@ pub fn run_external_tainted_hot_with_cold<C: ColdAccess>(
     run_taint_hot_axis_with_cold(state, cold, run, Axis::External)
 }
 
-/// Returns both taint levels when Hot state alone decides them, or `None` for
-/// either level still needing the record.
-pub fn run_taint_hot(state: &crate::state::State, run: Id) -> Option<RunTaint> {
-    run_taint_hot_with_cold(state, &ColdStore::complete(), run)
-}
-
-/// Returns both taint levels when Hot state and the cold terminal snapshot
-/// alone decide them, or `None` for either level still needing the record.
-pub fn run_taint_hot_with_cold<C: ColdAccess>(
-    state: &crate::state::State,
-    cold: &C,
-    run: Id,
-) -> Option<RunTaint> {
-    let view = state
-        .runs
-        .get(&run)
-        .or_else(|| cold.terminal_run_value(&run))?;
-    let tainted = known_flag_with_cold(state, cold, view, Axis::Tainted)?;
-    let external = known_flag_with_cold(state, cold, view, Axis::External)?;
-    Some(RunTaint { tainted, external })
-}
-
 fn run_taint_hot_axis(state: &crate::state::State, run: Id, axis: Axis) -> bool {
     run_taint_hot_axis_with_cold(state, &ColdStore::complete(), run, axis)
 }

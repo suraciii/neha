@@ -1130,9 +1130,6 @@ pub struct PackageIndexCache {
     inner: Mutex<HashMap<String, CachedIndex>>,
 }
 
-/// Compatibility alias for [`PackageIndexCache`].
-pub type PluginIndexCache = PackageIndexCache;
-
 impl PackageIndexCache {
     /// Returns one index, from the cache when it is fresh.
     ///

@@ -18,8 +18,7 @@ use neha_record_sql::store::{
 pub(crate) use neha_record::commit::ephemeral_vault_deletes;
 #[cfg(test)]
 pub(crate) use neha_record::commit::{ApprovalRoutingMeta, QuestionRoutingMeta, RunRoutingMeta};
-#[allow(unused_imports)]
-pub(crate) use neha_record::commit::{CommitPlan, CommitPlanError, CommitRoutingMeta};
+pub(crate) use neha_record::commit::{CommitPlan, CommitRoutingMeta};
 
 pub(crate) async fn append(
     store: &ProjectedStore,

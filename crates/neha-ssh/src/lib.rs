@@ -196,19 +196,11 @@ pub struct SshProbeInput<'a> {
 }
 
 /// How an SSH attempt failed.
-///
-/// The runtime maps a refusal to a failed action, a timeout to a timed-out
-/// action, and a lost connection to an unknown one.
 #[derive(Debug)]
 pub(crate) enum SshError {
     /// The attempt was refused before or during setup: a policy, a host key,
     /// a credential, or an address that never answered.
     Refused(String),
-    /// The command ran past its time limit and was interrupted.
-    // The exec loop renders a timeout while it still has the output to show;
-    // this variant states the same mapping for a caller that owns no output.
-    #[allow(dead_code)]
-    TimedOut(String),
     /// The connection went away while the command was running.
     Lost(String),
 }
@@ -217,7 +209,7 @@ impl SshError {
     /// The sentence a person reads.
     pub(crate) fn message(&self) -> &str {
         match self {
-            Self::Refused(message) | Self::TimedOut(message) | Self::Lost(message) => message,
+            Self::Refused(message) | Self::Lost(message) => message,
         }
     }
 }

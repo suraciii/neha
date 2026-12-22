@@ -33,7 +33,6 @@ ROOT_DOCS = {
     "AGENTS.md",
     "CODING_STANDARDS.md",
     "CONTEXT.md",
-    "CONTEXT-MAP.md",
     "CONTRIBUTING.md",
     "LICENSE",
     "README.md",
@@ -157,7 +156,7 @@ def is_pure_doc(path: str, parts: tuple[str, ...]) -> bool:
         return True
     if path == ".github/PULL_REQUEST_TEMPLATE.md" or path.startswith(".github/ISSUE_TEMPLATE/"):
         return True
-    if path == "eng/agent-desktop/README.md":
+    if path in {"eng/agent-desktop/README.md", "eng/dsh-cua/README.md"}:
         return True
     if len(parts) == 2 and parts[0] == "eng" and path.endswith(".md"):
         return True
@@ -294,6 +293,10 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
             domains["desktop"] = True
             domains["platform"] = True
             domains["platform_runtime"] = True
+            continue
+
+        if path.startswith("eng/dsh-cua/") or path.startswith("eng/office-runtime/"):
+            domains["desktop"] = True
             continue
 
         if path in ARCH_SCRIPTS:

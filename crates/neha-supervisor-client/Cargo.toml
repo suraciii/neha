@@ -23,7 +23,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 axum = { workspace = true, features = ["http1", "json", "tokio"] }
-socket2 = "0.6"
+socket2.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread", "sync", "test-util"] }
 
 [lints]

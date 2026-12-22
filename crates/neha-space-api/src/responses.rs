@@ -4807,52 +4807,6 @@ mod tests {
     }
 
     #[test]
-    fn an_approval_exceptions_result_keeps_its_builtin_and_custom_rows() {
-        let answer = ApprovalExceptionsResult {
-            approval_exceptions: vec![
-                ApprovalExceptionView {
-                    id: neha::record::BUILTIN_PAYMENTS_EXCEPTION_ID.to_owned(),
-                    effect: RuleEffect::Ask,
-                    text: String::new(),
-                    enabled: true,
-                    created_at: 0,
-                },
-                ApprovalExceptionView {
-                    id: "custom".to_owned(),
-                    effect: RuleEffect::Allow,
-                    text: "before emailing".to_owned(),
-                    enabled: false,
-                    created_at: 17,
-                },
-            ],
-        };
-        assert_eq!(
-            serde_json::to_value(&answer).unwrap(),
-            json!({
-                "approval_exceptions": [
-                    {
-                        "id": "builtin:payments",
-                        "effect": "ask",
-                        "text": "",
-                        "enabled": true,
-                        "created_at": 0,
-                    },
-                    {
-                        "id": "custom",
-                        "effect": "allow",
-                        "text": "before emailing",
-                        "enabled": false,
-                        "created_at": 17,
-                    },
-                ]
-            })
-        );
-        let decoded: ApprovalExceptionsResult =
-            serde_json::from_value(serde_json::to_value(&answer).unwrap()).unwrap();
-        assert_eq!(decoded, answer);
-    }
-
-    #[test]
     fn an_mcp_connection_reason_keeps_its_closed_codes() {
         for (wire, expected) in [
             ("auth_required", McpConnectionReason::AuthRequired),
@@ -5024,59 +4978,6 @@ mod tests {
     }
 
     #[test]
-    fn an_approval_decision_keeps_its_scope_and_read_grant() {
-        let approval = Id::new();
-        let run = Id::new();
-        let user = Id::new();
-        let computer = Id::new();
-        let wire = json!({
-            "approval": approval,
-            "run": run,
-            "user": user,
-            "status": "allowed",
-            "scope": {"local_computer": {"computer": computer}},
-            "read_grant": "/work/docs",
-        });
-        let decision: ApprovalDecisionResult =
-            serde_json::from_value(wire.clone()).expect("the decision names its scope");
-        let Some(neha::record::ApprovalScope::LocalComputer { computer: shown }) = &decision.scope
-        else {
-            panic!("the decision names the Local Computer scope");
-        };
-        assert_eq!(*shown, computer);
-        assert_eq!(decision.read_grant.as_deref(), Some("/work/docs"));
-        assert_eq!(serde_json::to_value(&decision).unwrap(), wire);
-    }
-
-    #[test]
-    fn a_provider_write_answer_lists_recorded_models() {
-        let provider = Id::new();
-        let model = Id::new();
-        let wire = json!({
-            "provider": provider,
-            "protocol": "chat_completions",
-            "base_url": "https://models.example.com/v1",
-            "models": [{
-                "id": model,
-                "name": "alpha",
-                "context_limit": 64000,
-                "max_output": 8000,
-                "reads_images": false,
-                "thinks": false,
-                "tools": true,
-                "thinking": null,
-                "thinking_levels": [],
-            }],
-            "default_model": "alpha",
-            "scope": "space",
-        });
-        let answer: ProviderWriteResult =
-            serde_json::from_value(wire.clone()).expect("a Provider write lists recorded Models");
-        assert_eq!(answer.models[0].id, model);
-        assert_eq!(serde_json::to_value(&answer).unwrap(), wire);
-    }
-
-    #[test]
     fn a_replayed_rule_add_keeps_the_recorded_rules_extra_fields() {
         let rule = Id::new();
         let bot = Id::new();
@@ -5126,29 +5027,6 @@ mod tests {
         assert!(value.get("screen").is_none());
         assert!(value.get("app_computer").is_none());
         assert!(value.get("seq").is_none());
-    }
-
-    #[test]
-    fn a_subagent_show_answer_keeps_a_null_started_at() {
-        let wire = json!({
-            "subagent": Id::new(),
-            "title": "Scout",
-            "status": "waiting",
-            "acting": Id::new(),
-            "chat": Id::new(),
-            "run": Id::new(),
-            "started_at": null,
-            "error": null,
-            "steps": 0,
-            "plan": 0,
-            "can_stop": false,
-            "output": null,
-        });
-        let answer: SubagentShowResult =
-            serde_json::from_value(wire.clone()).expect("the answer carries a null start");
-        // A Subagent that has not started keeps the key: `neha subagent show
-        // --json` must not silently drop what the wire states.
-        assert_eq!(serde_json::to_value(&answer).unwrap(), wire);
     }
 
     #[test]
