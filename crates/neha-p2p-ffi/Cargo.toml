@@ -1,0 +1,50 @@
+[package]
+name = "neha-p2p-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "UniFFI bindings for the self-hosted P2P transport, consumed by the Android shell"
+
+[package.metadata.arch]
+layer = "app"
+
+[lib]
+name = "neha_p2p_ffi"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+# `cargo run -p neha-p2p-ffi --features bindgen --bin uniffi-bindgen -- generate ...`
+# regenerates the Kotlin bindings from the compiled library. Off by default so
+# the Android `.so` never links the bindgen toolchain.
+bindgen = [
+  "uniffi/cli",
+  "uniffi/cargo-metadata",
+]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+doc = false
+
+[dependencies]
+base64.workspace = true
+neha-p2p = { path = "../neha-p2p" }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
+uniffi = { version = "0.33", default-features = false, features = ["macro-scaffolding"] }
+url.workspace = true
+
+[dev-dependencies]
+axum = { workspace = true, features = ["ws"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,5 @@
+# Kotlin bindings for `System.loadLibrary("neha_p2p_ffi")` (through JNA) live in
+# `ai.neha.android.p2p`, a sub-package of the Android shell's `ai.neha.android`.
+[bindings.kotlin]
+package_name = "ai.neha.android.p2p"
+cdylib_name = "neha_p2p_ffi"

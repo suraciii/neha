@@ -16,6 +16,12 @@ import java.util.regex.Pattern;
  * {@link SpaceBootstrap#isHandoffPath}. {@code neha://ui/...}, {@code /__auth},
  * credentials, non-HTTPS remote URLs, dangerous schemes, and oversized inputs
  * are strictly rejected.
+ *
+ * <p>A direct connect code arrives as {@link Kind#DIRECT}: the whole shared
+ * text is a {@code neha-connect/1:} code, or an otherwise valid Space link
+ * carries one in its {@code #p2p=} fragment. The link part of such a mixed
+ * link still has to be a Space address, and a link whose fragment names
+ * {@code p2p=} without a usable code is refused rather than opened as a page.
  */
 final class DeepLink {
 
@@ -29,7 +35,9 @@ final class DeepLink {
     enum Kind {
         JOIN,
         OPEN,
-        AUTH_DONE
+        AUTH_DONE,
+        /** A direct connect code, optionally inside a mixed web link. */
+        DIRECT
     }
 
     private final Kind kind;
@@ -48,17 +56,24 @@ final class DeepLink {
         return kind;
     }
 
-    /** Normalized target origin (for {@link Kind#JOIN} and {@link Kind#OPEN}). */
+    /**
+     * Normalized target origin (for JOIN and OPEN), or the web origin a mixed
+     * link also names (for DIRECT); null for a bare connect code.
+     */
     String origin() {
         return origin;
     }
 
-    /** Full validated target URL (for {@link Kind#OPEN}). */
+    /** Full validated target URL (for OPEN); the web page of a mixed DIRECT link. */
     String url() {
         return url;
     }
 
-    /** One-time 43-char base64url desktop-redeem handoff code (for {@link Kind#JOIN}). */
+    /**
+     * One-time 43-char base64url desktop-redeem handoff code (for
+     * {@link Kind#JOIN}), or the {@code neha-connect/1:} code (for
+     * {@link Kind#DIRECT}).
+     */
     String code() {
         return code;
     }
@@ -109,13 +124,18 @@ final class DeepLink {
 
     /**
      * Extracts and validates the first {@code https://} URL from shared plain
-     * text ({@code ACTION_SEND}). Returns {@code null} when none is valid.
+     * text ({@code ACTION_SEND}), or the direct connect code the whole text
+     * is. Returns {@code null} when none is valid.
      */
     static DeepLink parseSharedText(String text) {
         if (text == null || text.isEmpty()) return null;
         String bounded = text.length() > MAX_SHARED_TEXT_LENGTH
             ? text.substring(0, MAX_SHARED_TEXT_LENGTH)
             : text;
+        String code = ConnectCode.extract(bounded.trim());
+        if (code != null && bounded.trim().startsWith(ConnectCode.PREFIX)) {
+            return new DeepLink(Kind.DIRECT, null, null, code);
+        }
         Matcher matcher = SHARED_HTTPS_URL.matcher(bounded);
         if (!matcher.find()) return null;
         String candidate = trimTrailingPunctuation(matcher.group());
@@ -229,6 +249,11 @@ final class DeepLink {
             return null;
         }
         if (SpaceBootstrap.isHandoffPath(parsed.page())) return null;
+        String code = ConnectCode.extract(parsed.page());
+        if (code != null) return new DeepLink(Kind.DIRECT, parsed.origin(), parsed.page(), code);
+        // A link that claims a direct code but carries none must not fall
+        // back to its web page: the user aimed at the direct connection.
+        if (ConnectCode.isMixedLink(rawUrl)) return null;
         return new DeepLink(Kind.OPEN, parsed.origin(), parsed.page(), null);
     }
 

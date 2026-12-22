@@ -147,6 +147,36 @@ check-android-release:
 android-deps:
     pnpm --dir apps/android install --frozen-lockfile
 
+# Build the Android P2P FFI for the two shipped ABIs and place the stripped
+# libraries in the app's jniLibs source set. The release APK depends on this,
+# while android-check deliberately does not: CI's Gradle job has no Rust/NDK.
+[group('test')]
+android-ffi:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    : "${ANDROID_HOME:?export ANDROID_HOME to the Android SDK directory}"
+    export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/28.2.13676358}"
+    export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}"
+    cargo ndk \
+      --target arm64-v8a --target x86_64 \
+      --platform 26 \
+      build --locked --profile android-ffi --lib -p neha-p2p-ffi
+    jni_libs="apps/android/android/app/src/main/jniLibs"
+    mkdir -p "$jni_libs/arm64-v8a" "$jni_libs/x86_64"
+    cp "$CARGO_TARGET_DIR/aarch64-linux-android/android-ffi/libneha_p2p_ffi.so" \
+      "$jni_libs/arm64-v8a/libneha_p2p_ffi.so"
+    cp "$CARGO_TARGET_DIR/x86_64-linux-android/android-ffi/libneha_p2p_ffi.so" \
+      "$jni_libs/x86_64/libneha_p2p_ffi.so"
+    arm64="$jni_libs/arm64-v8a/libneha_p2p_ffi.so"
+    x86_64="$jni_libs/x86_64/libneha_p2p_ffi.so"
+    arm64_bytes="$(wc -c < "$arm64")"
+    x86_64_bytes="$(wc -c < "$x86_64")"
+    if [ "$arm64_bytes" -gt $((10 * 1000 * 1000)) ]; then
+      printf 'arm64 FFI library is too large: %s bytes (budget 10000000)\n' "$arm64_bytes" >&2
+      exit 1
+    fi
+    printf 'libneha_p2p_ffi.so: arm64-v8a=%s bytes, x86_64=%s bytes\n' "$arm64_bytes" "$x86_64_bytes"
+
 # Check and test the Android shell: Biome for the chooser and its tests, then
 # the chooser tests and the Gradle JVM unit tests.
 [group('check')]
@@ -399,7 +429,7 @@ test-bwrap:
 
 # Build the Android APK; a release APK is signed when NEHA_ANDROID_* names a keystore.
 [group('test')]
-android-apk: android-deps
+android-apk: android-deps android-ffi
     pnpm --dir apps/android run apk:release
 
 # --- Full gates and evidence ---

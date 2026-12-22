@@ -78,9 +78,12 @@ import java.util.Map;
  * keep working, while the Space page cannot call the shell's plugin.
  *
  * <p>The activity owns Android's Back action, file downloads, the file picker,
- * and the one provider sign-in window that has to cross origins.
+ * and the one provider sign-in window that has to cross origins. A direct
+ * Space is reached through {@link DirectSession}'s loopback bridge, whose
+ * gate cookie goes to Android's jar for that one origin and nowhere else;
+ * the Space WebView stays a plain WebView with no bridge of any kind.
  */
-public class MainActivity extends BridgeActivity {
+public class MainActivity extends BridgeActivity implements DirectSession.View {
 
     private static final int DOWNLOAD_PERMISSION = 7001;
     private static final String IMAGE_ALBUM = "Neha";
@@ -124,6 +127,9 @@ public class MainActivity extends BridgeActivity {
     private AppUpdater updater;
     private CustomTabsAuth customTabsAuth;
     private AlertDialog deepLinkDialog;
+    private AlertDialog directPairDialog;
+    private DirectSession directSession;
+    private DirectDownload directDownload;
     private FrameLayout authLayer;
     private WebView auth;
     private Button authClose;
@@ -172,6 +178,8 @@ public class MainActivity extends BridgeActivity {
         local = getBridge().getWebView();
         configureLocalWebView();
         createSpaceWebView();
+        directDownload = new DirectDownload(this);
+        directSession = new DirectSession(this, new SpaceStore(this), DirectSession.facade(), this);
         customTabsAuth = new CustomTabsAuth(this);
         applySurfaceTheme();
         if (updater != null) updater.start();
@@ -227,9 +235,13 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onPause() {
         super.onPause();
-        // Android may stop the process while the app is in the background; the
-        // session cookie must survive that.
-        CookieManager.getInstance().flush();
+        // Android may stop the process while the app is in the background; a
+        // hosted session cookie must survive that. A running direct bridge's
+        // gate is intentionally memory-only and is cleared before the next flush.
+        if (directSession == null || !directSession.isRunning()) CookieManager.getInstance().flush();
+        // The bridge of a direct Space keeps running only through a short
+        // trip away; DirectLifecycle stops it after its grace period.
+        if (directSession != null) directSession.appBackground();
         if (space != null && space.getVisibility() != View.GONE) space.onPause();
         if (auth != null) auth.onPause();
         if (rootView != null) rootView.onPause();
@@ -239,6 +251,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onResume() {
         super.onResume();
+        if (directSession != null) directSession.appForeground();
         if (space != null && spaceRequested && space.getVisibility() != View.GONE && rootView == null) {
             space.onResume();
         }
@@ -261,6 +274,11 @@ public class MainActivity extends BridgeActivity {
         cancelPendingFileChooser();
         denyAllMediaPermissions();
         dismissDeepLinkDialog();
+        dismissDirectPairDialog();
+        if (directSession != null) {
+            directSession.close();
+            directSession = null;
+        }
         if (customTabsAuth != null) {
             customTabsAuth.cancel();
             customTabsAuth = null;
@@ -477,6 +495,10 @@ public class MainActivity extends BridgeActivity {
             closeAuth();
             closeRoot();
             int generation = ++openGeneration;
+            if (directSession.isDirect(url)) {
+                openDirectSpace(url);
+                return;
+            }
             String nextOrigin = SpaceAddress.originOf(url);
             if (discoverBootstrap && nextOrigin != null) {
                 SpaceList list = new SpaceStore(this).spaces();
@@ -502,6 +524,40 @@ public class MainActivity extends BridgeActivity {
             }
             loadSpaceInWebView(url, null);
         });
+    }
+
+    /**
+     * Opens a page of a direct Space. The page is served by the Space's
+     * loopback bridge, so the bridge starts first and the WebView loads the
+     * same path under the bridge's origin once the gate cookie is in place.
+     * The chooser stays visible until that first frame commits.
+     */
+    private void openDirectSpace(String peerPageUrl) {
+        if (!directSession.available()) {
+            Toast.makeText(this, R.string.direct_pair_unavailable, Toast.LENGTH_LONG).show();
+            showChooser();
+            return;
+        }
+        prepareSpaceLoad(peerPageUrl);
+        directSession.open(peerPageUrl);
+    }
+
+    /** DirectSession.View: the bridge is up and its cookies are in the jar. */
+    @Override
+    public void loadBridgePage(BridgeInfo bridge, String pageUrl) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed() || space == null || local == null) return;
+            if (!directSession.isBridgePage(pageUrl, bridge.peerOrigin()) || !spaceRequested) {
+                directSession.leave();
+                return;
+            }
+            loadSpaceInWebView(pageUrl, null);
+        });
+    }
+
+    @Override
+    public void bridgeFailed(String peerOrigin) {
+        runOnUiThread(this::showError);
     }
 
     private void prepareSpaceLoad(String url) {
@@ -645,6 +701,11 @@ public class MainActivity extends BridgeActivity {
         return customTabsAuth;
     }
 
+    /** The session that runs direct Spaces' bridges; null after onDestroy. */
+    DirectSession directSession() {
+        return directSession;
+    }
+
     /** Starts a Chrome Custom Tabs OIDC sign-in handoff for the given provider. */
     void startCustomTabsOAuth(
         String rootOrigin,
@@ -754,14 +815,23 @@ public class MainActivity extends BridgeActivity {
                 handleDeepLinkOpen(link);
                 return true;
             }
+            if (link.kind() == DeepLink.Kind.DIRECT) {
+                confirmDirectPair(link.code(), link.origin(), null);
+                return true;
+            }
             return false;
         }
 
-        // 3. Shared HTTPS Space or invitation links (ACTION_SEND text/plain).
+        // 3. Shared HTTPS Space or invitation links, or a connect code
+        //    (ACTION_SEND text/plain).
         if (Intent.ACTION_SEND.equals(action) && "text/plain".equals(mimeType)) {
             DeepLink link = DeepLink.parseSharedText(sharedText);
             if (link == null) return false;
-            handleDeepLinkOpen(link);
+            if (link.kind() == DeepLink.Kind.DIRECT) {
+                confirmDirectPair(link.code(), link.origin(), null);
+            } else {
+                handleDeepLinkOpen(link);
+            }
             return true;
         }
 
@@ -951,6 +1021,111 @@ public class MainActivity extends BridgeActivity {
         if (dialog != null) dialog.dismiss();
     }
 
+    /**
+     * Asks the user, in the shell's own words, before this device pairs with
+     * the Space a connect code names. The code is single-use and carries no
+     * name of its own, so the dialog names the Space by the web host of a
+     * mixed link when there is one, and never shows a transport term.
+     */
+    void confirmDirectPair(String code, String webOrigin, DirectSession.PairCallback callback) {
+        dismissDirectPairDialog();
+        if (!directSession.available()) {
+            Toast.makeText(this, R.string.direct_pair_unavailable, Toast.LENGTH_LONG).show();
+            if (callback != null) callback.refused(R.string.direct_pair_unavailable);
+            return;
+        }
+        if (ConnectCode.isComputerPair(code)) {
+            Toast.makeText(this, R.string.direct_pair_computer_code, Toast.LENGTH_LONG).show();
+            if (callback != null) callback.refused(R.string.direct_pair_computer_code);
+            return;
+        }
+        String message = webOrigin == null
+            ? getString(R.string.direct_pair_message)
+            : getString(R.string.direct_pair_message_named, SpaceAddress.labelOf(webOrigin));
+        AlertDialog dialog = new AlertDialog.Builder(
+            this,
+            androidx.appcompat.R.style.Theme_AppCompat_DayNight_Dialog
+        )
+            .setTitle(R.string.direct_pair_title)
+            .setMessage(message)
+            .setPositiveButton(R.string.direct_pair_confirm, (ignored, which) -> pairDirect(code, callback))
+            .setNegativeButton(R.string.action_cancel, null)
+            .setOnCancelListener(ignored -> {
+                if (callback != null) callback.cancelled();
+            })
+            .create();
+        directPairDialog = dialog;
+        dialog.show();
+    }
+
+    private void pairDirect(String code, DirectSession.PairCallback callback) {
+        directSession.pair(
+            code,
+            new DirectSession.PairCallback() {
+                @Override
+                public void paired(String peerOrigin, String displayName) {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (!saveDirectSpace(peerOrigin, displayName)) return;
+                    if (callback != null) callback.paired(peerOrigin, displayName);
+                    openSpaceDirect(peerOrigin + "/", false);
+                }
+
+                @Override
+                public void cancelled() {
+                    if (callback != null) callback.cancelled();
+                }
+
+                @Override
+                public void refused(int messageRes) {
+                    if (!isFinishing() && !isDestroyed()) {
+                        Toast.makeText(MainActivity.this, messageRes, Toast.LENGTH_LONG).show();
+                    }
+                    if (callback != null) callback.refused(messageRes);
+                }
+            }
+        );
+    }
+
+    /**
+     * Saves a freshly paired Space under its canonical origin before it is
+     * opened. A refused limit or conflict drops the pairing record with it,
+     * so no credential outlives its Space on this device.
+     */
+    private boolean saveDirectSpace(String peerOrigin, String displayName) {
+        SpaceStore store = new SpaceStore(this);
+        try {
+            if (!store.add(peerOrigin)) {
+                Toast.makeText(
+                    this,
+                    getString(R.string.error_space_limit, SpaceList.MAX_SPACES),
+                    Toast.LENGTH_LONG
+                ).show();
+                store.forgetDirectRecord(peerOrigin);
+                return false;
+            }
+        } catch (IllegalArgumentException conflict) {
+            Toast.makeText(this, R.string.error_hostname_conflict, Toast.LENGTH_LONG).show();
+            store.forgetDirectRecord(peerOrigin);
+            return false;
+        }
+        if (!store.setDirect(peerOrigin, displayName)) {
+            store.forget(peerOrigin);
+            store.forgetDirectRecord(peerOrigin);
+            Toast.makeText(this, R.string.direct_pair_failed, Toast.LENGTH_LONG).show();
+            return false;
+        }
+        return true;
+    }
+
+    private void dismissDirectPairDialog() {
+        AlertDialog dialog = directPairDialog;
+        directPairDialog = null;
+        if (dialog != null) {
+            dialog.setOnCancelListener(null);
+            dialog.dismiss();
+        }
+    }
+
     /** Returns the active Space's validated deployment root origin, or null. */
     String activeRootOrigin() {
         SpaceList list = new SpaceStore(this).spaces();
@@ -1132,6 +1307,8 @@ public class MainActivity extends BridgeActivity {
         String origin = list.activeOrigin();
         if (origin == null) return false;
         if (SpaceAddress.sameOrigin(url, origin)) return true;
+        // A direct Space answers under its running bridge's origin.
+        if (directSession.isBridgePage(url, origin)) return true;
         String target = SpaceAddress.originOf(url);
         return target != null
             && SpaceAddress.canonicalLocalRedirect(origin, url)
@@ -1164,6 +1341,7 @@ public class MainActivity extends BridgeActivity {
     /** Cancels the Space handoff before a bundled local screen takes over. */
     private void leaveSpace() {
         denyAllMediaPermissions();
+        if (directSession != null) directSession.leave();
         spaceRequested = false;
         pendingSpaceUrl = null;
         spaceCommitted = false;
@@ -1181,7 +1359,11 @@ public class MainActivity extends BridgeActivity {
         if (!spaceRequested || url == null || !isSpaceAddress(url)) return;
         pendingSpaceUrl = url;
         String origin = new SpaceStore(this).spaces().activeOrigin();
-        if (origin != null && SpaceAddress.sameOrigin(url, origin) && !SpaceBootstrap.isHandoffPath(url)) {
+        if (directSession.isBridgePage(url, origin)) {
+            // Remembered under the canonical origin, so a restart of the
+            // bridge (and a new port) reopens the same page.
+            lastSpaceUrl = directSession.toPeerUrl(url);
+        } else if (origin != null && SpaceAddress.sameOrigin(url, origin) && !SpaceBootstrap.isHandoffPath(url)) {
             // Keep the address the load was asked for until it succeeds: an
             // initial invitation that fails must be retried with its path and
             // fragment intact, not replaced by the Space root. Never retain a
@@ -1195,6 +1377,21 @@ public class MainActivity extends BridgeActivity {
         SpaceStore store = new SpaceStore(this);
         String origin = store.spaces().activeOrigin();
         if (origin == null) return;
+        if (directSession.isBridgePage(url, origin)) {
+            String peerPage = directSession.toPeerUrl(url);
+            lastRequested = peerPage;
+            lastSpaceUrl = peerPage;
+            directSession.notePage(url);
+            UnifiedPushManager.syncSessionIfNeeded(
+                this,
+                origin,
+                UnifiedPushManager.bridgeTransport(
+                    directSession.bridgeForOrigin(origin),
+                    directSession.cookieHeaderForOrigin(origin)
+                )
+            );
+            return;
+        }
         if (SpaceAddress.sameOrigin(url, origin)) {
             lastRequested = origin;
             lastSpaceUrl = SpaceBootstrap.isHandoffPath(url) ? origin + "/" : url;
@@ -1247,6 +1444,10 @@ public class MainActivity extends BridgeActivity {
             : new SpaceStore(this).spaces().activeOrigin();
         if (target == null) {
             showChooser();
+        } else if (directSession.isDirect(target)) {
+            // The page comes back through the bridge, never from its stale
+            // port directly.
+            openSpaceDirect(target, true);
         } else {
             spaceRequested = true;
             pendingSpaceUrl = target;
@@ -1609,6 +1810,8 @@ public class MainActivity extends BridgeActivity {
 
     private void showMediaPermissionDialog(String origin, String[] resources) {
         String host = SpaceAddress.labelOf(origin);
+        String directName = directSession.displayName(origin);
+        if (directName != null && !directName.isEmpty()) host = directName;
         if (host == null || host.isEmpty()) host = origin;
         AlertDialog.Builder builder = new AlertDialog.Builder(
             this,
@@ -1887,7 +2090,9 @@ public class MainActivity extends BridgeActivity {
      * Downloads stay in Android's DownloadManager, not in the WebView, so the
      * file lands in Downloads and the notification belongs to the system. The
      * request carries the Space's cookie because the URL is same-origin with
-     * the page and the endpoint expects the signed-in session.
+     * the page and the endpoint expects the signed-in session. A file from a
+     * direct Space cannot go that way: the system DownloadManager would have
+     * to carry the bridge gate, so the shell streams it itself.
      */
     private void download(
         String url,
@@ -1897,25 +2102,8 @@ public class MainActivity extends BridgeActivity {
         long contentLength
     ) {
         if (url == null) return;
-        String scheme = Uri.parse(url).getScheme();
-        scheme = scheme == null ? "" : scheme.toLowerCase(Locale.ROOT);
-        if (scheme.equals("data")) {
-            if (
-                Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
-                ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
-                PackageManager.PERMISSION_GRANTED
-            ) {
-                pendingDownloadUrl = url;
-                pendingDownloadUserAgent = userAgent;
-                pendingDownloadContentDisposition = contentDisposition;
-                pendingDownloadMimeType = mimeType;
-                requestStoragePermission();
-                return;
-            }
-            saveDataImage(url, contentDisposition);
-            return;
-        }
-        if (!scheme.equals("http") && !scheme.equals("https")) {
+        String scheme = schemeOf(url);
+        if (!scheme.equals("data") && !scheme.equals("http") && !scheme.equals("https")) {
             Toast.makeText(this, R.string.download_unsupported, Toast.LENGTH_SHORT).show();
             return;
         }
@@ -1931,7 +2119,30 @@ public class MainActivity extends BridgeActivity {
             requestStoragePermission();
             return;
         }
-        enqueueDownload(url, userAgent, contentDisposition, mimeType);
+        proceedDownload(url, userAgent, contentDisposition, mimeType);
+    }
+
+    private static String schemeOf(String url) {
+        String scheme = Uri.parse(url).getScheme();
+        return scheme == null ? "" : scheme.toLowerCase(Locale.ROOT);
+    }
+
+    /** Routes one download to the handler its address allows. */
+    private void proceedDownload(
+        String url,
+        String userAgent,
+        String contentDisposition,
+        String mimeType
+    ) {
+        if (schemeOf(url).equals("data")) {
+            saveDataImage(url, contentDisposition);
+        } else if (BridgeGate.isBridgeOrigin(SpaceAddress.originOf(url))) {
+            // A direct download never falls back to DownloadManager, even if
+            // the bridge stopped while a storage permission prompt was open.
+            startBridgeDownload(url, userAgent, contentDisposition, mimeType);
+        } else {
+            enqueueDownload(url, userAgent, contentDisposition, mimeType);
+        }
     }
 
     private void requestStoragePermission() {
@@ -1959,13 +2170,56 @@ public class MainActivity extends BridgeActivity {
             return;
         }
         if (url == null) return;
-        String scheme = Uri.parse(url).getScheme();
-        scheme = scheme == null ? "" : scheme.toLowerCase(Locale.ROOT);
-        if (scheme.equals("data")) {
-            saveDataImage(url, contentDisposition);
-        } else {
-            enqueueDownload(url, userAgent, contentDisposition, mimeType);
+        proceedDownload(url, userAgent, contentDisposition, mimeType);
+    }
+
+    /**
+     * Streams a direct Space's file through its bridge into Downloads. The
+     * gate and the session cookies go to the loopback port in the request the
+     * shell writes itself; they are never handed to a system service.
+     */
+    private void startBridgeDownload(
+        String url,
+        String userAgent,
+        String contentDisposition,
+        String mimeType
+    ) {
+        BridgeInfo bridge = directSession.bridgeFor(url);
+        String cookie = directSession.cookieHeaderFor(url);
+        if (bridge == null || cookie == null) {
+            Toast.makeText(this, R.string.download_unsupported, Toast.LENGTH_SHORT).show();
+            return;
         }
+        directDownload.start(
+            bridge,
+            cookie,
+            url,
+            userAgent,
+            contentDisposition,
+            mimeType,
+            new DirectDownload.Listener() {
+                @Override
+                public void onStarted(String fileName) {
+                    if (!isFinishing() && !isDestroyed()) {
+                        Toast.makeText(MainActivity.this, getString(R.string.download_started, fileName), Toast.LENGTH_SHORT).show();
+                    }
+                }
+
+                @Override
+                public void onSaved(String fileName) {
+                    if (!isFinishing() && !isDestroyed()) {
+                        Toast.makeText(MainActivity.this, getString(R.string.download_saved, fileName), Toast.LENGTH_SHORT).show();
+                    }
+                }
+
+                @Override
+                public void onFailed() {
+                    if (!isFinishing() && !isDestroyed()) {
+                        Toast.makeText(MainActivity.this, R.string.download_failed, Toast.LENGTH_SHORT).show();
+                    }
+                }
+            }
+        );
     }
 
     private void enqueueDownload(String url, String userAgent, String contentDisposition, String mimeType) {

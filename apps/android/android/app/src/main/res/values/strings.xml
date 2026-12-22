@@ -65,6 +65,19 @@
     <string name="deeplink_confirm_join">Join</string>
     <string name="deeplink_join_failed">That invitation link is no longer valid or could not be redeemed.</string>
 
+    <!-- Direct connection to a Space on its own computer -->
+    <string name="direct_pair_title">Connect to this Space?</string>
+    <string name="direct_pair_message">This Space connects straight to its computer with an encrypted connection.</string>
+    <string name="direct_pair_message_named">Connect to %1$s straight to its computer with an encrypted connection?</string>
+    <string name="direct_pair_confirm">Connect</string>
+    <string name="direct_pair_refused">That connect code is no longer valid or was refused.</string>
+    <string name="direct_pair_failed">Could not reach that Space right now. Make sure the computer running it is awake and Neha is open.</string>
+    <string name="direct_pair_unavailable">This version of the app cannot open direct connections yet.</string>
+    <string name="direct_pair_computer_code">This code connects a computer, not a phone.</string>
+    <string name="direct_code_invalid">That link does not carry a usable connect code.</string>
+    <string name="download_saved">Saved %1$s to Downloads</string>
+    <string name="download_failed">Could not save the file.</string>
+
     <!-- Chrome Custom Tabs OIDC -->
     <string name="oidc_browser_unavailable">No browser is available to finish sign-in.</string>
     <string name="oidc_start_failed">Could not start sign-in. Try again.</string>

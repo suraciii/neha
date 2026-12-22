@@ -65,6 +65,14 @@ public class NehaSpacePlugin extends Plugin {
     private CustomTabsAuth authController;
     private Runnable authEndedListener;
 
+    private interface DirectPushTask {
+        void run(UnifiedPushManager.Transport transport) throws Exception;
+    }
+
+    private interface DirectPushCompletion {
+        void complete(String error);
+    }
+
     @Override
     public void load() {
         store = new SpaceStore(getContext());
@@ -143,8 +151,9 @@ public class NehaSpacePlugin extends Plugin {
         for (String origin : list.origins()) {
             JSObject space = new JSObject();
             space.put("origin", origin);
-            space.put("label", label(origin));
+            space.put("label", label(origin, list));
             space.put("active", origin.equals(list.activeOrigin()));
+            space.put("direct", list.isDirect(origin));
             spaces.put(space);
         }
         JSObject result = new JSObject();
@@ -158,9 +167,15 @@ public class NehaSpacePlugin extends Plugin {
 
     @PluginMethod
     public void connect(PluginCall call) {
+        String rawAddress = call.getString("address");
+        String code = ConnectCode.extract(rawAddress);
+        if (code != null || ConnectCode.isMixedLink(rawAddress)) {
+            connectDirect(call, rawAddress, code);
+            return;
+        }
         SpaceAddress address;
         try {
-            address = SpaceAddress.parse(call.getString("address"));
+            address = SpaceAddress.parse(rawAddress);
         } catch (IllegalArgumentException refused) {
             call.reject(addressErrorMessage(refused));
             return;
@@ -205,6 +220,67 @@ public class NehaSpacePlugin extends Plugin {
             },
             "neha-space-bootstrap"
         ).start();
+    }
+
+    /**
+     * Pairs this device through a direct connect code, typed or scanned. The
+     * activity asks the user first in a native dialog, so the chooser never
+     * learns the code's meaning; the call stays alive until the pairing ends
+     * one way or another. A link that claims a code but carries none is
+     * refused rather than opened as a web page.
+     */
+    private void connectDirect(PluginCall call, String rawAddress, String code) {
+        MainActivity activity = shell();
+        if (activity == null) {
+            call.reject(getContext().getString(R.string.error_shell_unavailable));
+            return;
+        }
+        if (code == null) {
+            call.reject(getContext().getString(R.string.direct_code_invalid));
+            return;
+        }
+        SpaceAddress web = null;
+        try {
+            web = SpaceAddress.parse(rawAddress);
+        } catch (IllegalArgumentException bareCode) {
+            // A bare code names no web host; that is the usual case.
+        }
+        final String webOrigin = web == null ? null : web.origin();
+        call.setKeepAlive(true);
+        activity.runOnUiThread(
+            () -> {
+                if (!isBundledPage()) {
+                    call.setKeepAlive(false);
+                    call.reject(getContext().getString(R.string.error_scan_bundled_only));
+                    return;
+                }
+                activity.confirmDirectPair(
+                    code,
+                    webOrigin,
+                    new DirectSession.PairCallback() {
+                        @Override
+                        public void paired(String peerOrigin, String displayName) {
+                            // The activity opens the Space itself; the chooser
+                            // treats the resolved call as the handoff.
+                            call.setKeepAlive(false);
+                            call.resolve();
+                        }
+
+                        @Override
+                        public void cancelled() {
+                            call.setKeepAlive(false);
+                            call.reject("", "DIRECT_PAIR_CANCELLED");
+                        }
+
+                        @Override
+                        public void refused(int messageRes) {
+                            call.setKeepAlive(false);
+                            call.reject(getContext().getString(messageRes));
+                        }
+                    }
+                );
+            }
+        );
     }
 
     /**
@@ -323,6 +399,32 @@ public class NehaSpacePlugin extends Plugin {
             return;
         }
         String savedAddressMode = snapshot.addressModeOf(saved);
+        if (snapshot.isDirect(saved)) {
+            // A direct Space has no web session to sign out of. Remove any
+            // push subscription through a short foreground bridge first, then
+            // forget the pairing; its computer keeps the device listed until
+            // the user removes it there.
+            call.setKeepAlive(true);
+            Runnable forget = () -> forgetDirect(saved, activity, call);
+            if (UnifiedPushManager.hasRecord(getContext(), saved)) {
+                runDirectPush(
+                    activity,
+                    saved,
+                    transport -> UnifiedPushManager.cleanupForForget(getContext(), saved, transport),
+                    error -> {
+                        if (error != null) {
+                            // No bridge: still unregister the distributor and
+                            // remove local keys before the pairing goes away.
+                            UnifiedPushManager.cleanupForForget(getContext(), saved);
+                        }
+                        forget.run();
+                    }
+                );
+            } else {
+                forget.run();
+            }
+            return;
+        }
         call.setKeepAlive(true);
         new Thread(
             () -> {
@@ -358,6 +460,32 @@ public class NehaSpacePlugin extends Plugin {
             },
             "neha-space-signout"
         ).start();
+    }
+
+    private void forgetDirect(String saved, MainActivity activity, PluginCall call) {
+        DirectSession session = activity.directSession();
+        if (session == null) {
+            call.setKeepAlive(false);
+            call.reject(getContext().getString(R.string.error_shell_unavailable));
+            return;
+        }
+        session.forget(
+            saved,
+            () -> {
+                SpaceList current = store.spaces();
+                boolean removedActive = saved.equals(current.activeOrigin());
+                if (!store.forget(saved)) {
+                    call.setKeepAlive(false);
+                    call.reject(getContext().getString(R.string.error_space_not_saved));
+                    return;
+                }
+                JSObject result = new JSObject();
+                result.put("logoutConfirmed", true);
+                call.setKeepAlive(false);
+                call.resolve(result);
+                if (removedActive) activity.showChooser();
+            }
+        );
     }
 
     @PluginMethod
@@ -542,6 +670,31 @@ public class NehaSpacePlugin extends Plugin {
         String distributor
     ) {
         call.setKeepAlive(true);
+        if (store.spaces().isDirect(origin)) {
+            MainActivity activity = shell();
+            if (activity == null) {
+                call.setKeepAlive(false);
+                call.reject(getContext().getString(R.string.error_shell_unavailable));
+                return;
+            }
+            runDirectPush(
+                activity,
+                origin,
+                transport -> {
+                    if (enabled) {
+                        UnifiedPushManager.enable(getContext(), origin, distributor, transport);
+                    } else {
+                        UnifiedPushManager.cleanupForForget(getContext(), origin, transport);
+                    }
+                },
+                error -> {
+                    call.setKeepAlive(false);
+                    if (error == null) call.resolve(buildPushState());
+                    else call.reject(error);
+                }
+            );
+            return;
+        }
         new Thread(
             () -> {
                 try {
@@ -580,6 +733,59 @@ public class NehaSpacePlugin extends Plugin {
         ).start();
     }
 
+    /** Runs one direct-Space push operation through a temporary foreground bridge, then stops it. */
+    private void runDirectPush(
+        MainActivity activity,
+        String origin,
+        DirectPushTask task,
+        DirectPushCompletion completion
+    ) {
+        DirectSession session = activity.directSession();
+        if (session == null) {
+            completion.complete(getContext().getString(R.string.error_shell_unavailable));
+            return;
+        }
+        activity.runOnUiThread(
+            () -> session.withBridge(
+                origin,
+                new DirectSession.BridgeCallback() {
+                    @Override
+                    public void ready(BridgeInfo bridge, String cookieHeader) {
+                        UnifiedPushManager.Transport transport =
+                            UnifiedPushManager.bridgeTransport(bridge, cookieHeader);
+                        new Thread(
+                            () -> {
+                                String error = null;
+                                try {
+                                    task.run(transport);
+                                } catch (IllegalStateException refused) {
+                                    error = refused.getMessage() == null
+                                        ? getContext().getString(R.string.error_push_unavailable)
+                                        : refused.getMessage();
+                                } catch (Exception failed) {
+                                    error = getContext().getString(R.string.error_push_unavailable);
+                                }
+                                String failure = error;
+                                activity.runOnUiThread(
+                                    () -> {
+                                        session.finishTemporaryBridge(origin);
+                                        completion.complete(failure);
+                                    }
+                                );
+                            },
+                            "neha-direct-push"
+                        ).start();
+                    }
+
+                    @Override
+                    public void unavailable() {
+                        completion.complete(getContext().getString(R.string.error_push_unavailable));
+                    }
+                }
+            )
+        );
+    }
+
     private JSObject buildPushState() {
         java.util.List<UnifiedPushManager.Distributor> installed =
             UnifiedPushManager.listDistributors(getContext());
@@ -591,14 +797,13 @@ public class NehaSpacePlugin extends Plugin {
             entry.put("label", dist.label);
             distributors.put(entry);
         }
-        java.util.List<String> origins = store.spaces().origins();
         java.util.List<UnifiedPushManager.SpacePushState> states =
-            UnifiedPushManager.statesForSpaces(getContext(), origins);
+            UnifiedPushManager.statesForSpaces(getContext(), store.spaces().origins());
         JSArray spaces = new JSArray();
         for (UnifiedPushManager.SpacePushState item : states) {
             JSObject entry = new JSObject();
             entry.put("origin", item.origin);
-            entry.put("label", label(item.origin));
+            entry.put("label", label(item.origin, store.spaces()));
             entry.put("enabled", item.enabled);
             entry.put("status", item.status);
             entry.put("distributor", item.distributor == null ? JSONObject.NULL : item.distributor);
@@ -816,6 +1021,12 @@ public class NehaSpacePlugin extends Plugin {
 
     private static String label(String origin) {
         return SpaceAddress.labelOf(origin);
+    }
+
+    /** The saved name of a direct Space, else its hostname. */
+    private static String label(String origin, SpaceList list) {
+        String name = list.directName(origin);
+        return name == null || name.isEmpty() ? SpaceAddress.labelOf(origin) : name;
     }
 
     private enum SingleOriginCheck {

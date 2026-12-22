@@ -33,10 +33,12 @@ cookie. Press the system Back action on the Space's first page: the Spaces
 screen lists every Space saved on this device, marks the active one, and offers
 Switch and Add another. Back there leaves the app.
 
-Remove on that list signs this device out of the Space and forgets it locally.
-It does not leave your Membership or delete the Space; use Leave Space in Your
-Spaces to leave, or Delete Space as the Owner to end it. Back on the Add another
-form or a Remove confirmation returns to the list first.
+Remove on that list forgets the Space locally. For a hosted Space it also signs
+this device out when the Space answers. For a direct Space it removes the saved
+pairing, but the computer keeps this device listed until you remove it there.
+Neither action leaves your Membership or deletes the Space; use Leave Space in
+Your Spaces to leave, or Delete Space as the Owner to end it. Back on the Add
+another form or a Remove confirmation returns to the list first.
 
 ## Connect with a QR code
 
@@ -51,6 +53,42 @@ code** beside the address field, and allow the camera the first time. The app
 opens the Space's connect page, where the same approval signs the phone in. If
 camera access is refused, type the address instead; manual entry keeps working.
 
+## Connect directly to a computer
+
+On the computer, open **Remote access** and turn on **Direct encrypted access**.
+Choose **Connect a device** and scan the displayed code with Neha on your phone.
+The app asks for confirmation before it pairs. A code that begins with
+`neha-connect/1:` connects over the local network without a public address or a
+server you have to run.
+
+When the computer also has a web address, its code can be a mixed link such as
+`https://home.example.com/connect?pair=…#p2p=…`. Neha reads the fragment and uses
+the direct connection; a phone browser ignores the fragment and opens the web
+connection page. The address form accepts the same mixed link when you paste it.
+Android uses the relay credential carried by the connect code; this version has
+no separate relay-token field. A relay that requires a static token must issue a
+code with a bootstrap ticket instead.
+
+A direct Space is saved under its own name and reconnects when you open it. The
+Space page still runs in the plain, bridge-free WebView: it never receives the
+app's native plugin. The temporary local connection uses a fresh gate cookie that
+is visible only to the native shell and is not given to page scripts.
+
+## Background and notifications
+
+A direct connection runs only while the app is in the foreground. Leaving the
+app for less than 20 seconds keeps it connected; after 20 seconds in the
+background the app stops the connection and releases its socket. Returning to the
+Space reconnects automatically. Neha does not run a permanent foreground service.
+
+UnifiedPush works for direct Spaces too. Enabling notifications may open a short
+foreground connection to read the Space's push settings and register the
+installed distributor; the app stops that connection when the operation ends. If
+the distributor answers after the connection has stopped, Neha keeps the
+endpoint and finishes the subscription the next time you open that direct Space.
+Tapping a notification starts or wakes Neha and reconnects to that Space. As with
+Hosted Spaces, an installed UnifiedPush distributor is required.
+
 ## What the app does
 
 - A link outside the Space opens in your browser.
@@ -61,7 +99,12 @@ camera access is refused, type the address instead; manual entry keeps working.
   `https://` Space or invitation links shared from other apps open in Neha,
   confirming unknown origins or join codes in a native dialog before saving or
   redeeming.
-- A File in a Chat downloads to Android's Downloads folder.
+- A File in a Chat downloads to Android's Downloads folder. Files from a direct
+  Space stream through its temporary local connection with the gate cookie and
+  never go through the system DownloadManager; ordinary HTTPS downloads keep
+  their existing behavior. Keep Neha open while a direct download is running,
+  because the 20-second background recycle can interrupt a transfer that has not
+  finished.
 - A Space that cannot be reached shows a retry screen; it holds no offline
   Messages.
 - Safe areas, the on-screen keyboard, and the phone Back action behave as they
@@ -117,12 +160,30 @@ no distributor is installed, the section stays hidden.
 
 Each Space gets its own P-256 encryption keypair and authenticates incoming
 messages with RFC 8291 `aes128gcm` decryption before showing a body-free local
-notification. Removing a Space unregisters its subscription before signing out.
-Server-side Space, Bot, Group, and Board mute settings apply automatically. If
-you do not use UnifiedPush, you can also install the browser client on the
-Space's public HTTPS origin for Web Push.
+notification. Removing a Space tries to unregister its subscription before
+signing out. Server-side Space, Bot, Group, and Board mute settings apply
+automatically. If you do not use UnifiedPush, you can also install the browser
+client on the Space's public HTTPS origin for Web Push.
 
 ## Build it yourself
 
 See [the Android shell's README](../apps/android/README.md) for the toolchain,
 commands, signing variables, and the nightly build.
+
+A direct-capable APK additionally needs Rust with the `aarch64-linux-android` and
+`x86_64-linux-android` targets, `cargo-ndk` 4.x, and Android NDK
+`28.2.13676358`. From the repository root:
+
+```bash
+export ANDROID_HOME=/path/to/android-sdk
+export ANDROID_NDK_HOME=/path/to/android-sdk/ndk/28.2.13676358
+export CARGO_TARGET_DIR=/path/outside/the/repository/target-android
+just android-ffi     # build and package libneha_p2p_ffi.so for both ABIs
+just android-check   # chooser, Biome, and JVM tests; no native build required
+just android-apk     # depends on android-ffi
+```
+
+`just android-ffi` fails if the stripped arm64 library exceeds 10 MB. The APK
+packages `arm64-v8a` for phones and `x86_64` for the emulator. The SDK-free
+`python3 scripts/check_android.py` check compiles the shell's pure Java classes
+and runs their JUnit suites without Gradle or the native library.

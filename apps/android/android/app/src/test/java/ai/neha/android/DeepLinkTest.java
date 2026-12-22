@@ -3,6 +3,7 @@ package ai.neha.android;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
 
@@ -180,5 +181,60 @@ public final class DeepLinkTest {
         );
         assertNull(DeepLink.parseRedeemResponseUrl("https://neha.example.com", "not-json"));
         assertNull(DeepLink.parseRedeemResponseUrl(null, "{\"url\":\"https://neha.example.com/\"}"));
+    }
+
+    @Test
+    public void directCodesArriveFromOpenLinksAndSharedText() {
+        String code = ConnectCodeTest.code(0);
+        String mixed = "https://pc.ts.net/connect?pair=abc#p2p=" + code;
+
+        // neha://open with a mixed link pairs directly and names the web host.
+        DeepLink opened = DeepLink.parseUri("neha://open?url=" + mixed.replace("#", "%23"));
+        assertNotNull(opened);
+        assertEquals(DeepLink.Kind.DIRECT, opened.kind());
+        assertEquals(code, opened.code());
+        assertEquals("https://pc.ts.net", opened.origin());
+        assertEquals(mixed, opened.url());
+
+        // Shared text that is the code itself pairs too, with no web host.
+        DeepLink shared = DeepLink.parseSharedText("  " + code + "\n");
+        assertNotNull(shared);
+        assertEquals(DeepLink.Kind.DIRECT, shared.kind());
+        assertEquals(code, shared.code());
+        assertNull(shared.origin());
+        assertNull(shared.url());
+
+        // A mixed link pasted into another app still carries its code.
+        DeepLink sharedMixed = DeepLink.parseSharedText("Scan this: " + mixed);
+        assertNotNull(sharedMixed);
+        assertEquals(DeepLink.Kind.DIRECT, sharedMixed.kind());
+        assertEquals(code, sharedMixed.code());
+        assertEquals("https://pc.ts.net", sharedMixed.origin());
+
+        // An ordinary https address is untouched by the direct rules.
+        DeepLink web = DeepLink.parseUri(
+            "neha://open?url=" + "https://pc.ts.net/connect?pair=abc".replace(":", "%3A").replace("/", "%2F")
+        );
+        assertNotNull(web);
+        assertEquals(DeepLink.Kind.OPEN, web.kind());
+        assertEquals("https://pc.ts.net/connect?pair=abc", web.url());
+    }
+
+    @Test
+    public void mixedLinksWithoutAUsableCodeAreRefusedNotOpenedAsAPage() {
+        assertNull(DeepLink.parseUri(
+            "neha://open?url=" + "https://pc.ts.net/connect#p2p=neha-connect%2F2%3AABCDE".replace("#", "%23")
+        ));
+        assertNull(DeepLink.parseSharedText("https://pc.ts.net/connect#p2p=garbage"));
+        assertNull(DeepLink.parseUri(
+            "neha://open?url=" + "https://pc.ts.net/__auth?code=1#p2p=neha-connect%2F1%3AABCDE".replace("#", "%23")
+        ));
+        // A computer-pairing code still parses; the shell refuses it natively with its own words.
+        DeepLink computer = DeepLink.parseUri(
+            "neha://open?url=" + ("https://pc.ts.net/connect#p2p=" + ConnectCodeTest.code(1)).replace("#", "%23")
+        );
+        assertNotNull(computer);
+        assertEquals(DeepLink.Kind.DIRECT, computer.kind());
+        assertTrue(ConnectCode.isComputerPair(computer.code()));
     }
 }

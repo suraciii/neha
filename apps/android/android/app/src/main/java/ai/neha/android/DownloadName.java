@@ -1,12 +1,15 @@
 package ai.neha.android;
 
 import java.io.ByteArrayOutputStream;
+import java.io.UnsupportedEncodingException;
+import java.net.URLDecoder;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CharsetDecoder;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 
 /**
  * Resolves a download's file name from a Content-Disposition header.
@@ -96,6 +99,31 @@ final class DownloadName {
         String preferred = sanitize(decodeExtended(extended));
         if (preferred != null) return preferred;
         return sanitize(plain);
+    }
+
+    /** The direct bridge's download name, including its URL and MIME fallbacks. */
+    static String forDirectDownload(String contentDisposition, String path, String extension) {
+        String name = fromContentDisposition(contentDisposition);
+        if (name == null) name = fromPath(path, extension);
+        return name == null ? "download" : name;
+    }
+
+    private static String fromPath(String path, String extension) {
+        if (path == null) return null;
+        String segment = path.substring(path.lastIndexOf('/') + 1);
+        int query = segment.indexOf('?');
+        if (query >= 0) segment = segment.substring(0, query);
+        String name;
+        try {
+            name = URLDecoder.decode(segment.replace("+", "%2B"), "UTF-8");
+        } catch (UnsupportedEncodingException | IllegalArgumentException invalid) {
+            name = segment;
+        }
+        if (extension != null && !extension.isEmpty()
+            && !name.toLowerCase(Locale.ROOT).endsWith("." + extension.toLowerCase(Locale.ROOT))) {
+            name += "." + extension;
+        }
+        return sanitize(name);
     }
 
     private static String decodeExtended(String raw) {

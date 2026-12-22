@@ -173,6 +173,31 @@ public class DownloadNameTest {
     }
 
     @Test
+    public void directDownloadsUseTheHeaderThenASanitizedUrlAndType() {
+        assertEquals(
+            "server.pdf",
+            DownloadName.forDirectDownload(
+                "attachment; filename=\"server.pdf\"",
+                "/api/files/url.txt?download=1",
+                "txt"
+            )
+        );
+        assertEquals(
+            "report final.pdf",
+            DownloadName.forDirectDownload(null, "/api/files/report%20final.pdf?download=1", "pdf")
+        );
+        assertEquals(
+            "a+b.txt",
+            DownloadName.forDirectDownload(null, "/api/files/a+b.txt", null)
+        );
+        assertEquals(
+            "passwd",
+            DownloadName.forDirectDownload(null, "/%2e%2e/%2e%2e/etc/passwd", null)
+        );
+        assertEquals("download", DownloadName.forDirectDownload(null, "/", null));
+    }
+
+    @Test
     public void truncatesLongNamesWhileKeepingTheExtension() {
         assertEquals(180, DownloadName.MAX_LENGTH);
         StringBuilder stem = new StringBuilder();
