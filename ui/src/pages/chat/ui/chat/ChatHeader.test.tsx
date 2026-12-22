@@ -524,7 +524,9 @@ describe("ChatHeader Group surface controls", () => {
     expect(control.getAttribute("role")).toBeNull();
     expect(control.getAttribute("aria-haspopup")).toBe("dialog");
     expect(control.getAttribute("aria-expanded")).toBe("false");
-    expect(control.textContent).toBe("Canvas");
+    expect(control.textContent?.trim()).toBe("");
+    expect(control.getAttribute("aria-label")).toBe("Canvas");
+    expect(control.getAttribute("title")).toBeNull();
     expect(control.querySelector(".chat__group-view-dot")).toBeNull();
 
     // A list names presence instead of carrying the body; a live Group may

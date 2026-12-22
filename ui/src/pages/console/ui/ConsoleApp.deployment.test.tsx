@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "@/shared/i18n";
@@ -2403,7 +2403,9 @@ describe("ConsoleApp administration", () => {
 
     let row = rowByText(view.baseElement, member.email);
     flush(() =>
-      fireEvent.click(required(buttonByText(row, "Edit"), "the quota Edit action is missing")),
+      fireEvent.click(
+        within(row).getByRole("button", { name: `Edit Space quota for ${member.email}` }),
+      ),
     );
     row = rowByText(view.baseElement, member.email);
     const input = inputBySelector(row, 'input[type="number"]');
@@ -2422,7 +2424,9 @@ describe("ConsoleApp administration", () => {
 
     row = rowByText(view.baseElement, member.email);
     flush(() =>
-      fireEvent.click(required(buttonByText(row, "Edit"), "the quota Edit action is missing")),
+      fireEvent.click(
+        within(row).getByRole("button", { name: `Edit Space quota for ${member.email}` }),
+      ),
     );
     row = rowByText(view.baseElement, member.email);
     const again = inputBySelector(row, 'input[type="number"]');
@@ -2756,7 +2760,7 @@ describe("ConsoleApp administration", () => {
 
     // The Model config dialog's pricing unlocks publishing.
     flush(() =>
-      fireEvent.click(required(buttonByText(modelRow, "Edit"), "the pricing button is missing")),
+      fireEvent.click(within(modelRow).getByRole("button", { name: "Edit GPT-4o mini" })),
     );
     const dialog = required(
       document.querySelector<HTMLElement>(".dialog"),
@@ -2791,7 +2795,9 @@ describe("ConsoleApp administration", () => {
     // price schedule, so hidden rates survive.
     flush(() =>
       fireEvent.click(
-        required(buttonByText(rowByText(view.baseElement, "GPT-4o mini"), "Edit"), "Edit"),
+        within(rowByText(view.baseElement, "GPT-4o mini")).getByRole("button", {
+          name: "Edit GPT-4o mini",
+        }),
       ),
     );
     const specDialog = required(document.querySelector<HTMLElement>(".dialog"), "dialog");

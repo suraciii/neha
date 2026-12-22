@@ -1,22 +1,16 @@
 @layer pages {
-  /* The 1:1 Chat's empty-composer entry: a dark Talk pill starts a live
-     conversation, while the microphone beside it says Dictate so the two
-     spoken actions never read as the same button. */
+  /* The 1:1 Chat's empty-composer entry: a dark circular control starts a live
+     voice conversation beside the quiet microphone for dictation. */
   .composer__voice {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
+    display: grid;
+    place-items: center;
     flex: none;
-    gap: var(--sp-1);
+    width: var(--h-ctl-md);
     height: var(--h-ctl-md);
-    padding: 0 var(--sp-3);
-    border-radius: var(--r-pill);
+    padding: 0;
+    border-radius: 50%;
     background: var(--ink);
     color: var(--bg);
-    font-size: var(--text-sm);
-    font-weight: 500;
-    line-height: 1;
-    white-space: nowrap;
     transition:
       background-color var(--dur-fast) var(--ease-soft),
       color var(--dur-fast) var(--ease-soft);
@@ -40,6 +34,7 @@
   }
 
   .chat--single .composer__voice {
+    width: var(--h-ctl-lg);
     height: var(--h-ctl-lg);
   }
 
@@ -261,12 +256,6 @@
   .voice-dock__link,
   .voice-dock__retry {
     flex: none;
-  }
-
-  @media (max-width: 560px) {
-    .composer__voice {
-      padding-inline: var(--sp-2);
-    }
   }
 
   @container (max-width: 440px) {

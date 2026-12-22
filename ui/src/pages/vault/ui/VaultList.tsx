@@ -13,6 +13,7 @@ import EmptyState from "@/shared/ui/EmptyState";
 import { Select } from "@/shared/ui/Field";
 import FilterChip from "@/shared/ui/FilterChip";
 import Icon, { type IconName } from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import SearchInput from "@/shared/ui/SearchInput";
 import { LoadingState } from "@/shared/ui/Spinner";
 import { vaultCreateTitle } from "../model/display";
@@ -145,14 +146,7 @@ export default function VaultList(props: {
               </For>
             </Select>
           </Show>
-          <Button
-            variant="ghost"
-            size="sm"
-            ariaLabel={t("search.close")}
-            onClick={props.onCloseSearch}
-          >
-            {t("common.close")}
-          </Button>
+          <IconButton icon="x" size="sm" label={t("search.close")} onClick={props.onCloseSearch} />
         </div>
       </Show>
 

@@ -8,6 +8,7 @@ import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
 import { Field, Input } from "@/shared/ui/Field";
+import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import PageHeader from "@/shared/ui/PageHeader";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
@@ -340,17 +341,15 @@ export default function AdminView(props: AdminViewProps) {
                                   fallback={
                                     <div class="host__quota-value">
                                       <span>{entry.space_quota}</span>
-                                      <Button
-                                        variant="quiet"
+                                      <IconButton
+                                        icon="edit"
                                         size="sm"
                                         disabled={props.busy}
-                                        ariaLabel={t("console.admin.accounts.quota_edit_aria", {
+                                        label={t("console.admin.accounts.quota_edit_aria", {
                                           email: identifier,
                                         })}
                                         onClick={() => beginQuotaEdit(entry)}
-                                      >
-                                        {t("console.admin.accounts.quota_edit")}
-                                      </Button>
+                                      />
                                     </div>
                                   }
                                 >

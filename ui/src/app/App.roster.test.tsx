@@ -188,17 +188,15 @@ describe("App roster", () => {
   it("names the Workspace entry and lists its destinations in one column", async () => {
     const view = await openChat();
     const trigger = workspaceTrigger(view);
-    // The entry says its name beside the stacked-layers mark, and a reader who
-    // cannot see the mark still gets the same name.
-    expect(trigger.querySelector(".roster__apps-label")?.textContent).toBe("Workspace");
+    // The entry keeps only the stacked-layers mark on screen and names itself
+    // through its accessible label and custom tooltip.
+    expect(trigger.textContent?.trim()).toBe("");
     expect(trigger.getAttribute("aria-label")).toBe("Workspace navigation");
-    expect(trigger.getAttribute("title")).toBe("Workspace navigation");
+    expect(trigger.getAttribute("title")).toBeNull();
     expect(glyphOf(trigger, ".roster__apps-mark")).toBe("/sprite.svg#i-layers");
-    expect(glyphOf(trigger, ".roster__apps-caret")).toBe("/sprite.svg#i-chevron-down");
 
     const panel = await openWorkspace(view);
-    // An open menu turns the caret up.
-    expect(glyphOf(trigger, ".roster__apps-caret")).toBe("/sprite.svg#i-chevron-up");
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
     // One column of shared menu rows, read top to bottom, each with its own
     // icon: no destination shares the entry's mark or another row's.
     const rows = [...panel.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
@@ -233,7 +231,7 @@ describe("App roster", () => {
     const view = await openChat();
     flush(() => setLocale("zh-CN"));
     const trigger = workspaceTrigger(view);
-    expect(trigger.querySelector(".roster__apps-label")?.textContent).toBe("工作区");
+    expect(trigger.textContent?.trim()).toBe("");
     expect(trigger.getAttribute("aria-label")).toBe("工作区导航");
     const panel = await openWorkspace(view);
     expect(panel.getAttribute("aria-label")).toBe("工作区导航");
@@ -924,7 +922,7 @@ describe("App roster", () => {
     press("Escape");
     await waitFor(() => expect(view.baseElement.querySelector(".roster__launcher")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(trigger));
-    expect(glyphOf(trigger, ".roster__apps-caret")).toBe("/sprite.svg#i-chevron-down");
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("marks the Workspace view on screen apart from the keyboard focus", async () => {
@@ -1001,7 +999,7 @@ describe("App roster", () => {
     // The rail paints the mark alone, so the control still names itself.
     expect(glyphOf(trigger, ".roster__apps-mark")).toBe("/sprite.svg#i-layers");
     expect(trigger.getAttribute("aria-label")).toBe("Workspace navigation");
-    expect(trigger.getAttribute("title")).toBe("Workspace navigation");
+    expect(trigger.getAttribute("title")).toBeNull();
 
     // It opens the same menu, and a chosen row still reaches its page.
     await chooseWorkspace(view, "Boards");

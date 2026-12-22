@@ -40,6 +40,7 @@ import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import CreditSupportLink from "@/shared/ui/CreditSupportLink";
 import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import PageViewer from "@/widgets/page-viewer";
 import TaskFormSheet, { type TaskFormResult } from "@/widgets/task-form-sheet";
 import { isRequestClosed } from "../model/credentials";
@@ -1811,14 +1812,13 @@ export default function ChatView(props: ChatViewProps) {
                   <Show when={banner().supportUrl}>
                     {(url) => <CreditSupportLink href={url()} label={banner().supportLabel} />}
                   </Show>
-                  <Button
-                    variant="ghost"
+                  <IconButton
+                    icon="x"
                     size="sm"
                     class="chat__quota-dismiss"
+                    label={t("chat.quotaBanner.dismiss")}
                     onClick={() => setDismissedQuotaKey(banner().key)}
-                  >
-                    {t("chat.quotaBanner.dismiss")}
-                  </Button>
+                  />
                 </>
               }
             >

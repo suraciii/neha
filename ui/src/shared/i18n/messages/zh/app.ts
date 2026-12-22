@@ -1915,7 +1915,6 @@ const app: Record<AppKey, string> = {
   "roster.signOut.failed": "无法退出登录：{reason}",
   "roster.start": "开始聊天",
   "roster.startChat": "和 {name} 打个招呼",
-  "roster.workspace": "工作区",
   "roster.workspaceNav": "工作区导航",
   "runDetails.actionError": "无法加载操作详情。",
   "runDetails.calls": "{count} 次调用",

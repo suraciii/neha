@@ -1791,7 +1791,9 @@ describe("a standalone Board", () => {
       },
     };
     const view = await openBoard();
-    expect(element(view, ".board-view__actions").textContent).not.toContain("Share");
+    expect(
+      element(view, ".board-view__actions").querySelector('button[aria-label="Share"]'),
+    ).toBeNull();
     flush(() => fireEvent.click(tab(view, "Canvas")));
     await waitFor(() => expect(element(view, ".board-canvas__title").textContent).toBe("Canvas"));
     flush(() => fireEvent.click(button(view, "Edit")));

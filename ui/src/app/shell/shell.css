@@ -188,6 +188,8 @@
      group above the empty home surface, dismissible from the device. */
   .connect-hint {
     display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
     gap: var(--sp-2);
     max-width: 38ch;
     margin: 0 auto var(--sp-6);
@@ -199,6 +201,8 @@
   }
 
   .connect-hint__text {
+    grid-column: 1;
+    grid-row: 1;
     margin: 0;
     color: var(--ink);
     font-size: var(--text-sm);
@@ -206,13 +210,17 @@
   }
 
   .connect-hint__hint {
+    grid-column: 1 / -1;
+    grid-row: 2;
     margin: 0;
     color: var(--ink-3);
     font-size: var(--text-sm);
     line-height: 1.55;
   }
 
-  .connect-hint .btn {
-    justify-self: start;
+  .connect-hint__dismiss {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
   }
 }

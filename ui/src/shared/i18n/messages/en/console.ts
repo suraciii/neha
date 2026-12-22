@@ -23,7 +23,6 @@ const console = {
   "console.admin.accounts.protected_self":
     "This is your Account. Operator Accounts cannot be disabled.",
   "console.admin.accounts.quota": "Space quota",
-  "console.admin.accounts.quota_edit": "Edit",
   "console.admin.accounts.quota_edit_aria": "Edit Space quota for {email}",
   "console.admin.accounts.quota_input_aria": "Space quota for {email}",
   "console.admin.accounts.quota_range": "Enter a whole number from 0 to 100.",
@@ -117,6 +116,7 @@ const console = {
   "console.admin.models.addProvider": "Add Deployment Provider",
   "console.admin.models.default": "Default",
   "console.admin.models.draft": "Draft",
+  "console.admin.models.edit_aria": "Edit {name}",
   "console.admin.models.hint":
     "Connect upstream Providers once, set authoritative per-million-token prices, and publish Models to funded Spaces.",
   "console.admin.models.modelsEmpty": "No Deployment Models available yet.",
@@ -578,7 +578,6 @@ const console = {
   "console.admin.plugins.oauth.add": "Add client",
   "console.admin.plugins.oauth.saveChanges": "Save changes",
   "console.admin.plugins.oauth.saving": "Saving…",
-  "console.admin.plugins.oauth.edit": "Edit",
   "console.admin.plugins.oauth.edit_aria": "Edit OAuth client {name}",
   "console.admin.plugins.oauth.delete": "Delete",
   "console.admin.plugins.oauth.delete_aria": "Delete OAuth client {name}",
