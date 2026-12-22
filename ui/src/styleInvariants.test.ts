@@ -1873,22 +1873,16 @@ const HEIGHT_EXCEPTIONS: readonly HeightException[] = [
   },
 ];
 
-// Keyframe loops keep their own timing: the two-step duration scale is for
-// state transitions, while these animations are continuous or one-shot
-// graphics. Each exact declaration stays listed so a new raw duration cannot
-// land silently.
+// Keyframe loops keep their own timing: the motion duration scale covers
+// state transitions (--dur-fast/--dur-base) and repeated ambient loops
+// (--dur-spin/--dur-pulse), while these remaining one-shot or custom graphics
+// stay listed explicitly so a new raw duration cannot land silently.
 const ANIMATION_WHITELIST: readonly {
   path: string;
   selector: string;
   prop: string;
   value: string;
 }[] = [
-  {
-    path: "app/shell/shell.css",
-    selector: ".boot__spinner",
-    prop: "animation",
-    value: "boot-spin 800ms linear infinite",
-  },
   {
     path: "pages/chat/ui/ActivityCard.css",
     selector: ".activity--working .activity__title",
@@ -1900,18 +1894,6 @@ const ANIMATION_WHITELIST: readonly {
     selector: "::view-transition-group(group-conversation), ::view-transition-group(group-thread)",
     prop: "animation-duration",
     value: "235ms",
-  },
-  {
-    path: "pages/chat/ui/ComputerPanel.css",
-    selector: ".computer__target-pulse",
-    prop: "animation",
-    value: "computer-target-pulse 1.4s ease-in-out infinite",
-  },
-  {
-    path: "pages/chat/ui/ScreenPanel.css",
-    selector: ".screen__pulse",
-    prop: "animation",
-    value: "screen-pulse 1.4s ease-in-out infinite",
   },
   {
     path: "pages/chat/ui/ScreenPanel.css",
@@ -1936,18 +1918,6 @@ const ANIMATION_WHITELIST: readonly {
     selector: "*, *::before, *::after",
     prop: "animation-duration",
     value: "0.01ms !important",
-  },
-  {
-    path: "shared/ui/Spinner/Spinner.css",
-    selector: ".spinner__ring",
-    prop: "animation",
-    value: "spinner-rotate 0.8s linear infinite",
-  },
-  {
-    path: "shared/ui/Badge/Badge.css",
-    selector: ".badge--pulse .badge__dot",
-    prop: "animation",
-    value: "state-pill-pulse 1.4s var(--ease-soft) infinite",
   },
 ];
 
@@ -2788,18 +2758,60 @@ function animationFindings(entries: FlatRule[]): string[] {
       ) {
         continue;
       }
-      // A future animation that takes its timing from the motion tokens is
-      // already on the scale; a raw duration must be whitelisted above.
-      const tokenized = value.replace(/var\(\s*--dur-(?:fast|base)\s*\)/g, "");
+      // An animation that takes its timing from the motion tokens is already
+      // on the scale; a raw duration must be whitelisted above.
+      const tokenized = value.replace(/var\(\s*--dur-(?:fast|base|spin|pulse)\s*\)/g, "");
       if (
-        /var\(--dur-(?:fast|base)\)/.test(value) &&
-        !/var\(--dur-(?!fast\)|base\))/.test(value) &&
+        /var\(\s*--dur-(?:fast|base|spin|pulse)\s*\)/.test(value) &&
+        !/var\(\s*--dur-(?!(?:fast|base|spin|pulse)\s*\))/.test(value) &&
         !/\d+(?:\.\d+)?m?s\b/.test(tokenized)
       ) {
         continue;
       }
       findings.push(`${entry.path}: ${entry.selectors.join(", ")} ${declaration.prop}: ${value}`);
     }
+  }
+  return findings;
+}
+
+const ALLOWED_FONT_WEIGHTS = new Set(["400", "500", "600", "inherit"]);
+
+function fontWeightFindings(entries: FlatRule[]): string[] {
+  const findings: string[] = [];
+  for (const entry of entries) {
+    for (const declaration of entry.declarations) {
+      if (declaration.prop !== "font-weight") continue;
+      const value = declaration.value.trim();
+      if (!ALLOWED_FONT_WEIGHTS.has(value)) {
+        findings.push(`${entry.path}: ${entry.selectors.join(", ")} font-weight: ${value}`);
+      }
+    }
+  }
+  return findings;
+}
+
+const RAW_KEYWORD_EASING = /(?<![-\w])(?:ease(?:-in|-out|-in-out)?|linear)(?![-\w])/i;
+
+function transitionEasingFindings(target: Sheet[] = sheets): string[] {
+  const findings: string[] = [];
+  for (const sheet of target) {
+    sheet.root.walkDecls((declaration) => {
+      if (!/^(?:transition|transition-timing-function)$/.test(declaration.prop)) return;
+      const value = declaration.value.replace(/\s+/g, " ").trim();
+      if (declaration.prop === "transition" && value === "none") return;
+      for (const arm of splitTopLevelCommas(value)) {
+        const part = arm.trim();
+        const withoutToken = part.replace(/var\(\s*--ease-soft\s*\)/g, "");
+        if (
+          RAW_KEYWORD_EASING.test(withoutToken) ||
+          /\bcubic-bezier\(/i.test(withoutToken) ||
+          !/var\(\s*--ease-soft\s*\)/.test(part)
+        ) {
+          findings.push(`${sheet.path}: ${declaration.prop}: ${value}`);
+          break;
+        }
+      }
+    });
   }
   return findings;
 }
@@ -3302,6 +3314,36 @@ describe("the stylesheet invariants", () => {
     expect(findings).toEqual([]);
   });
 
+  it("eases every transition through var(--ease-soft), never raw keyword easings", () => {
+    expect(transitionEasingFindings(sheets)).toEqual([]);
+
+    const fixture = parseSheet(
+      "fixture.css",
+      `
+      @layer primitives {
+        .ok { transition: opacity var(--dur-fast) var(--ease-soft), color var(--dur-base) var(--ease-soft); }
+        .ok-none { transition: none; }
+        .ok-fn { transition-timing-function: var(--ease-soft); }
+        .ok-spin { animation: spin var(--dur-spin) linear infinite; }
+        .bad-ease { transition: opacity var(--dur-fast) ease; }
+        .bad-ease-in { transition: opacity var(--dur-fast) ease-in; }
+        .bad-ease-out { transition: opacity var(--dur-fast) ease-out; }
+        .bad-ease-in-out { transition: opacity var(--dur-fast) ease-in-out; }
+        .bad-implicit { transition: opacity var(--dur-fast); }
+        .bad-fn { transition-timing-function: ease-out; }
+      }
+    `,
+    );
+    expect(transitionEasingFindings([fixture])).toEqual([
+      "fixture.css: transition: opacity var(--dur-fast) ease",
+      "fixture.css: transition: opacity var(--dur-fast) ease-in",
+      "fixture.css: transition: opacity var(--dur-fast) ease-out",
+      "fixture.css: transition: opacity var(--dur-fast) ease-in-out",
+      "fixture.css: transition: opacity var(--dur-fast)",
+      "fixture.css: transition-timing-function: ease-out",
+    ]);
+  });
+
   it("takes letter spacing from the tracking scale except mono code display", () => {
     // The four tracking tokens close to zero in Chinese, so a literal would
     // escape that override. Only monospace verification codes keep their
@@ -3342,19 +3384,39 @@ describe("the stylesheet invariants", () => {
   });
 
   it("keeps font weight on the 400/500/600 scale", () => {
-    // The bundled Chinese face carries 400; intermediate weights would be
-    // synthesized by the browser and blur the hierarchy.
-    const findings: string[] = [];
-    for (const entry of flat) {
-      for (const declaration of entry.declarations) {
-        if (declaration.prop !== "font-weight") continue;
-        const value = declaration.value.trim();
-        if (value === "450" || value === "550") {
-          findings.push(`${entry.path}: ${entry.selectors.join(", ")} font-weight: ${value}`);
+    // The bundled Chinese face carries 400; intermediate or synthetic weights
+    // blur the hierarchy, so every style rule stays on the strict
+    // {400, 500, 600, inherit} allowlist (excluding @font-face declarations).
+    expect(fontWeightFindings(flat)).toEqual([]);
+
+    const fixture = fixtureEntries(`
+      @layer tokens {
+        @font-face {
+          font-family: "Inter";
+          font-weight: 400 700;
         }
       }
-    }
-    expect(findings).toEqual([]);
+      @layer primitives {
+        .ok-400 { font-weight: 400; }
+        .ok-500 { font-weight: 500; }
+        .ok-600 { font-weight: 600; }
+        .ok-inherit { font-weight: inherit; }
+        .bad-450 { font-weight: 450; }
+        .bad-540 { font-weight: 540; }
+        .bad-550 { font-weight: 550; }
+        .bad-700 { font-weight: 700; }
+        .bad-bold { font-weight: bold; }
+        .bad-normal { font-weight: normal; }
+      }
+    `);
+    expect(fontWeightFindings(fixture)).toEqual([
+      "fixture.css: .bad-450 font-weight: 450",
+      "fixture.css: .bad-540 font-weight: 540",
+      "fixture.css: .bad-550 font-weight: 550",
+      "fixture.css: .bad-700 font-weight: 700",
+      "fixture.css: .bad-bold font-weight: bold",
+      "fixture.css: .bad-normal font-weight: normal",
+    ]);
   });
 
   it("keeps every functional font size at the 13px floor", () => {
@@ -3675,9 +3737,12 @@ describe("the stylesheet invariants", () => {
     const fixture = fixtureEntries(`
       @layer primitives {
         .probe-token { animation: fade var(--dur-fast) linear; }
+        .probe-spin { animation: spin var(--dur-spin) linear infinite; }
+        .probe-pulse { animation: pulse var(--dur-pulse) var(--ease-soft) infinite; }
         .probe-none { animation: none; }
         .probe-raw { animation: spin 500ms linear infinite; }
         .probe-raw-duration { animation-duration: 250ms; }
+        .probe-unknown-dur { animation: fade var(--dur-bogus) linear; }
         .probe-transition { transition: opacity 120ms linear; }
         .probe-transition-token { transition: opacity var(--dur-fast) linear; }
       }
@@ -3685,6 +3750,7 @@ describe("the stylesheet invariants", () => {
     expect(animationFindings(fixture)).toEqual([
       "fixture.css: .probe-raw animation: spin 500ms linear infinite",
       "fixture.css: .probe-raw-duration animation-duration: 250ms",
+      "fixture.css: .probe-unknown-dur animation: fade var(--dur-bogus) linear",
     ]);
   });
 

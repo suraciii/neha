@@ -32,7 +32,7 @@
   .invitation-card__title {
     margin: 0;
     color: var(--ink);
-    font-size: var(--text-base);
+    font-size: var(--text-md);
     font-weight: 600;
     letter-spacing: var(--tracking-tight);
     line-height: 1.35;

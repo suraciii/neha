@@ -27,7 +27,7 @@
   body {
     margin: 0;
     font-family: var(--font-sans);
-    font-size: var(--text-base);
+    font-size: var(--text-md);
     line-height: 1.5;
     color: var(--ink);
     background: var(--ground);

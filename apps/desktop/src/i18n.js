@@ -338,7 +338,7 @@ function buildEnglishMessages(appName) {
     updateBetaAvailable: (/** @type {string} */ version) =>
       `${appName} v${version} is available (Beta).`,
     updateBetaDetail:
-      "Beta builds download only after you choose. Back up the data first: neha deployment backup.",
+      "Beta builds download only after you choose. Back up your local Space data before updating.",
     updateDownloadNow: "Download Update",
     updateRestartConfirm: (/** @type {string} */ version) =>
       `Restart ${appName} to install v${version}?`,
@@ -466,7 +466,7 @@ function buildChineseMessages(appName) {
     },
     updateBetaAvailable: (/** @type {string} */ version) =>
       `${appName} v${version} 已可用（Beta）。`,
-    updateBetaDetail: "Beta 版本只会在你选择后下载。请先备份数据：neha deployment backup。",
+    updateBetaDetail: "Beta 版本只会在你选择后下载。更新前请先备份本地 Space 数据。",
     updateDownloadNow: "下载更新",
     updateRestartConfirm: (/** @type {string} */ version) => `重启 ${appName} 以安装 v${version}？`,
     updateRestartAction: "重启并更新",
@@ -516,7 +516,7 @@ function buildChineseMessages(appName) {
     monitorWaitQuestion: (/** @type {string} */ bot) =>
       bot ? `${bot} 有问题等你回答` : "有待回答问题",
     monitorWaitVault: (/** @type {string} */ bot) =>
-      bot ? `${bot} 请求提供凭据` : "有待处理凭据请求",
+      bot ? `${bot} 请求提供凭证` : "有待处理凭证请求",
     monitorWaitTakeover: (/** @type {string} */ bot) =>
       bot ? `${bot} 请求接管屏幕` : "有待处理屏幕接管请求",
     monitorWaitDefault: (/** @type {string} */ bot) =>

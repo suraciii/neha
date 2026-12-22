@@ -171,6 +171,7 @@ test("the Chinese native messages use the product's Chinese terms and never say 
   walk(messages("zh-CN"), "zh-CN");
   for (const [path, text] of seen) {
     assert.equal(text.includes("计算机"), false, `${path}: ${text}`);
+    assert.equal(text.includes("凭据"), false, `${path}: ${text}`);
     assert.equal(forbidden.test(withoutData(text)), false, `${path}: ${text}`);
   }
 });

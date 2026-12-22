@@ -27,7 +27,7 @@
 
   .action-bar__label {
     color: var(--ink);
-    font-size: var(--text-base);
+    font-size: var(--text-md);
     font-weight: 500;
     line-height: 1.35;
     overflow-wrap: anywhere;

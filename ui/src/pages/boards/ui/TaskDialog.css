@@ -637,7 +637,7 @@
     }
 
     .dialog.task-dialog .dialog__head {
-      min-height: var(--h-head-chat);
+      min-height: var(--h-head-page);
       padding: var(--sp-2) var(--inset-dialog-inline) 0;
     }
 

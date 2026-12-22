@@ -21,7 +21,7 @@ interface ResolvedTokens {
   lineStrong: string;
 }
 
-const LIGHT_FALLBACK: ResolvedTokens = {
+export const LIGHT_FALLBACK: ResolvedTokens = {
   ground: "#ffffff",
   raised: "#ffffff",
   sunken: "#ebebeb",
@@ -32,7 +32,7 @@ const LIGHT_FALLBACK: ResolvedTokens = {
   lineStrong: "#d4d4d4",
 };
 
-const DARK_FALLBACK: ResolvedTokens = {
+export const DARK_FALLBACK: ResolvedTokens = {
   ground: "#0a0a0a",
   raised: "#1a1a1a",
   sunken: "#242424",
@@ -46,7 +46,8 @@ const DARK_FALLBACK: ResolvedTokens = {
 // Restrained ink-first categorical palettes: single-series charts stay pure
 // monochrome ink, while multi-series charts distinguish series clearly with
 // AA contrast on both light (#ffffff) and dark (#1a1a1a / #282828) surfaces.
-const LIGHT_SERIES = [
+// Keep in sync with `--chart-1`..`--chart-8` in tokens.css (enforced by theme.test.ts).
+export const LIGHT_SERIES = [
   "#0a0a0a",
   "#525252",
   "#1e66c7",
@@ -57,7 +58,7 @@ const LIGHT_SERIES = [
   "#0f766e",
 ] as const;
 
-const DARK_SERIES = [
+export const DARK_SERIES = [
   "#f5f5f5",
   "#a3a3a3",
   "#58a6ff",
@@ -66,6 +67,17 @@ const DARK_SERIES = [
   "#f97066",
   "#a78bfa",
   "#2dd4bf",
+] as const;
+
+const CHART_TOKENS = [
+  "--chart-1",
+  "--chart-2",
+  "--chart-3",
+  "--chart-4",
+  "--chart-5",
+  "--chart-6",
+  "--chart-7",
+  "--chart-8",
 ] as const;
 
 export const VISUAL_FONT_FAMILY =
@@ -106,6 +118,18 @@ function resolveTokens(theme: ResolvedTheme, scopeEl?: Element | null): Resolved
   };
 }
 
+function resolveSeries(theme: ResolvedTheme, scopeEl?: Element | null): string[] {
+  const fb = theme === "dark" ? DARK_SERIES : LIGHT_SERIES;
+  if (
+    typeof document !== "undefined" &&
+    document.documentElement.dataset.theme &&
+    document.documentElement.dataset.theme !== theme
+  ) {
+    return [...fb];
+  }
+  return CHART_TOKENS.map((token, index) => readCssToken(token, fb[index] ?? "", scopeEl));
+}
+
 /** Monochrome paper-and-ink colors for Mermaid diagram rendering. */
 export function mermaidPalette(theme: ResolvedTheme, scopeEl?: Element | null): MermaidPalette {
   const t = resolveTokens(theme, scopeEl);
@@ -126,7 +150,7 @@ export function vegaLiteThemeConfig(
   scopeEl?: Element | null,
 ): Record<string, unknown> {
   const t = resolveTokens(theme, scopeEl);
-  const category = theme === "dark" ? [...DARK_SERIES] : [...LIGHT_SERIES];
+  const category = resolveSeries(theme, scopeEl);
   return {
     background: "transparent",
     font: VISUAL_FONT_FAMILY,

@@ -31,10 +31,13 @@ function fakeElectron({ dark = false, notificationSupported = true, shell = {} }
       this.shown = true;
     }
   }
+  const nativeTheme = Object.assign(new EventEmitter(), { shouldUseDarkColors: dark });
   class FakeWindow extends EventEmitter {
     constructor(options) {
       super();
       this.options = options;
+      this.backgroundColor = options.backgroundColor;
+      this.backgroundColors = [];
       this.hidden = false;
       this.children = [];
       this.contentView = {
@@ -60,6 +63,10 @@ function fakeElectron({ dark = false, notificationSupported = true, shell = {} }
     focus() {}
     getContentSize() {
       return [1200, 800];
+    }
+    setBackgroundColor(color) {
+      this.backgroundColor = color;
+      this.backgroundColors.push(color);
     }
     setTitle() {}
   }
@@ -92,7 +99,7 @@ function fakeElectron({ dark = false, notificationSupported = true, shell = {} }
       app: { isPackaged: false },
       BrowserWindow: FakeWindow,
       WebContentsView: FakeView,
-      nativeTheme: { shouldUseDarkColors: dark },
+      nativeTheme,
       protocol: {},
       session: {
         defaultSession: {
@@ -231,6 +238,42 @@ test("the window's first frame follows the operating system's theme", () => {
   }
 });
 
+test("the window updates its background when the operating system theme changes and cleans up on close", () => {
+  const { windows, ctx, fake } = makeWindows({ dark: false });
+  const { nativeTheme } = fake.electron;
+  windows.createWindow();
+  const firstWindow = ctx.mainWindow;
+  assert.equal(firstWindow.backgroundColor, "#ffffff");
+  assert.equal(nativeTheme.listenerCount("updated"), 1);
+
+  nativeTheme.shouldUseDarkColors = true;
+  nativeTheme.emit("updated");
+  assert.equal(firstWindow.backgroundColor, "#0d0d0d");
+
+  nativeTheme.shouldUseDarkColors = false;
+  nativeTheme.emit("updated");
+  assert.equal(firstWindow.backgroundColor, "#ffffff");
+  assert.deepEqual(firstWindow.backgroundColors, ["#0d0d0d", "#ffffff"]);
+
+  firstWindow.emit("closed");
+  assert.equal(ctx.mainWindow, null);
+  assert.equal(nativeTheme.listenerCount("updated"), 0);
+
+  nativeTheme.shouldUseDarkColors = true;
+  nativeTheme.emit("updated");
+  assert.deepEqual(
+    firstWindow.backgroundColors,
+    ["#0d0d0d", "#ffffff"],
+    "closed windows stop receiving theme updates",
+  );
+
+  windows.createWindow();
+  assert.equal(ctx.mainWindow.backgroundColor, "#0d0d0d");
+  assert.equal(nativeTheme.listenerCount("updated"), 1, "recreating the window does not leak");
+  ctx.mainWindow.emit("closed");
+  assert.equal(nativeTheme.listenerCount("updated"), 0);
+});
+
 test("a main-frame load failure leaves a readable page and never loops or leaks the URL", () => {
   const { windows, ctx, fake } = makeWindows({ locale: "en-US" });
   const view = windows.createView("neha://ui/desktop.html");
@@ -290,7 +333,7 @@ test("the fallback page follows the operating system's dark ground", () => {
   const html = decodeURIComponent(
     view.webContents.loads[0].slice("data:text/html;charset=utf-8,".length),
   );
-  assert.match(html, /--err-ground: #0a0a0a/);
+  assert.match(html, /--err-ground: #0d0d0d/);
   assert.match(html, /color-scheme: dark/);
 });
 

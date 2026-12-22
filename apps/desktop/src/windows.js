@@ -150,6 +150,8 @@ function createWindows({ ctx, electron, lib }) {
   const { URL, hidesOnClose, logs, parseSpaceTitle, path, process, selection } = lib;
 
   const ERROR_PAGE_URL = "data:text/html;charset=utf-8,";
+  const LIGHT_WINDOW_GROUND = "#ffffff";
+  const DARK_WINDOW_GROUND = "#0d0d0d";
   const MAX_EXTERNAL_LINK_LENGTH = 4096;
   // biome-ignore lint/suspicious/noControlCharactersInRegex: ASCII control characters are the boundary this link rule rejects.
   const EXTERNAL_LINK_CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
@@ -178,8 +180,9 @@ function createWindows({ ctx, electron, lib }) {
     const lang = ctx.effectiveLocale() === "zh-CN" ? "zh-CN" : "en-US";
     const title = escapeHtml(copy.loadFailedTitle);
     const message = escapeHtml(copy.loadFailedMessage);
-    // These values mirror the light and dark ground/ink roles in tokens.css.
-    const ground = dark ? "#0a0a0a" : "#ffffff";
+    // Match BrowserWindow's dark/light surface (`#0d0d0d` / `#ffffff`) and the
+    // ink roles in tokens.css so there is no seam between window and error page.
+    const ground = dark ? DARK_WINDOW_GROUND : LIGHT_WINDOW_GROUND;
     const ink = dark ? "#f5f5f5" : "#0a0a0a";
     const muted = dark ? "#a3a3a3" : "#525252";
     return `<!doctype html>
@@ -565,7 +568,7 @@ function createWindows({ ctx, electron, lib }) {
       minHeight: 520,
       // Paint the window in the palette the OS currently asks for, so the
       // first frame before any view attaches does not flash white in dark mode.
-      backgroundColor: nativeTheme?.shouldUseDarkColors ? "#0d0d0d" : "#ffffff",
+      backgroundColor: nativeTheme?.shouldUseDarkColors ? DARK_WINDOW_GROUND : LIGHT_WINDOW_GROUND,
       // The window paints its own ground until the first view is attached; a
       // window that waited for a page's first paint would never show one.
       show: true,
@@ -589,6 +592,18 @@ function createWindows({ ctx, electron, lib }) {
     });
     const window = ctx.mainWindow;
     ctx.installMenu();
+
+    let themeListenerInstalled = false;
+    const onThemeUpdated = () => {
+      if (window.isDestroyed?.() || typeof window.setBackgroundColor !== "function") return;
+      window.setBackgroundColor(
+        nativeTheme?.shouldUseDarkColors ? DARK_WINDOW_GROUND : LIGHT_WINDOW_GROUND,
+      );
+    };
+    if (typeof nativeTheme?.on === "function") {
+      nativeTheme.on("updated", onThemeUpdated);
+      themeListenerInstalled = true;
+    }
 
     // The operating-system language may have changed while the app was in the
     // background. A window is recreated when it was closed, so its focus handler
@@ -618,6 +633,10 @@ function createWindows({ ctx, electron, lib }) {
       }
     });
     window.on("closed", () => {
+      if (themeListenerInstalled && typeof nativeTheme?.removeListener === "function") {
+        nativeTheme.removeListener("updated", onThemeUpdated);
+        themeListenerInstalled = false;
+      }
       ctx.mainWindow = null;
     });
     installPermissionHandlers();

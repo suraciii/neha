@@ -26,7 +26,7 @@
     align-items: center;
     gap: var(--sp-2);
     flex: none;
-    min-height: var(--h-head-chat);
+    min-height: var(--h-head-page);
     padding: var(--sp-2) var(--sp-4);
   }
 
@@ -232,7 +232,7 @@
     align-items: center;
     gap: var(--sp-2);
     width: 100%;
-    min-height: var(--h-head-chat);
+    min-height: var(--h-head-page);
     padding: var(--sp-2);
     border-radius: var(--r-lg);
     text-align: left;
@@ -1307,7 +1307,7 @@
       justify-content: center;
       gap: 0;
       width: 52px;
-      min-height: var(--h-head-chat);
+      min-height: var(--h-head-page);
       padding: 0;
       border-radius: var(--r-xl);
     }
@@ -1319,7 +1319,7 @@
 
     .roster--collapsed .roster__row--primary {
       width: 64px;
-      min-height: var(--h-head-chat);
+      min-height: var(--h-head-page);
       padding: 0;
       border-radius: var(--r-xl);
     }
@@ -1352,7 +1352,7 @@
     .roster--collapsed .roster__board-requests {
       justify-content: center;
       width: 52px;
-      height: var(--h-head-chat);
+      height: var(--h-head-page);
       padding: 0;
       position: relative;
     }

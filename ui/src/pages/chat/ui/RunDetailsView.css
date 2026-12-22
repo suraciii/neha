@@ -482,7 +482,7 @@
   .run-details__prose {
     margin: 0;
     color: var(--ink-2);
-    font-size: var(--text-base);
+    font-size: var(--text-md);
     line-height: 1.7;
     overflow-wrap: anywhere;
     white-space: pre-wrap;

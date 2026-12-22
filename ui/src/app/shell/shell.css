@@ -132,7 +132,7 @@
     border: 2px solid var(--line-strong);
     border-top-color: var(--ink);
     border-radius: 50%;
-    animation: boot-spin 800ms linear infinite;
+    animation: boot-spin var(--dur-spin) linear infinite;
   }
 
   @keyframes boot-spin {

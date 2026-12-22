@@ -333,7 +333,7 @@
 
   .host__space-main strong {
     align-self: stretch;
-    font-size: var(--text-base);
+    font-size: var(--text-md);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

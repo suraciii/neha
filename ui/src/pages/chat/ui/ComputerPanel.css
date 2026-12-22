@@ -28,7 +28,7 @@
     justify-content: space-between;
     gap: var(--sp-3);
     min-width: 0;
-    min-height: var(--h-head-chat);
+    min-height: var(--h-head-page);
     margin: 0 -16px;
     padding: 0 16px;
     border-bottom: 1px solid var(--line);
@@ -142,7 +142,7 @@
     height: 6px;
     border-radius: 50%;
     background: var(--accent-2);
-    animation: computer-target-pulse 1.4s ease-in-out infinite;
+    animation: computer-target-pulse var(--dur-pulse) ease-in-out infinite;
   }
 
   @keyframes computer-target-pulse {

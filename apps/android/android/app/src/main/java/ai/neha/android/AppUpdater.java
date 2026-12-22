@@ -1520,10 +1520,10 @@ final class AppUpdater {
     private void applyBannerTheme() {
         boolean night = (activity.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
             == Configuration.UI_MODE_NIGHT_YES;
-        int ground = night ? 0xff171717 : 0xffffffff;
-        int ink = night ? 0xfff2f2f2 : 0xff000000;
-        int muted = night ? 0xffb8b8b8 : 0xff5f5f5f;
-        int line = night ? 0xff3a3a3a : 0xffd9d9d9;
+        int ground = night ? 0xff1a1a1a : 0xfff7f7f7;
+        int ink = night ? 0xfff5f5f5 : 0xff0a0a0a;
+        int muted = night ? 0xffa3a3a3 : 0xff525252;
+        int line = night ? 0xff2a2a2a : 0xffe8e8e8;
         bannerRow.setBackgroundColor(ground);
         bannerDivider.setBackgroundColor(line);
         bannerText.setTextColor(ink);

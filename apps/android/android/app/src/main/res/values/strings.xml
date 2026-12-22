@@ -20,7 +20,7 @@
     <string name="scan_hint">Point the camera at the QR code shown on your computer.</string>
 
     <!-- NehaSpace plugin errors -->
-    <string name="error_shell_unavailable">The Android shell is not available.</string>
+    <string name="error_shell_unavailable">This action is unavailable right now.</string>
     <string name="error_space_limit">You can save up to %1$d Spaces. Remove one before adding another.</string>
     <string name="error_hostname_conflict">A Space with that hostname is already saved at a different address. Remove it before adding another.</string>
     <string name="error_address_empty">Enter the address of your Space.</string>
@@ -33,8 +33,8 @@
     <string name="error_scan_empty">That QR code did not contain a Space address.</string>
     <string name="error_updates_bundled_only">Updates are available only in the Neha app.</string>
     <string name="error_catalog_bundled_only">Your Spaces sync is available only in the Neha app.</string>
-    <string name="error_updater_unavailable">The Android updater is not available.</string>
-    <string name="error_receive_beta_invalid">enabled must be true or false.</string>
+    <string name="error_updater_unavailable">Updates are unavailable right now.</string>
+    <string name="error_receive_beta_invalid">Choose whether to receive preview updates.</string>
     <string name="camera_permission_message">Camera access is needed to scan a QR code. You can still type the address.</string>
 
     <!-- WebView camera and microphone requests -->

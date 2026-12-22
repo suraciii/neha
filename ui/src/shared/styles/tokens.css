@@ -37,8 +37,7 @@
   :root {
     color-scheme: light;
     /* One safe-area vocabulary for the browser and installed client. The signed-in
-     shell owns these insets once; fixed overlays own them separately. Android's
-     shell zeroes the values after applying the same insets natively. */
+     shell owns these insets once; fixed overlays own them separately. */
     --safe-top: env(safe-area-inset-top, 0px);
     --safe-right: env(safe-area-inset-right, 0px);
     --safe-bottom: env(safe-area-inset-bottom, 0px);
@@ -57,10 +56,8 @@
     /* The light ground is the reference's white app surface. The raised, sunken,
      sidebar, selected, and line roles are neutral grey steps around it, so the
      chrome reads as one neutral family rather than a white ground with warm
-     patches. The Android app's warm window background (`#f8f7f5`,
-     `Theme.Grok` / `color/appBackground`) is the phone app's own window and is
-     not the web client's ground; the dark theme turns the same neutral role
-     list over onto the product's near-black ground. */
+     patches. The dark theme turns the same neutral role list over onto the
+     product's near-black ground. */
     --ground: #ffffff;
     --bg: #ffffff;
     --raised: #ffffff;
@@ -136,11 +133,21 @@
     --bav-c-violet: #8f59f9;
     --bav-c-yellow: #f59312;
 
+    /* Ink-first categorical chart palette: single-series charts stay monochrome
+     ink, while multi-series charts distinguish series with AA contrast on both
+     light and dark surfaces. */
+    --chart-1: #0a0a0a;
+    --chart-2: #525252;
+    --chart-3: #1e66c7;
+    --chart-4: #166f30;
+    --chart-5: #b45309;
+    --chart-6: #b42318;
+    --chart-7: #6d28d9;
+    --chart-8: #0f766e;
+
     --text-sm: 13px;
     --text-md: 14px;
-    --text-base: 14px;
     --text-lg: 16px;
-    --text-xl: 16px;
     /* A management surface's title carries the page; its sections stay quiet. */
     --text-title: 17px;
     --text-display: 23px;
@@ -180,6 +187,8 @@
     --ease-soft: cubic-bezier(0.2, 0.7, 0.3, 1);
     --dur-fast: 140ms;
     --dur-base: 200ms;
+    --dur-spin: 800ms;
+    --dur-pulse: 1400ms;
 
     /* One control height per role on a strict 4px grid. Desktop stays crisp
        and compact (32px compact, 36px form controls, 40px entry submits, 44px
@@ -188,11 +197,9 @@
     --h-badge: 24px;
     --h-pill-bar: 28px;
     --h-ctl-sm: 32px;
-    --h-tab: 32px;
     --h-ctl-md: 36px;
     --h-ctl-lg: 40px;
     --h-composer: 44px;
-    --h-head-chat: 52px;
     --h-head-page: 52px;
 
     /* Four stacking tiers, so no two overlay classes collide. */
@@ -296,6 +303,16 @@
     --bav-c-violet: #905afb;
     --bav-c-yellow: #f69412;
 
+    /* Dark-theme steps for the categorical chart palette. */
+    --chart-1: #f5f5f5;
+    --chart-2: #a3a3a3;
+    --chart-3: #58a6ff;
+    --chart-4: #3fb950;
+    --chart-5: #e3a008;
+    --chart-6: #f97066;
+    --chart-7: #a78bfa;
+    --chart-8: #2dd4bf;
+
     --card-surface: #282828;
     --card-line: #444444;
     --card-surface-subtle: #333333;
@@ -332,7 +349,6 @@
       --gutter-page: 16px;
       --inset-dialog-inline: var(--sp-4);
       --h-ctl-sm: 40px;
-      --h-tab: 40px;
       --h-ctl-md: 40px;
       --h-ctl-lg: 44px;
       --h-composer: 48px;

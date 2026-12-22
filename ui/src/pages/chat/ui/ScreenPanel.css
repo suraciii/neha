@@ -264,7 +264,7 @@
     border-radius: var(--r-pill);
     background: var(--screen-note);
     opacity: 0.35;
-    animation: screen-pulse 1.4s ease-in-out infinite;
+    animation: screen-pulse var(--dur-pulse) ease-in-out infinite;
   }
 
   .screen__retry {
@@ -875,7 +875,7 @@
 
   .screen--expanded .screen__title {
     flex: 0 1 auto;
-    font-size: var(--text-base);
+    font-size: var(--text-md);
   }
 
   .screen--room .screen__back {

@@ -421,7 +421,7 @@
 
   .page-card__title {
     overflow: hidden;
-    font-size: var(--text-base);
+    font-size: var(--text-md);
     font-weight: 500;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -597,7 +597,7 @@
     gap: var(--sp-3);
     padding: var(--sp-6);
     color: var(--ink-3);
-    font-size: var(--text-base);
+    font-size: var(--text-md);
   }
 
   /* A wide viewport docks the viewer beside the Chat: the same component as a
@@ -704,7 +704,7 @@
     min-width: 0;
     margin: 0;
     overflow: hidden;
-    font-size: var(--text-base);
+    font-size: var(--text-md);
     font-weight: 600;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -833,7 +833,7 @@
   }
 
   .page-share__label {
-    font-size: var(--text-base);
+    font-size: var(--text-md);
     font-weight: 500;
   }
 
@@ -858,7 +858,7 @@
   }
 
   .page-viewer__confirm-text {
-    font-size: var(--text-base);
+    font-size: var(--text-md);
   }
 
   @media (max-width: 900px) {

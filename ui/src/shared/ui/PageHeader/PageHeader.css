@@ -93,7 +93,7 @@
   .page__titles h2 {
     margin: 0;
     overflow: hidden;
-    font-size: var(--text-xl);
+    font-size: var(--text-lg);
     line-height: 1.25;
     font-weight: 600;
     letter-spacing: var(--tracking-tight);
