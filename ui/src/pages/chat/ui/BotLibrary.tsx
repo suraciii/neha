@@ -13,6 +13,18 @@ import {
   Show,
   untrack,
 } from "solid-js";
+import {
+  contextMenuAnchor,
+  desktopFiles,
+  downloadFileInBrowser,
+  FileLightbox,
+  type FileMenuAction,
+  fileKeepsNativeMenu,
+  fileMenuActions,
+  isPdfFile,
+  isSafeRasterImage,
+  PdfPreview,
+} from "@/entities/file";
 import type {
   Account,
   BoardView,
@@ -26,17 +38,16 @@ import type {
   User,
 } from "@/shared/api";
 import { formatBytes } from "@/shared/api";
-import {
-  openSpaceFileInDesktop,
-  saveSpaceFileAsInDesktop,
-  spacePageBridge,
-} from "@/shared/desktop";
+import { openSpaceFileInDesktop, saveSpaceFileAsInDesktop } from "@/shared/desktop";
 import { locale, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
+import { isContextMenuKey, shouldYieldToNativeContextMenu } from "@/shared/lib/interaction";
+import { downloadPageHtml } from "@/shared/lib/navigation";
 import Banner from "@/shared/ui/Banner";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
+import { MenuItem, MenuPanel, MenuSeparator } from "@/shared/ui/Menu";
 import SearchInput from "@/shared/ui/SearchInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import PageViewer from "@/widgets/page-viewer";
@@ -83,16 +94,10 @@ interface BotLibraryProps {
   onLocate?: (origin: LibraryOrigin) => void;
 }
 
-// Whether this window's desktop shell opens and saves Space files itself. A
-// browser keeps the Library's download links.
-function desktopFiles(): boolean {
-  const bridge = spacePageBridge();
-  return (
-    typeof bridge?.openSpaceFile === "function" && typeof bridge?.saveSpaceFileAs === "function"
-  );
-}
-
 type LibraryStatus = "loading" | "ready" | "failed";
+
+type FileItem = Extract<LibraryItem, { kind: "file" }>;
+type PageItem = Extract<LibraryItem, { kind: "page" }>;
 
 export default function BotLibrary(props: BotLibraryProps) {
   const [openPage, setOpenPage] = createSignal<string | null>(null);
@@ -111,6 +116,22 @@ export default function BotLibrary(props: BotLibraryProps) {
   // The File whose shell action is in flight. While one runs, its row's
   // controls rest, so a second press cannot stack a second dialog.
   const [busyFile, setBusyFile] = createSignal<string | null>(null);
+  // The one row menu open over the Library, its anchor and pointer landing,
+  // and the reader's in-app preview of an image or PDF row.
+  const [rowMenu, setRowMenu] = createSignal<{
+    key: string;
+    anchor: HTMLElement;
+    point: { x: number; y: number } | null;
+  } | null>(null);
+  const [lightbox, setLightbox] = createSignal<{ id: string; name: string } | null>(null);
+  const [pdfPreview, setPdfPreview] = createSignal<{ id: string; name: string } | null>(null);
+  // An image whose thumbnail could not paint shows the quiet glyph instead;
+  // the row's preview still opens the lightbox's own fallback.
+  const [brokenThumbs, setBrokenThumbs] = createSignal<Record<string, boolean>>({});
+  // A refused Page export is shown in the Library's own error line, never
+  // swallowed.
+  const [pageError, setPageError] = createSignal<string | null>(null);
+  const [exportingPage, setExportingPage] = createSignal<string | null>(null);
   // A filter the current Deployment no longer offers falls back to All.
   createEffect(
     () => [props.soloLocal, filter()] as const,
@@ -164,6 +185,12 @@ export default function BotLibrary(props: BotLibraryProps) {
         setBusyFile(null);
         setPins(new Set<string>());
         setPinError(null);
+        setRowMenu(null);
+        setLightbox(null);
+        setPdfPreview(null);
+        setBrokenThumbs({});
+        setPageError(null);
+        setExportingPage(null);
       }
       void load(bot, commands);
     },
@@ -270,6 +297,187 @@ export default function BotLibrary(props: BotLibraryProps) {
     return pins().has(itemKey(item));
   }
 
+  function fileItem(file: FileSummary): FileItem {
+    return { kind: "file", id: file.id, file };
+  }
+
+  function pageItem(page: PageSummary): PageItem {
+    return { kind: "page", id: page.id, page };
+  }
+
+  function previewKind(file: FileSummary): "image" | "pdf" | null {
+    if (isSafeRasterImage(file.media_type)) return "image";
+    if (isPdfFile(file.media_type)) return "pdf";
+    return null;
+  }
+
+  // A row preview opens the Client's reader, never the desktop shell's dialog:
+  // the trigger keeps focus so the dialog returns to the control that opened
+  // it.
+  function openPreview(file: FileSummary, trigger?: HTMLElement) {
+    trigger?.focus();
+    if (previewKind(file) === "pdf") setPdfPreview({ id: file.id, name: file.name });
+    else if (previewKind(file) === "image") setLightbox({ id: file.id, name: file.name });
+  }
+
+  function locateOf(item: LibraryItem): LibraryOrigin | null {
+    return props.onLocate ? resolveLibraryOrigin(item, props.chatId, props.messages ?? []) : null;
+  }
+
+  // The File row's menu shares every handler with the visible controls: the
+  // shell open/save lock, the browser download route, the row's preview, the
+  // locate entry, and the Library's pin. A browser keeps its own menu on a
+  // safe raster image row.
+  function fileRowMenu(item: FileItem, anchor: HTMLElement): FileMenuAction[] {
+    const file = item.file;
+    const desktop = desktopFiles();
+    const name = file.name;
+    const kind = previewKind(file);
+    const origin = locateOf(item);
+    return fileMenuActions({
+      name,
+      desktop,
+      busy: busyFile() !== null,
+      preview: kind
+        ? {
+            kind,
+            onSelect: () => {
+              openPreview(file, anchor);
+            },
+          }
+        : null,
+      open: desktop ? () => void openFile(file) : null,
+      save: desktop ? () => void saveFileAs(file) : null,
+      download: desktop ? null : () => downloadFileInBrowser(file.id, name),
+      locate: origin
+        ? { label: t("bot.library.locate", { name }), onSelect: () => props.onLocate?.(origin) }
+        : null,
+      pin: {
+        label: t(pinned(item) ? "bot.library.unpin" : "bot.library.pin", { name }),
+        onToggle: () => {
+          void togglePin(item, anchor);
+        },
+      },
+    });
+  }
+
+  // The Page row's menu keeps to the quiet actions: open, export HTML, locate
+  // in the loaded conversation, and pin. Printing, renaming, and sharing stay
+  // in the Page viewer.
+  function pageRowMenu(item: PageItem, anchor: HTMLElement): FileMenuAction[] {
+    const page = item.page;
+    const origin = locateOf(item);
+    return [
+      {
+        id: "open",
+        label: t("file.open"),
+        icon: "presentation",
+        onSelect: () => showPage(page.id),
+      },
+      {
+        id: "export",
+        label: t("page.export.download"),
+        icon: "download",
+        disabled: exportingPage() !== null,
+        onSelect: () => void exportPage(page),
+      },
+      ...(origin
+        ? [
+            {
+              id: "locate" as const,
+              label: t("bot.library.locate", { name: page.title }),
+              icon: "message" as const,
+              onSelect: () => props.onLocate?.(origin),
+            },
+          ]
+        : []),
+      {
+        id: "pin",
+        label: t(pinned(item) ? "bot.library.unpin" : "bot.library.pin", { name: page.title }),
+        icon: "pin",
+        onSelect: () => {
+          void togglePin(item, anchor);
+        },
+      },
+    ];
+  }
+
+  async function exportPage(page: PageSummary): Promise<void> {
+    if (exportingPage() !== null) return;
+    const bot = props.bot.id;
+    setPageError(null);
+    setExportingPage(page.id);
+    try {
+      await downloadPageHtml(page.id, page.current_version, page.title);
+    } catch {
+      if (!disposed && props.bot.id === bot) setPageError(t("page.export.download.failed"));
+    } finally {
+      if (!disposed && props.bot.id === bot) setExportingPage(null);
+    }
+  }
+
+  function openRowMenu(
+    item: LibraryItem,
+    root: HTMLElement,
+    target: EventTarget | null,
+    point: { x: number; y: number } | null,
+  ): boolean {
+    const anchor = contextMenuAnchor(root, target);
+    if (item.kind === "file") {
+      if (fileKeepsNativeMenu(item.file.media_type, desktopFiles())) return false;
+      if (fileRowMenu(item, anchor).length < 2) return false;
+    }
+    setPageError(null);
+    setRowMenu({ key: itemKey(item), anchor, point });
+    return true;
+  }
+
+  function onRowContextMenu(item: LibraryItem, event: MouseEvent) {
+    const root = event.currentTarget;
+    if (!(root instanceof HTMLElement)) return;
+    if (shouldYieldToNativeContextMenu(event, { allowInsideLink: root.matches("a[href]") })) {
+      return;
+    }
+    if (!openRowMenu(item, root, event.target, { x: event.clientX, y: event.clientY })) return;
+    event.preventDefault();
+  }
+
+  function onRowKeyDown(item: LibraryItem, event: KeyboardEvent) {
+    const root = event.currentTarget;
+    if (!(root instanceof HTMLElement)) return;
+    if (!isContextMenuKey(event)) return;
+    if (!openRowMenu(item, root, event.target, null)) return;
+    event.preventDefault();
+  }
+
+  // The menu resolves its row from the items currently offered, so a pin, a
+  // filter, or a Bot switch that removes the row closes the menu with it.
+  const menuItem = (): LibraryItem | null => {
+    const menu = rowMenu();
+    if (menu === null) return null;
+    return items().find((known) => itemKey(known) === menu.key) ?? null;
+  };
+
+  const menuActions = (): FileMenuAction[] => {
+    const menu = rowMenu();
+    const item = menuItem();
+    if (menu === null || item === null) return [];
+    if (item.kind === "file") return fileRowMenu(item, menu.anchor);
+    return pageRowMenu(item, menu.anchor);
+  };
+
+  const menuLabel = (): string => {
+    const item = menuItem();
+    return t("notify.rowMenu", { name: item === null ? "" : itemName(item) });
+  };
+
+  createEffect(
+    () => [rowMenu(), menuItem()] as const,
+    ([menu, item]) => {
+      if (menu !== null && item === null) setRowMenu(null);
+    },
+  );
+
   // In a phone overview, the Page is one step above the Library. Keep that
   // step separate from MessageTimeline's own Page viewer and its Thread.
   function recordedPage(): string | null {
@@ -315,13 +523,17 @@ export default function BotLibrary(props: BotLibraryProps) {
 
   function pageRow(page: PageSummary) {
     const shared = page.owner !== props.account.id;
+    const item = pageItem(page);
     return (
       <button
         class="bot-library__item"
         type="button"
         data-library-page={page.id}
         aria-label={t("page.card.open", { title: page.title })}
+        aria-keyshortcuts="ContextMenu Shift+F10"
         onClick={() => showPage(page.id)}
+        onContextMenu={(event) => onRowContextMenu(item, event)}
+        onKeyDown={(event) => onRowKeyDown(item, event)}
       >
         <span class="bot-library__glyph">
           <Icon name="presentation" size="sm" />
@@ -390,13 +602,21 @@ export default function BotLibrary(props: BotLibraryProps) {
   }
 
   function fileRow(file: FileSummary) {
+    const item = fileItem(file);
     if (desktopFiles()) {
       return (
-        <div class="bot-library__item" data-library-file={file.id}>
+        // biome-ignore lint/a11y/noStaticElementInteractions: the row's own Open and Save buttons hold focus and keyboard access; the row only catches the right-click and menu key as an accelerator.
+        <div
+          class="bot-library__item"
+          data-library-file={file.id}
+          onContextMenu={(event) => onRowContextMenu(item, event)}
+          onKeyDown={(event) => onRowKeyDown(item, event)}
+        >
           <button
             class="bot-library__open"
             type="button"
             aria-label={t("file.openNamed", { name: file.name })}
+            aria-keyshortcuts="ContextMenu Shift+F10"
             disabled={busyFile() !== null}
             onClick={() => void openFile(file)}
           >
@@ -431,6 +651,9 @@ export default function BotLibrary(props: BotLibraryProps) {
         download={file.name}
         data-library-file={file.id}
         aria-label={t("bot.library.download", { name: file.name })}
+        aria-keyshortcuts="ContextMenu Shift+F10"
+        onContextMenu={(event) => onRowContextMenu(item, event)}
+        onKeyDown={(event) => onRowKeyDown(item, event)}
       >
         <span class="bot-library__glyph">
           <Icon name="file" size="sm" />
@@ -452,9 +675,38 @@ export default function BotLibrary(props: BotLibraryProps) {
 
   function row(item: LibraryItem) {
     const isPinned = () => pinned(item);
+    const kind = item.kind === "file" ? previewKind(item.file) : null;
+    const previewLabel = () =>
+      kind === null
+        ? ""
+        : t(kind === "pdf" ? "chat.file.viewPdf" : "chat.file.view", { name: itemName(item) });
     return (
       <li class="bot-library__row">
         {item.kind === "page" ? pageRow(item.page) : fileRow(item.file)}
+        {item.kind === "file" && kind !== null ? (
+          <button
+            class={`bot-library__preview bot-library__preview--${kind}`}
+            type="button"
+            data-library-preview={`file:${item.id}`}
+            aria-label={previewLabel()}
+            title={previewLabel()}
+            onClick={(event) => openPreview(item.file, event.currentTarget)}
+          >
+            <Show
+              when={kind === "image" && brokenThumbs()[item.id] !== true}
+              fallback={<Icon name="eye" size="sm" />}
+            >
+              <img
+                class="bot-library__thumb"
+                src={`/api/files/${encodeURIComponent(item.id)}?inline=1`}
+                alt=""
+                loading="lazy"
+                decoding="async"
+                onError={() => setBrokenThumbs((current) => ({ ...current, [item.id]: true }))}
+              />
+            </Show>
+          </button>
+        ) : null}
         <Show
           when={
             props.onLocate ? resolveLibraryOrigin(item, props.chatId, props.messages ?? []) : null
@@ -516,6 +768,7 @@ export default function BotLibrary(props: BotLibraryProps) {
           <Banner tone="info">{fileNotice()}</Banner>
         </Show>
         <Show when={pinError()}>{(said) => <Banner tone="error">{said()}</Banner>}</Show>
+        <Show when={pageError()}>{(said) => <Banner tone="error">{said()}</Banner>}</Show>
 
         {/* `answer` is the read that succeeded. Until one lands, a refusal has
             nothing to sit beside, so it takes the whole surface. */}
@@ -585,6 +838,44 @@ export default function BotLibrary(props: BotLibraryProps) {
             pageEvents={props.pageEvents}
             onClose={() => closePage(id())}
           />
+        )}
+      </Show>
+      <MenuPanel
+        anchor={rowMenu()?.anchor}
+        point={rowMenu()?.point ?? null}
+        open={rowMenu() !== null && menuItem() !== null}
+        label={menuLabel()}
+        onClose={() => setRowMenu(null)}
+        align="start"
+        minWidth={200}
+        maxWidth={280}
+      >
+        <For each={menuActions()}>
+          {(action) => (
+            <>
+              <Show when={action.separatorBefore === true}>
+                <MenuSeparator />
+              </Show>
+              <MenuItem
+                label={action.label}
+                icon={action.icon}
+                danger={action.danger}
+                disabled={action.disabled}
+                data-row-menu-action={action.id}
+                onSelect={action.onSelect}
+              />
+            </>
+          )}
+        </For>
+      </MenuPanel>
+      <Show when={lightbox()}>
+        {(current) => (
+          <FileLightbox id={current().id} name={current().name} onClose={() => setLightbox(null)} />
+        )}
+      </Show>
+      <Show when={pdfPreview()}>
+        {(current) => (
+          <PdfPreview id={current().id} name={current().name} onClose={() => setPdfPreview(null)} />
         )}
       </Show>
     </>

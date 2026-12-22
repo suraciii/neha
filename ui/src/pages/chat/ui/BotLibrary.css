@@ -57,9 +57,11 @@
     transform: translateY(1px);
   }
 
-  /* The locate entry sits beside the row's own primary action, save and pin,
-     never inside one of them. It keeps the same hit area as the pin. */
-  .bot-library__locate {
+  /* The preview and locate entries sit beside the row's own primary action,
+     save and pin, never inside one of them. They keep the same hit area as
+     the pin; an image preview paints a thumbnail in that box. */
+  .bot-library__locate,
+  .bot-library__preview {
     display: grid;
     place-items: center;
     flex: none;
@@ -77,17 +79,31 @@
       transform var(--dur-fast) var(--ease-soft);
   }
 
-  .bot-library__locate:hover {
+  .bot-library__preview {
+    overflow: hidden;
+  }
+
+  .bot-library__thumb {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  .bot-library__locate:hover,
+  .bot-library__preview:hover {
     background: var(--ink-hover-soft);
     color: var(--ink);
   }
 
-  .bot-library__locate:active {
+  .bot-library__locate:active,
+  .bot-library__preview:active {
     transform: translateY(1px);
   }
 
   @media (max-width: 900px) {
-    .bot-library__locate {
+    .bot-library__locate,
+    .bot-library__preview {
       width: var(--h-ctl-lg);
       height: var(--h-ctl-lg);
     }

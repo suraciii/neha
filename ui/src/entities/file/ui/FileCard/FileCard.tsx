@@ -1,18 +1,37 @@
 import { createEffect, createSignal, Show } from "solid-js";
 import type { FileSummary } from "@/shared/api";
 import { formatBytes } from "@/shared/api";
-import {
-  openSpaceFileInDesktop,
-  saveSpaceFileAsInDesktop,
-  spacePageBridge,
-} from "@/shared/desktop";
+import { openSpaceFileInDesktop, saveSpaceFileAsInDesktop } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { documentTypeLabel } from "@/shared/lib/chat";
+import { isContextMenuKey, shouldYieldToNativeContextMenu } from "@/shared/lib/interaction";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
+import { isPdfFile, isSafeRasterImage } from "../../model/fileMedia";
+import {
+  contextMenuAnchor,
+  desktopFiles,
+  downloadFileInBrowser,
+  type FileMenuAction,
+  fileMenuActions,
+  fileMenuAvailable,
+} from "../../model/fileMenu";
 import FileLightbox from "../FileLightbox";
+import FileMenu from "./FileMenu";
 import "./FileCard.css";
 import PdfPreview from "./PdfPreview";
+
+export { isSafeRasterImage };
+
+// The hosting surface's own actions, added beside the File's preview, open,
+// save or download, and locate. The Library supplies the visible controls'
+// same handlers and permission decisions, so the menu never offers more than
+// the row itself can do.
+export interface FileCardMenuExtras {
+  locate?: { label: string; onSelect: () => void };
+  pin?: { label: string; disabled?: boolean; onToggle: () => void };
+  remove?: { label: string; disabled?: boolean; onSelect: () => void };
+}
 
 interface FileCardProps {
   id: string;
@@ -32,33 +51,16 @@ interface FileCardProps {
   // The short label a themed document group shows. The full name stays the
   // title, the accessible name, and the download name.
   shortName?: string;
-}
-
-const SAFE_RASTER_MEDIA_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
-
-export function isSafeRasterImage(mediaType: string | null | undefined): boolean {
-  const normalized = mediaType?.split(";")[0]?.trim().toLowerCase();
-  return normalized !== undefined && SAFE_RASTER_MEDIA_TYPES.has(normalized);
-}
-
-function isPdf(mediaType: string | null | undefined): boolean {
-  const normalized = mediaType?.split(";")[0]?.trim().toLowerCase();
-  return normalized === "application/pdf";
-}
-
-// Whether this window's desktop shell opens and saves Space files itself. A
-// browser has no shell, so it keeps its plain download links.
-function desktopFiles(): boolean {
-  const bridge = spacePageBridge();
-  return (
-    typeof bridge?.openSpaceFile === "function" && typeof bridge?.saveSpaceFileAs === "function"
-  );
+  // The actions a hosting surface (the Board Library) adds to this File's
+  // menu. The menu's own actions share the surface's visible controls.
+  menu?: FileCardMenuExtras;
 }
 
 // A File a Message carries, or a row in a surface's File list. Safe raster
-// images preview through the original lightbox; a browser keeps exactly one
-// download control of its own, while the desktop shell offers open and save
-// instead of handing out links.
+// images preview through the original lightbox, a PDF opens the isolated
+// reader, and the same actions are reachable from the row's menu. A browser
+// keeps its own download link and its native menu on an image, while the
+// desktop shell offers open and save instead of handing out links.
 export default function FileCard(props: FileCardProps) {
   const name = () => props.file?.name ?? props.placeholderName ?? props.id;
   const visibleName = () =>
@@ -76,37 +78,45 @@ export default function FileCard(props: FileCardProps) {
   // A shell action in flight keeps both controls off, so a second press
   // cannot stack a second dialog on the first.
   const [busy, setBusy] = createSignal(false);
+  // The row or card menu, anchored to a stable control in this File.
+  const [menuOpen, setMenuOpen] = createSignal(false);
+  const [menuAnchor, setMenuAnchor] = createSignal<HTMLElement>();
+  const [menuPoint, setMenuPoint] = createSignal<{ x: number; y: number } | null>(null);
   let previewButton: HTMLButtonElement | undefined;
   // The action whose answer may still write this card. Switching Files bumps
   // it so a late answer can neither unlock nor speak for the new File.
   let actionGeneration = 0;
-  // Another File takes the card over, so it also takes over the note.
+  // Another File takes the card over, so it also takes over the note and
+  // closes a menu that named the previous File.
   createEffect(
     () => props.id,
     () => {
       actionGeneration += 1;
       setNotice(null);
       setBusy(false);
+      setMenuOpen(false);
     },
   );
   const canPreview = () =>
     props.preview !== false &&
     failedPreviewId() !== props.id &&
     isSafeRasterImage(props.file?.media_type);
-  const canReadPdf = () => props.preview !== false && isPdf(props.file?.media_type);
+  const canReadPdf = () => props.preview !== false && isPdfFile(props.file?.media_type);
 
-  function openLightbox(event: MouseEvent) {
+  function openLightbox(pointer: boolean, trigger?: HTMLElement) {
     // The dialog remembers this control and returns focus to it on close.
-    previewButton?.focus();
+    const control = trigger ?? previewButton;
+    control?.focus();
     // Escape can make a restored pointer click look like keyboard navigation.
     // Keyboard and assistive activations have a click count of zero.
-    setPointerReturn(event.detail > 0);
+    setPointerReturn(pointer);
     setLightboxOpen(true);
   }
 
-  function openPdf(event: MouseEvent) {
-    previewButton?.focus();
-    setPointerReturn(event.detail > 0);
+  function openPdf(pointer: boolean, trigger?: HTMLElement) {
+    const control = trigger ?? previewButton;
+    control?.focus();
+    setPointerReturn(pointer);
     setPdfOpen(true);
   }
 
@@ -151,6 +161,76 @@ export default function FileCard(props: FileCardProps) {
     } finally {
       if (generation === actionGeneration) setBusy(false);
     }
+  }
+
+  // The menu's actions are the visible controls' own handlers: preview opens
+  // the same reader, open and save share the shell busy lock and notice, and
+  // the browser's download uses the same route the link names.
+  const menuActions = (): FileMenuAction[] => {
+    const desktop = desktopFiles();
+    return fileMenuActions({
+      name: name(),
+      desktop,
+      busy: busy(),
+      preview: canPreview()
+        ? { kind: "image", onSelect: () => openLightbox(false, menuAnchor()) }
+        : canReadPdf()
+          ? { kind: "pdf", onSelect: () => openPdf(false, menuAnchor()) }
+          : null,
+      open: desktop ? () => void openFile() : null,
+      save: desktop ? () => void saveFileAs() : null,
+      download: desktop ? null : () => downloadFileInBrowser(props.id, name()),
+      locate: props.menu?.locate ?? null,
+      pin: props.menu?.pin ?? null,
+      remove: props.menu?.remove ?? null,
+    });
+  };
+
+  const menuAvailable = () =>
+    fileMenuAvailable({
+      mediaType: props.file?.media_type,
+      desktop: desktopFiles(),
+      actionCount: menuActions().length,
+    });
+
+  function openCardMenu(
+    root: HTMLElement,
+    target: EventTarget | null,
+    point: { x: number; y: number } | null,
+  ): boolean {
+    if (!menuAvailable()) return false;
+    setMenuAnchor(contextMenuAnchor(root, target));
+    setMenuPoint(point);
+    setMenuOpen(true);
+    return true;
+  }
+
+  // A right-click or the keyboard menu key is only an accelerator: the native
+  // menu stays in charge over a selection, a link, or an editable field, and
+  // the row's own menu stays out of the way when it cannot offer two actions.
+  function cardContextMenu(event: MouseEvent) {
+    const root = event.currentTarget;
+    if (!(root instanceof HTMLElement)) return;
+    if (!menuAvailable()) return;
+    if (
+      shouldYieldToNativeContextMenu(event, {
+        allowInsideLink: root.matches("a[href]"),
+      })
+    ) {
+      return;
+    }
+    if (!openCardMenu(root, event.target, { x: event.clientX, y: event.clientY })) return;
+    event.stopPropagation();
+    event.preventDefault();
+  }
+
+  function cardKeyDown(event: KeyboardEvent) {
+    const root = event.currentTarget;
+    if (!(root instanceof HTMLElement)) return;
+    if (!isContextMenuKey(event)) return;
+    if (!openCardMenu(root, event.target, null)) return;
+    event.stopPropagation();
+    event.preventDefault();
   }
 
   const actionNote = () => (
@@ -204,7 +284,8 @@ export default function FileCard(props: FileCardProps) {
   );
 
   const documentRow = () => (
-    <div class="file-card-doc">
+    // biome-ignore lint/a11y/noStaticElementInteractions: the row's own buttons hold focus and keyboard access; the container only catches the right-click and menu key as an accelerator.
+    <div class="file-card-doc" onContextMenu={cardContextMenu} onKeyDown={cardKeyDown}>
       <Show
         when={canReadPdf()}
         fallback={
@@ -226,12 +307,13 @@ export default function FileCard(props: FileCardProps) {
           type="button"
           ref={previewButton}
           aria-label={t("chat.file.viewPdf", { name: name() })}
+          aria-keyshortcuts={menuAvailable() ? "ContextMenu Shift+F10" : undefined}
           data-pointer-return={pointerReturn() || undefined}
           onBlur={() => {
             if (!pdfOpen()) setPointerReturn(false);
           }}
           onKeyDown={() => setPointerReturn(false)}
-          onClick={openPdf}
+          onClick={(event) => openPdf(event.detail > 0, event.currentTarget)}
         >
           <span class="file-card-doc__icon">
             <Icon name="file" size="sm" />
@@ -255,201 +337,28 @@ export default function FileCard(props: FileCardProps) {
     </div>
   );
 
-  return (
-    <Show
-      when={props.variant === "row"}
-      fallback={
-        <Show
-          when={props.variant === "document-row"}
-          fallback={
-            <Show
-              when={canPreview()}
-              fallback={
-                <Show
-                  when={canReadPdf()}
-                  fallback={
-                    <Show
-                      when={desktopFiles()}
-                      fallback={
-                        <a
-                          class="file-card"
-                          href={downloadUrl()}
-                          download={name()}
-                          aria-label={t("chat.file.download", { name: name() })}
-                        >
-                          <span class="file-card__icon">
-                            <Icon name="file" size="sm" />
-                          </span>
-                          <span class="file-card__text">
-                            <span class="file-card__name">{name()}</span>
-                            <Show when={props.file}>
-                              {(file) => (
-                                <span class="file-card__size">{formatBytes(file().size)}</span>
-                              )}
-                            </Show>
-                          </span>
-                          <Icon name="download" size="sm" class="file-card__action" />
-                        </a>
-                      }
-                    >
-                      <div class="file-card">
-                        {/* The head stays one line: the file name shrinks inside its
-                        own ellipsis before the actions could ever leave it. */}
-                        <div class="file-card__head">
-                          <span class="file-card__icon">
-                            <Icon name="file" size="sm" />
-                          </span>
-                          <span class="file-card__text">
-                            <span class="file-card__name">{name()}</span>
-                            <Show when={props.file}>
-                              {(file) => (
-                                <span class="file-card__size">{formatBytes(file().size)}</span>
-                              )}
-                            </Show>
-                          </span>
-                          {openSaveActions()}
-                        </div>
-                        {actionNote()}
-                      </div>
-                    </Show>
-                  }
-                >
-                  <div class="file-card file-card--document">
-                    <button
-                      class="file-card__open"
-                      type="button"
-                      ref={previewButton}
-                      aria-label={t("chat.file.viewPdf", { name: name() })}
-                      data-pointer-return={pointerReturn() || undefined}
-                      onBlur={() => {
-                        if (!pdfOpen()) setPointerReturn(false);
-                      }}
-                      onKeyDown={() => setPointerReturn(false)}
-                      onClick={openPdf}
-                    >
-                      <span class="file-card__icon">
-                        <Icon name="file" size="sm" />
-                      </span>
-                      <span class="file-card__text">
-                        <span class="file-card__name">{name()}</span>
-                        <Show when={props.file}>
-                          {(file) => (
-                            <span class="file-card__size">{formatBytes(file().size)}</span>
-                          )}
-                        </Show>
-                      </span>
-                      <Icon name="eye" size="sm" class="file-card__action" />
-                    </button>
-                    <Show when={desktopFiles()} fallback={downloadAction()}>
-                      {openSaveActions()}
-                    </Show>
-                    {actionNote()}
-                    <Show when={pdfOpen()}>
-                      <PdfPreview id={props.id} name={name()} onClose={() => setPdfOpen(false)} />
-                    </Show>
-                  </div>
-                </Show>
-              }
-            >
-              <div class="file-card file-card--preview">
-                <button
-                  class="file-card__preview"
-                  type="button"
-                  ref={previewButton}
-                  aria-label={t("chat.file.view", { name: name() })}
-                  data-pointer-return={pointerReturn() || undefined}
-                  onBlur={() => {
-                    if (!lightboxOpen()) setPointerReturn(false);
-                  }}
-                  onKeyDown={() => setPointerReturn(false)}
-                  onClick={openLightbox}
-                >
-                  <img
-                    class="file-card__image"
-                    src={previewUrl()}
-                    alt={name()}
-                    loading="lazy"
-                    decoding="async"
-                    onError={() => setFailedPreviewId(props.id)}
-                  />
-                </button>
-                <div class="file-card__details">
-                  <span class="file-card__text">
-                    <span class="file-card__name">{name()}</span>
-                    <Show when={props.file}>
-                      {(file) => <span class="file-card__size">{formatBytes(file().size)}</span>}
-                    </Show>
-                  </span>
-                  <Show when={desktopFiles()} fallback={downloadAction()}>
-                    {openSaveActions()}
-                  </Show>
-                </div>
-                {actionNote()}
-                <Show when={lightboxOpen()}>
-                  <FileLightbox
-                    id={props.id}
-                    name={name()}
-                    onClose={() => setLightboxOpen(false)}
-                  />
-                </Show>
-              </div>
-            </Show>
-          }
-        >
-          {documentRow()}
-        </Show>
-      }
-    >
+  const rowText = () => (
+    <>
+      <span class="file-card-row__name" title={name()}>
+        {name()}
+      </span>
+      <Show when={props.file}>
+        {(file) => <span class="file-card-row__size">{formatBytes(file().size)}</span>}
+      </Show>
+    </>
+  );
+
+  // The Library row: an image keeps its thumbnail, a PDF leads with the name,
+  // and either name opens the preview the File already offers. The download or
+  // open/save controls stay their own buttons at the end.
+  const rowView = () => (
+    // biome-ignore lint/a11y/noStaticElementInteractions: the row's own buttons hold focus and keyboard access; the container only catches the right-click and menu key as an accelerator.
+    <div class="file-card-row" onContextMenu={cardContextMenu} onKeyDown={cardKeyDown}>
       <Show
-        when={desktopFiles()}
+        when={canPreview()}
         fallback={
-          <div class="file-card-row">
-            <Show
-              when={canPreview()}
-              fallback={
-                <span class="file-card-row__icon">
-                  <Icon name="file" size="sm" />
-                </span>
-              }
-            >
-              <button
-                class="file-card-row__preview"
-                type="button"
-                ref={previewButton}
-                aria-label={t("chat.file.view", { name: name() })}
-                data-pointer-return={pointerReturn() || undefined}
-                onBlur={() => {
-                  if (!lightboxOpen()) setPointerReturn(false);
-                }}
-                onKeyDown={() => setPointerReturn(false)}
-                onClick={openLightbox}
-              >
-                <img
-                  class="file-card-row__image"
-                  src={previewUrl()}
-                  alt={name()}
-                  loading="lazy"
-                  decoding="async"
-                  onError={() => setFailedPreviewId(props.id)}
-                />
-              </button>
-            </Show>
-            <span class="file-card-row__text">
-              <span class="file-card-row__name">{name()}</span>
-              <Show when={props.file}>
-                {(file) => <span class="file-card-row__size">{formatBytes(file().size)}</span>}
-              </Show>
-            </span>
-            {downloadAction("file-card-row__download")}
-            <Show when={lightboxOpen()}>
-              <FileLightbox id={props.id} name={name()} onClose={() => setLightboxOpen(false)} />
-            </Show>
-          </div>
-        }
-      >
-        <div class="file-card-row">
           <Show
-            when={canPreview()}
+            when={canReadPdf()}
             fallback={
               <span class="file-card-row__icon">
                 <Icon name="file" size="sm" />
@@ -457,40 +366,260 @@ export default function FileCard(props: FileCardProps) {
             }
           >
             <button
-              class="file-card-row__preview"
+              class="file-card-row__open"
               type="button"
               ref={previewButton}
-              aria-label={t("chat.file.view", { name: name() })}
+              aria-label={t("chat.file.viewPdf", { name: name() })}
+              aria-keyshortcuts={menuAvailable() ? "ContextMenu Shift+F10" : undefined}
               data-pointer-return={pointerReturn() || undefined}
               onBlur={() => {
-                if (!lightboxOpen()) setPointerReturn(false);
+                if (!pdfOpen()) setPointerReturn(false);
               }}
               onKeyDown={() => setPointerReturn(false)}
-              onClick={openLightbox}
+              onClick={(event) => openPdf(event.detail > 0, event.currentTarget)}
             >
-              <img
-                class="file-card-row__image"
-                src={previewUrl()}
-                alt={name()}
-                loading="lazy"
-                decoding="async"
-                onError={() => setFailedPreviewId(props.id)}
-              />
+              <span class="file-card-row__icon">
+                <Icon name="file" size="sm" />
+              </span>
+              <span class="file-card-row__text">{rowText()}</span>
+              <Icon name="eye" size="sm" class="file-card-row__hint" />
             </button>
           </Show>
-          <span class="file-card-row__text">
-            <span class="file-card-row__name">{name()}</span>
-            <Show when={props.file}>
-              {(file) => <span class="file-card-row__size">{formatBytes(file().size)}</span>}
-            </Show>
-          </span>
-          {openSaveActions()}
-          <Show when={lightboxOpen()}>
-            <FileLightbox id={props.id} name={name()} onClose={() => setLightboxOpen(false)} />
-          </Show>
-        </div>
-        {actionNote()}
+        }
+      >
+        <button
+          class="file-card-row__preview"
+          type="button"
+          ref={previewButton}
+          aria-label={t("chat.file.view", { name: name() })}
+          aria-keyshortcuts={menuAvailable() ? "ContextMenu Shift+F10" : undefined}
+          data-pointer-return={pointerReturn() || undefined}
+          onBlur={() => {
+            if (!lightboxOpen()) setPointerReturn(false);
+          }}
+          onKeyDown={() => setPointerReturn(false)}
+          onClick={(event) => openLightbox(event.detail > 0, event.currentTarget)}
+        >
+          <img
+            class="file-card-row__image"
+            src={previewUrl()}
+            alt={name()}
+            loading="lazy"
+            decoding="async"
+            onError={() => setFailedPreviewId(props.id)}
+          />
+        </button>
       </Show>
-    </Show>
+      <Show when={canPreview()}>
+        <button
+          class="file-card-row__open file-card-row__open--named"
+          type="button"
+          aria-label={t("chat.file.view", { name: name() })}
+          aria-keyshortcuts={menuAvailable() ? "ContextMenu Shift+F10" : undefined}
+          data-pointer-return={pointerReturn() || undefined}
+          onBlur={() => {
+            if (!lightboxOpen()) setPointerReturn(false);
+          }}
+          onKeyDown={() => setPointerReturn(false)}
+          onClick={(event) => openLightbox(event.detail > 0, event.currentTarget)}
+        >
+          <span class="file-card-row__text">{rowText()}</span>
+          <Icon name="eye" size="sm" class="file-card-row__hint" />
+        </button>
+      </Show>
+      <Show when={!canPreview() && !canReadPdf()}>
+        <span class="file-card-row__text">{rowText()}</span>
+      </Show>
+      <Show when={desktopFiles()} fallback={downloadAction("file-card-row__download")}>
+        {openSaveActions()}
+      </Show>
+      <Show when={lightboxOpen()}>
+        <FileLightbox id={props.id} name={name()} onClose={() => setLightboxOpen(false)} />
+      </Show>
+      <Show when={pdfOpen()}>
+        <PdfPreview id={props.id} name={name()} onClose={() => setPdfOpen(false)} />
+      </Show>
+    </div>
+  );
+
+  return (
+    <>
+      <Show
+        when={props.variant === "row"}
+        fallback={
+          <Show
+            when={props.variant === "document-row"}
+            fallback={
+              <Show
+                when={canPreview()}
+                fallback={
+                  <Show
+                    when={canReadPdf()}
+                    fallback={
+                      <Show
+                        when={desktopFiles()}
+                        fallback={
+                          <a
+                            class="file-card"
+                            href={downloadUrl()}
+                            download={name()}
+                            aria-label={t("chat.file.download", { name: name() })}
+                            aria-keyshortcuts={
+                              menuAvailable() ? "ContextMenu Shift+F10" : undefined
+                            }
+                            onContextMenu={cardContextMenu}
+                            onKeyDown={cardKeyDown}
+                          >
+                            <span class="file-card__icon">
+                              <Icon name="file" size="sm" />
+                            </span>
+                            <span class="file-card__text">
+                              <span class="file-card__name">{name()}</span>
+                              <Show when={props.file}>
+                                {(file) => (
+                                  <span class="file-card__size">{formatBytes(file().size)}</span>
+                                )}
+                              </Show>
+                            </span>
+                            <Icon name="download" size="sm" class="file-card__action" />
+                          </a>
+                        }
+                      >
+                        {/* biome-ignore lint/a11y/noStaticElementInteractions: the card's buttons hold focus and keyboard access; the container only catches the right-click and menu key as an accelerator. */}
+                        <div
+                          class="file-card"
+                          onContextMenu={cardContextMenu}
+                          onKeyDown={cardKeyDown}
+                        >
+                          {/* The head stays one line: the file name shrinks inside its
+                          own ellipsis before the actions could ever leave it. */}
+                          <div class="file-card__head">
+                            <span class="file-card__icon">
+                              <Icon name="file" size="sm" />
+                            </span>
+                            <span class="file-card__text">
+                              <span class="file-card__name">{name()}</span>
+                              <Show when={props.file}>
+                                {(file) => (
+                                  <span class="file-card__size">{formatBytes(file().size)}</span>
+                                )}
+                              </Show>
+                            </span>
+                            {openSaveActions()}
+                          </div>
+                          {actionNote()}
+                        </div>
+                      </Show>
+                    }
+                  >
+                    {/* biome-ignore lint/a11y/noStaticElementInteractions: the card's preview button holds focus and keyboard access; the container only catches the right-click and menu key as an accelerator. */}
+                    <div
+                      class="file-card file-card--document"
+                      onContextMenu={cardContextMenu}
+                      onKeyDown={cardKeyDown}
+                    >
+                      <button
+                        class="file-card__open"
+                        type="button"
+                        ref={previewButton}
+                        aria-label={t("chat.file.viewPdf", { name: name() })}
+                        aria-keyshortcuts={menuAvailable() ? "ContextMenu Shift+F10" : undefined}
+                        data-pointer-return={pointerReturn() || undefined}
+                        onBlur={() => {
+                          if (!pdfOpen()) setPointerReturn(false);
+                        }}
+                        onKeyDown={() => setPointerReturn(false)}
+                        onClick={(event) => openPdf(event.detail > 0, event.currentTarget)}
+                      >
+                        <span class="file-card__icon">
+                          <Icon name="file" size="sm" />
+                        </span>
+                        <span class="file-card__text">
+                          <span class="file-card__name">{name()}</span>
+                          <Show when={props.file}>
+                            {(file) => (
+                              <span class="file-card__size">{formatBytes(file().size)}</span>
+                            )}
+                          </Show>
+                        </span>
+                        <Icon name="eye" size="sm" class="file-card__action" />
+                      </button>
+                      <Show when={desktopFiles()} fallback={downloadAction()}>
+                        {openSaveActions()}
+                      </Show>
+                      {actionNote()}
+                      <Show when={pdfOpen()}>
+                        <PdfPreview id={props.id} name={name()} onClose={() => setPdfOpen(false)} />
+                      </Show>
+                    </div>
+                  </Show>
+                }
+              >
+                {/* biome-ignore lint/a11y/noStaticElementInteractions: the card's preview button holds focus and keyboard access; the container only catches the right-click and menu key as an accelerator. */}
+                <div
+                  class="file-card file-card--preview"
+                  onContextMenu={cardContextMenu}
+                  onKeyDown={cardKeyDown}
+                >
+                  <button
+                    class="file-card__preview"
+                    type="button"
+                    ref={previewButton}
+                    aria-label={t("chat.file.view", { name: name() })}
+                    aria-keyshortcuts={menuAvailable() ? "ContextMenu Shift+F10" : undefined}
+                    data-pointer-return={pointerReturn() || undefined}
+                    onBlur={() => {
+                      if (!lightboxOpen()) setPointerReturn(false);
+                    }}
+                    onKeyDown={() => setPointerReturn(false)}
+                    onClick={(event) => openLightbox(event.detail > 0, event.currentTarget)}
+                  >
+                    <img
+                      class="file-card__image"
+                      src={previewUrl()}
+                      alt={name()}
+                      loading="lazy"
+                      decoding="async"
+                      onError={() => setFailedPreviewId(props.id)}
+                    />
+                  </button>
+                  <div class="file-card__details">
+                    <span class="file-card__text">
+                      <span class="file-card__name">{name()}</span>
+                      <Show when={props.file}>
+                        {(file) => <span class="file-card__size">{formatBytes(file().size)}</span>}
+                      </Show>
+                    </span>
+                    <Show when={desktopFiles()} fallback={downloadAction()}>
+                      {openSaveActions()}
+                    </Show>
+                  </div>
+                  {actionNote()}
+                  <Show when={lightboxOpen()}>
+                    <FileLightbox
+                      id={props.id}
+                      name={name()}
+                      onClose={() => setLightboxOpen(false)}
+                    />
+                  </Show>
+                </div>
+              </Show>
+            }
+          >
+            {documentRow()}
+          </Show>
+        }
+      >
+        {rowView()}
+      </Show>
+      <FileMenu
+        open={menuOpen()}
+        anchor={menuAnchor()}
+        point={menuPoint() ?? null}
+        label={t("notify.rowMenu", { name: name() })}
+        actions={menuActions()}
+        onClose={() => setMenuOpen(false)}
+      />
+    </>
   );
 }

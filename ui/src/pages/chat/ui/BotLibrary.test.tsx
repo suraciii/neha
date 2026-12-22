@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -12,7 +12,7 @@ import type {
   User,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { fileOf } from "@/test/fakeSpace";
+import { fileOf, pageOf } from "@/test/fakeSpace";
 import type { LibraryOrigin } from "../model/libraryOrigin";
 import BotLibrary from "./BotLibrary";
 
@@ -518,5 +518,280 @@ describe("the Bot Library's search", () => {
     ));
     await waitFor(() => expect(bare.container.querySelector(".bot-library__empty")).toBeTruthy());
     expect(bare.container.querySelector(".bot-library__search")).toBeNull();
+  });
+});
+
+describe("the Bot Library's row menus", () => {
+  afterEach(() => {
+    cleanup();
+    document.body.replaceChildren();
+    Reflect.deleteProperty(window, "nehaDesktop");
+    Reflect.deleteProperty(URL, "createObjectURL");
+    Reflect.deleteProperty(URL, "revokeObjectURL");
+    window.getSelection()?.removeAllRanges();
+    vi.restoreAllMocks();
+  });
+
+  function rightClick(target: Element): MouseEvent {
+    const event = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      button: 2,
+      clientX: 40,
+      clientY: 30,
+    });
+    target.dispatchEvent(event);
+    return event;
+  }
+
+  function menuActions(): string[] {
+    return [...document.querySelectorAll<HTMLElement>("[data-row-menu-action]")].map(
+      (item) => item.dataset.rowMenuAction ?? "",
+    );
+  }
+
+  function menuItem(id: string): HTMLButtonElement {
+    const item = document.querySelector<HTMLButtonElement>(`[data-row-menu-action="${id}"]`);
+    if (!item) throw new Error(`no menu item ${id}`);
+    return item;
+  }
+
+  async function openRowMenu(target: Element): Promise<void> {
+    flush(() => rightClick(target));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+  }
+
+  function pageDownloads(answer: (url: string) => Response | undefined) {
+    const requests: string[] = [];
+    const saved: Array<{ href: string; name: string }> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      requests.push(url);
+      return answer(url) ?? new Response("not found", { status: 404 });
+    });
+    Object.defineProperty(URL, "createObjectURL", {
+      configurable: true,
+      value: vi.fn(() => "blob:page-html"),
+    });
+    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      saved.push({ href: this.href, name: this.download });
+    });
+    return { requests, saved };
+  }
+
+  const pdfFile = () => fileOf({ id: "lf1", name: "report.pdf", media_type: "application/pdf" });
+
+  it("offers preview, download, locate, and pin on a browser File row", async () => {
+    const pdf = pdfFile();
+    const onLocate = vi.fn();
+    const command = vi.fn(
+      async (
+        name: string,
+        args: { bot?: string; scope?: string; item_kind?: string; item_id?: string },
+      ) => {
+        if (name === "page_library") return { bot: args.bot, pages: [], files: [pdf], pins: [] };
+        if (name === "library_pin_set") return {};
+        throw new Error(`unexpected ${name}`);
+      },
+    );
+    const { view } = renderLibrary(bot, { command } as unknown as Commands, {
+      chatId: "h1",
+      messages: [docMessage("m1", ["lf1"])],
+      onLocate,
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-library-file="lf1"]')).toBeTruthy(),
+    );
+    const row = view.container.querySelector<HTMLElement>('[data-library-file="lf1"]');
+    const preview = view.container.querySelector<HTMLButtonElement>(
+      '[data-library-preview="file:lf1"]',
+    );
+    expect(preview?.getAttribute("aria-label")).toBe("View PDF report.pdf");
+
+    await openRowMenu(row!);
+    expect(menuActions()).toEqual(["preview", "download", "locate", "pin"]);
+    flush(() => fireEvent.click(menuItem("preview")));
+    const dialog = await waitFor(() => screen.getByRole("dialog"));
+    expect(dialog.querySelector("iframe")?.getAttribute("src")).toBe("/api/files/lf1?inline=1");
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Close preview" })));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    await openRowMenu(row!);
+    flush(() => fireEvent.click(menuItem("locate")));
+    expect(onLocate).toHaveBeenCalledWith({
+      kind: "file",
+      chatId: "h1",
+      messageId: "m1",
+      fileId: "lf1",
+      name: "report.pdf",
+    });
+
+    const clicked: Array<{ href: string; name: string }> = [];
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      clicked.push({ href: this.href, name: this.download });
+    });
+    await openRowMenu(row!);
+    flush(() => fireEvent.click(menuItem("download")));
+    expect(clicked).toHaveLength(1);
+    expect(new URL(clicked[0]?.href ?? "").pathname).toBe("/api/files/lf1");
+    expect(clicked[0]?.name).toBe("report.pdf");
+
+    await openRowMenu(row!);
+    flush(() => fireEvent.click(menuItem("pin")));
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("library_pin_set", {
+        scope: "b1",
+        item_kind: "file",
+        item_id: "lf1",
+        pinned: true,
+      }),
+    );
+  });
+
+  it("previews an image row but keeps the browser's own menu on it", async () => {
+    const photo = fileOf({ id: "img1", name: "photo.png", media_type: "image/png" });
+    const { view } = renderLibrary(bot, libraryCommands([photo], []));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-library-file="img1"]')).toBeTruthy(),
+    );
+    const row = view.container.querySelector<HTMLElement>('[data-library-file="img1"]');
+    const preview = view.container.querySelector<HTMLButtonElement>(
+      '[data-library-preview="file:img1"]',
+    );
+    expect(preview?.getAttribute("aria-label")).toBe("View image photo.png");
+    expect(preview?.querySelector("img")?.getAttribute("src")).toBe("/api/files/img1?inline=1");
+
+    const event = rightClick(row!);
+    expect(event.defaultPrevented).toBe(false);
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+
+    flush(() => fireEvent.click(preview!, { detail: 1 }));
+    await waitFor(() => expect(document.querySelector(".file-lightbox__image")).toBeTruthy());
+    expect(
+      document.querySelector<HTMLImageElement>(".file-lightbox__image")?.getAttribute("src"),
+    ).toBe("/api/files/img1?inline=1");
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Close image" })));
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+  });
+
+  it("runs desktop open and save from the File row menu and rests while busy", async () => {
+    let release: (() => void) | undefined;
+    const shell = {
+      openSpaces: () => {},
+      openSpaceFile: vi.fn(
+        () =>
+          new Promise((resolve) => {
+            release = () => resolve({ ok: true });
+          }),
+      ),
+      saveSpaceFileAs: vi.fn(async () => ({ ok: true })),
+    };
+    Object.defineProperty(window, "nehaDesktop", { configurable: true, value: shell });
+    const { view } = renderLibrary(bot, libraryCommands([pdfFile()], []));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-library-file="lf1"]')).toBeTruthy(),
+    );
+    const row = view.container.querySelector<HTMLElement>('[data-library-file="lf1"]');
+    const open = row!.querySelector<HTMLButtonElement>(".bot-library__open");
+    if (!open) throw new Error("no desktop File row control");
+
+    await openRowMenu(open);
+    expect(menuActions()).toEqual(["preview", "open", "save", "pin"]);
+    flush(() => fireEvent.click(menuItem("open")));
+    await waitFor(() => expect(shell.openSpaceFile).toHaveBeenCalledWith("lf1", "report.pdf"));
+    await waitFor(() => expect(open.disabled).toBe(true));
+
+    await openRowMenu(open);
+    expect(menuItem("open").disabled).toBe(true);
+    expect(menuItem("save").disabled).toBe(true);
+    release?.();
+    await waitFor(() => expect(menuItem("open").disabled).toBe(false));
+    flush(() => fireEvent.click(menuItem("save")));
+    await waitFor(() => expect(shell.saveSpaceFileAs).toHaveBeenCalledWith("lf1", "report.pdf"));
+  });
+
+  it("opens a Page row menu with open, export, locate, and pin, and exports its current version", async () => {
+    const page = pageSummary({ id: "pg1", title: "Lesson", current_version: 3 });
+    const onLocate = vi.fn();
+    const command = vi.fn(
+      async (
+        name: string,
+        args: { bot?: string; page?: string; scope?: string; item_kind?: string; item_id?: string },
+      ) => {
+        if (name === "page_library") {
+          return { bot: args.bot, pages: [page], files: [], pins: [] };
+        }
+        if (name === "library_pin_set") return {};
+        if (name === "page_show") {
+          return pageOf({ id: "pg1", title: "Lesson", current_version: 3 });
+        }
+        throw new Error(`unexpected ${name}`);
+      },
+    );
+    const download = pageDownloads((url) =>
+      url.endsWith("/content?v=3")
+        ? new Response("<html>offline</html>", { status: 200 })
+        : undefined,
+    );
+    const { view } = renderLibrary(bot, { command } as unknown as Commands, {
+      chatId: "h1",
+      messages: [docMessage("m1", [], { card: pageCard("pg1") })],
+      onLocate,
+    });
+    const pageRow = () => view.container.querySelector<HTMLElement>('[data-library-page="pg1"]');
+    await waitFor(() => expect(pageRow()).toBeTruthy());
+
+    await openRowMenu(pageRow()!);
+    expect(menuActions()).toEqual(["open", "export", "locate", "pin"]);
+    flush(() => fireEvent.click(menuItem("locate")));
+    expect(onLocate).toHaveBeenCalledWith({
+      kind: "page",
+      chatId: "h1",
+      messageId: "m1",
+      pageId: "pg1",
+      name: "Lesson",
+    });
+
+    await openRowMenu(pageRow()!);
+    flush(() => fireEvent.click(menuItem("export")));
+    await waitFor(() => expect(download.saved).toHaveLength(1));
+    expect(download.requests).toEqual(["/api/pages/pg1/download", "/api/pages/pg1/content?v=3"]);
+    expect(download.saved[0]?.name).toBe("Lesson.html");
+
+    await openRowMenu(pageRow()!);
+    flush(() => fireEvent.click(menuItem("pin")));
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("library_pin_set", {
+        scope: "b1",
+        item_kind: "page",
+        item_id: "pg1",
+        pinned: true,
+      }),
+    );
+
+    await waitFor(() => expect(pageRow()).toBeTruthy());
+    await openRowMenu(pageRow()!);
+    flush(() => fireEvent.click(menuItem("open")));
+    await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeTruthy());
+  });
+
+  it("shows a refused Page export in the Library's error banner", async () => {
+    const download = pageDownloads(() => undefined);
+    const { view } = renderLibrary(bot, libraryCommands([], [pageSummary()]));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-library-page="pg1"]')).toBeTruthy(),
+    );
+    const row = view.container.querySelector<HTMLElement>('[data-library-page="pg1"]');
+    await openRowMenu(row!);
+    flush(() => fireEvent.click(menuItem("export")));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("The page could not be downloaded."),
+    );
+    expect(download.requests).toEqual(["/api/pages/pg1/download", "/api/pages/pg1/content?v=1"]);
   });
 });

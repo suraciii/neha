@@ -135,6 +135,21 @@ describe("MessageActions smart copy", () => {
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(source));
   });
 
+  it("keeps the whole-message quote item in the side menu only when offered", async () => {
+    const onQuote = vi.fn();
+    const view = render(() => <MessageActions compact={false} text={source} onQuote={onQuote} />);
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Message actions" })));
+    const item = await screen.findByRole("menuitem", { name: "Quote message" });
+    flush(() => fireEvent.click(item));
+    expect(onQuote).toHaveBeenCalledTimes(1);
+    view.unmount();
+
+    const withoutQuote = render(() => <MessageActions compact={false} text={source} />);
+    flush(() => fireEvent.click(withoutQuote.getByRole("button", { name: "Message actions" })));
+    expect(await screen.findByRole("menuitem", { name: "Copy Markdown" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Quote message" })).toBeNull();
+  });
+
   it("offers smart copy, Markdown source, and process in the compact menu", async () => {
     const { write, writeText } = clipboard();
     const summary = {

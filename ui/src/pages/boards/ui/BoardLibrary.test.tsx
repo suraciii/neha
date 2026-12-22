@@ -1,5 +1,5 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
-import { createSignal } from "solid-js";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Account, BoardView, Commands, User } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
@@ -183,5 +183,255 @@ describe("the Board Library's pins", () => {
     );
     await waitFor(() => expect(view.container.textContent).toContain("older.txt"));
     expect(screen.queryByRole("button", { name: "Load more files" })).toBeNull();
+  });
+});
+
+describe("the Board Library's row menus", () => {
+  afterEach(() => {
+    cleanup();
+    document.body.replaceChildren();
+    Reflect.deleteProperty(URL, "createObjectURL");
+    Reflect.deleteProperty(URL, "revokeObjectURL");
+    window.getSelection()?.removeAllRanges();
+    vi.restoreAllMocks();
+  });
+
+  function rightClick(target: Element): MouseEvent {
+    const event = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      button: 2,
+      clientX: 40,
+      clientY: 30,
+    });
+    target.dispatchEvent(event);
+    return event;
+  }
+
+  function actionsFor(attribute: "fileMenuAction" | "rowMenuAction"): string[] {
+    return [...document.querySelectorAll<HTMLElement>(`[data-${kebab(attribute)}]`)].map(
+      (item) => (item.dataset[attribute] as string | undefined) ?? "",
+    );
+  }
+
+  function kebab(name: string): string {
+    return name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+  }
+
+  function menuItem(attribute: "fileMenuAction" | "rowMenuAction", id: string): HTMLButtonElement {
+    const item = document.querySelector<HTMLButtonElement>(`[data-${kebab(attribute)}="${id}"]`);
+    if (!item) throw new Error(`no menu item ${id}`);
+    return item;
+  }
+
+  async function openMenu(target: Element): Promise<void> {
+    flush(() => rightClick(target));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+  }
+
+  function pageDownloads(answer: (url: string) => Response | undefined) {
+    const requests: string[] = [];
+    const saved: Array<{ href: string; name: string }> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      requests.push(url);
+      return answer(url) ?? new Response("not found", { status: 404 });
+    });
+    Object.defineProperty(URL, "createObjectURL", {
+      configurable: true,
+      value: vi.fn(() => "blob:page-html"),
+    });
+    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      saved.push({ href: this.href, name: this.download });
+    });
+    return { requests, saved };
+  }
+
+  function renderLibrary(
+    commands: Commands,
+    pages = [pageOne],
+    files = [] as ReturnType<typeof fileOf>[],
+  ) {
+    return render(() => (
+      <BoardLibrary
+        board={boardOne}
+        boards={[boardOne]}
+        account={account}
+        users={[] as User[]}
+        commands={commands}
+        events={() => 0}
+        pageEvents={0}
+      />
+    ));
+  }
+
+  const pdfFile = () =>
+    fileOf({
+      id: "f1",
+      chat: "board1",
+      name: "report.pdf",
+      media_type: "application/pdf",
+      author: { kind: "user", id: "u1" },
+    });
+
+  it("offers preview, download, pin, and a confirmed remove on a browser File row", async () => {
+    setLocale("en-US");
+    const pdf = pdfFile();
+    const command = vi.fn(
+      async (
+        name: string,
+        args: {
+          board?: string;
+          scope?: string;
+          item_kind?: string;
+          item_id?: string;
+          file?: string;
+        },
+      ) => {
+        if (name === "board_library") {
+          return { board: args.board, pages: [], files: [pdf], pins: [] };
+        }
+        if (name === "library_pin_set") return {};
+        if (name === "board_file_delete") {
+          throw new Error("the Board is archived");
+        }
+        throw new Error(`unexpected ${name}`);
+      },
+    );
+    const view = renderLibrary({ command } as unknown as Commands, [], [pdf]);
+    await waitFor(() =>
+      expect(view.container.querySelector('.board-library__file[data-file="f1"]')).toBeTruthy(),
+    );
+    const row = view.container.querySelector<HTMLElement>('.board-library__file[data-file="f1"]');
+    const nameControl = row!.querySelector<HTMLButtonElement>(".file-card-row__open");
+    expect(nameControl?.getAttribute("aria-label")).toBe("View PDF report.pdf");
+
+    await openMenu(nameControl!);
+    expect(actionsFor("fileMenuAction")).toEqual(["preview", "download", "pin", "remove"]);
+    flush(() => fireEvent.click(menuItem("fileMenuAction", "preview")));
+    const dialog = await waitFor(() => screen.getByRole("dialog"));
+    expect(dialog.querySelector("iframe")?.getAttribute("src")).toBe("/api/files/f1?inline=1");
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Close preview" })));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    await openMenu(nameControl!);
+    flush(() => fireEvent.click(menuItem("fileMenuAction", "pin")));
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("library_pin_set", {
+        scope: "board1",
+        item_kind: "file",
+        item_id: "f1",
+        pinned: true,
+      }),
+    );
+    const pinned = await waitFor(() => {
+      const control = view.container.querySelector<HTMLButtonElement>(
+        '.board-library__file[data-file="f1"] .file-card-row__open',
+      );
+      if (!control) throw new Error("the pinned row is not shown");
+      return control;
+    });
+
+    // Remove asks in the shared dialog; nothing is sent before the confirm.
+    await openMenu(pinned);
+    flush(() => fireEvent.click(menuItem("fileMenuAction", "remove")));
+    const confirm = await waitFor(() => screen.getByRole("alertdialog"));
+    expect(confirm.textContent).toContain("Remove report.pdf from this Board Library?");
+    expect(command).not.toHaveBeenCalledWith("board_file_delete", expect.anything());
+    const cancel = confirm.querySelector<HTMLButtonElement>(".dialog__foot .btn--quiet");
+    if (!cancel) throw new Error("no Cancel in the confirmation dialog");
+    flush(() => fireEvent.click(cancel));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+
+    await openMenu(pinned);
+    flush(() => fireEvent.click(menuItem("fileMenuAction", "remove")));
+    const reopened = await waitFor(() => screen.getByRole("alertdialog"));
+    flush(() => fireEvent.click(within(reopened).getByRole("button", { name: "Remove" })));
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("board_file_delete", { board: "board1", file: "f1" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    await waitFor(() =>
+      expect(view.container.querySelector('[role="alert"]')?.textContent).toContain(
+        "The Space cannot complete this request.",
+      ),
+    );
+  });
+
+  it("opens a Page row menu with open, export, and pin, and exports its current HTML", async () => {
+    setLocale("en-US");
+    const page = pageOne;
+    const command = vi.fn(
+      async (
+        name: string,
+        args: {
+          board?: string;
+          scope?: string;
+          item_kind?: string;
+          item_id?: string;
+          page?: string;
+        },
+      ) => {
+        if (name === "board_library") {
+          return { board: args.board, pages: [page], files: [], pins: [] };
+        }
+        if (name === "library_pin_set") return {};
+        if (name === "page_show") {
+          return pageOf({ id: "pg1", chat: "board1", title: "Plan" });
+        }
+        throw new Error(`unexpected ${name}`);
+      },
+    );
+    const download = pageDownloads((url) =>
+      url.endsWith("/download") ? new Response("<html>offline</html>", { status: 200 }) : undefined,
+    );
+    const view = renderLibrary({ command } as unknown as Commands);
+    const pageRow = () => view.container.querySelector<HTMLButtonElement>(".board-library__row");
+    await waitFor(() => expect(pageRow()).toBeTruthy());
+
+    await openMenu(pageRow()!);
+    expect(actionsFor("rowMenuAction")).toEqual(["open", "export", "pin"]);
+    flush(() => fireEvent.click(menuItem("rowMenuAction", "export")));
+    await waitFor(() => expect(download.saved).toHaveLength(1));
+    expect(download.requests).toEqual(["/api/pages/pg1/download"]);
+    expect(download.saved[0]?.name).toBe("Plan.html");
+
+    await openMenu(pageRow()!);
+    flush(() => fireEvent.click(menuItem("rowMenuAction", "pin")));
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("library_pin_set", {
+        scope: "board1",
+        item_kind: "page",
+        item_id: "pg1",
+        pinned: true,
+      }),
+    );
+
+    await openMenu(pageRow()!);
+    flush(() => fireEvent.click(menuItem("rowMenuAction", "open")));
+    await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeTruthy());
+  });
+
+  it("shows a refused Page export in the Library's error banner", async () => {
+    setLocale("en-US");
+    const command = vi.fn(async (name: string, args: { board?: string }) => {
+      if (name !== "board_library") throw new Error(`unexpected ${name}`);
+      return { board: args.board, pages: [pageOne], files: [], pins: [] };
+    });
+    const download = pageDownloads(() => undefined);
+    const view = renderLibrary({ command } as unknown as Commands);
+    await waitFor(() => expect(view.container.querySelector(".board-library__row")).toBeTruthy());
+    const pageRow = view.container.querySelector<HTMLButtonElement>(".board-library__row");
+    await openMenu(pageRow!);
+    flush(() => fireEvent.click(menuItem("rowMenuAction", "export")));
+    await waitFor(() =>
+      expect(view.container.querySelector('[role="alert"]')?.textContent).toContain(
+        "The page could not be downloaded.",
+      ),
+    );
+    expect(download.requests).toEqual(["/api/pages/pg1/download", "/api/pages/pg1/content?v=1"]);
   });
 });

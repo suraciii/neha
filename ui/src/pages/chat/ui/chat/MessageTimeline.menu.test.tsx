@@ -1,0 +1,655 @@
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  Account,
+  Bot,
+  Card,
+  Chat,
+  Commands,
+  FileSummary,
+  Group,
+  Message,
+  RunSummary,
+  TaskView,
+  User,
+} from "@/shared/api";
+import { speakText, stopSpeak, stopVoiceSession } from "@/shared/audio";
+import { setLocale } from "@/shared/i18n";
+import { closeShortcutLayer } from "@/shared/lib/interaction";
+import { fileOf, pageOf } from "@/test/fakeSpace";
+import { createChatIdentity } from "./identity";
+import MessageTimeline from "./MessageTimeline";
+import { createChatStatus } from "./status";
+import { createMessageTimeline } from "./useMessageTimeline";
+
+vi.mock("@/shared/audio", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/shared/audio")>();
+  return {
+    ...actual,
+    speakText: vi.fn(),
+    stopSpeak: vi.fn(),
+    stopVoiceSession: vi.fn(),
+    currentSpeakId: vi.fn(() => null),
+  };
+});
+
+const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
+const bot = { id: "b1", owner: "u1", name: "Scout" } as unknown as Bot;
+const chat = { id: "h1", bot: "b1", bot_usable: true } as unknown as Chat;
+const group: Group = {
+  id: "g1",
+  owner: "u1",
+  name: "Team",
+  created: "2026-01-01T00:00:00.000Z",
+  members: [{ member: { kind: "user", id: "u1" } }, { member: { kind: "bot", id: "b1" } }],
+  status: "idle",
+  active_runs: [],
+};
+
+const source = "### Notes\n\n**bold** and `code`";
+
+function userMessage(id: string, text: string, overrides: Partial<Message> = {}): Message {
+  return {
+    id,
+    chat: "h1",
+    author: { kind: "user", id: "u1" },
+    acting: "u1",
+    text,
+    at: "2026-01-01T09:00:00.000Z",
+    seq: id,
+    run: null,
+    file: null,
+    ...overrides,
+  };
+}
+
+function botMessage(id: string, text: string, overrides: Partial<Message> = {}): Message {
+  return {
+    id,
+    chat: "h1",
+    author: { kind: "bot", id: "b1" },
+    acting: "u1",
+    text,
+    at: "2026-01-01T09:00:00.000Z",
+    seq: id,
+    run: null,
+    file: null,
+    ...overrides,
+  };
+}
+
+function commandsWith(voice = false): Commands {
+  const command = vi.fn(async (name: string) => {
+    if (name === "page_show") return pageOf({ id: "pg1", title: "Notes" });
+    return {};
+  });
+  return {
+    command,
+    supportsVoiceSpeech: () => voice,
+    connectionRevision: () => 0,
+  } as unknown as Commands;
+}
+
+interface TimelineOptions {
+  messages: Message[];
+  group?: Group | null;
+  thread?: string;
+  hideReply?: boolean;
+  account?: Account;
+  commands?: Commands;
+  files?: Record<string, FileSummary>;
+  tasks?: TaskView[];
+  onQuoteSelection?: Parameters<typeof MessageTimeline>[0]["onQuoteSelection"];
+  onReply?: (message: Message) => void;
+  onPromoteTask?: (message: Message) => void;
+  onOpenRun?: Parameters<typeof MessageTimeline>[0]["onOpenRun"];
+  onOpenPage?: (page: string) => void;
+}
+
+function renderTimeline(options: TimelineOptions) {
+  return render(() => {
+    const viewer = options.account ?? account;
+    const grouped = options.group ?? null;
+    const chatValue = grouped ? null : chat;
+    const botValue = grouped ? null : bot;
+    const bots = [bot];
+    const users = [{ id: "u1", display_name: "Ada" }] as unknown as User[];
+    const commands = options.commands ?? commandsWith();
+    const messages = options.messages;
+    const conversationId = grouped ? "g1" : "h1";
+    const statusSource = {
+      account: viewer,
+      group: grouped,
+      bot: botValue,
+      chat: chatValue,
+      groupApprovals: [],
+      approvals: [],
+      credentials: [],
+      questions: {},
+      status: "idle" as const,
+      queue: null,
+      waiting: null,
+      waitingRun: null,
+      groupWaitingOn: null,
+    };
+    const identity = createChatIdentity({
+      account: viewer,
+      bot: botValue,
+      chat: chatValue,
+      group: grouped,
+      bots,
+      users,
+    });
+    const status = createChatStatus(statusSource, identity);
+    const timeline = createMessageTimeline(
+      {
+        account: viewer,
+        activity: null,
+        activities: [],
+        chat: chatValue,
+        conversationId,
+        conversationLoaded: true,
+        group: grouped,
+        messages,
+        status: "idle",
+        focus: null,
+        focusMessage: null,
+        onFocused: () => {},
+        credentials: [],
+        questions: {},
+        stopped: null,
+        bot: botValue,
+        thread: options.thread,
+      },
+      status,
+    );
+    const props = {
+      conversationId,
+      conversationLoaded: true,
+      account: viewer,
+      users,
+      commands,
+      pageEvents: 0,
+      bot: botValue,
+      chat: chatValue,
+      group: grouped,
+      bots,
+      messages,
+      files: options.files ?? {},
+      approvals: [],
+      credentials: [],
+      questions: {},
+      submitting: false,
+      inFlightMode: "steer" as const,
+      queue: null,
+      busy: false,
+      canStop: false,
+      stopping: false,
+      activity: null,
+      stopped: null,
+      focus: null,
+      focusMessage: null,
+      onFocused: () => {},
+      screenOpen: false,
+      onScreenToggle: () => {},
+      waiting: null,
+      waitingRun: null,
+      claim: false,
+      onClaimed: () => {},
+      takeoverPending: false,
+      onTakeover: () => {},
+      deciding: null,
+      answering: null,
+      decidingQuestion: null,
+      error: null,
+      draft: "",
+      edits: 0,
+      onDraft: () => {},
+      onEdit: () => {},
+      onSend: async () => "sent" as const,
+      onDecide: () => {},
+      onDecideQuestion: () => {},
+      onSaveCredential: () => {},
+      onGrantCredential: () => {},
+      onDeclineCredential: () => {},
+      onAllowAll: () => {},
+      onBack: () => {},
+      onBot: () => {},
+      computer: null,
+      onOpenPage: options.onOpenPage ?? (() => {}),
+      onReply: options.onReply ?? (() => {}),
+      onPromoteTask: options.onPromoteTask,
+      onOpenRun: options.onOpenRun,
+      onQuoteSelection: options.onQuoteSelection,
+      hideReply: options.hideReply,
+      tasks: options.tasks ?? [],
+      titles: {},
+      thread: options.thread,
+      identity,
+      status,
+      timeline,
+    };
+    return <MessageTimeline {...(props as unknown as Parameters<typeof MessageTimeline>[0])} />;
+  });
+}
+
+function bubble(container: HTMLElement, id: string): HTMLElement {
+  const found = container.querySelector<HTMLElement>(`article[data-message="${id}"] .chat__bubble`);
+  if (!found) throw new Error(`no bubble for ${id}`);
+  return found;
+}
+
+function rightClick(target: Element): MouseEvent {
+  const event = new MouseEvent("contextmenu", {
+    bubbles: true,
+    cancelable: true,
+    button: 2,
+    clientX: 30,
+    clientY: 40,
+  });
+  flush(() => target.dispatchEvent(event));
+  return event;
+}
+
+function menuItems(): HTMLButtonElement[] {
+  return [...document.querySelectorAll<HTMLButtonElement>("[data-message-menu-action]")];
+}
+
+function menuLabels(): string[] {
+  return menuItems().map((item) => item.textContent?.trim() ?? "");
+}
+
+function menuFor(messageId: string): HTMLElement | null {
+  return document.querySelector<HTMLElement>(`[data-message-menu="${messageId}"]`);
+}
+
+function clipboard(writeText = vi.fn(async (_text: string) => {})) {
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+  return writeText;
+}
+
+beforeEach(() => {
+  setLocale("en-US");
+  vi.mocked(speakText).mockReset();
+  vi.mocked(stopSpeak).mockReset();
+  vi.mocked(stopVoiceSession).mockReset();
+});
+
+afterEach(() => {
+  cleanup();
+  document.body.replaceChildren();
+  window.getSelection()?.removeAllRanges();
+  Reflect.deleteProperty(navigator, "clipboard");
+  vi.clearAllMocks();
+  setLocale("en-US");
+});
+
+describe("Message bubble context menu", () => {
+  it("offers a 1:1 Bot's copy, Markdown, quote, read-aloud, and process actions from one controller", async () => {
+    const writeText = clipboard();
+    const onQuoteSelection = vi.fn();
+    const onOpenRun = vi.fn();
+    const summary = {
+      run: "r1",
+      action_count: 2,
+      has_details: true,
+    } as unknown as RunSummary;
+    const view = renderTimeline({
+      messages: [botMessage("m1", source, { chat: "h1", run: "r1", run_summary: summary })],
+      commands: commandsWith(true),
+      onQuoteSelection,
+      onOpenRun,
+    });
+    await waitFor(() => expect(view.container.querySelector(".chat__bubble")).toBeTruthy());
+
+    const target = bubble(view.container, "m1");
+    const event = rightClick(target);
+    expect(event.defaultPrevented).toBe(true);
+    await waitFor(() => expect(menuFor("m1")).toBeTruthy());
+    expect(menuLabels()).toEqual([
+      "Copy message",
+      "Copy Markdown",
+      "Quote message",
+      "Read aloud",
+      "View process · 2 actions",
+    ]);
+
+    // Copy writes the shared rich/plain projection through the same controller
+    // the hover copy button uses.
+    flush(() => fireEvent.click(document.querySelector('[data-message-menu-action="copy"]')!));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(String(writeText.mock.calls[0]?.[0])).toContain("bold and code");
+    expect(String(writeText.mock.calls[0]?.[0])).not.toContain("**");
+    await waitFor(() =>
+      expect(view.container.querySelector(".chat__bot-actions")?.getAttribute("data-state")).toBe(
+        "copied",
+      ),
+    );
+    await waitFor(() => expect(menuFor("m1")).toBeNull());
+
+    rightClick(bubble(view.container, "m1"));
+    await waitFor(() => expect(menuFor("m1")).toBeTruthy());
+    flush(() =>
+      fireEvent.click(document.querySelector('[data-message-menu-action="copyMarkdown"]')!),
+    );
+    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(source));
+
+    rightClick(bubble(view.container, "m1"));
+    await waitFor(() => expect(menuFor("m1")).toBeTruthy());
+    flush(() => fireEvent.click(document.querySelector('[data-message-menu-action="quote"]')!));
+    expect(onQuoteSelection).toHaveBeenCalledTimes(1);
+    const quote = onQuoteSelection.mock.calls[0]?.[0] as { messageId: string; text: string };
+    expect(quote.messageId).toBe("m1");
+    expect(quote.text).toContain("bold and code");
+    expect(quote.text).not.toContain("**");
+    expect(quote.text).not.toContain("###");
+
+    rightClick(bubble(view.container, "m1"));
+    await waitFor(() => expect(menuFor("m1")).toBeTruthy());
+    flush(() => fireEvent.click(document.querySelector('[data-message-menu-action="speech"]')!));
+    expect(vi.mocked(speakText)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(speakText).mock.calls[0]?.[0]).toMatchObject({
+      id: "m1",
+      text: source,
+      botId: "b1",
+      messageId: "m1",
+    });
+    // The hover read-aloud control reads the same loading state.
+    await waitFor(() =>
+      expect(
+        view.container.querySelector<HTMLButtonElement>(".chat__speak")?.getAttribute("aria-label"),
+      ).toBe("Loading audio…"),
+    );
+
+    rightClick(bubble(view.container, "m1"));
+    await waitFor(() => expect(menuFor("m1")).toBeTruthy());
+    flush(() => fireEvent.click(document.querySelector('[data-message-menu-action="process"]')!));
+    expect(onOpenRun).toHaveBeenCalledTimes(1);
+    const runCall = onOpenRun.mock.calls[0];
+    expect(runCall?.[0]).toBe("r1");
+    expect((runCall?.[1] as HTMLElement | undefined)?.classList.contains("chat__bubble")).toBe(
+      true,
+    );
+
+    // Escape closes the menu and hands the keyboard back to the message's own
+    // action control, never the page body.
+    rightClick(bubble(view.container, "m1"));
+    await waitFor(() => expect(menuFor("m1")).toBeTruthy());
+    await waitFor(() => expect(document.activeElement?.getAttribute("role")).toBe("menuitem"));
+    expect(closeShortcutLayer()).toBe(true);
+    await waitFor(() => expect(menuFor("m1")).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.container.querySelector(".chat__message-menu")),
+    );
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it("leaves a 1:1 User bubble's native menu alone and copies from its hover control", async () => {
+    const writeText = clipboard();
+    const onQuoteSelection = vi.fn();
+    const view = renderTimeline({
+      messages: [userMessage("u1", "Signed, Ada", { chat: "h1" })],
+      onQuoteSelection,
+    });
+    await waitFor(() => expect(view.container.querySelector(".chat__bubble")).toBeTruthy());
+
+    const target = bubble(view.container, "u1");
+    const event = rightClick(target);
+    expect(event.defaultPrevented).toBe(false);
+    expect(menuFor("u1")).toBeNull();
+    expect(document.querySelector("[data-message-menu]")).toBeNull();
+
+    const copy = view.container.querySelector<HTMLButtonElement>(".chat__user-actions .chat__copy");
+    expect(copy).toBeTruthy();
+    expect(copy?.getAttribute("aria-label")).toBe("Copy message");
+    expect(view.container.querySelector(".chat__bot-actions")).toBeNull();
+    flush(() => fireEvent.click(copy!));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("Signed, Ada"));
+    await waitFor(() =>
+      expect(view.container.querySelector(".chat__user-actions")?.getAttribute("data-state")).toBe(
+        "copied",
+      ),
+    );
+    await waitFor(() => expect(copy?.getAttribute("aria-label")).toBe("Message copied"));
+    expect(view.container.querySelector(".chat__user-actions [role='status']")?.textContent).toBe(
+      "Message copied",
+    );
+  });
+
+  it("shows Group and Thread menus per message kind and authority, with visible controls for each action", async () => {
+    const onReply = vi.fn();
+    const onPromoteTask = vi.fn();
+    const onOpenRun = vi.fn();
+    const summary = {
+      run: "r1",
+      action_count: 2,
+      has_details: true,
+    } as unknown as RunSummary;
+    const view = renderTimeline({
+      group,
+      thread: "t1",
+      commands: commandsWith(true),
+      tasks: [],
+      onReply,
+      onPromoteTask,
+      onOpenRun,
+      messages: [
+        userMessage("t1", "Research this", {
+          chat: "g1",
+          thread_id: "t1",
+          seq: "t1",
+        }),
+        userMessage("r-user", "A follow-up", {
+          chat: "g1",
+          thread_id: "t1",
+          seq: "t2",
+          author: { kind: "user", id: "u1" },
+        }),
+        botMessage("r-bot", "Found it", {
+          chat: "g1",
+          thread_id: "t1",
+          seq: "t3",
+          run: "r1",
+          run_summary: summary,
+        }),
+      ],
+    });
+    await waitFor(() => expect(view.container.querySelector(".chat__bubble")).toBeTruthy());
+
+    // Root User message: reply, promote, copy; no Bot-only actions.
+    rightClick(bubble(view.container, "t1"));
+    await waitFor(() => expect(menuFor("t1")).toBeTruthy());
+    expect(menuLabels()).toEqual(["Reply to Ada", "Promote to Board", "Copy message"]);
+    flush(() => fireEvent.click(document.querySelector('[data-message-menu-action="reply"]')!));
+    expect(onReply).toHaveBeenCalledTimes(1);
+    expect(onReply.mock.calls[0]?.[0]?.id).toBe("t1");
+    rightClick(bubble(view.container, "t1"));
+    await waitFor(() => expect(menuFor("t1")).toBeTruthy());
+    flush(() => fireEvent.click(document.querySelector('[data-message-menu-action="promote"]')!));
+    expect(onPromoteTask).toHaveBeenCalledTimes(1);
+    expect(onPromoteTask.mock.calls[0]?.[0]?.id).toBe("t1");
+
+    // A non-root User message loses promote but keeps reply and copy.
+    rightClick(bubble(view.container, "r-user"));
+    await waitFor(() => expect(menuFor("r-user")).toBeTruthy());
+    expect(menuLabels()).toEqual(["Reply to Ada", "Copy message"]);
+    flush(() => fireEvent.click(document.querySelector('[data-message-menu-action="copy"]')!));
+
+    // A non-root Bot message keeps its Bot-only actions.
+    rightClick(bubble(view.container, "r-bot"));
+    await waitFor(() => expect(menuFor("r-bot")).toBeTruthy());
+    expect(menuLabels()).toEqual([
+      "Reply to Scout",
+      "Copy message",
+      "Copy Markdown",
+      "Read aloud",
+      "View process · 2 actions",
+    ]);
+    flush(() => fireEvent.click(document.querySelector('[data-message-menu-action="process"]')!));
+    expect(onOpenRun).toHaveBeenCalledWith("r1", expect.any(HTMLElement));
+
+    // The visible Group User copy control shares one handler with the menu.
+    const visibleCopy = view.container.querySelector<HTMLButtonElement>(
+      'article[data-message="t1"] .chat__turn-copy',
+    );
+    expect(visibleCopy?.getAttribute("aria-label")).toBe("Copy message");
+    // A right-click on the article itself never opens the bubble menu.
+    const article = view.container.querySelector<HTMLElement>('article[data-message="t1"]')!;
+    const event = rightClick(article);
+    expect(event.defaultPrevented).toBe(false);
+    expect(document.querySelector("[data-message-menu]")).toBeNull();
+  });
+
+  it("leaves fewer than two actions to the native menu", async () => {
+    const view = renderTimeline({
+      group,
+      thread: "t1",
+      hideReply: true,
+      messages: [
+        userMessage("t1", "Root", { chat: "g1", thread_id: "t1" }),
+        userMessage("r-user", "Only copy remains", { chat: "g1", thread_id: "t1" }),
+      ],
+    });
+    await waitFor(() => expect(view.container.querySelector(".chat__bubble")).toBeTruthy());
+
+    const nonRoot = bubble(view.container, "r-user");
+    const event = rightClick(nonRoot);
+    expect(event.defaultPrevented).toBe(false);
+    expect(document.querySelector("[data-message-menu]")).toBeNull();
+    expect(document.querySelector("[role='menu']")).toBeNull();
+  });
+
+  it("offers no Promote to a Group member who cannot post", async () => {
+    const reader: Account = { id: "u2", display_name: "Lin", is_admin: false, role: "member" };
+    const readOnlyGroup: Group = {
+      ...group,
+      owner: "u9",
+      members: [{ member: { kind: "user", id: "u2" } }, { member: { kind: "bot", id: "b1" } }],
+    };
+    const view = renderTimeline({
+      group: readOnlyGroup,
+      account: reader,
+      thread: "t1",
+      messages: [
+        userMessage("t1", "A question from a reader", {
+          chat: "g1",
+          thread_id: "t1",
+          author: { kind: "user", id: "u2" },
+        }),
+      ],
+    });
+    await waitFor(() => expect(view.container.querySelector(".chat__bubble")).toBeTruthy());
+
+    rightClick(bubble(view.container, "t1"));
+    await waitFor(() => expect(menuFor("t1")).toBeTruthy());
+    const actions = [
+      ...document.querySelectorAll<HTMLElement>("[data-message-menu] [data-message-menu-action]"),
+    ].map((item) => item.dataset.messageMenuAction);
+    expect(actions).toEqual(["reply", "copy"]);
+  });
+
+  it("yields to the native menu inside a selection, link, code, and editable target", async () => {
+    const view = renderTimeline({
+      messages: [
+        botMessage("m1", "Read [docs](https://example.com) and `code` here.", { chat: "h1" }),
+      ],
+    });
+    await waitFor(() => expect(view.container.querySelector(".chat__bubble")).toBeTruthy());
+    const target = bubble(view.container, "m1");
+
+    const link = target.querySelector<HTMLElement>("a")!;
+    expect(rightClick(link).defaultPrevented).toBe(false);
+    expect(document.querySelector("[data-message-menu]")).toBeNull();
+
+    const code = target.querySelector<HTMLElement>("code")!;
+    expect(rightClick(code).defaultPrevented).toBe(false);
+    expect(document.querySelector("[data-message-menu]")).toBeNull();
+
+    const paragraph = target.querySelector<HTMLElement>("p")!;
+    const range = document.createRange();
+    range.selectNodeContents(paragraph);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    expect(rightClick(paragraph).defaultPrevented).toBe(false);
+    expect(document.querySelector("[data-message-menu]")).toBeNull();
+    selection?.removeAllRanges();
+
+    // An editable nested in the bubble keeps its own native menu too.
+    const input = document.createElement("input");
+    target.append(input);
+    expect(rightClick(input).defaultPrevented).toBe(false);
+    expect(document.querySelector("[data-message-menu]")).toBeNull();
+    input.remove();
+
+    // A plain right-click on the bubble still opens the menu.
+    expect(rightClick(target).defaultPrevented).toBe(true);
+    await waitFor(() => expect(menuFor("m1")).toBeTruthy());
+  });
+
+  it("never opens the bubble menu from an embedded Page Card or File card", async () => {
+    const card = {
+      kind: "page",
+      file: null,
+      result: null,
+      csp: null,
+      input: { page: "pg1", version: 1 },
+    } as unknown as Card;
+    const files = {
+      f1: fileOf({
+        id: "f1",
+        chat: "h1",
+        name: "notes.pdf",
+        media_type: "application/pdf",
+        author: { kind: "bot", id: "b1" },
+      }),
+    };
+    const view = renderTimeline({
+      messages: [
+        botMessage("m1", "With a page", { chat: "h1", card }),
+        botMessage("m2", "With a file", { chat: "h1", file: "f1", files: ["f1"] }),
+      ],
+      files,
+    });
+    await waitFor(() => expect(view.container.querySelector(".page-card")).toBeTruthy());
+    await waitFor(() => expect(view.container.querySelector(".message-files")).toBeTruthy());
+
+    for (const embedded of [
+      view.container.querySelector<HTMLElement>(".page-card")!,
+      view.container.querySelector<HTMLElement>(".message-files")!,
+      view.container.querySelector<HTMLElement>(".message-files button")!,
+    ]) {
+      flush(() => rightClick(embedded));
+      expect(document.querySelector("[data-message-menu]")).toBeNull();
+      expect(document.querySelector("[data-message-menu-action]")).toBeNull();
+    }
+  });
+
+  it("opens the menu from a focused bubble with Shift+F10 and the ContextMenu key", async () => {
+    const view = renderTimeline({
+      messages: [botMessage("m1", source, { chat: "h1" })],
+    });
+    await waitFor(() => expect(view.container.querySelector(".chat__bubble")).toBeTruthy());
+    const target = bubble(view.container, "m1");
+    target.focus();
+
+    flush(() => fireEvent.keyDown(target, { key: "F10", shiftKey: true }));
+    expect(document.querySelector("[data-message-menu]")).toBeTruthy();
+    await waitFor(() => expect(menuFor("m1")).toBeTruthy());
+    // Without quote, speech, or Run details, only the two copy actions remain.
+    expect(menuLabels()).toEqual(["Copy message", "Copy Markdown"]);
+    expect(closeShortcutLayer()).toBe(true);
+    await waitFor(() => expect(menuFor("m1")).toBeNull());
+    expect(document.activeElement).toBe(view.container.querySelector(".chat__message-menu"));
+
+    target.focus();
+    flush(() => fireEvent.keyDown(target, { key: "ContextMenu" }));
+    await waitFor(() => expect(menuFor("m1")).toBeTruthy());
+    expect(closeShortcutLayer()).toBe(true);
+    await waitFor(() => expect(menuFor("m1")).toBeNull());
+  });
+});

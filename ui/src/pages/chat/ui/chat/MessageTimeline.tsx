@@ -19,25 +19,14 @@ import type {
   BotPicture,
   BotTemplateStatusResult,
   Card,
-  Commands,
   GroupApproval,
   Message,
   QuestionView,
   RunActivity,
-  RunSummary,
   TaskView,
   ThreadSummary,
   VaultRequest,
 } from "@/shared/api";
-import {
-  currentSpeakId,
-  type SpeakFailure,
-  type SpeakState,
-  speakText,
-  speechFailureMessageKey,
-  stopSpeak,
-  stopVoiceSession,
-} from "@/shared/audio";
 import { localSpacePage } from "@/shared/desktop";
 import { locale, t } from "@/shared/i18n";
 import {
@@ -52,15 +41,14 @@ import { failureCodeOf, failureKey, quotaFailureKey, quotaFailureOf } from "@/sh
 import { dayLabel, isToday, plainPreview, timeOfDay } from "@/shared/lib/format";
 import {
   type AudioPlaybackController,
-  audioPlaybackToken,
-  createCopyFeedback,
   createMediaQuery,
+  isContextMenuKey,
   NARROW_QUERY,
+  shouldYieldToNativeContextMenu,
 } from "@/shared/lib/interaction";
 import type { BotModelReadiness } from "@/shared/lib/models";
 import type { ActionTarget } from "@/shared/lib/navigation";
 import { compareSeq } from "@/shared/lib/primitives";
-import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
 import Avatar from "@/shared/ui/Avatar";
 import Button from "@/shared/ui/Button";
 import { CardPlaceholder } from "@/shared/ui/CardPlaceholder";
@@ -104,6 +92,12 @@ import CreatedBotCard from "./CreatedBotCard";
 import { groupDocumentMessages } from "./fileGroups";
 import GroupMentionText from "./GroupMentionText";
 import type { ChatIdentity } from "./identity";
+import MessageBubbleMenu from "./MessageBubbleMenu";
+import {
+  createMessageActionsController,
+  MessageActions,
+  messageBubbleMenuItems,
+} from "./messageActions";
 import type { ChatViewProps } from "./props";
 import QuoteSelection from "./QuoteSelection";
 import { startsAuthorRun, startsDay, startsTimeGroup } from "./rows";
@@ -115,6 +109,8 @@ import {
   templateSuggestionsFrom,
 } from "./suggestions";
 import type { MessageTimelineController } from "./useMessageTimeline";
+
+export { MessageActions } from "./messageActions";
 
 type MessageTimelineProps = Pick<
   ChatViewProps,
@@ -231,286 +227,6 @@ type MessageTimelineProps = Pick<
 
 type GroupAvatar =
   { kind: "bot"; name: string; picture?: BotPicture | null } | { kind: "user"; name: string };
-
-// A pointer gets one-click actions on hover. A finger gets a single menu
-// target, without capturing a press on selectable Markdown, links or code.
-export function MessageActions(props: {
-  compact: boolean;
-  text?: string;
-  onQuote?: () => void;
-  summary?: RunSummary | null;
-  onOpenRun?: ChatViewProps["onOpenRun"];
-  // The Space's command surface, read for the voice capability. A Space that
-  // predates speech synthesis never shows the read-aloud control.
-  commands?: Commands;
-  // Opens Settings → Models so a reader with no speech Model can add one.
-  onOpenModelsSettings?: () => void;
-  // The single Chat's playback registry, so a header pause reaches a reading
-  // that scrolled out of the stream's view.
-  playback?: AudioPlaybackController;
-  botId?: string;
-  botName?: string;
-  messageId?: string;
-  conversationId?: string;
-}) {
-  const copyFeedback = createCopyFeedback();
-  const feedback = createMemo(() => {
-    if (copyFeedback.state() === "copied")
-      return { icon: "check", label: t("chat.message.copied") } as const;
-    if (copyFeedback.state() === "failed")
-      return { icon: "alert", label: t("chat.message.copyFailed") } as const;
-    return null;
-  });
-  const copyLabel = () => feedback()?.label ?? t("chat.message.copy");
-
-  // The one copy action writes both a cleaned rich-text form for Word/WPS/
-  // Feishu and clean plain text for WeChat; the Markdown source stays in the
-  // side menu for the readers who want it.
-  const copy = () => {
-    if (!props.text) return;
-    const markdown = markdownToClipboard(props.text);
-    void copyFeedback.copyRich(markdown.html, markdown.plain);
-  };
-  const copyMarkdown = () => {
-    if (props.text) void copyFeedback.copy(props.text);
-  };
-  const runLabel = () => t("runDetails.viewProcess");
-  const runDescription = () =>
-    props.summary ? `${runLabel()} · ${actionCount(props.summary)}` : runLabel();
-  function openRun(trigger: HTMLElement) {
-    if (props.summary) props.onOpenRun?.(props.summary.run, trigger);
-  }
-  let menuTrigger: HTMLButtonElement;
-  const processItem = (): ActionMenuItem => ({
-    label: runDescription(),
-    ariaLabel: runDescription(),
-    icon: "clock",
-    onSelect: () => openRun(menuTrigger),
-  });
-  const markdownItem = (): ActionMenuItem => ({
-    label: t("chat.message.copyMarkdown"),
-    icon: "clipboard",
-    onSelect: copyMarkdown,
-  });
-  const textItems = (): ActionMenuItem[] => {
-    const items: ActionMenuItem[] = [];
-    if (props.onQuote)
-      items.push({ label: t("chat.quote.whole"), icon: "quote", onSelect: props.onQuote });
-    items.push(markdownItem());
-    return items;
-  };
-  const compactItems = () => {
-    const choices: ActionMenuItem[] = [];
-    if (props.text) choices.push({ label: t("chat.message.copy"), icon: "copy", onSelect: copy });
-    if (props.text) choices.push(...textItems());
-    if (speechVisible()) {
-      choices.push({
-        label: speechLabel(),
-        icon: speechIcon(),
-        disabled: speechStatus() === "loading",
-        onSelect: toggleSpeech,
-      });
-    }
-    if (props.summary) choices.push(processItem());
-    return choices;
-  };
-
-  // Reading a Bot Message aloud. One app-wide player holds the audio, so this
-  // message's state follows the callbacks of the visit that started it and
-  // whether the player still names this Message as its current source.
-  const [speech, setSpeech] = createSignal<SpeakState | null>(null);
-  let speechVisit = 0;
-  let speechRoot: HTMLDivElement | undefined;
-  const speechId = () => props.messageId ?? "";
-  const speechCapable = () => {
-    const commands = props.commands;
-    if (commands && typeof commands.connectionRevision === "function") {
-      commands.connectionRevision();
-    }
-    return typeof commands?.supportsVoiceSpeech === "function" && commands.supportsVoiceSpeech();
-  };
-  const speechVisible = () => props.botId !== undefined && Boolean(props.text) && speechCapable();
-  const speechStatus = (): "idle" | "loading" | "playing" | "failed" => {
-    const state = speech();
-    if (state === null) return "idle";
-    if (state.status === "loading") return "loading";
-    if (state.status === "playing") {
-      return currentSpeakId() === speechId() ? "playing" : "idle";
-    }
-    if (state.status === "failed") return "failed";
-    return "idle";
-  };
-  const speechFailure = (): SpeakFailure | null => {
-    const state = speech();
-    if (state?.status !== "failed") return null;
-    return state.failure ?? "network";
-  };
-  const speechLabel = () => {
-    switch (speechStatus()) {
-      case "loading":
-        return t("chatActions.speech.loading");
-      case "playing":
-        return t("chatActions.speech.stop");
-      default:
-        return t("chatActions.speech.play");
-    }
-  };
-  const speechIcon = (): IconName => {
-    switch (speechStatus()) {
-      case "loading":
-        return "clock";
-      case "playing":
-        return "stop";
-      case "failed":
-        return "alert";
-      default:
-        return "play";
-    }
-  };
-  function stopSpeech() {
-    speechVisit += 1;
-    setSpeech({ status: "stopped" });
-    if (currentSpeakId() !== null && currentSpeakId() === speechId()) stopSpeak();
-  }
-  function toggleSpeech() {
-    const status = speechStatus();
-    if (status === "loading") return;
-    if (status === "playing") {
-      stopSpeech();
-      return;
-    }
-    const text = props.text;
-    if (!text || !speechVisible()) return;
-    // Reading a message aloud and a live voice conversation never talk over
-    // each other: starting a reading ends the voice session first.
-    stopVoiceSession();
-    const visit = ++speechVisit;
-    setSpeech({ status: "loading" });
-    speakText({
-      id: speechId(),
-      text,
-      ...(props.botId === undefined ? {} : { botId: props.botId }),
-      ...(props.messageId === undefined ? {} : { messageId: props.messageId }),
-      onState: (state) => {
-        if (visit !== speechVisit) return;
-        setSpeech(state);
-      },
-    });
-  }
-  // Leaving the row (another Chat, a hidden stream, a removed Message) stops
-  // the reading this Message started, never a reading another Message owns.
-  onCleanup(() => {
-    speechVisit += 1;
-    if (currentSpeakId() !== null && currentSpeakId() === speechId()) stopSpeak();
-  });
-  onSettled(() => {
-    const playback = props.playback;
-    if (!playback) return;
-    return playback.register({
-      token: audioPlaybackToken(),
-      conversation: () => props.conversationId ?? "",
-      name: () => props.botName ?? t("chatActions.speech.play"),
-      playing: () => speechStatus() === "playing",
-      element: () => speechRoot,
-      pause: () => {
-        if (currentSpeakId() !== null && currentSpeakId() === speechId()) stopSpeech();
-      },
-    });
-  });
-
-  return (
-    <div
-      class="chat__bot-actions"
-      ref={(element) => {
-        speechRoot = element;
-      }}
-      data-compact={props.compact ? "true" : undefined}
-      data-state={copyFeedback.state()}
-    >
-      <Show
-        when={props.compact}
-        fallback={
-          <>
-            <Show when={props.text}>
-              <button
-                class="chat__copy"
-                type="button"
-                aria-label={copyLabel()}
-                title={copyLabel()}
-                onClick={copy}
-              >
-                <Icon name={feedback()?.icon ?? "copy"} size="sm" />
-              </button>
-              <Show when={speechVisible()}>
-                <button
-                  class="chat__speak"
-                  type="button"
-                  data-state={speechStatus()}
-                  aria-label={speechLabel()}
-                  title={speechLabel()}
-                  aria-busy={speechStatus() === "loading" ? "true" : undefined}
-                  disabled={speechStatus() === "loading"}
-                  onClick={toggleSpeech}
-                >
-                  <Icon name={speechIcon()} size="sm" />
-                </button>
-              </Show>
-              <ActionMenu
-                label={t("chat.message.actions")}
-                actionClass="chat__message-menu"
-                items={textItems()}
-              />
-            </Show>
-            <Show when={props.summary}>
-              <button
-                class="chat__run-action"
-                type="button"
-                aria-haspopup="dialog"
-                aria-label={runDescription()}
-                title={runDescription()}
-                onClick={(event) => openRun(event.currentTarget)}
-              >
-                {runLabel()}
-              </button>
-            </Show>
-          </>
-        }
-      >
-        <ActionMenu
-          label={t("chat.message.actions")}
-          actionClass="chat__message-menu"
-          triggerIcon={feedback()?.icon}
-          onTrigger={(trigger) => {
-            menuTrigger = trigger;
-          }}
-          items={compactItems()}
-        />
-      </Show>
-      <Show when={speechFailure()}>
-        {(failure) => (
-          <span class="chat__speak-status">
-            <span role="status" aria-live="polite">
-              {t(speechFailureMessageKey(failure()))}
-            </span>
-            <Show when={failure() === "no-model" && props.onOpenModelsSettings}>
-              <Button variant="link" size="sm" onClick={() => props.onOpenModelsSettings?.()}>
-                {t("chatActions.speech.openModels")}
-              </Button>
-            </Show>
-          </span>
-        )}
-      </Show>
-      <span class="sr-only" role="status" aria-live="polite">
-        {feedback()?.label ?? (speechStatus() === "loading" ? t("chatActions.speech.loading") : "")}
-      </span>
-    </div>
-  );
-}
-
-function actionCount(summary: RunSummary) {
-  const count = summary.action_count;
-  return t(count === 1 ? "runSummary.line.one" : "runSummary.line", { count });
-}
 
 // The complete conversation stream: Message identity and grouping, inline
 // Cards, waiting and ended approvals, takeover and credential requests, and Run
@@ -815,6 +531,37 @@ export default function MessageTimeline(props: MessageTimelineProps) {
 
   const [openCredentialId, setOpenCredentialId] = createSignal<string | null>(null);
   const [ephemeralSubmitted, setEphemeralSubmitted] = createSignal<Record<string, boolean>>({});
+  // One Message bubble's context menu at a time, owned here so opening another
+  // bubble closes the first. The anchor is a focusable control inside the same
+  // Message: the bubble itself is a plain div, and the menu returns the
+  // keyboard to a real control (and to the same Modal's focus owner).
+  const [bubbleMenu, setBubbleMenu] = createSignal<{
+    messageId: string;
+    anchor: HTMLElement;
+    point: { x: number; y: number } | null;
+  } | null>(null);
+  createEffect(
+    () => `${props.conversationId}|${props.retiring === true ? "1" : "0"}`,
+    () => {
+      setBubbleMenu(null);
+    },
+  );
+  createEffect(
+    () => {
+      const current = bubbleMenu();
+      return (
+        current !== null &&
+        !props.timeline.rows().some((row) => row.message.id === current.messageId)
+      );
+    },
+    (missing) => {
+      if (missing) setBubbleMenu(null);
+    },
+  );
+  function messageMenuAnchor(bubble: HTMLElement): HTMLElement {
+    const article = bubble.closest("article");
+    return article?.querySelector<HTMLElement>(".chat__message-menu, .chat__turn-copy") ?? bubble;
+  }
   let streamEl: HTMLDivElement | undefined;
   let liveEl: HTMLDivElement | undefined;
   let credentialTrigger: HTMLButtonElement | undefined;
@@ -1836,6 +1583,112 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               singleChat() && isOwnUser() ? readChatQuote(message.text, message.reply_to) : null,
             );
             const author = () => props.identity.authorName(message);
+            // One controller per Message owns its copy, read-aloud, Run, and
+            // quote state; the hover controls and the bubble context menu both
+            // read it, so a copy or a reading is never registered twice.
+            let bubbleEl: HTMLDivElement | undefined;
+            const actions = createMessageActionsController({
+              get text() {
+                if (isBot()) return hasBubble() ? message.text : viewCardPlainText(message.card);
+                return hasBubble() ? message.text : undefined;
+              },
+              get onQuote() {
+                return source() &&
+                  props.onQuoteSelection &&
+                  !props.submitting &&
+                  !props.retiring &&
+                  !props.voiceActive
+                  ? () =>
+                      props.onQuoteSelection?.({
+                        messageId: message.id,
+                        text: markdownToClipboard(message.text).plain.trim(),
+                      })
+                  : undefined;
+              },
+              get summary() {
+                return summary();
+              },
+              get onOpenRun() {
+                return props.onOpenRun;
+              },
+              get commands() {
+                return props.commands;
+              },
+              get onOpenModelsSettings() {
+                return props.onOpenModelsSettings;
+              },
+              get playback() {
+                return props.playback;
+              },
+              get botId() {
+                return isBot() ? message.author.id : undefined;
+              },
+              get botName() {
+                return author();
+              },
+              get messageId() {
+                return message.id;
+              },
+              get conversationId() {
+                return props.conversationId;
+              },
+              get plainCopy() {
+                return !isBot();
+              },
+            });
+            const bubbleMenuItems = () =>
+              messageBubbleMenuItems(
+                {
+                  grouped: props.group != null,
+                  bot: isBot(),
+                  root: isRoot(),
+                  hasTask: rootTask() !== undefined,
+                  canPost: props.group ? canPostGroup(props.group, props.account) : false,
+                  hideReply: props.hideReply === true,
+                  author: author(),
+                  reply: () => props.onReply(message),
+                  promote: () => props.onPromoteTask?.(message),
+                  runTrigger: () => bubbleEl,
+                },
+                actions,
+              );
+            const openBubbleMenu = (
+              bubble: HTMLElement,
+              point: { x: number; y: number } | null,
+            ): boolean => {
+              if (!bubbleMenuable()) return false;
+              if (bubbleMenuItems().length < 2) return false;
+              setBubbleMenu({
+                messageId: message.id,
+                anchor: messageMenuAnchor(bubble),
+                point,
+              });
+              return true;
+            };
+            // A one-to-one User Message keeps its native menu: the handler
+            // returns before preventing anything. Every other bubble is a
+            // right-click target and a keyboard menu target when focused.
+            const bubbleMenuable = () => isBot() || Boolean(props.group);
+            const onBubbleContextMenu = (event: MouseEvent & { currentTarget: HTMLDivElement }) => {
+              if (!bubbleMenuable()) return;
+              if (shouldYieldToNativeContextMenu(event)) return;
+              if (
+                !openBubbleMenu(event.currentTarget, {
+                  x: event.clientX,
+                  y: event.clientY,
+                })
+              ) {
+                return;
+              }
+              event.preventDefault();
+            };
+            const onBubbleKeyDown = (event: KeyboardEvent & { currentTarget: HTMLDivElement }) => {
+              if (!bubbleMenuable()) return;
+              if (event.target !== event.currentTarget) return;
+              if (!isContextMenuKey(event)) return;
+              if (!openBubbleMenu(event.currentTarget, null)) return;
+              event.preventDefault();
+            };
             const handoffSource = () =>
               message.handoff
                 ? props.identity.botNameOf(
@@ -1962,7 +1815,26 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                               onClick={() => props.onPromoteTask?.(message)}
                             />
                           </Show>
+                          {/* A Group message's menu accelerates the visible
+                              actions; a User bubble adds its own copy control
+                              beside reply and promote so no action is
+                              right-click only. */}
+                          <Show when={!isBot() && hasBubble()}>
+                            <IconButton
+                              class="chat__turn-copy"
+                              icon={actions.copyIcon()}
+                              size="sm"
+                              label={actions.copyLabel()}
+                              data-state={actions.copyState()}
+                              onClick={actions.copy}
+                            />
+                          </Show>
                         </div>
+                        <Show when={!isBot() && hasBubble()}>
+                          <span class="sr-only" role="status" aria-live="polite">
+                            {actions.copyFeedback()?.label ?? ""}
+                          </span>
+                        </Show>
                       </div>
                     </Show>
                     <Show when={props.group ? message.handoff : null}>
@@ -2010,10 +1882,33 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                         <div
                           class={`chat__bubble-row${hasBubble() ? "" : " chat__bubble-row--card-only"}`}
                         >
+                          <Show when={!props.group && !isBot() && hasBubble()}>
+                            <div class="chat__user-actions" data-state={actions.copyState()}>
+                              <button
+                                class="chat__copy"
+                                type="button"
+                                aria-label={actions.copyLabel()}
+                                title={actions.copyLabel()}
+                                onClick={actions.copy}
+                              >
+                                <Icon name={actions.copyIcon()} size="sm" />
+                              </button>
+                              <span class="sr-only" role="status" aria-live="polite">
+                                {actions.copyFeedback()?.label ?? ""}
+                              </span>
+                            </div>
+                          </Show>
                           <Show when={hasBubble()}>
+                            {/* biome-ignore lint/a11y/noStaticElementInteractions: the bubble is the right-click target; every action also has a visible button inside the same Message, and the keyboard shortcut only fires when the bubble itself holds focus. */}
                             <div
+                              ref={(element) => {
+                                bubbleEl = element;
+                              }}
                               class={`chat__bubble ${isBot() || !isOwnUser() ? "chat__bubble--bot" : "chat__bubble--user"}`}
                               data-quote-source={source() ? message.id : undefined}
+                              tabindex={bubbleMenuable() ? -1 : undefined}
+                              onContextMenu={onBubbleContextMenu}
+                              onKeyDown={onBubbleKeyDown}
                             >
                               <Show when={quoted()}>
                                 {(entry) => (
@@ -2054,32 +1949,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                             </div>
                           </Show>
                           <Show when={isBot()}>
-                            <MessageActions
-                              compact={compactActions()}
-                              text={hasBubble() ? message.text : viewCardPlainText(message.card)}
-                              onQuote={
-                                source() &&
-                                props.onQuoteSelection &&
-                                !props.submitting &&
-                                !props.retiring &&
-                                !props.voiceActive
-                                  ? () =>
-                                      props.onQuoteSelection?.({
-                                        messageId: message.id,
-                                        text: markdownToClipboard(message.text).plain.trim(),
-                                      })
-                                  : undefined
-                              }
-                              summary={summary()}
-                              onOpenRun={props.onOpenRun}
-                              commands={props.commands}
-                              onOpenModelsSettings={props.onOpenModelsSettings}
-                              playback={props.playback}
-                              botId={message.author.kind === "bot" ? message.author.id : undefined}
-                              botName={author()}
-                              messageId={message.id}
-                              conversationId={props.conversationId}
-                            />
+                            <MessageActions controller={actions} compact={compactActions()} />
                           </Show>
                         </div>
                       </Show>
@@ -2323,6 +2193,22 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                       )}
                     </Show>
                   </article>
+                  <Show when={bubbleMenuable()}>
+                    <MessageBubbleMenu
+                      messageId={message.id}
+                      open={bubbleMenu()?.messageId === message.id}
+                      anchor={
+                        bubbleMenu()?.messageId === message.id ? bubbleMenu()?.anchor : undefined
+                      }
+                      point={
+                        bubbleMenu()?.messageId === message.id
+                          ? (bubbleMenu()?.point ?? null)
+                          : null
+                      }
+                      items={bubbleMenuItems()}
+                      onClose={() => setBubbleMenu(null)}
+                    />
+                  </Show>
                   {/* The boundary the Chat's compaction left. The stream
                     still shows every Message above it, and choosing the
                     mark opens the summary that stands in for that span. */}

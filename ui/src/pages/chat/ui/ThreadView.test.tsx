@@ -9,6 +9,7 @@ import type {
   Group,
   Message,
   QuestionView,
+  TaskView,
   ThreadSummary,
   VaultRequest,
 } from "@/shared/api";
@@ -102,6 +103,8 @@ function threadView(
     holdRead?: Promise<void>;
     parentMessages?: Message[];
     onRead?: (args?: Record<string, unknown>) => Promise<unknown>;
+    onPromoteTask?: (root: Message) => void;
+    tasks?: TaskView[];
   } = {},
 ) {
   const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {
@@ -214,8 +217,8 @@ function threadView(
       thread={thread()}
       groupMessageVersion={groupMessageVersion()}
       summaries={[summary("t1", threadBackground()), summary("t2", [])]}
-      tasks={[]}
-      onPromoteTask={() => {}}
+      tasks={options.tasks ?? []}
+      onPromoteTask={options.onPromoteTask ?? (() => {})}
       onEditTask={() => {}}
       onTaskChanged={() => {}}
       onClose={() => {}}
@@ -239,6 +242,7 @@ function threadView(
 
 afterEach(() => {
   cleanup();
+  Reflect.deleteProperty(navigator, "clipboard");
   flush(() => setLocale("en-US"));
 });
 
@@ -831,5 +835,102 @@ describe("ThreadView background processes", () => {
     releaseEarlier();
     await waitFor(() => expect(view.container.textContent).toContain("Earlier reply"));
     expect(view.container.querySelector(".chat__load-earlier-btn")).toBeNull();
+  });
+});
+
+describe("ThreadView message bubble menu", () => {
+  const reply: Message = {
+    ...root,
+    id: "r1",
+    thread_id: "t1",
+    author: { kind: "bot", id: "b1" },
+    text: "Found it",
+    seq: "r1",
+    at: "2026-01-01T09:05:00.000Z",
+  };
+
+  function rightClick(target: Element): MouseEvent {
+    const event = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      button: 2,
+      clientX: 24,
+      clientY: 36,
+    });
+    flush(() => target.dispatchEvent(event));
+    return event;
+  }
+
+  function labels(): string[] {
+    return [...document.querySelectorAll<HTMLButtonElement>("[data-message-menu-action]")].map(
+      (item) => item.textContent?.trim() ?? "",
+    );
+  }
+
+  it("offers reply, promote, and copy on Thread bubbles through the shared message menu", async () => {
+    const writeText = vi.fn(async (_text: string) => {});
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const onPromoteTask = vi.fn();
+    const view = threadView({ messages: [root, reply], onPromoteTask });
+    await waitFor(() =>
+      expect(view.container.querySelector('article[data-message="r1"] .chat__bubble')).toBeTruthy(),
+    );
+
+    // The Thread root User bubble replies, promotes, and copies.
+    const rootBubble = element<HTMLElement>(
+      view.container,
+      'article[data-message="t1"] .chat__bubble',
+    );
+    const rootEvent = rightClick(rootBubble);
+    expect(rootEvent.defaultPrevented).toBe(true);
+    await waitFor(() => expect(document.querySelector('[data-message-menu="t1"]')).toBeTruthy());
+    expect(labels()).toEqual(["Reply to Ada", "Promote to Board", "Copy message"]);
+    flush(() =>
+      fireEvent.click(
+        document.querySelector<HTMLButtonElement>('[data-message-menu-action="promote"]')!,
+      ),
+    );
+    expect(onPromoteTask).toHaveBeenCalledTimes(1);
+    expect(onPromoteTask.mock.calls[0]?.[0]?.id).toBe("t1");
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+
+    // Reply reaches the Thread composer through the same shared menu.
+    rightClick(rootBubble);
+    await waitFor(() => expect(document.querySelector('[data-message-menu="t1"]')).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        document.querySelector<HTMLButtonElement>('[data-message-menu-action="reply"]')!,
+      ),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector(".composer__reply")?.textContent).toContain(
+        "Reply to Ada",
+      ),
+    );
+
+    // A non-root Bot bubble keeps its Bot-only actions and no promote.
+    const botBubble = element<HTMLElement>(
+      view.container,
+      'article[data-message="r1"] .chat__bubble',
+    );
+    rightClick(botBubble);
+    await waitFor(() => expect(document.querySelector('[data-message-menu="r1"]')).toBeTruthy());
+    expect(labels()).toEqual(["Reply to Scout", "Copy message", "Copy Markdown"]);
+    flush(() =>
+      fireEvent.click(
+        document.querySelector<HTMLButtonElement>('[data-message-menu-action="copyMarkdown"]')!,
+      ),
+    );
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("Found it"));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+
+    // The article itself carries no handler; only the bubble opens the menu.
+    const article = element<HTMLElement>(view.container, 'article[data-message="t1"]');
+    const articleEvent = rightClick(article);
+    expect(articleEvent.defaultPrevented).toBe(false);
+    expect(document.querySelector("[data-message-menu]")).toBeNull();
   });
 });

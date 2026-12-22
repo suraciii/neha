@@ -1466,7 +1466,8 @@
   /* Reserve the same space while pointing, reading and tabbing. On touch
      only the menu trigger is visible; the bubble keeps its native gestures. */
 
-  .chat__bot-actions {
+  .chat__bot-actions,
+  .chat__user-actions {
     flex: none;
     align-self: center;
     display: inline-flex;
@@ -1492,7 +1493,10 @@
 
   .chat__bot-actions[data-compact],
   .chat__bubble-row:hover .chat__bot-actions,
+  .chat__bubble-row:hover .chat__user-actions,
+  .chat__bubble-row:focus-within .chat__user-actions,
   .chat__bot-actions:has(:focus-visible),
+  .chat__user-actions:has(:focus-visible),
   .chat__body:hover .chat__bubble-row--card-only .chat__bot-actions,
   .chat__bot-actions:has(.chat__speak-status),
   .chat__bot-actions:has(.chat__speak[data-state="loading"]),
@@ -1594,6 +1598,25 @@
     color: var(--danger);
   }
 
+  .chat__user-actions[data-state="copied"] .chat__copy .icon {
+    color: var(--success);
+  }
+
+  .chat__user-actions[data-state="failed"] .chat__copy .icon {
+    color: var(--danger);
+  }
+
+  /* The Group author line's copy control joins reply and promote and reads
+     the same feedback colour as the Message copy button. */
+
+  .chat__turn-copy[data-state="copied"] {
+    color: var(--success);
+  }
+
+  .chat__turn-copy[data-state="failed"] {
+    color: var(--danger);
+  }
+
   /* A read-aloud failure explains itself in one calm line beside the controls,
      with the way to Models when no speech Model is connected. */
 
@@ -1626,7 +1649,8 @@
   }
 
   @media (hover: none) {
-    .chat__turn-actions {
+    .chat__turn-actions,
+    .chat__user-actions {
       opacity: 1;
       pointer-events: auto;
     }
@@ -3416,7 +3440,8 @@
 
     /* A touch screen has no hover: the author-line bar stays visible and keeps
      a finger's target, so no Group action opens a line of its own. */
-    .chat__turn-actions {
+    .chat__turn-actions,
+    .chat__user-actions {
       padding: 0;
       border: 0;
       background: transparent;

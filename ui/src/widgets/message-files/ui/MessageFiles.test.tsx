@@ -657,3 +657,67 @@ describe("the original File list outside a single Chat", () => {
     expect(images.container.querySelectorAll(".message-image")).toHaveLength(2);
   });
 });
+
+describe("a Message's File menus", () => {
+  function rightClick(target: Element): MouseEvent {
+    const event = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      button: 2,
+      clientX: 40,
+      clientY: 30,
+    });
+    target.dispatchEvent(event);
+    return event;
+  }
+
+  it("leaves the browser's own menu on a Message image", () => {
+    const enhanced = render(() => (
+      <MessageFiles
+        enhanced
+        messageId="m1"
+        chatId="c1"
+        ids={["i1"]}
+        files={records(image("i1", "solo.png"))}
+      />
+    ));
+    const enhancedEvent = rightClick(
+      enhanced.container.querySelector<HTMLElement>(".message-image")!,
+    );
+    expect(enhancedEvent.defaultPrevented).toBe(false);
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    enhanced.unmount();
+
+    const plain = render(() => (
+      <MessageFiles ids={["i1"]} files={records(image("i1", "solo.png"))} />
+    ));
+    const plainEvent = rightClick(plain.container.querySelector<HTMLElement>(".message-image")!);
+    expect(plainEvent.defaultPrevented).toBe(false);
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+  });
+
+  it("gives an ordinary File card the shared menu and opens its PDF reader", async () => {
+    const view = render(() => (
+      <MessageFiles ids={["p1"]} files={records(pdf("p1", "report.pdf"))} />
+    ));
+    const card = view.container.querySelector<HTMLElement>(".file-card--document");
+    if (!card) throw new Error("no PDF File card");
+    const event = rightClick(card);
+    expect(event.defaultPrevented).toBe(true);
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    expect(
+      [...document.querySelectorAll<HTMLElement>("[data-file-menu-action]")].map(
+        (item) => item.dataset.fileMenuAction,
+      ),
+    ).toEqual(["preview", "download"]);
+    flush(() => {
+      const preview = document.querySelector<HTMLButtonElement>(
+        '[data-file-menu-action="preview"]',
+      );
+      if (!preview) throw new Error("no preview item");
+      fireEvent.click(preview);
+    });
+    const dialog = await waitFor(() => screen.getByRole("dialog"));
+    expect(dialog.querySelector("iframe")?.getAttribute("src")).toBe("/api/files/p1?inline=1");
+  });
+});
