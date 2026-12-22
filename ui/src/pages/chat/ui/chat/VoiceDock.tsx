@@ -295,7 +295,9 @@ export default function VoiceDock(props: VoiceDockProps) {
   createEffect(
     () => holding() && (talkDisabled() || props.mode !== "push_to_talk"),
     (release) => {
-      if (release) endHold();
+      if (!release) return;
+      setHolding(false);
+      props.session.pressEnd();
     },
   );
 
