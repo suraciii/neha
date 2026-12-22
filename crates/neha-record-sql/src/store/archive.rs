@@ -534,7 +534,7 @@ pub(super) fn earliest_archive_due_from_rows(
 
 /// Returns the earliest archive deadline across this Space's archive ledger.
 ///
-/// See [`earliest_archive_due_from_rows`] for the deadline rules.
+/// See `earliest_archive_due_from_rows` for the deadline rules.
 pub async fn earliest_archive_due(
     exec: &mut DbExec<'_>,
     policy: WorkspaceArchivePolicy,
