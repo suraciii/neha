@@ -1,5 +1,7 @@
 # Chat in a Group
 
+[English](groups.md) | [简体中文](zh-CN/groups.md)
+
 A Group is a shared stream for several Users and Bots. Every member reads the same complete history and can use every Bot member. A Bot acts for the User whose request it is working on.
 
 ![Product Group conversation with a structured Research Card inside the open Thread](assets/team-group.webp)

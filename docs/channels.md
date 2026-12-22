@@ -1,5 +1,7 @@
 # Chat channels
 
+[English](channels.md) | [简体中文](zh-CN/channels.md)
+
 Neha can carry your Chat with a Bot, and the waiting requests you may answer in Boards and Groups, to **WeChat** (through Tencent's ClawBot, the iLink Bot API) and **Telegram** (through your own BotFather bot). A User may connect WeChat, Telegram, or both side by side with independent Target Bot and sync-mode settings. A Chat channel is a delivery layer beside the browser client, the CLI, and Web Push, and it holds no conversation of its own.
 
 Both channels long-poll outbound over HTTPS, so they need no Webhook, no public address, and no open inbound port. A Local Space behind a home NAT connects the same way as a Standalone or Cluster Space. Both channels strictly enforce 1:1 private messaging with your bound account—Telegram bots never participate in external group, supergroup, or channel chats, and Vault secrets are never collected or transmitted through IM.

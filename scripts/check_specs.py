@@ -93,8 +93,11 @@ PROSE_EXEMPT_NAMES = {"AGENTS.md", "VISION.md", "USER-STORIES.md"}
 GOVERNED_ROOTS = {"specs", "docs", "eng"}
 GOVERNED_FILES = {
     "AGENTS.md", "CONTEXT.md", "CODING_STANDARDS.md",
-    "CONTRIBUTING.md", "README.md", "SECURITY.md",
+    "CONTRIBUTING.md", "README.md", "README.zh-CN.md", "SECURITY.md",
 }
+LOCALE_SWITCH_LINK = re.compile(
+    r"\[简体中文\]\((?:\./)?(?:\.\./)*(?:README\.zh-CN\.md|docs/zh-CN/[^)\s]+|zh-CN/[^)\s]+)\)"
+)
 
 TRANSIENT = (
     ("date", re.compile(r"\b20\d{2}-\d{2}-\d{2}\b")),
@@ -429,16 +432,22 @@ def check_gaps(root: Path, files: list[Path]) -> list[str]:
     return problems
 
 
+def is_localized_product_doc(relative: Path) -> bool:
+    return relative == Path("README.zh-CN.md") or (
+        len(relative.parts) >= 2 and relative.parts[0] == "docs" and relative.parts[1] == "zh-CN"
+    )
+
+
 def is_product_doc(relative: Path) -> bool:
-    return relative.parts[0] == "docs" or relative == Path("README.md")
+    return relative.parts[0] == "docs" or relative in {Path("README.md"), Path("README.zh-CN.md")}
 
 
 def check_non_english(root: Path, files: list[Path]) -> list[str]:
-    """Reject non-English (CJK) prose outside code spans in `specs/`, `docs/`, and `README.md`."""
+    """Reject non-English (CJK) prose outside code spans in English `specs/`, `docs/`, and `README.md`."""
     problems = []
     for path in files:
         relative = path.relative_to(root)
-        if not governed(path, root) or (
+        if not governed(path, root) or is_localized_product_doc(relative) or (
             relative.parts[0] != "specs" and not is_product_doc(relative)
         ):
             continue
@@ -447,7 +456,10 @@ def check_non_english(root: Path, files: list[Path]) -> list[str]:
             fence, skip = update_fence(fence, line)
             if skip:
                 continue
-            if CJK.search(strip_inline_code(line)):
+            prose = strip_inline_code(line)
+            if is_product_doc(relative):
+                prose = LOCALE_SWITCH_LINK.sub(" ", prose)
+            if CJK.search(prose):
                 scope = "specs" if relative.parts[0] == "specs" else "product docs"
                 problems.append(
                     f"{relative}:{number}: write active prose in {scope} in English"
@@ -456,12 +468,19 @@ def check_non_english(root: Path, files: list[Path]) -> list[str]:
 
 
 def check_product_docs(root: Path, files: list[Path]) -> list[tuple[str, int, str]]:
-    """Reject developer paths, internal version numbers, and transient deltas in product docs."""
+    """Reject developer paths, internal version numbers, transient deltas, and orphan translations in product docs."""
     problems = []
     for path in files:
         relative = path.relative_to(root)
-        if not governed(path, root) or not is_product_doc(relative) or relative.name == "AGENTS.md":
+        if not governed(path, root) or not is_product_doc(relative) or relative == Path("docs/AGENTS.md"):
             continue
+        if len(relative.parts) >= 3 and relative.parts[0] == "docs" and relative.parts[1] == "zh-CN":
+            english_source = root / "docs" / Path(*relative.parts[2:])
+            if not english_source.exists():
+                problems.append((
+                    str(relative), 1,
+                    f"localized doc has no matching English source: docs/{Path(*relative.parts[2:]).as_posix()}",
+                ))
         fence = ""
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             if PRODUCT_DEV_PATH.search(line):
