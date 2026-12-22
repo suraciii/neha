@@ -338,7 +338,7 @@ impl CommandPlane {
             )
         };
         impact.open_tasks_to_cancel = Some(
-            crate::space_backend::count_departing_orphan_tasks(&reader, &containers, account)
+            crate::space_backend::count_departing_tasks_to_cancel(&reader, &containers, account)
                 .await
                 .map_err(crate::commands::store_error)?,
         );

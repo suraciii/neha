@@ -550,6 +550,82 @@ async fn two_computers_lock_same_named_bots_in_their_own_folders() {
 }
 
 #[tokio::test]
+async fn a_bot_may_move_to_an_exclusive_computer_it_alone_is_granted() {
+    let space = crate::commands::fixtures::TestSpace::open().await;
+    let owner = account(true);
+    let source = Id::new();
+    let target = Id::new();
+    let bot = Id::new();
+    space
+        .record(
+            Id::new(),
+            "exclusive-own-grant-setup",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner.id),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "computer": source,
+                        "owner": owner.id,
+                        "kind": "local",
+                        "workspace": "/home/ada/source",
+                        "name": "Source",
+                        "sharing": "shared",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "computer": target,
+                        "owner": owner.id,
+                        "kind": "local",
+                        "workspace": "/home/ada/target",
+                        "name": "Target",
+                        "sharing": "exclusive",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "bot": bot,
+                        "owner": owner.id,
+                        "name": "Scout",
+                        "computer": source,
+                        "chat": Id::new(),
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerGrantAdded,
+                    Author::User(owner.id),
+                    json!({"computer": target, "bot": bot}),
+                ),
+            ],
+            json!({"owner": owner.id}),
+        )
+        .await;
+    let context = space.context();
+    let result = execute(
+        &context,
+        &owner,
+        &session(),
+        Id::new(),
+        CommandCall::BotMove {
+            bot,
+            computer: target,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.result["bot"]["computer"], json!(target));
+}
+#[tokio::test]
 async fn deleting_a_bot_removes_only_an_empty_process_local_hosted_folder() {
     let space = crate::commands::fixtures::TestSpace::open().await;
     let owner = account(true);

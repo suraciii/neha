@@ -205,6 +205,107 @@ describe("the command palette", () => {
     expect(rowTexts()).toHaveLength(2);
   });
 
+  it("keeps the answered time range fixed while older pages and retries continue it", async () => {
+    const firstPage: SearchResults = {
+      groups: [
+        {
+          kind: "message",
+          more: true,
+          results: [{ id: "m3", title: "Budget report", snippet: "budget report" }],
+        },
+      ],
+      next_cursor: { message: { seq: "3", id: "m3" } },
+    };
+    const secondPage: SearchResults = {
+      groups: [
+        {
+          kind: "message",
+          more: true,
+          results: [{ id: "m2", title: "Older budget", snippet: "older budget" }],
+        },
+      ],
+    };
+    const widerPage: SearchResults = {
+      groups: [
+        {
+          kind: "message",
+          more: false,
+          results: [
+            { id: "m2", title: "Older budget", snippet: "older budget" },
+            { id: "m1", title: "Oldest budget", snippet: "oldest budget" },
+          ],
+        },
+      ],
+    };
+    const onSearch = vi
+      .fn<(query: string, filters: SearchFilters) => Promise<SearchResults>>()
+      .mockResolvedValueOnce(firstPage)
+      .mockResolvedValueOnce(secondPage)
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(widerPage);
+    const { type } = openSearch({ onSearch });
+    vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+    const range = document.querySelector<HTMLSelectElement>("#search-range");
+    if (!range) throw new Error("no time range chip");
+    flush(() => fireEvent.change(range, { target: { value: "day" } }));
+    await vi.advanceTimersByTimeAsync(0);
+
+    type("budget");
+    await vi.runAllTimersAsync();
+    expect(onSearch).toHaveBeenCalledTimes(1);
+    const since = onSearch.mock.calls[0]?.[1].since;
+    if (typeof since !== "string") throw new Error("the ranged search sent no lower bound");
+
+    // A cursor page asked for after the clock moved keeps the answered window.
+    vi.setSystemTime(new Date("2026-01-03T00:00:00.000Z"));
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Load more" })));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onSearch).toHaveBeenCalledTimes(2);
+    expect(onSearch.mock.calls[1]?.[1]).toMatchObject({
+      since,
+      before: { message: { seq: "3", id: "m3" } },
+    });
+
+    // The legacy widening and its retry continue the same answered window.
+    vi.setSystemTime(new Date("2026-01-05T00:00:00.000Z"));
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Show older results" })));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onSearch).toHaveBeenCalledTimes(3);
+    expect(onSearch.mock.calls[2]?.[1]).toMatchObject({ since, older: true });
+
+    vi.setSystemTime(new Date("2026-01-07T00:00:00.000Z"));
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Try again" })));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onSearch).toHaveBeenCalledTimes(4);
+    expect(onSearch.mock.calls[3]?.[1]).toMatchObject({ since, older: true });
+    expect(rowTexts()).toHaveLength(2);
+  });
+
+  it("computes a fresh time range lower bound for a new query", async () => {
+    const onSearch = vi
+      .fn<(query: string, filters: SearchFilters) => Promise<SearchResults>>()
+      .mockResolvedValue(match);
+    const { type } = openSearch({ onSearch });
+    vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+    const range = document.querySelector<HTMLSelectElement>("#search-range");
+    if (!range) throw new Error("no time range chip");
+    flush(() => fireEvent.change(range, { target: { value: "day" } }));
+    await vi.advanceTimersByTimeAsync(0);
+
+    type("budget");
+    await vi.runAllTimersAsync();
+    const firstSince = onSearch.mock.calls[0]?.[1].since;
+    if (typeof firstSince !== "string") throw new Error("the ranged search sent no lower bound");
+
+    vi.setSystemTime(new Date("2026-01-02T00:00:00.000Z"));
+    type("forecast");
+    await vi.runAllTimersAsync();
+    const secondSince = onSearch.mock.calls[1]?.[1].since;
+    if (typeof secondSince !== "string") throw new Error("the fresh search sent no lower bound");
+    expect(secondSince).not.toBe(firstSince);
+    expect(Date.parse(secondSince) - Date.parse(firstSince)).toBe(24 * 60 * 60 * 1000);
+  });
+
   it("ignores a late answer that belongs to an earlier query", async () => {
     let finishForecast: (() => void) | undefined;
     const onSearch = vi

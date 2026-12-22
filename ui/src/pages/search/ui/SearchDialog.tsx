@@ -276,6 +276,9 @@ export default function SearchDialog(props: SearchDialogProps) {
   const listId = createUniqueId();
   let generation = 0;
   let composing = false;
+  // The time-range lower bound the shown answer was asked with: older pages
+  // continue that same window even after the clock moves on.
+  let answeredSince: string | null = null;
   let timer: number | undefined;
   let input: HTMLInputElement | undefined;
 
@@ -316,17 +319,19 @@ export default function SearchDialog(props: SearchDialogProps) {
       return;
     }
     setLoading(true);
+    const sentSince = since();
     try {
       const found = await props.onSearch(words, {
         ...scopeFilters(),
         file: fileOnly(),
-        since: since(),
+        since: sentSince,
         ...(before === null ? {} : { before }),
       });
       if (current !== generation) return;
       setAnswer(found);
       setNextCursor(found.next_cursor ?? null);
       setAnsweredQuery(words);
+      answeredSince = sentSince;
       setLegacyOlder(false);
       setError(null);
       setLoading(false);
@@ -373,7 +378,7 @@ export default function SearchDialog(props: SearchDialogProps) {
       const found = await props.onSearch(words, {
         ...scopeFilters(),
         file: fileOnly(),
-        since: since(),
+        since: answeredSince,
         before: cursor,
       });
       if (current !== generation) return;
@@ -430,7 +435,7 @@ export default function SearchDialog(props: SearchDialogProps) {
       const found = await props.onSearch(words, {
         ...scopeFilters(),
         file: fileOnly(),
-        since: since(),
+        since: answeredSince,
         older: true,
       });
       if (current !== generation) return;

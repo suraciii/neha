@@ -250,6 +250,15 @@ impl ProjectionMetadata {
         };
         match crate::entities::hydrate_hot_state_checked(hot_projections, Some(cursor.seq())) {
             Ok(mut state) => {
+                // A record written before per-Computer folder metadata (or
+                // after only the map was introduced) has no complete
+                // provenance: its flat names may have belonged to a former
+                // Computer of a Bot that moved away. Re-expand them across
+                // the existing Computers instead of letting a live Bot's
+                // current Computer claim the name away from that history.
+                let legacy_workspace_reservations =
+                    self.used_bot_workspace_dirs_by_computer.is_empty()
+                        || self.used_bot_workspace_dir_owners_by_computer.is_empty();
                 for directory in &self.used_bot_workspace_dirs {
                     state
                         .used_bot_workspace_dirs
@@ -290,6 +299,9 @@ impl ProjectionMetadata {
                         .entry(bot.computer)
                         .or_default()
                         .insert(bot.effective_workspace_dir().to_ascii_lowercase(), bot.id);
+                }
+                if legacy_workspace_reservations {
+                    state.reserve_legacy_bot_workspace_dirs();
                 }
                 match cursor {
                     MarkerCursor::Exact(_) => HydratedProjectionTrust::Trusted(Box::new(state)),
@@ -533,6 +545,102 @@ mod tests {
                 "{marker:?}"
             );
         }
+    }
+
+    #[test]
+    fn hydrating_a_legacy_record_reserves_a_moved_bot_folder_on_its_former_computer() {
+        use crate::projection::{BotRow, ComputerRow, SpaceSettingsRow};
+        use crate::state::State;
+
+        let owner = neha::id::Id::new();
+        let first = neha::id::Id::new();
+        let second = neha::id::Id::new();
+        let bot = neha::id::Id::new();
+        let make_event = |kind, data, at_seq: i64| neha::record::Event {
+            seq: Seq::from_i64(at_seq).unwrap(),
+            kind,
+            version: neha::record::KIND_VERSION,
+            at: neha::time::Timestamp::UNIX_EPOCH,
+            author: neha::record::Author::User(owner),
+            acting: None,
+            command: Some(neha::id::Id::new()),
+            data,
+        };
+        let mut state = State::default();
+        for (computer, seq, name) in [(first, 1, "First"), (second, 2, "Second")] {
+            state
+                .apply(&make_event(
+                    neha::record::EventKind::ComputerCreated,
+                    serde_json::json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "local",
+                        "workspace": format!("/tmp/{name}"),
+                        "name": name,
+                        "sharing": "shared",
+                    }),
+                    seq,
+                ))
+                .unwrap();
+        }
+        state
+            .apply(&make_event(
+                neha::record::EventKind::BotCreated,
+                serde_json::json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": second,
+                    "chat": neha::id::Id::new(),
+                    "workspace_dir": "Scout",
+                }),
+                3,
+            ))
+            .unwrap();
+        // Only the legacy flat reservation survives this old record: the Bot
+        // has since moved to `second` and no per-Computer marker exists.
+        let hot = HotProjectionRows {
+            space_settings: vec![SpaceSettingsRow::from_state(&state, Seq::ZERO).unwrap()],
+            computers: state
+                .computers
+                .values()
+                .map(ComputerRow::from_view)
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap(),
+            bots: state
+                .bots
+                .values()
+                .map(BotRow::from_view)
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap(),
+            ..HotProjectionRows::default()
+        };
+        let metadata = ProjectionMetadata {
+            last_seq: Seq::from_i64(3).unwrap(),
+            floor_seq: Seq::ZERO,
+            rebuild_cursor: None,
+            projection_seq: Some("3".to_owned()),
+            manifest_version: Some(HOT_STATE_MANIFEST_VERSION.to_owned()),
+            max_authority_kind_version: Some(MAX_AUTHORITY_KIND_VERSION.to_string()),
+            hot_projections: Some(hot),
+            has_projection_rows: Some(true),
+            used_bot_workspace_dirs: vec!["Scout".to_owned()],
+            used_bot_workspace_dirs_by_computer: BTreeMap::new(),
+            used_bot_workspace_dir_owners_by_computer: BTreeMap::new(),
+            legacy_computer_mcp_rules_repaired_seq: None,
+        };
+        let HydratedProjectionTrust::Trusted(state) =
+            metadata.trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION)
+        else {
+            panic!("the legacy record should hydrate");
+        };
+        assert!(
+            state
+                .used_bot_workspace_dirs_for_computer(first)
+                .contains("scout"),
+            "the moved Bot's former Computer must reserve its folder"
+        );
+        assert_eq!(state.workspace_folder_owner(first, "scout"), Some(bot));
     }
 
     #[test]

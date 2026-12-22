@@ -369,34 +369,49 @@ pub async fn read_projection_snapshot(
             after,
             limit,
         } => {
-            let limit = read_limit(Some(limit))?
+            let sql_limit = read_limit(Some(limit))?
                 .ok_or_else(|| corrupt("outcome task page limit is missing"))?;
-            let group_ids = id_strings(&sorted_unique_ids(groups));
-            let mut q = exec.sql();
-            q.push("SELECT ")
-                .push(TASK_COLUMNS)
-                .push(" FROM tasks WHERE ")
-                .where_space()
-                .push("group_id ")
-                .in_strings(&group_ids)
-                .push(" AND state IN ('completed', 'failed')");
-            if let Some(floor) = floor {
-                q.push(" AND changed_seq > ").bind(floor.as_i64());
-            }
-            if let Some((changed_seq, task)) = after {
-                q.push(" AND (changed_seq < ")
-                    .bind(changed_seq.as_i64())
-                    .push(" OR (changed_seq = ")
-                    .bind(changed_seq.as_i64())
-                    .push(" AND task_id < ")
-                    .bind(task)
-                    .push("))");
-            }
-            q.push(" ORDER BY changed_seq DESC, task_id DESC LIMIT ")
-                .bind(limit);
+            let groups = sorted_unique_ids(groups);
+            let chunks: Vec<_> = batch_chunks(exec.dialect(), &groups).collect();
+            let single_chunk = chunks.len() <= 1;
             let mut tasks = Vec::new();
-            for row in exec.fetch_all(q).await? {
-                tasks.push(TaskRow::from_db_row(&row)?.into_view()?);
+            for chunk in chunks {
+                let group_ids = id_strings(chunk);
+                let mut q = exec.sql();
+                q.push("SELECT ")
+                    .push(TASK_COLUMNS)
+                    .push(" FROM tasks WHERE ")
+                    .where_space()
+                    .push("group_id ")
+                    .in_strings(&group_ids)
+                    .push(" AND state IN ('completed', 'failed')");
+                if let Some(floor) = floor {
+                    q.push(" AND changed_seq > ").bind(floor.as_i64());
+                }
+                if let Some((changed_seq, task)) = after {
+                    q.push(" AND (changed_seq < ")
+                        .bind(changed_seq.as_i64())
+                        .push(" OR (changed_seq = ")
+                        .bind(changed_seq.as_i64())
+                        .push(" AND task_id < ")
+                        .bind(task)
+                        .push("))");
+                }
+                q.push(" ORDER BY changed_seq DESC, task_id DESC LIMIT ")
+                    .bind(sql_limit);
+                for row in exec.fetch_all(q).await? {
+                    tasks.push(TaskRow::from_db_row(&row)?.into_view()?);
+                }
+            }
+            if !single_chunk {
+                tasks.sort_by(|left, right| {
+                    right
+                        .changed_seq
+                        .cmp(&left.changed_seq)
+                        .then_with(|| right.task.cmp(&left.task))
+                });
+                tasks.dedup_by_key(|task| task.task);
+                tasks.truncate(limit);
             }
             Ok(ReadResponse::Tasks(tasks))
         }

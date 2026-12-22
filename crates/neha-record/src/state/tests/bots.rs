@@ -229,18 +229,9 @@ fn bot_workspace_folders_are_reserved_per_computer_and_follow_a_move() {
     );
     assert!(state.used_bot_workspace_dirs.contains("scout"));
 
-    // Moving a Bot into a Computer that already holds its folder is refused;
-    // moving it to a free Computer reserves the folder there.
-    assert!(
-        state
-            .apply(&event(
-                EventKind::BotMoved,
-                Author::User(owner),
-                serde_json::json!({"bot": one, "from": first, "to": second}),
-                6,
-            ))
-            .is_err()
-    );
+    // Moving a Bot to a free Computer reserves the folder there. The command
+    // refuses a folder collision; the reducer deliberately accepts a recorded
+    // BotMoved so an event from an N-1 writer remains replayable.
     state
         .apply(&event(
             EventKind::BotMoved,
@@ -272,18 +263,158 @@ fn bot_workspace_folders_are_reserved_per_computer_and_follow_a_move() {
         .unwrap();
     assert!(state.used_bot_workspace_dirs_by_computer[&third].contains("scout"));
     assert!(!state.bots.contains_key(&one));
-    // A deleted Bot's folder stays reserved against a same-named Bot moving
-    // in from another Computer.
+    // A deleted Bot's folder stays reserved for the new-command path (which
+    // refuses a same-named move). Replay itself stays tolerant: the reducer
+    // records the committed legacy event rather than making a mixed-version
+    // record unreadable.
+    state
+        .apply(&event(
+            EventKind::BotMoved,
+            Author::User(owner),
+            serde_json::json!({"bot": two, "from": second, "to": third}),
+            9,
+        ))
+        .unwrap();
+    assert!(
+        state
+            .used_bot_workspace_dirs_for_computer(third)
+            .contains("scout")
+    );
+}
+
+#[test]
+fn legacy_flat_folder_reservations_expand_over_existing_computers() {
+    let owner = Id::new();
+    let first = Id::new();
+    let second = Id::new();
+    let bot = Id::new();
+    let mut state = State::default();
+    for (computer, seq, name) in [(first, 1, "First"), (second, 2, "Second")] {
+        state
+            .apply(&event(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "local",
+                    "workspace": format!("/tmp/{name}"),
+                    "name": name,
+                    "sharing": "shared",
+                }),
+                seq,
+            ))
+            .unwrap();
+    }
+    state
+        .apply(&event(
+            EventKind::BotCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Scout",
+                "computer": second,
+                "chat": Id::new(),
+                "workspace_dir": "Scout",
+            }),
+            3,
+        ))
+        .unwrap();
+    // Simulate a pre-per-Computer record: only the flat reservation survived.
+    state.used_bot_workspace_dirs_by_computer.clear();
+    state.used_bot_workspace_dir_owners_by_computer.clear();
+    state.reserve_legacy_bot_workspace_dirs();
+    assert!(
+        state
+            .used_bot_workspace_dirs_for_computer(first)
+            .contains("scout"),
+        "the moved Bot's former Computer must stay reserved"
+    );
+    assert_eq!(
+        state.workspace_folder_owner(first, "scout"),
+        Some(bot),
+        "the uniquely named live Bot can still return to its former folder"
+    );
+    // A new Bot cannot reuse the former folder.
     assert!(
         state
             .apply(&event(
-                EventKind::BotMoved,
+                EventKind::BotCreated,
                 Author::User(owner),
-                serde_json::json!({"bot": two, "from": second, "to": third}),
-                9,
+                serde_json::json!({
+                    "bot": Id::new(),
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": first,
+                    "chat": Id::new(),
+                    "workspace_dir": "Scout",
+                }),
+                4,
             ))
             .is_err(),
-        "a move must not reuse a deleted Bot's folder tombstone"
+        "a legacy moved folder must refuse a new same-named Bot"
+    );
+}
+
+#[test]
+fn an_old_bot_moved_event_into_an_occupied_folder_still_replays() {
+    let owner = Id::new();
+    let first = Id::new();
+    let second = Id::new();
+    let one = Id::new();
+    let two = Id::new();
+    let mut state = State::default();
+    for (computer, seq, name) in [(first, 1, "First"), (second, 2, "Second")] {
+        state
+            .apply(&event(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "local",
+                    "workspace": format!("/tmp/{name}"),
+                    "name": name,
+                    "sharing": "shared",
+                }),
+                seq,
+            ))
+            .unwrap();
+    }
+    for (bot, computer, seq) in [(one, first, 3), (two, second, 4)] {
+        state
+            .apply(&event(
+                EventKind::BotCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": Id::new(),
+                    "workspace_dir": "Scout",
+                }),
+                seq,
+            ))
+            .unwrap();
+    }
+    // An N-1 Pod's BotMove had no per-Computer collision check. Its event is
+    // already committed, so the newer reducer must project it rather than
+    // leaving the record unreadable; new commands still refuse the move.
+    state
+        .apply(&event(
+            EventKind::BotMoved,
+            Author::User(owner),
+            serde_json::json!({"bot": one, "from": first, "to": second}),
+            5,
+        ))
+        .unwrap();
+    assert_eq!(state.bots[&one].computer, second);
+    assert!(
+        state
+            .used_bot_workspace_dirs_for_computer(second)
+            .contains("scout")
     );
 }
 

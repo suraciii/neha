@@ -1389,6 +1389,13 @@ fn collect_row_blob_refs(
 struct TransformState {
     new_computer_id: Id,
     cancelled_runs: HashSet<String>,
+    /// Lower-cased effective workspace folders already assigned by the
+    /// import, so two Bots from different source Computers cannot collapse
+    /// onto the one replacement Computer in the same directory.
+    bot_workspace_dirs: HashSet<String>,
+    /// Folders renamed to resolve such a collision; they must also seed the
+    /// flat reservation marker because the archive predates the rename.
+    renamed_bot_workspace_dirs: Vec<String>,
 }
 
 /// Applies the import-side safety normalization for one row.
@@ -1548,13 +1555,50 @@ fn apply_inline_transform(
             }
         }
         "bots" => {
-            if !cell_is_null(row, schema, "workspace_dir")? {
-                let directory = required_text(row, schema, "workspace_dir")?;
-                if !neha::folder::is_safe_bot_folder_name(directory) {
+            let bot_id_text = required_text(row, schema, "bot_id")?.to_owned();
+            let bot_id: Id = bot_id_text
+                .parse()
+                .map_err(|_| archive_error("bots.bot_id is not an Id"))?;
+            let original = if cell_is_null(row, schema, "workspace_dir")? {
+                None
+            } else {
+                let directory = required_text(row, schema, "workspace_dir")?.to_owned();
+                if !neha::folder::is_safe_bot_folder_name(&directory) {
                     return Err(archive_error(
                         "bots.workspace_dir is not a safe single folder name",
                     ));
                 }
+                Some(directory)
+            };
+            let effective = original.clone().unwrap_or_else(|| bot_id_text.clone());
+            let mut resolved = original;
+            if !state
+                .bot_workspace_dirs
+                .insert(effective.to_ascii_lowercase())
+            {
+                // Import collapses every source Computer onto one replacement
+                // Computer. A per-Computer Space may legitimately archive two
+                // same-named Bots from different Computers, which would other-
+                // wise share one directory after import. Give the newcomer a
+                // deterministic unique folder and reserve it below.
+                let directory = neha::folder::derive_bot_workspace_dir(
+                    &effective,
+                    bot_id,
+                    &state.bot_workspace_dirs,
+                );
+                if !state
+                    .bot_workspace_dirs
+                    .insert(directory.to_ascii_lowercase())
+                {
+                    return Err(archive_error(
+                        "could not resolve a colliding imported Bot folder",
+                    ));
+                }
+                state.renamed_bot_workspace_dirs.push(directory.clone());
+                resolved = Some(directory);
+            }
+            if let Some(directory) = resolved {
+                set_text(row, schema, "workspace_dir", directory)?;
             }
             set_text(
                 row,
@@ -1600,6 +1644,8 @@ async fn consume_archive<R: AsyncRead + Unpin>(
     let mut transform = TransformState {
         new_computer_id,
         cancelled_runs: HashSet::new(),
+        bot_workspace_dirs: HashSet::new(),
+        renamed_bot_workspace_dirs: Vec::new(),
     };
 
     while let Some(header) = reader.next_entry().await? {
@@ -1764,7 +1810,20 @@ async fn consume_archive<R: AsyncRead + Unpin>(
         }
     }
     reader.finish().await?;
-    let manifest = manifest.ok_or_else(|| archive_error("archive has no manifest.json"))?;
+    let mut manifest = manifest.ok_or_else(|| archive_error("archive has no manifest.json"))?;
+    for directory in &transform.renamed_bot_workspace_dirs {
+        if !manifest
+            .meta
+            .used_bot_workspace_dirs
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(directory))
+        {
+            manifest
+                .meta
+                .used_bot_workspace_dirs
+                .push(directory.clone());
+        }
+    }
 
     for (index, entry) in manifest.tables.iter().enumerate() {
         let stats = seen_tables
@@ -2786,9 +2845,82 @@ pub fn cleanup_sqlite_space_dir(space_home_dir: &Path) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn marker_versions_match_the_export_contract() {
         assert_eq!(neha_record::projection::HOT_STATE_MANIFEST_VERSION, "32");
         assert_eq!(neha_record_sql::schema::SCHEMA_VERSION, 63);
+    }
+
+    #[test]
+    fn importing_same_named_bots_from_two_computers_gives_each_a_unique_folder() {
+        let schema = TableSchema {
+            table: "bots",
+            columns: vec![
+                ColumnDef {
+                    name: "bot_id".to_owned(),
+                    kind: ColumnKind::Text,
+                },
+                ColumnDef {
+                    name: "workspace_dir".to_owned(),
+                    kind: ColumnKind::Text,
+                },
+                ColumnDef {
+                    name: "computer_id".to_owned(),
+                    kind: ColumnKind::Text,
+                },
+                ColumnDef {
+                    name: "full_access".to_owned(),
+                    kind: ColumnKind::Integer,
+                },
+                ColumnDef {
+                    name: "grants_json".to_owned(),
+                    kind: ColumnKind::Text,
+                },
+                ColumnDef {
+                    name: "read_grants_json".to_owned(),
+                    kind: ColumnKind::Text,
+                },
+                ColumnDef {
+                    name: "computer_access_json".to_owned(),
+                    kind: ColumnKind::Text,
+                },
+            ],
+        };
+        let row = |bot: Id, workspace_dir: Option<&str>| Row {
+            cells: vec![
+                Cell::Text(bot.to_string()),
+                workspace_dir.map_or(Cell::Null, |dir| Cell::Text(dir.to_owned())),
+                Cell::Text(Id::new().to_string()),
+                Cell::Int(0),
+                Cell::Text("[]".to_owned()),
+                Cell::Text("[]".to_owned()),
+                Cell::Text("{}".to_owned()),
+            ],
+        };
+        let new_computer_id = Id::new();
+        let mut state = TransformState {
+            new_computer_id,
+            cancelled_runs: HashSet::new(),
+            bot_workspace_dirs: HashSet::new(),
+            renamed_bot_workspace_dirs: Vec::new(),
+        };
+        let mut first = row(Id::new(), Some("Scout"));
+        apply_inline_transform(&schema, "bots", &mut first, &mut state).unwrap();
+        let mut second = row(Id::new(), Some("Scout"));
+        apply_inline_transform(&schema, "bots", &mut second, &mut state).unwrap();
+        assert_eq!(
+            required_text(&first, &schema, "workspace_dir").unwrap(),
+            "Scout"
+        );
+        let renamed = required_text(&second, &schema, "workspace_dir").unwrap();
+        assert_ne!(renamed, "Scout");
+        assert!(renamed.starts_with("Scout-"), "{renamed}");
+        assert_eq!(state.renamed_bot_workspace_dirs, vec![renamed.to_owned()]);
+        assert_eq!(
+            required_text(&second, &schema, "computer_id").unwrap(),
+            new_computer_id.to_string()
+        );
     }
 }

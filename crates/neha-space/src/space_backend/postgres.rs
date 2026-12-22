@@ -666,7 +666,7 @@ impl PgSpaceBackend {
             let task_rows = sqlx::query(
                 "SELECT task_id, group_id, owner_id, state FROM tasks \
                  WHERE space_id = $1 AND owner_id = $2 \
-                   AND (state = 'waiting' OR state = 'ready')",
+                   AND state IN ('waiting', 'ready', 'claimed', 'blocked')",
             )
             .bind(*space_id.as_uuid())
             .bind(account.to_string())
@@ -695,6 +695,8 @@ impl PgSpaceBackend {
                 let state = match state.as_str() {
                     "waiting" => neha::record::TaskState::Waiting,
                     "ready" => neha::record::TaskState::Ready,
+                    "claimed" => neha::record::TaskState::Claimed,
+                    "blocked" => neha::record::TaskState::Blocked,
                     _ => continue,
                 };
                 orphan_tasks.push(DepartureTaskRow {
