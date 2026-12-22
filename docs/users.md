@@ -96,9 +96,13 @@ The receiving User becomes the Space Owner, and the sending User becomes an Admi
 
 ## Share a Bot
 
-Only a Bot's owner decides who else may use it. The owner changes it on the Bot's settings page in the browser, or with `neha bot share` from the CLI. A personal Local Space hides **Who can use it** because there is no other User to share with. Your Primary Bot is never shared one-to-one: its settings have no **Who can use it**, and the Space refuses to share it. Put the Bot's id from `neha bot list` in `BOT_ID` first.
+Open **Bot settings → Share** on a Bot you own. **Use together** lets other Members use the same Bot. **Send a copy** gives someone a file to create [a separate Bot](#send-a-copy). A personal Local Space goes straight to the copy. Your Primary Bot has no **Share** button.
 
-In the browser, open the Bot's settings and choose **Who can use it**. The page offers three choices: only you, everyone in the Space, or the Users you pick. With Named Users, the row opens a searchable member picker: **Done** fills the draft, **Cancel** leaves it unchanged, and **Save access** stores the range. A refused save keeps the draft and names the range the Space still holds, so you can try again. Below the divider, the Group response mode saves at once; a refused write puts the switch back. A User you share with reads the page without the controls: they see only the range, the owner, the named Members, and the Group reply mode. From the CLI:
+Choose **Use together**. Select a Member's picture or search for a name, then confirm your selection. Picking every current Member by name does not include future Members. To include people who join later, choose **Everyone in the Space** and confirm. To make the Bot private again, clear the selection and confirm. Closing without saving leaves access unchanged. If the Space refuses the change, the sheet keeps your selection for another try.
+
+Only the owner can change access. Other Users see **Who can use it** without editing controls. **Group response mode** on the settings home changes how the Bot replies in Groups and saves separately.
+
+From the CLI, put the Bot's id from `neha bot list` in `BOT_ID` first:
 
 ```bash
 target/debug/neha bot share "$BOT_ID" --everyone
@@ -110,6 +114,12 @@ Each User you allow gets a Chat of their own with the Bot. That Chat is private 
 The owner stops sharing at any time. `neha bot unshare "$BOT_ID"` makes the Bot yours alone again, and `--user` takes one User out of the list. The Bot leaves that User's roster at once and they can no longer read the Chat; the record keeps it, and sharing with them again brings the same Chat back.
 
 A Bot on a Local Computer or an SSH Computer is no exception: when you share one, the settings page says that an allowed User can make the Bot act on that computer and approves those actions themselves. On a Local Computer it also recommends a Hosted Computer for collaboration. A Bot on a Personal Model cannot be shared until you switch it to a Space or Deployment Model, and you can always return the range to only yourself. Saved memories stay private to the owner, but the Bot keeps using them when it replies to other people.
+
+### Send a copy
+
+Choose **Send a copy** to review the latest draft. If there isn't one, ask the Bot to prepare it in your private Chat. Check the instructions, Guidelines, Skills, and scripts before saving the `.neha-bot` file. Remove anything you don't want to share. The Space checks the edited copy again and blocks credentials it recognizes.
+
+Send the file to the recipient. They open **New Bot → From template**, choose the file, review its contents and recommended Plugins, and create their own Bot. Importing runs no scripts and grants no access to your Chats, Computers, or credentials. Changing the original Bot or removing a Member's access does not change a copy they already have.
 
 ## Let your Primary Bot manage your Space
 

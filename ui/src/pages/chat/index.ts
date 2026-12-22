@@ -25,13 +25,14 @@ export {
   buildEditedBotTemplate,
   countTemplateScripts,
   downloadBotTemplateBytes,
-  downloadBotTemplateFile,
   hardTemplateWarnings,
+  installedTemplatePlugins,
   MAX_BOT_TEMPLATE_BYTES,
   parseBotTemplateBytes,
   parseBotTemplateValue,
   previewBotTemplate,
   saveBotTemplateFile,
+  selectedTemplatePluginIds,
   serializeBotTemplate,
   softTemplateWarnings,
   type TemplateSecretHit,
@@ -39,7 +40,12 @@ export {
   uploadBotTemplateBytes,
 } from "./model/botTemplate";
 export { DEFAULT_CARD_CSP, MAX_CARD_BYTES } from "./model/cards";
-export { computerIsOwnMachine, computerLabel } from "./model/computer";
+export {
+  computerIsOwnMachine,
+  computerLabel,
+  newBotComputerAvailable,
+  newBotComputers,
+} from "./model/computer";
 export { type GroupMembersRequest, requestGroupView } from "./model/groupView";
 export { PAGE_OPEN_REQUEST_TTL_MS, requestPageOpen } from "./model/pageOpen";
 export { liveRetained } from "./model/reads";
@@ -63,15 +69,9 @@ export { default as ChatPage } from "./ui/ChatPage";
 export { COMPUTER_PANEL_MEDIA } from "./ui/ComputerPanel";
 export { default as DeleteBotDialog } from "./ui/DeleteBotDialog";
 export const RunDetailsView = lazy(() => import("./ui/RunDetailsView"));
-// The template's readable contents and scan findings, shared by the Chat
-// card's drawer and the New Bot form's import preview.
-export {
-  BotTemplateImportPlugins,
-  BotTemplateInstructionsOnlyNote,
-  BotTemplateRecommendedPlugins,
-  BotTemplateScriptWarning,
-  BotTemplateSections,
-  BotTemplateWarnings,
-} from "./ui/BotTemplateDetails";
 export { default as BotTemplateDrawer } from "./ui/BotTemplateDrawer";
+export {
+  BotTemplateImportReview,
+  type BotTemplateImportReviewProps,
+} from "./ui/BotTemplateImportReview";
 export { default as WorkspaceFailure } from "./ui/WorkspaceFailure";

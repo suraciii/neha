@@ -351,21 +351,40 @@ describe("NewBotForm From template", () => {
     expect(calls).toEqual([{ name: "bot_template_preview", args: { file: DIGEST } }]);
 
     const root = document.body;
-    expect(
-      root.querySelector<HTMLInputElement>('input[name="bot_template_description"]')?.value,
-    ).toBe("Keeps a shopping list.");
+    expect(root.querySelector(".bot-import-review__identity .bav")).not.toBeNull();
+    expect(root.querySelector(".bot-import-review__description")?.textContent).toBe(
+      "Keeps a shopping list.",
+    );
+    expect(root.querySelector('input[name="bot_template_description"]')).toBeNull();
     expect(root.textContent).toContain("Answer in Chinese.");
     expect(root.textContent).toContain("Prefer Taobao.");
     expect(root.textContent).toContain("Compare two headphones.");
     expect(root.textContent).toContain("Connect email.");
     expect(root.textContent).toContain("This template includes skill scripts.");
+    expect(root.textContent).toContain("Not run on import");
+    expect(root.querySelector(".bot-import-review__origin")?.textContent).toContain(
+      "cart.neha-bot",
+    );
 
-    // The skill's script source is folded behind its own disclosure.
+    // The contents and script source are separate review folds, closed until read.
+    const contents = root.querySelector<HTMLDetailsElement>(".bot-import-review__contents");
+    const scriptFold = root.querySelector<HTMLDetailsElement>(".bot-import-review__scripts-fold");
+    const pluginsFold = root.querySelector<HTMLDetailsElement>(".bot-import-review__plugins-fold");
+    expect(contents?.open).toBe(false);
+    expect(scriptFold?.open).toBe(false);
+    expect(pluginsFold?.open).toBe(false);
     const details = root.querySelector<HTMLDetailsElement>(".bot-template-skill__details");
     expect(details?.open).toBe(false);
     expect(root.textContent).toContain("print('hello')");
+    click(contents?.querySelector("summary") ?? null);
+    await waitFor(() => expect(contents?.open).toBe(true));
     click(root.querySelector(".bot-template-skill__details summary"));
     await waitFor(() => expect(details?.open).toBe(true));
+    click(scriptFold?.querySelector("summary") ?? null);
+    await waitFor(() => expect(scriptFold?.open).toBe(true));
+    expect(scriptFold?.querySelector(".bot-import-review__code")?.textContent).toBe(
+      "print('hello')",
+    );
 
     // Plugin states: installed enabled, available installable by an Admin,
     // unknown disabled; the installed plugin starts selected.
@@ -405,6 +424,23 @@ describe("NewBotForm From template", () => {
       expect(onCreateFromTemplate).toHaveBeenCalledWith(DIGEST, "Cart Copy", "p1", ["github"]),
     );
     expect(onCreated).toHaveBeenCalled();
+  });
+
+  it("keeps the receipt name input focused while typing sequentially", async () => {
+    const preview = previewOf();
+    const { commands } = commandsWithPreview(preview);
+    stubUpload();
+    renderForm([localOne], { commands, onCreateFromTemplate: async () => null });
+    await loadTemplate();
+    const input = document.querySelector<HTMLInputElement>('input[name="bot_template_name"]');
+    if (!input) throw new Error("no template name input");
+    input.focus();
+    for (const value of ["C", "Ca", "Car", "Cart", "Cart Copy"]) {
+      flush(() => fireEvent.input(input, { target: { value } }));
+      expect(document.activeElement).toBe(input);
+      expect(input.value).toBe(value);
+      expect(document.querySelector('input[name="bot_template_name"]')).toBe(input);
+    }
   });
 
   it("accepts a dropped .neha-bot file and shows the member plugin hint", async () => {
@@ -527,6 +563,13 @@ describe("NewBotForm From template", () => {
     expect(root.textContent).toContain("This template contains credentials");
     expect(root.textContent).toContain("skills[0].scripts[0].content");
     expect(root.textContent).toContain("sk-[redacted]");
+    expect(root.textContent).toContain(
+      "This template contains credentials, so it cannot be imported. Choose another file.",
+    );
+    expect(root.querySelector(".bot-import-review__origin")?.textContent).toContain(
+      "cart.neha-bot",
+    );
+    expect(root.querySelector('button[aria-label="Replace file"]')).not.toBeNull();
     // No raw template-derived field renders for a blocked preview.
     expect(root.textContent).not.toContain("Answer in Chinese.");
     expect(root.textContent).not.toContain("Keeps a shopping list.");
@@ -579,5 +622,126 @@ describe("NewBotForm From template", () => {
       ),
     );
     expect(uploads).toEqual([]);
+  });
+
+  it("fails closed when the preview names another digest", async () => {
+    const preview = previewOf({ file: "f".repeat(64) });
+    const { commands, calls } = commandsWithPreview(preview);
+    const uploads = stubUpload();
+    renderForm([localOne], { commands, onCreateFromTemplate: async () => null });
+    pickTemplateFile();
+    await waitFor(() =>
+      expect(document.querySelector("[data-template-error]")?.textContent).toBe(
+        "The template could not be checked.",
+      ),
+    );
+    expect(uploads).toHaveLength(1);
+    expect(calls).toEqual([{ name: "bot_template_preview", args: { file: DIGEST } }]);
+    const root = document.body;
+    expect(root.querySelector(".bot-import-review")).toBeNull();
+    expect(root.querySelector('input[name="bot_template_name"]')).toBeNull();
+    expect(root.textContent).not.toContain("Answer in Chinese.");
+    expect(confirmButton().disabled).toBe(true);
+  });
+
+  it("keeps soft consent required after any field change and when replacing the file", async () => {
+    const first = "a".repeat(64);
+    const second = "b".repeat(64);
+    const warning = {
+      path: "instructions",
+      severity: "soft_warning" as const,
+      rule: "email" as const,
+      snippet: "a***@example.com",
+    };
+    let uploads = 0;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url === "/api/bot-template/files" && init?.method === "POST") {
+        const digest = uploads === 0 ? first : second;
+        uploads += 1;
+        return new Response(JSON.stringify({ file: digest, size: 256 }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    }) as unknown as typeof fetch;
+    const previewCalls: string[] = [];
+    const commands = {
+      command: vi.fn(async (name: string, args: { file: string }) => {
+        if (name !== "bot_template_preview") throw new Error(`unexpected command ${name}`);
+        previewCalls.push(args.file);
+        return previewOf({ file: args.file, warnings: [warning] });
+      }),
+    } as unknown as Commands;
+    const onCreateFromTemplate = vi.fn(async () => null);
+    renderForm([localOne], { commands, onCreateFromTemplate });
+    flush(() => fireEvent.change(computerSelect(), { target: { value: "p1" } }));
+    pickTemplateFile();
+    await waitFor(() => expect(previewCalls).toEqual([first]));
+    expect(computerSelect().value).toBe("");
+    const root = document.body;
+    const confirm = () => root.querySelector<HTMLInputElement>('input[name="template_confirm"]');
+    expect(confirm()?.checked).toBe(false);
+    expect(confirmButton().disabled).toBe(true);
+
+    click(confirm());
+    await waitFor(() => expect(confirmButton().disabled).toBe(false));
+    flush(() =>
+      fireEvent.input(root.querySelector('input[name="bot_template_name"]') as HTMLInputElement, {
+        target: { value: "Cart Copy" },
+      }),
+    );
+    expect(confirm()?.checked).toBe(false);
+    expect(confirmButton().disabled).toBe(true);
+
+    click(confirm());
+    click(root.querySelector('input[name="import_plugin_office"]'));
+    expect(confirm()?.checked).toBe(false);
+    expect(confirmButton().disabled).toBe(true);
+
+    click(confirm());
+    flush(() =>
+      fireEvent.change(root.querySelector('select[name="bot_computer"]') as HTMLSelectElement, {
+        target: { value: "p1" },
+      }),
+    );
+    expect(confirm()?.checked).toBe(false);
+    expect(confirmButton().disabled).toBe(true);
+
+    // Replace opens the file picker; choosing a second file previews it fresh
+    // and never carries the first file's consent.
+    const pick = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => {});
+    click(root.querySelector('button[aria-label="Replace file"]'));
+    expect(pick).toHaveBeenCalled();
+    pick.mockRestore();
+    click(confirm());
+    const replacement = new File(
+      [JSON.stringify({ ...templateValue, name: "Second" })],
+      "second.neha-bot",
+      {
+        type: "application/vnd.neha.bot-template+json",
+      },
+    );
+    const input = root.querySelector<HTMLInputElement>('input[name="bot_template_file"]');
+    if (!input) throw new Error("no template file input");
+    flush(() => fireEvent.change(input, { target: { files: [replacement] } }));
+    await waitFor(() =>
+      expect(root.querySelector<HTMLInputElement>('input[name="bot_template_name"]')?.value).toBe(
+        "Second",
+      ),
+    );
+    expect(previewCalls).toEqual([first, second]);
+    expect(computerSelect().value).toBe("");
+    click(segmented("Blank"));
+    expect(computerSelect().value).toBe("p1");
+    click(segmented("From template"));
+    expect(computerSelect().value).toBe("");
+    expect(root.querySelector(".bot-import-review__origin")?.textContent).toContain(
+      "second.neha-bot",
+    );
+    expect(confirm()?.checked).toBe(false);
+    expect(confirmButton().disabled).toBe(true);
+    expect(root.textContent).not.toContain("Cart");
   });
 });

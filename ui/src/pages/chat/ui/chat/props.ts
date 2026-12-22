@@ -288,13 +288,7 @@ export interface ChatViewProps {
   // Opens the template review drawer for a `bot_template` Card, either a draft
   // in its Bot's Chat or an import prompt in the Primary Bot's Chat.
   onOpenTemplateCard?: (reference: BotTemplateCardReference, bot: string) => void;
-  // Downloads the active draft Card through `bot_template_export`; answers the
-  // failure the Card shows in place, or null when the download started.
-  onDownloadTemplateCard?: (
-    reference: BotTemplateCardReference,
-    bot: string,
-  ) => Promise<string | null>;
-  // A Share as template request the Chat could not auto-send: a light notice
+  // A request to prepare a copy the Chat could not auto-send: a light notice
   // above the composer, not a Message in the stream.
   templateShareHint?: string | null;
   onDismissTemplateShareHint?: () => void;

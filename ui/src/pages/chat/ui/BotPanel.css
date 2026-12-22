@@ -272,6 +272,75 @@
     background: var(--raised);
   }
 
+  /* The one Share entry sits under the Bot's name: a quiet pill that opens the
+     Share sheet, with a small badge once other people may use the Bot. */
+
+  .bot-settings__share {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    height: var(--h-ctl-md);
+    max-width: 100%;
+    padding: 0 var(--sp-4);
+    border: 1px solid var(--line);
+    border-radius: var(--r-pill);
+    background: var(--raised);
+    color: var(--ink);
+    font: inherit;
+    font-size: var(--text-md);
+    font-weight: 500;
+    line-height: 1;
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      border-color var(--dur-fast) var(--ease-soft);
+  }
+
+  .bot-settings__share .icon {
+    flex: none;
+    color: var(--ink-2);
+  }
+
+  .bot-settings__share:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .bot-settings__share:hover:not(:disabled) {
+    border-color: var(--line-strong);
+    background: var(--accent-wash);
+  }
+
+  .bot-settings__share:focus-visible:not(:disabled) {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+
+  .bot-settings__share-badge {
+    display: inline-flex;
+    align-items: center;
+    margin-left: var(--sp-1);
+    padding-left: var(--gap-cluster);
+    border-left: 1px solid var(--line);
+    color: var(--ink-3);
+  }
+
+  .bot-settings__share-badge--faces {
+    gap: var(--gap-detail);
+  }
+
+  .bot-settings__share-badge .bot-settings__share-face {
+    width: var(--sp-5);
+    height: var(--sp-5);
+    border-radius: 50%;
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
+  .bot-settings__share-more {
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
   /* The optional one-line description sits between the identity and the
    instructions. A Bot without one leaves only the label and field, so the
    page never grows a blank card for it. */
@@ -846,71 +915,6 @@
     overflow-x: auto;
   }
 
-  .bot-access__radios {
-    display: grid;
-    gap: 2px;
-  }
-
-  .bot-access__choice {
-    width: 100%;
-    gap: var(--sp-3);
-    padding: 4px 8px;
-    border-radius: var(--r-sm);
-    color: var(--ink);
-    font-size: var(--text-md);
-    transition: background-color var(--dur-fast) var(--ease-soft);
-  }
-
-  .bot-access__choice:hover:not(:has(input:disabled)) {
-    background: var(--ink-hover-soft);
-  }
-
-  .bot-access__label {
-    font-weight: 500;
-  }
-
-  /* The Named Users row opens the member picker. It carries the summary as a
-     quiet full-width control so the names read as the value of the scope. */
-
-  .bot-access__pick {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-    width: 100%;
-    min-height: var(--h-ctl-lg);
-    padding: 8px var(--sp-3);
-    border-radius: var(--r-md);
-    background: var(--sunken);
-    color: var(--ink);
-    font-size: var(--text-md);
-    text-align: left;
-    transition: background-color var(--dur-fast) var(--ease-soft);
-  }
-
-  .bot-access__pick:hover:not(:disabled) {
-    background: var(--accent-soft);
-  }
-
-  .bot-access__pick:disabled {
-    color: var(--ink-4);
-    cursor: not-allowed;
-  }
-
-  .bot-access__pick .icon {
-    flex: none;
-    color: var(--ink-3);
-  }
-
-  .bot-access__pick-text {
-    flex: 1;
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-
-  .bot-access__pick-chevron {
-    margin-left: auto;
-  }
-
   /* A shared reader sees the Members the record names, read-only: one row per
      account, with the identifier standing in for a name the Space no longer
      lists. */
@@ -958,98 +962,6 @@
   .bot-access__member-name {
     min-width: 0;
     overflow-wrap: anywhere;
-  }
-
-  .bot-access__error {
-    margin: 0;
-  }
-
-  .bot-access__saved {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--gap-detail);
-    margin: 0;
-    color: var(--success);
-    font-size: var(--text-sm);
-    line-height: 1.5;
-  }
-
-  .bot-access__saved .icon {
-    flex: none;
-  }
-
-  /* A divider sets the Bot's Group reply mode apart from who may use it; the
-     two write independently. */
-
-  .bot-settings--detail .bot-section--reply {
-    padding-top: var(--sp-5);
-    border-top: 1px solid var(--line);
-  }
-
-  /* The member picker: one search field over a scrollable list of Members,
-     each row a checkbox with the account's face and name. Its footer counts
-     the choice and keeps Done beside Cancel. */
-
-  .bot-picker__body {
-    display: grid;
-    gap: var(--sp-3);
-    align-content: start;
-  }
-
-  .bot-picker__list {
-    border-top: 1px solid var(--line);
-  }
-
-  .bot-picker__row.check {
-    width: 100%;
-    min-height: var(--h-ctl-lg);
-    padding: 8px 2px;
-    justify-content: space-between;
-    gap: var(--sp-3);
-  }
-
-  .bot-picker__row input {
-    order: 2;
-  }
-
-  .bot-picker__row + .bot-picker__row {
-    border-top: 1px solid var(--line);
-  }
-
-  .bot-picker__who {
-    display: flex;
-    flex: 1;
-    align-items: center;
-    gap: var(--sp-3);
-    min-width: 0;
-  }
-
-  .bot-picker__name {
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-
-  .bot-picker__empty {
-    margin: var(--sp-2) 0;
-  }
-
-  .bot-picker__foot {
-    align-items: center;
-    justify-content: space-between;
-  }
-
-  .bot-picker__count {
-    margin: 0;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .bot-picker__actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-2);
-    margin-left: auto;
   }
 
   .bot-library__group {
@@ -1342,6 +1254,9 @@
     }
     .bot-panel__head .page__actions .icon-btn {
       width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
+    }
+    .bot-settings__share {
       height: var(--h-ctl-lg);
     }
     .bot-settings__row--response > .segmented {

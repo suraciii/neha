@@ -9,6 +9,7 @@ import {
   computerCanControl,
   computerDisplayName,
   computerKind,
+  isCurrentComputer,
   localComputerCanControl,
   localComputerCanWatch,
   sshStatusText,
@@ -69,6 +70,18 @@ export function computerSharing(sharing: ComputerSharing): string {
 // Computer Grant target.
 export function computerIsOwnMachine(computer: Computer | null | undefined): boolean {
   return computer?.kind === "local" || computer?.kind === "ssh";
+}
+
+// The blank form, file import and Chat card all offer the same alternatives
+// to the default Home. A disconnected machine stays visible but unavailable.
+export function newBotComputers(computers: readonly Computer[]): Computer[] {
+  return computers.filter(
+    (known) => !known.space && computerIsOwnMachine(known) && isCurrentComputer(known),
+  );
+}
+
+export function newBotComputerAvailable(machines: readonly Computer[], selected: string): boolean {
+  return selected === "" || machines.some((known) => known.id === selected && known.online);
 }
 
 // The new Bot picker adds the SSH endpoint and access to the same name used
