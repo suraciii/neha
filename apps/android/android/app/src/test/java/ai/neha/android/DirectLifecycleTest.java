@@ -241,4 +241,3 @@ public final class DirectLifecycleTest {
         assertEquals(list("start " + HOME, "timer 20000", "cancel", "start " + HOME), host.events);
     }
 }
-

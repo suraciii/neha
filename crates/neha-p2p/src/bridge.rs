@@ -337,7 +337,9 @@ pub fn check_and_rewrite_request_head(
     let mut origin_seen = false;
     let mut gate_cookie_matches = false;
     let mut connection: Option<String> = None;
-    let mut upgrade_seen = false;
+    let mut upgrade: Option<String> = None;
+    let mut websocket_key = false;
+    let mut websocket_version = false;
     for line in lines {
         if line.is_empty() || line.contains(['\r', '\n', '\0']) {
             return Err(BridgeReject::MalformedHeader);
@@ -396,7 +398,14 @@ pub fn check_and_rewrite_request_head(
                 }
                 continue;
             }
-            "upgrade" => upgrade_seen = true,
+            "upgrade" => {
+                if upgrade.replace(value.to_string()).is_some() {
+                    return Err(BridgeReject::MalformedHeader);
+                }
+                continue;
+            }
+            "sec-websocket-key" => websocket_key = !value.is_empty(),
+            "sec-websocket-version" => websocket_version = value.trim() == "13",
             _ => {}
         }
         headers.push((name, value.to_string()));
@@ -407,14 +416,27 @@ pub fn check_and_rewrite_request_head(
     if !gate_cookie_matches {
         return Err(BridgeReject::InvalidGateCookie);
     }
-    let connection_upgrade = connection.as_deref().is_some_and(|value| {
-        value
-            .split(',')
-            .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
-    });
-    if upgrade_seen || connection_upgrade {
+    // Only a real WebSocket handshake may become a bidirectional tunnel.
+    // Anything else must close after this one gated request: a raw tunnel
+    // would forward later requests without Host/Origin rewriting or gate
+    // stripping.
+    let websocket_upgrade = method == "GET"
+        && connection.as_deref().is_some_and(|value| {
+            value
+                .split(',')
+                .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
+        })
+        && upgrade
+            .as_deref()
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("websocket"))
+        && websocket_key
+        && websocket_version;
+    if websocket_upgrade {
         if let Some(connection) = connection {
             headers.push(("connection".to_owned(), connection));
+        }
+        if let Some(upgrade) = upgrade {
+            headers.push(("upgrade".to_owned(), upgrade));
         }
     } else {
         // A reused local connection would send its next request through the
@@ -1140,7 +1162,7 @@ mod tests {
     fn websocket_upgrade_keeps_its_upgrade_connection() {
         let gate = gate();
         let head = request(&format!(
-            "Host: {}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nCookie: {BRIDGE_GATE_COOKIE}={SECRET}\r\n",
+            "Host: {}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nCookie: {BRIDGE_GATE_COOKIE}={SECRET}\r\n",
             gate.expected_host
         ));
         let rewritten = check_and_rewrite_request_head(&head, &gate).unwrap();
@@ -1148,5 +1170,26 @@ mod tests {
         assert!(text.contains("connection: Upgrade\r\n"), "{text}");
         assert!(text.contains("upgrade: websocket\r\n"), "{text}");
         assert!(!text.contains("connection: close"), "{text}");
+    }
+
+    #[test]
+    fn an_incomplete_upgrade_is_treated_as_one_closed_request() {
+        let gate = gate();
+        for extra in [
+            "Connection: Upgrade",
+            "Upgrade: websocket",
+            "Connection: Upgrade\r\nUpgrade: h2c\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13",
+            "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13",
+            "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 8",
+        ] {
+            let head = request(&format!(
+                "Host: {}\r\n{extra}\r\nCookie: {BRIDGE_GATE_COOKIE}={SECRET}\r\n",
+                gate.expected_host
+            ));
+            let rewritten = check_and_rewrite_request_head(&head, &gate).unwrap();
+            let text = String::from_utf8(rewritten).unwrap();
+            assert!(text.contains("connection: close\r\n"), "{extra}: {text}");
+            assert!(!text.contains("upgrade:"), "{extra}: {text}");
+        }
     }
 }
