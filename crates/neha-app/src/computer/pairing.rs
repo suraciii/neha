@@ -1119,14 +1119,14 @@ fn read_pairing_input(source: TokenInput) -> Result<String> {
                 .read_line(&mut line)
                 .context("cannot read the pairing token or connect code from standard input")?;
             if read == 0 {
-                bail!("no pairing token or connect code was provided on standard input");
+                bail!("no pairing token was provided on standard input (or a connect code)");
             }
             line
         }
     };
     let raw = raw.trim();
     if raw.is_empty() {
-        bail!("no pairing token or connect code was provided");
+        bail!("the pairing token is empty (or a connect code was not provided)");
     }
 
     Ok(raw.to_owned())
