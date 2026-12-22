@@ -111,11 +111,14 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function harness(overrides: Partial<BotPageCommands> = {}) {
+function harness(
+  overrides: Partial<BotPageCommands> = {},
+  options: { refreshBots?: () => Promise<boolean> } = {},
+) {
   const state = emptyChatState();
   const settings: { managing?: boolean; manageError?: unknown } = {};
   const shell: { models?: Model[] } = {};
-  const refreshBots = vi.fn(async () => true);
+  const refreshBots = vi.fn(options.refreshBots ?? (async () => true));
   const commands: BotPageCommands = {
     read: vi.fn(async (id: string) => read(id)),
     readMemories: vi.fn(async () => memories(0)),
@@ -381,18 +384,148 @@ describe("Bot page reads and writes", () => {
   });
 
   it("keeps a sharing answer's Models out of the shell catalog", async () => {
+    const access: BotAccess = { kind: "everyone" };
     const next = read("b1", 0, [{ ...model, id: "m2" }]);
+    next.page.pageBot = { ...next.page.pageBot, access };
     const commands = {
       read: vi.fn().mockResolvedValueOnce(read("b1")).mockResolvedValueOnce(next),
     };
-    const { page, shell, refreshBots } = harness(commands);
+    const { page, state, settings, shell, refreshBots } = harness(commands);
+    await page.selectPageBot(bot);
+
+    await expect(page.updateBotAccess(access)).resolves.toBe(true);
+
+    expect(state.pageBot?.access).toEqual(access);
+    expect(settings).toEqual({ manageError: null, managing: false });
+    expect(shell.models?.map((known) => known.id)).toEqual(["m1"]);
+    expect(refreshBots).toHaveBeenCalledOnce();
+  });
+
+  it("reports an accepted access write when an event refresh overtakes its read", async () => {
+    const written = deferred<unknown>();
+    const ownRead = deferred<BotPageRead>();
+    const eventRead = deferred<BotPageRead>();
+    const commands = {
+      read: vi
+        .fn()
+        .mockResolvedValueOnce(read("b1"))
+        .mockReturnValueOnce(ownRead.promise)
+        .mockReturnValueOnce(eventRead.promise),
+      write: vi.fn(() => written.promise),
+    };
+    const { page, state, settings, shell, refreshBots } = harness(commands);
+    await page.selectPageBot(bot);
+    const access: BotAccess = { kind: "named", users: ["u2"] };
+
+    const saving = page.updateBotAccess(access);
+    written.resolve({});
+    await Promise.resolve();
+    expect(commands.read).toHaveBeenCalledTimes(2);
+
+    // An event's read starts after the save's own read and owns the page.
+    const refreshing = page.reloadPageBot("b1");
+    const event = read("b1", 2);
+    event.page.pageBot = { ...event.page.pageBot, access, name: "Event name" };
+    eventRead.resolve(event);
+    await refreshing;
+
+    const stale = read("b1", 1, [{ ...model, id: "m2" }]);
+    stale.page.pageBot = { ...stale.page.pageBot, access, name: "Stale name" };
+    ownRead.resolve(stale);
+
+    await expect(saving).resolves.toBe(true);
+    expect(state.pageBot?.name).toBe("Event name");
+    expect(state.pageBot?.access).toEqual(access);
+    expect(shell.models?.map((known) => known.id)).toEqual(["m1"]);
+    expect(settings).toEqual({ manageError: null, managing: false });
+    expect(refreshBots).toHaveBeenCalledOnce();
+  });
+
+  it("reports an accepted access write when its post-write read fails", async () => {
+    const failure = new Error("the Bot page could not be read");
+    const commands = {
+      read: vi.fn().mockResolvedValueOnce(read("b1")).mockRejectedValueOnce(failure),
+    };
+    const { page, state, settings, refreshBots } = harness(commands);
     await page.selectPageBot(bot);
     const access: BotAccess = { kind: "everyone" };
 
     await expect(page.updateBotAccess(access)).resolves.toBe(true);
 
-    expect(shell.models?.map((known) => known.id)).toEqual(["m1"]);
+    // The failed read keeps the page on what it showed and says why the range
+    // may still look old; the accepted write is not a refusal.
+    expect(state.pageBot?.access).toEqual({ kind: "owner_only" });
+    expect(settings).toEqual({ manageError: failure, managing: false });
     expect(refreshBots).toHaveBeenCalledOnce();
+  });
+
+  it("reports an accepted access write when refreshing the roster fails", async () => {
+    const failure = new Error("the roster could not be read");
+    const access: BotAccess = { kind: "everyone" };
+    const next = read("b1");
+    next.page.pageBot = { ...next.page.pageBot, access };
+    const commands = {
+      read: vi.fn().mockResolvedValueOnce(read("b1")).mockResolvedValueOnce(next),
+    };
+    const { page, state, settings, refreshBots } = harness(commands, {
+      refreshBots: async () => {
+        throw failure;
+      },
+    });
+    await page.selectPageBot(bot);
+
+    await expect(page.updateBotAccess(access)).resolves.toBe(true);
+
+    // The accepted save still updates the page; only the roster read's note
+    // remains for the owner.
+    expect(state.pageBot?.access).toEqual(access);
+    expect(settings).toEqual({ manageError: failure, managing: false });
+    expect(refreshBots).toHaveBeenCalledOnce();
+  });
+
+  it("leaves the next Bot's busy state alone when an access write's old read lands", async () => {
+    const written = deferred<unknown>();
+    const oldRead = deferred<BotPageRead>();
+    const opening = deferred<BotPageRead>();
+    const commands = {
+      read: vi
+        .fn()
+        .mockResolvedValueOnce(read("b1"))
+        .mockReturnValueOnce(oldRead.promise)
+        .mockReturnValueOnce(opening.promise),
+      write: vi.fn(() => written.promise),
+    };
+    const { page, state, settings, refreshBots } = harness(commands);
+    await page.selectPageBot(bot);
+
+    const saving = page.updateBotAccess({ kind: "everyone" });
+    written.resolve({});
+    await Promise.resolve();
+    expect(commands.read).toHaveBeenCalledTimes(2);
+
+    const next = page.selectPageBot({ ...bot, id: "b2" });
+    await Promise.resolve();
+    expect(settings.managing).toBe(true);
+    const stale = read("b1", 2);
+    stale.page.pageBot = {
+      ...stale.page.pageBot,
+      access: { kind: "everyone" },
+      name: "Stale name",
+    };
+    oldRead.resolve(stale);
+    await expect(saving).resolves.toBe(true);
+
+    // The old answer belongs to the page the User left; the new Bot keeps its
+    // own busy state until its opening read lands.
+    expect(page.pageBotId()).toBe("b2");
+    expect(state.pageBot).toBeNull();
+    expect(settings.managing).toBe(true);
+    expect(refreshBots).not.toHaveBeenCalled();
+
+    opening.resolve(read("b2"));
+    await next;
+    expect(state.pageBot?.id).toBe("b2");
+    expect(settings.managing).toBe(false);
   });
 
   it("keeps the current snapshot and reports a refused write", async () => {

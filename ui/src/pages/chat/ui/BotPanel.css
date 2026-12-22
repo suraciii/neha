@@ -812,6 +812,20 @@
     margin: 0;
   }
 
+  .bot-access__saved {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gap-detail);
+    margin: 0;
+    color: var(--success);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
+  .bot-access__saved .icon {
+    flex: none;
+  }
+
   /* A divider sets the Bot's Group reply mode apart from who may use it; the
      two write independently. */
 

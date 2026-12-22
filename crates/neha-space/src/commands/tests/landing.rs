@@ -451,3 +451,208 @@ async fn landing_board_grant_rechecks_archived_and_existing_roles_under_locks() 
         assert_eq!(grants, 1, "the retry records one Grant");
     }
 }
+
+#[tokio::test]
+async fn landing_group_posts_to_everyone_readers_without_an_explicit_member() {
+    let space = TestSpace::open().await;
+    let (inviter, invitee, _) = delegated_people(&space).await;
+    let everyone = |group| {
+        EventDraft::new(
+            EventKind::GroupGrantSet,
+            Author::User(inviter),
+            json!({
+                "group": group,
+                "principal": {"kind": "everyone"},
+                "role": "read",
+            }),
+        )
+    };
+
+    // A public Group grants Everyone Read; a User invited without an explicit
+    // membership record receives the minimal Post through landing.
+    let public = seed_group(&space, inviter, "Public Readers", &[]).await;
+    space
+        .record(Id::new(), "public-read", vec![everyone(public)], json!({}))
+        .await;
+    let invitation = Id::new();
+    apply_invitation_landing(
+        &space.plane,
+        invitation,
+        "subject-inviter",
+        "subject-invitee",
+        "group",
+        public,
+    )
+    .await
+    .unwrap();
+    {
+        let state = space.plane.state.read().unwrap();
+        let member = state
+            .groups
+            .get(&public)
+            .unwrap()
+            .members
+            .iter()
+            .find(|member| member.member == neha::record::GroupMemberRef::User { id: invitee })
+            .expect("landing records the invitee as an explicit Post member");
+        assert_eq!(member.role, GroupRole::Post);
+        assert_eq!(
+            member.added_by,
+            Some(inviter),
+            "the inviting manager is the adder"
+        );
+        assert_eq!(state.group_role(public, invitee), Some(GroupRole::Post));
+    }
+    // The same invitation replays, and a fresh invitation skips the now
+    // explicit Post member: neither duplicates nor downgrades the record.
+    apply_invitation_landing(
+        &space.plane,
+        invitation,
+        "subject-inviter",
+        "subject-invitee",
+        "group",
+        public,
+    )
+    .await
+    .unwrap();
+    apply_invitation_landing(
+        &space.plane,
+        Id::new(),
+        "subject-inviter",
+        "subject-invitee",
+        "group",
+        public,
+    )
+    .await
+    .unwrap();
+    {
+        let state = space.plane.state.read().unwrap();
+        let grants = state
+            .groups
+            .get(&public)
+            .unwrap()
+            .members
+            .iter()
+            .filter(|member| member.member == neha::record::GroupMemberRef::User { id: invitee })
+            .count();
+        assert_eq!(grants, 1, "repeated landings record one Post membership");
+        assert_eq!(state.group_role(public, invitee), Some(GroupRole::Post));
+    }
+
+    // An explicit Read membership is the record's answer and is not widened by
+    // an invitation, even in a public Group.
+    let explicit_reader =
+        seed_group(&space, inviter, "Explicit Readers", &[(invitee, "read")]).await;
+    space
+        .record(
+            Id::new(),
+            "public-explicit-read",
+            vec![everyone(explicit_reader)],
+            json!({}),
+        )
+        .await;
+    apply_invitation_landing(
+        &space.plane,
+        Id::new(),
+        "subject-inviter",
+        "subject-invitee",
+        "group",
+        explicit_reader,
+    )
+    .await
+    .unwrap();
+    {
+        let state = space.plane.state.read().unwrap();
+        let grants = state
+            .groups
+            .get(&explicit_reader)
+            .unwrap()
+            .members
+            .iter()
+            .filter(|member| member.member == neha::record::GroupMemberRef::User { id: invitee })
+            .count();
+        assert_eq!(
+            state.group_role(explicit_reader, invitee),
+            Some(GroupRole::Read)
+        );
+        assert_eq!(grants, 1, "the explicit Read membership is left untouched");
+    }
+
+    // An explicit Manage membership is also the record's answer and is never
+    // downgraded to Post by landing.
+    let explicit_manager = seed_group(&space, inviter, "Managers", &[(invitee, "manage")]).await;
+    apply_invitation_landing(
+        &space.plane,
+        Id::new(),
+        "subject-inviter",
+        "subject-invitee",
+        "group",
+        explicit_manager,
+    )
+    .await
+    .unwrap();
+    {
+        let state = space.plane.state.read().unwrap();
+        assert_eq!(
+            state.group_role(explicit_manager, invitee),
+            Some(GroupRole::Manage)
+        );
+        let grants = state
+            .groups
+            .get(&explicit_manager)
+            .unwrap()
+            .members
+            .iter()
+            .filter(|member| member.member == neha::record::GroupMemberRef::User { id: invitee })
+            .count();
+        assert_eq!(
+            grants, 1,
+            "the explicit Manage membership is left untouched"
+        );
+    }
+
+    // Everyone Post already reaches Post through Everyone, so landing records
+    // no additional explicit membership.
+    let posting = seed_group(&space, inviter, "Already Posting", &[]).await;
+    space
+        .record(
+            Id::new(),
+            "everyone-post",
+            vec![EventDraft::new(
+                EventKind::GroupGrantSet,
+                Author::User(inviter),
+                json!({
+                    "group": posting,
+                    "principal": {"kind": "everyone"},
+                    "role": "post",
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    apply_invitation_landing(
+        &space.plane,
+        Id::new(),
+        "subject-inviter",
+        "subject-invitee",
+        "group",
+        posting,
+    )
+    .await
+    .unwrap();
+    {
+        let state = space.plane.state.read().unwrap();
+        assert_eq!(state.group_role(posting, invitee), Some(GroupRole::Post));
+        let explicit = state
+            .groups
+            .get(&posting)
+            .unwrap()
+            .members
+            .iter()
+            .any(|member| member.member == neha::record::GroupMemberRef::User { id: invitee });
+        assert!(
+            !explicit,
+            "Everyone Post lands without an explicit member record"
+        );
+    }
+}

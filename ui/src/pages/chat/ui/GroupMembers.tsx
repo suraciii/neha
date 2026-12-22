@@ -322,7 +322,13 @@ export default function GroupMembers(props: GroupMembersProps) {
     setError(null);
     const refused = await props.onChangeGrant(principal, role);
     setBusy(false);
-    if (refused) setError(refused);
+    if (refused) {
+      setError(refused);
+      return refused;
+    }
+    // A role change refreshes the row; removal leaves focus to InlineConfirm's
+    // fallback so the keyboard follows the row that remains.
+    if (role !== null) refocusRow(grantKey(principal));
     return refused;
   }
 
@@ -335,7 +341,11 @@ export default function GroupMembers(props: GroupMembersProps) {
     setError(null);
     const refused = await props.onChangeSubscription(bot, value);
     setBusy(false);
-    if (refused) setError(refused);
+    if (refused) {
+      setError(refused);
+      return refused;
+    }
+    refocusRow(`bot:${bot}`);
     return refused;
   }
 
@@ -369,6 +379,21 @@ export default function GroupMembers(props: GroupMembersProps) {
       }
     }
     return dialog?.querySelector<HTMLElement>(".dialog__close") ?? null;
+  }
+
+  function grantKey(principal: GroupPrincipal): string {
+    return principal.kind === "everyone" ? "everyone" : `${principal.kind}:${principal.id}`;
+  }
+
+  // A successful role or subscription change rebuilds the row from the
+  // refreshed Group, so put the keyboard back on the row's own control.
+  function refocusRow(key: string): void {
+    const focus = () => {
+      const target = focusAfterRevoke(key);
+      if (target?.isConnected) target.focus({ preventScroll: true });
+    };
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(focus);
+    else setTimeout(focus, 0);
   }
 
   async function revokeUserRow(member: Group["members"][number], key: string): Promise<void> {

@@ -142,6 +142,14 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+// Lets the sheet's one deferred focus return run before a focus assertion.
+function nextFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => resolve());
+    else setTimeout(resolve, 0);
+  });
+}
+
 const grace: User = { id: "u2", display_name: "Grace" } as User;
 const linus: User = { id: "u3", display_name: "Linus" } as User;
 
@@ -642,6 +650,51 @@ describe("BoardSettingsSheet", () => {
         t("boards.grants.roleFor", { name: "Linus" }),
       ),
     );
+    view.unmount();
+  });
+
+  it("returns focus to the refreshed role trigger after a successful role change", async () => {
+    const { command, onRefresh, setBoard, view } = renderLiveSheet(
+      boardOf({ members: [{ member: { kind: "user", id: "u2" }, role: "read" }] }),
+      { users: [grace] },
+    );
+    onRefresh.mockImplementation(async () => {
+      setBoard((known) => ({
+        ...known,
+        members: [{ member: { kind: "user", id: "u2" }, role: "manage" }],
+      }));
+    });
+    command.mockImplementation(async () => ({}));
+    const before = within(document.body).getByRole<HTMLButtonElement>("button", {
+      name: t("boards.grants.roleFor", { name: "Grace" }),
+    });
+    expect(before.textContent).toContain(t("group.role.read"));
+    before.focus();
+    flush(() => fireEvent.click(before));
+    const manage = await waitFor(() =>
+      within(document.body).getByRole("menuitem", {
+        name: new RegExp(`^${t("group.role.manage")}`),
+      }),
+    );
+    flush(() => fireEvent.click(manage));
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("board_grant_set", {
+        board: "board1",
+        principal: { kind: "user", id: "u2" },
+        role: "manage",
+      }),
+    );
+    await waitFor(() => expect(onRefresh).toHaveBeenCalled());
+    let after: HTMLButtonElement | undefined;
+    await waitFor(() => {
+      after = within(document.body).getByRole<HTMLButtonElement>("button", {
+        name: t("boards.grants.roleFor", { name: "Grace" }),
+      });
+      expect(after).not.toBe(before);
+      expect(after.textContent).toContain(t("group.role.manage"));
+    });
+    await waitFor(() => expect(document.activeElement).toBe(after));
+    expect(before.isConnected).toBe(false);
     view.unmount();
   });
 
@@ -1257,5 +1310,80 @@ describe("BoardSettingsSheet", () => {
     expect(trigger.isConnected).toBe(true);
     await waitFor(() => expect(trigger.disabled).toBe(false));
     expect(command).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the keyboard where it moved on a refused role write and returns it to Everyone after success", async () => {
+    const refused = deferred<unknown>();
+    const everyoneWrite = deferred<unknown>();
+    const { command, onRefresh, setBoard, view } = renderLiveSheet(
+      boardOf({
+        everyone: "read",
+        members: [{ member: { kind: "user", id: "u2" }, role: "read" }],
+      }),
+      { users: [grace] },
+    );
+    onRefresh.mockImplementation(async () => {
+      setBoard((known) => ({ ...known, everyone: "post" }));
+    });
+    command.mockImplementation(async (name: string) => {
+      if (name === "board_grant_set") return refused.promise;
+      return {};
+    });
+    const trigger = within(document.body).getByRole<HTMLButtonElement>("button", {
+      name: t("boards.grants.roleFor", { name: "Grace" }),
+    });
+    trigger.focus();
+    flush(() => fireEvent.click(trigger));
+    const manage = await waitFor(() =>
+      within(document.body).getByRole("menuitem", {
+        name: new RegExp(`^${t("group.role.manage")}`),
+      }),
+    );
+    flush(() => fireEvent.click(manage));
+    await waitFor(() => expect(trigger.disabled).toBe(true));
+    const settingsTab = within(document.body).getByRole<HTMLButtonElement>("tab", {
+      name: t("boards.settings.tabSettings"),
+    });
+    settingsTab.focus();
+    expect(document.activeElement).toBe(settingsTab);
+    refused.reject(new ProtocolError("forbidden", "only a Board manager may change the Board"));
+    await waitFor(() =>
+      expect(document.querySelector(".board-settings [role=alert]")?.textContent).toContain(
+        t("boards.error.forbidden"),
+      ),
+    );
+    await waitFor(() => expect(trigger.disabled).toBe(false));
+    await nextFrame();
+    expect(document.activeElement).toBe(settingsTab);
+    expect(trigger.textContent).toContain(t("group.role.read"));
+    expect(onRefresh).not.toHaveBeenCalled();
+
+    // A successful Everyone change returns the keyboard to its select even
+    // when the reader moved on while the write was in flight.
+    const everyone = within(document.body).getByRole<HTMLSelectElement>("combobox", {
+      name: t("boards.grants.roleFor", { name: t("boards.grants.everyone") }),
+    });
+    command.mockImplementation(async (name: string) => {
+      if (name === "board_grant_set") return everyoneWrite.promise;
+      return {};
+    });
+    everyone.focus();
+    flush(() => fireEvent.change(everyone, { target: { value: "post" } }));
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("board_grant_set", {
+        board: "board1",
+        principal: { kind: "everyone" },
+        role: "post",
+      }),
+    );
+    await waitFor(() => expect(everyone.disabled).toBe(true));
+    settingsTab.focus();
+    expect(document.activeElement).toBe(settingsTab);
+    everyoneWrite.resolve({});
+    await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(document.activeElement).toBe(everyone));
+    expect(everyone.value).toBe("post");
+    expect(everyone.disabled).toBe(false);
+    view.unmount();
   });
 });

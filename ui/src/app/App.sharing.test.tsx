@@ -296,7 +296,10 @@ describe("who may use a Bot", () => {
     await waitFor(() =>
       expect(space.sharings).toEqual([{ bot: "b1", access: { kind: "everyone" } }]),
     );
-    await waitFor(() => expect(button(view, "Save access").textContent).toBe("Save access"));
+    await waitFor(() => expect(saveAccessButton(view).textContent).toBe("Saved"));
+    expect(element(view, "[data-bot-access-saved]").textContent).toBe(
+      "Saved. Everyone in the Space can now use this Bot.",
+    );
 
     // Named Users: the row opens the picker, and only Done writes the draft.
     flush(() => fireEvent.click(accessRadio("named")));
@@ -481,7 +484,10 @@ describe("who may use a Bot", () => {
     await waitFor(() =>
       expect(element(view, "[data-bot-access-pick]").textContent).toContain("Grace"),
     );
-    await waitFor(() => expect(saveAccessButton(view).textContent).toBe("Save access"));
+    await waitFor(() => expect(saveAccessButton(view).textContent).toBe("Saved"));
+    expect(element(view, "[data-bot-access-saved]").textContent).toBe(
+      "Saved. Grace can now use this Bot.",
+    );
     expect(saveAccessButton(view).disabled).toBe(true);
   });
 

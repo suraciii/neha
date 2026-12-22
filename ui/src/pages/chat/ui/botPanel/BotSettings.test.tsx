@@ -197,7 +197,20 @@ function pickMembers(view: View, ids: string[]): void {
 // One panel whose bot and User list the test can change, with writes that only
 // move the server-held Bot once they succeed. It models the shell around the
 // panel, never the command surface.
-function renderLive(options: { bot?: Bot; users?: User[]; models?: Model[] } = {}) {
+function renderLive(
+  options: {
+    bot?: Bot;
+    users?: User[];
+    models?: Model[];
+    // Whether the accepted write also refreshes the Bot the panel holds, as
+    // the page read that follows a save does. A test leaves it false to see
+    // the write land before that read answers.
+    syncAccess?: boolean;
+    // How many saves wait for the test to release them, so a read from
+    // elsewhere can land while the write is still on its way.
+    holdAccess?: number;
+  } = {},
+) {
   const [bot, setBot] = createSignal<Bot>(options.bot ?? { ...space.bot });
   const [users, setUsers] = createSignal<User[]>(
     options.users ?? spaceUsers(member("u2", "Grace"), member("u3", "Linus")),
@@ -206,10 +219,16 @@ function renderLive(options: { bot?: Bot; users?: User[]; models?: Model[] } = {
   const responses: ResponseMode[] = [];
   let refuseAccess = false;
   let refuseResponse = false;
+  const accessGates: (() => void)[] = [];
+  let heldAccess = options.holdAccess ?? 0;
   const onAccess = vi.fn(async (access: BotAccess) => {
     accesses.push(access);
     if (refuseAccess) return false;
-    setBot((known) => ({ ...known, access }));
+    if (heldAccess > 0) {
+      heldAccess -= 1;
+      await new Promise<void>((resolve) => accessGates.push(resolve));
+    }
+    if (options.syncAccess !== false) setBot((known) => ({ ...known, access }));
     return true;
   });
   const onResponseMode = vi.fn(async (mode: ResponseMode) => {
@@ -241,6 +260,9 @@ function renderLive(options: { bot?: Bot; users?: User[]; models?: Model[] } = {
     },
     refuseResponse: (value: boolean) => {
       refuseResponse = value;
+    },
+    releaseAccess: () => {
+      accessGates.shift()?.();
     },
   };
 }
@@ -1041,6 +1063,7 @@ describe("sharing a Bot with Named Users", () => {
     expect(live.view.container.querySelector("[data-bot-access-error]")?.textContent).toBe(
       t("bot.access.save.error", { access: t("bot.access.ownerOnly") }),
     );
+    expect(live.view.container.querySelector("[data-bot-access-saved]")).toBeNull();
     expect(live.bot().access).toEqual({ kind: "owner_only" });
     expect(live.view.container.querySelector("[data-bot-access-pick]")?.textContent).toContain(
       "Grace",
@@ -1255,6 +1278,201 @@ describe("sharing a Bot with Named Users", () => {
     flush(() => fireEvent.click(accessRadio(live.view, "everyone")));
     await waitFor(() => expect(saveAccessButton(live.view).disabled).toBe(false));
     expect(live.view.container.querySelector("[data-shared-memory-note]")).toBeNull();
+  });
+
+  it("states the saved scope for every range and lets a new range be saved", async () => {
+    const live = renderLive({ users: spaceUsers(member("u2", "Grace"), member("u3", "Linus")) });
+    const savedStatus = () => live.view.container.querySelector("[data-bot-access-saved]");
+    const save = async () => {
+      await waitFor(() => expect(saveAccessButton(live.view).disabled).toBe(false));
+      flush(() => fireEvent.click(saveAccessButton(live.view)));
+    };
+
+    flush(() => fireEvent.click(accessRadio(live.view, "everyone")));
+    await save();
+    await waitFor(() => expect(live.bot().access).toEqual({ kind: "everyone" }));
+    await waitFor(() => expect(savedStatus()?.textContent).toBe(t("bot.access.saved.everyone")));
+    expect(savedStatus()?.getAttribute("role")).toBe("status");
+    expect(live.view.container.querySelector("[data-bot-access-error]")).toBeNull();
+    expect(saveAccessButton(live.view).textContent).toBe(t("bot.access.saved"));
+    expect(saveAccessButton(live.view).disabled).toBe(true);
+    expect(saveAccessButton(live.view).querySelector(".icon")).toBeTruthy();
+
+    // Changing the draft hides the success, makes the new range saveable, and
+    // the next accepted range has its own words.
+    flush(() => fireEvent.click(accessRadio(live.view, "owner_only")));
+    await waitFor(() => expect(savedStatus()).toBeNull());
+    await waitFor(() => expect(saveAccessButton(live.view).disabled).toBe(false));
+    expect(saveAccessButton(live.view).textContent).toBe(t("bot.access.save"));
+    await save();
+    await waitFor(() => expect(live.bot().access).toEqual({ kind: "owner_only" }));
+    await waitFor(() => expect(savedStatus()?.textContent).toBe(t("bot.access.saved.ownerOnly")));
+    expect(saveAccessButton(live.view).disabled).toBe(true);
+
+    flush(() => fireEvent.click(accessRadio(live.view, "named")));
+    pickMembers(live.view, ["u2"]);
+    await waitFor(() => expect(document.querySelector(".bot-picker")).toBeNull());
+    await save();
+    await waitFor(() => expect(live.bot().access).toEqual({ kind: "named", users: ["u2"] }));
+    await waitFor(() =>
+      expect(savedStatus()?.textContent).toBe(t("bot.access.saved.named", { names: "Grace" })),
+    );
+    expect(saveAccessButton(live.view).textContent).toBe(t("bot.access.saved"));
+    expect(saveAccessButton(live.view).disabled).toBe(true);
+  });
+
+  it("shows the saved range when the write lands before the page read catches up", async () => {
+    const live = renderLive({
+      users: spaceUsers(member("u2", "Grace")),
+      syncAccess: false,
+    });
+    flush(() => fireEvent.click(accessRadio(live.view, "everyone")));
+    await waitFor(() => expect(saveAccessButton(live.view).disabled).toBe(false));
+    flush(() => fireEvent.click(saveAccessButton(live.view)));
+    await waitFor(() => expect(live.accesses).toEqual([{ kind: "everyone" }]));
+
+    // The accepted write is the save result; the Bot the panel holds has not
+    // been read back yet.
+    await waitFor(() =>
+      expect(live.view.container.querySelector("[data-bot-access-saved]")?.textContent).toBe(
+        t("bot.access.saved.everyone"),
+      ),
+    );
+    expect(live.bot().access).toEqual({ kind: "owner_only" });
+    expect(live.view.container.querySelector("[data-bot-access-error]")).toBeNull();
+    expect(saveAccessButton(live.view).textContent).toBe(t("bot.access.saved"));
+    expect(saveAccessButton(live.view).disabled).toBe(true);
+
+    // The read that follows (an event refresh here) lands with the accepted
+    // range: the draft stays and the status is still right.
+    live.setBot((known) => ({ ...known, access: { kind: "everyone" } }));
+    await waitFor(() => {
+      expect(live.view.container.querySelector("[data-bot-access-error]")).toBeNull();
+      expect(live.view.container.querySelector("[data-bot-access-saved]")?.textContent).toBe(
+        t("bot.access.saved.everyone"),
+      );
+      expect(saveAccessButton(live.view).textContent).toBe(t("bot.access.saved"));
+      expect(saveAccessButton(live.view).disabled).toBe(true);
+    });
+  });
+
+  it("does not claim a saved range the Space moved to while the save was on its way", async () => {
+    const live = renderLive({
+      users: spaceUsers(member("u2", "Grace")),
+      holdAccess: 1,
+      syncAccess: false,
+    });
+    flush(() => fireEvent.click(accessRadio(live.view, "everyone")));
+    await waitFor(() => expect(saveAccessButton(live.view).disabled).toBe(false));
+    flush(() => fireEvent.click(saveAccessButton(live.view)));
+    await waitFor(() => expect(live.accesses).toEqual([{ kind: "everyone" }]));
+
+    // Another client moves the Space to a named range before the save's write
+    // is acknowledged, and the page read lands while the save is pending.
+    live.setBot((known) => ({ ...known, access: { kind: "named", users: ["u2"] } }));
+    await waitFor(() => expect(accessRadio(live.view, "everyone").checked).toBe(true));
+    live.releaseAccess();
+
+    await waitFor(() => expect(saveAccessButton(live.view).textContent).toBe(t("bot.access.save")));
+    expect(live.view.container.querySelector("[data-bot-access-saved]")).toBeNull();
+    expect(live.view.container.querySelector("[data-bot-access-error]")).toBeNull();
+    await waitFor(() => expect(saveAccessButton(live.view).disabled).toBe(false));
+
+    // The accepted range can be saved again over the range the Space holds.
+    flush(() => fireEvent.click(saveAccessButton(live.view)));
+    await waitFor(() =>
+      expect(live.accesses).toEqual([{ kind: "everyone" }, { kind: "everyone" }]),
+    );
+    await waitFor(() =>
+      expect(live.view.container.querySelector("[data-bot-access-saved]")?.textContent).toBe(
+        t("bot.access.saved.everyone"),
+      ),
+    );
+  });
+
+  it("clears a saved range when a fresh read shows the Space kept the old one", async () => {
+    const live = renderLive({
+      users: spaceUsers(member("u2", "Grace")),
+      syncAccess: false,
+    });
+    flush(() => fireEvent.click(accessRadio(live.view, "everyone")));
+    await waitFor(() => expect(saveAccessButton(live.view).disabled).toBe(false));
+    flush(() => fireEvent.click(saveAccessButton(live.view)));
+    await waitFor(() => expect(live.accesses).toEqual([{ kind: "everyone" }]));
+    await waitFor(() =>
+      expect(live.view.container.querySelector("[data-bot-access-saved]")?.textContent).toBe(
+        t("bot.access.saved.everyone"),
+      ),
+    );
+    expect(live.bot().access).toEqual({ kind: "owner_only" });
+
+    // The write's own read failed; a fresh page read then reports the range
+    // the Space held before the save.
+    live.setBot((known) => ({ ...known, name: "Fresh name" }));
+    await waitFor(() => expect(accessRadio(live.view, "owner_only").checked).toBe(true));
+    expect(live.view.container.querySelector("[data-bot-access-saved]")).toBeNull();
+    expect(live.view.container.querySelector("[data-bot-access-error]")).toBeNull();
+    expect(saveAccessButton(live.view).textContent).toBe(t("bot.access.save"));
+    expect(saveAccessButton(live.view).disabled).toBe(true);
+
+    // The saved range is a fresh change again, not a stale "Saved".
+    flush(() => fireEvent.click(accessRadio(live.view, "everyone")));
+    await waitFor(() => expect(saveAccessButton(live.view).disabled).toBe(false));
+    expect(live.view.container.querySelector("[data-bot-access-saved]")).toBeNull();
+    flush(() => fireEvent.click(saveAccessButton(live.view)));
+    await waitFor(() =>
+      expect(live.accesses).toEqual([{ kind: "everyone" }, { kind: "everyone" }]),
+    );
+  });
+
+  it("drops a saved range when the Space moves elsewhere and lets it be saved again", async () => {
+    const live = renderLive({ users: spaceUsers(member("u2", "Grace")) });
+    flush(() => fireEvent.click(accessRadio(live.view, "everyone")));
+    await waitFor(() => expect(saveAccessButton(live.view).disabled).toBe(false));
+    flush(() => fireEvent.click(saveAccessButton(live.view)));
+    await waitFor(() => expect(live.bot().access).toEqual({ kind: "everyone" }));
+    await waitFor(() =>
+      expect(live.view.container.querySelector("[data-bot-access-saved]")).toBeTruthy(),
+    );
+
+    // Another client takes the share away: the clean draft follows the Space
+    // and the old success is no longer news.
+    live.setBot((known) => ({ ...known, access: { kind: "owner_only" } }));
+    await waitFor(() => expect(accessRadio(live.view, "owner_only").checked).toBe(true));
+    expect(live.view.container.querySelector("[data-bot-access-saved]")).toBeNull();
+    expect(saveAccessButton(live.view).textContent).toBe(t("bot.access.save"));
+    expect(saveAccessButton(live.view).disabled).toBe(true);
+
+    // Picking the previously saved range is a new change, not a stale "Saved".
+    flush(() => fireEvent.click(accessRadio(live.view, "everyone")));
+    await waitFor(() => expect(saveAccessButton(live.view).disabled).toBe(false));
+    expect(live.view.container.querySelector("[data-bot-access-saved]")).toBeNull();
+    expect(saveAccessButton(live.view).textContent).toBe(t("bot.access.save"));
+    flush(() => fireEvent.click(saveAccessButton(live.view)));
+    await waitFor(() =>
+      expect(live.accesses).toEqual([{ kind: "everyone" }, { kind: "everyone" }]),
+    );
+  });
+
+  it("drops the saved status when another Bot opens", async () => {
+    const live = renderLive({ users: spaceUsers(member("u2", "Grace")) });
+    flush(() => fireEvent.click(accessRadio(live.view, "everyone")));
+    await waitFor(() => expect(saveAccessButton(live.view).disabled).toBe(false));
+    flush(() => fireEvent.click(saveAccessButton(live.view)));
+    await waitFor(() => expect(live.bot().access).toEqual({ kind: "everyone" }));
+    await waitFor(() =>
+      expect(live.view.container.querySelector("[data-bot-access-saved]")).toBeTruthy(),
+    );
+
+    live.setBot((known) => ({
+      ...known,
+      id: "b2",
+      name: "Other",
+      access: { kind: "everyone" },
+    }));
+    await waitFor(() => expect(saveAccessButton(live.view).textContent).toBe(t("bot.access.save")));
+    expect(live.view.container.querySelector("[data-bot-access-saved]")).toBeNull();
+    expect(saveAccessButton(live.view).disabled).toBe(true);
   });
 });
 

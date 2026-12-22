@@ -439,7 +439,9 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
         principal,
         role,
       }),
-    );
+    ).then((saved) => {
+      if (saved) refocusRow(grantKey(principal));
+    });
   }
 
   async function revoke(principal: GroupPrincipal): Promise<void> {
@@ -550,6 +552,22 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
       }
     }
     return dialog?.querySelector<HTMLElement>(".dialog__close") ?? null;
+  }
+
+  function grantKey(principal: GroupPrincipal): string {
+    return principal.kind === "everyone" ? "everyone" : `${principal.kind}:${principal.id}`;
+  }
+
+  // A successful role change rebuilds the row from the refreshed Board, so the
+  // menu's own focus return lands on a replaced trigger. Once the new row is in
+  // place, put the keyboard back on its role control.
+  function refocusRow(key: string): void {
+    const focus = () => {
+      const target = focusAfterRevoke(key);
+      if (target?.isConnected) target.focus({ preventScroll: true });
+    };
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(focus);
+    else setTimeout(focus, 0);
   }
 
   function removalHint(name: string, everyone: GroupRole | undefined): string {
