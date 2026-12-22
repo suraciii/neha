@@ -1921,6 +1921,7 @@ pub fn answer(frame: DeviceFrame) -> Option<(u64, Answer)> {
                         status,
                         output,
                         error,
+                        usage: Box::new(neha::usage::Usage::default()),
                     },
                     picture: picture.and_then(decode_picture),
                 },

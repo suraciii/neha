@@ -762,6 +762,7 @@ pub(super) fn apply_step<S: StateAccess, C: ColdAccess>(
         index: data.step,
         usage: data.usage,
         tool_calls: data.tool_calls,
+        web_activities: data.web_activities,
         skipped: data.skipped,
     });
     if state.record_run_step_usage(data.run, data.step, data.usage) {

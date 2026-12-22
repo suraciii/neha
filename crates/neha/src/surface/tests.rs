@@ -1720,7 +1720,7 @@ fn this_build_speaks_only_the_current_protocol() {
     // The pre-release window is closed: pin both ends so a new command or
     // closed-enum value cannot ship without moving the protocol version
     // and the client's handshake.
-    assert_eq!(PROTOCOL_VERSION, 44);
+    assert_eq!(PROTOCOL_VERSION, 45);
     assert_eq!(MIN_PROTOCOL_VERSION, PROTOCOL_VERSION);
 }
 

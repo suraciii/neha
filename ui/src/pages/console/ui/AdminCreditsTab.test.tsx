@@ -68,7 +68,14 @@ function usageSummary(kind: UsageKind): AdminUsageSummary {
     compute_sessions: costs.sessions,
     cache_savings_micro_usd: 0,
     active_remaining_exposure_micro_usd: 8_500_000,
-    usage: { uncached_input: 10, cache_read: 0, cache_write: 0, output: 20, reasoning: 0 },
+    usage: {
+      uncached_input: 10,
+      cache_read: 0,
+      cache_write: 0,
+      output: 20,
+      reasoning: 0,
+      web_search_requests: 0,
+    },
     calls: costs.calls,
     daily: [
       {
@@ -86,7 +93,14 @@ function usageSummary(kind: UsageKind): AdminUsageSummary {
         space_name: "Studio",
         space_address: "studio",
         calls: costs.calls,
-        usage: { uncached_input: 10, cache_read: 0, cache_write: 0, output: 20, reasoning: 0 },
+        usage: {
+          uncached_input: 10,
+          cache_read: 0,
+          cache_write: 0,
+          output: 20,
+          reasoning: 0,
+          web_search_requests: 0,
+        },
         cost_micro_usd: costs.total,
         compute_cost_micro_usd: costs.compute,
         compute_seconds: costs.seconds,

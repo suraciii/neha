@@ -157,6 +157,9 @@ pub struct CommandPlane {
     pub(crate) local_process_managers: Arc<crate::commands::bot_ports::SpaceProcessManagers>,
     pub(crate) closed: Arc<AtomicBool>,
     pub(crate) config: Arc<SpaceConfig>,
+    /// The shared Model client, so Space-served web tools call the same
+    /// adapter and outbound policy as Model requests.
+    pub(crate) model: Arc<neha_model_client::ModelClient>,
     /// The per-Space File byte quota and its in-flight reservations.
     pub(crate) file_quota: Arc<FileQuota>,
     /// The path root of a process-local Hosted Computer; absent when a

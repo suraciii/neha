@@ -299,6 +299,85 @@
     list-style: none;
   }
 
+  /* A Step's native web activity: the same reading line as a tool call, with
+     its sources folded underneath. It sits above the Step's actions because
+     the Model ran it while deciding on them. */
+  .run-details__web-list {
+    display: grid;
+    margin: 0 0 var(--sp-1);
+    padding: 0;
+    list-style: none;
+  }
+
+  .run-details__web {
+    min-width: 0;
+  }
+
+  .run-details__web + .run-details__web {
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .run-details__web-fold .disclosure__trigger {
+    gap: var(--gap-cluster);
+  }
+
+  .run-details__web-static {
+    display: flex;
+    align-items: center;
+    min-height: var(--h-ctl-md);
+    padding: var(--sp-2) var(--sp-1);
+  }
+
+  .run-details__web-head {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .run-details__web-icon {
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  .run-details__web-text {
+    display: flex;
+    flex: 1;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+
+  .run-details__web-tool {
+    flex: none;
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 500;
+  }
+
+  .run-details__web-target {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .run-details__web-count {
+    flex: none;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+
+  .run-details__web-body {
+    padding: 0 0 var(--sp-3) var(--sp-6);
+  }
+
   .run-details__step {
     padding: 12px 0 14px;
   }
@@ -500,6 +579,14 @@
     margin-top: 12px;
     padding-top: 12px;
     border-top: 1px solid var(--line-soft);
+  }
+
+  .run-details__field-label {
+    display: block;
+    margin-bottom: var(--sp-2);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 500;
   }
 
   /* Long outputs scroll inside their own block first; at the block edge the
@@ -822,7 +909,8 @@
     }
 
     .run-details__action-body,
-    .run-details__reasoning-body {
+    .run-details__reasoning-body,
+    .run-details__web-body {
       padding-left: 0;
     }
 

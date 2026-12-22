@@ -39,13 +39,22 @@ export function usageFrom(value: unknown): Usage | null {
     cache_write: row.cache_write as number,
     output: row.output as number,
     reasoning: row.reasoning as number,
+    // A record written before web search existed carries no request count.
+    web_search_requests:
+      typeof row.web_search_requests === "number" && Number.isFinite(row.web_search_requests)
+        ? row.web_search_requests
+        : 0,
   };
 }
 
-// A Run with no reported Usage and a Run whose five counters are all zero both
-// leave the Usage section out of its expanded card.
+// A Run with no reported Usage and a Run whose counters and web search request
+// count are all zero both leave the Usage section out of its expanded card.
 export function hasUsage(value: Usage | null | undefined): value is Usage {
-  return value != null && USAGE_COUNTERS.some((counter) => value[counter] !== 0);
+  return (
+    value != null &&
+    (USAGE_COUNTERS.some((counter) => value[counter] !== 0) ||
+      (value.web_search_requests ?? 0) !== 0)
+  );
 }
 
 interface MoneyParts {

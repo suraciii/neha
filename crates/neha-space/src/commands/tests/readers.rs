@@ -4141,6 +4141,8 @@ async fn run_contract(fixture: &Fixture) {
         cache_write: 1,
         output: 3,
         reasoning: 4,
+
+        web_search_requests: 0,
     };
     let image = blob(fixture, b"terminal image").await;
     let terminal = terminal_run(

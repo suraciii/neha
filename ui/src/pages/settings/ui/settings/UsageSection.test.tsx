@@ -16,6 +16,7 @@ const emptyUsage = {
   cache_write: 0,
   output: 0,
   reasoning: 0,
+  web_search_requests: 0,
 };
 
 type DailyPoint = UsageSummaryResult["daily"][number];
@@ -241,6 +242,7 @@ describe("UsageSection bill", () => {
       cache_write: 3_000,
       output: 4_000,
       reasoning: 5_000,
+      web_search_requests: 0,
     };
     const view = renderSection({
       summary: summary({
@@ -704,6 +706,7 @@ describe("UsageSection supporting detail", () => {
           cache_write: 0,
           output: 2_000,
           reasoning: 0,
+          web_search_requests: 0,
         },
       }),
     });
@@ -854,5 +857,36 @@ describe("UsageSection supporting detail", () => {
     expect(unpricedSplit).not.toContain("Space");
     expect(unpricedSplit).not.toContain("Personal");
     expect(unpricedSplit).not.toContain("Deployment");
+  });
+});
+
+describe("UsageSection web search", () => {
+  it("names the Web search call type and shows the request count", () => {
+    const usage = {
+      uncached_input: 0,
+      cache_read: 0,
+      cache_write: 0,
+      output: 0,
+      reasoning: 0,
+      web_search_requests: 2,
+    };
+    const view = renderSection({
+      summary: summary({
+        usage,
+        by_origin: [
+          { kind: "web_search", calls: 2, usage, cost_micro_usd: 1_500, unpriced_calls: 0 },
+        ],
+      }),
+    });
+    // The bill's supporting counts show how many search requests were billed.
+    const requests = view.container.querySelector(
+      '.usage-counts__row[data-counter="web_search_requests"]',
+    );
+    expect(requests?.textContent).toBe("Web search requests2");
+    press(view as ReturnType<typeof renderSection>, "By call type");
+    const row = openLedgerRow(view.container, "Web search");
+    expect(
+      row.querySelector(".usage-counts__row[data-counter=web_search_requests]")?.textContent,
+    ).toBe("Web search requests2");
   });
 });

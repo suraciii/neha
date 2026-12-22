@@ -5,6 +5,7 @@ use ts_rs::TS;
 use serde::{Deserialize, Serialize};
 
 use crate::id::Id;
+use crate::model::WebActivityRecord;
 use crate::record::EventDataError;
 use crate::time::Timestamp;
 use crate::usage::Usage;
@@ -316,6 +317,13 @@ pub struct RunStep {
     /// The calls the step did not run; see [`SkippedCall`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<SkippedCall>,
+    /// The web searches and page reads the Provider ran inside this step.
+    ///
+    /// The same records ride the step's [`RunReply`], so a reader sees the
+    /// web activity before the step's actions run, and this copy keeps it
+    /// after a finished Run releases its reply history.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub web_activities: Vec<WebActivityRecord>,
 }
 
 impl RunStep {
@@ -745,6 +753,12 @@ pub struct RunReply {
     /// the list to keep a finished Subagent from being delivered twice.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub consumed_deliveries: Vec<Id>,
+    /// The web searches and page reads the Provider ran inside this reply.
+    ///
+    /// A non-empty list taints the Run at both levels the moment the reply is
+    /// recorded, before any of the reply's actions asks approval.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub web_activities: Vec<WebActivityRecord>,
 }
 
 /// The data of `neha.run.steered`.

@@ -14,7 +14,7 @@ use serde_json::json;
 use crate::automation::StandingControl;
 use crate::error::BotError;
 use crate::expiry::Expiry;
-use crate::ports::{BotModelPort, BotQuotaPort};
+use crate::ports::{BotModelPort, BotQuotaPort, RunWebSearchPlan};
 use crate::run::{ActiveRunGuard, RunQueue};
 use neha::config::LimitsConfig;
 use neha_record::conversation::drafts::MessageDraft;
@@ -76,6 +76,8 @@ pub struct PendingRun {
     pub api_key: String,
     /// The thinking level this run uses, when its Model can think.
     pub thinking: Option<ThinkingLevel>,
+    /// The web tools this Run was planned to receive.
+    pub web_search: RunWebSearchPlan,
 }
 
 /// How one interrupted run continues from the record.
@@ -294,11 +296,12 @@ pub async fn resume_pending_with_billing(
     let resolved = model
         .resolve_run_model(store, state, &bot, run.chat, run.acting, default_thinking)
         .await?;
-    let (model, provider, api_key, thinking) = (
+    let (model, provider, api_key, thinking, web_search) = (
         resolved.model,
         resolved.provider,
         resolved.api_key,
         resolved.thinking,
+        resolved.web_search,
     );
 
     // Quiet Watcher shell checks make no Model call; non-quiet Runs must pass
@@ -356,6 +359,7 @@ pub async fn resume_pending_with_billing(
         provider,
         api_key,
         thinking,
+        web_search,
     })
 }
 
@@ -970,6 +974,7 @@ mod tests {
             },
             api_key: String::new(),
             thinking: None,
+            web_search: Default::default(),
         }
     }
 

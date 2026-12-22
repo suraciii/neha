@@ -54,9 +54,9 @@ pub const CROSS_SPACE_SCAN_FUNCTIONS: [&str; 3] = [
 ///
 /// The supported rollout window is N-2: every supported baseline already
 /// contains the contracted schema 62 tables and index plus the schema 63
-/// `digest_watermarks` table, so only the additive schema 64 `p2p_peers` and
-/// schema 65 `bot_template_links` tables and the schema 66 lookup indexes are
-/// installed by `--expand`.
+/// `digest_watermarks` table, schema 64 `p2p_peers` table, and schema 65
+/// `bot_template_links` objects, so only the additive schema 66 web-search
+/// columns and schema 67 lookup indexes are installed by `--expand`.
 pub const OLDEST_SUPPORTED_SPACE_VERSION: i64 = SCHEMA_VERSION - 2;
 
 /// Every retired Space table that may still exist on pre-contract databases.
@@ -631,42 +631,48 @@ const V65_SCHEMA: &[&str] = &[
     "ALTER TABLE bots ADD COLUMN IF NOT EXISTS starter_prompts_json TEXT",
 ];
 
-/// The additive schema 66 lookup indexes, also used by `--expand`.
-///
-/// Every index is tenant-scoped with `space_id` leading, and each one covers
-/// a hot read or cleanup predicate that previously scanned the Space: pin
-/// pruning by item or scope, background-process owner reset, Bot-scoped
-/// approval and compaction deletes, P2P revocation by owner, and per-Bot usage
-/// history. Index-only additions are forward-compatible with schema 65
-/// readers and every statement is idempotent.
-const V66_APPROVALS_BOT_INDEX: &str =
-    "CREATE INDEX IF NOT EXISTS approvals_bot ON approvals(space_id, bot_id)";
-const V66_COMPACTIONS_BOT_INDEX: &str =
-    "CREATE INDEX IF NOT EXISTS compactions_bot ON compactions(space_id, bot_id)";
-const V66_LIBRARY_PINS_ITEM_INDEX: &str =
-    "CREATE INDEX IF NOT EXISTS library_pins_item ON library_pins(space_id, item_kind, item_id)";
-const V66_LIBRARY_PINS_SCOPE_INDEX: &str =
-    "CREATE INDEX IF NOT EXISTS library_pins_scope ON library_pins(space_id, scope_id)";
-const V66_BACKGROUND_PROCESSES_OWNER_KEY_INDEX: &str = "CREATE INDEX IF NOT EXISTS background_processes_owner_key ON background_processes(space_id, owner_key)";
-const V66_P2P_PEERS_OWNER_INDEX: &str =
-    "CREATE INDEX IF NOT EXISTS p2p_peers_owner ON p2p_peers(space_id, owner_user_id)";
-const V66_USAGE_RECORDS_BOT_CREATED_INDEX: &str = "CREATE INDEX IF NOT EXISTS usage_records_bot_created ON usage_records(space_id, bot_id, created_at DESC)";
+/// The additive schema 66 web-search configuration and usage columns, also
+/// used by `--expand`. API keys never enter these JSON columns.
 const V66_SCHEMA: &[&str] = &[
-    V66_APPROVALS_BOT_INDEX,
-    V66_COMPACTIONS_BOT_INDEX,
-    V66_LIBRARY_PINS_ITEM_INDEX,
-    V66_LIBRARY_PINS_SCOPE_INDEX,
-    V66_BACKGROUND_PROCESSES_OWNER_KEY_INDEX,
-    V66_P2P_PEERS_OWNER_INDEX,
-    V66_USAGE_RECORDS_BOT_CREATED_INDEX,
+    "ALTER TABLE space_settings ADD COLUMN IF NOT EXISTS web_search_json TEXT",
+    "ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS web_search_json TEXT",
+    "ALTER TABLE runs ADD COLUMN IF NOT EXISTS usage_web_search_requests BIGINT NOT NULL DEFAULT 0",
+    "ALTER TABLE usage_records ADD COLUMN IF NOT EXISTS web_search_requests BIGINT NOT NULL DEFAULT 0",
 ];
 
+/// The additive schema 67 lookup indexes for hot read and write paths.
+///
+/// These are the PostgreSQL counterparts of the SQLite schema 67 indexes:
+/// pin pruning by item or scope, background-process owner reset, Bot-scoped
+/// approval and compaction cleanup, P2P revocation by owner, and per-Bot usage
+/// history. Every index is tenant-scoped with a leading `space_id`.
+const V67_APPROVALS_BOT_INDEX: &str =
+    "CREATE INDEX IF NOT EXISTS approvals_bot ON approvals(space_id, bot_id)";
+const V67_COMPACTIONS_BOT_INDEX: &str =
+    "CREATE INDEX IF NOT EXISTS compactions_bot ON compactions(space_id, bot_id)";
+const V67_LIBRARY_PINS_ITEM_INDEX: &str =
+    "CREATE INDEX IF NOT EXISTS library_pins_item ON library_pins(space_id, item_kind, item_id)";
+const V67_LIBRARY_PINS_SCOPE_INDEX: &str =
+    "CREATE INDEX IF NOT EXISTS library_pins_scope ON library_pins(space_id, scope_id)";
+const V67_BACKGROUND_PROCESSES_OWNER_KEY_INDEX: &str = "CREATE INDEX IF NOT EXISTS background_processes_owner_key ON background_processes(space_id, owner_key)";
+const V67_P2P_PEERS_OWNER_INDEX: &str =
+    "CREATE INDEX IF NOT EXISTS p2p_peers_owner ON p2p_peers(space_id, owner_user_id)";
+const V67_USAGE_RECORDS_BOT_CREATED_INDEX: &str = "CREATE INDEX IF NOT EXISTS usage_records_bot_created ON usage_records(space_id, bot_id, created_at DESC)";
+const V67_SCHEMA: &[&str] = &[
+    V67_APPROVALS_BOT_INDEX,
+    V67_COMPACTIONS_BOT_INDEX,
+    V67_LIBRARY_PINS_ITEM_INDEX,
+    V67_LIBRARY_PINS_SCOPE_INDEX,
+    V67_BACKGROUND_PROCESSES_OWNER_KEY_INDEX,
+    V67_P2P_PEERS_OWNER_INDEX,
+    V67_USAGE_RECORDS_BOT_CREATED_INDEX,
+];
 /// Every baseline DDL group installed by a fresh Space schema at the oldest
 /// supported core baseline (schema 62).
 ///
 /// The schema 63 `digest_watermarks`, schema 64 `p2p_peers`, and schema 65
-/// `bot_template_links` tables stay additive so `--expand` can install them on
-/// an N-1/N-2 database; the schema 66 lookup indexes are additive too.
+/// `bot_template_links` objects stay additive so `--expand` can install the
+/// schema 65/66/67 rollout objects on an N-1/N-2 database.
 static BASELINE_SPACE_DDL: &[&[&str]] = &[
     SPACE_SCHEMA,
     V37_SCHEMA,
@@ -762,13 +768,13 @@ struct CleanIndexSpec {
     ddl: &'static str,
 }
 
-/// Authoritative catalog of all 61 B-tree secondary indexes across the 14
-/// canonical tables renamed in schema 54 (including the 3 Bot/handoff/FileScope
-/// indexes added in schema 57) and the 7 schema 66 lookup indexes added on the
-/// canonical and auxiliary tables. Built non-blockingly with
-/// `CREATE INDEX CONCURRENTLY` during `--expand` Phase 3 after backfill, and
-/// required `indisvalid = true` before `--contract` may drop `proj_*` or
-/// complete rollout.
+/// Authoritative catalog of all 61 B-tree secondary indexes: the 54 indexes
+/// on the 14 canonical tables renamed in schema 54 (including the 3
+/// Bot/handoff/FileScope indexes added in schema 57), plus the 7 schema 67
+/// lookup indexes on canonical and optional auxiliary tables. Built
+/// non-blockingly with `CREATE INDEX CONCURRENTLY` during `--expand` Phase 3
+/// after backfill, and required `indisvalid = true` before `--contract` may
+/// drop `proj_*` or complete rollout.
 const CLEAN_TABLE_BTREE_INDEXES: [CleanIndexSpec; 61] = [
     // messages (6 B-tree)
     CleanIndexSpec {
@@ -1164,48 +1170,48 @@ const CLEAN_TABLE_BTREE_INDEXES: [CleanIndexSpec; 61] = [
         required_columns: &["space_id", "bot_id", "last_seq"],
         ddl: "CREATE INDEX IF NOT EXISTS group_bot_activity_bot_seq ON group_bot_activity(space_id, bot_id, last_seq DESC)",
     },
-    // schema 66 lookup indexes (7 B-tree)
+    // schema 67 lookup indexes (7 B-tree)
     CleanIndexSpec {
         name: "approvals_bot",
         table: "approvals",
         required_columns: &["space_id", "bot_id"],
-        ddl: V66_APPROVALS_BOT_INDEX,
+        ddl: V67_APPROVALS_BOT_INDEX,
     },
     CleanIndexSpec {
         name: "compactions_bot",
         table: "compactions",
         required_columns: &["space_id", "bot_id"],
-        ddl: V66_COMPACTIONS_BOT_INDEX,
+        ddl: V67_COMPACTIONS_BOT_INDEX,
     },
     CleanIndexSpec {
         name: "library_pins_item",
         table: "library_pins",
         required_columns: &["space_id", "item_kind", "item_id"],
-        ddl: V66_LIBRARY_PINS_ITEM_INDEX,
+        ddl: V67_LIBRARY_PINS_ITEM_INDEX,
     },
     CleanIndexSpec {
         name: "library_pins_scope",
         table: "library_pins",
         required_columns: &["space_id", "scope_id"],
-        ddl: V66_LIBRARY_PINS_SCOPE_INDEX,
+        ddl: V67_LIBRARY_PINS_SCOPE_INDEX,
     },
     CleanIndexSpec {
         name: "background_processes_owner_key",
         table: "background_processes",
         required_columns: &["space_id", "owner_key"],
-        ddl: V66_BACKGROUND_PROCESSES_OWNER_KEY_INDEX,
+        ddl: V67_BACKGROUND_PROCESSES_OWNER_KEY_INDEX,
     },
     CleanIndexSpec {
         name: "p2p_peers_owner",
         table: "p2p_peers",
         required_columns: &["space_id", "owner_user_id"],
-        ddl: V66_P2P_PEERS_OWNER_INDEX,
+        ddl: V67_P2P_PEERS_OWNER_INDEX,
     },
     CleanIndexSpec {
         name: "usage_records_bot_created",
         table: "usage_records",
         required_columns: &["space_id", "bot_id", "created_at"],
-        ddl: V66_USAGE_RECORDS_BOT_CREATED_INDEX,
+        ddl: V67_USAGE_RECORDS_BOT_CREATED_INDEX,
     },
 ];
 
@@ -1304,6 +1310,9 @@ static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         push(statement);
     }
     for statement in V66_SCHEMA {
+        push(statement);
+    }
+    for statement in V67_SCHEMA {
         push(statement);
     }
     for statement in BASELINE_SPACE_INDEXES {
@@ -1726,7 +1735,7 @@ fn trgm_index_ddl(
 }
 
 /// Verifies that every required B-tree lookup index (61 on the canonical and
-/// schema 66 lookup tables, including the schema 57 and schema 60 indexes) and,
+/// schema 67 lookup tables, including the schema 57 and schema 60 indexes) and,
 /// when `pg_trgm` and `btree_gin` are installed, the 3 `pg_trgm` GIN search
 /// indexes exist in `current_schema()` and have `indisvalid = true`.
 pub async fn clean_space_indexes_valid(connection: &mut PgConnection) -> Result<bool, SchemaError> {
@@ -1823,10 +1832,10 @@ impl ConcurrentIndexCatalog {
     }
 }
 
-/// Ensures all 66 concurrent Space indexes (all 61 B-tree + 3 `pg_trgm` GIN
-/// lookup indexes, plus `events_at` and `commands_created_at`)
-/// non-blockingly using `CREATE INDEX CONCURRENTLY`. Must run outside a
-/// transaction on an autocommit connection while holding
+/// Ensures all 66 concurrent Space indexes (all 61 B-tree indexes on canonical
+/// and schema 67 lookup tables plus 3 `pg_trgm` GIN indexes, plus `events_at`
+/// and `commands_created_at`) non-blockingly using `CREATE INDEX CONCURRENTLY`.
+/// Must run outside a transaction on an autocommit connection while holding
 /// [`CONCURRENT_INDEX_SESSION_LOCK_KEY`].
 pub async fn ensure_concurrent_space_indexes(
     connection: &mut PgConnection,
@@ -1837,7 +1846,7 @@ pub async fn ensure_concurrent_space_indexes(
     let schema = current_schema_name(connection).await?;
     let quoted_schema = quote_pg_identifier(&schema);
     // Bulk-fetch table columns and existing index validity in two catalog
-    // queries instead of three round-trips per index across all 66 specs.
+    // queries instead of three round-trips per index across all clean specs.
     let column_rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT c.relname::text, a.attname::text \
          FROM pg_catalog.pg_attribute a \
@@ -2040,12 +2049,13 @@ pub async fn verify_existing_space_objects_in_tx(
     if !v63_schema_present(connection).await?
         || !v64_schema_present(connection).await?
         || !v65_schema_present(connection).await?
+        || !v66_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
     {
         return Err(SchemaError::Database(
             sqlx::Error::Configuration(
                 format!(
-                    "the PostgreSQL schema {space} baseline is missing schema 63/64/65 objects, schema 66 indexes, or valid clean indexes; run migrate-schema --expand before startup"
+                    "the PostgreSQL schema {space} baseline is missing schema 63/64/65/66 objects, schema 67 indexes, or valid clean indexes; run migrate-schema --expand before startup"
                 )
                 .into(),
             )
@@ -2063,6 +2073,7 @@ pub async fn upgrade_space_tables_in_tx(connection: &mut PgConnection) -> Result
     ensure_v63_schema(connection).await?;
     ensure_v64_schema(connection).await?;
     ensure_v65_schema(connection).await?;
+    ensure_v66_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -2088,6 +2099,7 @@ pub async fn expand_space_in_tx(connection: &mut PgConnection) -> Result<(), Sch
     ensure_v63_schema(connection).await?;
     ensure_v64_schema(connection).await?;
     ensure_v65_schema(connection).await?;
+    ensure_v66_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -2111,6 +2123,7 @@ pub async fn converge_space_tables_in_tx(connection: &mut PgConnection) -> Resul
     ensure_v63_schema(connection).await?;
     ensure_v64_schema(connection).await?;
     ensure_v65_schema(connection).await?;
+    ensure_v66_schema(connection).await?;
     for statement in BASELINE_SPACE_INDEXES {
         sqlx::query(statement)
             .execute(&mut *connection)
@@ -2831,8 +2844,10 @@ pub async fn table_version(
 ///
 /// The additive schema 63 `digest_watermarks`, schema 64 `p2p_peers`, and
 /// schema 65 `bot_template_links` tables are gated separately by
-/// [`v63_schema_present`], [`v64_schema_present`], and [`v65_schema_present`]
-/// so unexpanded N-1/N-2 databases report the exact rollout requirement.
+/// [`v63_schema_present`], [`v64_schema_present`], and [`v65_schema_present`];
+/// schema 66 columns are gated by [`v66_schema_present`] so unexpanded
+/// N-1/N-2 databases report the exact rollout requirement; schema 67 lookup
+/// indexes are enforced by [`clean_space_indexes_valid`].
 pub async fn space_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
     let mut required: Vec<&str> = SPACE_TABLES
         .iter()
@@ -3154,6 +3169,37 @@ pub async fn v65_schema_present(connection: &mut PgConnection) -> Result<bool, S
         return Ok(false);
     }
     unique_index_valid(connection, "bot_template_links", "bot_template_links_token").await
+}
+
+/// Creates the additive schema 66 web-search configuration and usage columns
+/// without changing the physical baseline version.
+pub(super) async fn ensure_v66_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if !table_exists(connection, "events").await? {
+        return Ok(());
+    }
+    for statement in V66_SCHEMA {
+        sqlx::query(*statement)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    Ok(())
+}
+
+/// Checks whether all four schema 66 columns are present and accessible to the
+/// active role.
+pub async fn v66_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    for (table, column) in [
+        ("space_settings", "web_search_json"),
+        ("user_preferences", "web_search_json"),
+        ("runs", "usage_web_search_requests"),
+        ("usage_records", "web_search_requests"),
+    ] {
+        if !column_exists(connection, table, column).await? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub async fn check_version(
@@ -4019,6 +4065,7 @@ mod tests {
         V46_FILES_NAME_TRGM_INDEX, V46_MESSAGES_TEXT_TRGM_INDEX, V46_RUNS_CHAT_THREAD_INDEX,
         V46_RUNS_SUBAGENT_PARENT_INDEX, V50_SCHEMA, V51_SCHEMA, V52_SCHEMA, V56_SCHEMA, V58_SCHEMA,
         V59_SCHEMA, V60_SCHEMA, V61_SCHEMA, V63_SCHEMA, V64_SCHEMA, V65_SCHEMA, V66_SCHEMA,
+        V67_SCHEMA,
     };
 
     type RlsSnapshotRow = (String, String, String, bool, bool, String, String, String);
@@ -4062,8 +4109,9 @@ mod tests {
 
     /// One isolated schema verifies fresh-baseline RLS/retirement invariants
     /// and confirms that an unexpanded oldest-supported baseline refuses
-    /// startup until the expand path installs the missing schema 62/66 indexes
-    /// and schema 64/65 tables.
+    /// startup until `expand_space_in_tx` installs the missing schema 65
+    /// objects and schema 66 columns and the concurrent phase installs the
+    /// schema 67 indexes.
     #[tokio::test]
     async fn postgres_version_contracts_guard_expand_and_preserve_legacy_baselines() {
         let Some(url) = crate::postgres::test_database_url() else {
@@ -4076,6 +4124,7 @@ mod tests {
 
         assert_v51_core_tables_rls_and_cursor_retirement(&admin).await;
         assert_missing_expanded_objects_require_expand(&runtime, &admin).await;
+        assert_v66_probe_refuses_gaps(&admin).await;
         assert_v65_probe_refuses_gaps(&admin).await;
         assert_baseline_catalog_probe_refuses_gaps(&runtime, &admin).await;
 
@@ -4175,6 +4224,8 @@ mod tests {
                 .chain(V63_SCHEMA)
                 .chain(V64_SCHEMA)
                 .chain(V65_SCHEMA)
+                .chain(V66_SCHEMA)
+                .chain(V67_SCHEMA)
                 .find(|statement| {
                     let prefix = format!("CREATE TABLE IF NOT EXISTS {table} (");
                     statement.starts_with(&prefix)
@@ -4331,6 +4382,7 @@ mod tests {
             .chain(V64_SCHEMA)
             .chain(V65_SCHEMA)
             .chain(V66_SCHEMA)
+            .chain(V67_SCHEMA)
             .copied()
             .collect();
         let mut postgres_space_tables = postgres_tables(&pg_table_statements);
@@ -4570,25 +4622,7 @@ mod tests {
             .execute(&mut *connection)
             .await
             .unwrap();
-        sqlx::query("DROP INDEX IF EXISTS runs_active_bot_chat")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        for index in [
-            "approvals_bot",
-            "compactions_bot",
-            "library_pins_item",
-            "library_pins_scope",
-            "background_processes_owner_key",
-            "p2p_peers_owner",
-            "usage_records_bot_created",
-        ] {
-            sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX IF EXISTS {index}")))
-                .execute(&mut *connection)
-                .await
-                .unwrap();
-        }
-        for table in V64_TABLES.into_iter().chain(V65_TABLES) {
+        for table in V65_TABLES {
             sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
                 .execute(&mut *connection)
                 .await
@@ -4598,6 +4632,37 @@ mod tests {
             .execute(&mut *connection)
             .await
             .unwrap();
+        for statement in [
+            "ALTER TABLE space_settings DROP COLUMN web_search_json",
+            "ALTER TABLE user_preferences DROP COLUMN web_search_json",
+            "ALTER TABLE runs DROP COLUMN usage_web_search_requests",
+            "ALTER TABLE usage_records DROP COLUMN web_search_requests",
+        ] {
+            sqlx::query(statement)
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+        }
+        for index in [
+            "approvals_bot",
+            "compactions_bot",
+            "library_pins_item",
+            "library_pins_scope",
+            "background_processes_owner_key",
+            "p2p_peers_owner",
+            "usage_records_bot_created",
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX {index}")))
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+        }
+        assert!(
+            !super::clean_space_indexes_valid(&mut connection)
+                .await
+                .unwrap(),
+            "missing schema 67 indexes must fail clean-index validation before expand"
+        );
         drop(connection);
         let error = crate::postgres::verify_schema_versions(runtime)
             .await
@@ -4618,39 +4683,36 @@ mod tests {
         let mut connection = admin.acquire().await.unwrap();
         assert!(
             super::space_tables_present(&mut connection).await.unwrap(),
-            "startup must leave the schema 63 baseline tables in place"
+            "startup must leave the schema 64 baseline tables in place"
         );
         assert!(
             super::baseline_space_catalog_present(&mut connection)
                 .await
                 .unwrap(),
-            "startup must leave the schema 63 baseline catalog in place"
+            "startup must leave the schema 64 baseline catalog in place"
         );
         assert!(
             super::v63_schema_present(&mut connection).await.unwrap(),
             "startup must keep the schema 63 digest_watermarks table"
         );
         assert!(
-            !super::v64_schema_present(&mut connection).await.unwrap(),
-            "startup must not add the missing schema 64 table"
+            super::v64_schema_present(&mut connection).await.unwrap(),
+            "startup must keep the schema 64 p2p_peers table"
         );
         assert!(
             !super::v65_schema_present(&mut connection).await.unwrap(),
             "startup must not add the missing schema 65 objects"
         );
         assert!(
-            !super::clean_space_indexes_valid(&mut connection)
-                .await
-                .unwrap(),
-            "startup must not add the missing schema 66 indexes"
+            !super::v66_schema_present(&mut connection).await.unwrap(),
+            "startup must not add the missing schema 66 columns"
         );
 
         // The explicit owner-side expand remains the repair path. It must not
         // consult the startup presence gate that just refused this database.
+        // Indexes are built by the concurrent phase after the transactional
+        // expand, matching migrate-schema --expand.
         super::expand_space_in_tx(&mut connection).await.unwrap();
-        // `migrate-schema --expand` completes the repair with the concurrent
-        // index phase; the schema 66 indexes are built there like every other
-        // B-tree lookup index.
         super::ensure_concurrent_space_indexes(&mut connection)
             .await
             .unwrap();
@@ -4661,32 +4723,51 @@ mod tests {
         assert!(super::v63_schema_present(&mut connection).await.unwrap());
         assert!(super::v64_schema_present(&mut connection).await.unwrap());
         assert!(super::v65_schema_present(&mut connection).await.unwrap());
+        assert!(super::v66_schema_present(&mut connection).await.unwrap());
         assert!(
             super::clean_space_indexes_valid(&mut connection)
                 .await
                 .unwrap()
         );
-        // A single invalid schema 66 index must fail the probe; restoring it
-        // makes the schema pass again.
-        sqlx::query("DROP INDEX approvals_bot")
+    }
+
+    async fn assert_v66_probe_refuses_gaps(admin: &sqlx::PgPool) {
+        let mut connection = admin.acquire().await.unwrap();
+        for (table, column, definition) in [
+            ("space_settings", "web_search_json", "TEXT"),
+            ("user_preferences", "web_search_json", "TEXT"),
+            (
+                "runs",
+                "usage_web_search_requests",
+                "BIGINT NOT NULL DEFAULT 0",
+            ),
+            (
+                "usage_records",
+                "web_search_requests",
+                "BIGINT NOT NULL DEFAULT 0",
+            ),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE {table} DROP COLUMN {column}"
+            )))
             .execute(&mut *connection)
             .await
             .unwrap();
-        assert!(
-            !super::clean_space_indexes_valid(&mut connection)
-                .await
-                .unwrap(),
-            "a missing schema 66 index must fail the probe"
-        );
-        sqlx::query("CREATE INDEX approvals_bot ON approvals(space_id, bot_id)")
+            assert!(
+                !super::v66_schema_present(&mut connection).await.unwrap(),
+                "schema 66 probe accepted missing {table}.{column}"
+            );
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE {table} ADD COLUMN {column} {definition}"
+            )))
             .execute(&mut *connection)
             .await
             .unwrap();
-        assert!(
-            super::clean_space_indexes_valid(&mut connection)
-                .await
-                .unwrap()
-        );
+            assert!(
+                super::v66_schema_present(&mut connection).await.unwrap(),
+                "schema 66 probe rejected restored {table}.{column}"
+            );
+        }
     }
 
     async fn assert_v65_probe_refuses_gaps(admin: &sqlx::PgPool) {

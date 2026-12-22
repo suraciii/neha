@@ -34,6 +34,7 @@ mod space_management;
 mod subagent;
 mod task;
 mod vault;
+mod web;
 
 pub use bot_template::{
     BOT_TEMPLATE_INSPECT, BOT_TEMPLATE_STAGE, BotTemplateToolCall, bot_template_inspect_spec,
@@ -60,6 +61,10 @@ pub use space_management::{
     space_management_rule_may_cover, space_management_specs, space_management_tool_always_asks,
     space_management_tool_never_covered,
 };
+pub use web::{
+    DEFAULT_WEB_FETCH_CHARS, MAX_WEB_FETCH_CHARS, MAX_WEB_QUERY_CHARS, MAX_WEB_URL_BYTES,
+    WebFetchTarget, specs as web_specs, validate_web_fetch_url,
+};
 
 pub use neha::tool::{
     APP_ACT, APP_OBSERVE, APP_TYPE_SECRET, APP_WINDOWS, ASK_USER, BROWSER_ACT, BROWSER_NAMES,
@@ -68,8 +73,9 @@ pub use neha::tool::{
     PROCESS_LIST, PROCESS_READ, PROCESS_START, PROCESS_STOP, PROCESS_WRITE, READ_FILE,
     READ_HISTORY, REMEMBER, REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, SCREEN_ACT,
     SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL, SKILL, SUBAGENT_LIST, SUBAGENT_NAMES,
-    SUBAGENT_SEND, SUBAGENT_SPAWN, SUBAGENT_STOP, TASK_LIST, WRITE_FILE, clears_observation,
-    is_browser, is_screen, is_subagent, observes_screen, observes_screen_result,
+    SUBAGENT_SEND, SUBAGENT_SPAWN, SUBAGENT_STOP, TASK_LIST, WEB_FETCH, WEB_SEARCH, WRITE_FILE,
+    clears_observation, is_browser, is_screen, is_subagent, observes_screen,
+    observes_screen_result,
 };
 
 pub use automation::{
@@ -169,7 +175,7 @@ pub fn browser_specs() -> Vec<ToolSpec> {
 /// every Bot has. The retired application tool names live in
 /// [`LEGACY_APP_NAMES`] and are included by [`is_builtin`] for historical
 /// replay without taking slots in this current vocabulary.
-pub const NAMES: [&str; 82] = [
+pub const NAMES: [&str; 84] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -202,6 +208,8 @@ pub const NAMES: [&str; 82] = [
     PROCESS_STOP,
     PROCESS_LIST,
     PRESENT_CARD,
+    WEB_SEARCH,
+    WEB_FETCH,
     AUTOMATION_CREATE,
     AUTOMATION_LIST,
     AUTOMATION_UPDATE,
@@ -331,6 +339,15 @@ pub fn is_present_card(name: &str) -> bool {
 #[must_use]
 pub fn is_bot_template(name: &str) -> bool {
     matches!(name, BOT_TEMPLATE_INSPECT | BOT_TEMPLATE_STAGE)
+}
+
+/// Returns whether a tool is one of the built-in public web tools.
+///
+/// Both are read-only tools the Space serves itself: neither reaches the
+/// Computer, records a Computer Action, or becomes a lasting rule.
+#[must_use]
+pub fn is_web(name: &str) -> bool {
+    neha::tool::is_web_tool(name)
 }
 
 /// Returns whether a tool is a credential tool, which runs no Computer action.
@@ -627,6 +644,7 @@ pub fn specs_for(shell: ShellTarget) -> Vec<ToolSpec> {
     tools.extend(vault_specs());
     tools.extend(process_specs(shell));
     tools.push(present_card_spec());
+    tools.extend(web::specs());
     tools
 }
 
@@ -889,6 +907,20 @@ pub enum SpaceCall {
         /// What the User should do, in one sentence.
         reason: String,
     },
+    /// Searches the public web through the Space's active search provider.
+    WebSearch {
+        /// What to search for.
+        query: String,
+    },
+    /// Reads one public web page as clean Markdown.
+    WebFetch {
+        /// The validated http(s) URL to read.
+        url: String,
+        /// The character offset to continue reading from, when named.
+        offset: Option<usize>,
+        /// How many characters to return, when named.
+        max_chars: Option<usize>,
+    },
     /// Calls a tool an MCP server gives the Bot, under its approvals.
     Mcp {
         /// The name the Model sees; the Space resolves the server and the
@@ -1008,6 +1040,7 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
     let stripped = offers_computer_parameter(name).then(|| without_computer(arguments));
     let arguments = stripped.as_deref().unwrap_or(arguments);
     match name {
+        WEB_SEARCH | WEB_FETCH => web::parse(name, arguments).map(Call::Space),
         LIST_COMPUTERS => Ok(Call::Space(SpaceCall::ListComputers)),
         PRESENT_ACTION => present_action::parse(arguments)
             .map(|input| Call::Space(SpaceCall::PresentAction(input))),

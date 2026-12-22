@@ -1100,6 +1100,7 @@ impl SpaceServer {
             ownership,
             plane: Arc::new(crate::commands::plane::CommandPlane {
                 config: space_config.clone(),
+                model: Arc::clone(&model),
                 file_quota: Arc::new(crate::commands::FileQuota::new(
                     space_config.limits.max_space_file_bytes,
                 )),

@@ -103,6 +103,9 @@ pub struct Compactor<'a> {
     pub api_key: String,
     pub model: String,
     pub provider: String,
+    /// The catalog vendor or inherited metadata vendor of the Provider, so the
+    /// Model adapter knows the endpoint's native wire shape.
+    pub vendor: Option<String>,
     pub provider_scope: neha::usage::ProviderScope,
     pub protocol: ProviderProtocol,
     /// The Model's thinking mapping, so a private call resolves levels the
@@ -146,6 +149,11 @@ impl<'a> Compactor<'a> {
             api_key: pending.api_key.clone(),
             model: pending.model.name.clone(),
             provider: pending.provider.id.to_string(),
+            vendor: pending
+                .provider
+                .vendor
+                .clone()
+                .or_else(|| pending.provider.metadata_vendor.clone()),
             provider_scope: pending.provider.scope,
             protocol,
             thinking: pending.model.thinking.clone(),
@@ -206,6 +214,9 @@ impl<'a> Compactor<'a> {
             continuation: None,
             allow_empty: false,
             disable_tools,
+            // A compaction is a private call: it never inherits the Run's web
+            // search choice.
+            native_web_search: None,
         };
         let call = PrivateModelCall {
             run: self.run,
@@ -216,6 +227,7 @@ impl<'a> Compactor<'a> {
             api_key: &self.api_key,
             model: &self.model,
             provider: &self.provider,
+            vendor: self.vendor.as_deref(),
             provider_scope: self.provider_scope,
             protocol: self.protocol,
             thinking: self.thinking.clone(),
@@ -846,6 +858,8 @@ mod tests {
                     tool_calls: Vec::new(),
                     usage: neha::usage::Usage::default(),
                     continuation: None,
+
+                    web_activities: Vec::new(),
                 }),
                 Err(()) => Err(neha_loop::ModelFailure {
                     code: neha::error::ErrorCode::Unavailable,
@@ -905,6 +919,7 @@ mod tests {
             api_key: "sk-test".to_owned(),
             model: "test-model".to_owned(),
             provider: "test-provider".to_owned(),
+            vendor: None,
             provider_scope: neha::usage::ProviderScope::Space,
             protocol: ProviderProtocol::OpenAiResponses,
             thinking: None,
@@ -948,6 +963,10 @@ mod tests {
         assert!(
             call.request.disable_tools,
             "the flush turn disables the tools while keeping their table"
+        );
+        assert!(
+            call.request.native_web_search.is_none(),
+            "a private compaction call never inherits the Run's native web search"
         );
         assert_eq!(
             call.request.tools[0].name, "read_file",
@@ -1144,6 +1163,8 @@ mod tests {
                         tool_calls: Vec::new(),
                         usage: neha::usage::Usage::default(),
                         continuation: None,
+
+                        web_activities: Vec::new(),
                     }),
                     Some(Answer::Calls) => Ok(neha_loop::ModelReply {
                         content: Some("I will read the file first.".to_owned()),
@@ -1155,6 +1176,8 @@ mod tests {
                         }],
                         usage: neha::usage::Usage::default(),
                         continuation: None,
+
+                        web_activities: Vec::new(),
                     }),
                 }
             };

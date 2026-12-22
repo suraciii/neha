@@ -101,6 +101,8 @@ const BUILT_IN_TOOLS: Record<string, MessageKey> = {
   automation_delete: "tool.automationDelete",
   automation_run: "tool.automationRun",
   request_takeover: "tool.requestTakeover",
+  web_search: "tool.webSearch",
+  web_fetch: "tool.webFetch",
 };
 
 /**

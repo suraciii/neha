@@ -609,6 +609,7 @@ impl SshPool {
                     status: ActionStatus::TimedOut,
                     output: ToolOutput::full(message.clone()),
                     error: Some(message),
+                    usage: Box::new(neha::usage::Usage::default()),
                 }
             }
         }

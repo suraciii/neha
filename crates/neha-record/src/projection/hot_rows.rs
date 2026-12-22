@@ -524,6 +524,7 @@ pub struct SpaceSettingsRow {
     pub welcome_bot_setting: Option<i64>,
     pub standing_work_paused: i64,
     pub allow_personal_providers_setting: Option<i64>,
+    pub web_search_json: Option<String>,
     pub desktop_quotas_json: Option<String>,
     pub user_order_json: String,
     pub computer_order_json: String,
@@ -541,6 +542,7 @@ projection_row!(
         welcome_bot_setting,
         standing_work_paused,
         allow_personal_providers_setting,
+        web_search_json,
         desktop_quotas_json,
         user_order_json,
         computer_order_json,
@@ -565,6 +567,11 @@ impl SpaceSettingsRow {
             welcome_bot_setting: state.welcome_bot_setting.map(i64::from),
             standing_work_paused: i64::from(state.standing_work_paused),
             allow_personal_providers_setting: state.allow_personal_providers_setting.map(i64::from),
+            web_search_json: state
+                .space_web_search
+                .as_ref()
+                .map(encode_json)
+                .transpose()?,
             desktop_quotas_json: state.desktop_quotas.as_ref().map(encode_json).transpose()?,
             user_order_json: encode_json(&state.user_order)?,
             computer_order_json: encode_json(&state.computer_order)?,
@@ -584,6 +591,7 @@ impl SpaceSettingsRow {
             welcome_bot_setting: dto.welcome_bot_setting.map(i64::from),
             standing_work_paused: i64::from(dto.standing_work_paused),
             allow_personal_providers_setting: dto.allow_personal_providers_setting.map(i64::from),
+            web_search_json: dto.web_search.as_ref().map(encode_json).transpose()?,
             desktop_quotas_json: dto.desktop_quotas.as_ref().map(encode_json).transpose()?,
             user_order_json: encode_json(&dto.user_order)?,
             computer_order_json: encode_json(&dto.computer_order)?,
@@ -1114,6 +1122,7 @@ pub struct UserPreferenceRow {
     pub approval_mode: Option<String>,
     pub primary_bot_id: Option<String>,
     pub primary_bot_initialized: i64,
+    pub web_search_json: Option<String>,
 }
 projection_row!(
     UserPreferenceRow,
@@ -1124,7 +1133,8 @@ projection_row!(
         in_flight_mode,
         approval_mode,
         primary_bot_id,
-        primary_bot_initialized
+        primary_bot_initialized,
+        web_search_json
     ]
 );
 
@@ -1135,6 +1145,7 @@ impl UserPreferenceRow {
         approval_mode: Option<neha::record::ApprovalMode>,
         primary_bot: Option<Id>,
         primary_bot_initialized: bool,
+        web_search: Option<&neha::surface::StoredWebSearchConfig>,
     ) -> Result<Self, ProjectionMaterializeError> {
         Ok(Self {
             user_id: user.to_string(),
@@ -1142,6 +1153,7 @@ impl UserPreferenceRow {
             approval_mode: approval_mode.as_ref().map(scalar_str).transpose()?,
             primary_bot_id: primary_bot.map(|id| id.to_string()),
             primary_bot_initialized: i64::from(primary_bot_initialized),
+            web_search_json: web_search.map(encode_json).transpose()?,
         })
     }
 }

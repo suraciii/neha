@@ -1369,6 +1369,9 @@ define_state_access! {
         insert insert_question; evict evict_question; retain retain_questions;
         update_where update_questions_where;
     };
+    btree user_web_search : UserWebSearch, Id => neha::surface::StoredWebSearchConfig {
+        get user_web_search; insert insert_user_web_search; remove remove_user_web_search;
+    };
     btree boards : Boards, Id => super::BoardView {
         get board; mut board_mut; iter boards; entries board_entries;
         insert insert_board; remove remove_board;
@@ -1442,6 +1445,7 @@ define_state_access! {
     scalar vault_redaction_epoch : u64 { set set_vault_redaction_epoch; };
     scalar standing_work_paused : bool { set set_standing_work_paused; };
     scalar allow_personal_providers_setting : Option<bool> { set set_allow_personal_providers_setting; };
+    scalar space_web_search : Option<neha::surface::StoredWebSearchConfig> { set set_space_web_search; };
     scalar desktop_quotas : Option<(u32, u32)> { set set_desktop_quotas; };
     scalar used_bot_workspace_dirs : BTreeSet<String> { set set_used_bot_workspace_dirs; };
     scalar used_bot_workspace_dirs_by_computer : BTreeMap<Id, BTreeSet<String>> { set set_used_bot_workspace_dirs_by_computer; };

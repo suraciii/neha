@@ -31,6 +31,8 @@ pub struct CallEstimate {
     pub audio_milliseconds: u64,
     /// Input characters a text-to-speech call will synthesize.
     pub tts_characters: u64,
+    /// Conservative count of billable web search requests the call may make.
+    pub web_search_requests: u64,
 }
 
 /// Fallback token counts used to estimate a reservation when a caller supplies
@@ -69,6 +71,7 @@ pub fn estimate_call_reservation_micro_usd(
         .calculate(Usage {
             uncached_input: input,
             output,
+            web_search_requests: estimate.web_search_requests,
             ..Usage::default()
         })
         .cost_micro_usd
@@ -419,6 +422,7 @@ mod tests {
                     max_output_tokens: 1,
                     audio_milliseconds: 0,
                     tts_characters: 0,
+                    web_search_requests: 0,
                 }
             ),
             1

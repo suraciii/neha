@@ -1,0 +1,46 @@
+@layer pages {
+  /* Web search is the last quiet fold under Models: one line states the
+     current choice, and the controls appear only for a reader who opens it.
+     The body keeps the dialog's field rhythm and never draws its own card. */
+  .web-search__body {
+    display: grid;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .web-search__body > * {
+    min-width: 0;
+  }
+
+  .web-search__choices {
+    margin: 0;
+  }
+
+  .web-search__clear {
+    justify-self: start;
+  }
+
+  .web-search__actions {
+    display: flex;
+    justify-content: flex-start;
+    margin-top: var(--sp-1);
+  }
+
+  .web-search__readonly {
+    display: grid;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .web-search__value {
+    color: var(--ink-2);
+    font-size: var(--text-md);
+  }
+
+  /* A long summary gives way before the label does: the fold's value may
+     shrink and clip on a wide pane, and wraps under the chevron on a phone. */
+  .web-search .settings-fold__value {
+    flex: 0 1 auto;
+    max-width: 60%;
+  }
+}

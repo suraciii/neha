@@ -223,6 +223,9 @@ pub struct TraceStep {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub reasoning: Option<TraceReasoning>,
+    /// The web searches and page reads the Provider ran inside this step.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub web_activities: Vec<crate::model::WebActivityRecord>,
     /// The external tool calls the step requested.
     pub actions: Vec<TraceAction>,
 }

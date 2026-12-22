@@ -197,6 +197,7 @@ impl TestSpace {
             local_process_managers,
             closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             config: Arc::new(config),
+            model: Arc::clone(&model),
             file_quota: Arc::new(crate::commands::FileQuota::default()),
             local_hosted: Some(LocalSandboxRoot::from_home(&home)),
             blobs: Arc::new(blobs),

@@ -432,6 +432,7 @@ pub fn of(kind: EventKind) -> Kind {
         | EventKind::NotificationMuted
         | EventKind::UserInFlightMode
         | EventKind::UserApprovalMode
+        | EventKind::UserWebSearchSet
         | EventKind::UserPrimaryBotSet
         | EventKind::ApprovalExceptionAdded
         | EventKind::ApprovalExceptionRemoved

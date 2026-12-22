@@ -197,6 +197,8 @@ async fn anthropic_messages_streams_thinking_text_and_tool_calls() {
             cache_write: 2,
             output: 15,
             reasoning: 5,
+
+            web_search_requests: 0,
         }
     );
 
@@ -1460,6 +1462,164 @@ async fn anthropic_omits_thinking_when_the_reply_limit_cannot_leave_room() {
     task.abort();
 }
 
+#[test]
+fn anthropic_request_mixes_function_and_native_tools_but_disable_tools_suppresses_native() {
+    use neha::model::NativeWebSearchSpec;
+
+    let mut native = anthropic_request("https://api.anthropic.com/v1");
+    native.vendor = Some("anthropic");
+    native.model = "claude-sonnet-4";
+    native.native_web_search = Some(NativeWebSearchSpec {
+        enable_search: true,
+        enable_fetch: false,
+        max_uses: 6,
+    });
+    let (body, _) = super::anthropic_body(&native, &crate::Reasoning::None, true, false, true);
+    let body = serde_json::to_value(body).unwrap();
+    let tools = body["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 2);
+    assert_eq!(tools[0]["name"], "read_file");
+    assert_eq!(tools[1]["type"], "web_search_20250305");
+    assert_eq!(tools[1]["name"], "web_search");
+    assert_eq!(tools[1]["max_uses"], 6);
+
+    native.disable_tools = true;
+    let include_native = crate::web::native_fields_enabled(&native);
+    let (body, _) =
+        super::anthropic_body(&native, &crate::Reasoning::None, true, true, include_native);
+    let body = serde_json::to_value(body).unwrap();
+    assert_eq!(body["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(body["tools"][0]["name"], "read_file");
+    assert!(
+        body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|tool| tool["type"] != "web_search_20250305")
+    );
+}
+
+#[tokio::test]
+async fn anthropic_preserves_server_blocks_citations_and_search_usage() {
+    let stream = named_sse(&[
+        (
+            "content_block_start",
+            json!({
+                "type": "content_block_start",
+                "index": 0,
+                "content_block": {
+                    "type": "server_tool_use",
+                    "id": "srv-1",
+                    "name": "web_search",
+                    "input": {"query": "topic"},
+                    "caller": {"type": "direct"},
+                },
+            }),
+        ),
+        (
+            "content_block_stop",
+            json!({"type": "content_block_stop", "index": 0}),
+        ),
+        (
+            "content_block_start",
+            json!({
+                "type": "content_block_start",
+                "index": 1,
+                "content_block": {
+                    "type": "web_search_tool_result",
+                    "tool_use_id": "srv-1",
+                    "content": [{
+                        "type": "web_search_result",
+                        "title": "Source",
+                        "url": "https://example.com/source",
+                        "snippet": "Snippet",
+                    }],
+                },
+            }),
+        ),
+        (
+            "content_block_stop",
+            json!({"type": "content_block_stop", "index": 1}),
+        ),
+        (
+            "content_block_start",
+            json!({"type": "content_block_start", "index": 2,
+                "content_block": {"type": "text", "text": ""}}),
+        ),
+        (
+            "content_block_delta",
+            json!({"type": "content_block_delta", "index": 2,
+                "delta": {"type": "text_delta", "text": "Answer"}}),
+        ),
+        (
+            "content_block_delta",
+            json!({"type": "content_block_delta", "index": 2,
+            "delta": {"type": "citations_delta", "citation": {
+                "type": "web_search_result_location",
+                "url": "https://example.com/source",
+                "title": "Source",
+                "encrypted_index": "",
+            }}}),
+        ),
+        (
+            "content_block_stop",
+            json!({"type": "content_block_stop", "index": 2}),
+        ),
+        (
+            "content_block_start",
+            json!({"type": "content_block_start", "index": 3,
+                "content_block": {"type": "tool_use", "id": "toolu-1", "name": "read_file", "input": {}}}),
+        ),
+        (
+            "content_block_stop",
+            json!({"type": "content_block_stop", "index": 3}),
+        ),
+        (
+            "message_delta",
+            json!({
+                "type": "message_delta",
+                "delta": {"stop_reason": "tool_use"},
+                "usage": {"output_tokens": 5, "server_tool_use": {"web_search_requests": 1}},
+            }),
+        ),
+        ("message_stop", json!({"type": "message_stop"})),
+    ]);
+    let app = Router::new().route(
+        "/v1/messages",
+        post(move || {
+            let stream = stream.clone();
+            async move { event_stream(stream) }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let reply = client.chat(anthropic_request(&base)).await.unwrap();
+
+    assert_eq!(reply.text, "Answer");
+    assert_eq!(reply.tool_calls.len(), 1);
+    assert_eq!(reply.tool_calls[0].name, "read_file");
+    assert_eq!(reply.usage.web_search_requests, 1);
+    assert_eq!(reply.web_activities.len(), 1);
+    assert_eq!(reply.web_activities[0].queries, ["topic"]);
+    assert_eq!(
+        reply.web_activities[0].sources[0].url,
+        "https://example.com/source"
+    );
+    let continuation = reply.continuation.expect("mixed native state is preserved");
+    let blocks = continuation.state["blocks"].as_array().unwrap();
+    assert_eq!(blocks.len(), 4);
+    assert_eq!(blocks[0]["type"], "server_tool_use");
+    assert_eq!(blocks[0]["caller"]["type"], "direct");
+    assert_eq!(blocks[1]["type"], "web_search_tool_result");
+    assert_eq!(
+        blocks[2]["citations"][0]["url"],
+        "https://example.com/source"
+    );
+    assert_eq!(blocks[3]["type"], "tool_use");
+    task.abort();
+}
+
 #[tokio::test]
 async fn anthropic_sends_a_tool_results_picture_as_an_image_block() {
     use axum::body::Bytes;
@@ -1700,7 +1860,7 @@ fn single_text_sse(text: &str) -> String {
 #[test]
 fn anthropic_sends_two_cache_breakpoints_on_the_system_and_last_message() {
     let request = cache_breakpoint_request("https://api.anthropic.com/v1");
-    let (body, _) = super::anthropic_body(&request, &crate::Reasoning::None, true, true);
+    let (body, _) = super::anthropic_body(&request, &crate::Reasoning::None, true, true, false);
     let body = serde_json::to_value(body).unwrap();
 
     assert_eq!(body["system"][0]["type"], "text");
@@ -1791,7 +1951,7 @@ fn anthropic_never_caches_a_blank_system() {
         ChatMessage::new(ChatRole::System, "\n"),
         ChatMessage::new(ChatRole::User, "second"),
     ];
-    let (body, _) = super::anthropic_body(&request, &crate::Reasoning::None, true, false);
+    let (body, _) = super::anthropic_body(&request, &crate::Reasoning::None, true, false, false);
     let body = serde_json::to_value(body).unwrap();
 
     assert!(
@@ -1813,7 +1973,7 @@ fn anthropic_never_caches_a_blank_system() {
 fn anthropic_sends_tool_choice_none_only_when_a_private_call_disables_tools() {
     let mut request = cache_breakpoint_request("https://api.anthropic.com/v1");
     request.disable_tools = true;
-    let (body, _) = super::anthropic_body(&request, &crate::Reasoning::None, true, true);
+    let (body, _) = super::anthropic_body(&request, &crate::Reasoning::None, true, true, false);
     let body = serde_json::to_value(body).unwrap();
     assert_eq!(body["tool_choice"]["type"], "none");
     assert_eq!(
@@ -1822,7 +1982,7 @@ fn anthropic_sends_tool_choice_none_only_when_a_private_call_disables_tools() {
     );
 
     request.disable_tools = false;
-    let (body, _) = super::anthropic_body(&request, &crate::Reasoning::None, true, true);
+    let (body, _) = super::anthropic_body(&request, &crate::Reasoning::None, true, true, false);
     let body = serde_json::to_value(body).unwrap();
     assert!(
         body.get("tool_choice").is_none(),
@@ -1831,7 +1991,7 @@ fn anthropic_sends_tool_choice_none_only_when_a_private_call_disables_tools() {
 
     // A refused private call sends no tools at all, so nothing can be called.
     request.disable_tools = true;
-    let (body, _) = super::anthropic_body(&request, &crate::Reasoning::None, true, false);
+    let (body, _) = super::anthropic_body(&request, &crate::Reasoning::None, true, false, false);
     let body = serde_json::to_value(body).unwrap();
     assert!(body.get("tools").is_none(), "{body}");
     assert!(body.get("tool_choice").is_none(), "{body}");

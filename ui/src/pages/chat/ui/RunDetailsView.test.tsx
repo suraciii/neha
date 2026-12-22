@@ -86,7 +86,14 @@ function step(overrides: Partial<TraceStep> = {}): TraceStep {
 function reasonedStep(index: number): TraceStep {
   return step({
     step: index,
-    usage: { uncached_input: 0, cache_read: 0, cache_write: 0, output: 0, reasoning: 1 },
+    usage: {
+      uncached_input: 0,
+      cache_read: 0,
+      cache_write: 0,
+      output: 0,
+      reasoning: 1,
+      web_search_requests: 0,
+    },
     reasoning: { provided: false, redacted: true, inlined: false, bytes: 0, omitted_bytes: 0 },
   });
 }
@@ -650,6 +657,7 @@ describe("RunDetailsView", () => {
             cache_write: 0,
             output: 0,
             reasoning: 5,
+            web_search_requests: 0,
           },
           reasoning: {
             provided: false,
@@ -1287,6 +1295,7 @@ describe("RunDetailsView", () => {
       cache_write: 56,
       output: 7,
       reasoning: 0,
+      web_search_requests: 0,
     };
     const h = setup(
       trace({
@@ -1699,5 +1708,91 @@ describe("RunDetailsView", () => {
     fireEvent.click(element<HTMLButtonElement>(row, "button"));
     await waitFor(() => expect(row.querySelector(".run-details__action-body")).toBeTruthy());
     expect(element(row, ".run-details__step-note").textContent).toBe("Step 2");
+  });
+});
+
+describe("RunDetailsView web activity", () => {
+  it("lists a step's native searches and page reads with their sources", async () => {
+    const initial = trace({
+      steps: [
+        step({
+          step: 1,
+          web_activities: [
+            {
+              kind: "search",
+              queries: ["lisbon weather"],
+              sources: [
+                {
+                  title: "Lisbon weather",
+                  url: "https://weather.example/lisbon",
+                  snippet: "Sunny",
+                },
+                { title: "Script", url: "javascript:alert(1)" },
+              ],
+            },
+            { kind: "fetch", url: "https://example.com/page" },
+          ],
+        }),
+      ],
+    });
+    const { view } = setup(initial);
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Web search"));
+    const rows = Array.from(view.baseElement.querySelectorAll<HTMLElement>(".run-details__web"));
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.textContent).toContain("Web search");
+    expect(rows[0]?.textContent).toContain("lisbon weather");
+    expect(rows[0]?.textContent).toContain("1 source");
+    // A page read without sources is a static row, never an empty fold.
+    expect(rows[1]?.textContent).toContain("Read web page");
+    expect(rows[1]?.textContent).toContain("https://example.com/page");
+    expect(rows[1]?.querySelector("summary")).toBeNull();
+    fireEvent.click(rows[0]?.querySelector("summary") as HTMLElement);
+    const link = rows[0]?.querySelector<HTMLAnchorElement>(".web-sources a");
+    expect(link?.getAttribute("href")).toBe("https://weather.example/lisbon");
+    expect(link?.getAttribute("target")).toBe("_blank");
+    expect(rows[0]?.textContent).not.toContain("Script");
+  });
+
+  it("shows a web search action's sources inside its expanded details", async () => {
+    const initial = trace({
+      steps: [
+        step({
+          step: 1,
+          actions: [
+            action({
+              tool: "web_search",
+              summary: "weather in Lisbon",
+              arguments: text('{"query":"weather in Lisbon"}'),
+              output: text(
+                JSON.stringify({
+                  results: [
+                    {
+                      title: "Lisbon weather",
+                      url: "https://weather.example/lisbon",
+                      snippet: "Sunny",
+                      summary: "It is sunny.",
+                    },
+                    { title: "Plain page", url: "http://plain.example/page" },
+                  ],
+                  note: "Use only these result URLs as sources; never invent links.",
+                }),
+              ),
+            }),
+          ],
+        }),
+      ],
+    });
+    const { view } = setup(initial);
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Web search"));
+    const toggle = element<HTMLButtonElement>(view.baseElement, ".run-details__toggle--action");
+    fireEvent.click(toggle);
+    await waitFor(() => expect(view.baseElement.querySelector(".web-sources")).toBeTruthy());
+    const links = Array.from(
+      view.baseElement.querySelectorAll<HTMLAnchorElement>(".run-details__field .web-sources a"),
+    );
+    expect(links.map((link) => link.getAttribute("href"))).toEqual([
+      "https://weather.example/lisbon",
+    ]);
+    expect(view.baseElement.textContent).toContain("Plain page");
   });
 });

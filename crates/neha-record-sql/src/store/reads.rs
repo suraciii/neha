@@ -150,7 +150,7 @@ const RUN_DETAIL_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id,
     standing_interval, standing_generation, standing_manual, status, started_at, started_seq, \
     seq, usage_seq, reply_id, error, approval_id, vault_request_id, question_id, cwd, \
     cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, \
-    usage_cache_write, usage_output, usage_reasoning, steps_json, \
+    usage_cache_write, usage_output, usage_reasoning, usage_web_search_requests, steps_json, \
     plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, delivered, \
     tainted, finished_at";
 
@@ -161,7 +161,7 @@ const RUN_DETAIL_READ_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, actin
     standing_interval, standing_generation, standing_manual, status, started_at, started_seq, \
     seq, usage_seq, reply_id, error, approval_id, vault_request_id, question_id, cwd, \
     cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, \
-    usage_cache_write, usage_output, usage_reasoning, steps_json, \
+    usage_cache_write, usage_output, usage_reasoning, usage_web_search_requests, steps_json, \
     plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, delivered, \
     tainted";
 
@@ -171,7 +171,7 @@ const RUN_SUMMARY_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id
     standing_interval, standing_generation, standing_manual, status, started_at, started_seq, \
     seq, usage_seq, reply_id, error, approval_id, vault_request_id, question_id, cwd, \
     cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, \
-    usage_cache_write, usage_output, usage_reasoning, '[]' AS steps_json, \
+    usage_cache_write, usage_output, usage_reasoning, usage_web_search_requests, '[]' AS steps_json, \
     '[]' AS plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, \
     delivered, tainted";
 

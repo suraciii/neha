@@ -28,7 +28,7 @@ use super::{
     TASK_PLAN, TASK_RELEASE, TRANSFER_FILE, VaultCall, WRITE_FILE, action, automation_specs,
     bot_template_specs, granted_output, is_automation, is_bot_template, is_builtin, is_computer,
     is_credential, is_load_tools, is_memory, is_plan, is_present_action, is_present_card,
-    is_question, is_screen, is_space_management, is_takeover, list_output, load_tools_spec,
+    is_question, is_screen, is_space_management, is_takeover, is_web, list_output, load_tools_spec,
     multi_computer_specs, observes_screen, observes_screen_result, parse, plan_output,
     present_action_spec, request_output, screen_specs, space_management_specs, specs,
     takeover_spec, vault,
@@ -98,6 +98,7 @@ fn only_computer_tools_take_a_lasting_rule() {
             is_present_action(name),
             is_present_card(name),
             is_bot_template(name),
+            is_web(name),
             is_load_tools(name),
             matches!(
                 name,
@@ -396,7 +397,7 @@ fn bot_template_tools_parse_into_their_space_calls() {
 fn every_tool_has_a_strict_schema() {
     use super::{ShellTarget, specs_for};
 
-    assert_eq!(specs().len(), 32);
+    assert_eq!(specs().len(), 34);
     assert_eq!(super::automation_specs().len(), 6);
     assert_eq!(screen_specs().len(), 2);
     assert_eq!(super::browser_specs().len(), 3);
@@ -432,7 +433,7 @@ fn every_tool_has_a_strict_schema() {
         ShellTarget::Mixed,
     ] {
         let declared = specs_for(target);
-        assert_eq!(declared.len(), 32);
+        assert_eq!(declared.len(), 34);
         for spec in declared
             .iter()
             .chain(screen_specs().iter())
@@ -1325,10 +1326,10 @@ fn task_plan_parses_whole_or_not_at_all_and_binds_its_call() {
 fn the_renamed_tools_have_no_old_aliases() {
     assert_eq!(
         NAMES.len(),
-        82,
+        84,
         "the built-in vocabulary plus space_list_members, space_create_invite, \
          present_action, present_card, library_search, task_plan, bot_template_inspect, \
-         and bot_template_stage leaves 82 built-in slots after delete_credential is retired"
+         and bot_template_stage leaves 84 built-in slots after delete_credential is retired"
     );
     let declared: Vec<_> = specs().into_iter().chain(automation_specs()).collect();
     for name in [BOT_TEMPLATE_INSPECT, BOT_TEMPLATE_STAGE] {

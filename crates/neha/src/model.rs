@@ -5,6 +5,7 @@ use crate::error::ErrorCode;
 use crate::surface::ThinkingLevel;
 use crate::usage::Usage;
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 pub use crate::Continuation;
 
@@ -290,6 +291,128 @@ pub struct ToolSpec {
     pub parameters: serde_json::Value,
 }
 
+/// Which web activity produced one recorded result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum WebActivityKind {
+    /// A web search.
+    Search,
+    /// A page read.
+    Fetch,
+}
+
+/// The most sources one recorded web activity keeps.
+pub const MAX_WEB_ACTIVITY_SOURCES: usize = 20;
+/// The most queries one recorded web search keeps.
+pub const MAX_WEB_ACTIVITY_QUERIES: usize = 4;
+/// The longest source title one recorded web activity keeps, in UTF-8 bytes.
+pub const MAX_WEB_SOURCE_TITLE_BYTES: usize = 200;
+/// The longest source snippet one recorded web activity keeps, in UTF-8 bytes.
+pub const MAX_WEB_SOURCE_SNIPPET_BYTES: usize = 300;
+
+/// One source a web activity returned.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+pub struct WebSource {
+    /// The page title, or the URL when the Provider gave no title.
+    pub title: String,
+    /// The absolute http(s) URL of the source.
+    pub url: String,
+    /// The Provider's short excerpt, when it gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub snippet: Option<String>,
+}
+
+impl WebSource {
+    /// Builds a source whose title and snippet stay inside the recorded caps.
+    #[must_use]
+    pub fn new(title: impl Into<String>, url: impl Into<String>, snippet: Option<String>) -> Self {
+        Self {
+            title: clip_bytes(&title.into(), MAX_WEB_SOURCE_TITLE_BYTES),
+            url: url.into(),
+            snippet: snippet.map(|snippet| clip_bytes(&snippet, MAX_WEB_SOURCE_SNIPPET_BYTES)),
+        }
+    }
+}
+
+/// The normalized record of one web search or page read.
+///
+/// Both the vendor-native server-side tools and the Space's own `web_search`
+/// and `web_fetch` tools produce these records, so taint, review, and the
+/// client's folded activity view read one shape.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+pub struct WebActivityRecord {
+    /// Which activity produced the record.
+    pub kind: WebActivityKind,
+    /// The queries a search ran, when it ran any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queries: Vec<String>,
+    /// The URL a fetch read, when it read one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub url: Option<String>,
+    /// The sources the activity returned, in Provider order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<WebSource>,
+}
+
+impl WebActivityRecord {
+    /// Records a web search and the sources it returned.
+    #[must_use]
+    pub fn search(queries: Vec<String>, sources: Vec<WebSource>) -> Self {
+        Self {
+            kind: WebActivityKind::Search,
+            queries: queries
+                .into_iter()
+                .take(MAX_WEB_ACTIVITY_QUERIES)
+                .map(|query| clip_bytes(&query, MAX_WEB_SOURCE_TITLE_BYTES))
+                .collect(),
+            url: None,
+            sources: sources.into_iter().take(MAX_WEB_ACTIVITY_SOURCES).collect(),
+        }
+    }
+
+    /// Records a page read and the sources it returned.
+    #[must_use]
+    pub fn fetch(url: impl Into<String>, sources: Vec<WebSource>) -> Self {
+        Self {
+            kind: WebActivityKind::Fetch,
+            queries: Vec::new(),
+            url: Some(url.into()),
+            sources: sources.into_iter().take(MAX_WEB_ACTIVITY_SOURCES).collect(),
+        }
+    }
+}
+
+/// The vendor-native web tools one Model step enables.
+///
+/// A [`None`] on the request leaves the Provider's own behavior untouched, so
+/// private calls never inherit a Run's search choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NativeWebSearchSpec {
+    /// Whether the step enables the vendor's native web search.
+    pub enable_search: bool,
+    /// Whether the step enables the vendor's native URL read.
+    pub enable_fetch: bool,
+    /// The most native web calls one reply may make.
+    pub max_uses: u32,
+}
+
+/// Clips text to a byte cap without splitting a character.
+fn clip_bytes(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
+
 /// One request to a Model.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelRequest {
@@ -312,6 +435,11 @@ pub struct ModelRequest {
     /// the Provider's cached prefix stays warm, and states here that no tool
     /// call may run. Public Protocols make this explicit on the wire.
     pub disable_tools: bool,
+    /// The vendor-native web tools this step enables, when any.
+    ///
+    /// Only a conversational Run step that chose native search sets it;
+    /// compaction, review, and assistance calls always pass `None`.
+    pub native_web_search: Option<NativeWebSearchSpec>,
 }
 
 /// One reply from a Model.
@@ -327,6 +455,8 @@ pub struct ModelReply {
     pub usage: Usage,
     /// Provider-native state the next step may need.
     pub continuation: Option<Continuation>,
+    /// The web searches and page reads the Provider ran inside this reply.
+    pub web_activities: Vec<WebActivityRecord>,
 }
 
 /// The stable class of a failure that stopped a Run while answering.

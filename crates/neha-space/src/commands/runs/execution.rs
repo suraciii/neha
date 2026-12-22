@@ -556,7 +556,7 @@ pub(crate) async fn finish_quiet_run(
         Err(error) => return Err(quiet_error(error)),
     }
     match recorder
-        .step(1, neha::usage::Usage::default(), 1, Vec::new())
+        .step(1, neha::usage::Usage::default(), 1, Vec::new(), Vec::new())
         .await
     {
         Ok(()) => {}

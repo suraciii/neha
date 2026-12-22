@@ -3,6 +3,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use neha::id::Id;
+use neha::model::WebActivityRecord;
 use neha::seq::Seq;
 use neha::surface::{
     ActionDetail, RunCreatedBot, RunItemDetail, RunItemDetailResult, RunItemTarget, RunList,
@@ -999,6 +1000,9 @@ fn build_steps(
         plans.push(StepPlan {
             step: *step,
             usage: recorded.and_then(|recorded| recorded.usage),
+            web_activities: recorded
+                .map(|recorded| recorded.web_activities.clone())
+                .unwrap_or_default(),
             filtered,
             first,
             last,
@@ -1012,6 +1016,7 @@ fn build_steps(
     plans.retain(|plan| {
         !plan.filtered.is_empty()
             || plan.usage.is_some_and(|usage| usage.reasoning > 0)
+            || !plan.web_activities.is_empty()
             || summaries.contains_key(&plan.step)
     });
 
@@ -1077,6 +1082,7 @@ fn build_steps(
                 omitted_actions: u32::try_from(plan.filtered.len().saturating_sub(used))
                     .unwrap_or(u32::MAX),
                 usage: plan.usage,
+                web_activities: plan.web_activities.clone(),
                 reasoning: trace_reasoning(
                     plan.usage,
                     summaries.get(&plan.step),
@@ -1131,6 +1137,7 @@ fn trace_reasoning(
 struct StepPlan<'a> {
     step: u32,
     usage: Option<neha::usage::Usage>,
+    web_activities: Vec<WebActivityRecord>,
     filtered: Vec<&'a ActionView>,
     first: usize,
     last: usize,

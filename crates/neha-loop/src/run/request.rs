@@ -5,7 +5,8 @@ use neha::surface::ThinkingLevel;
 use neha::usage::Usage;
 
 use crate::model::{
-    Continuation, Message, Model, ModelFailure, ModelRequest, RunFailureCode, ToolSpec,
+    Continuation, Message, Model, ModelFailure, ModelRequest, NativeWebSearchSpec, RunFailureCode,
+    ToolSpec,
 };
 
 use super::calls::{model_calls, step_calls};
@@ -37,6 +38,9 @@ pub(super) struct RequestConfig<'a> {
     /// A one-shot factual hint about a repeated tool failure; it rides only
     /// this request's projection.
     pub(super) failure_hint: Option<String>,
+    /// The vendor-native web tools this step enables, when the Space's web
+    /// routing chose native search.
+    pub(super) native_web_search: Option<NativeWebSearchSpec>,
 }
 
 /// The run state one fresh Model request advances.
@@ -83,6 +87,7 @@ where
         allow_silent,
         reads_images,
         failure_hint,
+        native_web_search,
     } = config;
     let RequestState {
         messages,
@@ -215,6 +220,7 @@ where
                 continuation: continuation.clone(),
                 allow_empty: allow_empty || runtime.may_finish_silently(),
                 disable_tools: false,
+                native_web_search,
             })
             .await
         {
@@ -337,9 +343,12 @@ where
                 consumed_steers.clone(),
                 consumed_deliveries.clone(),
                 reply.continuation.clone(),
+                reply.web_activities.clone(),
             )
             .await?;
-        recorder.step(step, reply.usage, 0, Vec::new()).await?;
+        recorder
+            .step(step, reply.usage, 0, Vec::new(), reply.web_activities)
+            .await?;
         let may_end_silently =
             runtime.may_finish_silently() || allow_silent && recorder.may_end_silently().await;
         return Ok(RequestStep::Finished(final_reply(
@@ -368,6 +377,7 @@ where
             consumed_steers,
             consumed_deliveries,
             reply_continuation.clone(),
+            reply.web_activities.clone(),
         )
         .await?;
     *continuation = reply_continuation;
@@ -384,6 +394,7 @@ where
         handoff: false,
         resumed_skips: Vec::new(),
         replayed_observed: false,
+        web_activities: reply.web_activities,
     }))
 }
 

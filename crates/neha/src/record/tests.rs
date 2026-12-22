@@ -18,6 +18,7 @@ use crate::id::Id;
 use crate::memory::{MemoryKind, MemoryScope, MemorySourceKind};
 use crate::record::canonical_message_files;
 use crate::vault::{VaultBots, VaultFieldSpec, VaultKind, VaultSchema, VaultTemplate};
+use serde_json::json;
 
 #[test]
 fn a_package_report_is_bounded() {
@@ -2841,6 +2842,8 @@ fn a_step_keeps_the_calls_it_did_not_run() {
             usage: None,
             tool_calls: 1,
             skipped: vec![skipped],
+
+            web_activities: Vec::new(),
         })
     );
     // A step written before a call could be skipped reads with none, and
@@ -2855,6 +2858,7 @@ fn a_step_keeps_the_calls_it_did_not_run() {
             usage: None,
             tool_calls: 0,
             skipped: Vec::new(),
+            web_activities: Vec::new(),
         })
     );
     assert!(
@@ -3654,6 +3658,7 @@ fn every_event_kind_enforces_its_author_boundary() {
         | EventKind::NotificationMuted
         | EventKind::UserInFlightMode
         | EventKind::UserApprovalMode
+        | EventKind::UserWebSearchSet
         | EventKind::UserPrimaryBotSet
         | EventKind::ApprovalExceptionAdded
         | EventKind::ApprovalExceptionRemoved
@@ -4108,4 +4113,25 @@ fn derived_event_payloads_reject_an_unknown_field() {
         }))
         .is_err()
     );
+}
+
+#[test]
+fn a_user_web_search_set_is_authored_by_the_user_it_changes() {
+    let owner = Id::new();
+    let other = Id::new();
+    let data = json!({
+        "user": owner,
+        "web_search": {"mode": "off", "provider": "auto"},
+    });
+    let forged = EventDraft::new(
+        EventKind::UserWebSearchSet,
+        Author::User(other),
+        data.clone(),
+    );
+    assert!(
+        matches!(forged.validate(), Err(EventDataError::Author)),
+        "another User's web search preference is refused"
+    );
+    let own = EventDraft::new(EventKind::UserWebSearchSet, Author::User(owner), data);
+    assert!(own.validate().is_ok());
 }

@@ -401,6 +401,7 @@ impl RunRow {
             cache_write: bytes(self.usage_cache_write)?,
             output: bytes(self.usage_output)?,
             reasoning: bytes(self.usage_reasoning)?,
+            web_search_requests: bytes(self.usage_web_search_requests)?,
         };
         let (tainted, external_taint) = crate::state::taint::decode_projection(self.taint_code);
         // The projection keeps no column for the failure class. The fixed
@@ -775,6 +776,7 @@ mod tests {
             usage_cache_write: 0,
             usage_output: 0,
             usage_reasoning: 0,
+            usage_web_search_requests: 0,
             steps_json: "[]".to_owned(),
             plan_json: "[]".to_owned(),
             waiting_json: None,

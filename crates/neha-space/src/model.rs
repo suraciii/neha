@@ -6,6 +6,7 @@
 
 pub(crate) mod deployment;
 pub(crate) mod personal;
+pub(crate) mod web_search;
 
 #[cfg(test)]
 mod loop_model_space_tests;

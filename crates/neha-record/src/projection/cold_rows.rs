@@ -210,6 +210,8 @@ pub struct RunRow {
     pub usage_cache_write: i64,
     pub usage_output: i64,
     pub usage_reasoning: i64,
+    /// Requests the Run's steps billed to a per-request web search backend.
+    pub usage_web_search_requests: i64,
     pub steps_json: String,
     pub plan_json: String,
     pub waiting_json: Option<String>,
@@ -267,6 +269,7 @@ projection_row!(
         usage_cache_write,
         usage_output,
         usage_reasoning,
+        usage_web_search_requests,
         steps_json,
         plan_json,
         waiting_json,

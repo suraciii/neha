@@ -9,11 +9,12 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::web::activity::{WebActivityCollector, count_search_calls, reported_search_requests};
 use super::{
     ChatReply, ChatRequest, ChatRole, ChatToolCall, ModelClient, ModelError, ProviderProtocol,
     Reasoning, ReasoningCapture, Usage, carries_tool_round, image_data_url, present_option,
     protocol_wire, provider_error, refuses_parameter, rejects_named_field, rejects_parameter,
-    rejects_tool_choice, says_input_too_long, send_response,
+    rejects_tool_choice, says_input_too_long, send_response, web,
 };
 
 pub(super) async fn openai_responses(
@@ -25,6 +26,7 @@ pub(super) async fn openai_responses(
     let mut include_summary = true;
     let mut include_cache_key = request.cache_key.is_some();
     let mut include_disabled_tools = request.disable_tools && !request.tools.is_empty();
+    let mut include_native = web::native_fields_enabled(request);
     // Each optional control degrades at most once, in the order the endpoint
     // names them; an endpoint that refuses two fields still gets a request
     // without both instead of stopping at the first fallback.
@@ -35,6 +37,7 @@ pub(super) async fn openai_responses(
             include_summary,
             include_cache_key,
             include_disabled_tools,
+            include_native,
         );
         match send_response(
             client
@@ -55,12 +58,17 @@ pub(super) async fn openai_responses(
                 let rejected_cache_key =
                     include_cache_key && rejects_named_field(&error, "prompt_cache_key");
                 let rejected_tools = include_disabled_tools && rejects_tool_choice(&error);
-                if !rejected_summary && !rejected_cache_key && !rejected_tools {
+                let rejected_native = include_native && web::rejects_native_fields(&error, request);
+                if !rejected_summary && !rejected_cache_key && !rejected_tools && !rejected_native {
                     return Err(error);
                 }
                 include_summary &= !rejected_summary;
                 include_cache_key &= !rejected_cache_key;
                 include_disabled_tools &= !rejected_tools;
+                if rejected_native {
+                    include_native = false;
+                    web::remember_native_refusal(request);
+                }
             }
             Err((_, error)) => return Err(error),
         }
@@ -180,9 +188,11 @@ struct ResponsesBody<'a> {
     instructions: Option<String>,
     input: Vec<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    tools: Vec<ResponsesTool<'a>>,
+    tools: Vec<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_choice: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_tool_calls: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     prompt_cache_key: Option<&'a str>,
     stream: bool,
@@ -190,16 +200,6 @@ struct ResponsesBody<'a> {
     max_output_tokens: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning: Option<ResponsesReasoning>,
-}
-
-/// A tool as OpenAI Responses declares it.
-#[derive(Serialize)]
-struct ResponsesTool<'a> {
-    #[serde(rename = "type")]
-    kind: &'static str,
-    name: &'a str,
-    description: &'a str,
-    parameters: &'a Value,
 }
 
 /// How much thought OpenAI Responses should give the reply.
@@ -223,6 +223,18 @@ struct ResponsesUsage {
     output_tokens_details: Option<ResponsesOutputDetails>,
     #[serde(default)]
     cost: Option<f64>,
+    #[serde(default)]
+    server_tool_use: Option<ResponsesServerToolUsage>,
+    #[serde(default)]
+    web_search_requests: Option<u64>,
+}
+
+#[derive(Deserialize, Default)]
+struct ResponsesServerToolUsage {
+    #[serde(default)]
+    tool_search: u64,
+    #[serde(default)]
+    web_search_requests: u64,
 }
 
 /// The cached portion of the input OpenAI Responses reports.
@@ -254,6 +266,13 @@ impl ResponsesUsage {
             cache_write: input.cache_write_tokens,
             output: self.output_tokens,
             reasoning: output.reasoning_tokens,
+            web_search_requests: self
+                .web_search_requests
+                .or_else(|| {
+                    self.server_tool_use
+                        .map(|usage| usage.web_search_requests.max(usage.tool_search))
+                })
+                .unwrap_or(0),
         }
     }
 }
@@ -265,6 +284,7 @@ fn responses_body<'a>(
     include_summary: bool,
     include_cache_key: bool,
     include_disabled_tools: bool,
+    include_native: bool,
 ) -> ResponsesBody<'a> {
     let mut system_texts = Vec::new();
     let mut normalized: Vec<Vec<Value>> = Vec::with_capacity(request.messages.len());
@@ -358,16 +378,21 @@ fn responses_body<'a>(
     }
 
     let system = system_texts.join("\n\n");
-    let tools = request
+    let mut tools: Vec<Value> = request
         .tools
         .iter()
-        .map(|tool| ResponsesTool {
-            kind: "function",
-            name: &tool.name,
-            description: &tool.description,
-            parameters: &tool.parameters,
+        .map(|tool| {
+            serde_json::json!({
+                "type": "function",
+                "name": tool.name,
+                "description": tool.description,
+                "parameters": tool.parameters,
+            })
         })
         .collect();
+    if include_native {
+        tools.extend(web::native_tools(request));
+    }
     // A private call that an endpoint refused keeps its tools off: without
     // `tool_choice: none` the Model could call one. The tool table leaves the
     // request only when no input item carries a tool round (`function_call`
@@ -387,6 +412,11 @@ fn responses_body<'a>(
         input: normalized.into_iter().flatten().collect(),
         tools: if drop_tools { Vec::new() } else { tools },
         tool_choice: (tools_off && include_disabled_tools).then_some("none"),
+        max_tool_calls: if include_native {
+            web::native_max_tool_calls(request)
+        } else {
+            None
+        },
         prompt_cache_key: if include_cache_key {
             request.cache_key.as_deref()
         } else {
@@ -426,6 +456,8 @@ struct ResponsesStreamEvent {
     item_id: Option<String>,
     #[serde(default)]
     item: Option<Value>,
+    #[serde(default)]
+    annotation: Option<Value>,
     /// `None` means the field was absent; `Some(None)` means it was `null`.
     #[serde(default, deserialize_with = "present_option")]
     response: Option<Option<Value>>,
@@ -439,6 +471,8 @@ fn is_known_responses_event(kind: &str) -> bool {
         "response.output_text.delta"
             | "response.function_call_arguments.delta"
             | "response.output_item.done"
+            | "response.output_item.added"
+            | "response.output_text.annotation.added"
             | "response.completed"
             | "response.incomplete"
             | "response.failed"
@@ -493,6 +527,7 @@ async fn read_responses_stream(
     let mut arguments: std::collections::BTreeMap<String, String> =
         std::collections::BTreeMap::new();
     let mut usage = Usage::default();
+    let mut activities = WebActivityCollector::default();
     let mut reported_cost_micro_usd: Option<u64> = None;
     let mut completed = false;
     let mut incomplete: Option<String> = None;
@@ -550,6 +585,18 @@ async fn read_responses_stream(
                 })?
             }
         };
+        // Web activity arrives on whole `item`, `annotation`, and final
+        // `response` payloads, never on the token deltas; observe those before
+        // the arms below consume them.
+        if let Some(item) = &event.item {
+            activities.observe(item);
+        }
+        if let Some(annotation) = &event.annotation {
+            activities.observe(annotation);
+        }
+        if let Some(Some(response)) = &event.response {
+            activities.observe(response);
+        }
         let kind = event.kind.as_deref().unwrap_or(sse_event);
         match kind {
             "response.output_text.delta" => {
@@ -587,6 +634,9 @@ async fn read_responses_stream(
                         reported_cost_micro_usd = Some(cost);
                     }
                     usage = parsed.normalize();
+                    if let Some(count) = reported_search_requests(&report) {
+                        usage.web_search_requests = count;
+                    }
                 }
                 if let Some(raw) = report.get("output").and_then(Value::as_array) {
                     output = Some(raw.clone());
@@ -650,15 +700,20 @@ async fn read_responses_stream(
     }
 
     let output = output.unwrap_or(items);
+    if usage.web_search_requests == 0 {
+        usage.web_search_requests = count_search_calls(&output);
+    }
     let tool_calls = responses_tool_calls(&output, &arguments);
     let reasoning = responses_reasoning(&output, usage.reasoning);
-    if text.is_empty() && tool_calls.is_empty() && !request.allow_empty {
+    let web_activities = activities.into_records(usage.web_search_requests);
+    if text.is_empty() && tool_calls.is_empty() && web_activities.is_empty() && !request.allow_empty
+    {
         return Err(ModelError::Empty {
             usage,
             reported_cost_micro_usd,
         });
     }
-    let continuation = if tool_calls.is_empty() {
+    let continuation = if tool_calls.is_empty() && web_activities.is_empty() {
         None
     } else {
         Some(neha::Continuation {
@@ -676,6 +731,7 @@ async fn read_responses_stream(
         usage,
         reported_cost_micro_usd,
         continuation,
+        web_activities,
     })
 }
 

@@ -1143,6 +1143,8 @@ async fn the_effective_default_skips_a_paused_local_and_a_withdrawn_deployment_c
         default_model_id: Some(recommended),
         funded: true,
         ever_funded: true,
+
+        web_search: Default::default(),
     };
     let withdrawn = StoredQuotaPolicy {
         default_monthly_limit_micro_usd: None,
@@ -2321,6 +2323,8 @@ async fn a_bulk_pause_may_pause_a_local_default_the_deployment_default_overrides
         default_model_id: Some(recommended),
         funded: true,
         ever_funded: true,
+
+        web_search: Default::default(),
     };
     space
         .plane

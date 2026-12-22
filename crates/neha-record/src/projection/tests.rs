@@ -139,6 +139,7 @@ fn sample_rows() -> Vec<(Box<dyn ProjectionRow>, Value)> {
             welcome_bot_setting: Some(309),
             standing_work_paused: 312,
             allow_personal_providers_setting: None,
+            web_search_json: None,
             desktop_quotas_json: Some("desktop_quotas_json-106".to_owned()),
             user_order_json: "user_order_json-107".to_owned(),
             computer_order_json: "computer_order_json-108".to_owned(),
@@ -276,6 +277,7 @@ fn sample_rows() -> Vec<(Box<dyn ProjectionRow>, Value)> {
             approval_mode: Some("approval_mode-222".to_owned()),
             primary_bot_id: None,
             primary_bot_initialized: 672,
+            web_search_json: None,
         }),
         sample(NotificationMuteRow {
             user_id: "user_id-225".to_owned(),
@@ -435,6 +437,7 @@ fn sample_rows() -> Vec<(Box<dyn ProjectionRow>, Value)> {
             usage_cache_write: 1053,
             usage_output: 1056,
             usage_reasoning: 1059,
+            usage_web_search_requests: 0,
             steps_json: "steps_json-354".to_owned(),
             plan_json: "plan_json-355".to_owned(),
             waiting_json: Some("waiting_json-356".to_owned()),

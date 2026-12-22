@@ -39,6 +39,39 @@ pub struct DeploymentModelCatalog {
     /// (so an exhausted, suspended, or paused hosted Space still surfaces its quota refusal
     /// rather than claiming the Space has no default Model).
     pub ever_funded: bool,
+    /// The Deployment's hosted web search configuration.
+    ///
+    /// It carries no secret: the key stays sealed in the Control Plane store
+    /// and is read only through [`DelegatedModels::resolve_web_search_runtime`].
+    pub web_search: neha::surface::WebSearchConfigView,
+}
+
+/// Resolved Deployment hosted web search runtime held only in memory for one call.
+#[derive(Clone)]
+pub struct DeploymentWebSearchRuntime {
+    /// The deterministic sentinel Provider identifier the usage ledger records.
+    pub provider_id: Id,
+    /// The backend name the usage ledger snapshots, such as `"DeepSeek Search"`.
+    pub provider_name: String,
+    /// The backend's base address.
+    pub base_url: String,
+    /// The unsealed API key held transiently in memory.
+    pub api_key: String,
+    /// The per-1,000-call price in micro-USD the operator published, when any.
+    pub price_per_1k_micro_usd: Option<u64>,
+}
+
+impl std::fmt::Debug for DeploymentWebSearchRuntime {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DeploymentWebSearchRuntime")
+            .field("provider_id", &self.provider_id)
+            .field("provider_name", &self.provider_name)
+            .field("base_url", &self.base_url)
+            .field("api_key", &"<redacted>")
+            .field("price_per_1k_micro_usd", &self.price_per_1k_micro_usd)
+            .finish()
+    }
 }
 
 /// Resolved Deployment hosted Model runtime bundle held only in memory for one Run.
@@ -74,6 +107,17 @@ pub trait DelegatedModels: Send + Sync {
         space_id: Id,
         model_id: Id,
     ) -> BoxFuture<'_, Result<Option<DeploymentModelRuntime>, String>>;
+
+    /// Resolves the Deployment's hosted standalone web search backend, when
+    /// one is configured and usable for this Space.
+    ///
+    /// The default answers `None` for a seam that predates hosted web search.
+    fn resolve_web_search_runtime(
+        &self,
+        _space_id: Id,
+    ) -> BoxFuture<'_, Result<Option<DeploymentWebSearchRuntime>, String>> {
+        Box::pin(async { Ok(None) })
+    }
 
     /// Reads this Space's current Deployment credit balance, or `None` when
     /// Deployment hosted Models are not configured on this Deployment.

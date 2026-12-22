@@ -11,7 +11,7 @@ use neha_record_sql::postgres::schema::{
     configured_runtime_role, ensure_concurrent_space_indexes, event_guard_finalized,
     expand_space_in_tx, finalize_event_delete_guard, preserve_finalized_event_delete_guard,
     quote_pg_identifier, release_schema_session_lock, space_tables_present, table_exists,
-    v63_schema_present, v64_schema_present, v65_schema_present,
+    v63_schema_present, v64_schema_present, v65_schema_present, v66_schema_present,
 };
 use neha_record_sql::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use sqlx::Connection as _;
@@ -23,7 +23,7 @@ use neha_host::HOST_SCHEMA_VERSION;
 use super::schema::{
     OLDEST_SUPPORTED_HOST_VERSION, ensure_host_cluster_schema, ensure_host_schema,
     grant_gateway_host_role, host_v15_schema_present, host_v16_schema_present,
-    host_v17_schema_present,
+    host_v17_schema_present, host_v18_schema_present,
 };
 
 /// The rollout phase to run.
@@ -257,14 +257,18 @@ async fn apply(
                     host_version
                 )));
             }
-            if host_version == HOST_SCHEMA_VERSION - 2
-                && !host_v15_schema_present(connection).await?
-            {
+            let missing_host_baseline = if host_version == HOST_SCHEMA_VERSION - 2 {
+                !host_v15_schema_present(connection).await?
+                    || !host_v16_schema_present(connection).await?
+            } else {
+                !host_v15_schema_present(connection).await?
+                    || !host_v16_schema_present(connection).await?
+                    || !host_v17_schema_present(connection).await?
+            };
+            if host_version < HOST_SCHEMA_VERSION && missing_host_baseline {
                 return Err(PostgresError::Config(format!(
-                    "the PostgreSQL Host schema {} baseline has no schema {} objects; upgrade through Host {} (with its schema {} objects) before expanding to Host {}",
-                    HOST_SCHEMA_VERSION - 2,
-                    HOST_SCHEMA_VERSION - 1,
-                    HOST_SCHEMA_VERSION - 1,
+                    "the PostgreSQL Host schema {} baseline has no schema 15/16/17 objects; upgrade through Host {} (with its schema 17 objects) before expanding to Host {}",
+                    host_version,
                     HOST_SCHEMA_VERSION - 1,
                     HOST_SCHEMA_VERSION
                 )));
@@ -411,13 +415,15 @@ async fn verify_contract_objects_present(
     if !v63_schema_present(connection).await?
         || !v64_schema_present(connection).await?
         || !v65_schema_present(connection).await?
+        || !v66_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
         || !host_v15_schema_present(connection).await?
         || !host_v16_schema_present(connection).await?
         || !host_v17_schema_present(connection).await?
+        || !host_v18_schema_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires Space rollout objects (schema 63/64/65 tables and valid clean indexes) and Host schema 15/16/17 objects; run migrate-schema --expand first"
+            "contract requires Space rollout objects (schema 63/64/65/66 objects and valid clean indexes) and Host schema 15/16/17/18 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -1108,6 +1114,10 @@ mod tests {
             );
         }
         assert!(
+            super::v66_schema_present(&mut transaction).await.unwrap(),
+            "expand must add all schema 66 web-search columns"
+        );
+        assert!(
             super::column_exists(&mut transaction, "bots", "starter_prompts_json")
                 .await
                 .unwrap(),
@@ -1452,6 +1462,30 @@ mod tests {
             "{incomplete_host_landing_contract}"
         );
         sqlx::query("ROLLBACK TO SAVEPOINT missing_v17_object_check")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+
+        // 2f) A missing schema 18 Host column is refused before any change.
+        sqlx::query("SAVEPOINT missing_v18_object_check")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        sqlx::query("ALTER TABLE host_deployment_config DROP COLUMN web_search_json")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        let incomplete_host_web_search_contract =
+            apply(&mut transaction, SchemaMigration::Contract)
+                .await
+                .unwrap_err();
+        assert!(
+            incomplete_host_web_search_contract
+                .to_string()
+                .contains("migrate-schema --expand"),
+            "{incomplete_host_web_search_contract}"
+        );
+        sqlx::query("ROLLBACK TO SAVEPOINT missing_v18_object_check")
             .execute(&mut *transaction)
             .await
             .unwrap();
@@ -1880,16 +1914,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_v63_expand_installs_v64_v65_and_advances_until_contract() {
+    async fn postgres_v64_expand_installs_v65_v66_and_advances_until_contract() {
         let Some(url) = test_database_url() else {
-            eprintln!("skipping PostgreSQL v63 rollout test: NEHA_TEST_DATABASE_URL is not set");
+            eprintln!("skipping PostgreSQL v64 rollout test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        const CHILD_ENV: &str = "NEHA_TEST_V63_ROLLOUT_CHILD";
+        const CHILD_ENV: &str = "NEHA_TEST_V64_ROLLOUT_CHILD";
         if std::env::var_os(CHILD_ENV).is_none() {
             let output = Command::new(std::env::current_exe().unwrap())
                 .args([
-                    "postgres_v63_expand_installs_v64_v65_and_advances_until_contract",
+                    "postgres_v64_expand_installs_v65_v66_and_advances_until_contract",
                     "--nocapture",
                 ])
                 .env(CHILD_ENV, "1")
@@ -1899,7 +1933,7 @@ mod tests {
                 .unwrap();
             assert!(
                 output.status.success(),
-                "v63 rollout child failed:\n{}\n{}",
+                "v64 rollout child failed:\n{}\n{}",
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
@@ -1910,11 +1944,14 @@ mod tests {
         let admin = test_admin_pool(&url, &schema).await.unwrap();
         let mut conn = admin.acquire().await.unwrap();
 
-        // Rewind to an authentic N-2 (63/63) baseline predating schema 64/65.
+        // Rewind to an authentic N-2 (64/64) baseline predating schema 65/66.
         for statement in [
-            "DROP TABLE IF EXISTS p2p_peers",
             "DROP TABLE IF EXISTS bot_template_links",
             "ALTER TABLE bots DROP COLUMN starter_prompts_json",
+            "ALTER TABLE space_settings DROP COLUMN web_search_json",
+            "ALTER TABLE user_preferences DROP COLUMN web_search_json",
+            "ALTER TABLE runs DROP COLUMN usage_web_search_requests",
+            "ALTER TABLE usage_records DROP COLUMN web_search_requests",
         ] {
             sqlx::query(statement).execute(&mut *conn).await.unwrap();
         }
@@ -1925,21 +1962,22 @@ mod tests {
             .unwrap();
         assert!(
             super::space_tables_present(&mut conn).await.unwrap(),
-            "the schema 63 baseline keeps every baseline table"
+            "the schema 64 baseline keeps every baseline table"
         );
         assert!(
             super::baseline_space_catalog_present(&mut conn)
                 .await
                 .unwrap(),
-            "the schema 63 baseline keeps every baseline catalog object"
+            "the schema 64 baseline keeps every baseline catalog object"
         );
         assert!(super::v63_schema_present(&mut conn).await.unwrap());
-        assert!(!super::v64_schema_present(&mut conn).await.unwrap());
+        assert!(super::v64_schema_present(&mut conn).await.unwrap());
         assert!(!super::v65_schema_present(&mut conn).await.unwrap());
+        assert!(!super::v66_schema_present(&mut conn).await.unwrap());
         assert!(super::clean_space_indexes_valid(&mut conn).await.unwrap());
 
         // 1. Expand keeps the N-2 physical baseline and installs the additive
-        //    schema 64 and schema 65 objects.
+        //    schema 65 objects and schema 66 columns.
         let expanded = super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
             .await
             .unwrap();
@@ -1951,9 +1989,10 @@ mod tests {
         assert!(super::v63_schema_present(&mut conn).await.unwrap());
         assert!(super::v64_schema_present(&mut conn).await.unwrap());
         assert!(super::v65_schema_present(&mut conn).await.unwrap());
+        assert!(super::v66_schema_present(&mut conn).await.unwrap());
         assert!(super::clean_space_indexes_valid(&mut conn).await.unwrap());
 
-        // The expanded 63/63 record keeps the strict draining-only purge guard.
+        // The expanded 64/64 record keeps the strict draining-only purge guard.
         let resume_space = neha::id::Id::new();
         sqlx::query(
             "INSERT INTO events \
@@ -1982,7 +2021,7 @@ mod tests {
                 .unwrap_err();
             assert!(
                 err.to_string().contains("not draining"),
-                "expanded 63/63 keeps the finalized guard: {err}"
+                "expanded 64/64 keeps the finalized guard: {err}"
             );
             tx.rollback().await.unwrap();
         }
@@ -2534,12 +2573,15 @@ mod tests {
             }
         }
 
-        // Rollout objects stay expandable: missing schema 64/65 tables refuse
+        // Rollout objects stay expandable: missing schema 65/66 objects refuse
         // contract with the expand guidance, and expand installs them again.
         for statement in [
-            "DROP TABLE IF EXISTS p2p_peers",
             "DROP TABLE IF EXISTS bot_template_links",
             "ALTER TABLE bots DROP COLUMN starter_prompts_json",
+            "ALTER TABLE space_settings DROP COLUMN web_search_json",
+            "ALTER TABLE user_preferences DROP COLUMN web_search_json",
+            "ALTER TABLE runs DROP COLUMN usage_web_search_requests",
+            "ALTER TABLE usage_records DROP COLUMN web_search_requests",
         ] {
             sqlx::query(statement).execute(&mut *conn).await.unwrap();
         }
@@ -2551,7 +2593,7 @@ mod tests {
             matches!(&contract_error, PostgresError::Config(_))
                 && contract_error
                     .to_string()
-                    .contains("schema 63/64/65 tables")
+                    .contains("schema 63/64/65/66 objects")
                 && contract_error
                     .to_string()
                     .contains("migrate-schema --expand"),
@@ -2563,6 +2605,7 @@ mod tests {
         assert!(super::v63_schema_present(&mut conn).await.unwrap());
         assert!(super::v64_schema_present(&mut conn).await.unwrap());
         assert!(super::v65_schema_present(&mut conn).await.unwrap());
+        assert!(super::v66_schema_present(&mut conn).await.unwrap());
         assert!(super::clean_space_indexes_valid(&mut conn).await.unwrap());
         drop(conn);
         admin.close().await;

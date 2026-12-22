@@ -943,14 +943,15 @@ pub(super) async fn read_bot_usages(
     now: Timestamp,
 ) -> Result<HashMap<Id, BotUsage>, StoreError> {
     const DAY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
-    const TOTAL_SUMS: [(&str, &str, &str, &str); 5] = [
+    const TOTAL_SUMS: [(&str, &str, &str, &str); 6] = [
         ("usage_uncached_input", "t_ui", "t_ui_hi", "t_ui_lo"),
         ("usage_cache_read", "t_cr", "t_cr_hi", "t_cr_lo"),
         ("usage_cache_write", "t_cw", "t_cw_hi", "t_cw_lo"),
         ("usage_output", "t_out", "t_out_hi", "t_out_lo"),
         ("usage_reasoning", "t_rsn", "t_rsn_hi", "t_rsn_lo"),
+        ("usage_web_search_requests", "t_web", "t_web_hi", "t_web_lo"),
     ];
-    const MONTH_SUMS: [(&str, &str, &str, &str); 5] = [
+    const MONTH_SUMS: [(&str, &str, &str, &str); 6] = [
         (
             "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_30 THEN usage_uncached_input ELSE 0 END",
             "m_ui",
@@ -981,8 +982,14 @@ pub(super) async fn read_bot_usages(
             "m_rsn_hi",
             "m_rsn_lo",
         ),
+        (
+            "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_30 THEN usage_web_search_requests ELSE 0 END",
+            "m_web",
+            "m_web_hi",
+            "m_web_lo",
+        ),
     ];
-    const WEEK_SUMS: [(&str, &str, &str, &str); 5] = [
+    const WEEK_SUMS: [(&str, &str, &str, &str); 6] = [
         (
             "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_7 THEN usage_uncached_input ELSE 0 END",
             "w_ui",
@@ -1013,6 +1020,12 @@ pub(super) async fn read_bot_usages(
             "w_rsn_hi",
             "w_rsn_lo",
         ),
+        (
+            "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_7 THEN usage_web_search_requests ELSE 0 END",
+            "w_web",
+            "w_web_hi",
+            "w_web_lo",
+        ),
     ];
 
     let now_micros = now.as_microseconds();
@@ -1029,7 +1042,8 @@ pub(super) async fn read_bot_usages(
         .push(
             " AS BIGINT)) SELECT bot_id, MIN(started_at) AS min_started, MAX(started_at) AS max_started, \
              CAST(COALESCE(MAX(CASE WHEN usage_uncached_input < 0 OR usage_cache_read < 0 OR usage_cache_write < 0 \
-             OR usage_output < 0 OR usage_reasoning < 0 THEN 1 ELSE 0 END), 0) AS BIGINT) AS has_negative",
+             OR usage_output < 0 OR usage_reasoning < 0 OR usage_web_search_requests < 0 \
+             THEN 1 ELSE 0 END), 0) AS BIGINT) AS has_negative",
         );
     for &(expr, pg, hi, lo) in TOTAL_SUMS
         .iter()
@@ -1047,7 +1061,7 @@ pub(super) async fn read_bot_usages(
     q.push(" GROUP BY bot_id");
 
     let decode_usage = |row: &crate::db::DbRow,
-                        specs: &[(&str, &str, &str, &str); 5]|
+                        specs: &[(&str, &str, &str, &str); 6]|
      -> Result<Usage, StoreError> {
         Ok(Usage {
             uncached_input: read_saturating_sum(row, dialect, specs[0].1, specs[0].2, specs[0].3)?,
@@ -1055,6 +1069,9 @@ pub(super) async fn read_bot_usages(
             cache_write: read_saturating_sum(row, dialect, specs[2].1, specs[2].2, specs[2].3)?,
             output: read_saturating_sum(row, dialect, specs[3].1, specs[3].2, specs[3].3)?,
             reasoning: read_saturating_sum(row, dialect, specs[4].1, specs[4].2, specs[4].3)?,
+            web_search_requests: read_saturating_sum(
+                row, dialect, specs[5].1, specs[5].2, specs[5].3,
+            )?,
         })
     };
 

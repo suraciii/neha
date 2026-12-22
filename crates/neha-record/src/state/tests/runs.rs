@@ -303,6 +303,8 @@ fn a_finished_run_releases_replay_only_state_but_keeps_history() {
         cache_write: 1,
         output: 3,
         reasoning: 4,
+
+        web_search_requests: 0,
     };
     let plan = serde_json::json!([
         {"title": "Inspect the receipts", "state": "done"},
@@ -582,6 +584,8 @@ fn pruning_finished_replay_state_keeps_active_runs_and_history() {
         cache_write: 1,
         output: 3,
         reasoning: 4,
+
+        web_search_requests: 0,
     };
     let mut seq = 4;
     let mut runs = Vec::new();
@@ -707,6 +711,8 @@ fn pruning_finished_replay_state_keeps_active_runs_and_history() {
                 calls: Vec::new(),
                 usage: Some(usage),
                 decision: None,
+
+                web_activities: Vec::new(),
             }],
         );
         state.run_steers.insert(run, vec![Id::new()]);

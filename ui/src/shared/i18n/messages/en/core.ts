@@ -1058,6 +1058,7 @@ const core = {
   "usage.counter.output": "Output",
   "usage.counter.reasoning": "Reasoning",
   "usage.counter.uncachedInput": "Uncached input",
+  "usage.counter.webSearchRequests": "Web search requests",
   "usage.cost.unknown": "Unknown",
   "usage.tokens.one": "{count} token",
   "usage.tokens.other": "{count} tokens",

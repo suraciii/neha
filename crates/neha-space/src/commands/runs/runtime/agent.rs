@@ -169,6 +169,12 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
             let target = computer.unwrap_or(self.computer);
             match call {
                 SpaceCall::ListComputers => Ok(self.list_computers()),
+                SpaceCall::WebSearch { query } => Ok(self.web_search_call(&query).await),
+                SpaceCall::WebFetch {
+                    url,
+                    offset,
+                    max_chars,
+                } => Ok(self.web_fetch_call(&url, offset, max_chars).await),
                 SpaceCall::TransferFile(call) => self.transfer_file(computer, action, &call).await,
                 SpaceCall::Skill { name, reference } => {
                     Ok(match self.skill_text(&name, reference.as_deref()).await {

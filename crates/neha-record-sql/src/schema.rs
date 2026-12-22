@@ -4,10 +4,10 @@
 //! tables. A home keeps it at a fixed name; the schema version lives inside
 //! the database and is upgraded in place.
 //!
-//! The fresh baseline is the schema 64 layout folded into one canonical DDL
-//! list. Only the additive schema 65 `bot_template_links` table and the schema
-//! 66 lookup indexes upgrade an existing database; anything older than the
-//! oldest supported baseline (schema 64) is refused instead of half-upgraded.
+//! The fresh baseline is the schema 65 layout folded into one canonical DDL
+//! list. Only the additive schema 66 web-search columns and schema 67 lookup
+//! indexes upgrade an existing database; anything older than the oldest
+//! supported baseline (schema 65) is refused instead of half-upgraded.
 
 use sqlx::{Connection, SqliteConnection};
 
@@ -259,7 +259,7 @@ pub const V65_TABLES: [&str; 1] = ["bot_template_links"];
 ///
 /// `ProjectionTable::ALL` covers the projected tables (their absence is checked
 /// by `missing_core`), and this list is the single authority for the remaining
-/// auxiliary tables that a current schema-66 open must find: a missing one is
+/// auxiliary tables that a current schema-67 open must find: a missing one is
 /// corruption, not a rebuildable projection, and the open path refuses it
 /// before trust or manifest signing. `approval_exceptions` and
 /// `labs_overrides` are projected tables too, but they are listed here as well
@@ -292,7 +292,7 @@ pub const REQUIRED_AUXILIARY_TABLES: [&str; 20] = [
 ];
 
 /// Required columns the old `ensure_v37_columns` repair path added or
-/// recreated in place, plus the columns of the schema 58-65 auxiliary and
+/// recreated in place, plus the columns of the schema 58-66 auxiliary and
 /// preference tables. An entry is only checked when its table is present, so a
 /// missing projection table stays a projection-layer failure.
 pub const REQUIRED_AUXILIARY_COLUMNS: &[(&str, &[&str])] = &[
@@ -311,8 +311,12 @@ pub const REQUIRED_AUXILIARY_COLUMNS: &[(&str, &[&str])] = &[
             "standing_manual",
             "tainted",
             "finished_at",
+            "usage_web_search_requests",
         ],
     ),
+    ("space_settings", &["web_search_json"]),
+    ("user_preferences", &["web_search_json"]),
+    ("usage_records", &["web_search_requests"]),
     ("run_actions", &["computer_id", "screenshot_generation"]),
     ("standing_firings", &["seq"]),
     ("messages", &["automation_json", "bot_id", "files_json"]),
@@ -370,12 +374,11 @@ pub const REQUIRED_AUXILIARY_COLUMNS: &[(&str, &[&str])] = &[
     ("bots", &["starter_prompts_json"]),
 ];
 
-/// Every static index in the folded schema 64 baseline plus the additive
-/// schema 65 `bot_template_links` and schema 66 lookup indexes, paired with its
-/// owning table.
+/// Every static index in the folded schema 65 baseline plus the additive
+/// schema 67 lookup indexes, paired with its owning table.
 ///
 /// The old `ensure_v37_columns` repair path recreated all of these, so a
-/// current schema-66 open must fail closed when any is missing. An index is
+/// current schema-67 open must fail closed when any is missing. An index is
 /// only required when its owner table is present, so a missing projection
 /// table stays a projection-layer failure instead of being masked by its
 /// cascaded indexes.
@@ -522,15 +525,16 @@ pub const V38_PROJECTION_TABLES: [&str; 1] = ["file_scopes"];
 /// The oldest Space schema the current build upgrades in place.
 const OLDEST_SUPPORTED_SCHEMA_VERSION: i64 = SCHEMA_VERSION - 2;
 
-/// The single fresh baseline: the complete schema 64 layout, in creation order.
+/// The single fresh baseline: the complete schema 65 layout, in creation order.
 ///
 /// The schema 62 `runs_active_bot_chat` index, the schema 63
-/// `digest_watermarks` preference table, and the schema 64 `p2p_peers`
-/// auxiliary table are folded in here, and the additive schema 65 and 66
-/// objects are applied by the migration steps after this baseline, so a
-/// version-0 database reaches the current schema through the same upgrade path
-/// as a schema 64 database.
-const BASELINE_V64_STATEMENTS: &[&str] = &[
+/// `digest_watermarks` preference table, the schema 64 `p2p_peers` auxiliary
+/// table, and the schema 65 `bot_template_links` projection table and
+/// `bots.starter_prompts_json` column are folded in here. The additive schema
+/// 66 web-search columns and schema 67 lookup indexes are applied by the
+/// migration steps after this baseline, so a version-0 database reaches the
+/// current schema through the same upgrade path as a schema 65 database.
+const BASELINE_V65_STATEMENTS: &[&str] = &[
     "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     "CREATE TABLE events (seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, class TEXT NOT NULL, version INTEGER NOT NULL, at INTEGER NOT NULL, author TEXT NOT NULL, acting TEXT, command TEXT, data TEXT NOT NULL)",
     "CREATE TABLE commands (command_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, first_seq INTEGER NOT NULL, last_seq INTEGER NOT NULL, result TEXT, created_at INTEGER NOT NULL DEFAULT 0)",
@@ -737,7 +741,7 @@ const BASELINE_V64_STATEMENTS: &[&str] = &[
     // Schema 63 folded into the baseline: the digest_watermarks preference table.
     "CREATE TABLE IF NOT EXISTS digest_watermarks (\
         user_id TEXT PRIMARY KEY, seen_seq BIGINT NOT NULL, seen_at BIGINT NOT NULL)",
-    // Schema 64 folded into the baseline: the p2p_peers auxiliary table.
+    // Schema 64 folded into the baseline: the paired direct-access P2P peers.
     "CREATE TABLE IF NOT EXISTS p2p_peers (\
         peer_endpoint_id TEXT NOT NULL, \
         kind TEXT NOT NULL CHECK (kind IN ('client', 'computer')), \
@@ -746,6 +750,14 @@ const BASELINE_V64_STATEMENTS: &[&str] = &[
         PRIMARY KEY (peer_endpoint_id))",
     "CREATE INDEX IF NOT EXISTS p2p_peers_session ON p2p_peers(session_id)",
     "CREATE INDEX IF NOT EXISTS p2p_peers_computer ON p2p_peers(computer_id)",
+    // Schema 65 folded into the baseline: the Bot template link projection
+    // table, its unique token index, and the nullable starter prompts column.
+    "CREATE TABLE IF NOT EXISTS bot_template_links (\
+        bot_id TEXT PRIMARY KEY, token_hash TEXT, published_at BIGINT NOT NULL, \
+        updated_at BIGINT NOT NULL, revoked_at BIGINT, seq BIGINT NOT NULL)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS bot_template_links_token \
+        ON bot_template_links(token_hash)",
+    "ALTER TABLE bots ADD COLUMN starter_prompts_json TEXT",
     "INSERT INTO meta (key, value) VALUES ('last_seq', '0')",
 ];
 
@@ -753,30 +765,25 @@ const BASELINE_V64_STATEMENTS: &[&str] = &[
 /// chat)` Main-lane scheduling, queue-place, and active-lane-count queries.
 pub const V62_ACTIVE_BOT_CHAT_INDEX: &str = "CREATE INDEX IF NOT EXISTS runs_active_bot_chat ON runs(bot_id, chat_id, seq) WHERE subagent IS NULL AND status IN ('queued', 'running')";
 
-/// Version 65 adds the `bot_template_links` projection table and its unique
-/// token index, and the additive nullable `bots.starter_prompts_json` column.
-///
-/// A standard rowid table so the offline migrator can page it, and every
-/// column is a portable type. `token_hash` is nullable so multiple revoked
-/// tombstones may coexist while the unique index only constrains live token
-/// digests (SQLite treats NULL keys as distinct).
-pub const VERSION_SIXTY_FIVE_STATEMENTS: &[&str] = &[
-    "CREATE TABLE IF NOT EXISTS bot_template_links (\
-        bot_id TEXT PRIMARY KEY, token_hash TEXT, published_at BIGINT NOT NULL, \
-        updated_at BIGINT NOT NULL, revoked_at BIGINT, seq BIGINT NOT NULL)",
-    "CREATE UNIQUE INDEX IF NOT EXISTS bot_template_links_token \
-        ON bot_template_links(token_hash)",
-    "ALTER TABLE bots ADD COLUMN starter_prompts_json TEXT",
+/// Version 66 adds web-search configuration and request counters. The nullable
+/// JSON columns hold only public configuration; API keys remain in the
+/// Space's sealed secret store. Counters are additive with a zero default so
+/// existing Runs and billing rows remain readable during rolling upgrades.
+pub const VERSION_SIXTY_SIX_STATEMENTS: &[&str] = &[
+    "ALTER TABLE space_settings ADD COLUMN web_search_json TEXT",
+    "ALTER TABLE user_preferences ADD COLUMN web_search_json TEXT",
+    "ALTER TABLE runs ADD COLUMN usage_web_search_requests BIGINT NOT NULL DEFAULT 0",
+    "ALTER TABLE usage_records ADD COLUMN web_search_requests BIGINT NOT NULL DEFAULT 0",
 ];
 
-/// Version 66 adds the lookup indexes the hot read and write paths were
+/// Version 67 adds the lookup indexes the hot read and write paths were
 /// missing: pin pruning by item or scope, background-process owner reset,
 /// Bot-scoped approval and compaction cleanup, P2P revocation by owner, and
 /// per-Bot usage history.
 ///
-/// Index-only additions keep the migration forward-compatible: schema 65
+/// Index-only additions keep the migration forward-compatible: schema 66
 /// readers ignore the extra indexes, and every statement is idempotent.
-pub const VERSION_SIXTY_SIX_STATEMENTS: &[&str] = &[
+pub const VERSION_SIXTY_SEVEN_STATEMENTS: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS approvals_bot ON approvals(bot_id)",
     "CREATE INDEX IF NOT EXISTS compactions_bot ON compactions(bot_id)",
     "CREATE INDEX IF NOT EXISTS library_pins_item ON library_pins(item_kind, item_id)",
@@ -786,10 +793,10 @@ pub const VERSION_SIXTY_SIX_STATEMENTS: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS usage_records_bot_created ON usage_records(bot_id, created_at DESC)",
 ];
 
-/// The statements for each schema version after the schema 64 baseline, in
+/// The statements for each schema version after the schema 65 baseline, in
 /// upgrade order.
 const MIGRATIONS: [&[&str]; (SCHEMA_VERSION - OLDEST_SUPPORTED_SCHEMA_VERSION) as usize] =
-    [VERSION_SIXTY_FIVE_STATEMENTS, VERSION_SIXTY_SIX_STATEMENTS];
+    [VERSION_SIXTY_SIX_STATEMENTS, VERSION_SIXTY_SEVEN_STATEMENTS];
 
 async fn read_version_and_gate(
     connection: &mut SqliteConnection,
@@ -815,9 +822,9 @@ async fn read_version_and_gate(
     Ok((version, stored_min_reader_version))
 }
 
-/// Verifies that a current schema-66 SQLite Space carries every required
+/// Verifies that a current schema-67 SQLite Space carries every required
 /// auxiliary table, column, and index. Older schema versions are allowed to
-/// lack the additive schema 65/66 objects and are upgraded by [`migrate`], so
+/// lack the additive schema 65/66/67 objects and are upgraded by [`migrate`], so
 /// the check is a no-op unless `PRAGMA user_version` is already current.
 pub(crate) async fn verify_current_sqlite_catalog(
     connection: &mut SqliteConnection,
@@ -929,8 +936,8 @@ async fn record_current_reader(
 /// Creates or upgrades the Space database.
 ///
 /// A current database that already records its reader gate opens without a
-/// write transaction. A version 0 database receives `BASELINE_V64_STATEMENTS`
-/// and then the additive migration steps; schema 64 and schema 65 databases
+/// write transaction. A version 0 database receives `BASELINE_V65_STATEMENTS`
+/// and then the additive migration steps; schema 65 and schema 66 databases
 /// receive only the additive steps they are missing. A database older than
 /// `OLDEST_SUPPORTED_SCHEMA_VERSION` is refused.
 pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
@@ -968,7 +975,7 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
         .await
         .map_err(crate::schema::schema_database)?;
     if version == 0 {
-        for statement in BASELINE_V64_STATEMENTS {
+        for statement in BASELINE_V65_STATEMENTS {
             sqlx::query(sqlx::AssertSqlSafe(*statement))
                 .execute(&mut *transaction)
                 .await

@@ -1746,9 +1746,9 @@ mod standing_tests {
                  run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet, \
                  standing_work_id, standing_scheduled_at, status, seq, usage_seq, cwd_writable, \
                  usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, \
-                 usage_reasoning, steps_json, plan_json\
+                 usage_reasoning, usage_web_search_requests, steps_json, plan_json\
                  ) VALUES (?, ?, ?, ?, ?, ?, 'standing_work', ?, ?, ?, ?, ?, 0, 0, \
-                 0, 0, 0, 0, 0, '[]', '[]')",
+                  0, 0, 0, 0, 0, 0, '[]', '[]')",
             )
             .bind(seed.run.to_string())
             .bind(Id::new().to_string())
@@ -1771,9 +1771,9 @@ mod standing_tests {
                  standing_work_id, standing_scheduled_at, standing_command, standing_interval, \
                  standing_generation, standing_manual, status, seq, usage_seq, cwd_writable, \
                  usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, \
-                 usage_reasoning, steps_json, plan_json\
+                 usage_reasoning, usage_web_search_requests, steps_json, plan_json\
                  ) VALUES (?, ?, ?, ?, ?, ?, 'standing_work', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, \
-                 0, 0, 0, 0, 0, '[]', '[]')",
+                  0, 0, 0, 0, 0, 0, '[]', '[]')",
             )
             .bind(seed.run.to_string())
             .bind(Id::new().to_string())
@@ -2267,9 +2267,9 @@ mod cold_read_tests {
             "INSERT INTO runs (\
                  run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet, \
                  status, seq, usage_seq, cwd_writable, usage_uncached_input, usage_cache_read, \
-                 usage_cache_write, usage_output, usage_reasoning, steps_json, \
+                 usage_cache_write, usage_output, usage_reasoning, usage_web_search_requests, steps_json, \
                  plan_json, delivered\
-             ) VALUES (?, ?, ?, ?, ?, ?, 'user', 0, ?, ?, 0, 0, 0, 0, 0, 0, 0, '[]', \
+             ) VALUES (?, ?, ?, ?, ?, ?, 'user', 0, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, '[]', \
                        '[]', 0)",
         )
         .bind(run.to_string())
@@ -2670,8 +2670,9 @@ mod runtime_read_tests {
                  run_id, chat_id, thread_id, bot_id, acting_id, command_id, message_id, \
                  origin, quiet, status, seq, usage_seq, cwd_writable, usage_uncached_input, \
                  usage_cache_read, usage_cache_write, usage_output, usage_reasoning, \
+                 usage_web_search_requests, \
                  steps_json, plan_json, subagent, delivered\
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, 0, 0, 0, 0, 0, 0, \
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, \
                        '[]', '[]', ?, ?)",
         )
         .bind(run.to_string())
@@ -3676,7 +3677,7 @@ mod runtime_read_tests {
         .await
         .unwrap();
         sqlx::query(
-            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 2000)              INSERT INTO runs (                 run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet,                  status, seq, usage_seq, cwd_writable, usage_uncached_input, usage_cache_read,                  usage_cache_write, usage_output, usage_reasoning, steps_json,                  plan_json, subagent, delivered             ) SELECT 'noise-' || x, 'noise-chat', 'noise-bot', 'noise-acting',                       'noise-command', 'noise-message', 'subagent', 0, 'succeeded', x + 10, 0,                       0, 0, 0, 0, 0, 0, '[]', '[]', 'noise-subagent', 1 FROM n",
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 2000)              INSERT INTO runs (                 run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet,                  status, seq, usage_seq, cwd_writable, usage_uncached_input, usage_cache_read,                  usage_cache_write, usage_output, usage_reasoning, usage_web_search_requests, steps_json,                  plan_json, subagent, delivered             ) SELECT 'noise-' || x, 'noise-chat', 'noise-bot', 'noise-acting',                       'noise-command', 'noise-message', 'subagent', 0, 'succeeded', x + 10, 0,                       0, 0, 0, 0, 0, 0, 0, '[]', '[]', 'noise-subagent', 1 FROM n",
         )
         .execute(&pool)
         .await
@@ -3694,11 +3695,11 @@ mod runtime_read_tests {
              INSERT INTO runs (\
                  run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet, \
                  status, seq, usage_seq, cwd_writable, usage_uncached_input, usage_cache_read, \
-                 usage_cache_write, usage_output, usage_reasoning, steps_json, \
+                 usage_cache_write, usage_output, usage_reasoning, usage_web_search_requests, steps_json, \
                  plan_json, subagent, delivered\
-             ) SELECT 'same-bot-hist-' || x, ?, ?, ?, \
-                      'noise-command', 'noise-message', 'user', 0, 'succeeded', x + 100, 0, \
-                      0, 0, 0, 0, 0, 0, '[]', '[]', NULL, 0 FROM n",
+              ) SELECT 'same-bot-hist-' || x, ?, ?, ?, \
+                       'noise-command', 'noise-message', 'user', 0, 'succeeded', x + 100, 0, \
+                       0, 0, 0, 0, 0, 0, 0, '[]', '[]', NULL, 0 FROM n",
         )
         .bind(chat.to_string())
         .bind(bot.to_string())
@@ -4227,10 +4228,10 @@ mod runtime_read_tests {
              INSERT INTO runs (\
                  run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet, \
                  status, seq, usage_seq, cwd_writable, usage_uncached_input, usage_cache_read, \
-                 usage_cache_write, usage_output, usage_reasoning, steps_json, \
+                 usage_cache_write, usage_output, usage_reasoning, usage_web_search_requests, steps_json, \
                  plan_json, delivered\
-             ) SELECT 'noise-st-' || x, 'c', 'b', 'a', 'cmd', 'm', 'user', 0, 'succeeded', \
-                      x + 100, 0, 0, 0, 0, 0, 0, 0, '[]', '[]', 0 FROM n",
+              ) SELECT 'noise-st-' || x, 'c', 'b', 'a', 'cmd', 'm', 'user', 0, 'succeeded', \
+                       x + 100, 0, 0, 0, 0, 0, 0, 0, 0, '[]', '[]', 0 FROM n",
         )
         .execute(&pool)
         .await
@@ -4270,9 +4271,9 @@ mod runtime_read_tests {
                      run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, \
                      standing_work_id, quiet, standing_scheduled_at, status, seq, usage_seq, \
                      cwd_writable, usage_uncached_input, usage_cache_read, usage_cache_write, \
-                     usage_output, usage_reasoning, steps_json, plan_json, delivered\
+                     usage_output, usage_reasoning, usage_web_search_requests, steps_json, plan_json, delivered\
                  ) VALUES (?, ?, ?, ?, 'cmd', 'm', 'standing_work', ?, ?, ?, ?, ?, 0, \
-                           0, 0, 0, 0, 0, 0, '[]', '[]', 0)",
+                            0, 0, 0, 0, 0, 0, 0, '[]', '[]', 0)",
             )
             .bind(run.to_string())
             .bind(chat.to_string())

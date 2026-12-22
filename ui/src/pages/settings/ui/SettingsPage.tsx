@@ -453,6 +453,7 @@ export default function SettingsPage(props: SettingsPageProps) {
           },
         }}
         actions={actions}
+        commands={commands}
         vaultPanel={props.vaultPanel}
         sectionHead={props.sectionHead}
         section={section()}

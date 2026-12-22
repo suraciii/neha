@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 66;
+pub const SCHEMA_VERSION: i64 = 67;
 
 /// Space schema version that introduced `cluster_nodes.compute_pool` and pool isolation.
 ///
@@ -48,11 +48,22 @@ pub const P2P_PEERS_SCHEMA_VERSION: i64 = 64;
 /// version.
 pub const BOT_TEMPLATE_LINKS_SCHEMA_VERSION: i64 = 65;
 
+/// Space schema version that added the web search configuration columns and
+/// the per-request web search usage counters.
+///
+/// `space_settings.web_search_json` and `user_preferences.web_search_json`
+/// hold non-secret configuration; `runs.usage_web_search_requests` and
+/// `usage_records.web_search_requests` count standalone search requests.
+/// Every column is additive and nullable or defaulted so a schema 65 reader
+/// keeps working during a mixed-version rollout.
+pub const WEB_SEARCH_SCHEMA_VERSION: i64 = 66;
+
 const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(EVENT_RETENTION_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(DIGEST_WATERMARKS_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(P2P_PEERS_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(BOT_TEMPLATE_LINKS_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(WEB_SEARCH_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].

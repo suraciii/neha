@@ -10,6 +10,7 @@ const usage = {
   cache_write: 0,
   output: 0,
   reasoning: 0,
+  web_search_requests: 0,
   total_cost_micro_usd: 0,
   last_7_days_cost_micro_usd: 0,
   last_30_days_cost_micro_usd: 0,

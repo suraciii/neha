@@ -10,11 +10,12 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::web::activity::WebActivityCollector;
 use super::{
     ChatMessage, ChatReply, ChatRequest, ChatRole, ChatToolCall, ModelClient, ModelError,
     ProviderProtocol, Reasoning, ReasoningCapture, Usage, carries_tool_round, present_option,
     protocol_wire, provider_error, refuses_parameter, rejects_named_field, rejects_tool_choice,
-    says_input_too_long, send,
+    says_input_too_long, send, web,
 };
 
 /// The Anthropic API version this adapter speaks.
@@ -31,10 +32,16 @@ pub(super) async fn anthropic_messages(
     // gets a request without every control it named.
     let mut include_cache = true;
     let mut include_disabled_tools = request.disable_tools && !request.tools.is_empty();
+    let mut include_native = web::native_fields_enabled(request);
     let has_system = !system_text(request).trim().is_empty();
     let (response, thinking_budget) = loop {
-        let (body, thinking_budget) =
-            anthropic_body(request, reasoning, include_cache, include_disabled_tools);
+        let (body, thinking_budget) = anthropic_body(
+            request,
+            reasoning,
+            include_cache,
+            include_disabled_tools,
+            include_native,
+        );
         match send(
             client
                 .post_for_scope(&url, request.provider_scope)?
@@ -54,11 +61,16 @@ pub(super) async fn anthropic_messages(
                     && (rejects_named_field(&error, "cache_control")
                         || (has_system && rejects_system_field(&error)));
                 let rejected_tools = include_disabled_tools && rejects_tool_choice(&error);
-                if !rejected_cache && !rejected_tools {
+                let rejected_native = include_native && web::rejects_native_fields(&error, request);
+                if !rejected_cache && !rejected_tools && !rejected_native {
                     return Err(error);
                 }
                 include_cache &= !rejected_cache;
                 include_disabled_tools &= !rejected_tools;
+                if rejected_native {
+                    include_native = false;
+                    web::remember_native_refusal(request);
+                }
             }
             Err(error) => return Err(error),
         }
@@ -216,7 +228,7 @@ struct AnthropicBody<'a> {
     system: Option<AnthropicSystem>,
     messages: Vec<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    tools: Vec<AnthropicTool<'a>>,
+    tools: Vec<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_choice: Option<AnthropicToolChoice>,
     stream: bool,
@@ -266,14 +278,6 @@ struct AnthropicToolChoice {
     kind: &'static str,
 }
 
-/// A tool as Anthropic Messages declares it.
-#[derive(Serialize)]
-struct AnthropicTool<'a> {
-    name: &'a str,
-    description: &'a str,
-    input_schema: &'a Value,
-}
-
 /// How much thought Anthropic Messages should give the reply.
 #[derive(Serialize)]
 struct AnthropicThinking {
@@ -297,6 +301,14 @@ struct AnthropicUsage {
     output_tokens_details: Option<AnthropicOutputDetails>,
     #[serde(default)]
     cost: Option<f64>,
+    #[serde(default)]
+    server_tool_use: Option<AnthropicServerToolUsage>,
+}
+
+#[derive(Deserialize, Default)]
+struct AnthropicServerToolUsage {
+    #[serde(default)]
+    web_search_requests: u64,
 }
 
 /// The thinking portion of the output Anthropic Messages reports.
@@ -326,12 +338,18 @@ impl AnthropicUsage {
         if let Some(cost) = self.cost.and_then(neha::usage::usd_f64_to_micro_usd) {
             *reported_cost_micro_usd = Some(cost);
         }
+        if let Some(count) = self.server_tool_use {
+            usage.web_search_requests = count.web_search_requests;
+        }
     }
 }
 
 /// One content block of an Anthropic Messages reply, as it streams.
 #[derive(Default)]
 struct AnthropicBlock {
+    /// The complete start block, including vendor extension fields that must
+    /// survive unchanged in the next turn's continuation.
+    raw: Value,
     kind: String,
     text: String,
     thinking: String,
@@ -345,20 +363,64 @@ struct AnthropicBlock {
 
 impl AnthropicBlock {
     fn start(block: Option<AnthropicBlockStart>) -> Self {
-        let block = block.unwrap_or_default();
+        let Some(block) = block else {
+            return Self::default();
+        };
+        let AnthropicBlockStart {
+            kind,
+            text,
+            thinking,
+            data,
+            id,
+            name,
+            input,
+            extra,
+        } = block;
+        // Rebuild the raw start block for continuation: vendor extension
+        // fields live in `extra`, and present known fields keep their
+        // original JSON shape.
+        let mut raw = extra;
+        if let Some(kind) = &kind {
+            raw.insert("type".to_owned(), Value::String(kind.clone()));
+        }
+        if let Some(text) = &text {
+            raw.insert("text".to_owned(), Value::String(text.clone()));
+        }
+        if let Some(thinking) = &thinking {
+            raw.insert("thinking".to_owned(), Value::String(thinking.clone()));
+        }
+        if let Some(data) = &data {
+            raw.insert("data".to_owned(), Value::String(data.clone()));
+        }
+        if let Some(id) = &id {
+            raw.insert("id".to_owned(), Value::String(id.clone()));
+        }
+        if let Some(name) = &name {
+            raw.insert("name".to_owned(), Value::String(name.clone()));
+        }
+        match &input {
+            None => {}
+            Some(None) => {
+                raw.insert("input".to_owned(), Value::Null);
+            }
+            Some(Some(input)) => {
+                raw.insert("input".to_owned(), input.clone());
+            }
+        }
         Self {
-            kind: block.kind.unwrap_or_default(),
-            text: block.text.unwrap_or_default(),
-            thinking: block.thinking.unwrap_or_default(),
-            id: block.id.unwrap_or_default(),
-            name: block.name.unwrap_or_default(),
-            input: match block.input {
+            raw: Value::Object(raw),
+            kind: kind.unwrap_or_default(),
+            text: text.unwrap_or_default(),
+            thinking: thinking.unwrap_or_default(),
+            id: id.unwrap_or_default(),
+            name: name.unwrap_or_default(),
+            input: match input {
                 None => Value::Object(serde_json::Map::new()),
                 Some(None) => Value::Null,
                 Some(Some(input)) => input,
             },
             signature: String::new(),
-            data: block.data.unwrap_or_default(),
+            data: data.unwrap_or_default(),
             partial_json: String::new(),
         }
     }
@@ -390,6 +452,27 @@ impl AnthropicBlock {
                 }
                 None
             }
+            "citations_delta" => {
+                let object = self.raw.as_object_mut()?;
+                let citations = object
+                    .entry("citations")
+                    .or_insert_with(|| Value::Array(Vec::new()));
+                if !citations.is_array() {
+                    *citations = Value::Array(Vec::new());
+                }
+                if let Some(citation) = delta.citation.as_ref() {
+                    citations
+                        .as_array_mut()
+                        .expect("citations array")
+                        .push(citation.clone());
+                } else if let Some(added) = delta.citations.as_ref().and_then(Value::as_array) {
+                    citations
+                        .as_array_mut()
+                        .expect("citations array")
+                        .extend(added.iter().cloned());
+                }
+                None
+            }
             _ => None,
         }
     }
@@ -412,26 +495,30 @@ impl AnthropicBlock {
     }
 
     fn finish(&self) -> Option<Value> {
+        let mut block = self.raw.clone();
         match self.kind.as_str() {
-            "text" => Some(serde_json::json!({"type": "text", "text": self.text})),
+            "text" => {
+                block["text"] = Value::String(self.text.clone());
+                Some(block)
+            }
             "thinking" => {
-                let mut block = serde_json::json!({"type": "thinking", "thinking": self.thinking});
+                block["thinking"] = Value::String(self.thinking.clone());
                 if !self.signature.is_empty() {
                     block["signature"] = Value::String(self.signature.clone());
                 }
                 Some(block)
             }
-            "tool_use" => Some(serde_json::json!({
-                "type": "tool_use",
-                "id": self.id,
-                "name": self.name,
-                "input": self.tool_input(),
-            })),
+            "tool_use" | "server_tool_use" => {
+                block["id"] = Value::String(self.id.clone());
+                block["name"] = Value::String(self.name.clone());
+                block["input"] = self.tool_input();
+                Some(block)
+            }
             "redacted_thinking" => Some(serde_json::json!({
                 "type": "redacted_thinking",
                 "data": self.data,
             })),
-            _ => None,
+            _ => Some(block),
         }
     }
 }
@@ -458,6 +545,7 @@ fn anthropic_body<'a>(
     reasoning: &Reasoning,
     cache: bool,
     disable_tools: bool,
+    include_native: bool,
 ) -> (AnthropicBody<'a>, Option<u32>) {
     let native_assistant = request
         .messages
@@ -593,19 +681,21 @@ fn anthropic_body<'a>(
     // tool and the caller's refusal of any returned call stand guard.
     let tools_off = request.disable_tools && !request.tools.is_empty();
     let drop_tools = tools_off && !disable_tools && !carries_tool_round(&request.messages);
-    let tools = if drop_tools {
-        Vec::new()
-    } else {
-        request
-            .tools
-            .iter()
-            .map(|tool| AnthropicTool {
-                name: &tool.name,
-                description: &tool.description,
-                input_schema: &tool.parameters,
+    let mut tools: Vec<Value> = request
+        .tools
+        .iter()
+        .map(|tool| {
+            serde_json::json!({
+                "name": tool.name,
+                "description": tool.description,
+                "input_schema": tool.parameters,
             })
-            .collect()
-    };
+        })
+        .collect();
+    if include_native {
+        tools.extend(web::native_tools(request));
+    }
+    let tools = if drop_tools { Vec::new() } else { tools };
     // The message breakpoint goes on the last message whose content can carry
     // one, so the whole conversation before it is cached. Together with the
     // system breakpoint the request stays at Anthropic's two-breakpoint bound.
@@ -791,6 +881,10 @@ struct AnthropicBlockStart {
     /// `None` means the field was absent; `Some(None)` means it was `null`.
     #[serde(default, deserialize_with = "present_option")]
     input: Option<Option<Value>>,
+    /// Vendor extension fields that must survive unchanged in the next turn's
+    /// continuation block.
+    #[serde(flatten)]
+    extra: serde_json::Map<String, Value>,
 }
 
 /// One content delta inside an Anthropic Messages stream.
@@ -808,6 +902,11 @@ struct AnthropicDelta {
     partial_json: Option<String>,
     #[serde(default)]
     stop_reason: Option<String>,
+    /// `citations_delta` carries either one citation or a batch.
+    #[serde(default)]
+    citation: Option<Value>,
+    #[serde(default)]
+    citations: Option<Value>,
 }
 
 /// One Anthropic Messages stream event, decoded without an intermediate JSON
@@ -888,6 +987,7 @@ async fn read_anthropic_stream(
     let mut finished_blocks: std::collections::BTreeMap<u64, Value> =
         std::collections::BTreeMap::new();
     let mut usage = Usage::default();
+    let mut activities = WebActivityCollector::default();
     let mut reported_cost_micro_usd: Option<u64> = None;
     let mut stop_reason: Option<String> = None;
     let mut finished = false;
@@ -1093,6 +1193,12 @@ async fn read_anthropic_stream(
         .filter(|block| block.kind == "text")
         .map(|block| block.text.as_str())
         .collect();
+    for block in blocks.values().filter_map(AnthropicBlock::finish) {
+        activities.observe(&block);
+    }
+    for block in finished_blocks.values() {
+        activities.observe(block);
+    }
     let tool_calls: Vec<ChatToolCall> = blocks
         .values()
         .filter(|block| block.kind == "tool_use")
@@ -1124,13 +1230,15 @@ async fn read_anthropic_stream(
             redacted,
         })
     };
-    if text.is_empty() && tool_calls.is_empty() && !request.allow_empty {
+    let web_activities = activities.into_records(usage.web_search_requests);
+    if text.is_empty() && tool_calls.is_empty() && web_activities.is_empty() && !request.allow_empty
+    {
         return Err(ModelError::Empty {
             usage,
             reported_cost_micro_usd,
         });
     }
-    let continuation = if tool_calls.is_empty() {
+    let continuation = if tool_calls.is_empty() && web_activities.is_empty() {
         None
     } else {
         Some(neha::Continuation {
@@ -1153,6 +1261,7 @@ async fn read_anthropic_stream(
         usage,
         reported_cost_micro_usd,
         continuation,
+        web_activities,
     })
 }
 

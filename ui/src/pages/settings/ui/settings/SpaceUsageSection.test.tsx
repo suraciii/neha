@@ -24,6 +24,7 @@ const emptyUsage = {
   cache_write: 0,
   output: 0,
   reasoning: 0,
+  web_search_requests: 0,
 };
 
 type FormerMemberRow = MemberUsageRow & { former?: boolean };
@@ -302,6 +303,7 @@ describe("SpaceUsageSection bill", () => {
               cache_write: 0,
               output: 2_000,
               reasoning: 0,
+              web_search_requests: 0,
             },
           }),
         ],

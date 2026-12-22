@@ -22,6 +22,8 @@ pub struct SpaceModel<'a> {
     api_key: &'a str,
     model: &'a str,
     provider: &'a str,
+    /// The Provider's vendor id, used only for official native capabilities.
+    vendor: Option<&'a str>,
     provider_scope: ProviderScope,
     protocol: ProviderProtocol,
     thinking: Option<Thinking>,
@@ -61,6 +63,7 @@ impl<'a> SpaceModel<'a> {
             api_key,
             model,
             provider,
+            vendor: None,
             provider_scope: ProviderScope::Space,
             protocol,
             thinking,
@@ -108,6 +111,13 @@ impl<'a> SpaceModel<'a> {
     #[must_use]
     pub fn with_provider_scope(mut self, scope: ProviderScope) -> Self {
         self.provider_scope = scope;
+        self
+    }
+
+    /// Names the Provider vendor for official native web-search capability checks.
+    #[must_use]
+    pub fn with_vendor(mut self, vendor: Option<&'a str>) -> Self {
+        self.vendor = vendor;
         self
     }
 
@@ -309,6 +319,7 @@ impl neha::model::Model for SpaceModel<'_> {
                 api_key: self.api_key,
                 model: self.model,
                 provider: self.provider,
+                vendor: self.vendor,
                 provider_scope: self.provider_scope,
                 messages,
                 tools,
@@ -320,6 +331,7 @@ impl neha::model::Model for SpaceModel<'_> {
                 allow_empty: request.allow_empty,
                 cache_key: self.cache_key.clone(),
                 disable_tools: request.disable_tools,
+                native_web_search: request.native_web_search,
                 on_text_delta: self.text_delta.clone(),
                 on_text_restart: self.text_restart.clone(),
             };
@@ -413,6 +425,7 @@ impl neha::model::Model for SpaceModel<'_> {
                     .collect(),
                 usage: reply.usage,
                 continuation: reply.continuation,
+                web_activities: reply.web_activities,
             })
         }
     }
@@ -462,6 +475,7 @@ mod tests {
             continuation: None,
             allow_empty: false,
             disable_tools: false,
+            native_web_search: None,
         }
     }
 
@@ -572,6 +586,7 @@ mod tests {
             continuation: None,
             allow_empty: false,
             disable_tools: false,
+            native_web_search: None,
         };
 
         for reads_images in [true, false] {
@@ -1068,6 +1083,7 @@ mod text_delta_tests {
                 continuation: None,
                 allow_empty: false,
                 disable_tools: false,
+                native_web_search: None,
             },
         )
         .await

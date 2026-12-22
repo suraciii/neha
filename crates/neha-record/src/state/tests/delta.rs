@@ -1630,6 +1630,68 @@ fn a_users_approval_mode_is_a_state_delta() {
 }
 
 #[test]
+fn user_web_search_configuration_applies_and_coalesces_through_the_overlay() {
+    let (base, owner, _bot, _chat) = vault_state();
+    let mut direct = base.clone();
+    let mut overlay = OverlayState::new(&base);
+    let config = serde_json::json!({"mode": "prefer_native", "provider": "deepseek"});
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &event(
+            EventKind::UserWebSearchSet,
+            Author::User(owner),
+            serde_json::json!({"user": owner, "web_search": config}),
+            4,
+        ),
+    );
+    let expected = overlay.materialize();
+    let delta = overlay.into_delta();
+    assert_eq!(delta.user_web_search.changes.len(), 1);
+    assert_state_eq_ignoring_ephemeral(&delta.materialize(&base), &expected);
+    let stored = direct
+        .user_web_search(&owner)
+        .expect("the configuration is recorded");
+    assert_eq!(stored.mode, neha::surface::WebSearchMode::PreferNative);
+    assert_eq!(
+        stored.provider,
+        neha::surface::WebSearchProviderKind::DeepSeek
+    );
+}
+
+#[test]
+fn space_web_search_configuration_rides_the_space_settings_delta() {
+    let (base, owner, _bot, _chat) = vault_state();
+    let mut direct = base.clone();
+    let mut overlay = OverlayState::new(&base);
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &event(
+            EventKind::SpaceUpdated,
+            Author::User(owner),
+            serde_json::json!({
+                "welcome_bot": true,
+                "standing_work_paused": false,
+                "web_search": {"mode": "auto", "provider": "deepseek"},
+            }),
+            4,
+        ),
+    );
+    let expected = overlay.materialize();
+    let delta = overlay.into_delta();
+    assert!(delta.space_web_search.value.is_some());
+    assert_state_eq_ignoring_ephemeral(&delta.materialize(&base), &expected);
+    let stored = direct
+        .space_web_search()
+        .expect("the configuration is recorded");
+    assert_eq!(
+        stored.provider,
+        neha::surface::WebSearchProviderKind::DeepSeek
+    );
+}
+
+#[test]
 fn approval_exceptions_apply_coalesce_and_leave_with_their_user() {
     use neha::record::BUILTIN_PAYMENTS_EXCEPTION_ID;
 

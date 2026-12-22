@@ -681,11 +681,13 @@ pub fn withheld_vault_result(result: neha::computer::ActionResult) -> neha::comp
     match result.status {
         ActionStatus::Succeeded => {
             ActionResult::succeeded(ToolOutput::full(VAULT_WITHHELD_SUCCESS))
+                .with_usage(*result.usage)
         }
         status => ActionResult {
             status,
             output: ToolOutput::full(VAULT_WITHHELD_FAILURE),
             error: Some(VAULT_WITHHELD_FAILURE.to_owned()),
+            usage: result.usage,
         },
     }
 }
@@ -1883,6 +1885,7 @@ mod tests {
                 })),
             },
             error: Some("err\0msg".to_owned()),
+            usage: Box::new(neha::usage::Usage::default()),
         };
         let clean = super::redacted_result(dirty, &scrubber);
         assert_eq!(clean.output.text, "out\u{FFFD}[redacted]\u{FFFD}end");
@@ -1920,6 +1923,7 @@ mod tests {
                 })),
             },
             error: Some(format!("auth failed for {aws}")),
+            usage: Box::new(neha::usage::Usage::default()),
         };
         let clean = super::redacted_result(dirty, &scrubber);
         assert_eq!(

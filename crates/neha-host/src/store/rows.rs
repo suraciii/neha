@@ -230,6 +230,8 @@ pub(crate) fn usage_from_row(row: &DbRow) -> Result<HostDeploymentUsageRow, sqlx
             cache_write: u64::try_from(row.get_i64("cache_write")?).unwrap_or(0),
             output: u64::try_from(row.get_i64("output")?).unwrap_or(0),
             reasoning: u64::try_from(row.get_i64("reasoning")?).unwrap_or(0),
+            web_search_requests: u64::try_from(row.get_i64("web_search_requests")?.max(0))
+                .unwrap_or(0),
         },
         cost_micro_usd: u64::try_from(row.get_i64("cost_micro_usd")?).unwrap_or(0),
         cache_savings_micro_usd: u64::try_from(row.get_i64("cache_savings_micro_usd")?)
@@ -269,6 +271,19 @@ pub(crate) fn deployment_config_from_row(row: &DbRow) -> Result<HostDeploymentCo
     let default_space_quota = row
         .get_opt_i64("default_space_quota")?
         .and_then(|value| u32::try_from(value).ok());
+    let web_search = row
+        .get_opt_str("web_search_json")?
+        .map(|raw| {
+            let config: neha::surface::StoredWebSearchConfig =
+                serde_json::from_str(&raw).map_err(|error| {
+                    HostError::Invalid(format!(
+                        "invalid host_deployment_config.web_search_json: {error}"
+                    ))
+                })?;
+            config.validate(true).map_err(HostError::Invalid)?;
+            Ok::<_, HostError>(config)
+        })
+        .transpose()?;
     Ok(HostDeploymentConfig {
         managed_models_paused: row.get_flag("managed_models_paused")?,
         hosted_compute_rate_micro_usd_per_hour: u64::try_from(
@@ -284,6 +299,7 @@ pub(crate) fn deployment_config_from_row(row: &DbRow) -> Result<HostDeploymentCo
         default_model_id: row.get_opt_id("default_model_id")?,
         registration_mode,
         default_space_quota,
+        web_search,
         updated_at: row.get_i64("updated_at")?,
     })
 }
