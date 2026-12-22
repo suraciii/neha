@@ -989,18 +989,22 @@ impl SpaceServer {
             kek,
         )
         .await?;
-        let channel_weixin_enabled =
-            crate::seam::effective_flag_ruleset(deployment_flags.as_ref(), &space_config)
-                .is_enabled(
-                    neha::flags::FeatureFlag::ChannelWeixin,
-                    neha::flags::LabsOverride::default(),
-                );
+        let effective_flags =
+            crate::seam::effective_flag_ruleset(deployment_flags.as_ref(), &space_config);
+        let channel_weixin_enabled = effective_flags.is_enabled(
+            neha::flags::FeatureFlag::ChannelWeixin,
+            neha::flags::LabsOverride::default(),
+        );
+        let channel_telegram_enabled = effective_flags.is_enabled(
+            neha::flags::FeatureFlag::ChannelTelegram,
+            neha::flags::LabsOverride::default(),
+        );
         let channels = crate::channel::Channels::open_with_kinds(
             store.record(),
             Arc::clone(&secrets),
             &policy.security,
             channel_weixin_enabled,
-            crate::channel::telegram_enabled_from_env(),
+            channel_telegram_enabled,
         )
         .await;
         let (events, _) = broadcast::channel(256);

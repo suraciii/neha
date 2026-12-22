@@ -154,6 +154,7 @@ function view(
     accountId?: string;
     activity?: RunActivity | null;
     computers?: Computer[];
+    localAppControlEnabled?: boolean;
     schedule?: SidebarScheduleProps;
     onOpenRun?: (run: string, trigger: HTMLElement) => void;
     groupIds?: string[];
@@ -175,6 +176,7 @@ function view(
       background={options.background}
       computers={options.computers}
       localComputerId={localComputerId}
+      localAppControlEnabled={options.localAppControlEnabled}
       status={options.status ?? "idle"}
       activity={options.activity ?? null}
       screenOpen={options.screenOpen}
@@ -364,7 +366,9 @@ describe("ComputerPanel screen capability", () => {
   });
 
   it("shows Local app control readiness and its owner-only access", () => {
-    const screen = view({ kind: "local", app_control: true });
+    const screen = view({ kind: "local", app_control: true }, undefined, bot, {
+      localAppControlEnabled: true,
+    });
     const apps = screen.container.querySelector(".computer__apps");
     expect(apps?.textContent).toContain("App control");
     expect(apps?.textContent).toContain("Available");
@@ -373,10 +377,19 @@ describe("ComputerPanel screen capability", () => {
   });
 
   it("shows unavailable Local app control and hides the section for Hosted", () => {
-    const local = view({ kind: "local", app_control: false });
+    const local = view({ kind: "local", app_control: false }, undefined, bot, {
+      localAppControlEnabled: true,
+    });
     expect(local.container.querySelector(".computer__apps")?.textContent).toContain("Unavailable");
-    const hosted = view({ kind: "hosted", app_control: true });
+    const hosted = view({ kind: "hosted", app_control: true }, undefined, bot, {
+      localAppControlEnabled: true,
+    });
     expect(hosted.container.querySelector(".computer__apps")).toBeNull();
+  });
+
+  it("hides Local app control until the local_app_control experimental feature is enabled", () => {
+    const screen = view({ kind: "local", app_control: true });
+    expect(screen.container.querySelector(".computer__apps")).toBeNull();
   });
 
   it("renders reported permission states without turning unknown into granted", () => {

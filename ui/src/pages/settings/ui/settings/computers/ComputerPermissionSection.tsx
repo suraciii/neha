@@ -15,6 +15,7 @@ interface ComputerPermissionSectionProps {
   onToggleDevice: (computer: string) => void;
   selectedId: () => string | null;
   permission: PermissionDetailState;
+  localAppControlEnabled?: boolean;
   onRequestPermission?: ComputersSectionProps["onRequestPermission"];
 }
 
@@ -148,12 +149,14 @@ export default function ComputerPermissionSection(props: ComputerPermissionSecti
                   )}
                 </Show>
               </Show>
-              <p>
-                {t("computer.appControl.title")} ·{" "}
-                {computer().app_control
-                  ? `${t("computer.appControl.available")} · ${t("computer.appControl.ownerOnly")}`
-                  : t("computer.appControl.unavailable")}
-              </p>
+              <Show when={props.localAppControlEnabled === true}>
+                <p>
+                  {t("computer.appControl.title")} ·{" "}
+                  {computer().app_control
+                    ? `${t("computer.appControl.available")} · ${t("computer.appControl.ownerOnly")}`
+                    : t("computer.appControl.unavailable")}
+                </p>
+              </Show>
               <Show when={computer().sandboxed !== true}>
                 <p>
                   {computer().sandboxed === false

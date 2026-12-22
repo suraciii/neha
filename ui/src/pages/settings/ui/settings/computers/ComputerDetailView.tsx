@@ -649,6 +649,7 @@ export default function ComputerDetailView(props: {
         onToggleDevice={toggleDevice}
         selectedId={selectedComputer}
         permission={detailState.permission}
+        localAppControlEnabled={sectionProps.localAppControlEnabled}
         onRequestPermission={sectionProps.onRequestPermission}
       />
 

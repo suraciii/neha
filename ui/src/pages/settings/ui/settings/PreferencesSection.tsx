@@ -257,6 +257,9 @@ export default function PreferencesSection(props: {
     );
   }
 
+  const voiceRealtimeEnabled = () =>
+    props.labs?.some((lab) => lab.key === "voice_realtime" && lab.enabled) ?? false;
+
   // Dictation runs through this device's own settings, so its preference sits
   // in its own group below the Space-synced sending choice.
   function voiceGroup() {
@@ -265,23 +268,25 @@ export default function PreferencesSection(props: {
         <h3 class="settings-group__title">{t("settings.voice.group")}</h3>
         <p class="settings-group__note">{t("settings.voice.group.note")}</p>
         <div class="rows">
-          <DetailRow label={t("settings.voice.sessionMode")} class="detail-row--inline">
-            <SegmentedControl<VoiceSessionMode>
-              label={t("settings.voice.sessionMode")}
-              value={voiceMode()}
-              items={[
-                {
-                  value: "hands_free",
-                  label: t("settings.voice.sessionMode.handsFree"),
-                },
-                {
-                  value: "push_to_talk",
-                  label: t("settings.voice.sessionMode.pushToTalk"),
-                },
-              ]}
-              onChange={changeVoiceMode}
-            />
-          </DetailRow>
+          <Show when={voiceRealtimeEnabled()}>
+            <DetailRow label={t("settings.voice.sessionMode")} class="detail-row--inline">
+              <SegmentedControl<VoiceSessionMode>
+                label={t("settings.voice.sessionMode")}
+                value={voiceMode()}
+                items={[
+                  {
+                    value: "hands_free",
+                    label: t("settings.voice.sessionMode.handsFree"),
+                  },
+                  {
+                    value: "push_to_talk",
+                    label: t("settings.voice.sessionMode.pushToTalk"),
+                  },
+                ]}
+                onChange={changeVoiceMode}
+              />
+            </DetailRow>
+          </Show>
           <SwitchRow
             label={t("settings.voice.polish")}
             note={t("settings.voice.polishHint")}

@@ -131,7 +131,7 @@ impl RedactingRuntime<'_> {
                 state
                     .computers
                     .get(&target)
-                    .is_some_and(|view| log.links().offers_apps(view, self.acting))
+                    .is_some_and(|view| log.links().offers_apps(&state, view, self.acting))
             })
         });
         (!offered).then_some(neha::computer::LOCAL_APP_CONTROL_REFUSAL)

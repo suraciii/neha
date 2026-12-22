@@ -914,7 +914,7 @@ impl RedactingRuntime<'_> {
                             state
                                 .computers
                                 .get(&id)
-                                .is_some_and(|view| log.links().offers_apps(view, self.acting))
+                                .is_some_and(|view| log.links().offers_apps(&state, view, self.acting))
                         }),
                     "grants": capabilities.grants,
                     "full_access": capabilities.full_access,

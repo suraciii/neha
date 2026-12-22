@@ -63,8 +63,23 @@ async fn capabilityless_local_daemon(
     device
 }
 
-/// Creates a Bot on one paired Local Computer.
+async fn enable_local_app_control(socket: &mut Socket) {
+    command(
+        socket,
+        Id::new(),
+        CommandCall::LabsSet(neha::surface::LabsSet {
+            key: "local_app_control".to_owned(),
+            enabled: Some(true),
+        }),
+    )
+    .await;
+}
+
+/// Creates a Bot on one paired Local Computer and opts its owner into the
+/// `local_app_control` experimental feature so app-control tests exercise the
+/// live tool path.
 async fn local_bot(socket: &mut Socket, computer: Id, name: &str) -> (Id, Id) {
+    enable_local_app_control(socket).await;
     let created = command(socket, Id::new(), add_bot(name, Some(computer))).await;
     (
         serde_json::from_value(created["bot"]["id"].clone()).unwrap(),
@@ -1118,6 +1133,7 @@ async fn member_leave_resumes_another_bot_on_the_same_local_computer() {
         .await
         .account;
     let mut member_socket = open_socket(&running, &member_token).await;
+    enable_local_app_control(&mut member_socket).await;
     let (computer, machine) = paired_computer(&mut member_socket, &running).await;
     let bot_b = Id::new();
     let chat_b = Id::new();
@@ -2423,6 +2439,50 @@ async fn same_bot_concurrent_runs_contend_on_screen_and_release_on_finish() {
         wait_run(&mut socket, group_run_2).await["status"],
         "succeeded"
     );
+
+    device.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn local_app_tools_stay_hidden_until_the_local_app_control_lab_is_enabled() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) =
+        scripted_provider_recording(vec![text("first"), text("second")]).await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", Some(computer))).await;
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    let mut device = local_daemon(&running, &machine, computer, true, true).await;
+    wait_online(&mut socket, computer).await;
+
+    // Default state (`local_app_control` off): no `app_*` tools are offered
+    // even though the paired Local Computer advertises `supports_app_control`.
+    let first = run_of(&submit(&mut socket, chat, "inspect windows", None).await);
+    assert_eq!(wait_run(&mut socket, first).await["status"], "succeeded");
+    let first_tools = offered_tool_names(&recorded);
+    for name in ["app_windows", "app_observe", "app_act"] {
+        assert!(
+            !first_tools.iter().any(|tool| tool == name),
+            "disabled local_app_control must omit {name}: {first_tools:?}"
+        );
+    }
+
+    // Opting into `local_app_control` exposes all three tools on the next Run.
+    recorded.lock().unwrap().clear();
+    enable_local_app_control(&mut socket).await;
+    let second = run_of(&submit(&mut socket, chat, "inspect windows again", None).await);
+    assert_eq!(wait_run(&mut socket, second).await["status"], "succeeded");
+    let second_tools = offered_tool_names(&recorded);
+    for name in ["app_windows", "app_observe", "app_act"] {
+        assert!(
+            second_tools.iter().any(|tool| tool == name),
+            "enabled local_app_control must advertise {name}: {second_tools:?}"
+        );
+    }
 
     device.close(None).await.ok();
     socket.close(None).await.unwrap();

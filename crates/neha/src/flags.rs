@@ -88,6 +88,13 @@ pub struct FlagMeta {
 pub enum FeatureFlag {
     /// Enables the WeChat external chat channel.
     ChannelWeixin,
+    /// Enables the Telegram external chat channel.
+    ChannelTelegram,
+    /// Enables 1:1 real-time voice conversations (`/api/voice/session`).
+    VoiceRealtime,
+    /// Enables Local Computer native app control tools (`app_windows`,
+    /// `app_observe`, `app_act`).
+    LocalAppControl,
     /// Test-only unfinished WIP flag used to prove hiding and activation behavior.
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
@@ -106,6 +113,9 @@ impl FeatureFlag {
     /// Every registered feature flag in declaration order.
     pub const ALL: &'static [Self] = &[
         Self::ChannelWeixin,
+        Self::ChannelTelegram,
+        Self::VoiceRealtime,
+        Self::LocalAppControl,
         #[cfg(any(test, feature = "test-support"))]
         Self::TestWip,
         #[cfg(any(test, feature = "test-support"))]
@@ -125,6 +135,34 @@ impl FeatureFlag {
                 owner: "channels",
                 introduced_in: "2026.12",
                 review_by: None,
+            },
+            Self::ChannelTelegram => FlagMeta {
+                key: "channel_telegram",
+                stage: FlagStage::Ops,
+                default: true,
+                owner: "channels",
+                introduced_in: "2026.12",
+                review_by: None,
+            },
+            Self::VoiceRealtime => FlagMeta {
+                key: "voice_realtime",
+                stage: FlagStage::Labs {
+                    scope: LabsScope::User,
+                },
+                default: false,
+                owner: "voice",
+                introduced_in: "2026.12",
+                review_by: Some("2027.06"),
+            },
+            Self::LocalAppControl => FlagMeta {
+                key: "local_app_control",
+                stage: FlagStage::Labs {
+                    scope: LabsScope::User,
+                },
+                default: false,
+                owner: "computer",
+                introduced_in: "2026.12",
+                review_by: Some("2027.06"),
             },
             #[cfg(any(test, feature = "test-support"))]
             Self::TestWip => FlagMeta {

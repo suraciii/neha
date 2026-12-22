@@ -2637,7 +2637,7 @@ pub fn screen_tools_visible(
         return false;
     };
     match view.kind.as_str() {
-        "local" => links.offers_apps(view, acting),
+        "local" => links.offers_apps(state, view, acting),
         _ => false,
     }
 }
@@ -6768,7 +6768,12 @@ mod tests {
             _session: Option<&str>,
         ) {
         }
-        fn offers_apps(&self, _computer: &ComputerView, _acting: Id) -> bool {
+        fn offers_apps(
+            &self,
+            _state: &neha_record::state::State,
+            _computer: &ComputerView,
+            _acting: Id,
+        ) -> bool {
             false
         }
         fn supports_local_control(&self, _computer: Id) -> bool {

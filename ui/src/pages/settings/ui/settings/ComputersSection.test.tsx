@@ -605,6 +605,7 @@ describe("ComputersSection confirmations", () => {
   it("keeps a Local screen capability out of Desktop state and open controls", () => {
     const onOpenDesktop = vi.fn();
     const view = renderSection({
+      localAppControlEnabled: true,
       computers: [
         makeComputer({
           id: "local",
@@ -785,8 +786,31 @@ describe("ComputersSection confirmations", () => {
   });
 
   it("does not show app control for a Hosted Computer", () => {
-    const view = renderSection({ computers: [makeComputer({ app_control: true })] });
+    const view = renderSection({
+      localAppControlEnabled: true,
+      computers: [makeComputer({ app_control: true })],
+    });
     expect(openDetail(view, "Work").textContent).not.toContain("App control");
+  });
+
+  it("hides Local app control status until the local_app_control experimental feature is enabled", () => {
+    const view = renderSection({
+      localAppControlEnabled: false,
+      computers: [
+        makeComputer({
+          id: "local",
+          name: "Local",
+          kind: "local",
+          app_control: true,
+          online: true,
+          permissions: [{ kind: "accessibility", state: "granted" }],
+        }),
+      ],
+    });
+    const row = openDetail(view, "Local");
+    press(within(row as HTMLElement).getByRole("button", { name: /Device permissions/ }));
+    expect(row?.textContent).toContain("Accessibility · Granted");
+    expect(row?.textContent).not.toContain("App control");
   });
 
   it("shows a Computer's local MCP servers with state, tool count, and owner controls", () => {

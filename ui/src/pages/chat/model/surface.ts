@@ -73,6 +73,8 @@ export interface ChatShellPorts {
   // Whether the Space serves public Pages, so the Page viewer may offer an
   // owner a public read-only link. False until the Space's bootstrap says so.
   publicPagesEnabled: Accessor<boolean>;
+  // Evaluated feature flags for the signed-in Account (e.g. `voice_realtime`).
+  featureFlags?: Accessor<Record<string, boolean>>;
 
   session: {
     account: Accessor<Account>;

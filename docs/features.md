@@ -9,13 +9,15 @@ An Operator configures deployment defaults in `config.toml` (`<root>/config.toml
 ```toml
 [features]
 channel_weixin = false
+channel_telegram = false
 ```
 
 Environment variables override `config.toml` for the same flag key:
 
 ```bash
 NEHA_FEATURE_CHANNEL_WEIXIN=false
-NEHA_FEATURE_CHANNEL_WEIXIN=force_off
+NEHA_FEATURE_CHANNEL_TELEGRAM=false
+NEHA_FEATURE_VOICE_REALTIME=force_off
 ```
 
 - `true` or `false` sets the deployment default (`1`/`0`/`yes`/`no`/`on`/`off` are also accepted).
@@ -23,6 +25,11 @@ NEHA_FEATURE_CHANNEL_WEIXIN=force_off
 - Unknown flag keys warn and are ignored when `NEHA_ENV=production` (the default), and fail startup when `NEHA_ENV=development`.
 
 ## Experimental features in Settings
+
+Neha currently ships the following personal experimental features (off by default):
+
+- `voice_realtime` — 1:1 real-time voice conversations in Chat (voice dictation and read-aloud stay always available).
+- `local_app_control` — native desktop app inspection and control tools (`app_windows`, `app_observe`, `app_act`) on your paired Local Computer.
 
 When a build ships user-facing experimental features, Settings groups them by who they affect:
 

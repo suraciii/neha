@@ -2953,6 +2953,12 @@ const app = {
   "settings.labs.space.singleNote":
     "Applies to this Space. Experimental features may change or be removed.",
   "settings.labs.title": "Experimental features",
+  "settings.labs.localAppControl.title": "Local app control",
+  "settings.labs.localAppControl.description":
+    "Let Bots inspect and control native desktop apps on your paired Local Computer.",
+  "settings.labs.voiceRealtime.title": "Real-time voice conversation",
+  "settings.labs.voiceRealtime.description":
+    "Talk hands-free with a Bot in 1:1 Chats. Audio and echo handling may vary across devices.",
   "settings.sections": "Settings sections",
   "settings.solo.computers": "Computers",
   "settings.solo.usage": "Usage",

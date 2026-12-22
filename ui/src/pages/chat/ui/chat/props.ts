@@ -84,6 +84,8 @@ export interface ChatViewProps {
   // Whether the Space serves public Pages, so the Page viewer may offer an
   // owner a public read-only link.
   publicPagesEnabled?: boolean;
+  // Evaluated feature flags for the signed-in Account.
+  featureFlags?: Record<string, boolean>;
   // The command transport the Chat's Page Cards and Page viewer read through.
   commands: Commands;
   // Moves when the record reports a Page change. Every Page Card, and the Page

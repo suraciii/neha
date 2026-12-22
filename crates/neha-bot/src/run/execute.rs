@@ -1175,7 +1175,7 @@ pub fn screens_offered(
     };
     match state.computers.get(&pending.computer) {
         Some(view) if view.kind == "local" => {
-            let app_tools = links.offers_apps(view, pending.acting);
+            let app_tools = links.offers_apps(&state, view, pending.acting);
             ScreenOffer::Local {
                 app_tools,
                 takeover: pending.bot.owner == pending.acting
@@ -2075,7 +2075,12 @@ mod tests {
             false
         }
 
-        fn offers_apps(&self, _computer: &neha_record::state::ComputerView, _acting: Id) -> bool {
+        fn offers_apps(
+            &self,
+            _state: &neha_record::state::State,
+            _computer: &neha_record::state::ComputerView,
+            _acting: Id,
+        ) -> bool {
             false
         }
 

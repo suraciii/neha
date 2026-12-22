@@ -848,11 +848,24 @@ struct Fixture {
     chat: Id,
 }
 
+async fn set_voice_realtime(socket: &mut Socket, enabled: Option<bool>) {
+    command(
+        socket,
+        Id::new(),
+        CommandCall::LabsSet(neha::surface::LabsSet {
+            key: "voice_realtime".to_owned(),
+            enabled,
+        }),
+    )
+    .await;
+}
+
 /// Starts a Space whose speech Models are the ones named, with a Bot and a
 /// 1:1 Chat, every Provider at one fake upstream.
 async fn fixture(stt_models: &[&str], tts_models: &[&str]) -> Fixture {
     let (directory, running, invite) = running().await;
     let (mut socket, token) = admin(&running, &invite).await;
+    set_voice_realtime(&mut socket, Some(true)).await;
     let owner = neha_space::test_support::server::authenticated(&running, &token)
         .await
         .account
@@ -899,6 +912,7 @@ async fn shutdown(fixture: Fixture) {
 /// One Bot on a paired Local Computer, with speech Models at a fake upstream.
 async fn local_fixture(running: &Running, script: Vec<ScriptedReply>) -> (LocalBot, FakeUpstream) {
     let (mut local, _recorded, _gates) = local_bot_recording_gated(running, "", script).await;
+    set_voice_realtime(&mut local.socket, Some(true)).await;
     let upstream = FakeUpstream::start().await;
     upstream.set_transcript("hello from the recording");
     add_speech_models(&mut local.socket, &upstream.base_url, &["whisper-1"]).await;
@@ -962,6 +976,7 @@ async fn a_voice_conversation_needs_the_chat_owner_and_one_slot_per_chat() {
     }
     let (_member, member_token) = add_joined_member(running, "Member").await;
     let mut member_socket = open_socket(running, &member_token).await;
+    set_voice_realtime(&mut member_socket, Some(true)).await;
     let (_, member_chat, _) = hosted_bot(&mut member_socket).await;
     member_socket.close(None).await.ok();
     let foreign = connect_voice(running, &fixture.token, member_chat).await;
@@ -1862,6 +1877,7 @@ async fn a_quota_refusal_is_told_before_any_audio_is_transcribed() {
     )
     .await;
     let mut member_socket = open_socket(&fixture.running, &member_token).await;
+    set_voice_realtime(&mut member_socket, Some(true)).await;
     let (_, member_chat, _) = hosted_bot(&mut member_socket).await;
     let (mut voice, _) = open_voice(&fixture.running, &member_token, member_chat).await;
 
@@ -2303,6 +2319,7 @@ async fn a_fallback_transcription_admits_its_own_quota_before_uploading() {
     let mut fixture = fixture(&["whisper-1"], &["tts-1"]).await;
     let (member, member_token) = add_joined_member(&fixture.running, "Member").await;
     let mut member_socket = open_socket(&fixture.running, &member_token).await;
+    set_voice_realtime(&mut member_socket, Some(true)).await;
     // The Member's own realtime-only Model is Personal (not counted against
     // the Space quota); the HTTP fallback is the Space's whisper-1.
     add_speech_models_as(
@@ -2406,4 +2423,61 @@ async fn a_mid_utterance_realtime_error_falls_back_once_with_its_recording() {
 
     voice.close().await;
     shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_voice_conversation_requires_the_voice_realtime_lab_and_closes_when_disabled() {
+    let (directory, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let upstream = FakeUpstream::start().await;
+    command(
+        &mut socket,
+        Id::new(),
+        provider_add(upstream.base_url.clone()),
+    )
+    .await;
+    add_speech_models(&mut socket, &upstream.base_url, &["whisper-1", "tts-1"]).await;
+    let (_bot, chat, _computer) = hosted_bot(&mut socket).await;
+
+    // Off by default: `/api/voice/session` rejects with 403 `feature_disabled`,
+    // while `/api/voice/config` (shared with V1 dictation & V2 read-aloud) stays 200.
+    let refused = match connect_voice(&running, &token, chat).await {
+        Err(refused) => refused,
+        Ok(_) => panic!("voice_realtime defaults to off"),
+    };
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let body = String::from_utf8_lossy(refused.body().as_deref().unwrap_or_default());
+    assert!(
+        body.contains("feature_disabled"),
+        "expected feature_disabled wire code, got: {body}"
+    );
+    let config_response = http_client()
+        .get(format!("{}/api/voice/config", running.url()))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(config_response.status(), StatusCode::OK);
+
+    // Enabling the personal experimental feature admits the session.
+    set_voice_realtime(&mut socket, Some(true)).await;
+    let (mut voice, ready) = open_voice(&running, &token, chat).await;
+    assert_eq!(ready["stt"], json!("whisper-1"));
+
+    // Turning the experimental feature back off closes the live socket promptly.
+    set_voice_realtime(&mut socket, None).await;
+    let closed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if matches!(voice.next().await, Frame::Closed(_)) {
+                return true;
+            }
+        }
+    })
+    .await
+    .expect("disabling voice_realtime closes the live voice session");
+    assert!(closed);
+
+    socket.close(None).await.ok();
+    running.shutdown().await;
+    drop(directory);
 }

@@ -4746,6 +4746,7 @@ mod tests {
 
         fn offers_apps(
             &self,
+            _state: &neha_record::state::State,
             _computer: &neha_record::state::ComputerView,
             _acting: neha::id::Id,
         ) -> bool {

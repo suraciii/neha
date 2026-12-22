@@ -47,8 +47,8 @@ pub(crate) fn evaluate_flag(
 /// Authoritative backend gate enforcing that `flag` is enabled for `account`.
 ///
 /// - Disabled `Wip` flags return `NotFound` so unfinished work stays invisible.
-/// - Disabled `Labs` or `Ops` flags return `Forbidden`.
-#[cfg_attr(not(test), allow(dead_code))]
+/// - Disabled `Labs` or `Ops` flags return `Forbidden` (with HTTP wire code
+///   `"feature_disabled"`).
 pub(crate) fn require_flag(
     context: &CommandContext<'_>,
     flag: FeatureFlag,
@@ -62,8 +62,11 @@ pub(crate) fn require_flag(
         FlagStage::Wip => Err(ApiError::not_found("not found")),
         FlagStage::Labs { .. } => Err(ApiError::forbidden(
             "this experimental feature is not enabled",
-        )),
-        FlagStage::Ops => Err(ApiError::forbidden("this feature is disabled")),
+        )
+        .with_wire_code("feature_disabled")),
+        FlagStage::Ops => {
+            Err(ApiError::forbidden("this feature is disabled").with_wire_code("feature_disabled"))
+        }
     }
 }
 
@@ -406,11 +409,27 @@ mod tests {
             ErrorCode::Forbidden
         );
         require_flag(&ctx, FeatureFlag::ChannelWeixin, &owner).expect("ops default on");
+        require_flag(&ctx, FeatureFlag::ChannelTelegram, &owner).expect("ops default on");
+        assert_eq!(
+            require_flag(&ctx, FeatureFlag::VoiceRealtime, &owner)
+                .unwrap_err()
+                .code(),
+            ErrorCode::Forbidden
+        );
+        assert_eq!(
+            require_flag(&ctx, FeatureFlag::LocalAppControl, &owner)
+                .unwrap_err()
+                .code(),
+            ErrorCode::Forbidden
+        );
 
         let owner_view = resolve_feature_flags(&ctx, &owner);
         assert!(!owner_view.flags.contains_key("test_wip"));
         assert!(!owner_view.details.iter().any(|item| item.key == "test_wip"));
         assert_eq!(owner_view.flags.get("channel_weixin"), Some(&true));
+        assert_eq!(owner_view.flags.get("channel_telegram"), Some(&true));
+        assert_eq!(owner_view.flags.get("voice_realtime"), Some(&false));
+        assert_eq!(owner_view.flags.get("local_app_control"), Some(&false));
         let owner_space_lab = owner_view
             .labs
             .iter()
@@ -440,6 +459,7 @@ mod tests {
         rules.set(FeatureFlag::TestWip, FlagRule::DefaultOn);
         rules.set(FeatureFlag::TestUserLab, FlagRule::ForceOff);
         rules.set(FeatureFlag::ChannelWeixin, FlagRule::DefaultOff);
+        rules.set(FeatureFlag::ChannelTelegram, FlagRule::DefaultOff);
         space.set_deployment_flags(std::sync::Arc::new(StaticDeploymentFlags::new(rules)));
 
         let ctx = space.context();
@@ -450,11 +470,18 @@ mod tests {
                 .code(),
             ErrorCode::Forbidden
         );
+        assert_eq!(
+            require_flag(&ctx, FeatureFlag::ChannelTelegram, &owner)
+                .unwrap_err()
+                .code(),
+            ErrorCode::Forbidden
+        );
         let outcome = feature_flags_command(&ctx, &owner).await.unwrap();
         let parsed: FeatureFlagsResult = serde_json::from_value(outcome.result).unwrap();
         assert_eq!(parsed.revision, 3);
         assert_eq!(parsed.flags.get("test_wip"), Some(&true));
         assert_eq!(parsed.flags.get("channel_weixin"), Some(&false));
+        assert_eq!(parsed.flags.get("channel_telegram"), Some(&false));
         let user_lab = parsed
             .labs
             .iter()

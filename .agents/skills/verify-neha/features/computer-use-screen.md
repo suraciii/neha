@@ -4,7 +4,7 @@
 
 - `hosted-screen`: watching a worker-backed Hosted Computer's Screen in Chat, the action line and click ring, the Screen workbench (`Screen` / `Processes` / `Chat files`), and **Take control** / **I'm done** (noVNC wire path plus the control lease and pause/resume record).
 - `hosted-browser`: the loopback-only semantic browser in the same Worker (`browser_navigate`, `browser_snapshot`, `browser_act`), screenshot frame deduplication and the unchanged-picture loop warning on `screen_act`.
-- `local-screen-apps`: Local Computer watching/control, `app_observe` / `app_act` / `app_windows` and the pinned DSH Computer Use helper with `agent-desktop` fallback, driver/permission reporting and the permission guide.
+- `local-screen-apps`: Local Computer watching/control, plus experimental (`local_app_control`, off by default under **Settings → Preferences → Experimental features** or `neha feature enable local_app_control`) `app_observe` / `app_act` / `app_windows` and the pinned DSH Computer Use helper with `agent-desktop` fallback, driver/permission reporting and the permission guide.
 - `computer-mcp`: owner-configured `<computer_home>/mcp.json` servers exposed as `computer:<server>` groups in the owner's solo containers, the editable Settings list (**Computer MCP servers**: absent from the first-screen DOM while empty and error-free, mounted only when the owner expands the **Advanced** fold at the page bottom; on the first screen once a server exists or the configuration was refused; **Add server** / **Edit** / **Remove** with a hot reload), and Computer MCP approval/taint behavior.
 
 ## How to get to it (user POV)

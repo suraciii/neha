@@ -34,6 +34,7 @@ import {
 } from "@/shared/audio";
 import { type MessageKey, t } from "@/shared/i18n";
 import { modelFieldSource } from "@/shared/lib/domain";
+import { isFeatureEnabled } from "@/shared/lib/flags";
 import Avatar from "@/shared/ui/Avatar";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
@@ -73,6 +74,7 @@ type ComposerProps = Pick<
   | "onOpenModelsSettings"
   | "onOpenPersonalModelsSettings"
   | "commands"
+  | "featureFlags"
   | "retiring"
 > & {
   identity: ChatIdentity;
@@ -177,7 +179,11 @@ export default function Composer(props: ComposerProps) {
   };
 
   const voiceSessionAvailable = () =>
-    !props.group && Boolean(props.bot) && Boolean(props.chat) && voiceSessionSupported();
+    !props.group &&
+    Boolean(props.bot) &&
+    Boolean(props.chat) &&
+    voiceSessionSupported() &&
+    isFeatureEnabled(props.featureFlags ?? {}, "voice_realtime");
 
   // The voice entry takes the disabled send position only while the composer
   // is empty and idle: text, an attachment, a busy Run, or an open Question
@@ -578,6 +584,14 @@ export default function Composer(props: ComposerProps) {
         void dictation.cancel();
         stopVoiceDock();
       });
+    },
+  );
+  // Closing the experimental feature while a live voice conversation is open
+  // hangs up immediately so microphone capture and the socket do not linger.
+  createEffect(
+    () => voiceSessionAvailable(),
+    (available) => {
+      if (!available) untrack(() => stopVoiceDock());
     },
   );
   let wasRetiring: boolean | undefined;
