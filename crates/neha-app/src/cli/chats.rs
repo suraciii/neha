@@ -11,7 +11,8 @@ use neha::record::InFlightMode;
 use neha::record::{
     ACTION_CARD_KIND, ActionCardInput, ActionTarget, Author, BoardOpen, GroupMemberRef, GroupOpen,
     GroupPrincipal, GroupRole, INVITATION_CARD_KIND, InvitationCardReference, PluginsTab,
-    SettingsSection, VIEW_CARD_KIND, ViewCardInput,
+    SKILL_SAVE_CARD_KIND, SettingsSection, SkillLibrary, SkillSaveCardReference,
+    SkillSaveCardState, SkillSaveReason, VIEW_CARD_KIND, ViewCardInput,
 };
 use neha::seq::Seq;
 use neha::surface::{
@@ -1661,7 +1662,87 @@ fn card_rows(message: &MessageView, escape: bool) -> Vec<String> {
                     .collect()
             })
             .unwrap_or_default(),
+        SKILL_SAVE_CARD_KIND => SkillSaveCardReference::from_json_value(input)
+            .ok()
+            .map(|reference| skill_save_card_rows(&reference, &show))
+            .unwrap_or_default(),
         _ => Vec::new(),
+    }
+}
+
+/// The lines a `skill_save` Card adds under its Message: a pending draft with
+/// its plain-language summary and the commands that settle it, a quiet saved
+/// line with its undo command, or the quiet line of a terminal state.
+fn skill_save_card_rows(
+    card: &SkillSaveCardReference,
+    show: &dyn Fn(&str) -> String,
+) -> Vec<String> {
+    match card.state {
+        SkillSaveCardState::Pending => {
+            let mut rows = vec![
+                format!("  Skill draft to confirm: {}", show(&card.title)),
+                format!("  Purpose: {}", show(&card.description)),
+            ];
+            if !card.summary_steps.is_empty() {
+                rows.push("  Steps:".to_owned());
+                for (index, step) in card.summary_steps.iter().enumerate() {
+                    rows.push(format!("    {}. {}", index + 1, show(step)));
+                }
+            }
+            if !card.script_names.is_empty() {
+                let names = card
+                    .script_names
+                    .iter()
+                    .map(|name| show(name))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                rows.push(format!(
+                    "  Includes {} script(s) ({names}); you will still be asked before they run \
+                     on your computer the first time.",
+                    card.script_names.len()
+                ));
+            }
+            if card.reasons.contains(&SkillSaveReason::ExternalContent) {
+                rows.push(
+                    "  This task read external content; check the steps before saving.".to_owned(),
+                );
+            }
+            match card.scope {
+                SkillLibrary::Bot => rows.push("  Saves to: this Bot.".to_owned()),
+                SkillLibrary::Space => rows.push("  Saves to: the current Space.".to_owned()),
+            }
+            rows.push(format!(
+                "  Confirm with: neha skill draft confirm {}",
+                show(&card.draft)
+            ));
+            rows.push(format!(
+                "  Dismiss with: neha skill draft dismiss {}",
+                show(&card.draft)
+            ));
+            rows.push(format!(
+                "  Show the full text with: neha skill draft show {}",
+                show(&card.draft)
+            ));
+            rows
+        }
+        SkillSaveCardState::Saved => {
+            let verb = if card.updated { "Updated" } else { "Saved" };
+            let mut rows = vec![format!("  {verb} skill: {}", show(&card.title))];
+            if let Some(snapshot) = card.snapshot.as_deref() {
+                rows.push(format!("  Undo with: neha skill undo {}", show(snapshot)));
+            }
+            if let Some(skill) = card.skill {
+                rows.push(format!("  Show details with: neha skill show {skill}"));
+            }
+            rows
+        }
+        SkillSaveCardState::Replaced => {
+            vec!["  Replaced by a newer skill draft.".to_owned()]
+        }
+        SkillSaveCardState::Dismissed => vec!["  Skill draft dismissed.".to_owned()],
+        SkillSaveCardState::Undone => {
+            vec![format!("  Skill change undone: {}", show(&card.title))]
+        }
     }
 }
 
@@ -2406,5 +2487,160 @@ mod tests {
             rows,
             vec!["  Latency Report", "  p99", "  - API: 42ms (-8ms)"]
         );
+    }
+
+    fn skill_save_message(
+        reference: &neha::record::SkillSaveCardReference,
+    ) -> neha_record::state::MessageView {
+        use neha::id::Id;
+        use neha::record::{Author, CardData, SKILL_SAVE_CARD_KIND};
+        use neha::seq::Seq;
+        use neha::time::Timestamp;
+
+        neha_record::state::MessageView {
+            id: Id::new(),
+            chat: Id::new(),
+            author: Author::Bot(Id::new()),
+            acting: None,
+            text: String::new(),
+            file: None,
+            files: Vec::new(),
+            card: Some(CardData {
+                kind: SKILL_SAVE_CARD_KIND.to_owned(),
+                file: None,
+                input: Some(serde_json::to_value(reference).unwrap()),
+                result: None,
+                csp: None,
+                server: None,
+                permissions: None,
+                question: None,
+            }),
+            app_context: Vec::new(),
+            at: Timestamp::from_microseconds(1).unwrap(),
+            seq: Seq::from_i64(1).unwrap(),
+            run: None,
+            runs: Vec::new(),
+            mentions: Vec::new(),
+            all_bots: false,
+            thread_id: None,
+            reply_to: None,
+            handoff: None,
+            compacted: None,
+            compacted_summary: None,
+            run_summary: None,
+            automation: None,
+        }
+    }
+
+    fn skill_save_reference() -> neha::record::SkillSaveCardReference {
+        use neha::record::{
+            SkillLibrary, SkillSaveCardReference, SkillSaveCardState, SkillSaveReason,
+        };
+
+        SkillSaveCardReference {
+            state: SkillSaveCardState::Pending,
+            draft: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_owned(),
+            name: "sort-raw-photos".to_owned(),
+            title: "Sort RAW photos".to_owned(),
+            description: "Sort a camera folder by date.".to_owned(),
+            summary_steps: vec![
+                "Read the camera folder".to_owned(),
+                "Move photos into date folders".to_owned(),
+            ],
+            scope: SkillLibrary::Space,
+            script_names: vec!["sort.py".to_owned()],
+            reasons: vec![
+                SkillSaveReason::Scripts,
+                SkillSaveReason::ExternalContent,
+                SkillSaveReason::Space,
+            ],
+            skill: None,
+            updated: false,
+            snapshot: None,
+        }
+    }
+
+    #[test]
+    fn pending_skill_save_card_rows_explain_the_draft_and_name_its_commands() {
+        let reference = skill_save_reference();
+        let rows = super::card_rows(&skill_save_message(&reference), false);
+        let text = rows.join("\n");
+        for expected in [
+            "Skill draft to confirm: Sort RAW photos",
+            "Purpose: Sort a camera folder by date.",
+            "    1. Read the camera folder",
+            "    2. Move photos into date folders",
+            "Includes 1 script(s) (sort.py)",
+            "you will still be asked before they run on your computer",
+            "This task read external content; check the steps before saving.",
+            "Saves to: the current Space.",
+            "Confirm with: neha skill draft confirm 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "Dismiss with: neha skill draft dismiss 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "Show the full text with: neha skill draft show 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        ] {
+            assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+        }
+        for jargon in ["SKILL.md", "YAML", "frontmatter", "slug"] {
+            assert!(
+                !text.contains(jargon),
+                "unexpected jargon {jargon:?} in:\n{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn saved_and_terminal_skill_save_cards_render_quiet_rows_with_recovery_commands() {
+        use neha::id::Id;
+        use neha::record::{SkillLibrary, SkillSaveCardState};
+
+        let mut saved = skill_save_reference();
+        saved.state = SkillSaveCardState::Saved;
+        saved.scope = SkillLibrary::Bot;
+        saved.reasons = vec![neha::record::SkillSaveReason::Scripts];
+        saved.skill = Some(Id::new());
+        saved.snapshot =
+            Some("fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210".to_owned());
+        let skill = saved.skill.unwrap().to_string();
+        let rows = super::card_rows(&skill_save_message(&saved), false);
+        assert_eq!(
+            rows,
+            vec![
+                "  Saved skill: Sort RAW photos".to_owned(),
+                "  Undo with: neha skill undo \
+                  fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+                    .to_owned(),
+                format!("  Show details with: neha skill show {skill}"),
+            ]
+        );
+
+        let mut updated = saved.clone();
+        updated.updated = true;
+        assert_eq!(
+            super::card_rows(&skill_save_message(&updated), false)[0],
+            "  Updated skill: Sort RAW photos"
+        );
+
+        for (state, expected) in [
+            (
+                SkillSaveCardState::Replaced,
+                "  Replaced by a newer skill draft.",
+            ),
+            (SkillSaveCardState::Dismissed, "  Skill draft dismissed."),
+            (
+                SkillSaveCardState::Undone,
+                "  Skill change undone: Sort RAW photos",
+            ),
+        ] {
+            let mut terminal = skill_save_reference();
+            terminal.state = state;
+            terminal.reasons = vec![];
+            if state == SkillSaveCardState::Undone {
+                terminal.skill = Some(Id::new());
+            }
+            assert_eq!(
+                super::card_rows(&skill_save_message(&terminal), false),
+                vec![expected.to_owned()]
+            );
+        }
     }
 }

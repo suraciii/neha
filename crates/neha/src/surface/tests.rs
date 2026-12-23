@@ -1799,3 +1799,76 @@ fn a_protocol_window_accepts_its_bounds_and_refuses_what_surrounds_them() {
         PROTOCOL_VERSION
     ));
 }
+
+#[test]
+fn skill_save_commands_round_trip_their_strict_payloads() {
+    use super::{SkillDraftConfirm, SkillDraftDismiss, SkillDraftShow, SkillSaveUndo};
+
+    let draft = "a".repeat(64);
+    let snapshot = "b".repeat(64);
+    let confirm = CommandCall::SkillDraftConfirm(SkillDraftConfirm {
+        draft: draft.clone(),
+        title: Some("Sort raw photos".to_owned()),
+        description: None,
+    });
+    let wire = serde_json::to_value(&confirm).unwrap();
+    assert_eq!(wire["name"], "skill_draft_confirm");
+    assert_eq!(wire["args"]["draft"], serde_json::json!(draft));
+    assert_eq!(
+        serde_json::from_value::<CommandCall>(wire).unwrap(),
+        confirm
+    );
+    // Both edits are optional, and a client that names neither keeps the
+    // draft's own title and description.
+    let minimal: CommandCall = serde_json::from_value(serde_json::json!({
+        "name": "skill_draft_confirm",
+        "args": {"draft": draft},
+    }))
+    .unwrap();
+    assert_eq!(
+        minimal,
+        CommandCall::SkillDraftConfirm(SkillDraftConfirm {
+            draft: draft.clone(),
+            title: None,
+            description: None,
+        })
+    );
+    for unknown in [
+        serde_json::json!({"name": "skill_draft_confirm", "args": {"draft": draft, "updated": true}}),
+        serde_json::json!({"name": "skill_draft_dismiss", "args": {"draft": draft, "title": "x"}}),
+        serde_json::json!({"name": "skill_draft_show", "args": {"draft": draft, "title": "x"}}),
+        serde_json::json!({"name": "skill_save_undo", "args": {"snapshot": snapshot, "skill": draft}}),
+    ] {
+        assert!(
+            serde_json::from_value::<CommandCall>(unknown.clone()).is_err(),
+            "an unknown field is refused: {unknown}"
+        );
+    }
+
+    let dismiss = CommandCall::SkillDraftDismiss(SkillDraftDismiss {
+        draft: draft.clone(),
+    });
+    let wire = serde_json::to_value(&dismiss).unwrap();
+    assert_eq!(wire["name"], "skill_draft_dismiss");
+    assert_eq!(wire["args"], serde_json::json!({"draft": draft}));
+    assert_eq!(
+        serde_json::from_value::<CommandCall>(wire).unwrap(),
+        dismiss
+    );
+
+    let show = CommandCall::SkillDraftShow(SkillDraftShow {
+        draft: draft.clone(),
+    });
+    let wire = serde_json::to_value(&show).unwrap();
+    assert_eq!(wire["name"], "skill_draft_show");
+    assert_eq!(wire["args"], serde_json::json!({"draft": draft}));
+    assert_eq!(serde_json::from_value::<CommandCall>(wire).unwrap(), show);
+
+    let undo = CommandCall::SkillSaveUndo(SkillSaveUndo {
+        snapshot: snapshot.clone(),
+    });
+    let wire = serde_json::to_value(&undo).unwrap();
+    assert_eq!(wire["name"], "skill_save_undo");
+    assert_eq!(wire["args"], serde_json::json!({"snapshot": snapshot}));
+    assert_eq!(serde_json::from_value::<CommandCall>(wire).unwrap(), undo);
+}

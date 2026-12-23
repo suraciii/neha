@@ -72,6 +72,10 @@ import type {
   RunStatus,
   RunWaitReason,
   ScreenGeometry,
+  SkillLibrary,
+  SkillSaveCardReference,
+  SkillSaveCardState,
+  SkillSaveReason,
   SshAuthKind,
   SshComputerConfig,
   StandingOutcome,
@@ -100,6 +104,10 @@ import type {
   WebSource,
   ApprovalReason as WireApprovalReason,
 } from "@/generated/record";
+
+// The `skill_save` Card's payload and vocabulary, as the record generates them.
+export type { SkillLibrary, SkillSaveCardReference, SkillSaveCardState, SkillSaveReason };
+
 import type {
   ApprovalAudienceView,
   ApprovalExceptionView,
@@ -1143,6 +1151,11 @@ export type {
   Skill,
   SkillDetail,
   SkillDetailScript,
+  SkillDraftConfirmResult,
+  SkillDraftDismissResult,
+  SkillDraftScriptView,
+  SkillDraftView,
+  SkillSaveUndoResult,
   SkillUpdateSummary,
   SpaceSettings,
   SshProbeResult,

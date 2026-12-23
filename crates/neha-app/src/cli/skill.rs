@@ -5,9 +5,13 @@ use std::path::PathBuf;
 use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
 use neha::record::SkillLibrary;
-use neha::surface::{CommandCall, SkillAdd, SkillAddScript, SkillUpdate};
+use neha::surface::{
+    CommandCall, SkillAdd, SkillAddScript, SkillDraftConfirm, SkillDraftDismiss, SkillDraftShow,
+    SkillSaveUndo, SkillUpdate,
+};
 use neha_space::commands::responses::{
-    Skill, SkillAddResult, SkillDetail, SkillRemoveResult, SkillUpdateSummary,
+    Skill, SkillAddResult, SkillDetail, SkillDraftConfirmResult, SkillDraftDismissResult,
+    SkillDraftView, SkillRemoveResult, SkillSaveUndoResult, SkillUpdateSummary,
 };
 
 use super::escape_text;
@@ -87,6 +91,50 @@ pub(super) enum SkillCommand {
         /// Remove without asking for confirmation.
         #[arg(long)]
         yes: bool,
+    },
+    /// Show, save, or dismiss one Skill draft a Bot staged for your approval.
+    Draft {
+        #[command(subcommand)]
+        command: SkillDraftCommand,
+    },
+    /// Undo one saved Skill change, restoring the skill as it was before.
+    Undo {
+        /// The snapshot reference shown when the Skill was saved.
+        snapshot: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum SkillDraftCommand {
+    /// Show the full text and scripts of one Skill draft.
+    Show {
+        /// The draft reference shown on the Skill card.
+        draft: String,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Save one pending Skill draft, optionally adjusting its title or purpose.
+    Confirm {
+        /// The draft reference shown on the Skill card.
+        draft: String,
+        /// Replace the draft's title.
+        #[arg(long)]
+        title: Option<String>,
+        /// Replace the draft's one-line purpose.
+        #[arg(long)]
+        description: Option<String>,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Dismiss one pending Skill draft without saving it.
+    Dismiss {
+        /// The draft reference shown on the Skill card.
+        draft: String,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -247,9 +295,160 @@ pub(super) async fn run(command: SkillCommand) -> Result<()> {
                     .await?;
             println!("Removed skill {}.", result.name);
         }
+        SkillCommand::Draft { command } => {
+            run_draft(&credential, command).await?;
+        }
+        SkillCommand::Undo { snapshot } => {
+            let result: SkillSaveUndoResult = client::command_typed(
+                &credential,
+                CommandCall::SkillSaveUndo(SkillSaveUndo { snapshot }),
+            )
+            .await?;
+            if result.removed {
+                println!(
+                    "Undone: removed the newly saved skill {} ({}).",
+                    escape_text(&result.name),
+                    result.skill
+                );
+            } else {
+                println!(
+                    "Undone: restored the previous version of skill {} ({}).",
+                    escape_text(&result.name),
+                    result.skill
+                );
+            }
+        }
     }
 
     Ok(())
+}
+
+/// Shows, saves, or dismisses one Skill draft.
+async fn run_draft(credential: &Credential, command: SkillDraftCommand) -> Result<()> {
+    match command {
+        SkillDraftCommand::Show { draft, json } => {
+            let view: SkillDraftView = client::command_typed(
+                credential,
+                CommandCall::SkillDraftShow(SkillDraftShow { draft }),
+            )
+            .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&view)?);
+            } else {
+                for line in skill_draft_lines(&view) {
+                    println!("{line}");
+                }
+            }
+        }
+        SkillDraftCommand::Confirm {
+            draft,
+            title,
+            description,
+            json,
+        } => {
+            let result: SkillDraftConfirmResult = client::command_typed(
+                credential,
+                CommandCall::SkillDraftConfirm(SkillDraftConfirm {
+                    draft,
+                    title,
+                    description,
+                }),
+            )
+            .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                let verb = if result.updated { "Updated" } else { "Saved" };
+                let library = match result.library {
+                    SkillLibrary::Bot => "Bot",
+                    SkillLibrary::Space => "Space",
+                };
+                println!(
+                    "{verb} skill {} ({}) in the {library} library.",
+                    escape_text(&result.title),
+                    result.skill
+                );
+            }
+        }
+        SkillDraftCommand::Dismiss { draft, json } => {
+            let result: SkillDraftDismissResult = client::command_typed(
+                credential,
+                CommandCall::SkillDraftDismiss(SkillDraftDismiss { draft }),
+            )
+            .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else if result.dismissed {
+                println!("Dismissed the Skill draft {}.", result.draft);
+            } else {
+                println!("The Skill draft {} was already handled.", result.draft);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Formats `neha skill draft show` as the human-readable draft it names.
+///
+/// The output names the plain-language title, purpose, steps, scope, and
+/// reminders, then the commands that reach the same choice; it never prints
+/// internal file or format jargon.
+fn skill_draft_lines(view: &SkillDraftView) -> Vec<String> {
+    let mut lines = vec![
+        format!("Draft {}", view.draft),
+        format!("Title: {}", escape_text(&view.title)),
+        format!("Purpose: {}", escape_text(&view.description)),
+    ];
+    if !view.summary_steps.is_empty() {
+        lines.push("Steps:".to_owned());
+        for (index, step) in view.summary_steps.iter().enumerate() {
+            lines.push(format!("  {}. {}", index + 1, escape_text(step)));
+        }
+    }
+    match view.scope {
+        SkillLibrary::Bot => lines.push("Saves to: this Bot.".to_owned()),
+        SkillLibrary::Space => lines.push("Saves to: the current Space.".to_owned()),
+    }
+    if view.updated {
+        lines.push("Updates an existing skill.".to_owned());
+    }
+    if !view.scripts.is_empty() {
+        let names = view
+            .scripts
+            .iter()
+            .map(|script| escape_text(&script.name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        lines.push(format!(
+            "Includes {} script(s) ({names}); you will still be asked before they run on your computer the first time.",
+            view.scripts.len()
+        ));
+    }
+    if view
+        .reasons
+        .contains(&neha::record::SkillSaveReason::ExternalContent)
+    {
+        lines.push("This task read external content; check the steps before saving.".to_owned());
+    }
+    if !view.body.is_empty() {
+        lines.push(String::new());
+        lines.push(view.body.clone());
+    }
+    for script in &view.scripts {
+        lines.push(String::new());
+        lines.push(format!("Script {}:", escape_text(&script.name)));
+        lines.push(script.content.clone());
+    }
+    lines.push(String::new());
+    lines.push(format!(
+        "Confirm with: neha skill draft confirm {}",
+        view.draft
+    ));
+    lines.push(format!(
+        "Dismiss with: neha skill draft dismiss {}",
+        view.draft
+    ));
+    lines
 }
 
 /// The largest `SKILL.md` a skill directory carries: its frontmatter and its
@@ -808,7 +1007,7 @@ mod tests {
     use super::super::{Cli, Top};
     use super::{
         MAX_SKILL_DOCUMENT_BYTES, MAX_SKILL_SCRIPT_BYTES, MAX_SKILL_SCRIPTS, SkillCommand,
-        read_skill_directory, read_within_limit,
+        SkillDraftCommand, read_skill_directory, read_within_limit, skill_draft_lines,
     };
 
     /// Parses a CLI command line.
@@ -916,6 +1115,145 @@ mod tests {
             _ => panic!("skill remove did not parse"),
         }
         assert!(Cli::try_parse_from(["neha", "skill", "add"]).is_err());
+    }
+
+    #[test]
+    fn the_skill_draft_and_undo_commands_parse() {
+        let draft = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let snapshot = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
+        match parse(&["skill", "draft", "show", draft, "--json"]) {
+            Top::Skill {
+                command:
+                    SkillCommand::Draft {
+                        command:
+                            SkillDraftCommand::Show {
+                                draft: shown,
+                                json: true,
+                            },
+                    },
+            } => assert_eq!(shown, draft),
+            _ => panic!("skill draft show did not parse"),
+        }
+        match parse(&[
+            "skill",
+            "draft",
+            "confirm",
+            draft,
+            "--title",
+            "Sort photos",
+            "--description",
+            "Sort a folder by date.",
+        ]) {
+            Top::Skill {
+                command:
+                    SkillCommand::Draft {
+                        command:
+                            SkillDraftCommand::Confirm {
+                                draft: shown,
+                                title,
+                                description,
+                                json: false,
+                            },
+                    },
+            } => {
+                assert_eq!(shown, draft);
+                assert_eq!(title.as_deref(), Some("Sort photos"));
+                assert_eq!(description.as_deref(), Some("Sort a folder by date."));
+            }
+            _ => panic!("skill draft confirm did not parse"),
+        }
+        match parse(&["skill", "draft", "confirm", draft]) {
+            Top::Skill {
+                command:
+                    SkillCommand::Draft {
+                        command:
+                            SkillDraftCommand::Confirm {
+                                title: None,
+                                description: None,
+                                ..
+                            },
+                    },
+            } => {}
+            _ => panic!("skill draft confirm without overrides did not parse"),
+        }
+        match parse(&["skill", "draft", "dismiss", draft]) {
+            Top::Skill {
+                command:
+                    SkillCommand::Draft {
+                        command:
+                            SkillDraftCommand::Dismiss {
+                                draft: shown,
+                                json: false,
+                            },
+                    },
+            } => assert_eq!(shown, draft),
+            _ => panic!("skill draft dismiss did not parse"),
+        }
+        match parse(&["skill", "undo", snapshot]) {
+            Top::Skill {
+                command: SkillCommand::Undo { snapshot: shown },
+            } => assert_eq!(shown, snapshot),
+            _ => panic!("skill undo did not parse"),
+        }
+        assert!(Cli::try_parse_from(["neha", "skill", "draft"]).is_err());
+        assert!(Cli::try_parse_from(["neha", "skill", "draft", "confirm"]).is_err());
+    }
+
+    #[test]
+    fn skill_draft_show_renders_the_summary_reminders_and_commands() {
+        use neha::record::{SkillLibrary, SkillSaveReason};
+        use neha_space::commands::responses::{SkillDraftScriptView, SkillDraftView};
+
+        let draft = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let view = SkillDraftView {
+            draft: draft.to_owned(),
+            name: "sort-raw-photos".to_owned(),
+            title: "Sort RAW photos".to_owned(),
+            description: "Sort a camera folder by date.".to_owned(),
+            body: "Sort the folder.".to_owned(),
+            summary_steps: vec![
+                "Read the camera folder".to_owned(),
+                "Move photos into date folders".to_owned(),
+            ],
+            scope: SkillLibrary::Space,
+            scripts: vec![SkillDraftScriptView {
+                name: "sort.py".to_owned(),
+                content: "print('hi')".to_owned(),
+            }],
+            updated: true,
+            reasons: vec![
+                SkillSaveReason::Scripts,
+                SkillSaveReason::ExternalContent,
+                SkillSaveReason::Space,
+            ],
+        };
+        let text = skill_draft_lines(&view).join("\n");
+        let confirm = format!("Confirm with: neha skill draft confirm {draft}");
+        let dismiss = format!("Dismiss with: neha skill draft dismiss {draft}");
+        for expected in [
+            "Title: Sort RAW photos",
+            "Purpose: Sort a camera folder by date.",
+            "  1. Read the camera folder",
+            "  2. Move photos into date folders",
+            "Saves to: the current Space.",
+            "Updates an existing skill.",
+            "Includes 1 script(s) (sort.py); you will still be asked before they run on your computer the first time.",
+            "This task read external content; check the steps before saving.",
+            "Sort the folder.",
+            "Script sort.py:",
+            "print('hi')",
+            confirm.as_str(),
+            dismiss.as_str(),
+        ] {
+            assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+        }
+        for jargon in ["SKILL.md", "YAML", "frontmatter", "slug"] {
+            assert!(
+                !text.contains(jargon),
+                "unexpected jargon {jargon:?} in:\n{text}"
+            );
+        }
     }
 
     #[test]

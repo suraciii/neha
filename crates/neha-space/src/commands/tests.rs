@@ -38,6 +38,7 @@ mod review_model;
 mod run_queue_resilience;
 mod runs;
 mod skill;
+mod skill_save;
 mod space_info;
 mod space_invite;
 mod ssh_computers;

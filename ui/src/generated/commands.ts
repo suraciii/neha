@@ -6,7 +6,7 @@ import type { QuotaStatusResult, SpaceQuotaGetResult, UsageSummaryResult } from 
 import type { DeploymentMode } from "./deployment";
 import type { FlagReason, FlagStage, LabsScope } from "./flags";
 import type { PathStyle } from "./folder";
-import type { ActionStatus, ApprovalMode, ApprovalReason, ApprovalScope, Author, BotAccess, Caution, GroupBotSubscription, GroupPrincipal, GroupRole, InFlightMode, McpScope, McpTransport, MemoryKind, MemoryScope, MemorySourceKind, NotificationScope, OAuthTokenAuthMethod, OutgoingDraft, OutgoingDraftValues, PageAccess, PlanEntry, QuestionDecision, RuleEffect, RunOrigin, RunStatus, SkillFile, SkillLibrary, SkillScript, StandingOutcome, TaskState, VaultBots, VaultKind, VaultSchema, VaultTemplate, VaultVariable } from "./record";
+import type { ActionStatus, ApprovalMode, ApprovalReason, ApprovalScope, Author, BotAccess, Caution, GroupBotSubscription, GroupPrincipal, GroupRole, InFlightMode, McpScope, McpTransport, MemoryKind, MemoryScope, MemorySourceKind, NotificationScope, OAuthTokenAuthMethod, OutgoingDraft, OutgoingDraftValues, PageAccess, PlanEntry, QuestionDecision, RuleEffect, RunOrigin, RunStatus, SkillFile, SkillLibrary, SkillSaveReason, SkillScript, StandingOutcome, TaskState, VaultBots, VaultKind, VaultSchema, VaultTemplate, VaultVariable } from "./record";
 import type { ApprovalAudienceView, ApprovalExceptionView, BotUsage, BotView, ChatView, ComputerAccess, ComputerFeature, ComputerMcpServerConfig, ComputerUpdateCapability, ComputerUpdateStatus, ComputerView, MessageView, QuestionView, RunWaitView, StandingWorkView, StepView, TaskView, UserView } from "./state";
 import type { BotPicture, BotResponseMode, FileSummary, LibraryPageCursor, LibraryPinKey, LibraryPinKind, McpOAuthClientSource, McpOAuthClientView, ModelFieldSources, ModelOverrides, ModelSource, PagePublicLinkView, PageSummary, ProviderDiscoveryMode, ProviderProtocol, Thinking, ThinkingLevel } from "./surface";
 import type { BotTemplateSummary, TemplateSecretHit } from "./template";
@@ -4105,6 +4105,102 @@ sha256: string,
 content?: string, };
 
 /**
+ * The Skill a confirmed `skill_save` draft saved or updated.
+ */
+export type SkillDraftConfirmResult = {
+/**
+ * The Skill.
+ */
+skill: string,
+/**
+ * Its name.
+ */
+name: string,
+/**
+ * The title the owner reads.
+ */
+title: string,
+/**
+ * Whether the save replaced an existing Skill's document.
+ */
+updated: boolean,
+/**
+ * The library that holds it.
+ */
+library: SkillLibrary, };
+
+/**
+ * The draft a `skill_draft_dismiss` closed.
+ */
+export type SkillDraftDismissResult = {
+/**
+ * The draft digest the Card named.
+ */
+draft: string,
+/**
+ * Whether the draft is now dismissed.
+ */
+dismissed: boolean, };
+
+/**
+ * One script of a pending Skill draft, with its source for review.
+ */
+export type SkillDraftScriptView = {
+/**
+ * The script's file name.
+ */
+name: string,
+/**
+ * The script's source text.
+ */
+content: string, };
+
+/**
+ * The full content of one pending `skill_save` draft, for review.
+ */
+export type SkillDraftView = {
+/**
+ * The draft digest the Card names.
+ */
+draft: string,
+/**
+ * The Skill's stable name.
+ */
+name: string,
+/**
+ * The title the Card shows.
+ */
+title: string,
+/**
+ * The one-line purpose the Card shows.
+ */
+description: string,
+/**
+ * The full procedure the save would store.
+ */
+body: string,
+/**
+ * The bounded steps the Card previews.
+ */
+summary_steps: Array<string>,
+/**
+ * Where the Skill would live.
+ */
+scope: SkillLibrary,
+/**
+ * The scripts the save would store.
+ */
+scripts: Array<SkillDraftScriptView>,
+/**
+ * Whether the save would replace an existing Skill.
+ */
+updated: boolean,
+/**
+ * Why the Card asked the owner to confirm.
+ */
+reasons: Array<SkillSaveReason>, };
+
+/**
  * The Skill a removal ended.
  */
 export type SkillRemoveResult = {
@@ -4116,6 +4212,23 @@ skill: string,
  * Its name.
  */
 name: string, };
+
+/**
+ * The Skill a `skill_save_undo` restored or removed.
+ */
+export type SkillSaveUndoResult = {
+/**
+ * The Skill.
+ */
+skill: string,
+/**
+ * Its name.
+ */
+name: string,
+/**
+ * Whether the undo removed a Skill the save created.
+ */
+removed: boolean, };
 
 /**
  * The write answer of one Skill change.
@@ -5074,6 +5187,10 @@ export type CommandResultMap = {
   skill_remove: SkillRemoveResult;
   bot_skill_enable: BotSkillResult;
   bot_skill_disable: BotSkillResult;
+  skill_draft_confirm: SkillDraftConfirmResult;
+  skill_draft_dismiss: SkillDraftDismissResult;
+  skill_draft_show: SkillDraftView;
+  skill_save_undo: SkillSaveUndoResult;
   mcp_add: McpAddResult;
   mcp_list: Array<McpServer>;
   mcp_tools: McpToolsResult;

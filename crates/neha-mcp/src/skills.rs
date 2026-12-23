@@ -80,6 +80,39 @@ pub fn parse(document: &str) -> Result<SkillDocument, SkillError> {
     Err(SkillError::NoFrontmatter)
 }
 
+/// Renders one canonical `SKILL.md` from its name, description, and body.
+///
+/// The frontmatter is written with the same YAML implementation [`parse`]
+/// reads, so a description carrying colons, quotes, or line breaks is escaped
+/// instead of breaking the document. The renderer applies the same
+/// normalization as the parser — line endings become `\n` and the description
+/// is trimmed — so `parse(&render_document(name, description, body))` returns
+/// the same `name`, trimmed `description`, and normalized `body` it was given.
+#[must_use]
+pub fn render_document(name: &str, description: &str, body: &str) -> String {
+    let description = description.replace("\r\n", "\n");
+    let mut frontmatter = serde_norway::Mapping::new();
+    frontmatter.insert(
+        serde_norway::Value::String("name".to_owned()),
+        serde_norway::Value::String(name.to_owned()),
+    );
+    frontmatter.insert(
+        serde_norway::Value::String("description".to_owned()),
+        serde_norway::Value::String(description.trim().to_owned()),
+    );
+    let yaml = serde_norway::to_string(&serde_norway::Value::Mapping(frontmatter))
+        .expect("a mapping of two text fields always serializes as YAML");
+    let body = body.replace("\r\n", "\n");
+    let mut document = String::from("---\n");
+    document.push_str(&yaml);
+    if !yaml.ends_with('\n') {
+        document.push('\n');
+    }
+    document.push_str("---\n");
+    document.push_str(&body);
+    document
+}
+
 /// Reads the fields of a frontmatter block.
 fn read(frontmatter: &str, body: &str) -> Result<SkillDocument, SkillError> {
     let value: serde_norway::Value =
@@ -143,7 +176,48 @@ fn read(frontmatter: &str, body: &str) -> Result<SkillDocument, SkillError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{SkillError, parse};
+    use super::{SkillError, parse, render_document};
+
+    #[test]
+    fn render_document_round_trips_escaped_frontmatter_and_body() {
+        for (name, description, body, expected_description, expected_body) in [
+            (
+                "weekly-report",
+                "Write the weekly report from the docs the User names.",
+                "# Steps\n1. Collect.\n",
+                "Write the weekly report from the docs the User names.",
+                "# Steps\n1. Collect.\n",
+            ),
+            (
+                "sort-raw-photos",
+                "Sort: RAW photos \"by date\" # not a comment",
+                "Body with a marker:\n---\nend\n",
+                "Sort: RAW photos \"by date\" # not a comment",
+                "Body with a marker:\n---\nend\n",
+            ),
+            (
+                "true",
+                "  A description with surrounding spaces  ",
+                "line one\r\nline two\r\n",
+                "A description with surrounding spaces",
+                "line one\nline two\n",
+            ),
+            (
+                "weekly-report",
+                "First line\nsecond: line\n--- still description",
+                "",
+                "First line\nsecond: line\n--- still description",
+                "",
+            ),
+        ] {
+            let document = render_document(name, description, body);
+            let parsed = parse(&document).expect("a rendered document parses");
+            assert_eq!(parsed.name, name, "{document}");
+            assert_eq!(parsed.description, expected_description, "{document}");
+            assert_eq!(parsed.body, expected_body, "{document}");
+            assert!(document.starts_with("---\n"));
+        }
+    }
 
     #[test]
     fn a_marker_inside_a_literal_scalar_is_content() {

@@ -150,6 +150,7 @@ pub(crate) mod questions;
 pub(crate) use providers::{effective_space_default_model_id, load_deployment_catalog};
 mod search;
 mod skill;
+pub(crate) mod skill_save;
 pub(crate) mod space_info;
 pub(crate) mod standing;
 pub(crate) mod standing_loop;
@@ -318,6 +319,7 @@ use providers::{
 };
 use search::search;
 use skill::{bot_skill, skill_add, skill_detail, skill_remove, skill_update, skills_list};
+use skill_save::{skill_draft_confirm, skill_draft_dismiss, skill_draft_show, skill_save_undo};
 pub(crate) use takeover::{control_release, takeover_decide};
 #[cfg(test)]
 use vault::vault_entry_readable;
@@ -1671,6 +1673,16 @@ async fn execute_inner(
                 enabled,
             )
             .await
+        }
+        CommandCall::SkillDraftConfirm(arguments) => {
+            skill_draft_confirm(context, account, command_id, fingerprint, arguments).await
+        }
+        CommandCall::SkillDraftDismiss(arguments) => {
+            skill_draft_dismiss(context, account, command_id, fingerprint, arguments).await
+        }
+        CommandCall::SkillDraftShow(show) => skill_draft_show(context, account, show.draft).await,
+        CommandCall::SkillSaveUndo(arguments) => {
+            skill_save_undo(context, account, command_id, fingerprint, arguments).await
         }
         CommandCall::PluginInstallPinned { source, digest } => {
             plugin_install(context, account, command_id, fingerprint, source, digest).await

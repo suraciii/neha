@@ -662,6 +662,22 @@ fn every_command_variant_has_a_declared_result() {
                 result_type("bot_skill_disable").expect("the map answers bot_skill_disable");
                 "bot_skill_disable"
             }
+            CommandCall::SkillDraftConfirm(..) => {
+                result_type("skill_draft_confirm").expect("the map answers skill_draft_confirm");
+                "skill_draft_confirm"
+            }
+            CommandCall::SkillDraftDismiss(..) => {
+                result_type("skill_draft_dismiss").expect("the map answers skill_draft_dismiss");
+                "skill_draft_dismiss"
+            }
+            CommandCall::SkillDraftShow(..) => {
+                result_type("skill_draft_show").expect("the map answers skill_draft_show");
+                "skill_draft_show"
+            }
+            CommandCall::SkillSaveUndo(..) => {
+                result_type("skill_save_undo").expect("the map answers skill_save_undo");
+                "skill_save_undo"
+            }
             CommandCall::McpAdd(..) => {
                 result_type("mcp_add").expect("the map answers mcp_add");
                 "mcp_add"

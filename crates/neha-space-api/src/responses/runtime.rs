@@ -1,6 +1,6 @@
 use crate::state::ComputerView;
 use neha::id::Id;
-use neha::record::SkillLibrary;
+use neha::record::{SkillLibrary, SkillSaveReason};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate, VaultVariable};
@@ -303,6 +303,80 @@ pub struct BotSkillResult {
     pub name: String,
     /// Whether the Bot has it enabled now.
     pub enabled: bool,
+}
+
+/// The Skill a confirmed `skill_save` draft saved or updated.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct SkillDraftConfirmResult {
+    /// The Skill.
+    pub skill: Id,
+    /// Its name.
+    pub name: String,
+    /// The title the owner reads.
+    pub title: String,
+    /// Whether the save replaced an existing Skill's document.
+    pub updated: bool,
+    /// The library that holds it.
+    pub library: SkillLibrary,
+}
+
+/// The draft a `skill_draft_dismiss` closed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct SkillDraftDismissResult {
+    /// The draft digest the Card named.
+    pub draft: String,
+    /// Whether the draft is now dismissed.
+    pub dismissed: bool,
+}
+
+/// One script of a pending Skill draft, with its source for review.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct SkillDraftScriptView {
+    /// The script's file name.
+    pub name: String,
+    /// The script's source text.
+    pub content: String,
+}
+
+/// The full content of one pending `skill_save` draft, for review.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct SkillDraftView {
+    /// The draft digest the Card names.
+    pub draft: String,
+    /// The Skill's stable name.
+    pub name: String,
+    /// The title the Card shows.
+    pub title: String,
+    /// The one-line purpose the Card shows.
+    pub description: String,
+    /// The full procedure the save would store.
+    pub body: String,
+    /// The bounded steps the Card previews.
+    pub summary_steps: Vec<String>,
+    /// Where the Skill would live.
+    pub scope: SkillLibrary,
+    /// The scripts the save would store.
+    pub scripts: Vec<SkillDraftScriptView>,
+    /// Whether the save would replace an existing Skill.
+    pub updated: bool,
+    /// Why the Card asked the owner to confirm.
+    pub reasons: Vec<SkillSaveReason>,
+}
+
+/// The Skill a `skill_save_undo` restored or removed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct SkillSaveUndoResult {
+    /// The Skill.
+    pub skill: Id,
+    /// Its name.
+    pub name: String,
+    /// Whether the undo removed a Skill the save created.
+    pub removed: bool,
 }
 
 /// One package an Admin installed, and what it brought.

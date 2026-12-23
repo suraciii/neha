@@ -620,6 +620,9 @@ mod tests {
                 cwd: None,
                 access,
                 cards,
+                card_locks: std::sync::Arc::new(std::sync::Mutex::new(
+                    std::collections::HashMap::new(),
+                )),
                 attempted: Arc::new(AtomicBool::new(false)),
                 parts: neha_bot::run::PromptParts {
                     bot_name: "Scout".to_owned(),
@@ -1701,10 +1704,10 @@ mod tests {
         assert_eq!(external.error.as_deref(), Some(GATE_REFUSAL));
     }
 
-    async fn offered_names(harness: &Harness, bot: Id, chat: Id, run: Id) -> Vec<String> {
+    async fn offered(harness: &Harness, bot: Id, chat: Id, run: Id) -> neha_bot::run::OfferedTools {
         let oauth = crate::oauth::OAuthClient::new();
         let deployment = Vec::new();
-        let offered = crate::commands::runs::offered_tools(
+        crate::commands::runs::offered_tools(
             &harness.space.plane.state,
             harness.space.plane.store.as_ref(),
             crate::config::SecurityPolicy::default(),
@@ -1721,24 +1724,44 @@ mod tests {
             Some(harness.space.plane.links.as_ref()),
             None,
         )
-        .await;
-        offered.tools.into_iter().map(|tool| tool.name).collect()
+        .await
+    }
+
+    fn resident_template_tools(offered: &neha_bot::run::OfferedTools) -> bool {
+        offered
+            .tools
+            .iter()
+            .any(|tool| tool.name == BOT_TEMPLATE_INSPECT || tool.name == BOT_TEMPLATE_STAGE)
     }
 
     #[tokio::test]
     async fn offered_tools_add_the_template_tools_only_when_the_gate_holds() {
         let harness = Harness::new().await;
-        let eligible = offered_names(&harness, harness.bot, harness.chat, harness.run).await;
-        assert!(eligible.contains(&BOT_TEMPLATE_INSPECT.to_owned()));
-        assert!(eligible.contains(&BOT_TEMPLATE_STAGE.to_owned()));
+        let eligible = offered(&harness, harness.bot, harness.chat, harness.run).await;
+        assert!(
+            eligible.mcp.has_template_group(),
+            "the eligible owner's 1:1 Run loads the template group on demand"
+        );
+        assert!(
+            !resident_template_tools(&eligible),
+            "the template tools never sit in the resident tool list"
+        );
+        assert_eq!(
+            eligible.mcp.spec(BOT_TEMPLATE_INSPECT),
+            Some(neha_loop::tools::bot_template_specs()[0].clone())
+        );
+        assert_eq!(
+            eligible.mcp.spec(BOT_TEMPLATE_STAGE),
+            Some(neha_loop::tools::bot_template_specs()[1].clone())
+        );
 
         // Taint closes the offer.
         harness
             .push_action("browser_navigate", json!({"url": "https://example.com"}))
             .await;
-        let tainted = offered_names(&harness, harness.bot, harness.chat, harness.run).await;
-        assert!(!tainted.contains(&BOT_TEMPLATE_INSPECT.to_owned()));
-        assert!(!tainted.contains(&BOT_TEMPLATE_STAGE.to_owned()));
+        let tainted = offered(&harness, harness.bot, harness.chat, harness.run).await;
+        assert!(!tainted.mcp.has_template_group());
+        assert!(!resident_template_tools(&tainted));
 
         // The Primary Bot is never offered the tools.
         let primary_chat = {
@@ -1778,9 +1801,8 @@ mod tests {
                 json!({}),
             )
             .await;
-        let primary_offer =
-            offered_names(&harness, harness.primary, primary_chat, primary_run).await;
-        assert!(!primary_offer.contains(&BOT_TEMPLATE_INSPECT.to_owned()));
-        assert!(!primary_offer.contains(&BOT_TEMPLATE_STAGE.to_owned()));
+        let primary_offer = offered(&harness, harness.primary, primary_chat, primary_run).await;
+        assert!(!primary_offer.mcp.has_template_group());
+        assert!(!resident_template_tools(&primary_offer));
     }
 }

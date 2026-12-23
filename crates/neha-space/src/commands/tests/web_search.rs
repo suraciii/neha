@@ -1487,7 +1487,7 @@ fn web_loop_recorder<'a>(
     space: &'a TestSpace,
     (owner, bot, chat, run): (Id, Id, Id, Id),
     resolved: &neha_bot::ports::ResolvedRunModel,
-) -> neha_bot::run::RunRecorder<'a> {
+) -> neha_bot::run::RunRecorder<'a, 'a> {
     let mut template = {
         let state = space.plane.state.read().unwrap();
         pending(&state, bot, chat, owner)
@@ -1508,6 +1508,7 @@ fn web_loop_recorder<'a>(
         cwd: None,
         access: neha_record::state::AccessView::default(),
         cards: Arc::new(Mutex::new(HashMap::new())),
+        card_locks: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         attempted: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         parts: neha_bot::run::PromptParts {
             bot_name: template.bot.name.clone(),

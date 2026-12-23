@@ -279,6 +279,7 @@ pub(crate) async fn finish_quiet_run(
         cwd: pending.cwd.clone(),
         access: pending.access.clone(),
         cards: std::sync::Arc::new(Mutex::new(HashMap::new())),
+        card_locks: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         attempted: std::sync::Arc::new(AtomicBool::new(false)),
         parts: PromptParts {
             bot_name: pending.bot.name.clone(),
@@ -808,6 +809,7 @@ pub(crate) async fn finish_run(
         cwd: pending.cwd.clone(),
         access: pending.access.clone(),
         cards: std::sync::Arc::new(Mutex::new(HashMap::new())),
+        card_locks: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         attempted: std::sync::Arc::clone(&attempted),
         parts: PromptParts {
             bot_name: pending.bot.name.clone(),
@@ -1182,6 +1184,7 @@ pub(crate) async fn finish_run_with(
         cwd: pending.cwd.clone(),
         access: pending.access.clone(),
         cards: std::sync::Arc::new(Mutex::new(HashMap::new())),
+        card_locks: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         attempted,
         parts: PromptParts {
             bot_name: pending.bot.name.clone(),
@@ -1342,13 +1345,38 @@ pub(crate) async fn offered_tools(
                 && !neha_loop::tools::CANVAS_NAMES.contains(&tool.name.as_str())
         });
     }
-    // The Bot template curation tools are offered only to a non-Primary Bot's
-    // owner in its own 1:1 Chat on a human-attended, untainted Run. The gate
-    // reads Hot state and fails closed; the execution handlers re-check it.
-    if super::runtime::bot_template::bot_template_tools_open(state, bot, acting, chat, run) {
-        offered.tools.extend(neha_loop::tools::bot_template_specs());
-    }
+    // The Skill save and Bot template tools are offered on demand only to an
+    // eligible owner 1:1 Chat. Each gate reads Hot state and fails closed; the
+    // execution handlers re-check it. The loader schema is added when a group
+    // is present but nothing else already offered it.
+    let skill_open =
+        super::runtime::skill_save::skill_save_tools_open(state, bot, acting, chat, run);
+    let template_open =
+        super::runtime::bot_template::bot_template_tools_open(state, bot, acting, chat, run);
+    attach_authoring_groups(&mut offered, skill_open, template_open);
     offered
+}
+
+/// Adds the on-demand authoring groups one Run may load.
+///
+/// The caller decides each group's gate. The loader schema is added when the
+/// catalog needs a loader and no other group already offered it, so a Run can
+/// never see a group line without `load_tools` to load it.
+fn attach_authoring_groups(offered: &mut OfferedTools, skill_open: bool, template_open: bool) {
+    if skill_open {
+        offered.mcp = offered.mcp.clone().with_skill_group();
+    }
+    if template_open {
+        offered.mcp = offered.mcp.clone().with_template_group();
+    }
+    if offered.mcp.needs_loader()
+        && !offered
+            .tools
+            .iter()
+            .any(|tool| tool.name == neha_loop::tools::LOAD_TOOLS)
+    {
+        offered.tools.push(neha_loop::tools::load_tools_spec());
+    }
 }
 
 /// Returns the Run token this process already issued for one Run, when one is
@@ -1375,16 +1403,21 @@ pub(crate) fn existing_run_token(plane: &CommandPlane, run: Id) -> Option<String
 /// User, hold the desktop, or govern the Bot. The built-in `document` group
 /// stays: the `office` Skill routes delivery through Subagents, and its
 /// document tools are work tools rather than Space or Automation management.
+/// The `skill` and `template` groups stay out of a Subagent: saving a Skill or
+/// curating a template is an owner 1:1 Chat action only.
 pub(crate) fn offer_subagent_tools(
     offered: &mut OfferedTools,
     subagent: Option<Id>,
     origin: neha::record::RunOrigin,
 ) {
     if subagent.is_some() {
-        // A Subagent never reaches the `neha` or `automation` group or any
-        // interactive UI surface (screen, browser, desktop app, or takeover).
+        // A Subagent never reaches the `neha`, `automation`, `skill`, or
+        // `template` group or any interactive UI surface (screen, browser,
+        // desktop app, or takeover).
         offered.mcp.remove_neha_group();
         offered.mcp.remove_automation_group();
+        offered.mcp.remove_skill_group();
+        offered.mcp.remove_template_group();
         offered.screens = neha_bot::run::ScreenOffer::None;
         offered.tools.retain(|tool| match tool.name.as_str() {
             neha_loop::tools::ASK_USER
@@ -1488,8 +1521,10 @@ mod tests {
     use neha::id::Id;
 
     use neha_bot::run::journal::McpCatalog;
+    use neha_loop::tools::LoadToolsCall;
+    use serde_json::json;
 
-    use super::{OfferedTools, offer_subagent_tools};
+    use super::{OfferedTools, attach_authoring_groups, offer_subagent_tools};
 
     /// The tools a full offer starts with: every built-in the loop declares.
     fn offered() -> OfferedTools {
@@ -1890,5 +1925,159 @@ mod tests {
                 spec.name
             );
         }
+    }
+
+    #[test]
+    fn the_resident_offer_never_carries_skill_save_or_bot_template_tools() {
+        let tools = offered();
+        for name in [
+            neha_loop::tools::SKILL_SAVE,
+            neha_loop::tools::BOT_TEMPLATE_INSPECT,
+            neha_loop::tools::BOT_TEMPLATE_STAGE,
+        ] {
+            assert!(
+                !names(&tools).contains(&name),
+                "{name} is loaded on demand, never in the resident offer"
+            );
+            assert!(
+                tools.mcp.resolve(name).is_none(),
+                "the default catalog holds no authoring group"
+            );
+        }
+        assert!(
+            !neha_loop::tools::specs().iter().any(|spec| matches!(
+                spec.name.as_str(),
+                "skill_save" | "bot_template_inspect" | "bot_template_stage"
+            )),
+            "no authoring tool enters the default vocabulary"
+        );
+    }
+
+    #[test]
+    fn an_owner_chat_mounts_the_skill_and_template_groups_and_loads_them_in_one_call() {
+        let mut tools = offered();
+        attach_authoring_groups(&mut tools, true, true);
+
+        assert!(tools.mcp.has_skill_group());
+        assert!(tools.mcp.has_template_group());
+        assert!(
+            names(&tools).contains(&neha_loop::tools::LOAD_TOOLS),
+            "a group never mounts without the loader"
+        );
+        for name in [
+            neha_loop::tools::SKILL_SAVE,
+            neha_loop::tools::BOT_TEMPLATE_INSPECT,
+            neha_loop::tools::BOT_TEMPLATE_STAGE,
+        ] {
+            assert!(
+                !names(&tools).contains(&name),
+                "{name} stays on demand even when its group is offered"
+            );
+        }
+        // The exact tool names load their schemas in one call, without a
+        // preliminary search.
+        let loaded = tools.mcp.load(&LoadToolsCall {
+            tools: vec![
+                neha_loop::tools::SKILL_SAVE.to_owned(),
+                neha_loop::tools::BOT_TEMPLATE_INSPECT.to_owned(),
+                neha_loop::tools::BOT_TEMPLATE_STAGE.to_owned(),
+            ],
+            query: None,
+        });
+        let answer: serde_json::Value = serde_json::from_str(&loaded.text).unwrap();
+        assert_eq!(
+            answer["loaded"],
+            json!([
+                neha_loop::tools::SKILL_SAVE,
+                neha_loop::tools::BOT_TEMPLATE_INSPECT,
+                neha_loop::tools::BOT_TEMPLATE_STAGE
+            ])
+        );
+        assert_eq!(loaded.specs.len(), 3);
+    }
+
+    #[test]
+    fn a_closed_scene_mounts_no_authoring_group_and_an_on_demand_group_adds_the_loader() {
+        // A scene the gates refuse mounts neither group, so it pays no
+        // authoring line and no loader.
+        let mut closed = offered();
+        attach_authoring_groups(&mut closed, false, false);
+        assert!(!closed.mcp.has_builtin());
+        assert!(
+            !names(&closed).contains(&neha_loop::tools::LOAD_TOOLS),
+            "an offer with nothing on demand has no loader"
+        );
+
+        // A skill group that is the only on-demand group still brings the
+        // loader, so the Model can load `skill_save`.
+        let mut skill_only = offered();
+        attach_authoring_groups(&mut skill_only, true, false);
+        assert!(skill_only.mcp.has_skill_group());
+        assert!(!skill_only.mcp.has_template_group());
+        assert!(names(&skill_only).contains(&neha_loop::tools::LOAD_TOOLS));
+
+        // A loader another group already offered is not duplicated.
+        let mut with_loader = offered();
+        with_loader.tools.push(neha_loop::tools::load_tools_spec());
+        attach_authoring_groups(&mut with_loader, true, true);
+        let loader_count = names(&with_loader)
+            .into_iter()
+            .filter(|name| *name == neha_loop::tools::LOAD_TOOLS)
+            .count();
+        assert_eq!(loader_count, 1);
+    }
+
+    #[test]
+    fn a_subagent_never_reaches_the_skill_or_template_group() {
+        let mut tools = offered();
+        tools.mcp = McpCatalog::default()
+            .with_automation_group()
+            .with_skill_group()
+            .with_template_group();
+        tools.tools.push(neha_loop::tools::load_tools_spec());
+        offer_subagent_tools(
+            &mut tools,
+            Some(Id::new()),
+            neha::record::RunOrigin::Subagent,
+        );
+
+        assert!(!tools.mcp.has_skill_group());
+        assert!(!tools.mcp.has_template_group());
+        assert!(!tools.mcp.has_automation_group());
+        for name in [
+            neha_loop::tools::SKILL_SAVE,
+            neha_loop::tools::BOT_TEMPLATE_INSPECT,
+            neha_loop::tools::BOT_TEMPLATE_STAGE,
+        ] {
+            assert!(
+                tools.mcp.resolve(name).is_none(),
+                "a Subagent cannot load {name}"
+            );
+            assert!(
+                !names(&tools).contains(&name),
+                "a Subagent is never offered {name}: {:?}",
+                names(&tools)
+            );
+        }
+        assert!(
+            names(&tools).contains(&neha_loop::tools::LOAD_TOOLS),
+            "a Subagent keeps the loader it was offered"
+        );
+
+        // A parent Run in its owner Chat keeps the groups it loaded.
+        let mut parent = offered();
+        parent.mcp = McpCatalog::default()
+            .with_skill_group()
+            .with_template_group();
+        offer_subagent_tools(&mut parent, None, neha::record::RunOrigin::User);
+        assert!(parent.mcp.has_skill_group());
+        assert!(parent.mcp.has_template_group());
+        assert!(parent.mcp.resolve(neha_loop::tools::SKILL_SAVE).is_some());
+        assert!(
+            parent
+                .mcp
+                .resolve(neha_loop::tools::BOT_TEMPLATE_STAGE)
+                .is_some()
+        );
     }
 }

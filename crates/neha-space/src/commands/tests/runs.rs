@@ -3885,6 +3885,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
             computers: Vec::new(),
         },
         cards: std::sync::Arc::new(Mutex::new(HashMap::new())),
+        card_locks: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         attempted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         parts: super::super::PromptParts {
             bot_name: "Scout".to_owned(),

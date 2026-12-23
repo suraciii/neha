@@ -291,6 +291,7 @@ pub(super) fn vault_runtime<'a>(
         cwd: None,
         access,
         cards: std::sync::Arc::new(Mutex::new(HashMap::new())),
+        card_locks: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         attempted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         parts: super::super::PromptParts {
             bot_name,
@@ -465,7 +466,7 @@ pub(super) fn vault_recorder<'a>(
     model: &'a dyn neha_bot::ports::BotModelPort,
     (owner, bot, chat, run): (Id, Id, Id, Id),
     calls: Vec<LoopCall>,
-) -> super::super::RunRecorder<'a> {
+) -> super::super::RunRecorder<'a, 'a> {
     recorder_with(
         space,
         model,
@@ -486,7 +487,7 @@ pub(super) fn review_recorder<'a>(
     (owner, bot, chat, run): (Id, Id, Id, Id),
     calls: Vec<LoopCall>,
     reasoning_redactor: &'a dyn neha_bot::run::ReasoningRedactor,
-) -> super::super::RunRecorder<'a> {
+) -> super::super::RunRecorder<'a, 'a> {
     recorder_with(
         space,
         model,
@@ -504,7 +505,7 @@ fn recorder_with<'a>(
     (owner, bot, chat, run): (Id, Id, Id, Id),
     calls: Vec<LoopCall>,
     reasoning_redactor: Option<&'a dyn neha_bot::run::ReasoningRedactor>,
-) -> super::super::RunRecorder<'a> {
+) -> super::super::RunRecorder<'a, 'a> {
     let request = {
         let state = space.plane.state.read().unwrap();
         pending(&state, bot, chat, owner)
@@ -519,6 +520,7 @@ fn recorder_with<'a>(
         cwd: None,
         access: request.access.clone(),
         cards: std::sync::Arc::new(Mutex::new(HashMap::new())),
+        card_locks: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         attempted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         parts: super::super::PromptParts {
             bot_name: request.bot.name.clone(),
@@ -696,6 +698,7 @@ pub(super) fn run_log_for<'a>(
         cwd: None,
         access: pending.access,
         cards: std::sync::Arc::new(Mutex::new(HashMap::new())),
+        card_locks: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         attempted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         parts: neha_bot::run::PromptParts {
             bot_name: pending.bot.name.clone(),

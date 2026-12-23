@@ -8,7 +8,7 @@ use neha::id::Id;
 use super::mcp::PendingComputerMcp;
 use super::recorder::RunRecorder;
 
-impl RunRecorder<'_> {
+impl RunRecorder<'_, '_> {
     /// Starts one pending Computer MCP server on demand and adds its tools to
     /// this Run's catalog.
     pub(super) async fn discover_pending_computer_server(

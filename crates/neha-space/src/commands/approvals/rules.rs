@@ -271,7 +271,8 @@ fn normalize_rule(
             || neha_loop::tools::is_credential(&tool)
             || neha_loop::tools::is_present_action(&tool)
             || neha_loop::tools::is_present_card(&tool)
-            || neha_loop::tools::is_bot_template(&tool))
+            || neha_loop::tools::is_bot_template(&tool)
+            || neha_loop::tools::is_skill_save(&tool))
     {
         return Err(ApiError::invalid_argument(
             "a lasting rule names a Computer action, not a record tool",
@@ -758,7 +759,7 @@ mod tests {
     use neha::id::Id;
     use neha::record::RuleEffect;
 
-    use super::{NormalizedRule, resolve_rule};
+    use super::{NormalizedRule, RuleInput, normalize_rule, resolve_rule};
     use neha_record::state::State;
 
     /// The rule a command asks to add, as normalization would hand it over.
@@ -840,6 +841,38 @@ mod tests {
                 home
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn a_lasting_rule_never_names_the_skill_save_tool() {
+        let input = |tool: &str| RuleInput {
+            computer: None,
+            tool: tool.to_owned(),
+            command_prefix: None,
+            path_prefix: None,
+            skill: None,
+            script: None,
+            server: None,
+        };
+        for tool in [
+            neha_loop::tools::SKILL_SAVE,
+            neha_loop::tools::BOT_TEMPLATE_STAGE,
+            neha_loop::tools::PRESENT_CARD,
+        ] {
+            let error =
+                normalize_rule(input(tool), neha::folder::PathStyle::Posix, RuleEffect::Ask)
+                    .err()
+                    .expect("a record tool cannot carry a lasting rule");
+            assert!(error.to_string().contains("not a record tool"), "{error}");
+        }
+        assert!(
+            normalize_rule(
+                input("shell"),
+                neha::folder::PathStyle::Posix,
+                RuleEffect::Ask,
+            )
+            .is_ok()
         );
     }
 }

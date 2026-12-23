@@ -94,6 +94,12 @@ pub(super) async fn record_arguments<'a>(
     if neha_loop::tools::is_bot_template(tool) {
         return Cow::Owned(neha::template::scrub_template_arguments(arguments));
     }
+    // A Skill save call carries the Skill text and any script sources. Record
+    // only its credential-masked form: a hard-blocked key the Skill screen
+    // refuses never persists in the Run's history either.
+    if neha_loop::tools::is_skill_save(tool) {
+        return Cow::Owned(neha::template::scrub_template_arguments(arguments));
+    }
     if neha_loop::tools::is_present_card(tool) {
         let scrubbed = match redactor {
             Some(redactor) => redactor.scrub_present_card(arguments).await,
@@ -933,6 +939,30 @@ mod tests {
         });
         let recorded =
             super::record_arguments(Some(&redactor), None, "bot_template_stage", &arguments).await;
+        let text = serde_json::to_string(recorded.as_ref()).unwrap();
+        assert!(!text.contains(secret), "{text}");
+        assert!(text.contains("[redacted]"), "{text}");
+        assert!(
+            serde_json::to_string(&arguments).unwrap().contains(secret),
+            "execution keeps its original arguments"
+        );
+        assert!(redactor.seen().is_empty());
+    }
+
+    #[tokio::test]
+    async fn skill_save_arguments_mask_credentials_in_keys_and_values() {
+        let redactor = FakeSummaryRedactor::new(Some("must not be used"));
+        let secret = "ghp_0123456789abcdefghijklmnopqrstuvwxyz";
+        let arguments = json!({
+            "name": "sync-photos",
+            "title": "Sync photos",
+            "description": format!("Uses {secret} for the upload."),
+            "body": format!("Run `sync` with {secret}."),
+            "scripts": [{"name": "sync.py", "content": format!("token = \"{secret}\"")}],
+            secret: "a value under a credential-named field",
+        });
+        let recorded =
+            super::record_arguments(Some(&redactor), None, "skill_save", &arguments).await;
         let text = serde_json::to_string(recorded.as_ref()).unwrap();
         assert!(!text.contains(secret), "{text}");
         assert!(text.contains("[redacted]"), "{text}");

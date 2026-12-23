@@ -12,15 +12,21 @@
 use std::sync::Arc;
 
 use neha::id::Id;
-use neha::record::{Author, MAX_MESSAGE_FILES, QuestionDecision, RunStatus};
-use neha::surface::{CommandCall, FileSummary, MessageSend, MessageSendResult};
+use neha::record::{
+    Author, MAX_MESSAGE_FILES, QuestionDecision, RunStatus, SkillSaveCardReference,
+    SkillSaveCardState,
+};
+use neha::surface::{
+    CommandCall, FileSummary, MessageSend, MessageSendResult, SkillDraftConfirm, SkillDraftDismiss,
+};
 use neha_channel::telegram::{InlineKeyboard, parse_file_url};
 use neha_channel::{ChannelKind, InboundMedia, MediaKind};
 
 use super::SpaceServer;
 use super::channel_outbound as outbound;
 use crate::channel::batch::{
-    parse_takeover_tag_token, parse_vault_tag_token, short_id_hex, takeover_tag, vault_tag,
+    parse_skill_draft_tag_token, parse_takeover_tag_token, parse_vault_tag_token, short_id_hex,
+    takeover_tag, vault_tag,
 };
 use crate::channel::copy::{self, ChannelLocale};
 use crate::channel::{
@@ -79,6 +85,14 @@ pub(crate) enum ControlText {
     /// A decline addressed to one Takeover request by `#T<8hex>`.
     TaggedTakeoverDecline {
         /// The lowercase hex tag without the `#T` prefix.
+        tag: String,
+    },
+    /// A save (`1`) or dismiss (`0`) addressed to one pending Skill draft by
+    /// `#S<8hex>`.
+    TaggedSkillDraft {
+        /// Whether the User saves the draft or dismisses it.
+        save: bool,
+        /// The lowercase hex tag without the `#S` prefix.
         tag: String,
     },
     /// `全部允许` / `allow all`
@@ -299,6 +313,9 @@ pub(crate) fn classify_text(text: &str) -> ControlText {
     if let Some(tag) = parse_tagged_takeover_decline(text) {
         return ControlText::TaggedTakeoverDecline { tag };
     }
+    if let Some((save, tag)) = parse_tagged_skill_draft(text) {
+        return ControlText::TaggedSkillDraft { save, tag };
+    }
     if let Some((tag, answer)) = parse_tagged_question(text) {
         return ControlText::TaggedQuestion { tag, answer };
     }
@@ -394,6 +411,31 @@ fn parse_tagged_takeover_decline(text: &str) -> Option<String> {
         && declines_takeover(tokens[1])
     {
         return Some(tag);
+    }
+    None
+}
+
+/// Parses `1 #S<8hex>` / `0 #S<8hex>`, in either order, into whether the
+/// Skill draft is saved or dismissed and its lowercase tag.
+fn parse_tagged_skill_draft(text: &str) -> Option<(bool, String)> {
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    if tokens.len() != 2 {
+        return None;
+    }
+    let action = |token: &str| match token.to_ascii_lowercase().as_str() {
+        "1" | "保存" | "save" => Some(true),
+        "0" | "取消" | "cancel" | "dismiss" => Some(false),
+        _ => None,
+    };
+    if let Some(tag) = parse_skill_draft_tag_token(tokens[1])
+        && let Some(save) = action(tokens[0])
+    {
+        return Some((save, tag));
+    }
+    if let Some(tag) = parse_skill_draft_tag_token(tokens[0])
+        && let Some(save) = action(tokens[1])
+    {
+        return Some((save, tag));
     }
     None
 }
@@ -875,6 +917,12 @@ async fn dispatch(
             )
             .await;
         }
+        ControlText::TaggedSkillDraft { save, tag } => {
+            return decide_tagged_skill(
+                server, connection, account, session, inbound, chat, *save, tag, locale,
+            )
+            .await;
+        }
         ControlText::AllowAll => {
             return allow_all(server, connection, account, session, inbound, chat, locale).await;
         }
@@ -968,6 +1016,110 @@ async fn decline_tagged_vault(
         locale,
     )
     .await
+}
+
+/// Saves or dismisses one pending Skill draft addressed by `#S<8hex>`.
+///
+/// The tag is matched against the latest `skill_save` Card in this Chat, and
+/// only a Card whose latest state is still pending runs a command. A stale or
+/// already settled draft gets a receipt instead of a retry.
+#[allow(clippy::too_many_arguments)]
+async fn decide_tagged_skill(
+    server: &Arc<SpaceServer>,
+    connection: &ChannelConnection,
+    account: &Account,
+    session: &Session,
+    inbound: &ChannelInbound,
+    chat: Id,
+    save: bool,
+    tag: &str,
+    locale: ChannelLocale,
+) -> Result<(), ApiError> {
+    let tag_text = format!("#S{tag}");
+    let card = crate::commands::skill_save::latest_card_by_tag(&server.store, chat, tag).await?;
+    let reference = match skill_draft_match(card) {
+        SkillDraftMatch::Pending(reference) => *reference,
+        SkillDraftMatch::Handled => {
+            reply(
+                server,
+                connection,
+                &copy::skill_tag_handled(locale, &tag_text),
+            )
+            .await;
+            return Ok(());
+        }
+        SkillDraftMatch::Missing => {
+            reply(
+                server,
+                connection,
+                &copy::skill_tag_missing(locale, &tag_text),
+            )
+            .await;
+            return Ok(());
+        }
+    };
+    let draft = reference.draft;
+    let title = reference.title;
+    let (action, call, confirmation) = if save {
+        (
+            b"skill-draft-confirm".as_slice(),
+            skill_draft_call(true, &draft),
+            copy::skill_draft_saved(locale, &title),
+        )
+    } else {
+        (
+            b"skill-draft-dismiss".as_slice(),
+            skill_draft_call(false, &draft),
+            copy::skill_draft_dismissed(locale).to_owned(),
+        )
+    };
+    finish(
+        server,
+        connection,
+        account,
+        session,
+        inbound,
+        action,
+        call,
+        &confirmation,
+        locale,
+    )
+    .await
+}
+
+/// The result of matching one `#S<8hex>` tag against the latest Skill Card.
+enum SkillDraftMatch {
+    Pending(Box<SkillSaveCardReference>),
+    Handled,
+    Missing,
+}
+
+/// Classifies the latest Card one `#S` tag names: only a pending Card may run
+/// a command; a terminal Card reports that it was already handled.
+fn skill_draft_match(card: Option<SkillSaveCardReference>) -> SkillDraftMatch {
+    match card {
+        Some(reference) if reference.state == SkillSaveCardState::Pending => {
+            SkillDraftMatch::Pending(Box::new(reference))
+        }
+        Some(_) => SkillDraftMatch::Handled,
+        None => SkillDraftMatch::Missing,
+    }
+}
+
+/// Builds the command one `#S` reply runs; `title` and `description` stay as
+/// the draft recorded them, so a phone reply never rewrites the Card's words.
+fn skill_draft_call(save: bool, draft: &str) -> CommandCall {
+    if save {
+        CommandCall::SkillDraftConfirm(SkillDraftConfirm {
+            draft: draft.to_owned(),
+            title: None,
+            description: None,
+        })
+    } else {
+        CommandCall::SkillDraftDismiss(SkillDraftDismiss {
+            draft: draft.to_owned(),
+        })
+    }
 }
 
 /// Declines one Takeover request addressed by `#T<8hex>`.
@@ -2793,6 +2945,138 @@ mod tests {
         assert_eq!(classify_text("#Q1a2b3c4d"), ControlText::Text);
         assert_eq!(classify_text("1 #Q1a2b"), ControlText::Text);
         assert_eq!(classify_text("1 #Q1a2b3c4g"), ControlText::Text);
+    }
+
+    #[test]
+    fn skill_draft_tags_parse_save_and_dismiss_without_stealing_other_controls() {
+        assert_eq!(
+            classify_text("1 #S1a2b3c4d"),
+            ControlText::TaggedSkillDraft {
+                save: true,
+                tag: "1a2b3c4d".to_owned(),
+            }
+        );
+        assert_eq!(
+            classify_text("0 #S1a2b3c4d"),
+            ControlText::TaggedSkillDraft {
+                save: false,
+                tag: "1a2b3c4d".to_owned(),
+            }
+        );
+        assert_eq!(
+            classify_text("#s1A2B3C4D 1"),
+            ControlText::TaggedSkillDraft {
+                save: true,
+                tag: "1a2b3c4d".to_owned(),
+            }
+        );
+        assert_eq!(
+            classify_text("取消 #S1a2b3c4d"),
+            ControlText::TaggedSkillDraft {
+                save: false,
+                tag: "1a2b3c4d".to_owned(),
+            }
+        );
+        assert_eq!(
+            classify_text("保存 #S1a2b3c4d"),
+            ControlText::TaggedSkillDraft {
+                save: true,
+                tag: "1a2b3c4d".to_owned(),
+            }
+        );
+        // A short, malformed, or tagless reply stays ordinary text.
+        assert_eq!(classify_text("#S1a2b3c4d"), ControlText::Text);
+        assert_eq!(classify_text("1 #S1a2b"), ControlText::Text);
+        assert_eq!(classify_text("1 #S1a2b3c4g"), ControlText::Text);
+        assert_eq!(classify_text("2 #S1a2b3c4d"), ControlText::Text);
+        assert_eq!(classify_text("1 #S1a2b3c4d 0"), ControlText::Text);
+        // The existing tag families keep their own meanings.
+        assert_eq!(
+            classify_text("1 #A3"),
+            ControlText::Tagged {
+                kind: TagKind::Allow,
+                tag: 3,
+            }
+        );
+        assert_eq!(
+            classify_text("1 #Q1a2b3c4d"),
+            ControlText::TaggedQuestion {
+                tag: "1a2b3c4d".to_owned(),
+                answer: "1".to_owned(),
+            }
+        );
+        assert_eq!(
+            classify_text("0 #V1a2b3c4d"),
+            ControlText::TaggedVaultDecline {
+                tag: "1a2b3c4d".to_owned(),
+            }
+        );
+        assert_eq!(
+            classify_text("0 #T1a2b3c4d"),
+            ControlText::TaggedTakeoverDecline {
+                tag: "1a2b3c4d".to_owned(),
+            }
+        );
+    }
+
+    fn skill_save_reference(state: SkillSaveCardState) -> SkillSaveCardReference {
+        use neha::record::{SkillLibrary, SkillSaveReason};
+
+        SkillSaveCardReference {
+            state,
+            draft: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_owned(),
+            name: "sort-raw-photos".to_owned(),
+            title: "Sort RAW photos".to_owned(),
+            description: "Sort a camera folder by date.".to_owned(),
+            summary_steps: vec!["Read the folder".to_owned()],
+            scope: SkillLibrary::Bot,
+            script_names: Vec::new(),
+            reasons: vec![SkillSaveReason::Space],
+            skill: None,
+            updated: false,
+            snapshot: None,
+        }
+    }
+
+    #[test]
+    fn a_skill_tag_runs_confirm_or_dismiss_only_for_a_pending_latest_card() {
+        let pending = skill_save_reference(SkillSaveCardState::Pending);
+        let draft = pending.draft.clone();
+        assert!(matches!(
+            skill_draft_match(Some(pending)),
+            SkillDraftMatch::Pending(reference) if reference.draft == draft
+        ));
+        for state in [
+            SkillSaveCardState::Saved,
+            SkillSaveCardState::Replaced,
+            SkillSaveCardState::Dismissed,
+            SkillSaveCardState::Undone,
+        ] {
+            assert!(
+                matches!(
+                    skill_draft_match(Some(skill_save_reference(state))),
+                    SkillDraftMatch::Handled
+                ),
+                "{state:?} must not be answered again"
+            );
+        }
+        assert!(matches!(skill_draft_match(None), SkillDraftMatch::Missing));
+
+        let draft = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        assert_eq!(
+            skill_draft_call(true, draft),
+            CommandCall::SkillDraftConfirm(SkillDraftConfirm {
+                draft: draft.to_owned(),
+                title: None,
+                description: None,
+            })
+        );
+        assert_eq!(
+            skill_draft_call(false, draft),
+            CommandCall::SkillDraftDismiss(SkillDraftDismiss {
+                draft: draft.to_owned(),
+            })
+        );
     }
 
     fn chat_question_state() -> (ReplayState, Id, Id, Id, Id, Id, Id) {

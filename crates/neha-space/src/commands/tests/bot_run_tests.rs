@@ -121,6 +121,9 @@ mod approval {
                 cwd: self.cwd.clone(),
                 access: AccessView::default(),
                 cards: Arc::new(Mutex::new(HashMap::new())),
+                card_locks: std::sync::Arc::new(std::sync::Mutex::new(
+                    std::collections::HashMap::new(),
+                )),
                 attempted: Arc::new(AtomicBool::new(false)),
                 parts: PromptParts {
                     bot_name: "Scout".to_owned(),
@@ -5171,6 +5174,9 @@ mod journal {
                 computers: Vec::new(),
             },
             cards: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            card_locks: std::sync::Arc::new(
+                std::sync::Mutex::new(std::collections::HashMap::new()),
+            ),
             attempted: Arc::new(AtomicBool::new(false)),
             parts: PromptParts {
                 bot_name: "Test Bot".to_owned(),
@@ -5265,6 +5271,9 @@ mod journal {
                 computers: Vec::new(),
             },
             cards: Arc::new(Mutex::new(HashMap::new())),
+            card_locks: std::sync::Arc::new(
+                std::sync::Mutex::new(std::collections::HashMap::new()),
+            ),
             attempted: Arc::new(AtomicBool::new(false)),
             parts: PromptParts {
                 bot_name: "Test Bot".to_owned(),

@@ -141,6 +141,7 @@ pub(crate) fn help_text(locale: ChannelLocale, kind: ChannelKind) -> &'static st
 <回答> #Q<编号>：回答指定提问；/skip #Q<编号> 跳过
 0 #V<编号> / #V<编号> 0：拒绝指定凭据请求
 0 #T<编号> / #T<编号> 0：暂不接管指定屏幕请求
+1 #S<编号> / 0 #S<编号>：保存或取消指定的流程草稿
 全部允许：允许当前对话中所有待批操作
 直接回复编号或文字：回答提问
 /skip：跳过当前提问
@@ -157,6 +158,7 @@ pub(crate) fn help_text(locale: ChannelLocale, kind: ChannelKind) -> &'static st
 <answer> #Q<tag>: Answer a tagged question; /skip #Q<tag> to skip
 0 #V<tag> or #V<tag> 0: Decline a tagged credential request
 0 #T<tag> or #T<tag> 0: Decline a tagged takeover request
+1 #S<tag> / 0 #S<tag>: Save or dismiss a tagged workflow draft
 allow all: Allow all pending approvals in this Chat
 Reply with a number or text: Answer a single question
 /skip: Skip the current question
@@ -172,6 +174,7 @@ Results are pushed here within 24 hours of your last message."
 1 #A<n> / 2 #A<n> / 0 #A<n>：审批指定操作
 <回答> #Q<编号> 或 /skip #Q<编号>：回答或跳过指定提问
 0 #V<编号> / 0 #T<编号>：拒绝凭据或接管请求
+1 #S<编号> / 0 #S<编号>：保存或取消指定的流程草稿
 全部允许：允许当前对话中所有待批操作
 /stop：停止正在运行的任务
 /status：查看 Bot、Chat 与待处理事项
@@ -184,6 +187,7 @@ You can also reply with text:
 1 #A<n> / 2 #A<n> / 0 #A<n>: Decide a tagged approval
 <answer> #Q<tag> or /skip #Q<tag>: Answer or skip a tagged question
 0 #V<tag> / 0 #T<tag>: Decline a credential or takeover request
+1 #S<tag> / 0 #S<tag>: Save or dismiss a tagged workflow draft
 allow all: Allow all pending approvals in this Chat
 /stop: Stop the running task
 /status: Show current Bot, Chat, and pending items
@@ -338,6 +342,34 @@ pub(crate) fn vault_declined(locale: ChannelLocale) -> &'static str {
     match locale {
         ChannelLocale::Zh => "已拒绝该凭据请求。",
         ChannelLocale::En => "Declined the credential request.",
+    }
+}
+
+pub(crate) fn skill_tag_missing(locale: ChannelLocale, tag: &str) -> String {
+    match locale {
+        ChannelLocale::Zh => format!("没有找到 {tag} 对应的待确认流程。"),
+        ChannelLocale::En => format!("No pending workflow draft found for {tag}."),
+    }
+}
+
+pub(crate) fn skill_tag_handled(locale: ChannelLocale, tag: &str) -> String {
+    match locale {
+        ChannelLocale::Zh => format!("{tag} 对应的流程已处理或已失效。"),
+        ChannelLocale::En => format!("Workflow draft {tag} was already handled or expired."),
+    }
+}
+
+pub(crate) fn skill_draft_saved(locale: ChannelLocale, title: &str) -> String {
+    match locale {
+        ChannelLocale::Zh => format!("已保存流程：{title}。"),
+        ChannelLocale::En => format!("Saved workflow: {title}."),
+    }
+}
+
+pub(crate) fn skill_draft_dismissed(locale: ChannelLocale) -> &'static str {
+    match locale {
+        ChannelLocale::Zh => "已取消该流程草稿。",
+        ChannelLocale::En => "Dismissed the workflow draft.",
     }
 }
 

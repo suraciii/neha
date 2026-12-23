@@ -31,6 +31,7 @@ mod present_action;
 mod present_card;
 mod process;
 mod screen;
+mod skill_save;
 mod space_management;
 mod subagent;
 mod task;
@@ -103,6 +104,9 @@ pub use process::{
     MIN_PROCESS_WATCH_MAX_SECS, PROCESS_NAMES,
 };
 pub use screen::{ScreenBatch, ScreenStep, screen_specs};
+pub use skill_save::{
+    SKILL_SAVE, SkillSaveCall, SkillSaveScript, parse_skill_save, skill_save_spec,
+};
 pub use subagent::{
     MAX_SUBAGENT_PROMPT_BYTES, MAX_SUBAGENT_TITLE_BYTES, SubagentCall, subagent_specs,
 };
@@ -180,7 +184,7 @@ pub fn browser_specs() -> Vec<ToolSpec> {
 /// `load_tools`. The retired application tool names live in
 /// [`LEGACY_APP_NAMES`] and are included by [`is_builtin`] for historical
 /// replay without taking slots in this current vocabulary.
-pub const NAMES: [&str; 88] = [
+pub const NAMES: [&str; 89] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -266,6 +270,7 @@ pub const NAMES: [&str; 88] = [
     PRESENT_ACTION,
     BOT_TEMPLATE_INSPECT,
     BOT_TEMPLATE_STAGE,
+    SKILL_SAVE,
     DOCUMENT_NAMES[0],
     DOCUMENT_NAMES[1],
     DOCUMENT_NAMES[2],
@@ -348,6 +353,16 @@ pub fn is_present_card(name: &str) -> bool {
 #[must_use]
 pub fn is_bot_template(name: &str) -> bool {
     matches!(name, BOT_TEMPLATE_INSPECT | BOT_TEMPLATE_STAGE)
+}
+
+/// Returns whether a tool is the on-demand conversation-Skill save tool.
+///
+/// `skill_save` is a Space-served operation: it asks no approval, reaches no
+/// Computer, and is offered only through the built-in `skill` group to an
+/// owner 1:1 Chat on an attended Run.
+#[must_use]
+pub fn is_skill_save(name: &str) -> bool {
+    name == SKILL_SAVE
 }
 
 /// Returns whether a tool is one of the built-in public web tools.
@@ -792,11 +807,10 @@ const MAX_LOAD_CHARS: usize = 200;
 pub fn load_tools_spec() -> ToolSpec {
     ToolSpec {
         name: LOAD_TOOLS.to_owned(),
-        description: "Load the schemas of MCP tools and the built-in `neha` (Space management), \
-                      `automation`, and `document` tools into this Run's tool list before \
-                      calling them. Pass exact names from the catalog in `tools` (e.g. \
-                      `space_info`), or a `query` to search group and server names, tool \
-                      names, and descriptions."
+        description: "Load the schemas of MCP and the built-in `neha` (Space management), \
+                      `automation`, `document`, `skill`, and `template` tools into this Run's \
+                      tool list before calling them. Pass exact catalog names in `tools` (e.g. \
+                      `skill_save`), or a `query` to search names and descriptions."
             .to_owned(),
         parameters: json!({
             "type": "object",
@@ -810,7 +824,7 @@ pub fn load_tools_spec() -> ToolSpec {
                     },
                     "minItems": 1,
                     "maxItems": MAX_LOAD_TOOLS,
-                    "description": "Exact tool names from the catalog (e.g. 'linear/list_issues', a model-facing MCP name, or a `neha`/`automation`/`document` tool name) to add to your tool list."
+                    "description": "Exact tool names from the catalog (e.g. 'linear/list_issues', a model-facing MCP name, or a tool in the `neha`/`automation`/`document`/`skill`/`template` groups) to add to your tool list."
                 },
                 "query": {
                     "type": "string",
@@ -967,6 +981,8 @@ pub enum SpaceCall {
         /// How many installed Space plugins stayed out of the template.
         excluded_plugins: u32,
     },
+    /// Saves or updates one reusable Skill for this Bot or the Space.
+    SkillSave(SkillSaveCall),
 }
 
 /// One `transfer_file` call.
@@ -1081,6 +1097,9 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
                     },
                 })
             })
+        }
+        SKILL_SAVE => {
+            parse_skill_save(arguments).map(|call| Call::Space(SpaceCall::SkillSave(call)))
         }
         TRANSFER_FILE => {
             let arguments: TransferFileArguments =

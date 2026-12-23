@@ -20,9 +20,10 @@ use super::{
     McpAppResource, McpSignInStart, MessageSend, ModelOverrideField, ModelSet, ModelSetEnabled,
     ProcessSessionInspect, ProcessSessionList, ProcessSessionStop, ProviderAdd, ProviderConnect,
     ProviderEdit, ProviderPreview, ProviderProtocol, ProviderTest, RunItemDetail, RunList,
-    RunTrace, Search, SkillAdd, SkillUpdate, SpaceQuotaDefaultSet, SpaceQuotaMemberSet,
-    StandingWorkCreate, StoredWebSearchConfig, UsageSummaryRequest, VaultSecret, VaultSet,
-    VaultSubmission, VaultUpdate,
+    RunTrace, Search, SkillAdd, SkillDraftConfirm, SkillDraftDismiss, SkillDraftShow,
+    SkillSaveUndo, SkillUpdate, SpaceQuotaDefaultSet, SpaceQuotaMemberSet, StandingWorkCreate,
+    StoredWebSearchConfig, UsageSummaryRequest, VaultSecret, VaultSet, VaultSubmission,
+    VaultUpdate,
 };
 // The pagination limits `CommandCall`'s doc links name live in the
 // facade module; rustdoc resolves intra-doc links in this module's
@@ -1027,6 +1028,14 @@ pub enum CommandCall {
         /// The skill.
         skill: Id,
     },
+    /// Saves one pending Skill draft, optionally editing its title or purpose.
+    SkillDraftConfirm(SkillDraftConfirm),
+    /// Cancels one pending Skill draft.
+    SkillDraftDismiss(SkillDraftDismiss),
+    /// Reads one pending Skill draft's full content for review.
+    SkillDraftShow(SkillDraftShow),
+    /// Undoes one quiet Skill save from the snapshot its Card names.
+    SkillSaveUndo(SkillSaveUndo),
     /// Connects an MCP server.
     McpAdd(McpAdd),
     /// Lists the MCP servers the caller may see.

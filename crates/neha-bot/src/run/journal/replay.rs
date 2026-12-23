@@ -18,7 +18,7 @@ use super::recorder::RunRecorder;
 #[cfg(feature = "test-support")]
 use super::memory_pause;
 
-impl RunRecorder<'_> {
+impl RunRecorder<'_, '_> {
     /// Answers one read-only history or Group call from the record.
     ///
     /// The query runs no lock and no write: it reads the Run's Conversation

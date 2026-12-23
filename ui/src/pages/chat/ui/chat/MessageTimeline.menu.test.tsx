@@ -3,6 +3,7 @@ import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   Account,
+  Approval,
   Bot,
   Card,
   Chat,
@@ -13,6 +14,7 @@ import type {
   RunSummary,
   TaskView,
   User,
+  VaultRequest,
 } from "@/shared/api";
 import { speakText, stopSpeak, stopVoiceSession } from "@/shared/audio";
 import { setLocale } from "@/shared/i18n";
@@ -110,6 +112,10 @@ interface TimelineOptions {
   conversationLoaded?: boolean;
   onOpenChannels?: () => void;
   onSuggest?: (text: string) => void;
+  approvals?: Approval[];
+  credentials?: VaultRequest[];
+  approvalSeqs?: Record<string, string>;
+  credentialSeqs?: Record<string, string>;
 }
 
 function renderTimeline(options: TimelineOptions) {
@@ -126,6 +132,10 @@ function renderTimeline(options: TimelineOptions) {
     const users = [{ id: "u1", display_name: "Ada" }] as unknown as User[];
     const commands = options.commands ?? commandsWith();
     const messages = options.messages;
+    const approvals = options.approvals ?? [];
+    const credentials = options.credentials ?? [];
+    const approvalSeqs = options.approvalSeqs ?? {};
+    const credentialSeqs = options.credentialSeqs ?? {};
     const conversationId = grouped ? "g1" : "h1";
     const conversationLoaded = options.conversationLoaded ?? true;
     const statusSource = {
@@ -134,8 +144,8 @@ function renderTimeline(options: TimelineOptions) {
       bot: botValue,
       chat: chatValue,
       groupApprovals: [],
-      approvals: [],
-      credentials: [],
+      approvals,
+      credentials,
       questions: {},
       status: "idle" as const,
       queue: null,
@@ -166,7 +176,7 @@ function renderTimeline(options: TimelineOptions) {
         focus: null,
         focusMessage: null,
         onFocused: () => {},
-        credentials: [],
+        credentials,
         questions: {},
         stopped: null,
         bot: botValue,
@@ -187,8 +197,10 @@ function renderTimeline(options: TimelineOptions) {
       bots,
       messages,
       files: options.files ?? {},
-      approvals: [],
-      credentials: [],
+      approvals,
+      approvalSeqs,
+      credentials,
+      credentialSeqs,
       questions: {},
       submitting: false,
       inFlightMode: "steer" as const,
@@ -709,5 +721,185 @@ describe("Message bubble context menu", () => {
     await waitFor(() => expect(menuFor("m1")).toBeTruthy());
     expect(closeShortcutLayer()).toBe(true);
     await waitFor(() => expect(menuFor("m1")).toBeNull());
+  });
+});
+
+describe("Skill save Cards", () => {
+  const draft = "a".repeat(64);
+  const snapshot = "b".repeat(64);
+  const pending = {
+    kind: "skill_save",
+    input: {
+      state: "pending",
+      draft,
+      name: "weekly-report",
+      title: "Weekly report",
+      description: "Write the weekly status report.",
+      summary_steps: ["Collect the docs.", "Draft one page.", "Send it."],
+      scope: "bot",
+      script_names: [],
+      reasons: ["external_content"],
+      updated: false,
+    },
+  } as unknown as Card;
+  const saved = {
+    kind: "skill_save",
+    input: {
+      state: "saved",
+      draft,
+      name: "weekly-report",
+      title: "Weekly report",
+      description: "Write the weekly status report.",
+      summary_steps: ["Collect the docs.", "Draft one page.", "Send it."],
+      scope: "bot",
+      script_names: [],
+      reasons: [],
+      skill: "skill-1",
+      updated: false,
+      snapshot,
+    },
+  } as unknown as Card;
+
+  it("draws a pending Card in place of the Message's empty bubble", async () => {
+    const view = renderTimeline({
+      messages: [
+        userMessage("m1", "Remember this routine"),
+        botMessage("m2", "", { card: pending, seq: "m2" }),
+      ],
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-skill-save-card="pending"]')).toBeTruthy(),
+    );
+    expect(view.container.querySelector('article[data-message="m2"] .chat__bubble')).toBeNull();
+    expect(view.container.querySelector(".skill-save-card__heading")?.textContent).toBe(
+      "Remember this Skill",
+    );
+    expect(view.container.querySelector('input[name="skill_save_title"]')).toBeTruthy();
+  });
+
+  it("freezes the pending Card to Saved and hides the terminal Card's whole row", async () => {
+    const view = renderTimeline({
+      messages: [
+        userMessage("m1", "Remember this routine"),
+        botMessage("m2", "", { card: pending, seq: "m2" }),
+        botMessage("m3", "", { card: saved, seq: "m3" }),
+      ],
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-skill-save-card]")).toBeTruthy(),
+    );
+    const cards = [...view.container.querySelectorAll("[data-skill-save-card]")];
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.getAttribute("data-skill-save-card")).toBe("saved");
+    expect(cards[0]?.closest("article[data-message]")?.getAttribute("data-message")).toBe("m2");
+    expect(view.container.querySelector('article[data-message="m2"] .chat__bubble')).toBeNull();
+    expect(view.container.querySelector('article[data-message="m3"]')).toBeNull();
+    expect(
+      [...(cards[0]?.querySelectorAll("button") ?? [])].map((button) => button.textContent),
+    ).toEqual(["View", "Undo"]);
+  });
+
+  const endedApproval: Approval = {
+    approval: "ae1",
+    run: "r1",
+    bot: "b1",
+    chat: "h1",
+    action: "act1",
+    step: 1,
+    tool: "shell",
+    summary: "printf hi > a.txt",
+    reason: "first_use_local",
+    rule: null,
+    seq: "15",
+    decided: true,
+  };
+
+  const endedCredential: VaultRequest = {
+    request: "v1",
+    run: "r1",
+    chat: "h1",
+    bot: "b1",
+    kind: "secret",
+    name: "API_KEY",
+    label: "Server key",
+    purpose: "Call the server.",
+    saved: true,
+    declined: false,
+    seq: "18",
+  };
+
+  function streamOrder(container: HTMLElement): string[] {
+    const stream = container.querySelector<HTMLElement>(".chat__stream");
+    if (!stream) throw new Error("no chat stream");
+    return [...stream.children].flatMap((node) => {
+      if (node.matches("[data-approval]")) {
+        return [`approval:${node.getAttribute("data-approval")}`];
+      }
+      if (node.matches("[data-request]")) {
+        return [`credential:${node.getAttribute("data-request")}`];
+      }
+      if (!node.classList.contains("chat-row")) return [];
+      const article = node.querySelector("article[data-message]");
+      return article ? [`row:${article.getAttribute("data-message")}`] : [];
+    });
+  }
+
+  it("places ended Approval and Credential Cards after a hidden terminal Card at the next visible row", async () => {
+    const view = renderTimeline({
+      messages: [
+        botMessage("m1", "", {
+          card: pending,
+          seq: "10",
+          at: "2026-01-02T11:50:00.000Z",
+        }),
+        botMessage("m2", "", {
+          card: saved,
+          seq: "20",
+          at: "2026-01-02T12:00:00.000Z",
+        }),
+        userMessage("m3", "Next", { seq: "30", at: "2026-01-02T12:01:00.000Z" }),
+      ],
+      approvals: [endedApproval],
+      credentials: [endedCredential],
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-skill-save-card]")).toBeTruthy(),
+    );
+    expect(streamOrder(view.container)).toEqual([
+      "row:m1",
+      "approval:ae1",
+      "credential:v1",
+      "row:m3",
+    ]);
+    expect(view.container.querySelector('article[data-message="m2"]')).toBeNull();
+    // The previous visible Message opens the next day/time group; the hidden
+    // terminal row in between must not suppress it.
+    const nextRow = view.container
+      .querySelector('article[data-message="m3"]')
+      ?.closest(".chat-row");
+    expect(nextRow?.querySelector(".chat__day, .chat__time")).toBeTruthy();
+  });
+
+  it("trails an ended Card when a hidden terminal row ends the stream", async () => {
+    const view = renderTimeline({
+      messages: [
+        botMessage("m1", "", {
+          card: pending,
+          seq: "10",
+          at: "2026-01-02T11:50:00.000Z",
+        }),
+        botMessage("m2", "", {
+          card: saved,
+          seq: "20",
+          at: "2026-01-02T12:00:00.000Z",
+        }),
+      ],
+      approvals: [endedApproval],
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-skill-save-card]")).toBeTruthy(),
+    );
+    expect(streamOrder(view.container)).toEqual(["row:m1", "approval:ae1"]);
+    expect(view.container.querySelector('article[data-message="m2"]')).toBeNull();
   });
 });

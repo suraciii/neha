@@ -1039,6 +1039,21 @@ pub fn scan_template_secrets(template: &BotTemplate) -> TemplateSecretScan {
     TemplateSecretScan { hits }
 }
 
+/// Scans one free-form text field for credentials and personal details.
+///
+/// This is the single scanning authority behind [`scan_template_secrets`]:
+/// a template field, a Skill document field, or any other shared text uses the
+/// same high-confidence `HardBlock` rules and `SoftWarning` heuristics. Hits
+/// carry the path the caller supplied and a bounded snippet; a hard-block hit
+/// replaces its credential with `[redacted]` and never returns the matched
+/// secret itself.
+#[must_use]
+pub fn scan_secret_text(path: &str, text: &str) -> Vec<TemplateSecretHit> {
+    let mut hits = Vec::new();
+    scan_template_text(path, text, &mut hits);
+    hits
+}
+
 /// Masks every high-confidence credential in one text with `[redacted]`.
 ///
 /// This applies the same hard-block rules as [`scan_template_secrets`] to an
@@ -2405,6 +2420,27 @@ mod tests {
             );
             assert!(hit.snippet.chars().count() <= MAX_SNIPPET_CHARS, "{text}");
         }
+    }
+
+    #[test]
+    fn the_shared_text_scan_reports_the_callers_path_and_redacts_the_secret() {
+        let secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+        let hits = scan_secret_text("scripts[check.py].content", &format!("token: {secret}"));
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].path, "scripts[check.py].content");
+        assert_eq!(hits[0].severity, TemplateSecretSeverity::HardBlock);
+        assert_eq!(hits[0].rule, TemplateSecretRule::ApiKey);
+        assert!(hits[0].snippet.contains("[redacted]"));
+        assert!(!hits[0].snippet.contains(secret));
+
+        let soft = scan_secret_text("description", "Mail ada@example.com.");
+        assert_eq!(soft.len(), 1);
+        assert_eq!(soft[0].path, "description");
+        assert_eq!(soft[0].severity, TemplateSecretSeverity::SoftWarning);
+        assert_eq!(soft[0].rule, TemplateSecretRule::Email);
+
+        assert!(scan_secret_text("body", "A plain repeatable routine.").is_empty());
+        assert!(scan_secret_text("body", "").is_empty());
     }
 
     #[test]

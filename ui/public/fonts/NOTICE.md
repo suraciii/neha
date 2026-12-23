@@ -23,13 +23,14 @@ Font License, Version 1.1. The full license text is in `OFL.txt`.
   SemiBold) is subsetted with `fontTools.subset` (`--layout-features=*
   --hinting --flavor=woff2`) into three non-overlapping `unicode-range` tiers
   declared in `ui/src/shared/styles/fonts.css`:
-  - `core` (978 code points): every non-ASCII CJK character in the Chinese UI
+  - `core` (979 code points): every non-ASCII CJK character in the Chinese UI
     catalog, generated date/vendor labels, document-preview font notices, and
     CJK fullwidth punctuation not already owned by `Inter-latin.woff2`.
     Precached by the service worker. `差` (U+5DEE) joined `core` for the Office
-    preview's substituted-font notice, and `优` (U+4F18) joined `core` for the
-    Web search Settings label.
-  - `common` (2,909 code points): remaining GB2312 Level-1 Simplified Chinese
+    preview's substituted-font notice, `优` (U+4F18) joined `core` for the Web
+    search Settings label, and `套` (U+5957) joined `core` for the Skill save
+    card's copy.
+  - `common` (2,908 code points): remaining GB2312 Level-1 Simplified Chinese
     characters (3,887 combined with `core`). Loaded on demand.
   - `ext` (2,999 code points): GB2312 Level-2 Simplified Chinese characters
     (6,886 combined across all three tiers). Loaded on demand.

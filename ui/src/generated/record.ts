@@ -3779,6 +3779,75 @@ skill: string,
 library: SkillLibrary | null, };
 
 /**
+ * The input of a `skill_save` Card.
+ *
+ * The Card carries only the bounded summary a person confirms or reviews:
+ * never the Skill body, script sources, a credential, or any other text that
+ * does not fit a Card. A draft and its undo snapshot live in the Blob store
+ * and are named by their lowercase hex SHA-256 digests.
+ */
+export type SkillSaveCardReference = {
+/**
+ * The state of the draft or save this Card reports.
+ */
+state: SkillSaveCardState,
+/**
+ * The lowercase hex SHA-256 of the draft blob.
+ */
+draft: string,
+/**
+ * The valid Skill name; kept for the record and commands, never shown as
+ * a form field to the owner.
+ */
+name: string,
+/**
+ * The title the owner reads, 1 to 80 characters.
+ */
+title: string,
+/**
+ * The one-line purpose the owner reads, 1 to 1024 characters.
+ */
+description: string,
+/**
+ * Up to five bounded steps for the confirmation preview.
+ */
+summary_steps?: Array<string>,
+/**
+ * Whether the Skill belongs to this Bot or to the Space.
+ */
+scope: SkillLibrary,
+/**
+ * The script file names the Skill carries; never their contents.
+ */
+script_names?: Array<string>,
+/**
+ * Why the Card asked for confirmation; empty after a quiet save.
+ */
+reasons?: Array<SkillSaveReason>,
+/**
+ * The Skill this Card saved or undid, when one exists.
+ */
+skill?: string | null,
+/**
+ * Whether the save replaced an existing Skill's document.
+ */
+updated?: boolean,
+/**
+ * The lowercase hex SHA-256 of the undo snapshot blob; present on a save.
+ */
+snapshot?: string | null, };
+
+/**
+ * The lifecycle state a `skill_save` Card shows.
+ */
+export type SkillSaveCardState = "pending" | "saved" | "dismissed" | "replaced" | "undone";
+
+/**
+ * Why a staged `skill_save` Card asked the owner to confirm.
+ */
+export type SkillSaveReason = "scripts" | "external_content" | "space";
+
+/**
  * A script a skill carries, stored in the File store by digest.
  */
 export type SkillScript = {

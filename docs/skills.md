@@ -80,6 +80,43 @@ Adding a skill loads nothing and runs nothing. A script a skill carries still
 runs only as one of the Bot's actions, under the approvals [Scripts](#scripts)
 describes.
 
+## Remember a skill from a chat
+
+In a one-to-one Chat with a Bot you own, you can ask the Bot to remember how
+you like a job done as a Skill. The Bot saves the steps from the conversation
+as a Skill for that Bot, or for the Space when an Admin asks for a shared one.
+
+When the Skill is plain instructions for that Bot and the task read nothing
+from outside the Chat, the Bot saves it directly and turns it on for that Bot.
+A quiet line under the message says the Skill was saved or updated, with
+View and Undo. View shows the saved instructions and any scripts; Undo removes
+a Skill the save created or restores the version an update replaced. After an
+Undo the line stays as a quiet Undone note.
+
+The Bot shows a confirmation card instead when the Skill carries a script,
+when the task read content from outside the Chat, or when the Skill is saved
+to the Space. The card names the Skill, says when to use it, previews up to
+five steps, and, when they apply, reminds you that scripts still ask before
+their first run and that outside content was read. Edit the name or the
+description in place, open View full content to read the full instructions and
+each script's source, then choose Save or Update. Cancel discards the draft. A
+newer draft under the same name replaces an older one that was still waiting
+to be confirmed.
+
+A Skill saved from a chat follows the same rules as one added from a directory:
+only the Bot's owner saves a Bot Skill, only an Admin saves a Space Skill, the
+Space refuses credentials in the text, and a Skill a Plugin brought stays
+read-only. The saved Skill appears in Plugins → Added and can be edited, turned
+on or off, or removed there.
+
+The CLI reaches the same confirmation and undo path. A pending draft a Bot
+staged carries a draft reference in its Card or in `neha chat` output;
+`neha skill draft show <draft>` prints the full steps and every script source,
+`neha skill draft confirm <draft> [--title ...] [--description ...]` saves it,
+and `neha skill draft dismiss <draft>` discards it. When a saved or updated
+Skill shows an undo reference, `neha skill undo <snapshot>` removes the Skill
+the save created or restores the version the update replaced.
+
 ## What the Bot sees
 
 An enabled skill's name and description enter the Bot's context before each run. The body enters only when the Bot loads it with the `skill` tool, so a large body costs tokens only when the task matches the description.
@@ -94,13 +131,15 @@ asks for no approval.
 
 ## Built-in guides
 
-Neha embeds one read-only guide, `neha:doc`, in every binary, with four
+Neha embeds one read-only guide, `neha:doc`, in every binary, with six
 references: `computers` for choosing and connecting a Hosted, Local, or SSH
 Computer, `collaboration` for working across Bots and the read-only `neha`
 commands in a Bot shell, `primary-bot` for the Space management tools and
-their approval boundary, and `computer-use` for operating a Local Computer's
+their approval boundary, `computer-use` for operating a Local Computer's
 apps and windows with `app_windows`, `app_observe`, and `app_act` under its
-disruption levels and error recovery. Run `neha guide` to list the guide and
+disruption levels and error recovery, `template` for curating a Bot template,
+and `skill-authoring` for saving a repeatable routine as a Skill from a chat.
+Run `neha guide` to list the guide and
 its references,
 `neha guide neha:doc` to print the index with its full reference list, or
 `neha guide computers` (or another reference name) to print one reference. The

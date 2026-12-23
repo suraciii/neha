@@ -95,15 +95,30 @@ fn document_refusal(
     None
 }
 
+/// Whether a built-in tool is served by the Space and asks no approval.
+///
+/// Presenting a navigation-only action bar or declarative view Card changes
+/// nothing; the Bot template tools and `skill_save` are guarded by their own
+/// Space entry points, which validate, scan, and stage a Card or a draft that
+/// the owner must confirm. None of them reaches a Computer or raises an
+/// Approval card, so a Run with no Computer or a read-only approval mode can
+/// still call them.
+fn space_served_without_approval(tool: &str) -> bool {
+    neha_loop::tools::is_present_action(tool)
+        || neha_loop::tools::is_present_card(tool)
+        || neha_loop::tools::is_bot_template(tool)
+        || neha_loop::tools::is_skill_save(tool)
+}
+
 /// Records the steps and actions of one run.
-pub struct RunRecorder<'a> {
+pub struct RunRecorder<'a, 'b> {
     pub log: RunLog<'a>,
     /// The resolved Model name captured with every reply.
     pub model_name: String,
     /// The thinking level captured with every reply.
     pub thinking_level: Option<ThinkingLevel>,
     /// The Vault-aware scrubber used before reasoning reaches the Store.
-    pub reasoning_redactor: Option<&'a dyn ReasoningRedactor>,
+    pub reasoning_redactor: Option<&'b dyn ReasoningRedactor>,
     /// The calls of each step the loop asked about.
     pub call_index: CallIndex,
     /// The tools this run offers on demand: MCP groups and the built-in group.
@@ -121,7 +136,7 @@ pub struct RunRecorder<'a> {
     /// Whether the run's takeover wait was recorded with its request.
     pub recorded_takeover_wait: bool,
     /// The Model calls a compaction makes, on the run's own Provider.
-    pub compactor: Compactor<'a>,
+    pub compactor: Compactor<'b>,
     /// The MCP Servers this Run already reached through a successful call.
     pub trusted_mcp: TrustedMcp,
     /// The meter for this Run's Model calls, when billing is available. Auto
@@ -159,7 +174,7 @@ pub struct RunRecorder<'a> {
     pub web_search: Option<RunWebSearchRefresh>,
 }
 
-impl RunRecorder<'_> {
+impl RunRecorder<'_, '_> {
     /// Rebuilds the instruction from the record as it stands now.
     ///
     /// The MCP catalog is fixed for the Run and sits among the static tool
@@ -621,7 +636,7 @@ fn with_web_activities(data: &mut Value, web_activities: &[WebActivityRecord]) {
     }
 }
 
-impl Recorder for RunRecorder<'_> {
+impl Recorder for RunRecorder<'_, '_> {
     async fn cancelled(&mut self) -> bool {
         self.log.state().read().is_ok_and(|state| {
             !state
@@ -1112,15 +1127,11 @@ impl Recorder for RunRecorder<'_> {
         }
         // Presenting a navigation-only action bar or declarative view Card
         // changes nothing and asks nobody; the Space still validates and
-        // redacts its input when the call runs. The Bot template tools are
-        // Record operations the Space guards itself: inspect reads only the
-        // owner's whitelisted source and stage writes only a draft Card, so
-        // neither asks an approval.
-        if call.server.is_none()
-            && (neha_loop::tools::is_present_action(&call.tool)
-                || neha_loop::tools::is_present_card(&call.tool)
-                || neha_loop::tools::is_bot_template(&call.tool))
-        {
+        // redacts its input when the call runs. The Bot template tools and
+        // `skill_save` are Space operations guarded at their own entry points:
+        // they validate and scan their input and stage a draft the owner
+        // confirms, so they ask no approval.
+        if call.server.is_none() && space_served_without_approval(&call.tool) {
             return Ok(neha_loop::Authorization::Allow(
                 neha_loop::Dispatched::default(),
             ));
@@ -1911,6 +1922,11 @@ impl Recorder for RunRecorder<'_> {
         // one append holds the result, the Card's File, and its Message, so a
         // failed append leaves no Card and no orphaned File or Message.
         let mut drafts = self.log.take_card(action);
+        // A Card staged under a command-plane lock (a Skill save's library
+        // lock) keeps that lock until this append commits: no command can
+        // settle the Card or reuse the state the tool read before the append
+        // lands, and a failed attempt drops the guard here.
+        let _card_locks = self.log.take_card_locks(action);
         drafts.push(self.log.bot_draft(
             EventKind::ActionFinished,
             json!({
@@ -2724,7 +2740,8 @@ mod tests {
     use super::{
         DELETE_CREDENTIAL_REFUSAL, ReasoningRedactor, WebFetchGate, WebUrlSecret,
         apply_web_activity_taint, document_refusal, percent_decode_url, retired_vault_refusal,
-        web_fetch_card_draft, web_fetch_gate, web_fetch_url_secret, with_web_activities,
+        space_served_without_approval, web_fetch_card_draft, web_fetch_gate, web_fetch_url_secret,
+        with_web_activities,
     };
 
     #[test]
@@ -2742,6 +2759,20 @@ mod tests {
             None
         );
         assert_eq!(retired_vault_refusal("shell"), None);
+    }
+
+    #[test]
+    fn skill_save_is_a_space_operation_that_asks_no_approval() {
+        assert!(space_served_without_approval(neha_loop::tools::SKILL_SAVE));
+        assert!(space_served_without_approval(
+            neha_loop::tools::BOT_TEMPLATE_STAGE
+        ));
+        assert!(space_served_without_approval(
+            neha_loop::tools::PRESENT_CARD
+        ));
+        assert!(!space_served_without_approval(neha_loop::tools::SHELL));
+        assert!(!space_served_without_approval(neha_loop::tools::SKILL));
+        assert!(!space_served_without_approval("mcp__server__skill_save"));
     }
 
     #[test]
