@@ -857,7 +857,7 @@ pub async fn clean_space_indexes_valid_excluding(
     .bind(excluded)
     .fetch_one(&mut *connection)
     .await
-    .map_err(|error| crate::schema::schema_database(error))?;
+    .map_err(crate::schema::schema_database)?;
     let excluded_expected = excluded
         .iter()
         .filter(|name| CLEAN_SPACE_INDEX_NAMES.contains(name))
