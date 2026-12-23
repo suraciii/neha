@@ -58,6 +58,16 @@ pub fn present_action_spec() -> ToolSpec {
                         },
                         {
                             "type": "object",
+                            "properties": {
+                                "kind": {"const": "settings"},
+                                "section": {"const": "computers"},
+                                "computer_id": {"type": "string", "format": "uuid"}
+                            },
+                            "required": ["kind", "section", "computer_id"],
+                            "additionalProperties": false
+                        },
+                        {
+                            "type": "object",
                             "properties": {"kind": {"const": "remote_access"}},
                             "required": ["kind"],
                             "additionalProperties": false
@@ -188,7 +198,7 @@ mod tests {
         let shapes = spec.parameters["properties"]["target"]["oneOf"]
             .as_array()
             .expect("oneOf shapes");
-        assert_eq!(shapes.len(), 8);
+        assert_eq!(shapes.len(), 9);
         for shape in shapes {
             assert_eq!(shape["additionalProperties"], false);
             assert!(
@@ -322,6 +332,22 @@ mod tests {
                 add: false,
                 computer_id: None,
             }
+        );
+    }
+
+    #[test]
+    fn schema_declares_computer_id_target_variant() {
+        let spec = present_action_spec();
+        let variants = spec.parameters["properties"]["target"]["oneOf"]
+            .as_array()
+            .expect("target oneOf");
+        assert!(
+            variants.iter().any(|variant| {
+                variant["properties"]["kind"]["const"] == "settings"
+                    && variant["properties"]["section"]["const"] == "computers"
+                    && variant["properties"]["computer_id"]["format"] == "uuid"
+            }),
+            "present_action schema must expose the computer_id settings target"
         );
     }
 

@@ -71,14 +71,16 @@ fn directory_writable(directory: &Path) -> bool {
 /// The order is the product policy: a Desktop-managed machine is updated by
 /// the Desktop shell even if it also looks writable; a package manager's
 /// binary is never taken over; a read-only directory cannot replace itself; a
-/// development build is replaced by its owner, not by the Space; everything
-/// else can update itself in one click.
+/// development build is replaced by its owner unless the owner explicitly
+/// opted in to trusting Space-distributed builds; everything else can update
+/// itself in one click.
 #[must_use]
-pub fn detect_update_capability_for(
+pub fn detect_update_capability_for_trust(
     exe: &Path,
     desktop_managed: bool,
     channel: &str,
     dir_writable: bool,
+    trust_space_builds: bool,
 ) -> ComputerUpdateCapability {
     if desktop_managed {
         return ComputerUpdateCapability::DesktopApp;
@@ -93,7 +95,7 @@ pub fn detect_update_capability_for(
             reason: UpdateUnavailableReason::ReadOnlyBinary,
         };
     }
-    if channel == "dev" {
+    if channel == "dev" && !trust_space_builds {
         return ComputerUpdateCapability::ManualOnly {
             reason: UpdateUnavailableReason::DevBuild,
         };
@@ -101,9 +103,22 @@ pub fn detect_update_capability_for(
     ComputerUpdateCapability::OneClick
 }
 
-/// Returns how this daemon can be updated on this machine.
+/// Returns how this daemon can be updated without trusting unsigned Space
+/// builds.
 #[must_use]
-pub fn detect_update_capability() -> ComputerUpdateCapability {
+pub fn detect_update_capability_for(
+    exe: &Path,
+    desktop_managed: bool,
+    channel: &str,
+    dir_writable: bool,
+) -> ComputerUpdateCapability {
+    detect_update_capability_for_trust(exe, desktop_managed, channel, dir_writable, false)
+}
+
+/// Returns how this daemon can be updated on this machine, honoring an
+/// explicit `trust_space_builds` opt-in for writable development builds.
+#[must_use]
+pub fn detect_update_capability_with_trust(trust_space_builds: bool) -> ComputerUpdateCapability {
     let exe = std::env::current_exe().ok();
     let desktop_managed = std::env::var("NEHA_DESKTOP_MANAGED").is_ok_and(|value| value == "1");
     let channel = neha::build_info::release_channel();
@@ -111,12 +126,19 @@ pub fn detect_update_capability() -> ComputerUpdateCapability {
         .as_deref()
         .and_then(Path::parent)
         .is_some_and(directory_writable);
-    detect_update_capability_for(
+    detect_update_capability_for_trust(
         exe.as_deref().unwrap_or_else(|| Path::new("")),
         desktop_managed,
         channel,
         dir_writable,
+        trust_space_builds,
     )
+}
+
+/// Returns how this daemon can be updated on this machine.
+#[must_use]
+pub fn detect_update_capability() -> ComputerUpdateCapability {
+    detect_update_capability_with_trust(false)
 }
 
 #[cfg(test)]
@@ -216,6 +238,28 @@ mod tests {
                 true,
             ),
             manual(UpdateUnavailableReason::DevBuild)
+        );
+        assert_eq!(
+            super::detect_update_capability_for_trust(
+                Path::new("/home/ada/.local/bin/neha"),
+                false,
+                "dev",
+                true,
+                true,
+            ),
+            ComputerUpdateCapability::OneClick,
+            "an explicit trust_space_builds opt-in lets a writable dev build update in one click"
+        );
+        assert_eq!(
+            super::detect_update_capability_for_trust(
+                Path::new("/usr/bin/neha"),
+                false,
+                "dev",
+                true,
+                true,
+            ),
+            manual(UpdateUnavailableReason::PackageManager),
+            "trust_space_builds never takes over a package manager binary"
         );
     }
 

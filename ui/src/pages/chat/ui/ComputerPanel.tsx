@@ -653,10 +653,14 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     if (computer.online !== true) return t("computer.update.reason.offline");
     return null;
   }
+  function isUpdateIgnored(computer: Computer): boolean {
+    if (computer.kind !== "local" || computer.update_status !== "update_available") return false;
+    ignoredUpdates();
+    return isComputerUpdateIgnored(computerUpdateIdentityOf(computer));
+  }
   function updateHint(computer: Computer): string | null {
     if (computer.kind !== "local" || computer.update_status !== "update_available") return null;
-    ignoredUpdates();
-    if (isComputerUpdateIgnored(computerUpdateIdentityOf(computer))) return null;
+    if (isUpdateIgnored(computer)) return null;
     return computerUpdateAvailableHint(computer.missing_capabilities);
   }
   function hideUpdate(computer: Computer) {
@@ -679,22 +683,25 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     ) {
       return true;
     }
-    if (
-      computer.update_status === "update_available" ||
-      computer.update_status === "update_required" ||
-      computer.update_status === "updating"
-    ) {
+    const stage = computer.update_progress?.stage;
+    if (stage === "failed" || stage === "rolled_back" || computerUpdateHandedOff(computer)) {
       return true;
     }
-    const stage = computer.update_progress?.stage;
-    return stage === "failed" || stage === "rolled_back" || computerUpdateHandedOff(computer);
+    if (computer.update_status === "update_required" || computer.update_status === "updating") {
+      return true;
+    }
+    if (computer.update_status === "update_available") {
+      return !isUpdateIgnored(computer);
+    }
+    return false;
   };
   // The owner's standing choice shows when an update waits for the machine:
   // the moment the choice between asking and updating on its own means
   // something. Settings keeps it for every machine that can update itself.
   const updatePolicyFor = (computer: Computer): boolean =>
     canEditComputerUpdatePolicy(computer, props.accountId) &&
-    (computer.update_status === "update_available" || computer.update_status === "update_required");
+    (computer.update_status === "update_required" ||
+      (computer.update_status === "update_available" && !isUpdateIgnored(computer)));
 
   // The compact status row for a Computer that offers no screen to this client.
   const compactText = (): string => {

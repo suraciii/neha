@@ -280,6 +280,9 @@ function createUpdater(options) {
   const sleep =
     options.sleep ??
     ((milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)));
+  const spaceFeedFetch = options.fetch ?? null;
+  const hostPlatform = options.platform ?? process.platform;
+  const hostArch = options.arch ?? process.arch;
   const support = options.support ?? buildSupport(app, env, options.identity ?? null);
   if (support.reason === "unsupported") {
     log("the desktop update channel is not supported:", support.channel);
@@ -313,6 +316,11 @@ function createUpdater(options) {
    * and the signed manifest's digest for the exact installer it authorizes. */
   /** @type {{ url: string, ticket: string, sha256: string } | null} */
   let spaceFeed = null;
+  /** Space proxy feed retained while a Beta update waits in AVAILABLE for the
+   * User to click Download, so Download still fetches from the Space and runs
+   * verifySpaceDownload() before READY. */
+  /** @type {{ url: string, ticket: string, sha256: string, version: string, files: string[] } | null} */
+  let pendingSpaceFeed = null;
   /** The digest-bound artifact staged for installation, rechecked before quit.
    * @type {{ file: string, sha256: string } | null} */
   let readyArtifact = null;
@@ -612,10 +620,97 @@ function createUpdater(options) {
     }
   }
 
+  /** Extracts the bare installer filename(s) electron-updater will actually
+   * fetch for the current platform and architecture.
+   *
+   * Merged macOS manifests (`latest-mac.yml`) list both arm64/x64 `.zip` and
+   * `.dmg` files, whereas `MacUpdater` downloads only the host-arch `.zip` and
+   * Space manifests only declare `.zip` + `.blockmap`. Filtering here prevents
+   * 404s on `.dmg` and avoids warming the wrong architecture archive.
+   * @param {any} info
+   * @returns {string[]}
+   */
+  function feedFileNames(info) {
+    const raw = [];
+    if (Array.isArray(info?.files)) {
+      for (const entry of info.files) {
+        if (typeof entry?.url === "string" && entry.url !== "") raw.push(entry.url);
+      }
+    }
+    if (typeof info?.path === "string" && info.path !== "") raw.push(info.path);
+    /** @type {string[]} */
+    const all = [];
+    for (const item of raw) {
+      const bare = item.split(/[?#]/, 1)[0].split("/").pop() ?? "";
+      if (bare && !all.includes(bare)) all.push(bare);
+    }
+    if (hostPlatform === "darwin") {
+      const zips = all.filter((name) => name.toLowerCase().endsWith(".zip"));
+      const archTag = hostArch === "arm64" ? "arm64" : hostArch === "x64" ? "x64" : null;
+      if (archTag !== null) {
+        const matched = zips.filter((name) => name.toLowerCase().includes(archTag));
+        if (matched.length > 0) return matched;
+      }
+      if (zips.length > 0) return zips;
+      return all.filter((name) => {
+        const lower = name.toLowerCase();
+        return !lower.endsWith(".dmg") && !lower.endsWith(".pkg");
+      });
+    }
+    if (hostPlatform === "win32") {
+      const exes = all.filter((name) => name.toLowerCase().endsWith(".exe"));
+      if (exes.length > 0) return exes;
+    }
+    return all.filter((name) => {
+      const lower = name.toLowerCase();
+      return !lower.endsWith(".dmg") && !lower.endsWith(".pkg");
+    });
+  }
+
+  /** Polls HEAD on Space-proxied Desktop artifacts when cold (`202 Accepted`)
+   * so electron-updater always receives a warm `200 OK` body rather than an
+   * empty `202` response.
+   * @param {{ url: string, ticket: string, sha256: string } | null} feed
+   * @param {string[]} filenames
+   * @param {CheckTask} task
+   */
+  async function waitForSpaceFeedFiles(feed, filenames, task) {
+    if (!feed || !spaceFeedFetch || filenames.length === 0) return;
+    const base = feed.url.endsWith("/") ? feed.url : `${feed.url}/`;
+    const deadline = Date.now() + 15 * 60 * 1000;
+    for (const filename of filenames) {
+      const targetUrl = `${base}${encodeURIComponent(filename)}`;
+      while (true) {
+        if (task.superseded || installTookOver()) return;
+        const response = await spaceFeedFetch(targetUrl, {
+          method: "HEAD",
+          headers: { authorization: `Bearer ${feed.ticket}` },
+        });
+        if (response.status === 200) break;
+        if (response.status !== 202) {
+          throw new Error(
+            `The Space update feed returned HTTP ${response.status} for ${filename}.`,
+          );
+        }
+        if (Date.now() >= deadline) {
+          throw new Error("Timed out waiting for the Space to cache the Desktop update.");
+        }
+        const retryHeader = response.headers?.get?.("retry-after");
+        const parsedSeconds = Number(retryHeader);
+        const delayMs =
+          Number.isFinite(parsedSeconds) && parsedSeconds > 0
+            ? Math.min(parsedSeconds * 1000, 10_000)
+            : 3_000;
+        await sleep(delayMs);
+      }
+    }
+  }
+
   /**
    * @param {CheckTask} task
    */
   async function runCheck(task) {
+    pendingSpaceFeed = null;
     if (!task.keepReady) {
       update({
         status: STATUS.CHECKING,
@@ -641,11 +736,15 @@ function createUpdater(options) {
       }
       // A Space-triggered update reads the Space's own proxy feed for this one
       // check; the official feed is put back when the check ends.
+      // electron-updater sends requestHeaders from `autoUpdater.requestHeaders`
+      // rather than `setFeedURL({ requestHeaders })`, so set both.
       if (spaceFeed && typeof autoUpdater.setFeedURL === "function") {
+        const authHeaders = { authorization: `Bearer ${spaceFeed.ticket}` };
+        autoUpdater.requestHeaders = authHeaders;
         autoUpdater.setFeedURL({
           provider: "generic",
           url: spaceFeed.url,
-          requestHeaders: { authorization: `Bearer ${spaceFeed.ticket}` },
+          requestHeaders: authHeaders,
         });
       }
       // electron-updater starts downloading from its update-available listener.
@@ -683,6 +782,7 @@ function createUpdater(options) {
       // A Beta is offered, never downloaded behind the User's back: the footer
       // changes to Update to vX and the User chooses when to fetch it.
       if (isPrereleaseVersion(version)) {
+        pendingSpaceFeed = spaceFeed ? { ...spaceFeed, version, files: feedFileNames(info) } : null;
         update({
           status: STATUS.AVAILABLE,
           availableVersion: version,
@@ -701,6 +801,8 @@ function createUpdater(options) {
         releaseUrl: releaseUrlFor(version),
       });
       readyArtifact = null;
+      await waitForSpaceFeedFiles(spaceFeed, feedFileNames(info), task);
+      if (task.superseded || installTookOver()) return abandon();
       autoUpdater.autoDownload = true;
       const files = await autoUpdater.downloadUpdate();
       if (task.superseded || installTookOver()) return abandon();
@@ -1204,20 +1306,65 @@ function createUpdater(options) {
         resolveTask = resolve;
       }),
     };
+    const activeSpaceFeed =
+      pendingSpaceFeed !== null && pendingSpaceFeed.version === version ? pendingSpaceFeed : null;
     activeTask = task;
     update({ status: STATUS.DOWNLOADING, progress: 0, error: null, reason: null });
     void (async () => {
+      if (activeSpaceFeed !== null) {
+        spaceFeed = activeSpaceFeed;
+      }
       try {
         if (!autoUpdater?.downloadUpdate) throw new Error("The update service is unavailable.");
-        await autoUpdater.downloadUpdate();
+        if (activeSpaceFeed !== null) {
+          if (typeof autoUpdater.setFeedURL !== "function") {
+            throw new Error("The update service is unavailable.");
+          }
+          const authHeaders = { authorization: `Bearer ${activeSpaceFeed.ticket}` };
+          autoUpdater.requestHeaders = authHeaders;
+          autoUpdater.setFeedURL({
+            provider: "generic",
+            url: activeSpaceFeed.url,
+            requestHeaders: authHeaders,
+          });
+          await waitForSpaceFeedFiles(activeSpaceFeed, activeSpaceFeed.files, task);
+          if (task.superseded || installTookOver()) {
+            return { ok: false, status: state.status };
+          }
+        }
+        const files = await autoUpdater.downloadUpdate();
         if (task.superseded || installTookOver()) {
           return { ok: false, status: state.status };
         }
-        if (state.status === STATUS.DOWNLOADING) markReady(version);
+        const artifact = await verifySpaceDownload(task, files);
+        if (task.superseded || installTookOver()) {
+          return { ok: false, status: state.status };
+        }
+        if (state.status === STATUS.DOWNLOADING) {
+          pendingSpaceFeed = null;
+          markReady(version, artifact);
+        }
         return { ok: true, status: state.status, version: state.availableVersion };
       } catch (error) {
         const message = errorMessage(error);
+        const verification =
+          typeof error === "object" &&
+          error !== null &&
+          /** @type {any} */ (error).code === "UPDATE_DIGEST_MISMATCH";
         log("the desktop update download failed:", message);
+        if (verification) {
+          pendingSpaceFeed = null;
+          readyArtifact = null;
+          update({
+            status: STATUS.ERROR,
+            availableVersion: null,
+            progress: 0,
+            error: message,
+            reason: "verification-failed",
+            releaseUrl: RELEASES_URL,
+          });
+          return { ok: false, error: message, reason: "verification-failed" };
+        }
         update({
           status: STATUS.AVAILABLE,
           availableVersion: version,
@@ -1228,6 +1375,10 @@ function createUpdater(options) {
         });
         return { ok: false, error: message, reason: "download-failed" };
       } finally {
+        if (activeSpaceFeed !== null) {
+          spaceFeed = null;
+          restoreOfficialFeed(autoUpdater, officialFeed);
+        }
         if (activeTask === task) activeTask = null;
       }
     })().then(/** @type {(value: any) => void} */ (resolveTask));
@@ -1325,6 +1476,7 @@ function createUpdater(options) {
       autoUpdater.autoDownload = !next;
     }
     if (!next && state.availableVersion && isPrereleaseVersion(state.availableVersion)) {
+      pendingSpaceFeed = null;
       update({
         status: STATUS.IDLE,
         availableVersion: null,
@@ -1474,6 +1626,9 @@ function createDesktopUpdater(options = {}) {
     autoUpdater,
     electronAutoUpdater,
     timers,
+    fetch:
+      options.fetch ??
+      (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null),
     userDataDir: options.userDataDir ?? (() => app.getPath("userData")),
     spaceHome:
       options.spaceHome ??

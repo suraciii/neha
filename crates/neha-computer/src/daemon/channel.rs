@@ -1026,7 +1026,12 @@ pub(super) async fn connect_and_serve(
         update_capability: if worker {
             None
         } else {
-            Some(super::update::detect_update_capability())
+            let trust_space_builds = super::update_engine::TrustPolicy::from_env()
+                .with_trust_space_builds(config.trust_space_builds)
+                .trust_space_builds;
+            Some(super::update::detect_update_capability_with_trust(
+                trust_space_builds,
+            ))
         },
     };
     let hello = send(&mut socket, &hello_frame);

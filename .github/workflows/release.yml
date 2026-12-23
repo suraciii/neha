@@ -1140,6 +1140,8 @@ jobs:
           TAG: ${{ needs.validate.outputs.version }}-amd64
           CARGO_PROFILE: release
           PLATFORMS: linux/amd64
+          NEHA_BUILD_ID: ${{ needs.validate.outputs.build_id }}
+          NEHA_RELEASE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
         with:
           files: deploy/docker-bake.hcl
           targets: release
@@ -1180,6 +1182,8 @@ jobs:
           TAG: ${{ needs.validate.outputs.version }}-arm64
           CARGO_PROFILE: release
           PLATFORMS: linux/arm64
+          NEHA_BUILD_ID: ${{ needs.validate.outputs.build_id }}
+          NEHA_RELEASE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
         with:
           files: deploy/docker-bake.hcl
           targets: release
@@ -1508,7 +1512,15 @@ jobs:
             "neha-v${VERSION}-linux-aarch64.tar.gz" \
             "neha-v${VERSION}-darwin-arm64.tar.gz" \
             "neha-v${VERSION}-darwin-x64.tar.gz" \
-            "neha-v${VERSION}-windows-x86_64.tar.gz"; do
+            "neha-v${VERSION}-windows-x86_64.tar.gz" \
+            "latest.yml" \
+            "Neha-Setup-${VERSION}.exe" \
+            "Neha-Setup-${VERSION}.exe.blockmap" \
+            "latest-mac.yml" \
+            "Neha-${VERSION}-mac-arm64.zip" \
+            "Neha-${VERSION}-mac-arm64.zip.blockmap" \
+            "Neha-${VERSION}-mac-x64.zip" \
+            "Neha-${VERSION}-mac-x64.zip.blockmap"; do
             gh release download "$TAG" --repo "$GH_REPO" --pattern "$name" --dir "$assets"
           done
           target/release/neha-release-manifest make \
@@ -1521,7 +1533,15 @@ jobs:
             --artifact "aarch64-unknown-linux-gnu/cli=$assets/neha-v${VERSION}-linux-aarch64.tar.gz" \
             --artifact "aarch64-apple-darwin/cli=$assets/neha-v${VERSION}-darwin-arm64.tar.gz" \
             --artifact "x86_64-apple-darwin/cli=$assets/neha-v${VERSION}-darwin-x64.tar.gz" \
-            --artifact "x86_64-pc-windows-msvc/cli=$assets/neha-v${VERSION}-windows-x86_64.tar.gz"
+            --artifact "x86_64-pc-windows-msvc/cli=$assets/neha-v${VERSION}-windows-x86_64.tar.gz" \
+            --artifact "desktop/latest.yml=$assets/latest.yml" \
+            --artifact "desktop/Neha-Setup-${VERSION}.exe=$assets/Neha-Setup-${VERSION}.exe" \
+            --artifact "desktop/Neha-Setup-${VERSION}.exe.blockmap=$assets/Neha-Setup-${VERSION}.exe.blockmap" \
+            --artifact "desktop/latest-mac.yml=$assets/latest-mac.yml" \
+            --artifact "desktop/Neha-${VERSION}-mac-arm64.zip=$assets/Neha-${VERSION}-mac-arm64.zip" \
+            --artifact "desktop/Neha-${VERSION}-mac-arm64.zip.blockmap=$assets/Neha-${VERSION}-mac-arm64.zip.blockmap" \
+            --artifact "desktop/Neha-${VERSION}-mac-x64.zip=$assets/Neha-${VERSION}-mac-x64.zip" \
+            --artifact "desktop/Neha-${VERSION}-mac-x64.zip.blockmap=$assets/Neha-${VERSION}-mac-x64.zip.blockmap"
           test -s "$RUNNER_TEMP/manifest.json"
 
       - name: Sign and upload the release manifest
@@ -1616,6 +1636,14 @@ jobs:
               "aarch64-apple-darwin/cli",
               "x86_64-apple-darwin/cli",
               "x86_64-pc-windows-msvc/cli",
+              "desktop/latest.yml",
+              f"desktop/Neha-Setup-{version}.exe",
+              f"desktop/Neha-Setup-{version}.exe.blockmap",
+              "desktop/latest-mac.yml",
+              f"desktop/Neha-{version}-mac-arm64.zip",
+              f"desktop/Neha-{version}-mac-arm64.zip.blockmap",
+              f"desktop/Neha-{version}-mac-x64.zip",
+              f"desktop/Neha-{version}-mac-x64.zip.blockmap",
           ):
               if key not in manifest.get("artifacts", {}):
                   raise SystemExit(f"manifest.json is missing the {key} artifact")

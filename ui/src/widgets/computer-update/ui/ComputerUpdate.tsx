@@ -149,6 +149,7 @@ export function ComputerUpdateControls(props: {
     return pending ? computerManualOnlyReason(capability.reason) : null;
   });
   const manualCommand = () => {
+    if (manualReason() === null) return null;
     const capability = computer().update_capability;
     return capability?.kind === "manual_only"
       ? computerManualUpdateCommand(capability.reason)

@@ -53,7 +53,10 @@ pub use config::{
 };
 pub use lock::{DaemonLock, any_daemon_is_serving, daemon_is_serving};
 pub use screen::{MachineControl, MachineControls};
-pub use update::{detect_update_capability, detect_update_capability_for};
+pub use update::{
+    detect_update_capability, detect_update_capability_for, detect_update_capability_for_trust,
+    detect_update_capability_with_trust,
+};
 pub use update_engine::{
     CheckReport, IDLE_TIMEOUT, Limits, MAX_ARTIFACT_BYTES, PRERUN_TIMEOUT, Progress, ProgressSink,
     SpaceSource, TRUST_SPACE_BUILDS_ENV, TrustPolicy, UPDATE_PUBKEY_ENV, UpdateEngine, UpdateError,

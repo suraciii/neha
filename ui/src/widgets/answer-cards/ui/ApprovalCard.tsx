@@ -496,7 +496,9 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     scope() !== null &&
     ((props.approval.reason !== "grant" && props.approval.reason !== "read_grant") ||
       props.canLasting !== false);
-  const computerUpdate = () => isComputerUpdateScope(props.approval.lasting_scope);
+  const computerUpdate = () =>
+    props.approval.tool === "space_update_computer" ||
+    isComputerUpdateScope(props.approval.lasting_scope);
 
   // The lasting answer names the machine it covers, so a reader never takes it
   // for one that reaches another Computer. The first-use card words its own
@@ -515,8 +517,9 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   };
 
   // The sentence an Always allow covers, shown only when the card offers one.
-  // The first-use card hides the general range: its buttons already say what
-  // lasts, and only a shared container keeps one clarifying line.
+  // The first-use and Computer-update cards hide the general range: their
+  // buttons already say what lasts, and only a shared container keeps one
+  // clarifying line for first-use.
   const offeredScope = () => {
     if (firstUse()) {
       if (props.group !== true || !lastingOffered()) return null;
@@ -525,6 +528,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
         ? t("chat.approval.firstUse.sharedScope")
         : t("chat.approval.firstUse.sharedScopeNamed", { computer });
     }
+    if (computerUpdate()) return null;
     return lastingOffered() ? scope() : null;
   };
 

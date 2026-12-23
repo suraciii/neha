@@ -403,13 +403,40 @@ impl ComputerUpdates {
     /// Resolves the Desktop release one Desktop-managed Computer updates
     /// through, with a fresh ticket bound to `request_id` and every declared
     /// feed file's verified identity.
+    ///
+    /// When `target_triple` is provided, multi-platform releases select the
+    /// installer matching that Computer's platform. Any uncached installer and
+    /// blockmap for that target are preheated in the background right away so
+    /// `electron-updater` does not stall on a cold feed.
     pub async fn resolve_desktop(
         self: &Arc<Self>,
         request_id: &str,
+        target_triple: Option<&str>,
     ) -> Result<DesktopUpdate, UpdateError> {
         let release = self.current_release().await?;
         let artifacts = desktop_artifacts(&release)?;
-        let sha256 = desktop_installer(&artifacts)?.sha256.clone();
+        let (installer_name, installer) = desktop_installer(&artifacts, target_triple)?;
+        let installer_name = installer_name.to_owned();
+        let sha256 = installer.sha256.clone();
+        let blockmap_name = format!("{installer_name}.blockmap");
+        if let Ok(namespace) = self.feed_namespace(&release) {
+            self.warm_desktop_artifact(
+                Arc::clone(&release),
+                &namespace,
+                &installer_name,
+                installer,
+            )
+            .await;
+            if let Some(blockmap) = artifacts.get(&blockmap_name) {
+                self.warm_desktop_artifact(
+                    Arc::clone(&release),
+                    &namespace,
+                    &blockmap_name,
+                    blockmap,
+                )
+                .await;
+            }
+        }
         let files = artifacts
             .into_iter()
             .map(|(filename, artifact)| {
@@ -427,6 +454,20 @@ impl ComputerUpdates {
             sha256,
             ticket: self.desktop_ticket(request_id, &files).await?,
         })
+    }
+
+    /// Starts a background cache fill for one Desktop feed binary when absent.
+    async fn warm_desktop_artifact(
+        self: &Arc<Self>,
+        release: Arc<SignedRelease>,
+        namespace: &str,
+        filename: &str,
+        artifact: &ReleaseArtifact,
+    ) {
+        let key = CacheKey(format!("{namespace}/{filename}/{}", artifact.sha256));
+        if let Lookup::Start(flight) = self.cache.lookup(&key).await {
+            self.spawn_feed_fill(release, key, filename.to_owned(), artifact.clone(), flight);
+        }
     }
 
     /// Issues a Desktop feed ticket valid for [`DESKTOP_TICKET_TTL`].
@@ -1130,25 +1171,81 @@ fn desktop_artifacts(
     Ok(files)
 }
 
-/// Selects the one installer whose bytes `expected_sha256` pins. A feed with
-/// no installer or with several platform installers is ambiguous without a
-/// target triple, so it fails closed instead of guessing.
-fn desktop_installer(
-    files: &BTreeMap<String, ReleaseArtifact>,
-) -> Result<&ReleaseArtifact, UpdateError> {
-    let mut installers = files
+/// Selects the one installer whose bytes `expected_sha256` pins.
+///
+/// When `target_triple` is supplied, multi-platform manifests pick the
+/// installer belonging to that OS/architecture (`windows` -> `.exe`,
+/// `aarch64-apple-darwin` -> `arm64` `.zip`, `x86_64-apple-darwin` -> `x64`
+/// `.zip`). A manifest with multiple installers and no matching target fails
+/// closed instead of guessing.
+fn desktop_installer<'a>(
+    files: &'a BTreeMap<String, ReleaseArtifact>,
+    target_triple: Option<&str>,
+) -> Result<(&'a str, &'a ReleaseArtifact), UpdateError> {
+    let installers: Vec<(&str, &ReleaseArtifact)> = files
         .iter()
-        .filter(|(filename, _)| is_desktop_installer(filename));
-    let (_, artifact) = installers.next().ok_or_else(|| UpdateError::NoArtifact {
-        target: DESKTOP_ARTIFACT_KIND.to_owned(),
-        kind: "installer".to_owned(),
-    })?;
-    if installers.next().is_some() {
-        return Err(UpdateError::Source(
-            "the Desktop release names more than one installer; a target is required".to_owned(),
-        ));
+        .filter(|(filename, _)| is_desktop_installer(filename))
+        .map(|(filename, artifact)| (filename.as_str(), artifact))
+        .collect();
+    if installers.is_empty() {
+        return Err(UpdateError::NoArtifact {
+            target: target_triple.unwrap_or(DESKTOP_ARTIFACT_KIND).to_owned(),
+            kind: "installer".to_owned(),
+        });
     }
-    Ok(artifact)
+    if let Some(triple) = target_triple {
+        let matched: Vec<(&str, &ReleaseArtifact)> = installers
+            .iter()
+            .copied()
+            .filter(|(filename, _)| desktop_installer_matches_target(filename, triple))
+            .collect();
+        match matched.as_slice() {
+            [only] => return Ok(*only),
+            [first, ..] => {
+                // Prefer `.zip` over `.dmg` when both exist for macOS auto-update.
+                let zips: Vec<(&str, &ReleaseArtifact)> = matched
+                    .iter()
+                    .copied()
+                    .filter(|(filename, _)| filename.to_ascii_lowercase().ends_with(".zip"))
+                    .collect();
+                if let [only_zip] = zips.as_slice() {
+                    return Ok(*only_zip);
+                }
+                let _ = first;
+                return Err(UpdateError::Source(format!(
+                    "the Desktop release names more than one installer for {triple}"
+                )));
+            }
+            [] => {
+                return Err(UpdateError::NoArtifact {
+                    target: triple.to_owned(),
+                    kind: "installer".to_owned(),
+                });
+            }
+        }
+    }
+    match installers.as_slice() {
+        [only] => Ok(*only),
+        _ => Err(UpdateError::Source(
+            "the Desktop release names more than one installer; a target is required".to_owned(),
+        )),
+    }
+}
+
+/// Whether a Desktop installer filename belongs to `target_triple`.
+fn desktop_installer_matches_target(filename: &str, target_triple: &str) -> bool {
+    let lower = filename.to_ascii_lowercase();
+    if target_triple.contains("windows") {
+        lower.ends_with(".exe")
+    } else if target_triple == "aarch64-apple-darwin" {
+        (lower.ends_with(".zip") || lower.ends_with(".dmg"))
+            && (lower.contains("mac-arm64") || lower.contains("arm64"))
+    } else if target_triple == "x86_64-apple-darwin" {
+        (lower.ends_with(".zip") || lower.ends_with(".dmg"))
+            && (lower.contains("mac-x64") || lower.contains("x64"))
+    } else {
+        false
+    }
 }
 
 /// Verifies a feed document before it enters the in-memory TTL cache or reaches

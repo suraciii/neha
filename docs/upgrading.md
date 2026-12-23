@@ -107,7 +107,7 @@ Keep one Neha daemon process for each Computer home. Without `--space`, that pro
 
 The engine refuses a new update while `update-pending.json` exists. A pending confirmation or rollback from one Space therefore blocks updates from every Space sharing that Computer home.
 
-When an update is available, open the Computer in **Settings → Personal Computers** or in the Chat's Computer panel and choose **Update**. The page shows the reported stage and keeps the result after the Computer reconnects. The owner can keep **Ask me first** or choose **Update automatically**.
+When an update is available, open the Computer in **Settings → Computers** or in the Chat's Computer panel and choose **Update**. The page shows the reported stage and keeps the result after the Computer reconnects. The owner can keep **Ask me first** or choose **Update automatically**.
 
 Automatic updates use a 60-second eligibility delay. The Space marks an update failed after 60 minutes without a new progress report; a temporary disconnect does not settle it. The Space does not retry the same failed Computer, target version, and target build automatically, while a new build can try again.
 

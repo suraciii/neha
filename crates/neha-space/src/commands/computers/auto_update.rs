@@ -164,9 +164,17 @@ pub(crate) async fn run_once(server: &SpaceServer, clocks: &mut AutoUpdateClocks
                 tracked.target_build_id.clone(),
             );
         }
-        let failed_before = view.update_target_version.as_ref().is_some_and(|version| {
-            clocks.failed_before(computer, version, view.update_target_build_id.as_deref())
-        });
+        let failed_before = if let Some(release) = release.as_ref() {
+            clocks.failed_before(
+                computer,
+                &release.manifest.version,
+                Some(release.manifest.build_id.as_str()),
+            )
+        } else {
+            view.update_target_version.as_ref().is_some_and(|version| {
+                clocks.failed_before(computer, version, view.update_target_build_id.as_deref())
+            })
+        };
         let source_available = release.as_ref().is_some_and(|release| {
             platform_of(server, computer)
                 .is_some_and(|triple| release.artifacts.contains_key(&format!("{triple}/cli")))

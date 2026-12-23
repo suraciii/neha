@@ -12,7 +12,7 @@ use clap::Args;
 use neha::computer::{ComputerUpdateCapability, UpdateStage, UpdateUnavailableReason};
 use neha_computer::daemon::{
     self, CheckReport, Progress, ProgressSink, SpaceSource, TrustPolicy, UpdateEngine, UpdateError,
-    UpdateRequest, detect_update_capability,
+    UpdateRequest,
 };
 
 /// The options `neha update` takes.
@@ -42,6 +42,7 @@ pub(super) async fn run(command: Update) -> Result<()> {
     let computer_home = daemon::config_directory()?;
     let trust = TrustPolicy::from_env()
         .with_trust_space_builds(command.trust_space_builds || config.trust_space_builds);
+    let trust_space_builds = trust.trust_space_builds;
     let engine = UpdateEngine::with(
         SpaceSource::from_config(config),
         std::env::current_exe()?,
@@ -62,7 +63,7 @@ pub(super) async fn run(command: Update) -> Result<()> {
         );
         return Ok(());
     }
-    match detect_update_capability() {
+    match daemon::detect_update_capability_with_trust(trust_space_builds) {
         ComputerUpdateCapability::DesktopApp => bail!(
             "this Computer is managed by the Neha Desktop shell, which installs its updates; use the Desktop's update instead"
         ),

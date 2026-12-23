@@ -72,7 +72,7 @@ Run `neha computer pair` again if the ticket expired or was used, and restart th
 
 ## Update a Local Computer
 
-Open **Settings → Personal Computers**, choose the Local Computer, and use **Update** when an update is available. The Chat's Computer panel offers the same action. The page reports each stage and says whether the update succeeded, failed, or rolled back. The owner chooses **Ask me first** or **Update automatically**; automatic updates wait until no Bot Run is active.
+Open **Settings → Computers**, choose the Local Computer, and use **Update** when an update is available. The Chat's Computer panel offers the same action. The page reports each stage and says whether the update succeeded, failed, or rolled back. The owner chooses **Ask me first** or **Update automatically**; automatic updates wait until no Bot Run is active.
 
 Automatic updates use a 60-second eligibility delay. The Space marks an update failed after 60 minutes without a new progress report; a temporary disconnect does not settle it. The Space does not retry the same failed Computer, target version, and target build automatically, while a new build can try again.
 

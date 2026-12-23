@@ -22,7 +22,6 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use super::channel::{OUTBOUND_QUEUE_BYTES, flush_answers, release_bytes, within_byte_budget};
 use super::config::Config;
-use super::update::detect_update_capability;
 use super::update_engine::{
     IDLE_TIMEOUT, Progress, ProgressSink, SpaceSource, UpdateEngine, UpdateError, UpdateRequest,
     exec_into_current, restart_failed,
@@ -163,9 +162,11 @@ pub(super) async fn serve_update(channel: UpdateChannel, frame: HostFrame) {
         "the Space asked this Computer to update"
     );
     sink.send(UpdateStage::Queued, None, None);
+    let trust = super::update_engine::TrustPolicy::from_env()
+        .with_trust_space_builds(channel.config.trust_space_builds);
     // A Desktop-managed Computer is updated through its shell; a Computer
     // that cannot replace itself says why and stays as it is.
-    match detect_update_capability() {
+    match super::update::detect_update_capability_with_trust(trust.trust_space_builds) {
         ComputerUpdateCapability::DesktopApp => {
             let bound = desktop_feed_ticket.is_some() && request.expected_sha256.is_some();
             forward_to_desktop(&channel, &request, desktop_feed_ticket.as_deref());
@@ -210,8 +211,7 @@ pub(super) async fn serve_update(channel: UpdateChannel, frame: HostFrame) {
     let engine = match UpdateEngine::new(
         SpaceSource::from_config(&channel.config),
         channel.computer_home.clone(),
-        super::update_engine::TrustPolicy::from_env()
-            .with_trust_space_builds(channel.config.trust_space_builds),
+        trust,
     ) {
         Ok(engine) => engine,
         Err(error) => return failed(&sink, &error.to_string()),
