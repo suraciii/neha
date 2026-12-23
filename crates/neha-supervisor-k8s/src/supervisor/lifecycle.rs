@@ -4,7 +4,9 @@
 //! clients and reflectors, readiness and draining state, the per-generation
 //! Leader loop, and the single-replica reconciliation spawn.
 
+use std::collections::HashMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -73,6 +75,9 @@ impl Supervisor {
             config_maps,
             cache,
             admission,
+            pending_observed: Arc::new(Mutex::new(HashMap::new())),
+            last_known_active: Arc::new(AtomicUsize::new(0)),
+            last_known_unschedulable: Arc::new(AtomicBool::new(false)),
             locks: Arc::new(SpaceLocks::default()),
             leader,
         }

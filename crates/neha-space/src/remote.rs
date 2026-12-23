@@ -86,6 +86,20 @@ pub struct RemoteConnector {
     pull_timeout: Duration,
     /// A test override for the Hosted Worker queue budget.
     queue_timeout: Option<Duration>,
+    /// Whether this Run is unattended Standing Work (a Schedule or Watcher
+    /// check). Its demand is `Watcher`-kind, so it queues at unattended
+    /// priority and waits with the Watcher queue budget.
+    unattended: bool,
+}
+
+/// Returns whether one Run origin is unattended Standing Work.
+///
+/// A Schedule and a Watcher are both Standing Work: their optional Computer
+/// work must not compete with a User's interactive Run for a Hosted Worker
+/// slot. Every other origin keeps interactive demand.
+#[must_use]
+pub(crate) const fn is_unattended_origin(origin: neha::record::RunOrigin) -> bool {
+    matches!(origin, neha::record::RunOrigin::StandingWork)
 }
 
 impl RemoteConnector {
@@ -124,7 +138,18 @@ impl RemoteConnector {
             wake_timeout: WAKE_TIMEOUT,
             pull_timeout: PULL_TIMEOUT,
             queue_timeout: None,
+            unattended: false,
         }
+    }
+
+    /// Marks this demand as unattended Standing Work.
+    ///
+    /// Unattended demand takes the Watcher demand kind (unattended priority
+    /// and the short Watcher idle window) and the Watcher queue budget.
+    #[must_use]
+    pub(crate) fn with_unattended(mut self, unattended: bool) -> Self {
+        self.unattended = unattended;
+        self
     }
 
     /// Overrides the attach and pull budgets, for a deterministic test.
@@ -147,12 +172,26 @@ impl RemoteConnector {
     /// How long this demand may wait in the Supervisor's Worker queue.
     fn queue_limit(&self) -> Duration {
         self.queue_timeout.unwrap_or_else(|| {
-            if self.reason == "watcher" {
+            if self.unattended || self.reason == "watcher" {
                 WATCHER_QUEUE_TIMEOUT
             } else {
                 QUEUE_TIMEOUT
             }
         })
+    }
+
+    /// Acquires this Run's demand for the Computer with the connector's kind.
+    fn acquire_demand(&self, worker: &Arc<WorkerRuntime>) -> RunDemandGuard {
+        if self.unattended {
+            worker.acquire_run_demand_of_kind(
+                self.computer,
+                self.run,
+                self.acting,
+                crate::workers::DemandKind::Watcher,
+            )
+        } else {
+            worker.acquire_run_demand(self.computer, self.run, self.acting)
+        }
     }
 
     /// Binds the first live channel or explains why this turn cannot.
@@ -205,7 +244,7 @@ impl RemoteConnector {
                 return Err("the run exceeded its time budget".to_owned());
             }
             self.record(kind, "ready", 0);
-            let guard = worker.acquire_run_demand(self.computer, self.run, self.acting);
+            let guard = self.acquire_demand(worker);
             return Ok((link, Some(guard)));
         }
         let kind = if restore { "restore" } else { "cold" };
@@ -387,7 +426,7 @@ impl RemoteConnector {
         let start_failure_generation = worker.start_failure_generation(self.computer);
         let mut queue_rejected = worker.queue_rejected_changes();
         let queue_rejected_generation = worker.queue_rejected_generation(self.computer);
-        let guard = worker.acquire_run_demand(self.computer, self.run, self.acting);
+        let guard = self.acquire_demand(worker);
         let mut links = self.links.changes();
         let mut pull = worker.pull_changes();
         let mut drain = worker.drain_changes();

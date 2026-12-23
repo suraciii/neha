@@ -4,7 +4,7 @@
 //! retry classification, reset polling, and configuration defaults without
 //! starting a Space runtime.
 
-use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -1659,4 +1659,94 @@ async fn an_unreadable_queued_answer_is_a_failure() {
     let client = SupervisorClient::new(&config).unwrap();
     let error = client.start(Id::new(), 0).await.unwrap_err();
     assert!(matches!(error, StartError::Failed(_)), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_queued_start_clamps_its_retry_window() {
+    let retry_after_ms = Arc::new(AtomicU64::new(0));
+    let served = Arc::clone(&retry_after_ms);
+    let app = Router::new().route(
+        "/v1/workers/{computer}/start",
+        post(move || {
+            let served = Arc::clone(&served);
+            async move {
+                (
+                    axum::http::StatusCode::ACCEPTED,
+                    Json(json!({
+                        "status": "queued",
+                        "retry_after_ms": served.load(Ordering::SeqCst),
+                        "pressure": "full",
+                        "reason": "capacity_limit",
+                    })),
+                )
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(axum::serve(listener, app).into_future());
+    let config = WorkerConfig::for_test(
+        format!("http://{address}"),
+        "secret",
+        false,
+        Duration::from_secs(1),
+    );
+    let client = SupervisorClient::new(&config).unwrap();
+    let max = crate::client::QUEUE_RETRY_MAX;
+    let min = crate::client::QUEUE_RETRY_MIN;
+    for (raw, expected) in [
+        (u64::MAX, max),
+        (u64::MAX / 2, max),
+        (30_001, max),
+        (30_000, max),
+        (29_999, Duration::from_millis(29_999)),
+        (3_000, Duration::from_millis(3_000)),
+        (2_000, Duration::from_millis(2_000)),
+        (100, Duration::from_millis(100)),
+        (99, min),
+        (1, min),
+        (0, min),
+    ] {
+        retry_after_ms.store(raw, Ordering::SeqCst);
+        assert_eq!(
+            client.start(Id::new(), 0).await.unwrap(),
+            StartOutcome::Queued {
+                retry_after: expected,
+                pressure: CapacityPressure::Full,
+                reason: Some("capacity_limit".to_owned()),
+            },
+            "retry_after_ms={raw}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_positional_array_is_neither_a_queued_answer_nor_a_capacity_snapshot() {
+    let app = Router::new()
+        .route(
+            "/v1/workers/{computer}/start",
+            post(|| async {
+                (
+                    axum::http::StatusCode::ACCEPTED,
+                    Json(json!(["queued", 3000, "full", "capacity_limit"])),
+                )
+            }),
+        )
+        .route(
+            "/v1/capacity",
+            get(|| async { Json(json!([2, 3, 1, "full"])) }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(axum::serve(listener, app).into_future());
+    let config = WorkerConfig::for_test(
+        format!("http://{address}"),
+        "secret",
+        false,
+        Duration::from_secs(1),
+    );
+    let client = SupervisorClient::new(&config).unwrap();
+    let error = client.start(Id::new(), 0).await.unwrap_err();
+    assert!(matches!(error, StartError::Failed(_)), "{error:?}");
+    assert!(client.capacity().await.is_err());
 }

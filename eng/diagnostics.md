@@ -182,6 +182,7 @@ identifiers that connect it to the record, and no content.
 | `supervisor.docker` | info | `mode`, `docker`, `api_version`, `client_api`, `engine_version` | the Docker daemon answered at startup |
 | `supervisor.admission` | info | `mode`, `max_active` (0 means unlimited), `max_queue`, `max_active_source` (`configured`, `estimated`, or `unlimited`) | the Hosted Worker admission limits are effective |
 | `supervisor.workers.reconcile_failed` | warn | `error_message` | the Docker Supervisor could not reconcile its active Worker set and kept the previous one |
+| `supervisor.workers.reconcile_skipped` | debug | — | a Worker start or stop changed the active set while Docker was being listed, so that listing was not applied |
 | `supervisor.space.registered` | info | — | a Local Space registers its bridge origin |
 | `supervisor.epoch` | debug | `epoch` | the Space sends a fencing epoch |
 | `supervisor.image.pull` | info | `image` | the Worker image is missing and a pull starts |

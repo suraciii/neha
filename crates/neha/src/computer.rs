@@ -1890,6 +1890,15 @@ pub const COMPUTER_MCP_DISCOVERY_BUDGET: Duration = Duration::from_secs(3);
 pub const LOCAL_APP_CONTROL_REFUSAL: &str =
     "Local app control requires the Computer owner and a ready driver";
 
+/// The user-facing refusal when a Hosted Worker cannot start because the
+/// platform's active Worker queue is full or the wait for a slot ran out.
+///
+/// The UI matches this exact sentence to word the refusal and offer a retry,
+/// so the Space, push notifications, and the Standing Work reducer all read
+/// it from here instead of copying the wording.
+pub const HOSTED_COMPUTER_BUSY_REFUSAL: &str =
+    "the Hosted Computer is busy and could not start right now";
+
 /// Returns why an offline Local Computer cannot run an action right now.
 #[must_use]
 pub fn local_offline_refusal(name: &str) -> String {

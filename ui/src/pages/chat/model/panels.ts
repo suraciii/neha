@@ -3,7 +3,7 @@
 import type { MemoryList } from "@/shared/api";
 
 // The Bot details panel's pages a Chat surface opens directly.
-export type BotPanelEntry = "info" | "memory" | "rules" | "standing" | "activity";
+export type BotPanelEntry = "info" | "memory" | "computer" | "rules" | "standing" | "activity";
 
 // A Bot's memory before a page reads one: no entry, and no room to show. A page
 // reads the entries and the limits together, so it never renders this.

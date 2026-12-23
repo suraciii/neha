@@ -151,8 +151,6 @@ export interface ChatShellPorts {
     onAutomations: () => void;
     // Opens Settings → Computers and asks it for the pairing-add flow.
     onOpenComputers: () => void;
-    // Opens Settings → Computers at one Computer's detail page.
-    onOpenComputerSettings: (computer: string) => void;
     // Opens the Space's on-demand waiting sheet from the Primary Bot's one
     // digest card.
     onOpenAttentionSheet: () => void;

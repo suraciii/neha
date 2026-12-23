@@ -517,21 +517,32 @@ impl RedactingRuntime<'_> {
                 .get(&self.run)
                 .and_then(|run| run.budget_deadline)
         });
-        Arc::new(RemoteConnector::new(
-            computer,
-            owner,
-            self.acting,
-            self.run,
-            hosted,
-            reason,
-            Arc::clone(&plane.links),
-            plane.worker_runtime.clone(),
-            plane.compute_meter.clone(),
-            plane.runs.drain_changes(),
-            plane.state.clone(),
-            plane.runs.stop_changes(),
-            budget,
-        ))
+        // A Schedule Standing Work Run keeps Watcher demand and queue priority
+        // for every Computer it binds, including a granted one.
+        let unattended = self
+            .state
+            .read()
+            .ok()
+            .and_then(|state| state.runs.get(&self.run).map(|run| run.origin))
+            .is_some_and(crate::remote::is_unattended_origin);
+        Arc::new(
+            RemoteConnector::new(
+                computer,
+                owner,
+                self.acting,
+                self.run,
+                hosted,
+                reason,
+                Arc::clone(&plane.links),
+                plane.worker_runtime.clone(),
+                plane.compute_meter.clone(),
+                plane.runs.drain_changes(),
+                plane.state.clone(),
+                plane.runs.stop_changes(),
+                budget,
+            )
+            .with_unattended(unattended),
+        )
     }
 
     /// Returns the runtime for one Computer, binding a granted one on first use.

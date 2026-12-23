@@ -301,6 +301,12 @@ impl WorkerAdmissionQueue {
     /// again refreshes its heartbeat; a queued Worker whose Space changed its
     /// priority moves between the priority rings while keeping its original
     /// queue time.
+    ///
+    /// Interactive demand is ordered ahead of unattended demand without
+    /// starving already queued interactive Workers: an upgrade or a fresh
+    /// interactive request enters the interactive ring before promotion, so
+    /// existing interactive entries keep their fair turn while a free slot is
+    /// never handed to an unattended waiter ahead of it.
     #[allow(clippy::too_many_arguments)]
     pub fn try_admit(
         &mut self,
@@ -313,28 +319,24 @@ impl WorkerAdmissionQueue {
         now: Instant,
     ) -> AdmitDecision {
         self.prune_expired(now);
-        self.promote(observed_active, now);
         if already_active {
             self.remove_entry(&key);
             self.reserved.remove(&key);
+            self.promote(observed_active, now);
             return AdmitDecision::Allow;
         }
+        let Some(limit) = self.config.max_active else {
+            self.in_flight.insert(key, now);
+            return AdmitDecision::Allow;
+        };
         if self.in_flight.contains_key(&key) {
-            return AdmitDecision::Allow;
-        }
-        if self.reserved.remove(&key).is_some() {
-            self.in_flight.insert(key, now);
-            return AdmitDecision::Allow;
-        }
-        let occupied = observed_active
-            .saturating_add(self.in_flight.len())
-            .saturating_add(self.reserved.len());
-        let within_limit = self.config.max_active.is_none_or(|limit| occupied < limit);
-        if self.config.max_active.is_none() || (self.entries.is_empty() && within_limit) {
-            self.in_flight.insert(key, now);
+            self.promote(observed_active, now);
             return AdmitDecision::Allow;
         }
         if self.entries.contains_key(&key) {
+            // A poll for an already queued Worker refreshes its heartbeat and
+            // applies a priority change in place, keeping the original queue
+            // time, before this round's promotion decides who gets a slot.
             let (old_priority, fair_key, queued_at) = {
                 let entry = self
                     .entries
@@ -351,20 +353,76 @@ impl WorkerAdmissionQueue {
                 self.ring_mut(priority)
                     .push(fair_key, key.clone(), queued_at);
             }
+            self.promote(observed_active, now);
+            if self.reserved.remove(&key).is_some() {
+                self.in_flight.insert(key, now);
+                return AdmitDecision::Allow;
+            }
             return AdmitDecision::Queued {
                 retry_after: self.config.retry_after,
                 pressure: CapacityPressure::Full,
             };
+        }
+        if self.reserved.remove(&key).is_some() {
+            self.in_flight.insert(key, now);
+            self.promote(observed_active, now);
+            return AdmitDecision::Allow;
+        }
+        let occupied = observed_active
+            .saturating_add(self.in_flight.len())
+            .saturating_add(self.reserved.len());
+        if occupied < limit {
+            if priority == StartPriority::Interactive && !self.entries.is_empty() {
+                // A fresh interactive request competes in fair order with the
+                // interactive waiters already queued, and outranks unattended
+                // waiters, before anyone is promoted.
+                //
+                // It enters the ring before the queue-full check so it cannot
+                // lose a free slot to a queued unattended entry. A full queue
+                // therefore holds one entry too many for the moment between
+                // this insert and the promotion below; `occupied < limit`
+                // guarantees that promotion removes at least one entry, so
+                // the queue is back within its limit before this call returns.
+                let fair_key = self.fair_key_for(&key, fair_key);
+                let queued_at = clamp_queued_since(now, queued_since);
+                self.entries.insert(
+                    key.clone(),
+                    QueueEntry {
+                        priority,
+                        fair_key: fair_key.clone(),
+                        queued_at,
+                        last_seen: now,
+                    },
+                );
+                self.ring_mut(priority)
+                    .push(fair_key, key.clone(), queued_at);
+                self.promote(observed_active, now);
+                if self.reserved.remove(&key).is_some() {
+                    self.in_flight.insert(key, now);
+                    return AdmitDecision::Allow;
+                }
+                return AdmitDecision::Queued {
+                    retry_after: self.config.retry_after,
+                    pressure: CapacityPressure::Full,
+                };
+            }
+            // No queued demand outranks this fresh request: promote what is
+            // already waiting and admit the new Worker only if a slot remains.
+            self.promote(observed_active, now);
+            let occupied = observed_active
+                .saturating_add(self.in_flight.len())
+                .saturating_add(self.reserved.len());
+            if occupied < limit && self.entries.is_empty() {
+                self.in_flight.insert(key, now);
+                return AdmitDecision::Allow;
+            }
         }
         if self.entries.len() >= self.config.max_queue {
             return AdmitDecision::QueueFull {
                 pressure: CapacityPressure::Full,
             };
         }
-        let fair_key = fair_key
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| key.own_fair_key());
+        let fair_key = self.fair_key_for(&key, fair_key);
         let queued_at = clamp_queued_since(now, queued_since);
         self.entries.insert(
             key.clone(),
@@ -382,6 +440,14 @@ impl WorkerAdmissionQueue {
         }
     }
 
+    /// Returns the fairness group one request uses, or the Worker's own group.
+    fn fair_key_for(&self, key: &WorkerKey, fair_key: Option<&str>) -> String {
+        fair_key
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| key.own_fair_key())
+    }
+
     /// Releases the in-flight slot of one finished create or start.
     pub fn finish_in_flight(&mut self, key: &WorkerKey, observed_active: usize, now: Instant) {
         self.prune_expired(now);
@@ -395,6 +461,18 @@ impl WorkerAdmissionQueue {
         self.remove_entry(key);
         self.reserved.remove(key);
         self.promote(observed_active, now);
+    }
+
+    /// Drops every queued, reserved, and in-flight state for one Worker without
+    /// promoting waiters.
+    ///
+    /// A caller whose observed active count is unknown must clean its own
+    /// Worker state without letting a partial or unsynced observation admit
+    /// anyone else.
+    pub fn forget_worker(&mut self, key: &WorkerKey) {
+        self.remove_entry(key);
+        self.reserved.remove(key);
+        self.in_flight.remove(key);
     }
 
     /// Returns the current capacity view, with expired waiters pruned.
@@ -440,6 +518,12 @@ impl WorkerAdmissionQueue {
         self.in_flight.len()
     }
 
+    /// Returns whether one Worker has a create or start in flight.
+    #[must_use]
+    pub fn is_in_flight(&self, key: &WorkerKey) -> bool {
+        self.in_flight.contains_key(key)
+    }
+
     /// Forgets every queued, reserved, and in-flight Worker.
     ///
     /// A promoted Leader calls this after its cache resync: the old Leader's
@@ -454,19 +538,22 @@ impl WorkerAdmissionQueue {
     }
 
     fn pressure(&self, observed_active: usize, cluster_unschedulable: bool) -> CapacityPressure {
+        let occupied = observed_active
+            .saturating_add(self.in_flight.len())
+            .saturating_add(self.reserved.len());
         let queued = !self.entries.is_empty();
         let full = queued
             || cluster_unschedulable
             || self
                 .config
                 .max_active
-                .is_some_and(|limit| observed_active >= limit);
+                .is_some_and(|limit| occupied >= limit);
         if full {
             return CapacityPressure::Full;
         }
         let high = self.config.max_active.is_some_and(|limit| {
             limit > 0
-                && observed_active.saturating_mul(100)
+                && occupied.saturating_mul(100)
                     >= limit.saturating_mul(usize::from(self.config.high_watermark_pct.min(100)))
         });
         if high {
@@ -910,6 +997,109 @@ mod tests {
         assert_eq!(
             queue.snapshot(7, false, now).pressure,
             CapacityPressure::Full
+        );
+    }
+
+    #[test]
+    fn a_fresh_interactive_request_outranks_a_queued_unattended_worker() {
+        let now = Instant::now();
+        let mut queue = queue(Some(1), 4);
+        let active = key("active");
+        queue.try_admit(active.clone(), false, interactive(), None, None, 0, now);
+        queue.finish_in_flight(&active, 1, now);
+        let watcher = key("watcher");
+        assert!(matches!(
+            queue.try_admit(
+                watcher.clone(),
+                false,
+                unattended(),
+                Some("a"),
+                None,
+                1,
+                now,
+            ),
+            AdmitDecision::Queued { .. }
+        ));
+        // The active Worker is observed gone before the unattended waiter is
+        // promoted. A fresh interactive request must take the free slot rather
+        // than wait behind the queued unattended one.
+        let user = key("user");
+        assert_eq!(
+            queue.try_admit(user, false, interactive(), Some("b"), None, 0, now),
+            AdmitDecision::Allow
+        );
+        assert_eq!(queue.in_flight_len(), 1);
+        assert_eq!(queue.queue_len(), 1, "the unattended Worker still waits");
+        assert!(matches!(
+            queue.try_admit(watcher, false, unattended(), Some("a"), None, 1, now),
+            AdmitDecision::Queued { .. }
+        ));
+    }
+
+    #[test]
+    fn a_new_interactive_request_yields_to_an_already_queued_interactive_worker() {
+        let now = Instant::now();
+        let mut queue = queue(Some(1), 4);
+        let active = key("active");
+        queue.try_admit(active.clone(), false, interactive(), None, None, 0, now);
+        queue.finish_in_flight(&active, 1, now);
+        let earlier = key("earlier");
+        queue.try_admit(
+            earlier.clone(),
+            false,
+            interactive(),
+            Some("a"),
+            None,
+            1,
+            now,
+        );
+        // The slot frees while an interactive Worker is already queued and a
+        // fresh interactive request arrives. The queued Worker keeps its turn.
+        let fresh = key("fresh");
+        assert!(matches!(
+            queue.try_admit(fresh.clone(), false, interactive(), Some("b"), None, 0, now,),
+            AdmitDecision::Queued { .. }
+        ));
+        assert_eq!(queue.queue_len(), 1);
+        assert_eq!(
+            queue.try_admit(
+                earlier.clone(),
+                false,
+                interactive(),
+                Some("a"),
+                None,
+                0,
+                now,
+            ),
+            AdmitDecision::Allow,
+            "the earlier interactive Worker claims the reservation promotion made for it"
+        );
+        queue.finish_in_flight(&earlier, 1, now);
+        queue.on_worker_stopped(&earlier, 0, now);
+        assert_eq!(queue.reserved_len(), 1);
+        assert_eq!(
+            queue.try_admit(fresh, false, interactive(), Some("b"), None, 0, now),
+            AdmitDecision::Allow
+        );
+    }
+
+    #[test]
+    fn reserved_slots_count_toward_pressure() {
+        let now = Instant::now();
+        let mut queue = queue(Some(1), 4);
+        let active = key("active");
+        let waiting = key("waiting");
+        queue.try_admit(active.clone(), false, interactive(), None, None, 0, now);
+        queue.finish_in_flight(&active, 1, now);
+        queue.try_admit(waiting, false, interactive(), Some("a"), None, 1, now);
+        queue.on_worker_stopped(&active, 0, now);
+        assert_eq!(queue.reserved_len(), 1);
+        let snapshot = queue.snapshot(0, false, now);
+        assert_eq!(snapshot.queued, 0);
+        assert_eq!(
+            snapshot.pressure,
+            CapacityPressure::Full,
+            "the reserved slot occupies the only slot even with no observed active Worker"
         );
     }
 

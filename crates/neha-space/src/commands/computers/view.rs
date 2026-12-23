@@ -187,7 +187,10 @@ pub(crate) fn viewed_computer(
             .filter(|worker| worker.is_workspace_restoring(computer.id))
             .is_some();
         computer.restoring = restoring.then_some(true);
-        let queued = phase == WorkerPhase::Queued;
+        // A channel that just came up is awake even if the Worker phase
+        // update has not caught up yet: never report `online` and `queued`
+        // at once.
+        let queued = !computer.online && phase == WorkerPhase::Queued;
         computer.queued = queued.then_some(true);
         // An older client only knows the starting flag, so a restoring
         // Computer keeps it set while the optional restoring flag tells a

@@ -494,40 +494,16 @@
     overflow-wrap: anywhere;
   }
 
-  /* A quiet sentence under a queued or queue-exhausted row: muted secondary
-     text on the stream's own ground, with no frame, fill, or shadow. Its
-     action is a plain text button inside the sentence, not a control pill. */
+  /* The shared quiet sentence sits on the stream's own ground, indented to
+     the title's text column in place of the Bot picture. Everything else
+     about its type, color, and link belongs to the shared QueueHint primitive. */
 
   .activity__queue-hint {
-    margin: 0;
     padding: 0 var(--sp-3) var(--sp-1) 40px;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    line-height: 1.5;
-    overflow-wrap: anywhere;
   }
 
   .activity__queue-hint--panel {
     padding: 0 var(--sp-2);
-  }
-
-  .activity__queue-link {
-    display: inline;
-    margin: 0;
-    padding: 0;
-    border: 0;
-    border-radius: 0;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    text-align: inherit;
-    text-decoration: underline;
-    text-underline-offset: 2px;
-    cursor: pointer;
-  }
-
-  .activity__queue-link:hover {
-    color: var(--ink-2);
   }
 
   .activity__details,
@@ -585,7 +561,6 @@
     .activity__earlier:focus-visible,
     .activity__details:focus-visible,
     .activity__view-full:focus-visible,
-    .activity__queue-link:focus-visible,
     .activity__files .file-card:focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);

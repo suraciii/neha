@@ -430,6 +430,11 @@ pub struct Supervisor {
     image_pull_shutdown: watch::Sender<bool>,
     /// The Hosted Workers this process observed active, keyed by Space and Computer.
     active_workers: Mutex<HashSet<WorkerKey>>,
+    /// Bumped whenever `active_workers` actually changes.
+    ///
+    /// A reconcile records this before it lists Docker and skips its snapshot
+    /// if a start or stop changed the set while the listing was in flight.
+    active_generation: AtomicU64,
     /// The admission queue shared by every start request.
     admission: Mutex<WorkerAdmissionQueue>,
     registration: Arc<RwLock<Option<LocalSpace>>>,
@@ -484,6 +489,7 @@ impl Supervisor {
             image_pull_tasks: Mutex::new(Vec::new()),
             image_pull_shutdown: watch::channel(false).0,
             active_workers: Mutex::new(HashSet::new()),
+            active_generation: AtomicU64::new(0),
             admission: Mutex::new(WorkerAdmissionQueue::new(admission_config)),
             registration,
             epochs: Mutex::new(HashMap::new()),
@@ -639,10 +645,14 @@ impl Supervisor {
 
     /// Ends one admitted start: records the active Worker on success and
     /// releases the in-flight slot on every exit path.
+    ///
+    /// The active set and the admission queue change under one `active ->
+    /// admission` lock order, so an observer never sees the same Worker as
+    /// both active and in flight.
     fn finish_start_attempt(&self, key: &WorkerKey, succeeded: bool) {
         let mut active = self.lock_active_workers();
-        if succeeded {
-            active.insert(key.clone());
+        if succeeded && active.insert(key.clone()) {
+            self.active_generation.fetch_add(1, Ordering::AcqRel);
         }
         let observed = active.len();
         self.lock_admission()
@@ -652,10 +662,29 @@ impl Supervisor {
     /// Forgets a stopped Worker and releases any admission state it held.
     fn worker_stopped(&self, key: &WorkerKey) {
         let mut active = self.lock_active_workers();
-        active.remove(key);
+        if active.remove(key) {
+            self.active_generation.fetch_add(1, Ordering::AcqRel);
+        }
         let observed = active.len();
         self.lock_admission()
             .on_worker_stopped(key, observed, Instant::now());
+    }
+
+    /// Drops a stale active entry for a Worker Docker reports not running.
+    ///
+    /// The inspect is authoritative for this Worker: a dead entry from a
+    /// crashed container must neither make a fresh start look like an
+    /// idempotent "already active" success nor keep holding a slot until the
+    /// next reconcile. Only an active-set change touches admission state, so a
+    /// queued Worker that was never active keeps its fair place.
+    fn forget_stale_active(&self, key: &WorkerKey) {
+        let mut active = self.lock_active_workers();
+        if active.remove(key) {
+            self.active_generation.fetch_add(1, Ordering::AcqRel);
+            let observed = active.len();
+            self.lock_admission()
+                .on_worker_stopped(key, observed, Instant::now());
+        }
     }
 
     /// Lists the Workers of this Supervisor's mode that Docker reports active.
@@ -701,7 +730,16 @@ impl Supervisor {
     /// successful listing replaces the set: a vanished container releases its
     /// slot and promotes the next queued Worker, and a newly observed active
     /// container enters the set (clearing any stale queued state for it).
+    ///
+    /// A listing is only applied when no start or stop changed the active set
+    /// while Docker was being listed; otherwise the previous set is kept so
+    /// the reconcile cannot erase a Worker that started during the listing.
+    /// Keys with an in-flight start are left to admission: the in-flight slot
+    /// already counts the Worker, so observing its running container must not
+    /// add a second slot. The locks are always taken in the `active ->
+    /// admission` order and never held across an `.await`.
     pub async fn sync_active_workers(&self) {
+        let generation_before = self.active_generation.load(Ordering::Acquire);
         let observed = match self.list_active_workers().await {
             Ok(observed) => observed,
             Err(error) => {
@@ -716,13 +754,26 @@ impl Supervisor {
         };
         let now = Instant::now();
         let mut current = self.lock_active_workers();
-        let changed: Vec<WorkerKey> = current.symmetric_difference(&observed).cloned().collect();
-        *current = observed;
-        let active = current.len();
-        if changed.is_empty() {
+        if self.active_generation.load(Ordering::Acquire) != generation_before {
+            tracing::debug!(
+                target: "neha::supervisor",
+                event = "supervisor.workers.reconcile_skipped",
+                "the active Worker set changed while Docker was listed; keeping the current set"
+            );
             return;
         }
         let mut admission = self.lock_admission();
+        let observed: HashSet<WorkerKey> = observed
+            .into_iter()
+            .filter(|key| !admission.is_in_flight(key))
+            .collect();
+        let changed: Vec<WorkerKey> = current.symmetric_difference(&observed).cloned().collect();
+        if changed.is_empty() {
+            return;
+        }
+        *current = observed;
+        self.active_generation.fetch_add(1, Ordering::AcqRel);
+        let active = current.len();
         for key in &changed {
             admission.on_worker_stopped(key, active, now);
         }
@@ -803,6 +854,7 @@ impl Supervisor {
             }
         };
         self.enforce_epoch(request.space_id, epoch)?;
+        let key = WorkerKey::new(request.space_id, request.computer);
         let mut existing = self
             .find_worker_info(request.computer, request.space_id)
             .await?;
@@ -837,6 +889,9 @@ impl Supervisor {
                         .expect("a worker that reports running exists"),
                 )?;
                 self.remove_container(&id).await?;
+                // The running Worker occupied a slot; releasing it promotes
+                // whoever waited behind it and keeps the pressure current.
+                self.worker_stopped(&key);
                 tracing::warn!(
                     target: "neha::supervisor",
                     event = "supervisor.worker.unguarded_recreated",
@@ -943,6 +998,9 @@ impl Supervisor {
         }
         if let Some(id) = replaced {
             self.remove_container(&id).await?;
+            // A stale active entry for the stopped Worker must not keep a slot
+            // after its container is replaced.
+            self.forget_stale_active(&key);
             tracing::info!(
                 target: "neha::supervisor",
                 event = "supervisor.worker.recreated",
@@ -1012,6 +1070,12 @@ impl Supervisor {
         let id = container_id(&info)?;
         let key = WorkerKey::new(space_id, computer);
         let running = info.pointer("/State/Running").and_then(Value::as_bool) == Some(true);
+        if !running {
+            // Docker's inspect is authoritative: a crashed container's stale
+            // active entry must not make this fresh start look like an
+            // idempotent "already active" success or keep holding a slot.
+            self.forget_stale_active(&key);
+        }
         let now = Instant::now();
         let queued_since = queued_since_instant(request.queued_since_ms, unix_now_ms(), now);
         // Lock the active set before admission so the observed count and the
@@ -1535,6 +1599,7 @@ impl Supervisor {
         {
             let mut active = self.lock_active_workers();
             let mut keys = HashSet::new();
+            let before = active.len();
             active.retain(|key| {
                 if key.space_id() == Some(space_id) {
                     keys.insert(key.clone());
@@ -1543,6 +1608,9 @@ impl Supervisor {
                     true
                 }
             });
+            if active.len() != before {
+                self.active_generation.fetch_add(1, Ordering::AcqRel);
+            }
             keys.extend(listed_keys);
             if !keys.is_empty() {
                 let observed = active.len();
@@ -3077,6 +3145,8 @@ mod tests {
         block_create: Mutex<Option<Arc<Gate>>>,
         block_pull: Mutex<Option<Arc<Gate>>>,
         block_image_inspect: Mutex<Option<Arc<Gate>>>,
+        block_container_list: Mutex<Option<Arc<Gate>>>,
+        block_running_inspect: Mutex<Option<Arc<Gate>>>,
     }
 
     impl Fake {
@@ -3090,6 +3160,8 @@ mod tests {
                 block_create: Mutex::new(None),
                 block_pull: Mutex::new(None),
                 block_image_inspect: Mutex::new(None),
+                block_container_list: Mutex::new(None),
+                block_running_inspect: Mutex::new(None),
             })
         }
 
@@ -3281,6 +3353,28 @@ mod tests {
                 release: Notify::new(),
             });
             *self.block_image_inspect.lock().unwrap() = Some(Arc::clone(&gate));
+            gate
+        }
+
+        /// Pauses the next container list after it captured its snapshot, so a
+        /// test can change the active set while a reconcile awaits Docker.
+        fn gate_container_list(&self) -> Arc<Gate> {
+            let gate = Arc::new(Gate {
+                reached: Notify::new(),
+                release: Notify::new(),
+            });
+            *self.block_container_list.lock().unwrap() = Some(Arc::clone(&gate));
+            gate
+        }
+
+        /// Pauses the next inspect of a running container after it captured
+        /// its answer, as when a start is still inside its egress guard.
+        fn gate_running_inspect(&self) -> Arc<Gate> {
+            let gate = Arc::new(Gate {
+                reached: Notify::new(),
+                release: Notify::new(),
+            });
+            *self.block_running_inspect.lock().unwrap() = Some(Arc::clone(&gate));
             gate
         }
 
@@ -3602,7 +3696,27 @@ mod tests {
                         gate.release.notified().await;
                     }
                 }
-                self.handle(&request)
+                let result = self.handle(&request);
+                if request.path.starts_with("/containers/json") {
+                    let gate = self.block_container_list.lock().unwrap().take();
+                    if let Some(gate) = gate {
+                        gate.reached.notify_one();
+                        gate.release.notified().await;
+                    }
+                }
+                if request.path.starts_with("/containers/")
+                    && request.path.ends_with("/json")
+                    && result.as_ref().is_ok_and(|info| {
+                        info.pointer("/State/Running").and_then(Value::as_bool) == Some(true)
+                    })
+                {
+                    let gate = self.block_running_inspect.lock().unwrap().take();
+                    if let Some(gate) = gate {
+                        gate.reached.notify_one();
+                        gate.release.notified().await;
+                    }
+                }
+                result
             })
         }
 
@@ -5266,6 +5380,99 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_reconcile_does_not_overwrite_a_worker_started_while_docker_was_listed() {
+        let fake = Fake::new();
+        fake.seed_worker(COMPUTER, true, "image-sha");
+        fake.seed_worker(OTHER, false, "image-sha");
+        let supervisor = supervisor_with_limits(Arc::clone(&fake), true, Some(2), Some(4));
+        supervisor.sync_active_workers().await;
+        assert_eq!(supervisor.observed_active(), 1);
+
+        let gate = fake.gate_container_list();
+        let syncing = {
+            let supervisor = Arc::clone(&supervisor);
+            tokio::spawn(async move { supervisor.sync_active_workers().await })
+        };
+        gate.reached.notified().await;
+        // The list snapshot only knew COMPUTER; a start completes before the
+        // Supervisor receives that snapshot.
+        assert_eq!(
+            supervisor.start_worker(OTHER, None, 0).await.unwrap(),
+            StartWorkerOutcome::Started
+        );
+        assert!(
+            supervisor
+                .lock_active_workers()
+                .contains(&WorkerKey::new(None, OTHER))
+        );
+        gate.release.notify_one();
+        syncing.await.unwrap();
+        assert!(
+            supervisor
+                .lock_active_workers()
+                .contains(&WorkerKey::new(None, OTHER)),
+            "the reconcile must not erase a Worker started during its Docker listing"
+        );
+        let snapshot = supervisor.capacity_snapshot();
+        assert_eq!(
+            (snapshot.active, snapshot.queued, snapshot.pressure),
+            (2, 0, CapacityPressure::Full)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stale_active_entry_does_not_make_a_stopped_worker_already_active() {
+        for (max_active, expected_started) in [(1, false), (2, true)] {
+            let fake = Fake::new();
+            fake.seed_worker(COMPUTER, true, "image-sha");
+            fake.seed_worker(OTHER, true, "image-sha");
+            let supervisor =
+                supervisor_with_limits(Arc::clone(&fake), true, Some(max_active), Some(4));
+            supervisor.sync_active_workers().await;
+            assert_eq!(supervisor.observed_active(), 2);
+            // COMPUTER crashes outside the Supervisor; its active entry is
+            // stale until a reconcile, but the inspect says it is not running.
+            fake.crash_worker(COMPUTER);
+            let outcome = supervisor
+                .start_worker_with_request(COMPUTER, None, 0, &StartWorkerRequest::default())
+                .await
+                .unwrap();
+            if expected_started {
+                assert_eq!(
+                    outcome,
+                    StartWorkerOutcome::Started,
+                    "max_active={max_active}: the stale entry must not over-limit the start"
+                );
+                assert_eq!(supervisor.observed_active(), 2);
+                assert!(
+                    supervisor
+                        .lock_active_workers()
+                        .contains(&WorkerKey::new(None, COMPUTER))
+                );
+            } else {
+                assert_eq!(
+                    outcome,
+                    StartWorkerOutcome::Queued {
+                        retry_after: Duration::from_secs(2),
+                        reason: "capacity_limit".to_owned(),
+                        pressure: CapacityPressure::Full,
+                    },
+                    "max_active={max_active}: a stopped Worker must ask for a slot instead of \
+                     being treated as already active"
+                );
+                assert!(
+                    fake.calls_matching("/start").is_empty(),
+                    "the over-limit start must not start a container"
+                );
+                let active = supervisor.lock_active_workers();
+                assert_eq!(active.len(), 1);
+                assert!(active.contains(&WorkerKey::new(None, OTHER)));
+                assert!(!active.contains(&WorkerKey::new(None, COMPUTER)));
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn the_reconcile_loop_ends_when_shutdown_is_requested() {
         let fake = Fake::new();
         let supervisor = supervisor(Arc::clone(&fake), true);
@@ -5316,8 +5523,8 @@ mod tests {
         let snapshot = supervisor.capacity_snapshot();
         assert_eq!(
             (snapshot.active, snapshot.queued, snapshot.pressure),
-            (0, 0, CapacityPressure::Normal),
-            "the crashed Worker released its slot and the waiter was promoted"
+            (0, 0, CapacityPressure::Full),
+            "the crashed Worker released its slot; the promoted reservation still occupies the only slot"
         );
         assert_eq!(
             supervisor.start_worker(OTHER, None, 0).await.unwrap(),
@@ -5877,6 +6084,25 @@ mod tests {
                 pull_missing: bool,
                 egress: EgressMode,
             ) -> Arc<Supervisor> {
+                self.supervisor_with_egress_limits(
+                    network,
+                    public_host,
+                    pull_missing,
+                    egress,
+                    None,
+                    None,
+                )
+            }
+
+            fn supervisor_with_egress_limits(
+                &self,
+                network: &str,
+                public_host: Option<&str>,
+                pull_missing: bool,
+                egress: EgressMode,
+                max_active: Option<usize>,
+                max_queue: Option<usize>,
+            ) -> Arc<Supervisor> {
                 Arc::new(Supervisor::new(
                     Arc::clone(&self.fake) as Arc<dyn Docker>,
                     Settings {
@@ -5895,8 +6121,8 @@ mod tests {
                         space_url: Some("http://space:7337".to_owned()),
                         public_host: public_host.map(str::to_owned),
                         resources: Resources::default(),
-                        max_active: None,
-                        max_queue: None,
+                        max_active,
+                        max_queue,
                     },
                     Arc::new(RwLock::new(None)),
                 ))
@@ -6756,6 +6982,150 @@ mod tests {
                     .contains(&json!(format!("{WORKER_EGRESS_GUARD_ENV}=1"))),
                 "the replacement asks its entry point for the guard"
             );
+        }
+
+        /// While a Worker is starting behind the egress guard, its container is
+        /// already running and its admission slot is still in flight. A
+        /// reconcile that lists the running container must not count the same
+        /// Worker as both active and in flight.
+        #[tokio::test]
+        async fn a_starting_worker_is_counted_once_across_reconcile_and_in_flight() {
+            const THIRD: &str = "01a22339-d491-72c4-96c4-aa076e308e2b";
+            let fx = StandaloneFixture::new();
+            fx.fake.seed_image(IMAGE, "sha256:current");
+            fx.fake
+                .push_container(fx.bind_worker_info(COMPUTER, None, true, "sha256:current"));
+            fx.fake
+                .push_container(fx.bind_worker_info(OTHER, None, false, "sha256:current"));
+            fx.fake
+                .push_container(fx.bind_worker_info(THIRD, None, false, "sha256:current"));
+            let sup = fx.supervisor_with_egress_limits(
+                "neha-workers",
+                None,
+                false,
+                EgressMode::Auto,
+                Some(3),
+                Some(4),
+            );
+            sup.sync_active_workers().await;
+            assert_eq!(sup.observed_active(), 1);
+
+            let inspect_gate = fx.fake.gate_running_inspect();
+            let starting = {
+                let sup = Arc::clone(&sup);
+                tokio::spawn(async move { sup.start_worker(OTHER, None, 0).await })
+            };
+            // The guard's poll sees OTHER running while the start still holds
+            // its in-flight slot.
+            inspect_gate.reached.notified().await;
+            assert_eq!(sup.lock_admission().in_flight_len(), 1);
+            sup.sync_active_workers().await;
+            let snapshot = sup.capacity_snapshot();
+            assert_eq!(
+                snapshot.active, 1,
+                "the reconcile counts the starting Worker through its in-flight slot, not the active set"
+            );
+            assert_eq!(
+                snapshot.pressure,
+                CapacityPressure::Normal,
+                "one active and one in-flight Worker of three slots is not full"
+            );
+
+            let third = {
+                let sup = Arc::clone(&sup);
+                tokio::spawn(async move { sup.start_worker(THIRD, None, 0).await })
+            };
+            for _ in 0..10_000 {
+                if sup.lock_admission().in_flight_len() == 2 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(
+                sup.lock_admission().in_flight_len(),
+                2,
+                "a third start is admitted because the starting Worker occupies one slot, not two"
+            );
+            inspect_gate.release.notify_one();
+            assert_eq!(
+                starting.await.unwrap().unwrap(),
+                StartWorkerOutcome::Started
+            );
+            assert_eq!(third.await.unwrap().unwrap(), StartWorkerOutcome::Started);
+            assert_eq!(sup.observed_active(), 3);
+        }
+
+        /// Recreating a running unguarded Worker removes its container; the
+        /// slot must be released and the queued Worker behind it promoted.
+        #[tokio::test]
+        async fn recreating_a_running_unguarded_worker_releases_its_slot() {
+            let fx = StandaloneFixture::new();
+            fx.fake.seed_image(IMAGE, "sha256:current");
+            let mut unguarded = fx.bind_worker_info(COMPUTER, None, true, "sha256:current");
+            unguarded["Config"]["Env"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|entry| entry.as_str() != Some(&format!("{WORKER_EGRESS_GUARD_ENV}=1")));
+            fx.fake.push_container(unguarded);
+            fx.fake
+                .push_container(fx.bind_worker_info(OTHER, None, false, "sha256:current"));
+            let sup = fx.supervisor_with_egress_limits(
+                "neha-workers",
+                None,
+                false,
+                EgressMode::Auto,
+                Some(1),
+                Some(4),
+            );
+            sup.sync_active_workers().await;
+            assert_eq!(sup.observed_active(), 1);
+            assert_eq!(
+                sup.start_worker_with_request(OTHER, None, 0, &StartWorkerRequest::default())
+                    .await
+                    .unwrap(),
+                StartWorkerOutcome::Queued {
+                    retry_after: Duration::from_secs(2),
+                    reason: "capacity_limit".to_owned(),
+                    pressure: CapacityPressure::Full,
+                }
+            );
+            assert_eq!(sup.capacity_snapshot().queued, 1);
+
+            sup.ensure_worker(
+                CreateWorker {
+                    computer: COMPUTER,
+                    workspace: &workspace(COMPUTER),
+                    space_id: None,
+                    public_host: None,
+                    token: TOKEN,
+                    image: None,
+                },
+                0,
+            )
+            .await
+            .unwrap();
+
+            assert!(
+                !sup.lock_active_workers()
+                    .contains(&WorkerKey::new(None, COMPUTER)),
+                "the removed running Worker no longer holds a slot"
+            );
+            let snapshot = sup.capacity_snapshot();
+            assert_eq!(snapshot.active, 0);
+            assert_eq!(snapshot.queued, 0, "the queued Worker was promoted");
+            assert_eq!(
+                snapshot.pressure,
+                CapacityPressure::Full,
+                "the promoted reservation occupies the only slot"
+            );
+            assert_eq!(
+                sup.start_worker_with_request(OTHER, None, 0, &StartWorkerRequest::default())
+                    .await
+                    .unwrap(),
+                StartWorkerOutcome::Started,
+                "the promoted Worker claims its slot"
+            );
+            assert_eq!(sup.observed_active(), 1);
         }
 
         /// The same check must not rebuild a Worker that already carries the

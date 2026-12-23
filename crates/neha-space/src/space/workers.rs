@@ -109,16 +109,26 @@ fn effective_idle_windows(
     pressure: CapacityPressure,
     computer: Id,
 ) -> (Duration, Duration) {
-    let grace = idle_grace(computer);
+    pressured_idle_windows(idle, watcher_idle, pressure, idle_grace(computer))
+}
+
+/// The pressured idle windows with an explicit grace, so the "never widen a
+/// short configured window" rule is testable without production jitter.
+fn pressured_idle_windows(
+    idle: Duration,
+    watcher_idle: Duration,
+    pressure: CapacityPressure,
+    grace: Duration,
+) -> (Duration, Duration) {
     match pressure {
         CapacityPressure::Normal => (idle, watcher_idle),
         CapacityPressure::High => (
-            idle.min(HIGH_IDLE).saturating_add(grace),
-            watcher_idle.min(Duration::ZERO).saturating_add(grace),
+            idle.min(HIGH_IDLE.saturating_add(grace)),
+            watcher_idle.min(grace),
         ),
         CapacityPressure::Full => (
-            idle.min(FULL_IDLE).saturating_add(grace),
-            watcher_idle.min(Duration::ZERO).saturating_add(grace),
+            idle.min(FULL_IDLE.saturating_add(grace)),
+            watcher_idle.min(grace),
         ),
     }
 }
@@ -127,7 +137,8 @@ fn effective_idle_windows(
 ///
 /// Normal pressure keeps the natural ten-minute hold (`None`); high releases
 /// it after a minute and full releases it immediately. Only the manager
-/// applies this when no interactive work or screen viewer protects the hold.
+/// applies this to an online, awake, hot-idle Worker it chose to reclaim in
+/// this pass, when no interactive work or screen viewer protects the hold.
 fn pressure_hold_limit(pressure: CapacityPressure) -> Option<Duration> {
     match pressure {
         CapacityPressure::Normal => None,
@@ -524,6 +535,10 @@ struct ManagerState {
     ensured: HashSet<Id>,
     /// When a queued Computer's next Supervisor `start` poll is due.
     next_queue_poll: HashMap<Id, Instant>,
+    /// The priority each queued Computer's last `start` asked for, so a
+    /// queued Worker whose demand rises (P1 to P0) can upgrade in place
+    /// without waiting out the Supervisor's retry window.
+    last_queued_priority: HashMap<Id, StartPriority>,
     /// When each queued Computer first received `202 Queued`, in Unix ms.
     queued_since: HashMap<Id, u64>,
     /// Computers whose queue reason was `cluster_capacity`, so cancelling
@@ -534,6 +549,12 @@ struct ManagerState {
     queue_pending_cleanup: HashSet<Id>,
     /// The last capacity poll attempt, for the four-second floor.
     last_pressure_poll: Option<Instant>,
+    /// The last successful capacity poll, so a pressure eviction is only
+    /// repeated after a fresh `/v1/capacity` answer confirms the pressure.
+    last_pressure_refresh: Option<Instant>,
+    /// When a pressure-driven idle stop actually succeeded. One capacity
+    /// reading supports at most one eviction; the next needs a fresh poll.
+    last_pressure_eviction: Option<Instant>,
     /// The one Computer a single pass may reclaim under high/full pressure.
     pressure_permit: Option<Id>,
 }
@@ -587,16 +608,20 @@ impl ManagerState {
         let resetting = resetting_computers(manager.server, manager.runtime);
         let computers = snapshot(manager.server);
         let pressure = manager.runtime.capacity_pressure();
-        self.pressure_permit = if !manager.config.always_on
+        // Pressure reclaims only on the reconcile deadline, and only after a
+        // real capacity poll made after the previous eviction confirmed that
+        // pressure still holds. A link change caused by stopping one Worker
+        // must never authorize stopping the next one.
+        let pressure_rechecked = self.last_pressure_eviction.is_none_or(|evicted| {
+            self.last_pressure_refresh
+                .is_some_and(|refreshed| refreshed > evicted)
+        });
+        self.pressure_permit = if trigger == PassTrigger::Interval
+            && !manager.config.always_on
             && matches!(pressure, CapacityPressure::High | CapacityPressure::Full)
+            && pressure_rechecked
         {
-            self.select_pressure_candidate(
-                manager,
-                &computers,
-                &resetting,
-                respect_error_backoff,
-                pressure,
-            )
+            self.select_pressure_candidate(manager, &computers, &resetting, pressure)
         } else {
             None
         };
@@ -645,16 +670,15 @@ impl ManagerState {
 
     /// Selects the one Computer this pressure pass may reclaim.
     ///
-    /// Only a hot-idle provisioned Worker that is not protected by active work
-    /// or a live manual hold qualifies. The most idle Computer wins and an
-    /// already in-flight or stopped/queued Computer is never chosen, so the
-    /// permit is spent only on a tick that may actually stop a Worker.
+    /// Only an online, awake, hot-idle provisioned Worker that is not
+    /// protected by active work or a live manual hold qualifies. An offline,
+    /// starting, pulling, restoring, or queued Computer is never chosen, so
+    /// the permit is spent only on a tick that may actually stop a Worker.
     fn select_pressure_candidate(
         &self,
         manager: &ManagerSpawn<'_>,
         computers: &[(Id, String)],
         resetting: &[Id],
-        respect_error_backoff: bool,
         pressure: CapacityPressure,
     ) -> Option<Id> {
         let now = Instant::now();
@@ -669,17 +693,11 @@ impl ManagerState {
                 || self.stopped.contains(&computer)
                 || !(self.provisioned.contains(&computer) || self.running.contains(&computer))
                 || self.queue_active(computer)
-                || runtime.phase(computer) == WorkerPhase::Queued
                 || runtime.is_draining(computer)
-            {
-                continue;
-            }
-            if respect_error_backoff
-                && !server.links.online(computer)
-                && self
-                    .error_backoff
-                    .get(&computer)
-                    .is_some_and(|backoff| now < backoff.retry_after)
+                || !server.links.online(computer)
+                || runtime.phase(computer) != WorkerPhase::Awake
+                || runtime.pulling(computer)
+                || runtime.is_workspace_restoring(computer)
             {
                 continue;
             }
@@ -729,6 +747,21 @@ impl ManagerState {
         respect_error_backoff: bool,
     ) -> bool {
         let now = Instant::now();
+        // A queued Worker whose live demand rose above the priority its last
+        // `start` carried (P1 to P0) upgrades in place at once: the Supervisor
+        // reorders and promotes the existing queue entry, so the new demand
+        // must not wait out the old retry window.
+        let queued_priority_upgrade = manager.runtime.phase(computer) == WorkerPhase::Queued
+            && self
+                .last_queued_priority
+                .get(&computer)
+                .is_some_and(|last| {
+                    start_priority_rank(effective_start_priority(
+                        manager.server,
+                        manager.runtime,
+                        computer,
+                    )) > start_priority_rank(*last)
+                });
         // A queued Worker poll obeys the Supervisor's retry window; an
         // unrelated link event must not ask again early. A stop or cancel
         // already moved the phase away from `queued`, so its cleanup is not
@@ -738,6 +771,8 @@ impl ManagerState {
         // be observed at once so the queue is cleared and a Pending Pod can
         // be stopped without waiting for the poll deadline.
         if manager.runtime.phase(computer) == WorkerPhase::Queued
+            && !queued_priority_upgrade
+            && !manager.runtime.is_draining(computer)
             && self
                 .next_queue_poll
                 .get(&computer)
@@ -850,6 +885,9 @@ impl ManagerState {
         tasks: &mut tokio::task::JoinSet<ManagerTask>,
         computer: Id,
     ) {
+        // A follow-up serves demand that arrived during a task; it never
+        // carries a pressure eviction permit from an earlier pass.
+        self.pressure_permit = None;
         if self.in_flight.contains(&computer) {
             // The in-flight task stays authoritative; keep the debt so its own
             // completion runs the follow-up.
@@ -927,6 +965,7 @@ impl ManagerState {
         self.pending_backoff_reset.remove(&computer);
         self.ensured.remove(&computer);
         self.next_queue_poll.remove(&computer);
+        self.last_queued_priority.remove(&computer);
         self.queued_since.remove(&computer);
         self.queued_cluster.remove(&computer);
         self.queue_pending_cleanup.remove(&computer);
@@ -971,6 +1010,11 @@ impl ManagerState {
         } else {
             self.stopped.remove(&computer);
         }
+        if outcome.pressure_evicted {
+            // A real pressure-driven stop succeeded: the next eviction waits
+            // for a fresh capacity reading after this moment.
+            self.last_pressure_eviction = Some(Instant::now());
+        }
         self.last_work_active
             .insert(computer, outcome.last_work_active);
         if let Some(attempt) = outcome.start_attempted {
@@ -1000,12 +1044,14 @@ impl ManagerState {
             QueueChange::Queued {
                 retry_after,
                 cluster,
+                priority,
             } => {
                 let now = Instant::now();
                 self.next_queue_poll.insert(
                     computer,
                     now + retry_after.saturating_add(queue_poll_jitter(computer)),
                 );
+                self.last_queued_priority.insert(computer, priority);
                 self.queued_since
                     .entry(computer)
                     .or_insert_with(unix_millis_now);
@@ -1016,12 +1062,14 @@ impl ManagerState {
             }
             QueueChange::Clear => {
                 self.next_queue_poll.remove(&computer);
+                self.last_queued_priority.remove(&computer);
                 self.queued_since.remove(&computer);
                 self.queued_cluster.remove(&computer);
                 self.queue_pending_cleanup.remove(&computer);
             }
             QueueChange::Cancelled { pending_cleanup } => {
                 self.next_queue_poll.remove(&computer);
+                self.last_queued_priority.remove(&computer);
                 self.queued_since.remove(&computer);
                 if pending_cleanup {
                     self.queue_pending_cleanup.insert(computer);
@@ -1096,6 +1144,9 @@ enum QueueChange {
     Queued {
         retry_after: Duration,
         cluster: bool,
+        /// The priority this tick asked the Supervisor for, so a later rise
+        /// in live demand can upgrade the queued entry in place.
+        priority: StartPriority,
     },
     /// The wait for a slot ended (started, failed, or was rejected).
     Clear,
@@ -1131,6 +1182,9 @@ struct ComputerTickOutcome {
     ensured: bool,
     /// The queue bookkeeping change this tick decided.
     queue: QueueChange,
+    /// Whether this tick stopped an idle Worker because this pass granted
+    /// pressure eviction. Only a successful pressure-driven stop sets it.
+    pressure_evicted: bool,
 }
 
 impl ComputerTickOutcome {
@@ -1149,6 +1203,7 @@ impl ComputerTickOutcome {
             skipped: false,
             ensured: false,
             queue: QueueChange::None,
+            pressure_evicted: false,
         }
     }
 
@@ -1168,6 +1223,7 @@ impl ComputerTickOutcome {
             skipped: true,
             ensured: false,
             queue: QueueChange::None,
+            pressure_evicted: false,
         }
     }
 }
@@ -1251,6 +1307,7 @@ fn refused_outcome(
         skipped: false,
         ensured: false,
         queue: QueueChange::Clear,
+        pressure_evicted: false,
     }
 }
 
@@ -1269,6 +1326,7 @@ async fn drain_computer_tick(
     last_work_active: Option<Instant>,
     always_on: bool,
     now: Instant,
+    queued_cluster: bool,
 ) -> ComputerTickOutcome {
     let pending = server.links.pending_actions(computer);
     let expired = runtime
@@ -1294,7 +1352,14 @@ async fn drain_computer_tick(
             gone: false,
             skipped: false,
             ensured: false,
-            queue: QueueChange::Clear,
+            // Keep the queued-cluster flag while the drain waits for pending
+            // Actions, so the Pending Pod is still cleaned up once they end.
+            queue: if queued_cluster {
+                QueueChange::None
+            } else {
+                QueueChange::Clear
+            },
+            pressure_evicted: false,
         };
     }
     // The Supervisor accepted a stop but the channel is still winding down.
@@ -1314,15 +1379,20 @@ async fn drain_computer_tick(
             skipped: false,
             ensured: false,
             queue: QueueChange::Clear,
+            pressure_evicted: false,
         };
     }
-    if !running && !server.links.online(computer) {
+    if !running && !server.links.online(computer) && !queued_cluster {
         // Nothing runs: a refused create never asked for a container, and an
         // earlier stop already put the Worker down. Without always_on a later
         // start asks admission again; with always_on the demand never goes
         // away, so the drain stays until the periodic re-check allows it
         // instead of retrying admission every second. A queued or textual Run
         // is not failed here: the next Computer tool answers the refusal.
+        //
+        // A `cluster_capacity` queue already created a Pending Pod, so it is
+        // not "nothing runs": the stop below deletes that Pod instead of
+        // orphaning it to start on its own when a node frees up.
         if !always_on && !live_run_demand(server, runtime, computer) {
             runtime.clear_draining(computer);
         }
@@ -1339,6 +1409,7 @@ async fn drain_computer_tick(
             skipped: false,
             ensured: false,
             queue: QueueChange::Clear,
+            pressure_evicted: false,
         };
     }
     match supervised(computer, "stop", runtime.stop_worker(computer)).await {
@@ -1368,6 +1439,7 @@ async fn drain_computer_tick(
                 skipped: false,
                 ensured: false,
                 queue: QueueChange::Clear,
+                pressure_evicted: false,
             }
         }
         Err(failure) => ComputerTickOutcome {
@@ -1383,6 +1455,7 @@ async fn drain_computer_tick(
             skipped: false,
             ensured: false,
             queue: QueueChange::None,
+            pressure_evicted: false,
         },
     }
 }
@@ -1418,25 +1491,42 @@ async fn poll_pressure_if_due(
         return;
     }
     let now = Instant::now();
+    let computers = snapshot(server);
+    let idle_online = computers.iter().any(|(computer, _)| {
+        server.links.online(*computer) && !active_now(server, runtime, *computer)
+    });
+    if !idle_online {
+        // No hot idle Worker can act on a pressure reading. Once nothing is
+        // queued or active either, any recorded pressure is a stale reading
+        // from a fleet this Space no longer has: reset it so it cannot shorten
+        // a future Wake's hold or block a new start. The next real `/start` or
+        // capacity poll brings the current reading back.
+        let busy = computers.iter().any(|(computer, _)| {
+            state.queue_active(*computer)
+                || runtime.phase(*computer) == WorkerPhase::Queued
+                || active_now(server, runtime, *computer)
+        });
+        if !busy && runtime.capacity_pressure() != CapacityPressure::Normal {
+            runtime.set_capacity_pressure(CapacityPressure::Normal);
+        }
+        return;
+    }
     if let Some(last) = state.last_pressure_poll
         && now < last + pressure_poll_interval(server)
     {
         return;
     }
-    let idle_online = snapshot(server).into_iter().any(|(computer, _)| {
-        server.links.online(computer) && !active_now(server, runtime, computer)
-    });
-    if !idle_online {
-        return;
-    }
     state.last_pressure_poll = Some(now);
-    if let Err(error) = runtime.poll_capacity().await {
-        tracing::debug!(
-            target: "neha::worker",
-            event = "worker.capacity.poll_failed",
-            error_message = scrub_error(&error).as_str(),
-            "a Hosted Worker capacity poll failed; keeping the previous pressure"
-        );
+    match runtime.poll_capacity().await {
+        Ok(_) => state.last_pressure_refresh = Some(Instant::now()),
+        Err(error) => {
+            tracing::debug!(
+                target: "neha::worker",
+                event = "worker.capacity.poll_failed",
+                error_message = scrub_error(&error).as_str(),
+                "a Hosted Worker capacity poll failed; keeping the previous pressure"
+            );
+        }
     }
 }
 
@@ -1502,6 +1592,7 @@ async fn run_computer_tick(
             skipped: false,
             ensured: tick.ensured && !tick.reconcile_pending,
             queue: QueueChange::None,
+            pressure_evicted: false,
         };
     }
     // The archive lifecycle owns a Computer that is archiving, archived, or
@@ -1551,9 +1642,19 @@ async fn run_computer_tick(
     // failed stop retries immediately. Capacity pressure shortens the hold
     // while no interactive work or screen viewer protects it.
     let mut ended_hold = runtime.take_expired_hold(computer, now);
+    // Capacity pressure may shorten a manual hold only on an online, awake,
+    // hot-idle Worker this pass actually chose to reclaim. A Computer that is
+    // asleep, starting, queued, pulling its image, restoring its Workspace,
+    // or serving work keeps its hold: its wake must not cancel itself before
+    // the Worker is even up.
     if ended_hold.is_none()
-        && let Some(limit) = pressure_hold_limit(pressure)
+        && pressure_evict
+        && server.links.online(computer)
         && !active_now(&server, &runtime, computer)
+        && runtime.phase(computer) == WorkerPhase::Awake
+        && !runtime.pulling(computer)
+        && !runtime.is_workspace_restoring(computer)
+        && let Some(limit) = pressure_hold_limit(pressure)
     {
         ended_hold = runtime.take_pressure_expired_hold(computer, now, limit);
     }
@@ -1573,6 +1674,7 @@ async fn run_computer_tick(
     let mut error = None;
     let mut waiting_pull = false;
     let mut queue = QueueChange::None;
+    let mut pressure_evicted = false;
     // A stop outside the manager records the reconcile mark but leaves the
     // manager's `running` and `last_start` from before it. This tick must not
     // treat the Worker as still up: a channel that has not dropped yet would
@@ -1629,6 +1731,7 @@ async fn run_computer_tick(
             skipped: false,
             ensured,
             queue: QueueChange::Cancelled { pending_cleanup },
+            pressure_evicted: false,
         };
     }
 
@@ -1646,6 +1749,7 @@ async fn run_computer_tick(
             last_work_active,
             always_on,
             now,
+            queued_cluster,
         )
         .await;
     }
@@ -1687,6 +1791,7 @@ async fn run_computer_tick(
                 skipped: false,
                 ensured: false,
                 queue: QueueChange::None,
+                pressure_evicted: false,
             };
         }
         if create_held {
@@ -1710,6 +1815,7 @@ async fn run_computer_tick(
                 skipped: false,
                 ensured: false,
                 queue: QueueChange::None,
+                pressure_evicted: false,
             };
         }
         // A refused create must not ask the Supervisor at all: the Worker
@@ -1793,6 +1899,7 @@ async fn run_computer_tick(
                 skipped: false,
                 ensured: false,
                 queue: QueueChange::None,
+                pressure_evicted: false,
             };
         }
     }
@@ -1923,17 +2030,11 @@ async fn run_computer_tick(
                 // A first start, a recovery after a failed start, or a
                 // container that died outside this manager is healed here. A
                 // Worker that is still connecting is not asked every tick.
-                if !online && runtime.phase(computer) != WorkerPhase::Queued {
-                    runtime.set_phase(computer, WorkerPhase::Starting);
-                }
-                let interactive = live_interactive_demand(&server, &runtime, computer)
-                    || held
-                    || runtime.held(computer);
-                let priority = if interactive {
-                    StartPriority::Interactive
-                } else {
-                    StartPriority::Unattended
-                };
+                // The phase is published from this tick's outcome rather than
+                // written before the Supervisor answers: a queue-full `503`
+                // must leave the Computer stably Asleep instead of flapping
+                // Starting <-> Asleep on every retry.
+                let priority = effective_start_priority(&server, &runtime, computer);
                 let fair_key = computer_owner(&server, computer).map(|owner| owner.to_string());
                 start_attempted = Some(now);
                 let mut heal = true;
@@ -1976,6 +2077,7 @@ async fn run_computer_tick(
                             queue = QueueChange::Queued {
                                 retry_after,
                                 cluster: reason.as_deref() == Some("cluster_capacity"),
+                                priority,
                             };
                             break;
                         }
@@ -1983,6 +2085,16 @@ async fn run_computer_tick(
                             runtime.record_queue_rejected(computer, &message);
                             running = false;
                             stopped = false;
+                            // A full queue is platform contention. A manual
+                            // Wake is the only thing holding this Computer:
+                            // end it cleanly so the User can retry, without a
+                            // retry loop. `always_on` or live work keeps its
+                            // demand and backs off exponentially instead.
+                            if held && !always_on && !active {
+                                runtime.clear_hold(computer);
+                            } else {
+                                error = Some(message);
+                            }
                             phase = Some(WorkerPhase::Asleep);
                             queue = QueueChange::Clear;
                             break;
@@ -2112,6 +2224,7 @@ async fn run_computer_tick(
                     archive::note_stop(&server, &runtime, computer).await;
                     if pressure_active {
                         crate::metrics::install().worker_pressure_eviction();
+                        pressure_evicted = pressure_evict;
                     }
                 }
                 Err(failure) => {
@@ -2151,6 +2264,7 @@ async fn run_computer_tick(
         skipped: false,
         ensured,
         queue,
+        pressure_evicted,
     }
 }
 
@@ -2252,6 +2366,33 @@ fn live_interactive_demand(server: &SpaceServer, runtime: &WorkerRuntime, comput
     )
 }
 
+/// The priority one Worker's live demand deserves.
+///
+/// Interactive work (a running interactive Run, a managed background process,
+/// a watched or held screen) or a live manual hold is P0; `always_on` and
+/// unattended Standing Work without interactive demand are P1. This mirrors
+/// the priority the tick sends on `start`, so a queued Worker can detect when
+/// its live demand rose above what the Supervisor last heard.
+fn effective_start_priority(
+    server: &SpaceServer,
+    runtime: &WorkerRuntime,
+    computer: Id,
+) -> StartPriority {
+    if live_interactive_demand(server, runtime, computer) || runtime.held(computer) {
+        StartPriority::Interactive
+    } else {
+        StartPriority::Unattended
+    }
+}
+
+/// Orders start priorities from least to most urgent (P1 before P0).
+fn start_priority_rank(priority: StartPriority) -> u8 {
+    match priority {
+        StartPriority::Unattended => 0,
+        StartPriority::Interactive => 1,
+    }
+}
+
 /// Whether any of `runs` is still the projected Running Run in the record.
 fn runs_running(server: &SpaceServer, runs: Vec<Id>) -> bool {
     if runs.is_empty() {
@@ -2342,6 +2483,7 @@ where
         computer,
         operation,
         result.as_ref().err().map(String::as_str),
+        true,
     );
     result
 }
@@ -2355,11 +2497,16 @@ where
 
     let span = worker_operation_span(computer, "start");
     let result = future.instrument(span.clone()).await;
+    // A full queue is an expected contention answer that the manager backs
+    // off from; warn only for real start failures so a sustained busy queue
+    // does not spam the log. The metric still counts the failed request.
+    let warn_on_failure = !matches!(&result, Err(StartError::CapacityExhausted(_)));
     record_worker_operation(
         &span,
         computer,
         "start",
         result.as_ref().err().map(StartError::message),
+        warn_on_failure,
     );
     result
 }
@@ -2386,7 +2533,7 @@ where
         Err(message) => Some(message.as_str()),
         Ok(CreateOutcome::Created | CreateOutcome::ImagePulling { .. }) => None,
     };
-    record_worker_operation(&span, computer, operation, error);
+    record_worker_operation(&span, computer, operation, error, true);
     result
 }
 
@@ -2407,20 +2554,34 @@ fn record_worker_operation(
     computer: Id,
     operation: &'static str,
     error: Option<&str>,
+    warn_on_failure: bool,
 ) {
     let failed = error.is_some();
     crate::metrics::install().worker_operation(operation, if failed { "failed" } else { "ok" });
     span.in_scope(|| {
         if let Some(error) = error {
-            tracing::warn!(
-                target: "neha::worker",
-                event = "worker.operation",
-                computer_id = %computer,
-                operation,
-                outcome = "failed",
-                error_message = scrub_error(error).as_str(),
-                "a worker operation failed"
-            );
+            let error_message = scrub_error(error);
+            if warn_on_failure {
+                tracing::warn!(
+                    target: "neha::worker",
+                    event = "worker.operation",
+                    computer_id = %computer,
+                    operation,
+                    outcome = "failed",
+                    error_message = error_message.as_str(),
+                    "a worker operation failed"
+                );
+            } else {
+                tracing::debug!(
+                    target: "neha::worker",
+                    event = "worker.operation",
+                    computer_id = %computer,
+                    operation,
+                    outcome = "failed",
+                    error_message = error_message.as_str(),
+                    "a worker operation finished"
+                );
+            }
         } else {
             tracing::debug!(
                 target: "neha::worker",

@@ -193,3 +193,176 @@ fn a_standing_prompt_remembers_the_user_who_last_wrote_it() {
     assert_eq!(state.standing_work[&work].prompt_author, Some(creator));
     assert_eq!(state.standing_work[&work].prompt, "creator reset");
 }
+
+/// Queues and starts one scheduled occurrence of a Standing Work.
+fn start_scheduled_run(
+    state: &mut ReplayState,
+    (user, bot, chat, work): (Id, Id, Id, Id),
+    run: Id,
+    scheduled_at: Timestamp,
+    seq: i64,
+) {
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            user,
+            serde_json::json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": Id::new(),
+                "message": Id::new(),
+                "settles_command": false,
+                "origin": "standing_work",
+                "standing_work": work,
+                "quiet": false,
+                "standing_scheduled_at": scheduled_at
+            }),
+            seq,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::StandingWorkFired,
+            Author::Bot(bot),
+            user,
+            serde_json::json!({
+                "work": work,
+                "scheduled_at": scheduled_at,
+                "outcome": StandingOutcome::Started { run, check: None }
+            }),
+            seq + 1,
+        ))
+        .unwrap();
+}
+
+#[test]
+fn a_hosted_queue_busy_failure_does_not_count_against_standing_work() {
+    let user = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let computer = Id::new();
+    let work = Id::new();
+    let mut state = ReplayState::default();
+    a_user(&mut state, user, 1);
+    bot_chat(&mut state, user, bot, chat, computer);
+    state
+        .apply(&acted_event(
+            EventKind::StandingWorkAdded,
+            Author::Bot(bot),
+            user,
+            serde_json::json!({
+                "work": work,
+                "bot": bot,
+                "conversation": chat,
+                "creator": user,
+                "name": "daily",
+                "trigger": {"kind": "schedule", "every_seconds": 300},
+                "prompt": "do it",
+                "time_zone": "UTC"
+            }),
+            4,
+        ))
+        .unwrap();
+
+    // An ordinary failure still counts and names the failed Run.
+    let first = Id::new();
+    start_scheduled_run(
+        &mut state,
+        (user, bot, chat, work),
+        first,
+        Timestamp::from_microseconds(300_000_000).unwrap(),
+        5,
+    );
+    state
+        .apply(&acted_event(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            user,
+            serde_json::json!({"run": first, "status": "failed", "error": "boom"}),
+            7,
+        ))
+        .unwrap();
+    assert_eq!(state.standing_work[&work].failures, 1);
+    assert_eq!(state.standing_work[&work].last_failed_run, Some(first));
+
+    // A Hosted Worker queue refusal is platform contention: it neither adds a
+    // failure nor clears the previous failed Run.
+    let busy = Id::new();
+    start_scheduled_run(
+        &mut state,
+        (user, bot, chat, work),
+        busy,
+        Timestamp::from_microseconds(600_000_000).unwrap(),
+        8,
+    );
+    state
+        .apply(&acted_event(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            user,
+            serde_json::json!({
+                "run": busy,
+                "status": "failed",
+                "error": neha::computer::HOSTED_COMPUTER_BUSY_REFUSAL
+            }),
+            10,
+        ))
+        .unwrap();
+    assert_eq!(
+        state.standing_work[&work].failures, 1,
+        "hosted queue contention counted as a Standing Work failure"
+    );
+    assert_eq!(
+        state.standing_work[&work].last_failed_run,
+        Some(first),
+        "hosted queue contention named the failed Run"
+    );
+
+    // A success still clears the failure history, and a later busy refusal
+    // leaves that cleared count alone.
+    let third = Id::new();
+    start_scheduled_run(
+        &mut state,
+        (user, bot, chat, work),
+        third,
+        Timestamp::from_microseconds(900_000_000).unwrap(),
+        11,
+    );
+    state
+        .apply(&acted_event(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            user,
+            serde_json::json!({"run": third, "status": "succeeded"}),
+            13,
+        ))
+        .unwrap();
+    assert_eq!(state.standing_work[&work].failures, 0);
+    assert_eq!(state.standing_work[&work].last_failed_run, None);
+
+    let fourth = Id::new();
+    start_scheduled_run(
+        &mut state,
+        (user, bot, chat, work),
+        fourth,
+        Timestamp::from_microseconds(1_200_000_000).unwrap(),
+        14,
+    );
+    state
+        .apply(&acted_event(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            user,
+            serde_json::json!({
+                "run": fourth,
+                "status": "failed",
+                "error": neha::computer::HOSTED_COMPUTER_BUSY_REFUSAL
+            }),
+            16,
+        ))
+        .unwrap();
+    assert_eq!(state.standing_work[&work].failures, 0);
+    assert_eq!(state.standing_work[&work].last_failed_run, None);
+}

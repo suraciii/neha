@@ -161,6 +161,34 @@ describe("ChatView stylesheet", () => {
     expect(base.get("height")).toBe("var(--h-ctl-md)");
   });
 
+  it("places the queued hint above an expanded Activity panel in the live jobline", () => {
+    // The hint spans the full row under the summary; the panel starts one row
+    // below it, so opening the details never pushes the hint to the bottom or
+    // squeezes it into the trailing Stop tracks.
+    const hint = declarationsOf(
+      ruleFor((rule) =>
+        rule.selectors.some(
+          (selector) =>
+            normalize(selector) ===
+            normalize(".chat__jobline--activity > .activity > .activity__queue-hint"),
+        ),
+      ),
+    );
+    expect(hint.get("grid-column")).toBe("1 / -1");
+    expect(hint.get("grid-row")).toBe("2");
+    const panel = declarationsOf(
+      ruleFor((rule) =>
+        rule.selectors.some(
+          (selector) =>
+            normalize(selector) ===
+            normalize(".chat__jobline--activity > .activity > .activity__panel"),
+        ),
+      ),
+    );
+    expect(panel.get("grid-column")).toBe("1 / -1");
+    expect(panel.get("grid-row")).toBe("3");
+  });
+
   it("lets the composer pill own the focus ring instead of stacking a second one", () => {
     const input = declarationsOf(
       ruleFor((rule) => rule.selectors.includes(".composer:focus-within .composer__input")),

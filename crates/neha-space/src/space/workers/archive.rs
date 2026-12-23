@@ -274,6 +274,7 @@ fn outcome(
         skipped: false,
         ensured: false,
         queue: super::QueueChange::None,
+        pressure_evicted: false,
     }
 }
 

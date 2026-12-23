@@ -1395,6 +1395,31 @@ describe("App run activity", () => {
     expect(cardText(view)).not.toContain("Waking");
   });
 
+  it("opens the Bot's Computer settings from the queue-exhausted hint without stopping the Run", async () => {
+    const QUEUE_BUSY = "the Hosted Computer is busy and could not start right now";
+    workingChat();
+    space.bot.computer = "p5";
+    space.statuses["h1"] = "working";
+    space.activeRuns["h1"] = "r1";
+    space.runs["r1"] = { status: "failed", steps: [], actions: [], error: QUEUE_BUSY };
+    const view = await openChat();
+    await waitFor(() =>
+      expect(view.container.querySelector(".activity__queue-hint--panel")).toBeTruthy(),
+    );
+    const hint = element<HTMLElement>(view, ".activity__queue-hint--panel");
+    expect(hint.dataset.queueHint).toBe("useLocal");
+    const link = hint.querySelector<HTMLButtonElement>(".queue-hint__link");
+    if (!link) throw new Error("no Local Computer switch");
+    expect(link.textContent).toBe(
+      t("chat.activity.queuedHint.useLocal.link", { computer: "Workstation" }),
+    );
+    flush(() => fireEvent.click(link));
+    await waitFor(() => expect(view.container.querySelector(".bot-panel")).toBeTruthy());
+    expect(element(view, ".bot-panel").getAttribute("data-bot-section")).toBe("computer");
+    // The hint only navigates: the failed Run was not stopped or retried.
+    expect(space.stoppedRuns).toEqual([]);
+  });
+
   it("names a plan's done count in the Chat list's Working mark", async () => {
     workingChat();
     space.chats = [space.chat, space.otherChat];

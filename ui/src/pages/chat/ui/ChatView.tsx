@@ -22,8 +22,10 @@ import type { VoiceSessionWaitKind } from "@/shared/audio";
 import { localSpacePage, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { createFoldController, viewCardSummary } from "@/shared/lib/chat";
+import { hostedWorkerState } from "@/shared/lib/computers";
 import {
   failureLooksLikeOfflineComputer,
+  failureLooksLikeQueueExhausted,
   messageFor,
   offlineFailureBelongsToComputer,
   quotaFailureOf,
@@ -488,6 +490,31 @@ export default function ChatView(props: ChatViewProps) {
     return true;
   };
   const unavailable = () => props.chat?.bot_usable === false;
+
+  // A 1:1 Chat opened from a link or a reload may not have read the Computer
+  // list yet. When its Bot's Hosted Computer queues, or a failed Run says the
+  // queue could not start it, the hint needs that list to recognize the
+  // reader's online Local Computer; read it once for this Chat and reason.
+  let queueComputerRead = "";
+  createEffect(
+    () => {
+      if (props.group || props.retiring) return null;
+      if (!props.onRefreshComputers || (props.computers?.length ?? 0) > 0) return null;
+      const queued = hostedWorkerState(props.computer, false) === "queued";
+      const exhausted =
+        !queued &&
+        [props.activity, ...(props.activities ?? [])].some(
+          (entry) => entry?.failed === true && failureLooksLikeQueueExhausted(runFailure(entry)),
+        );
+      if (!queued && !exhausted) return null;
+      return `${props.conversationId}:${queued ? "queued" : "exhausted"}`;
+    },
+    (key) => {
+      if (key === null || queueComputerRead === key) return;
+      queueComputerRead = key;
+      void Promise.resolve(props.onRefreshComputers?.()).catch(() => {});
+    },
+  );
 
   async function loadThreads(group: string) {
     const current = ++summaryGeneration;

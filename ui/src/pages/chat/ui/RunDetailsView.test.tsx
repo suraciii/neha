@@ -272,6 +272,48 @@ describe("RunDetailsView", () => {
     expect(onOpenSettingsModels).toHaveBeenCalledOnce();
   });
 
+  it("explains a queue-exhausted Run failure in Chinese without the raw sentence", async () => {
+    const QUEUE_BUSY = "the Hosted Computer is busy and could not start right now";
+    setLocale("zh-CN");
+    const onOpenSettingsModels = vi.fn();
+    const initial = trace({ run: runItem({ error: QUEUE_BUSY }) });
+    const { view } = setup(initial, undefined, undefined, onOpenSettingsModels);
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".run-details__run-error")).toBeTruthy(),
+    );
+    const error = element<HTMLElement>(view.baseElement, ".run-details__run-error");
+    expect(error.textContent).toContain("托管电脑正忙，暂时无法启动。");
+    expect(view.baseElement.textContent).not.toContain(QUEUE_BUSY);
+    // A queue failure is not a Model failure, so Models settings stay hidden.
+    expect(() => button(view.baseElement, "Open Models settings")).toThrow();
+    expect(onOpenSettingsModels).not.toHaveBeenCalled();
+  });
+
+  it("explains a queue-exhausted action failure in Chinese without the raw sentence", async () => {
+    const QUEUE_BUSY = "the Hosted Computer is busy and could not start right now";
+    setLocale("zh-CN");
+    const initial = trace({
+      steps: [
+        step({
+          actions: [
+            action({ action: "a1", status: "failed", error: QUEUE_BUSY, output: text("") }),
+          ],
+        }),
+      ],
+    });
+    const h = setup(initial);
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector('[data-action="a1"]')).toBeTruthy(),
+    );
+    const row = element<HTMLElement>(h.view.baseElement, '[data-action="a1"]');
+    fireEvent.click(element<HTMLButtonElement>(row, "button"));
+    await waitFor(() => expect(row.querySelector(".run-details__action-error")).toBeTruthy());
+    expect(row.querySelector(".run-details__action-error")?.textContent).toBe(
+      "托管电脑正忙，暂时无法启动。",
+    );
+    expect(h.view.baseElement.textContent).not.toContain(QUEUE_BUSY);
+  });
+
   it("opens at the backward tail and renders the Step and action", async () => {
     const initial = trace({
       steps: [

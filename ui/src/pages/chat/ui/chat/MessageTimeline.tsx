@@ -38,7 +38,13 @@ import {
   viewCardPlainText,
 } from "@/shared/lib/chat";
 import { isSoloOwnerGroup } from "@/shared/lib/domain";
-import { failureCodeOf, failureKey, quotaFailureKey, quotaFailureOf } from "@/shared/lib/errors";
+import {
+  failureCodeOf,
+  failureKey,
+  failureLooksLikeQueueExhausted,
+  quotaFailureKey,
+  quotaFailureOf,
+} from "@/shared/lib/errors";
 import { channelsEnabled } from "@/shared/lib/flags";
 import { dayLabel, isToday, plainPreview, timeOfDay } from "@/shared/lib/format";
 import {
@@ -174,7 +180,7 @@ type MessageTimelineProps = Pick<
   | "onOpenPlan"
   | "onOpenPlugins"
   | "onOpenModelsSettings"
-  | "onOpenComputerSettings"
+  | "onOpenBotComputerSettings"
   | "onOpenComputers"
   | "onOpenApprovalsSettings"
   | "featureFlags"
@@ -1274,7 +1280,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         computers={props.computers}
         viewerId={props.account.id}
         botOwner={bot()?.owner}
-        onOpenComputerSettings={props.onOpenComputerSettings}
+        botId={bot()?.id ?? null}
+        onOpenBotComputerSettings={props.onOpenBotComputerSettings}
         onOpenComputers={props.onOpenComputers}
         homeComputer={homeId()}
         homeComputerView={
@@ -1763,6 +1770,13 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               // kept prose stays the Message it is.
               if (activity?.failed && activity.error !== null && message.text !== activity.error) {
                 return message.text;
+              }
+              const failure =
+                activity?.failed && activity.error !== null ? activity.error : message.text;
+              // The fixed queue-exhausted sentence has its own reader-facing
+              // copy; the record keeps the English sentence for diagnosis.
+              if (failureLooksLikeQueueExhausted(failure)) {
+                return t("chat.activity.queueExhausted");
               }
               const code =
                 activity?.failed && activity.error !== null

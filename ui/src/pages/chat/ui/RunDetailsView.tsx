@@ -29,7 +29,7 @@ import type {
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { computerNameOf } from "@/shared/lib/computers";
-import { failureLooksLikeModel } from "@/shared/lib/errors";
+import { failureLooksLikeModel, failureLooksLikeQueueExhausted } from "@/shared/lib/errors";
 import { dateTimeLabel, durationLabel, escapeControls, tokenCount } from "@/shared/lib/format";
 import {
   actionSummary,
@@ -566,7 +566,13 @@ function ActionRow(props: ActionRowProps) {
               </section>
             </Show>
             <Show when={detail()?.error ?? action().error}>
-              {(error) => <p class="run-details__action-error">{error()}</p>}
+              {(error) => (
+                <p class="run-details__action-error">
+                  {failureLooksLikeQueueExhausted(error())
+                    ? t("chat.activity.queueExhausted")
+                    : error()}
+                </p>
+              )}
             </Show>
             <Show when={action().image !== undefined}>
               {(_) => (
@@ -1423,7 +1429,9 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                       <>
                         <p class="run-details__run-error" role="alert">
                           <span class="run-details__run-error-label">{t("runDetails.failed")}</span>
-                          {error()}
+                          {failureLooksLikeQueueExhausted(error())
+                            ? t("chat.activity.queueExhausted")
+                            : error()}
                         </p>
                         <Show
                           when={

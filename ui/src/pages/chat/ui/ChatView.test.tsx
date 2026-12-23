@@ -288,7 +288,7 @@ interface Overrides {
   onBotModel?: ChatViewProps["onBotModel"];
   onOpenModelsSettings?: ChatViewProps["onOpenModelsSettings"];
   computers?: ChatViewProps["computers"];
-  onOpenComputerSettings?: ChatViewProps["onOpenComputerSettings"];
+  onOpenBotComputerSettings?: ChatViewProps["onOpenBotComputerSettings"];
   onOpenComputers?: ChatViewProps["onOpenComputers"];
   chat?: Chat | null;
   group?: Group | Accessor<Group>;
@@ -309,6 +309,7 @@ interface Overrides {
   screenOpen?: boolean;
   onStop?: () => void;
   activity?: ChatViewProps["activity"];
+  activities?: ChatViewProps["activities"];
   onOpenRun?: ChatViewProps["onOpenRun"];
   onRefreshConversation?: ChatViewProps["onRefreshConversation"];
   onBot?: () => void;
@@ -370,7 +371,7 @@ function view(overrides: Overrides = {}) {
     onBotModel: overrides.onBotModel,
     onOpenModelsSettings: overrides.onOpenModelsSettings,
     computers: overrides.computers,
-    onOpenComputerSettings: overrides.onOpenComputerSettings,
+    onOpenBotComputerSettings: overrides.onOpenBotComputerSettings,
     onOpenComputers: overrides.onOpenComputers,
     commands: overrides.commands ?? commands,
     featureFlags: overrides.featureFlags,
@@ -404,6 +405,7 @@ function view(overrides: Overrides = {}) {
     stopping: overrides.stopping ?? false,
     onStop: overrides.onStop ?? (() => undefined),
     activity: overrides.activity ?? null,
+    activities: overrides.activities,
     onOpenRun: overrides.onOpenRun,
     onRefreshConversation: overrides.onRefreshConversation,
     stopped: null,
@@ -6117,11 +6119,11 @@ describe("a Page another surface asked for", () => {
 });
 
 describe("ChatView queued Hosted Computer hint", () => {
-  it("opens the Computer settings from the hint without stopping the queued Run", () => {
+  it("opens the Bot's Computer settings from the hint without stopping the queued Run", () => {
     vi.useFakeTimers();
     try {
       const onStop = vi.fn();
-      const onOpenComputerSettings = vi.fn();
+      const onOpenBotComputerSettings = vi.fn();
       const onOpenComputers = vi.fn();
       const queued: Computer = {
         ...computer,
@@ -6166,7 +6168,7 @@ describe("ChatView queued Hosted Computer hint", () => {
         computer: queued,
         bot: { ...bot, computer: "p5" },
         computers: [queued, local],
-        onOpenComputerSettings,
+        onOpenBotComputerSettings,
         onOpenComputers,
         activity,
       });
@@ -6174,16 +6176,199 @@ describe("ChatView queued Hosted Computer hint", () => {
       flush();
       const hint = screen.container.querySelector<HTMLElement>(".activity__queue-hint");
       expect(hint?.dataset.queueHint).toBe("useLocal");
-      const link = screen.container.querySelector<HTMLButtonElement>(".activity__queue-link");
+      const link = screen.container.querySelector<HTMLButtonElement>(".queue-hint__link");
       expect(link).not.toBeNull();
       flush(() => fireEvent.click(link as HTMLButtonElement));
-      expect(onOpenComputerSettings).toHaveBeenCalledTimes(1);
-      expect(onOpenComputerSettings).toHaveBeenCalledWith("p5");
+      expect(onOpenBotComputerSettings).toHaveBeenCalledTimes(1);
+      expect(onOpenBotComputerSettings).toHaveBeenCalledWith("b1");
       expect(onStop).not.toHaveBeenCalled();
       expect(onOpenComputers).not.toHaveBeenCalled();
       expect(screen.container.querySelector(".activity--working")).not.toBeNull();
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("opens the Run's Bot Computer settings from a Group queued hint", () => {
+    vi.useFakeTimers();
+    try {
+      const onOpenBotComputerSettings = vi.fn();
+      const onOpenComputers = vi.fn();
+      const queued: Computer = {
+        ...computer,
+        id: "p5",
+        name: "Default Computer",
+        kind: "hosted",
+        space: false,
+        screen: true,
+        online: false,
+        asleep: false,
+        starting: true,
+        queued: true,
+      };
+      const local: Computer = { ...computer, id: "p1", name: "Studio Laptop", online: true };
+      const activity: RunActivity = {
+        run: "r1",
+        bot: "b1",
+        step: 1,
+        actions: [
+          {
+            action: "a1",
+            step: 1,
+            tool: "shell",
+            server: null,
+            computer: "p5",
+            status: "running",
+            error: null,
+            image: null,
+            summary: "检查部署配置",
+          } as RunActivity["actions"][number],
+        ],
+        plan: [],
+        files: [],
+        error: null,
+        usage: null,
+      };
+      const screen = view({
+        group: testGroup(),
+        bots: [bot],
+        status: "working",
+        busy: true,
+        computer: queued,
+        bot: { ...bot, computer: "p5" },
+        computers: [queued, local],
+        activities: [activity],
+        onOpenBotComputerSettings,
+        onOpenComputers,
+      });
+      vi.advanceTimersByTime(5000);
+      flush();
+      const hint = screen.container.querySelector<HTMLElement>(".activity__queue-hint");
+      expect(hint?.dataset.queueHint).toBe("useLocal");
+      const link = screen.container.querySelector<HTMLButtonElement>(".queue-hint__link");
+      expect(link).not.toBeNull();
+      flush(() => fireEvent.click(link as HTMLButtonElement));
+      expect(onOpenBotComputerSettings).toHaveBeenCalledTimes(1);
+      expect(onOpenBotComputerSettings).toHaveBeenCalledWith("b1");
+      expect(onOpenComputers).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("ChatView computer list for a queued Hosted Computer", () => {
+  const QUEUE_BUSY = "the Hosted Computer is busy and could not start right now";
+  const queuedComputer: Computer = {
+    ...computer,
+    id: "p5",
+    name: "Default Computer",
+    kind: "hosted",
+    space: false,
+    screen: true,
+    online: false,
+    asleep: false,
+    starting: true,
+    queued: true,
+  };
+  const queuedActivity: RunActivity = {
+    run: "r1",
+    bot: "b1",
+    step: 1,
+    actions: [
+      {
+        action: "a1",
+        step: 1,
+        tool: "shell",
+        server: null,
+        computer: "p5",
+        status: "running",
+        error: null,
+        image: null,
+        summary: "检查部署配置",
+      } as RunActivity["actions"][number],
+    ],
+    plan: [],
+    files: [],
+    error: null,
+    usage: null,
+  };
+
+  it("reads the Computer list once when a queued Hosted Computer opens with no list", () => {
+    const onRefreshComputers = vi.fn(async () => {});
+    view({
+      computers: [],
+      computer: queuedComputer,
+      bot: { ...bot, computer: "p5" },
+      status: "working",
+      busy: true,
+      activity: queuedActivity,
+      onRefreshComputers,
+    });
+    flush();
+    expect(onRefreshComputers).toHaveBeenCalledTimes(1);
+    // A later render with the same state asks for nothing more.
+    flush();
+    expect(onRefreshComputers).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads the Computer list once when the failed Run says the queue was full", () => {
+    const onRefreshComputers = vi.fn(async () => {});
+    view({
+      computers: [],
+      computer: null,
+      status: "failed",
+      activity: {
+        run: "r1",
+        bot: "b1",
+        step: 0,
+        actions: [],
+        plan: [],
+        files: [],
+        error: QUEUE_BUSY,
+        failed: true,
+        usage: null,
+      },
+      onRefreshComputers,
+    });
+    flush();
+    expect(onRefreshComputers).toHaveBeenCalledTimes(1);
+    flush();
+    expect(onRefreshComputers).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not read the Computer list when it is already loaded or the failure is not the queue", () => {
+    const onRefreshComputers = vi.fn(async () => {});
+    view({
+      computers: [queuedComputer, computer],
+      computer: queuedComputer,
+      bot: { ...bot, computer: "p5" },
+      status: "working",
+      busy: true,
+      activity: queuedActivity,
+      onRefreshComputers,
+    });
+    flush();
+    expect(onRefreshComputers).not.toHaveBeenCalled();
+
+    view({
+      computers: [],
+      computer: null,
+      status: "failed",
+      activity: {
+        run: "r2",
+        bot: "b1",
+        step: 0,
+        actions: [],
+        plan: [],
+        files: [],
+        error: "the shell exited with code 1",
+        failed: true,
+        usage: null,
+      },
+      onRefreshComputers,
+    });
+    flush();
+    expect(onRefreshComputers).not.toHaveBeenCalled();
   });
 });

@@ -12,7 +12,7 @@ use axum::Router;
 use axum::response::IntoResponse as _;
 use axum::routing::{get, post};
 use neha::id::Id;
-use neha_supervisor_client::CapacityPressure;
+use neha_supervisor_client::{CapacityPressure, StartPriority};
 use serde_json::json;
 
 use super::test_support::{
@@ -22,8 +22,8 @@ use crate::workers::{DemandKind, START_RETRY_BACKOFF, WorkerPhase};
 use neha_record::state::RunStatus;
 
 use super::{
-    ManagerSpawn, ManagerState, ManagerTask, PassTrigger, is_worker_idle, live_interactive_demand,
-    poll_pressure_if_due,
+    ManagerSpawn, ManagerState, ManagerTask, PassTrigger, effective_start_priority, is_worker_idle,
+    live_interactive_demand, poll_pressure_if_due, pressured_idle_windows,
 };
 
 /// A projected Run with the fields the manager's demand check reads.
@@ -4718,7 +4718,12 @@ async fn a_queued_worker_renews_with_start_only_and_records_awake_at_started() {
     ));
     assert_eq!(starts.load(Ordering::SeqCst), 1);
 
-    tokio::time::sleep(Duration::from_millis(35)).await;
+    // The Supervisor retry window elapses (advanced directly so the test
+    // never waits on wall-clock time) and the queued Worker renews with
+    // `start` only, never another ensure.
+    state
+        .next_queue_poll
+        .insert(computer, Instant::now() - Duration::from_millis(1));
     run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
     assert_eq!(
         creates.load(Ordering::SeqCst),
@@ -4743,15 +4748,17 @@ async fn a_queued_worker_renews_with_start_only_and_records_awake_at_started() {
     assert_eq!(bodies[1]["fair_key"], json!(owner.to_string()));
 }
 
-/// A full queue records the queue refusal and clears the queue state; it is
-/// not a start failure or an error backoff, and the next demand retries the
-/// start at once without re-creating the Worker.
+/// A full queue records the queue refusal and ends a manual Wake cleanly: the
+/// hold is cleared, no start is retried on the next tick, and a new explicit
+/// Wake retries at once.
 #[tokio::test]
 async fn capacity_exhausted_records_queue_rejected_and_retries_start() {
     let creates = Arc::new(AtomicUsize::new(0));
     let starts = Arc::new(AtomicUsize::new(0));
+    let stops = Arc::new(AtomicUsize::new(0));
     let create_counter = Arc::clone(&creates);
     let start_counter = Arc::clone(&starts);
+    let stop_counter = Arc::clone(&stops);
     let app = Router::new()
         .route(
             "/v1/workers",
@@ -4789,7 +4796,13 @@ async fn capacity_exhausted_records_queue_rejected_and_retries_start() {
         )
         .route(
             "/v1/workers/{computer}/stop",
-            post(|| async { axum::http::StatusCode::NO_CONTENT }),
+            post(move || {
+                let stops = Arc::clone(&stop_counter);
+                async move {
+                    stops.fetch_add(1, Ordering::SeqCst);
+                    axum::http::StatusCode::NO_CONTENT
+                }
+            }),
         );
     let (supervisor, _task) = serve_supervisor(app).await;
     let (_directory, server, runtime, config, computer) = manager_space(supervisor).await;
@@ -4812,6 +4825,12 @@ async fn capacity_exhausted_records_queue_rejected_and_retries_start() {
     assert!(state.next_queue_poll.is_empty());
     assert!(state.queued_since.is_empty());
     assert_eq!(runtime.start_failure(computer), None);
+    assert_eq!(
+        runtime.hold_started(computer),
+        None,
+        "a full queue ends the manual Wake instead of retrying every tick"
+    );
+    assert!(!runtime.held(computer));
     let (message, generation) = runtime
         .queue_rejected(computer)
         .expect("a full queue is recorded for waiting binds");
@@ -4821,14 +4840,138 @@ async fn capacity_exhausted_records_queue_rejected_and_retries_start() {
         Some(generation)
     );
 
-    // New demand retries `start` directly: the Worker was already ensured.
+    // The next no-demand tick never repeats `start`: the failed Wake ended
+    // and the ensured-but-unstarted Worker is stopped instead.
     run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
-    assert_eq!(creates.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        starts.load(Ordering::SeqCst),
+        1,
+        "a cleared manual Wake retried the full queue"
+    );
+    assert_eq!(stops.load(Ordering::SeqCst), 1);
+    assert_eq!(runtime.phase(computer), WorkerPhase::Asleep);
+    assert!(
+        runtime.queue_rejected(computer).is_some(),
+        "the busy refusal stays until a new attempt supersedes it"
+    );
+
+    // An explicit Wake retries at once and clears the refusal.
+    runtime.wake(computer).await.unwrap();
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
     assert_eq!(starts.load(Ordering::SeqCst), 2);
     assert_eq!(runtime.phase(computer), WorkerPhase::Starting);
     assert!(state.running.contains(&computer));
     assert!(state.error_backoff.is_empty());
     assert_eq!(runtime.queue_rejected(computer), None);
+    assert!(runtime.held(computer));
+}
+
+/// `always_on` keeps asking after a full queue, so it backs off exponentially
+/// without flipping the phase or logging a start warning on every tick.
+#[tokio::test]
+async fn always_on_capacity_exhausted_backs_off_without_phase_flicker() {
+    let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let starts = Arc::new(AtomicUsize::new(0));
+    let fail_start = Arc::clone(&fail);
+    let start_counter = Arc::clone(&starts);
+    let app = Router::new()
+        .route(
+            "/v1/workers",
+            post(|| async {
+                (
+                    axum::http::StatusCode::CREATED,
+                    Json(json!({"container": "fake-worker"})),
+                )
+            }),
+        )
+        .route(
+            "/v1/workers/{computer}/start",
+            post(move || {
+                let fail = Arc::clone(&fail_start);
+                let starts = Arc::clone(&start_counter);
+                async move {
+                    starts.fetch_add(1, Ordering::SeqCst);
+                    if fail.load(Ordering::SeqCst) {
+                        (
+                            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                            Json(json!({
+                                "code": "capacity_exhausted",
+                                "error": "hosted compute queue is full",
+                            })),
+                        )
+                            .into_response()
+                    } else {
+                        axum::http::StatusCode::NO_CONTENT.into_response()
+                    }
+                }
+            }),
+        )
+        .route(
+            "/v1/workers/{computer}/stop",
+            post(|| async { axum::http::StatusCode::NO_CONTENT }),
+        );
+    let (supervisor, _task) = serve_supervisor(app).await;
+    let (_directory, server, runtime, mut config, computer) = manager_space(supervisor).await;
+    config.always_on = true;
+    // Keep the first backoff longer than the test so the suppressed tick is
+    // deterministic without sleeping.
+    let config = config.with_reconcile_interval(Duration::from_secs(60));
+    let manager = ManagerSpawn {
+        server: &server,
+        runtime: &runtime,
+        config: &config,
+    };
+    let mut state = ManagerState::default();
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut link_changes = server.links.changes();
+
+    run_manager_pass(&mut state, &manager, &mut tasks, PassTrigger::Interval).await;
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+    assert_eq!(runtime.phase(computer), WorkerPhase::Asleep);
+    assert!(state.error_backoff.contains_key(&computer));
+    assert!(runtime.queue_rejected(computer).is_some());
+    let backoff = state.error_backoff[&computer];
+    assert_eq!(backoff.consecutive, 1);
+    while link_changes.try_recv().is_ok() {}
+
+    // The backoff suppresses the next interval tick entirely.
+    run_manager_pass(&mut state, &manager, &mut tasks, PassTrigger::Interval).await;
+    assert_eq!(
+        starts.load(Ordering::SeqCst),
+        1,
+        "a backed-off always_on Worker hammered the full queue"
+    );
+    assert_eq!(runtime.phase(computer), WorkerPhase::Asleep);
+    assert!(
+        link_changes.try_recv().is_err(),
+        "the backed-off tick broadcast a phase change"
+    );
+
+    // Once the backoff elapses the next tick retries and backs off longer,
+    // still without a phase transition.
+    state
+        .error_backoff
+        .get_mut(&computer)
+        .expect("the backoff entry")
+        .retry_after = Instant::now() - Duration::from_millis(1);
+    run_manager_pass(&mut state, &manager, &mut tasks, PassTrigger::Interval).await;
+    assert_eq!(starts.load(Ordering::SeqCst), 2);
+    assert_eq!(runtime.phase(computer), WorkerPhase::Asleep);
+    assert_eq!(state.error_backoff[&computer].consecutive, 2);
+    assert!(
+        link_changes.try_recv().is_err(),
+        "a retried 503 broadcast Starting <-> Asleep"
+    );
+
+    // Explicit demand clears the backoff and the next attempt succeeds.
+    fail.store(false, Ordering::SeqCst);
+    state.clear_error_backoff_for(computer);
+    run_manager_pass(&mut state, &manager, &mut tasks, PassTrigger::Interval).await;
+    assert_eq!(starts.load(Ordering::SeqCst), 3);
+    assert_eq!(runtime.phase(computer), WorkerPhase::Starting);
+    assert!(state.running.contains(&computer));
+    assert_eq!(runtime.queue_rejected(computer), None);
+    assert!(state.error_backoff.is_empty());
 }
 
 /// A cancelled queued Worker clears its polling state and stops the Pending
@@ -5049,26 +5192,45 @@ async fn a_failed_queue_cleanup_stop_is_recorded_and_retried_once() {
 }
 
 /// Capacity pressure reclaims at most one hot-idle Worker per pass, choosing
-/// the Computer idle the longest.
+/// the Computer idle the longest, and only a fresh capacity poll authorizes
+/// the next eviction.
 #[tokio::test]
 async fn pressure_reclaims_only_the_most_idle_worker_per_pass() {
     let stops = Arc::new(Mutex::new(Vec::<Id>::new()));
     let stop_log = Arc::clone(&stops);
-    let app = Router::new().route(
-        "/v1/workers/{computer}/stop",
-        post(
-            move |axum::extract::Path(computer): axum::extract::Path<String>| {
-                let stops = Arc::clone(&stop_log);
+    let polls = Arc::new(AtomicUsize::new(0));
+    let poll_counter = Arc::clone(&polls);
+    let app = Router::new()
+        .route(
+            "/v1/workers/{computer}/stop",
+            post(
+                move |axum::extract::Path(computer): axum::extract::Path<String>| {
+                    let stops = Arc::clone(&stop_log);
+                    async move {
+                        stops
+                            .lock()
+                            .unwrap()
+                            .push(computer.parse::<Id>().expect("a Computer id"));
+                        axum::http::StatusCode::NO_CONTENT
+                    }
+                },
+            ),
+        )
+        .route(
+            "/v1/capacity",
+            get(move || {
+                let polls = Arc::clone(&poll_counter);
                 async move {
-                    stops
-                        .lock()
-                        .unwrap()
-                        .push(computer.parse::<Id>().expect("a Computer id"));
-                    axum::http::StatusCode::NO_CONTENT
+                    polls.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({
+                        "active": 2,
+                        "limit": 2,
+                        "queued": 1,
+                        "pressure": "full",
+                    }))
                 }
-            },
-        ),
-    );
+            }),
+        );
     let (supervisor, _task) = serve_supervisor(app).await;
     let (_directory, server, runtime, config, first) = manager_space(supervisor).await;
     let second = add_hosted_computer(&server);
@@ -5087,6 +5249,13 @@ async fn pressure_reclaims_only_the_most_idle_worker_per_pass() {
         state
             .last_work_active
             .insert(computer, Some(now - Duration::from_secs(idle_secs)));
+        let (frames, _outgoing) = tokio::sync::mpsc::channel(1);
+        let _link = server.links.connect(
+            computer,
+            frames,
+            crate::computer_link::AccessCapabilities::SUPPORTED,
+        );
+        runtime.set_phase(computer, WorkerPhase::Awake);
     }
     let mut tasks = tokio::task::JoinSet::new();
 
@@ -5097,6 +5266,16 @@ async fn pressure_reclaims_only_the_most_idle_worker_per_pass() {
     assert!(state.running.contains(&second));
     assert!(!state.stopped.contains(&second));
 
+    // The same capacity reading cannot reclaim a second Worker: without a
+    // fresh poll the next interval pass has no permit.
+    run_manager_pass(&mut state, &manager, &mut tasks, PassTrigger::Interval).await;
+    assert_eq!(*stops.lock().unwrap(), vec![first]);
+    assert!(state.running.contains(&second));
+
+    // A new capacity poll that still reads full authorizes one more eviction.
+    poll_pressure_if_due(&server, &runtime, &config, &mut state).await;
+    assert_eq!(polls.load(Ordering::SeqCst), 1);
+    assert_eq!(runtime.capacity_pressure(), CapacityPressure::Full);
     run_manager_pass(&mut state, &manager, &mut tasks, PassTrigger::Interval).await;
     assert_eq!(*stops.lock().unwrap(), vec![first, second]);
     assert!(!state.running.contains(&second));
@@ -5155,6 +5334,30 @@ async fn pressure_never_reclaims_active_work_or_a_watched_screen() {
     );
 
     let idle_computer = add_hosted_computer(&server);
+    let (frames, _out_run) = tokio::sync::mpsc::channel(1);
+    let _link_run = server.links.connect(
+        run_computer,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    let (frames, _out_process) = tokio::sync::mpsc::channel(1);
+    let _link_process = server.links.connect(
+        process_computer,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    let (frames, _out_screen) = tokio::sync::mpsc::channel(1);
+    let _link_screen = server.links.connect(
+        screen_computer,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    let (frames, _out_idle) = tokio::sync::mpsc::channel(1);
+    let _link_idle = server.links.connect(
+        idle_computer,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
     let manager = ManagerSpawn {
         server: &server,
         runtime: &runtime,
@@ -5174,6 +5377,7 @@ async fn pressure_never_reclaims_active_work_or_a_watched_screen() {
             .last_work_active
             .insert(computer, Some(now - Duration::from_secs(idle_secs)));
         state.last_start.insert(computer, Instant::now());
+        runtime.set_phase(computer, WorkerPhase::Awake);
     }
     let mut tasks = tokio::task::JoinSet::new();
 
@@ -5270,6 +5474,7 @@ async fn high_pressure_keeps_a_fresh_wake_hold_and_releases_an_old_one() {
     let mut state = ManagerState::default();
     state.provisioned.insert(computer);
     state.running.insert(computer);
+    runtime.set_phase(computer, WorkerPhase::Awake);
     let mut tasks = tokio::task::JoinSet::new();
 
     runtime.set_capacity_pressure(CapacityPressure::High);
@@ -5313,6 +5518,13 @@ async fn full_pressure_releases_a_wake_hold_immediately() {
     let (supervisor, _task) = serve_supervisor(app).await;
     let (_directory, server, runtime, config, computer) = manager_space(supervisor).await;
     let config = config.with_idle(Duration::from_secs(3600), Duration::from_secs(60));
+    let (frames, _outgoing) = tokio::sync::mpsc::channel(1);
+    let _link = server.links.connect(
+        computer,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    runtime.set_phase(computer, WorkerPhase::Awake);
     runtime.set_capacity_pressure(CapacityPressure::Full);
     let manager = ManagerSpawn {
         server: &server,
@@ -5331,6 +5543,117 @@ async fn full_pressure_releases_a_wake_hold_immediately() {
     assert_eq!(runtime.hold_started(computer), None);
     assert!(!state.running.contains(&computer));
     assert_eq!(runtime.phase(computer), WorkerPhase::Asleep);
+}
+
+/// Only a chosen online idle Worker can have its manual hold shortened by
+/// pressure: an offline, starting, queued, or image-pulling Computer keeps
+/// its wake.
+#[tokio::test]
+async fn pressure_shortens_a_hold_only_on_the_chosen_online_idle_worker() {
+    let stops = Arc::new(Mutex::new(Vec::<Id>::new()));
+    let stop_log = Arc::clone(&stops);
+    let app = Router::new()
+        .route(
+            "/v1/workers",
+            post(|| async {
+                (
+                    axum::http::StatusCode::CREATED,
+                    Json(json!({"container": "fake-worker"})),
+                )
+            }),
+        )
+        .route(
+            "/v1/workers/{computer}/start",
+            post(|| async { axum::http::StatusCode::NO_CONTENT }),
+        )
+        .route(
+            "/v1/workers/{computer}/stop",
+            post(
+                move |axum::extract::Path(computer): axum::extract::Path<String>| {
+                    let stops = Arc::clone(&stop_log);
+                    async move {
+                        stops
+                            .lock()
+                            .unwrap()
+                            .push(computer.parse::<Id>().expect("a Computer id"));
+                        axum::http::StatusCode::NO_CONTENT
+                    }
+                },
+            ),
+        );
+    let (supervisor, _task) = serve_supervisor(app).await;
+    let (_directory, server, runtime, config, offline) = manager_space(supervisor).await;
+    let config = config.with_idle(Duration::from_secs(3600), Duration::from_secs(60));
+    let starting = add_hosted_computer(&server);
+    let queued = add_hosted_computer(&server);
+    let pulling = add_hosted_computer(&server);
+    let awake = add_hosted_computer(&server);
+    let (frames, _out_starting) = tokio::sync::mpsc::channel(1);
+    let _link_starting = server.links.connect(
+        starting,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    let (frames, _out_queued) = tokio::sync::mpsc::channel(1);
+    let _link_queued = server.links.connect(
+        queued,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    let (frames, _out_pulling) = tokio::sync::mpsc::channel(1);
+    let _link_pulling = server.links.connect(
+        pulling,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    let (frames, _out_awake) = tokio::sync::mpsc::channel(1);
+    let _link_awake = server.links.connect(
+        awake,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    runtime.set_capacity_pressure(CapacityPressure::Full);
+    runtime.set_phase(starting, WorkerPhase::Starting);
+    runtime.set_phase(queued, WorkerPhase::Queued);
+    runtime.set_phase(pulling, WorkerPhase::Awake);
+    runtime.set_pulling_for_test(pulling, true);
+    runtime.set_phase(awake, WorkerPhase::Awake);
+    let manager = ManagerSpawn {
+        server: &server,
+        runtime: &runtime,
+        config: &config,
+    };
+    let mut state = ManagerState::default();
+    let now = Instant::now();
+    // The offline Computer is the longest idle, so the old "choose the most
+    // idle Computer" rule would have spent the permit on it first.
+    for (computer, idle_secs) in [
+        (offline, 4_000),
+        (starting, 3_000),
+        (queued, 2_000),
+        (pulling, 1_000),
+        (awake, 300),
+    ] {
+        state.provisioned.insert(computer);
+        state.running.insert(computer);
+        state
+            .last_work_active
+            .insert(computer, Some(now - Duration::from_secs(idle_secs)));
+        state.last_start.insert(computer, Instant::now());
+        let started = Instant::now();
+        runtime.set_hold_for_test(computer, started, started + Duration::from_secs(600));
+    }
+    let mut tasks = tokio::task::JoinSet::new();
+
+    run_manager_pass(&mut state, &manager, &mut tasks, PassTrigger::Interval).await;
+    assert_eq!(*stops.lock().unwrap(), vec![awake]);
+    assert_eq!(runtime.hold_started(awake), None);
+    for kept in [offline, starting, queued, pulling] {
+        assert!(
+            runtime.hold_started(kept).is_some(),
+            "pressure shortened the hold of a non-hot-idle Computer {kept}"
+        );
+    }
 }
 
 /// The capacity poll reads only while this Space has an idle online Hosted
@@ -5476,4 +5799,617 @@ async fn an_always_on_start_uses_unattended_priority() {
     assert_eq!(bodies[0]["fair_key"], json!(owner.to_string()));
     assert_eq!(runtime.phase(computer), WorkerPhase::Starting);
     assert!(state.running.contains(&computer));
+}
+
+/// Stopping one idle Worker under full pressure must not cascade to the rest:
+/// a link-change event pass never evicts, and only a fresh capacity poll made
+/// after the previous eviction authorizes the next one.
+#[tokio::test]
+async fn pressure_eviction_never_cascades_on_link_changes() {
+    let stops = Arc::new(Mutex::new(Vec::<Id>::new()));
+    let stop_log = Arc::clone(&stops);
+    let app = Router::new()
+        .route(
+            "/v1/workers/{computer}/stop",
+            post(
+                move |axum::extract::Path(computer): axum::extract::Path<String>| {
+                    let stops = Arc::clone(&stop_log);
+                    async move {
+                        stops
+                            .lock()
+                            .unwrap()
+                            .push(computer.parse::<Id>().expect("a Computer id"));
+                        axum::http::StatusCode::NO_CONTENT
+                    }
+                },
+            ),
+        )
+        .route(
+            "/v1/capacity",
+            get(|| async {
+                Json(json!({
+                    "active": 5,
+                    "limit": 5,
+                    "queued": 1,
+                    "pressure": "full",
+                }))
+            }),
+        );
+    let (supervisor, _task) = serve_supervisor(app).await;
+    let (_directory, server, runtime, config, first) = manager_space(supervisor).await;
+    let config = config.with_idle(Duration::from_secs(3600), Duration::from_secs(60));
+    runtime.set_capacity_pressure(CapacityPressure::Full);
+    let mut computers = vec![first];
+    for _ in 0..4 {
+        computers.push(add_hosted_computer(&server));
+    }
+    let manager = ManagerSpawn {
+        server: &server,
+        runtime: &runtime,
+        config: &config,
+    };
+    let mut state = ManagerState::default();
+    let now = Instant::now();
+    let mut _links = Vec::new();
+    for (index, computer) in computers.iter().enumerate() {
+        state.provisioned.insert(*computer);
+        state.running.insert(*computer);
+        state.last_work_active.insert(
+            *computer,
+            Some(now - Duration::from_secs(1_200 - index as u64 * 100)),
+        );
+        let (frames, outgoing) = tokio::sync::mpsc::channel(1);
+        let link = server.links.connect(
+            *computer,
+            frames,
+            crate::computer_link::AccessCapabilities::SUPPORTED,
+        );
+        _links.push((link, outgoing));
+        runtime.set_phase(*computer, WorkerPhase::Awake);
+    }
+    let mut tasks = tokio::task::JoinSet::new();
+
+    // A demand or link-change event pass never carries a pressure permit,
+    // even before any eviction has happened.
+    run_manager_pass(&mut state, &manager, &mut tasks, PassTrigger::Event).await;
+    assert!(
+        stops.lock().unwrap().is_empty(),
+        "an event pass reclaimed a Worker under pressure"
+    );
+
+    run_manager_pass(&mut state, &manager, &mut tasks, PassTrigger::Interval).await;
+    assert_eq!(*stops.lock().unwrap(), vec![computers[0]]);
+
+    // The stop's own link change triggers an event pass; it must not stop a
+    // second Worker.
+    run_manager_pass(&mut state, &manager, &mut tasks, PassTrigger::Event).await;
+    assert_eq!(*stops.lock().unwrap(), vec![computers[0]]);
+
+    // A second reconcile pass without a fresh capacity poll also waits.
+    run_manager_pass(&mut state, &manager, &mut tasks, PassTrigger::Interval).await;
+    assert_eq!(*stops.lock().unwrap(), vec![computers[0]]);
+
+    // A fresh poll still reading full allows the next single eviction.
+    poll_pressure_if_due(&server, &runtime, &config, &mut state).await;
+    assert_eq!(runtime.capacity_pressure(), CapacityPressure::Full);
+    run_manager_pass(&mut state, &manager, &mut tasks, PassTrigger::Interval).await;
+    assert_eq!(*stops.lock().unwrap(), vec![computers[0], computers[1]]);
+    for kept in &computers[2..] {
+        assert!(state.running.contains(kept));
+    }
+}
+
+/// A manual Wake under full pressure stays queued across many polls instead of
+/// cancelling itself when `FULL_WAKE_HOLD` is zero, then starts once a slot
+/// opens.
+#[tokio::test]
+async fn a_manual_wake_under_full_pressure_stays_queued_until_a_slot_opens() {
+    let creates = Arc::new(AtomicUsize::new(0));
+    let starts = Arc::new(AtomicUsize::new(0));
+    let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let create_counter = Arc::clone(&creates);
+    let start_counter = Arc::clone(&starts);
+    let released_start = Arc::clone(&released);
+    let app = Router::new()
+        .route(
+            "/v1/workers",
+            post(move |Json(_body): Json<serde_json::Value>| {
+                let creates = Arc::clone(&create_counter);
+                async move {
+                    creates.fetch_add(1, Ordering::SeqCst);
+                    (
+                        axum::http::StatusCode::CREATED,
+                        Json(json!({"container": "fake-worker"})),
+                    )
+                        .into_response()
+                }
+            }),
+        )
+        .route(
+            "/v1/workers/{computer}/start",
+            post(move || {
+                let starts = Arc::clone(&start_counter);
+                let released = Arc::clone(&released_start);
+                async move {
+                    starts.fetch_add(1, Ordering::SeqCst);
+                    if released.load(Ordering::SeqCst) {
+                        started_reply(None)
+                    } else {
+                        queued_reply(100, "full", "capacity_limit")
+                    }
+                }
+            }),
+        )
+        .route(
+            "/v1/workers/{computer}/stop",
+            post(|| async { axum::http::StatusCode::NO_CONTENT }),
+        );
+    let (supervisor, _task) = serve_supervisor(app).await;
+    let (_directory, server, runtime, config, computer) = manager_space(supervisor).await;
+    let manager = ManagerSpawn {
+        server: &server,
+        runtime: &runtime,
+        config: &config,
+    };
+    let mut state = ManagerState::default();
+    let mut tasks = tokio::task::JoinSet::new();
+
+    runtime.wake(computer).await.unwrap();
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+    assert_eq!(creates.load(Ordering::SeqCst), 1);
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+    assert_eq!(runtime.phase(computer), WorkerPhase::Queued);
+    assert_eq!(runtime.capacity_pressure(), CapacityPressure::Full);
+    let hold_started = runtime
+        .hold_started(computer)
+        .expect("the manual Wake's hold is still live");
+    assert!(state.next_queue_poll.contains_key(&computer));
+
+    // Several scheduled polls under full pressure keep the queue and the hold.
+    for round in 0..3 {
+        state
+            .next_queue_poll
+            .insert(computer, Instant::now() - Duration::from_millis(1));
+        run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+        assert_eq!(
+            runtime.phase(computer),
+            WorkerPhase::Queued,
+            "poll {round} cancelled the queued manual Wake"
+        );
+        assert_eq!(
+            runtime.hold_started(computer),
+            Some(hold_started),
+            "poll {round} deleted the manual hold before the Worker was online"
+        );
+        assert_eq!(starts.load(Ordering::SeqCst), 2 + round);
+        assert_eq!(creates.load(Ordering::SeqCst), 1);
+    }
+
+    // The slot opens: the queued Worker starts with the same hold intact.
+    released.store(true, Ordering::SeqCst);
+    state
+        .next_queue_poll
+        .insert(computer, Instant::now() - Duration::from_millis(1));
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+    assert_eq!(starts.load(Ordering::SeqCst), 5);
+    assert_eq!(creates.load(Ordering::SeqCst), 1);
+    assert_eq!(runtime.phase(computer), WorkerPhase::Starting);
+    assert!(state.running.contains(&computer));
+    assert_eq!(runtime.hold_started(computer), Some(hold_started));
+    assert!(!state.next_queue_poll.contains_key(&computer));
+    assert_eq!(runtime.queue_rejected(computer), None);
+}
+
+/// A stale `Full` reading neither cancels a new manual Wake nor survives once
+/// no online idle, queued, or active Computer remains.
+#[tokio::test]
+async fn a_stale_full_pressure_does_not_cancel_a_new_wake_and_resets() {
+    let starts = Arc::new(AtomicUsize::new(0));
+    let stops = Arc::new(AtomicUsize::new(0));
+    let capacity_calls = Arc::new(AtomicUsize::new(0));
+    let start_counter = Arc::clone(&starts);
+    let stop_counter = Arc::clone(&stops);
+    let poll_counter = Arc::clone(&capacity_calls);
+    let app = Router::new()
+        .route(
+            "/v1/workers/{computer}/start",
+            post(move || {
+                let starts = Arc::clone(&start_counter);
+                async move {
+                    starts.fetch_add(1, Ordering::SeqCst);
+                    axum::http::StatusCode::NO_CONTENT
+                }
+            }),
+        )
+        .route(
+            "/v1/workers/{computer}/stop",
+            post(move || {
+                let stops = Arc::clone(&stop_counter);
+                async move {
+                    stops.fetch_add(1, Ordering::SeqCst);
+                    axum::http::StatusCode::NO_CONTENT
+                }
+            }),
+        )
+        .route(
+            "/v1/capacity",
+            get(move || {
+                let polls = Arc::clone(&poll_counter);
+                async move {
+                    polls.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({
+                        "active": 2,
+                        "limit": 2,
+                        "queued": 1,
+                        "pressure": "full",
+                    }))
+                }
+            }),
+        );
+    let (supervisor, _task) = serve_supervisor(app).await;
+    let (_directory, server, runtime, config, computer) = manager_space(supervisor).await;
+    let config = config.with_idle(Duration::from_secs(3600), Duration::from_secs(60));
+    runtime.set_capacity_pressure(CapacityPressure::Full);
+    let mut state = ManagerState::default();
+
+    // A queued Computer still belongs to a real pressure reading.
+    runtime.set_phase(computer, WorkerPhase::Queued);
+    poll_pressure_if_due(&server, &runtime, &config, &mut state).await;
+    assert_eq!(runtime.capacity_pressure(), CapacityPressure::Full);
+    assert_eq!(capacity_calls.load(Ordering::SeqCst), 0);
+
+    // With nothing online idle, queued, or active, the stale reading resets
+    // without needing a Supervisor call.
+    runtime.set_phase(computer, WorkerPhase::Asleep);
+    poll_pressure_if_due(&server, &runtime, &config, &mut state).await;
+    assert_eq!(runtime.capacity_pressure(), CapacityPressure::Normal);
+    assert_eq!(capacity_calls.load(Ordering::SeqCst), 0);
+
+    // A new manual Wake under a stale Full still sends its start request and
+    // keeps the hold: the pressure pass no longer spends a permit on an
+    // offline Computer.
+    runtime.set_capacity_pressure(CapacityPressure::Full);
+    state.provisioned.insert(computer);
+    state.running.insert(computer);
+    state
+        .last_work_active
+        .insert(computer, Some(Instant::now() - Duration::from_secs(3600)));
+    let manager = ManagerSpawn {
+        server: &server,
+        runtime: &runtime,
+        config: &config,
+    };
+    let mut tasks = tokio::task::JoinSet::new();
+    runtime.wake(computer).await.unwrap();
+    run_manager_pass(&mut state, &manager, &mut tasks, PassTrigger::Event).await;
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+    assert_eq!(stops.load(Ordering::SeqCst), 0);
+    assert!(runtime.hold_started(computer).is_some());
+    assert_eq!(runtime.phase(computer), WorkerPhase::Starting);
+    assert!(state.running.contains(&computer));
+
+    poll_pressure_if_due(&server, &runtime, &config, &mut state).await;
+    assert_eq!(
+        runtime.capacity_pressure(),
+        CapacityPressure::Normal,
+        "the stale pressure survived with no Worker to release"
+    );
+    assert_eq!(capacity_calls.load(Ordering::SeqCst), 0);
+}
+
+/// A P1 queued Worker whose live demand rises to P0 upgrades at once, bypassing
+/// the Supervisor retry window, and `wake()` keeps its `Queued` phase.
+#[tokio::test]
+async fn a_queued_unattended_worker_upgrades_to_interactive_without_waiting() {
+    let creates = Arc::new(AtomicUsize::new(0));
+    let starts = Arc::new(AtomicUsize::new(0));
+    let bodies = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+    let create_counter = Arc::clone(&creates);
+    let start_counter = Arc::clone(&starts);
+    let start_bodies = Arc::clone(&bodies);
+    let app = Router::new()
+        .route(
+            "/v1/workers",
+            post(move |Json(_body): Json<serde_json::Value>| {
+                let creates = Arc::clone(&create_counter);
+                async move {
+                    creates.fetch_add(1, Ordering::SeqCst);
+                    (
+                        axum::http::StatusCode::CREATED,
+                        Json(json!({"container": "fake-worker"})),
+                    )
+                        .into_response()
+                }
+            }),
+        )
+        .route(
+            "/v1/workers/{computer}/start",
+            post(move |Json(body): Json<serde_json::Value>| {
+                let starts = Arc::clone(&start_counter);
+                let bodies = Arc::clone(&start_bodies);
+                async move {
+                    let call = starts.fetch_add(1, Ordering::SeqCst);
+                    bodies.lock().unwrap().push(body);
+                    if call == 0 {
+                        queued_reply(30_000, "full", "capacity_limit")
+                    } else {
+                        started_reply(None)
+                    }
+                }
+            }),
+        )
+        .route(
+            "/v1/workers/{computer}/stop",
+            post(|| async { axum::http::StatusCode::NO_CONTENT }),
+        );
+    let (supervisor, _task) = serve_supervisor(app).await;
+    let (_directory, server, runtime, mut config, computer) = manager_space(supervisor).await;
+    config.always_on = true;
+    let manager = ManagerSpawn {
+        server: &server,
+        runtime: &runtime,
+        config: &config,
+    };
+    let mut state = ManagerState::default();
+    let mut tasks = tokio::task::JoinSet::new();
+
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+    assert_eq!(creates.load(Ordering::SeqCst), 1);
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+    assert_eq!(runtime.phase(computer), WorkerPhase::Queued);
+    assert_eq!(
+        state.last_queued_priority.get(&computer),
+        Some(&StartPriority::Unattended)
+    );
+    assert!(state.next_queue_poll.contains_key(&computer));
+    {
+        let bodies = bodies.lock().unwrap();
+        assert_eq!(bodies[0]["priority"], json!("unattended"));
+    }
+
+    // A P0 request (a manual Wake) arrives while the retry window is still far
+    // in the future. `wake()` must not overwrite the Queued phase.
+    runtime.wake(computer).await.unwrap();
+    assert_eq!(runtime.phase(computer), WorkerPhase::Queued);
+
+    run_manager_pass(&mut state, &manager, &mut tasks, PassTrigger::Event).await;
+    assert_eq!(
+        starts.load(Ordering::SeqCst),
+        2,
+        "the P1 -> P0 upgrade waited for the queued retry window"
+    );
+    let bodies = bodies.lock().unwrap();
+    assert_eq!(bodies[1]["priority"], json!("interactive"));
+    assert_eq!(creates.load(Ordering::SeqCst), 1);
+    assert!(state.running.contains(&computer));
+    assert!(!state.next_queue_poll.contains_key(&computer));
+    assert!(!state.last_queued_priority.contains_key(&computer));
+    assert_eq!(runtime.phase(computer), WorkerPhase::Starting);
+}
+
+/// A billing drain stops the Pending Pod a `cluster_capacity` queue created,
+/// clearing the queue bookkeeping with the stop.
+#[tokio::test]
+async fn a_draining_cluster_queue_stops_its_pending_pod() {
+    let stops = Arc::new(AtomicUsize::new(0));
+    let stop_counter = Arc::clone(&stops);
+    let app = Router::new()
+        .route(
+            "/v1/workers",
+            post(|| async {
+                (
+                    axum::http::StatusCode::CREATED,
+                    Json(json!({"container": "fake-worker"})),
+                )
+            }),
+        )
+        .route(
+            "/v1/workers/{computer}/start",
+            post(|| async { queued_reply(5_000, "full", "cluster_capacity") }),
+        )
+        .route(
+            "/v1/workers/{computer}/stop",
+            post(move || {
+                let stops = Arc::clone(&stop_counter);
+                async move {
+                    stops.fetch_add(1, Ordering::SeqCst);
+                    axum::http::StatusCode::NO_CONTENT
+                }
+            }),
+        );
+    let (supervisor, _task) = serve_supervisor(app).await;
+    let (_directory, server, runtime, config, computer) = manager_space(supervisor).await;
+    let manager = ManagerSpawn {
+        server: &server,
+        runtime: &runtime,
+        config: &config,
+    };
+    let mut state = ManagerState::default();
+    let mut tasks = tokio::task::JoinSet::new();
+
+    runtime.wake(computer).await.unwrap();
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+    assert_eq!(runtime.phase(computer), WorkerPhase::Queued);
+    assert!(state.queued_cluster.contains(&computer));
+    assert!(state.next_queue_poll.contains_key(&computer));
+
+    runtime.mark_draining(
+        computer,
+        "the Deployment Hosted Compute credit is exhausted",
+    );
+    run_manager_pass(&mut state, &manager, &mut tasks, PassTrigger::Event).await;
+
+    assert_eq!(stops.load(Ordering::SeqCst), 1);
+    assert_eq!(runtime.phase(computer), WorkerPhase::Asleep);
+    assert!(state.stopped.contains(&computer));
+    assert!(!state.running.contains(&computer));
+    assert!(!state.ensured.contains(&computer));
+    assert!(!state.next_queue_poll.contains_key(&computer));
+    assert!(!state.last_queued_priority.contains_key(&computer));
+    assert!(!state.queued_since.contains_key(&computer));
+    assert!(!state.queued_cluster.contains(&computer));
+    assert!(!state.queue_pending_cleanup.contains(&computer));
+    assert!(!runtime.is_draining(computer));
+}
+
+/// A pure Docker capacity queue has no Pending Pod: a billing drain clears the
+/// queue without issuing a stop.
+#[tokio::test]
+async fn a_draining_docker_queue_does_not_stop_a_worker() {
+    let stops = Arc::new(AtomicUsize::new(0));
+    let stop_counter = Arc::clone(&stops);
+    let app = Router::new()
+        .route(
+            "/v1/workers",
+            post(|| async {
+                (
+                    axum::http::StatusCode::CREATED,
+                    Json(json!({"container": "fake-worker"})),
+                )
+            }),
+        )
+        .route(
+            "/v1/workers/{computer}/start",
+            post(|| async { queued_reply(5_000, "full", "capacity_limit") }),
+        )
+        .route(
+            "/v1/workers/{computer}/stop",
+            post(move || {
+                let stops = Arc::clone(&stop_counter);
+                async move {
+                    stops.fetch_add(1, Ordering::SeqCst);
+                    axum::http::StatusCode::NO_CONTENT
+                }
+            }),
+        );
+    let (supervisor, _task) = serve_supervisor(app).await;
+    let (_directory, server, runtime, config, computer) = manager_space(supervisor).await;
+    let manager = ManagerSpawn {
+        server: &server,
+        runtime: &runtime,
+        config: &config,
+    };
+    let mut state = ManagerState::default();
+    let mut tasks = tokio::task::JoinSet::new();
+
+    runtime.wake(computer).await.unwrap();
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+    assert_eq!(runtime.phase(computer), WorkerPhase::Queued);
+    assert!(!state.queued_cluster.contains(&computer));
+
+    runtime.mark_draining(
+        computer,
+        "the Deployment Hosted Compute credit is exhausted",
+    );
+    run_manager_pass(&mut state, &manager, &mut tasks, PassTrigger::Event).await;
+
+    assert_eq!(stops.load(Ordering::SeqCst), 0);
+    assert_eq!(runtime.phase(computer), WorkerPhase::Asleep);
+    assert!(!state.running.contains(&computer));
+    assert!(!state.next_queue_poll.contains_key(&computer));
+    assert!(!state.last_queued_priority.contains_key(&computer));
+    assert!(!runtime.is_draining(computer));
+}
+
+/// Pressure never widens a configured idle window, even with grace jitter.
+#[test]
+fn pressured_idle_windows_never_widen_a_short_configuration() {
+    let grace = Duration::from_secs(3);
+    assert_eq!(
+        pressured_idle_windows(
+            Duration::from_secs(3600),
+            Duration::from_secs(60),
+            CapacityPressure::Full,
+            grace,
+        ),
+        (Duration::from_secs(18), grace)
+    );
+    assert_eq!(
+        pressured_idle_windows(
+            Duration::from_secs(3600),
+            Duration::from_secs(60),
+            CapacityPressure::High,
+            grace,
+        ),
+        (Duration::from_secs(63), grace)
+    );
+    assert_eq!(
+        pressured_idle_windows(
+            Duration::from_secs(5),
+            Duration::from_secs(2),
+            CapacityPressure::Full,
+            grace,
+        ),
+        (Duration::from_secs(5), Duration::from_secs(2)),
+        "grace widened a short configured window"
+    );
+    assert_eq!(
+        pressured_idle_windows(
+            Duration::from_secs(30),
+            Duration::from_secs(10),
+            CapacityPressure::Normal,
+            grace,
+        ),
+        (Duration::from_secs(30), Duration::from_secs(10))
+    );
+}
+
+/// Only live interactive demand (an interactive Run, a background process, a
+/// watched or held screen) or a manual hold makes a start interactive; a
+/// Watcher-kind Standing Work run keeps unattended priority.
+#[tokio::test]
+async fn start_priority_is_interactive_only_for_interactive_demand_or_holds() {
+    let (supervisor, _calls, supervisor_task) = recording_supervisor().await;
+    let (_directory, server, runtime, _config, computer) = manager_space(supervisor).await;
+    assert_eq!(
+        effective_start_priority(&server, &runtime, computer),
+        StartPriority::Unattended
+    );
+
+    let watcher_run = Id::new();
+    let mut watcher = run_view(watcher_run, RunStatus::Running);
+    watcher.origin = neha::record::RunOrigin::StandingWork;
+    server
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .insert(watcher_run, watcher);
+    let watcher_demand =
+        runtime.acquire_run_demand_of_kind(computer, watcher_run, Id::new(), DemandKind::Watcher);
+    assert_eq!(
+        effective_start_priority(&server, &runtime, computer),
+        StartPriority::Unattended,
+        "a Standing Work run must keep unattended priority"
+    );
+    drop(watcher_demand);
+
+    let interactive_run = Id::new();
+    server.state.write().unwrap().runs.insert(
+        interactive_run,
+        run_view(interactive_run, RunStatus::Running),
+    );
+    let interactive_demand = runtime.acquire_run_demand(computer, interactive_run, Id::new());
+    assert_eq!(
+        effective_start_priority(&server, &runtime, computer),
+        StartPriority::Interactive
+    );
+    drop(interactive_demand);
+
+    runtime.hold(computer);
+    assert_eq!(
+        effective_start_priority(&server, &runtime, computer),
+        StartPriority::Interactive,
+        "a manual hold keeps interactive priority"
+    );
+    runtime.clear_hold(computer);
+
+    let _viewer = server.screens.open(computer, Id::new(), Id::new());
+    assert_eq!(
+        effective_start_priority(&server, &runtime, computer),
+        StartPriority::Interactive,
+        "a watched screen keeps interactive priority"
+    );
+    supervisor_task.abort();
+    close_space(&server).await;
 }

@@ -6648,3 +6648,117 @@ async fn a_watch_reports_the_queue_then_the_busy_refusal() {
     supervisor_task.abort();
     running.shutdown().await;
 }
+
+/// A queue refusal recorded between `notify_demand()` and the wait itself
+/// still ends the watch with the busy refusal: the viewer subscribes and
+/// captures the refusal generation before it wakes the manager.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_watch_sees_a_queue_refusal_recorded_before_its_wait_begins() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let starts = Arc::new(AtomicUsize::new(0));
+    let start_counter = Arc::clone(&starts);
+    let app = axum::Router::new()
+        .route(
+            "/v1/workers",
+            axum::routing::post(|axum::Json(_body): axum::Json<Value>| async move {
+                (
+                    axum::http::StatusCode::CREATED,
+                    axum::Json(json!({"container": "fake-worker"})),
+                )
+            }),
+        )
+        .route(
+            "/v1/workers/{computer}/start",
+            axum::routing::post(move || {
+                let starts = Arc::clone(&start_counter);
+                async move {
+                    starts.fetch_add(1, Ordering::SeqCst);
+                    (
+                        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                        axum::Json(json!({
+                            "code": "capacity_exhausted",
+                            "error": "hosted compute queue is full",
+                        })),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/v1/workers/{computer}/stop",
+            axum::routing::post(|| async { axum::http::StatusCode::NO_CONTENT }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let supervisor_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let running = start_with_worker_config(
+        worker_home(&dir),
+        0,
+        Some(
+            WorkerConfig::for_test(
+                format!("http://{address}"),
+                "supervisor-secret",
+                false,
+                Duration::from_secs(3600),
+            )
+            .with_reconcile_interval(Duration::from_millis(20)),
+        ),
+    )
+    .await
+    .unwrap();
+    let session = neha_space::test_support::server::sign_in(&running, "Ada").await;
+    let token = session["token"].as_str().unwrap().to_owned();
+    let mut socket = open_socket(&running.url(), &token).await;
+    let created = command(
+        &mut socket,
+        CommandCall::BotCreate(BotCreate {
+            description: None,
+            name: "Busy".to_owned(),
+            computer: Some(BotComputer::Hosted),
+            thinking: None,
+            model: None,
+            picture: None,
+            instructions: None,
+        }),
+    )
+    .await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let computer: Id = serde_json::from_value(created["bot"]["computer"].clone()).unwrap();
+
+    // Hold the viewer after notify_demand() but before its channel wait, so
+    // the manager records the 503 refusal in that exact window.
+    let (reached, release) = neha_space::test_support::server::pause_attach_for_test(bot);
+    let mut viewer = open_viewer(&running, bot, &token).await;
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the watch reached its attach wait");
+    let worker = worker_manager(&running);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while starts.load(Ordering::SeqCst) == 0
+        || worker.phase(computer) != neha_space::workers::WorkerPhase::Asleep
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the manager never recorded the queue refusal"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    release.notify_one();
+    let told = tokio::time::timeout(Duration::from_secs(2), next_viewer_text(&mut viewer))
+        .await
+        .expect("the refusal recorded before the wait still ended the watch");
+    assert_eq!(told["code"], json!("queue_exhausted"));
+    assert_eq!(
+        told["error"],
+        json!(neha::computer::HOSTED_COMPUTER_BUSY_REFUSAL)
+    );
+
+    viewer.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    supervisor_task.abort();
+    running.shutdown().await;
+}

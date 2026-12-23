@@ -386,24 +386,22 @@ impl ReflectorCache {
             .collect()
     }
 
-    /// Returns a snapshot of every cached Pod when both reflectors are synced.
+    /// Returns every cached Pod when the Pod reflector is synced.
     ///
-    /// Capacity observation reads the stored Pods directly, without consulting
-    /// the claim index or writing to the cache. An unsynced or stopped cache
-    /// returns `None` so callers never mistake a partial list for capacity.
-    pub(crate) fn synced_pods(&self) -> Option<Vec<Pod>> {
-        let inner = self.inner.lock().expect("the Supervisor cache");
-        let view = inner.view.as_ref()?;
-        if view.ready.load(Ordering::Acquire) != READY {
+    /// Capacity observation reads the Pod store directly, without consulting
+    /// the claim index or writing to the cache. Only Pod readiness matters
+    /// here: a Job watch that is reconnecting must not make the active Worker
+    /// set look empty. The view handle is cloned and the cache mutex released
+    /// before the store is read, so reading the snapshot holds neither lock
+    /// while callers iterate the returned `Arc` Pods. An unsynced or stopped
+    /// Pod view returns `None` so callers never mistake a partial list for
+    /// capacity.
+    pub(crate) fn synced_pods(&self) -> Option<Vec<Arc<Pod>>> {
+        let view = self.view()?;
+        if view.ready.load(Ordering::Acquire) & PODS_READY == 0 {
             return None;
         }
-        Some(
-            view.pods
-                .state()
-                .into_iter()
-                .map(|pod| pod.as_ref().clone())
-                .collect(),
-        )
+        Some(view.pods.state())
     }
 
     fn view(&self) -> Option<Arc<CacheView>> {

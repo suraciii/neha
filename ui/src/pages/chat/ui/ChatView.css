@@ -2259,9 +2259,17 @@
     min-width: 0;
   }
 
-  .chat__jobline--activity > .activity > .activity__panel {
+  /* The quiet hint spans the whole row under the summary, whether or not the
+     details are open. It must not slide below an expanded panel or squeeze
+     into the trailing Stop tracks. */
+  .chat__jobline--activity > .activity > .activity__queue-hint {
     grid-column: 1 / -1;
     grid-row: 2;
+  }
+
+  .chat__jobline--activity > .activity > .activity__panel {
+    grid-column: 1 / -1;
+    grid-row: 3;
   }
 
   .chat__jobline--activity > .chat__job-pipe {

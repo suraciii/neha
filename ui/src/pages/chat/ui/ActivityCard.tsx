@@ -22,7 +22,15 @@ import type {
   WebSource,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { computerNameOf, hostedWorkerState } from "@/shared/lib/computers";
+import {
+  computerDisplayName,
+  computerNameOf,
+  createQueueSettle,
+  hostedWorkerState,
+  onlineLocalComputer,
+  type QueueHintKind,
+  queueHintKind,
+} from "@/shared/lib/computers";
 import {
   failureCodeOf,
   failureKey,
@@ -41,6 +49,7 @@ import Button from "@/shared/ui/Button";
 import CreditSupportLink from "@/shared/ui/CreditSupportLink";
 import Disclosure from "@/shared/ui/Disclosure";
 import Icon from "@/shared/ui/Icon";
+import QueueHint from "@/shared/ui/QueueHint";
 import Spinner from "@/shared/ui/Spinner";
 import WebSources from "@/shared/ui/WebSources";
 import {
@@ -62,6 +71,8 @@ export interface ActivityCardProps {
   onExpandChange: (open: boolean) => void;
   botName: string;
   botPicture?: BotPicture | null;
+  // The Bot that owns this Run, when the activity itself does not name it.
+  botId?: string | null;
   // The Chat's Files, so a produced File can name itself.
   files: Record<string, FileSummary>;
   // The Run failed; the card opens itself, because the reason is why it failed
@@ -107,9 +118,10 @@ export interface ActivityCardProps {
   // The Bot's owner, so only that reader is offered a Computer change while
   // its Hosted Computer queues.
   botOwner?: string | null;
-  // Opens Settings → Computers at the Bot's Computer detail, from a queued
-  // Hosted Computer's hint. It never stops the Run or its queue entry.
-  onOpenComputerSettings?: (computer: string) => void;
+  // Opens the Bot's own Computer settings, from a queued Hosted Computer's
+  // hint, so the reader can switch the Bot to a Local Computer. It never
+  // stops the Run or its queue entry.
+  onOpenBotComputerSettings?: (botId: string) => void;
   // Opens Settings → Computers at its add-a-Computer flow, from a queued
   // Hosted Computer's hint. It never stops the Run or its queue entry.
   onOpenComputers?: () => void;
@@ -139,16 +151,9 @@ type FlowWebItem = {
 };
 type FlowItem = FlowActionItem | FlowSubagentItem | FlowWebItem;
 
-type QueueHintKind = "useLocal" | "addLocal" | "leave";
-
 // How many sources a folded row names before the rest are counted. The run
 // details show the whole list.
 const CARD_SOURCE_LIMIT = 3;
-
-// How long a queued wake keeps the ordinary waking phrase before the row says
-// it is waiting in the queue. It absorbs a hot-idle slot freed in that window
-// so the line never flickers between states.
-const QUEUE_SETTLE_MS = 5000;
 
 // How many of the newest flow entries stay visible before the reader opens the
 // earlier ones: the desktop column holds a few more than a phone.
@@ -419,38 +424,30 @@ export default function ActivityCard(props: ActivityCardProps) {
   const working = () => !props.failed && !props.stopped && !props.activity.completed;
 
   // The reader's own online Local Computer, when they have one to switch to.
-  const onlineLocalComputer = (): Computer | null => {
-    const viewer = props.viewerId;
-    if (viewer === undefined) return null;
-    return (
-      props.computers?.find(
-        (computer) =>
-          computer.kind === "local" && computer.online === true && computer.owner === viewer,
-      ) ?? null
-    );
+  const localComputer = (): Computer | null => onlineLocalComputer(props.computers, props.viewerId);
+  const localComputerName = (): string => {
+    const local = localComputer();
+    return local === null ? "" : computerDisplayName(local, props.computers ?? [local]);
   };
   const isBotOwner = (): boolean =>
     props.viewerId !== undefined && props.viewerId === props.botOwner;
-  const botComputerId = (): string | null =>
-    props.homeComputer ?? props.homeComputerView?.id ?? null;
+  const runBotId = (): string | null => props.activity.bot ?? props.botId ?? null;
   // The quiet hint under a queued wake, chosen by who the reader is and what
   // they have at hand. A missing link target falls back to the plain sentence.
-  const queueHintKind = (): QueueHintKind | null => {
-    const live = working();
-    if (live) {
-      if (!queueSettled()) return null;
-      if (!isBotOwner()) return "leave";
-    } else if (!isQueueExhausted() || !isBotOwner()) {
-      return null;
-    }
-    if (onlineLocalComputer() !== null) {
-      return props.onOpenComputerSettings && botComputerId() !== null ? "useLocal" : "leave";
-    }
-    if (narrow()) return live ? "leave" : null;
-    return props.onOpenComputers ? "addLocal" : "leave";
+  const queueHintOf = (): QueueHintKind | null => {
+    return queueHintKind({
+      live: working(),
+      settled: queueSettled(),
+      botOwner: isBotOwner(),
+      queueExhausted: isQueueExhausted(),
+      local: localComputer(),
+      narrow: narrow(),
+      canOpenBotComputer: props.onOpenBotComputerSettings !== undefined && runBotId() !== null,
+      canOpenComputers: props.onOpenComputers !== undefined,
+    });
   };
-  const liveQueueHint = (): QueueHintKind | null => (working() ? queueHintKind() : null);
-  const failedQueueHint = (): QueueHintKind | null => (props.failed ? queueHintKind() : null);
+  const liveQueueHint = (): QueueHintKind | null => (working() ? queueHintOf() : null);
+  const failedQueueHint = (): QueueHintKind | null => (props.failed ? queueHintOf() : null);
 
   // The Hosted Computer one running action is waiting to wake, when any.
   const wakingTargetOf = (action: ToolAction): Computer | null => {
@@ -489,17 +486,7 @@ export default function ActivityCard(props: ActivityCardProps) {
     if (!computer || hostedWorkerState(computer, false) !== "queued") return null;
     return `${props.activity.run}:${computer.id}`;
   });
-  const [settledQueue, setSettledQueue] = createSignal<string | null>(null);
-  createEffect(queuedTargetKey, (key) => {
-    setSettledQueue(null);
-    if (key === null) return;
-    const timer = setTimeout(() => setSettledQueue(key), QUEUE_SETTLE_MS);
-    return () => clearTimeout(timer);
-  });
-  const queueSettled = () => {
-    const key = queuedTargetKey();
-    return key !== null && settledQueue() === key;
-  };
+  const queueSettled = createQueueSettle(queuedTargetKey);
   const wakingLabel = (): string | null => {
     const computer = wakingComputer();
     if (!computer) return null;
@@ -981,45 +968,11 @@ export default function ActivityCard(props: ActivityCardProps) {
     );
   };
 
-  // One quiet line below a queued or queue-exhausted row. It has no frame:
-  // the leave sentence stays muted text and only the offered next step is a
-  // plain text button, which opens Settings without ending the Run or queue.
-  const QueueHintBody = (hint: { kind: () => QueueHintKind }) => {
-    const local = () => onlineLocalComputer();
-    const openLocalSettings = () => {
-      const computer = botComputerId();
-      if (computer === null) return;
-      props.onOpenComputerSettings?.(computer);
-    };
-    return (
-      <>
-        <span>{t("chat.activity.queuedHint.leave")}</span>
-        <Show when={hint.kind() !== "leave"}>
-          <Show
-            when={hint.kind() === "useLocal"}
-            fallback={
-              <>
-                <span>{t("chat.activity.queuedHint.addLocal.before")}</span>
-                <button
-                  type="button"
-                  class="activity__queue-link"
-                  onClick={() => props.onOpenComputers?.()}
-                >
-                  {t("chat.activity.queuedHint.addLocal.link")}
-                </button>
-                <span>{t("chat.activity.queuedHint.addLocal.after")}</span>
-              </>
-            }
-          >
-            <button type="button" class="activity__queue-link" onClick={openLocalSettings}>
-              {t("chat.activity.queuedHint.useLocal", {
-                computer: local()?.name ?? "",
-              })}
-            </button>
-          </Show>
-        </Show>
-      </>
-    );
+  // The hinted next step opens the Bot's own Computer settings (or the
+  // Computer add flow). Neither path stops the Run or its queue entry.
+  const openBotComputerSettings = () => {
+    const bot = runBotId();
+    if (bot !== null) props.onOpenBotComputerSettings?.(bot);
   };
 
   return (
@@ -1074,9 +1027,15 @@ export default function ActivityCard(props: ActivityCardProps) {
       </div>
       <Show when={liveQueueHint()}>
         {(kind) => (
-          <p class="activity__queue-hint" data-queue-hint={kind()}>
-            <QueueHintBody kind={kind} />
-          </p>
+          <QueueHint
+            class="activity__queue-hint"
+            data-queue-hint={kind()}
+            live
+            kind={kind()}
+            localComputer={localComputerName()}
+            onUseLocal={openBotComputerSettings}
+            onAddLocal={() => props.onOpenComputers?.()}
+          />
         )}
       </Show>
       <Show when={props.expanded && hasDetails()}>
@@ -1166,9 +1125,15 @@ export default function ActivityCard(props: ActivityCardProps) {
           </Show>
           <Show when={failedQueueHint()}>
             {(kind) => (
-              <p class="activity__queue-hint activity__queue-hint--panel" data-queue-hint={kind()}>
-                <QueueHintBody kind={kind} />
-              </p>
+              <QueueHint
+                class="activity__queue-hint activity__queue-hint--panel"
+                data-queue-hint={kind()}
+                live={false}
+                kind={kind()}
+                localComputer={localComputerName()}
+                onUseLocal={openBotComputerSettings}
+                onAddLocal={() => props.onOpenComputers?.()}
+              />
             )}
           </Show>
           <Show when={quotaSupport()}>
