@@ -1341,7 +1341,7 @@ async function runSearch(page, combo) {
       ];
     },
   });
-  await page.getByRole("button", { name: /close search/i }).click();
+  await page.locator(".dialog.search").getByRole("button", { name: "Cancel", exact: true }).click();
   await waitHidden(page, ".dialog.search", "the Search dialog", 30_000);
 }
 

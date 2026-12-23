@@ -21,7 +21,13 @@ import type {
 } from "@/shared/api";
 import { locale, type MessageKey, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
-import { effectiveTimeZone, plainPreview, timeOfDay, zonedDayNumber } from "@/shared/lib/format";
+import {
+  dateTimeLabel,
+  effectiveTimeZone,
+  plainPreview,
+  timeOfDay,
+  zonedDayNumber,
+} from "@/shared/lib/format";
 import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
 import EmptyState from "@/shared/ui/EmptyState";
@@ -164,6 +170,12 @@ function ResultRow(props: {
   // The source and author in the reader's words; the row only says it once.
   meta?: string;
   time?: string | null;
+  // The source and author hoisted to the group head, kept here for screen
+  // readers so every row still names its own attribution.
+  attribution?: string;
+  // The exact time a row keeps when the shared displayed time moved to the
+  // group head.
+  preciseTime?: string | null;
   // The one-line kind at the end of a recent visit.
   type?: string;
   source: RowSource;
@@ -224,6 +236,21 @@ function ResultRow(props: {
             </span>
           )}
         </Show>
+        <Show when={props.attribution}>
+          {(attribution) => (
+            <span class="search__row-attribution sr-only">
+              {attribution()}
+              <Show when={props.preciseTime}>
+                {(precise) => (
+                  <>
+                    {" · "}
+                    <time datetime={props.result.at ?? undefined}>{precise()}</time>
+                  </>
+                )}
+              </Show>
+            </span>
+          )}
+        </Show>
         <Show when={hasMeta()}>
           <span class="search__row-meta">
             <Show when={(props.meta ?? "") !== ""}>
@@ -247,6 +274,13 @@ function ResultRow(props: {
 // Recent visits and search hits open identically. The group tail is the only
 // option that expands in place instead of navigating.
 type NavItem = RecentSearchVisit | { more: SearchKind };
+
+// The source, author, and shared displayed time a whole result group repeats
+// at its head instead of on every row.
+interface GroupHeading {
+  attribution: string;
+  time: string | null;
+}
 
 // A normal search shows Messages first; the file narrowing makes Files the
 // leading kind. The Space's order inside every group is never touched.
@@ -603,7 +637,7 @@ export default function SearchDialog(props: SearchDialogProps) {
     if (author == null) return null;
     if (author.kind === "user") {
       return author.id === props.account.id
-        ? props.account.display_name
+        ? t("search.you")
         : (props.users.find((known) => known.id === author.id)?.display_name ?? null);
     }
     const known = props.bots.find((bot) => bot.id === author.id);
@@ -613,6 +647,16 @@ export default function SearchDialog(props: SearchDialogProps) {
       ...props.boards.flatMap((board) => board.deleted_bots ?? []),
     ].find((bot) => bot.bot === author.id);
     return deleted ? t("group.botDeleted", { name: deleted.name }) : null;
+  }
+
+  // A Bot writing in its own Chat is both the source and the author, so its
+  // name appears once; any other pairing keeps both even when the labels
+  // happen to read the same.
+  function sourceIsAuthor(result: SearchResult): boolean {
+    const author = result.author;
+    if (author == null || author.kind !== "bot" || result.place == null) return false;
+    const bot = props.bots.find((known) => known.chat === result.place);
+    return bot?.id === author.id;
   }
 
   // Share the three calendar formats across all pages of the current search.
@@ -643,6 +687,32 @@ export default function SearchDialog(props: SearchDialogProps) {
     return (year.format(date) === year.format(now) ? local : full).format(date);
   }
 
+  // Compare all loaded results, including folded rows. A Group or Board keeps
+  // attribution on each row even if the current page has only one author.
+  function groupHeading(results: SearchResult[]): GroupHeading | null {
+    const first = results[0];
+    if (results.length < 2 || !first?.place || !first.author?.id) return null;
+    const { place, author } = first;
+    if (
+      results.some(
+        (row) =>
+          row.place !== place || row.author?.kind !== author.kind || row.author.id !== author.id,
+      )
+    )
+      return null;
+    const bot = props.bots.find((known) => known.chat === place);
+    if (!bot) return null;
+    const writer = authorName(author);
+    if (!writer) return null;
+    // Yesterday and date-only labels can hide different times of day.
+    const minute = (at?: string | null) => (at ? Math.floor(Date.parse(at) / 60_000) : NaN);
+    const start = minute(first.at);
+    return {
+      attribution: sourceIsAuthor(first) ? bot.name : `${bot.name} · ${writer}`,
+      time: results.every((row) => minute(row.at) === start) ? shortWhen(first.at) : null,
+    };
+  }
+
   // What the row says before the time: where it sits and who wrote it, each
   // once. A title that already names the place does not say it again, and a
   // Bot writing in its own Chat does not repeat its name.
@@ -655,7 +725,7 @@ export default function SearchDialog(props: SearchDialogProps) {
     const author = authorName(result.author);
     const parts: string[] = [];
     if (place !== null && place !== title) parts.push(place);
-    if (author !== null && author !== place && author !== title) parts.push(author);
+    if (author !== null && !sourceIsAuthor(result) && author !== title) parts.push(author);
     return parts.join(" · ");
   }
 
@@ -717,7 +787,7 @@ export default function SearchDialog(props: SearchDialogProps) {
       const shown = folded ? group.results.slice(0, FOLD_SHOWN) : group.results;
       const start = offset;
       offset += shown.length + (folded ? 1 : 0);
-      return { group, shown, folded, start };
+      return { group, shown, folded, start, heading: groupHeading(group.results) };
     });
   });
 
@@ -980,7 +1050,19 @@ export default function SearchDialog(props: SearchDialogProps) {
                     role="group"
                     aria-label={kindLabel(plan.group.kind)}
                   >
-                    <h2 class="search__heading">{kindLabel(plan.group.kind)}</h2>
+                    <div class="search__group-head">
+                      <h2 class="search__heading">{kindLabel(plan.group.kind)}</h2>
+                      <Show when={plan.heading}>
+                        {(heading) => (
+                          <>
+                            <span class="search__group-context">{heading().attribution}</span>
+                            <Show when={heading().time}>
+                              {(time) => <span class="search__group-time">{time()}</span>}
+                            </Show>
+                          </>
+                        )}
+                      </Show>
+                    </div>
                     <ul class="search__results" role="presentation">
                       <For each={plan.shown}>
                         {(result, index) => {
@@ -991,8 +1073,14 @@ export default function SearchDialog(props: SearchDialogProps) {
                                 kind={plan.group.kind}
                                 result={result}
                                 query={answeredQuery()}
-                                meta={meta(plan.group.kind, result)}
-                                time={shortWhen(result.at)}
+                                meta={plan.heading === null ? meta(plan.group.kind, result) : ""}
+                                time={plan.heading?.time != null ? null : shortWhen(result.at)}
+                                attribution={plan.heading?.attribution}
+                                preciseTime={
+                                  plan.heading?.time != null && result.at
+                                    ? dateTimeLabel(result.at)
+                                    : null
+                                }
                                 source={rowSource(plan.group.kind, result)}
                                 option={{
                                   id: optionId(flat()),

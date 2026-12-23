@@ -22,6 +22,8 @@ PR 3 live-verifiable surface (schema 58 / protocol 43).
 
 ## Verify-neha recipe
 
+Search for two Messages with the same author in one Chat and two similarly named Files sent with them. Check that each group names its source once, the full File names remain distinguishable, and each option still announces its origin. Repeat with another Chat or author and check each row for the correct source. Arrow to a result and press Enter to verify its destination.
+
 For Global Search, send six Messages containing the same phrase. Attach a File whose name contains the phrase to the last Message. Search for the phrase and press Enter without moving the selection: the last Message opens. Repeat and use the arrow keys to select **More messages**. Enter expands the group and selects the first newly visible Message. Choose **With a File** and check that Files now precede Messages. On a phone, open the scope picker and go Back: the search stays open. Choose a scope that excludes the matches, then **Clear filters**. The words stay and the matches return.
 
 1. Launch a fresh Local state (`control-neha.mjs launch --binary ... --ui ui/dist`) and run `setup-owner`. Install `scripts/e2e` dependencies in the worktree used as the script's repo root (or point it at a worktree that has Playwright).

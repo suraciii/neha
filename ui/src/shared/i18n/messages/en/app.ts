@@ -2401,6 +2401,7 @@ const app = {
   "search.scope.label": "Scope: {scope}",
   "search.title": "Search",
   "search.yesterday": "Yesterday",
+  "search.you": "You",
   "select.title": "Select a Chat to open it.",
   "settings.account.authenticator.invalid": "The code is not correct. Try again.",
   "settings.account.authenticator.tooMany": "Too many wrong codes. Try again later.",

@@ -376,7 +376,7 @@ describe("the search surface", () => {
     const shown = rows(view)[0]?.textContent ?? "";
     expect(shown).toContain("Launch");
     expect(shown).toContain("shared notes");
-    expect(shown).toContain("Ada");
+    expect(shown).toContain("You");
     // The Canvas keeps its own mark rather than borrowing Messages' or Files'.
     expect(rows(view)[0]?.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-book");
 
@@ -558,7 +558,7 @@ describe("the search surface", () => {
     // A Message's words appear once: the row is the snippet.
     expect(shown[0]?.match(/the budget is approved/g) ?? []).toHaveLength(1);
     expect(shown[0]).toContain("Scout");
-    expect(shown[0]).toContain("Ada");
+    expect(shown[0]).toContain("You");
     expect(shown[1]).toContain("a budget note from Quill");
     expect(shown[1]).toContain("Quill");
     // A File names its File, and opens at the Message that carried it.
@@ -570,6 +570,7 @@ describe("the search surface", () => {
     // The day speaks the language the User chose.
     flush(() => setLocale("zh-CN"));
     await waitFor(() => expect(rows(view)[0]?.textContent).toContain("11月20日"));
+    expect(rows(view)[0]?.textContent).toContain("我");
   });
 
   it("holds the keyboard while it is open: Tab stays in, an outside focus comes back", async () => {

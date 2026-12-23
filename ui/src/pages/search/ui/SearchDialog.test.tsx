@@ -9,6 +9,7 @@ import type {
   SearchKind,
   SearchResult,
   SearchResults,
+  User,
 } from "@/shared/api";
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
 import SearchDialog, { type RecentSearchVisit, type SearchFilters } from "./SearchDialog";
@@ -53,6 +54,9 @@ function fileMatches(count: number): SearchResult[] {
 }
 
 const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
+const scout = { id: "b1", name: "Scout", chat: "h1" } as unknown as Bot;
+const self = { kind: "user", id: "u1" } as const;
+const grace: User = { id: "u2", display_name: "Grace", role: "admin", authenticator: false };
 
 type SearchMock = ReturnType<
   typeof vi.fn<(query: string, filters: SearchFilters) => Promise<SearchResults>>
@@ -67,6 +71,7 @@ function openSearch(
     bots?: Bot[];
     groups?: Group[];
     boards?: BoardView[];
+    users?: User[];
   } = {},
 ) {
   vi.useFakeTimers();
@@ -79,7 +84,7 @@ function openSearch(
       bots={options.bots ?? []}
       groups={options.groups ?? []}
       boards={options.boards ?? []}
-      users={[]}
+      users={options.users ?? []}
       recent={options.recent}
       onSearch={onSearch}
       onOpen={onOpen}
@@ -103,6 +108,16 @@ function resultOptions(): HTMLElement[] {
 
 function rowTexts(): string[] {
   return resultOptions().map((row) => row.textContent ?? "");
+}
+
+function searchGroups(): HTMLElement[] {
+  return [...document.querySelectorAll<HTMLElement>(".search__group")];
+}
+
+function rowSources(group: ParentNode): (string | null | undefined)[] {
+  return [...group.querySelectorAll<HTMLElement>(".search__row-meta")].map(
+    (meta) => meta.querySelector(".search__row-source")?.textContent,
+  );
 }
 
 function revealFilters(): void {
@@ -520,6 +535,150 @@ describe("the command palette", () => {
     flush(() => fireEvent.click(screen.getByRole("button", { name: "With a File" })));
     await vi.advanceTimersByTimeAsync(0);
     expect(headings()).toEqual(["Messages", "Files", "Bots"]);
+  });
+
+  it("shows shared attribution once and keeps each option's own time and source accessible", async () => {
+    vi.setSystemTime(new Date("2026-11-20T10:00:00.000Z"));
+    const at = ["2026-11-20T09:50:00.000Z", "2026-11-20T09:50:30.000Z"];
+    const olderAt = "2026-11-19T09:50:00.000Z";
+    const previousHour = "2026-11-19T08:50:00.000Z";
+    const answer: SearchResults = {
+      groups: [
+        {
+          kind: "message",
+          more: false,
+          results: messageMatches(2).map((result, index) => ({
+            ...result,
+            author: self,
+            at: at[index],
+          })),
+        },
+        {
+          kind: "file",
+          more: false,
+          results: fileMatches(2).map((result, index) => ({
+            ...result,
+            author: self,
+            at: index === 0 ? previousHour : olderAt,
+          })),
+        },
+      ],
+    };
+    const { type } = openSearch({ onSearch: vi.fn(async () => answer), bots: [scout] });
+    type("budget");
+    await vi.runAllTimersAsync();
+    const [messages, files] = searchGroups();
+    if (!messages || !files) throw new Error("no search groups");
+    const rowsOf = (group: HTMLElement) => [...group.querySelectorAll<HTMLElement>(".search__row")];
+
+    // Shared source, author, and displayed time; each row keeps its exact
+    // instant in the time screen readers announce.
+    expect(messages.querySelector(".search__group-context")?.textContent).toBe("Scout · You");
+    expect(messages.querySelector(".search__group-time")?.textContent).toBeTruthy();
+    const messageRows = rowsOf(messages);
+    expect(messageRows.map((row) => row.querySelector(".search__row-meta"))).toEqual([null, null]);
+    const exact = messageRows.map((row) => row.querySelector(".search__row-attribution time"));
+    expect(exact.map((time) => time?.getAttribute("datetime"))).toEqual(at);
+    expect(exact.every((time) => Boolean(time?.textContent))).toBe(true);
+
+    // Two different hours can share a date label, not an instant.
+    expect(files.querySelector(".search__group-context")?.textContent).toBe("Scout · You");
+    expect(files.querySelector(".search__group-time")).toBeNull();
+    const fileRows = rowsOf(files);
+    const fileTimes = fileRows.map((row) => row.querySelector(".search__row-time"));
+    expect(fileTimes.map((time) => time?.getAttribute("datetime"))).toEqual([
+      previousHour,
+      olderAt,
+    ]);
+    expect(fileTimes.every((time) => Boolean(time?.textContent))).toBe(true);
+    expect(fileRows.every((row) => row.querySelector(".search__row-source") === null)).toBe(true);
+    const attributions = [...document.querySelectorAll(".search__row-attribution")];
+    expect(attributions).toHaveLength(4);
+    expect(attributions.every((span) => span.textContent?.includes("Scout · You"))).toBe(true);
+  });
+
+  it("keeps per-row attribution for same-named identities and Group conversations", async () => {
+    vi.setSystemTime(new Date("2026-11-20T10:00:00.000Z"));
+    const answer: SearchResults = {
+      groups: [
+        {
+          kind: "message",
+          more: false,
+          results: messageMatches(2).map((result, index) => ({
+            ...result,
+            place: index === 0 ? "h1" : "h2",
+            author: self,
+          })),
+        },
+        {
+          kind: "file",
+          more: false,
+          results: fileMatches(2).map((result, index) => ({
+            ...result,
+            place: "h1",
+            author: { kind: "bot" as const, id: index === 0 ? "b1" : "b2" },
+          })),
+        },
+        {
+          kind: "page",
+          more: false,
+          results: messageMatches(2).map((result) => ({ ...result, place: "g1", author: self })),
+        },
+      ],
+    };
+    const { type } = openSearch({
+      onSearch: vi.fn(async () => answer),
+      bots: [scout, { id: "b2", name: "Scout", chat: "h2" } as unknown as Bot],
+      groups: [{ id: "g1", name: "Launch" } as unknown as Group],
+    });
+    type("budget");
+    await vi.runAllTimersAsync();
+    const groups = searchGroups();
+    for (const group of groups) {
+      expect(group.querySelector(".search__group-context")).toBeNull();
+      expect(group.querySelector(".search__group-time")).toBeNull();
+    }
+    // Different Chat ids under one display name, different Bot ids under one
+    // display name, and a shared Group each keep their row attribution.
+    expect(groups.map(rowSources)).toEqual([
+      ["Scout · You", "Scout · You"],
+      ["Scout", "Scout · Scout"],
+      ["Launch · You", "Launch · You"],
+    ]);
+  });
+
+  it("takes shared attribution off the group head when an older page mixes it", async () => {
+    vi.setSystemTime(new Date("2026-11-20T10:00:00.000Z"));
+    const all = messageMatches(3).map((result, index) => ({
+      ...result,
+      author: index === 2 ? { kind: "user" as const, id: "u2" } : self,
+    }));
+    const recent: SearchResults = {
+      groups: [{ kind: "message", more: true, results: all.slice(0, 2) }],
+      next_cursor: { message: { seq: "1", id: "m1" } },
+    };
+    const older: SearchResults = {
+      groups: [{ kind: "message", more: false, results: all.slice(2) }],
+    };
+    const onSearch = vi
+      .fn<(query: string, filters: SearchFilters) => Promise<SearchResults>>()
+      .mockResolvedValueOnce(recent)
+      .mockResolvedValueOnce(older);
+    const { type } = openSearch({ onSearch, bots: [scout], users: [grace] });
+    type("budget");
+    await vi.runAllTimersAsync();
+    const group = () => {
+      const found = document.querySelector<HTMLElement>(".search__group");
+      if (!found) throw new Error("no search group");
+      return found;
+    };
+    expect(group().querySelector(".search__group-context")?.textContent).toBe("Scout · You");
+    expect(group().querySelectorAll(".search__row-meta")).toHaveLength(0);
+
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Load more" })));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(group().querySelector(".search__group-context")).toBeNull();
+    expect(rowSources(group())).toEqual(["Scout · You", "Scout · You", "Scout · Grace"]);
   });
 
   it("folds a long group with another group below it, expands from the tail, and keeps it open across pagination", async () => {
