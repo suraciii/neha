@@ -13,6 +13,7 @@ pub mod blob;
 pub mod build_info;
 pub mod builtin_plugins;
 pub mod catalog;
+pub mod coding_conversation;
 pub mod compute_pool;
 pub mod computer;
 pub mod config;

@@ -908,6 +908,9 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                         match view {
                             ProcessSessionView::Stream => print_process_stream(&result)?,
                             ProcessSessionView::Screen => print_process_screen(&result)?,
+                            // No flag selects the conversation view, so a
+                            // non-JSON read never answers one.
+                            ProcessSessionView::Conversation => {}
                         }
                     }
                 }
@@ -1740,6 +1743,8 @@ mod tests {
             cwd: Some("/home/ada/app".to_owned()),
             pty: Some(true),
             watch_armed: Some(false),
+            agent_tool: None,
+            agent_session_id: None,
         }
     }
 
@@ -2091,6 +2096,7 @@ mod tests {
                 content: "hello\nworld".to_owned(),
             }),
             stream: None,
+            conversation: None,
         };
         let mut out = Vec::new();
         super::write_process_screen(&mut out, &snap).unwrap();

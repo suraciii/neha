@@ -9,6 +9,7 @@ use super::{
     V46_FILE_SCOPES_NAME_TRGM_INDEX, V46_FILES_NAME_TRGM_INDEX, V46_MESSAGES_TEXT_TRGM_INDEX,
     V50_SCHEMA, V51_SCHEMA, V52_SCHEMA, V56_SCHEMA, V58_SCHEMA, V59_SCHEMA, V60_SCHEMA, V61_SCHEMA,
     V63_SCHEMA, V64_SCHEMA, V65_SCHEMA, V66_SCHEMA, V67_SCHEMA, V68_SCHEMA, V69_SCHEMA, V70_SCHEMA,
+    V71_SCHEMA,
 };
 
 type RlsSnapshotRow = (String, String, String, bool, bool, String, String, String);
@@ -70,6 +71,7 @@ async fn postgres_version_contracts_guard_expand_and_preserve_legacy_baselines()
     assert_v66_probe_refuses_gaps(&admin).await;
     assert_v69_probe_refuses_gaps(&admin).await;
     assert_v70_probe_refuses_gaps(&admin).await;
+    assert_v71_probe_refuses_gaps(&admin).await;
     assert_v65_probe_refuses_gaps(&admin).await;
     assert_baseline_catalog_probe_refuses_gaps(&runtime, &admin).await;
 
@@ -178,6 +180,7 @@ fn every_space_table_is_selected_for_security_and_starts_with_space_id() {
             .chain(V68_SCHEMA)
             .chain(V69_SCHEMA)
             .chain(V70_SCHEMA)
+            .chain(V71_SCHEMA)
             .find(|statement| {
                 let prefix = format!("CREATE TABLE IF NOT EXISTS {table} (");
                 statement.starts_with(&prefix)
@@ -356,6 +359,7 @@ async fn sqlite_and_postgres_ddl_have_the_same_portable_shape() {
         .chain(V68_SCHEMA)
         .chain(V69_SCHEMA)
         .chain(V70_SCHEMA)
+        .chain(V71_SCHEMA)
         .copied()
         .collect();
     expand_statements.extend(super::indexes::BASELINE_SPACE_INDEXES);
@@ -700,6 +704,14 @@ async fn assert_missing_expanded_objects_require_expand(
             .await
             .unwrap();
     }
+    for column in ["agent_tool", "agent_session_id", "conversation_snapshot"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE background_processes DROP COLUMN {column}"
+        )))
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    }
     for index in [
         "approvals_bot",
         "compactions_bot",
@@ -777,6 +789,10 @@ async fn assert_missing_expanded_objects_require_expand(
         !super::v70_schema_present(&mut connection).await.unwrap(),
         "startup must not add the missing schema 70 reservation table"
     );
+    assert!(
+        !super::v71_schema_present(&mut connection).await.unwrap(),
+        "startup must not add the missing schema 71 conversation columns"
+    );
 
     // The explicit owner-side expand remains the repair path. It must not
     // consult the startup presence gate that just refused this database.
@@ -797,6 +813,7 @@ async fn assert_missing_expanded_objects_require_expand(
     assert!(super::v68_schema_present(&mut connection).await.unwrap());
     assert!(super::v69_schema_present(&mut connection).await.unwrap());
     assert!(super::v70_schema_present(&mut connection).await.unwrap());
+    assert!(super::v71_schema_present(&mut connection).await.unwrap());
     assert!(
         super::clean_space_indexes_valid(&mut connection)
             .await
@@ -945,6 +962,32 @@ async fn assert_v70_probe_refuses_gaps(admin: &sqlx::PgPool) {
     assert!(
         super::v70_schema_present(&mut connection).await.unwrap(),
         "schema 70 probe rejected the restored reservation column"
+    );
+}
+
+async fn assert_v71_probe_refuses_gaps(admin: &sqlx::PgPool) {
+    let mut connection = admin.acquire().await.unwrap();
+    for column in ["agent_tool", "agent_session_id", "conversation_snapshot"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE background_processes DROP COLUMN {column}"
+        )))
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+        assert!(
+            !super::v71_schema_present(&mut connection).await.unwrap(),
+            "schema 71 probe accepted a missing {column} column"
+        );
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE background_processes ADD COLUMN {column} TEXT"
+        )))
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    }
+    assert!(
+        super::v71_schema_present(&mut connection).await.unwrap(),
+        "schema 71 probe rejected the restored conversation columns"
     );
 }
 

@@ -196,6 +196,9 @@ fn row(
         updated_at: 1_700_000_000_000,
         exited_at: None,
         expires_at: None,
+        agent_tool: None,
+        agent_session_id: None,
+        conversation_snapshot: None,
     }
 }
 
@@ -825,6 +828,7 @@ fn peek_screen(content: &str) -> ProcessReply {
         }),
         written: 0,
         note: None,
+        conversation: None,
     }
 }
 
@@ -853,6 +857,7 @@ fn peek_stream(stdout: &str, stderr: &str) -> ProcessReply {
         screen: None,
         written: 0,
         note: None,
+        conversation: None,
     }
 }
 
@@ -2106,4 +2111,749 @@ async fn an_unmentioned_group_message_resets_the_wake_budget() {
         after.consecutive_auto_wakes, 0,
         "the human Message starts a fresh budget"
     );
+}
+
+/// A Scripted Computer that answers one conversation peek with a turn.
+fn peek_conversation(
+    session: &str,
+    turn: neha::coding_conversation::CodingConversationTurn,
+) -> ProcessReply {
+    ProcessReply {
+        watch_id: None,
+        session: session.to_owned(),
+        stdout: ProcessChunk::default(),
+        stderr: ProcessChunk::default(),
+        exited: false,
+        exit_code: None,
+        signal: None,
+        pty: false,
+        screen: None,
+        written: 0,
+        note: None,
+        conversation: Some(turn),
+    }
+}
+
+/// Executes one conversation inspect, answering a live Computer's peek.
+async fn inspect_conversation_with_answer(
+    fixture: &Fixture,
+    context: &CommandContext<'_>,
+    author: &Account,
+    link: &std::sync::Arc<crate::computer_link::ComputerLink>,
+    outgoing: &mut tokio::sync::mpsc::Receiver<HostFrame>,
+    session_id: &str,
+    reply: ProcessReply,
+) -> Result<Outcome, ApiError> {
+    let caller = session();
+    let (result, ()) = tokio::join!(
+        execute(
+            context,
+            author,
+            &caller,
+            Id::new(),
+            CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+                computer: fixture.computer,
+                session_id: session_id.to_owned(),
+                view: ProcessSessionView::Conversation,
+            }),
+        ),
+        answer_peek(std::sync::Arc::clone(link), outgoing, reply),
+    );
+    result
+}
+
+/// Inserts one Coding Agent row in the fixture's owner Chat.
+async fn coding_row(
+    fixture: &Fixture,
+    session: &str,
+    status: BackgroundProcessStatus,
+    agent_session_id: Option<&str>,
+) -> BackgroundProcessRow {
+    let mut process = row(
+        fixture.computer,
+        fixture.bot_owner,
+        fixture.chat_owner,
+        fixture.owner,
+        session,
+        "coding build",
+    );
+    process.command_summary = "claude -p --output-format stream-json 'fix the build'".to_owned();
+    process.agent_tool = Some("claude".to_owned());
+    process.agent_session_id = agent_session_id.map(str::to_owned);
+    process.status = status;
+    process.exited_at = (status == BackgroundProcessStatus::Exited).then_some(1_700_000_000_000);
+    process.cwd = "/home/ada/Neha/project".to_owned();
+    fixture
+        .space
+        .plane
+        .store
+        .insert_background_process(process.clone())
+        .await
+        .unwrap();
+    process
+}
+
+/// A stored snapshot for one turn with the given replies.
+fn snapshot_for(replies: &[&str], status: neha::coding_conversation::CodingTurnStatus) -> String {
+    let turn = neha::coding_conversation::CodingConversationTurn {
+        agent_session_id: Some("session-7".to_owned()),
+        prompt: Some("fix the build".to_owned()),
+        replies: replies.iter().map(|reply| (*reply).to_owned()).collect(),
+        status,
+        ..neha::coding_conversation::CodingConversationTurn::default()
+    };
+    serde_json::to_string(&turn).unwrap()
+}
+
+/// The list exposes the recognized agent and its session id on an inspectable
+/// row, and never on a resource line.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_row_exposes_the_agent_and_session_only_when_inspectable() {
+    let fixture = Fixture::open().await;
+    let context = fixture.space.context();
+    coding_row(
+        &fixture,
+        "c-1",
+        BackgroundProcessStatus::Running,
+        Some("session-7"),
+    )
+    .await;
+    // "b-1" is the Computer owner's process with no explicit session id; the
+    // recognized command line still names the agent.
+    let mut other = row(
+        fixture.computer,
+        fixture.bot_owner,
+        fixture.chat_owner,
+        fixture.owner,
+        "c-2",
+        "pipe build",
+    );
+    other.command_summary = "env FOO=1 npx codex exec 'ship it'".to_owned();
+    other.agent_session_id = None;
+    fixture
+        .space
+        .plane
+        .store
+        .insert_background_process(other)
+        .await
+        .unwrap();
+
+    let author = fixture.account(fixture.owner, false);
+    let listed = execute(
+        &context,
+        &author,
+        &session(),
+        Id::new(),
+        CommandCall::ProcessSessionList(ProcessSessionList {
+            computer: Some(fixture.computer),
+            ..Default::default()
+        }),
+    )
+    .await
+    .unwrap();
+    let listed: ProcessSessionListResult = serde_json::from_value(listed.result).unwrap();
+    let first = listed
+        .sessions
+        .iter()
+        .find(|item| item.session_id == "c-1")
+        .expect("the owner's coding row is listed");
+    assert_eq!(
+        first.agent_tool,
+        Some(neha::coding_conversation::CodingAgentKind::Claude)
+    );
+    assert_eq!(first.agent_session_id.as_deref(), Some("session-7"));
+    let detected = listed
+        .sessions
+        .iter()
+        .find(|item| item.session_id == "c-2")
+        .expect("the second coding row is listed");
+    assert_eq!(
+        detected.agent_tool,
+        Some(neha::coding_conversation::CodingAgentKind::Codex),
+        "the recorded command line still recognizes a wrapped agent"
+    );
+    assert_eq!(detected.agent_session_id, None);
+
+    // The Computer's owner sees a resource line for the same rows: no agent,
+    // no session, no Conversation text.
+    let computer_owner = fixture.account(fixture.member, true);
+    let listed = execute(
+        &context,
+        &computer_owner,
+        &session(),
+        Id::new(),
+        CommandCall::ProcessSessionList(ProcessSessionList {
+            computer: Some(fixture.computer),
+            ..Default::default()
+        }),
+    )
+    .await
+    .unwrap();
+    let listed: ProcessSessionListResult = serde_json::from_value(listed.result).unwrap();
+    for item in listed.sessions.iter().filter(|item| !item.can_inspect) {
+        assert_eq!(item.agent_tool, None, "a resource line names no agent");
+        assert_eq!(
+            item.agent_session_id, None,
+            "a resource line names no session"
+        );
+    }
+}
+
+/// An ended row answers its stored, re-scrubbed snapshot after its Computer
+/// released the session; without a snapshot the same read is NotFound.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ended_conversation_reads_its_snapshot_after_the_session_is_released() {
+    let fixture = Fixture::open().await;
+    let context = fixture.space.context();
+    let author = fixture.account(fixture.owner, false);
+    let mut with_snapshot = coding_row(
+        &fixture,
+        "e-conv",
+        BackgroundProcessStatus::Exited,
+        Some("session-7"),
+    )
+    .await;
+    with_snapshot.conversation_snapshot = Some(snapshot_for(
+        &["The build is fixed."],
+        neha::coding_conversation::CodingTurnStatus::Completed,
+    ));
+    fixture
+        .space
+        .plane
+        .store
+        .insert_background_process(with_snapshot)
+        .await
+        .unwrap();
+    coding_row(
+        &fixture,
+        "e-gone",
+        BackgroundProcessStatus::Exited,
+        Some("session-8"),
+    )
+    .await;
+    // The in-process manager holds neither session, exactly as after the
+    // Computer released both; the snapshot answers one, the other is gone.
+    let _manager = fixture
+        .space
+        .plane
+        .process_sessions()
+        .manager(fixture.computer);
+    // Neither row has launch rules; the snapshot path needs only current keys
+    // and the fallback path fails closed.
+    let inspect = |session: &str| {
+        CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+            computer: fixture.computer,
+            session_id: session.to_owned(),
+            view: ProcessSessionView::Conversation,
+        })
+    };
+    let snapshot: ProcessSessionSnapshot = serde_json::from_value(
+        execute(&context, &author, &session(), Id::new(), inspect("e-conv"))
+            .await
+            .unwrap()
+            .result,
+    )
+    .unwrap();
+    let conversation = snapshot.conversation.expect("an ended row answers");
+    assert_eq!(
+        conversation.tool,
+        neha::coding_conversation::CodingAgentKind::Claude
+    );
+    assert_eq!(conversation.agent_session_id.as_deref(), Some("session-7"));
+    assert_eq!(
+        conversation.resume_cmd.as_deref(),
+        Some("claude --resume session-7")
+    );
+    assert_eq!(conversation.turns.len(), 1);
+    assert_eq!(
+        conversation.turns[0].replies,
+        vec!["The build is fixed.".to_owned()]
+    );
+    assert_eq!(
+        conversation.turns[0].status,
+        neha::coding_conversation::CodingTurnStatus::Completed
+    );
+    assert!(snapshot.screen.is_none() && snapshot.stream.is_none());
+
+    let gone = execute(&context, &author, &session(), Id::new(), inspect("e-gone"))
+        .await
+        .err()
+        .expect("an ended row without a snapshot or session is gone");
+    assert_eq!(gone.code(), neha::error::ErrorCode::NotFound);
+    assert_eq!(
+        gone.test_message(),
+        "this background process has ended and its output is no longer retained"
+    );
+}
+
+/// A recognized agent refusal and the authorization gates are unchanged by the
+/// conversation view.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_read_keeps_the_privacy_and_recognition_gates() {
+    let fixture = Fixture::open().await;
+    let context = fixture.space.context();
+    coding_row(
+        &fixture,
+        "c-auth",
+        BackgroundProcessStatus::Exited,
+        Some("session-7"),
+    )
+    .await;
+    // A plain background process that drives no coding agent.
+    let mut plain = row(
+        fixture.computer,
+        fixture.bot_owner,
+        fixture.chat_owner,
+        fixture.owner,
+        "c-plain",
+        "dev server",
+    );
+    plain.command_summary = "npm run dev".to_owned();
+    plain.status = BackgroundProcessStatus::Exited;
+    fixture
+        .space
+        .plane
+        .store
+        .insert_background_process(plain)
+        .await
+        .unwrap();
+    let inspect = |session: &str| {
+        CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+            computer: fixture.computer,
+            session_id: session.to_owned(),
+            view: ProcessSessionView::Conversation,
+        })
+    };
+
+    for account in [
+        fixture.account(fixture.member, true),
+        fixture.account(fixture.admin, true),
+    ] {
+        let refused = execute(&context, &account, &session(), Id::new(), inspect("c-auth"))
+            .await
+            .err()
+            .expect("another member and a Space Admin are refused");
+        assert_eq!(refused.code(), neha::error::ErrorCode::Forbidden);
+    }
+    let author = fixture.account(fixture.owner, false);
+    let not_agent = execute(&context, &author, &session(), Id::new(), inspect("c-plain"))
+        .await
+        .err()
+        .expect("a plain process has no conversation");
+    assert_eq!(not_agent.code(), neha::error::ErrorCode::InvalidArgument);
+    assert!(
+        not_agent
+            .test_message()
+            .contains("does not run a recognized coding agent"),
+        "{}",
+        not_agent.test_message()
+    );
+}
+
+/// A running row with no launch rules withholds the conversation instead of
+/// answering any of its text.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_conversation_without_launch_rules_is_withheld() {
+    let fixture = Fixture::open().await;
+    let context = fixture.space.context();
+    let author = fixture.account(fixture.owner, false);
+    coding_row(
+        &fixture,
+        "r-conv",
+        BackgroundProcessStatus::Running,
+        Some("session-7"),
+    )
+    .await;
+    // The running view withholds before it reads, so the Computer is never
+    // asked for text this Space cannot scrub; no link is needed at all.
+    let withheld = execute(
+        &context,
+        &author,
+        &session(),
+        Id::new(),
+        CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+            computer: fixture.computer,
+            session_id: "r-conv".to_owned(),
+            view: ProcessSessionView::Conversation,
+        }),
+    )
+    .await
+    .err()
+    .expect("missing launch rules withhold a running conversation");
+    assert_eq!(
+        withheld.code(),
+        neha::error::ErrorCode::RedactionUnavailable
+    );
+    assert!(
+        withheld.test_message().contains("withheld"),
+        "{}",
+        withheld.test_message()
+    );
+    assert!(
+        !withheld.test_message().contains("TOP-SECRET"),
+        "the refusal carries no conversation text: {}",
+        withheld.test_message()
+    );
+}
+
+/// A running row reads its Computer live, scrubs every field, keeps the
+/// transient running word, and persists the fitted snapshot.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_conversation_is_scrubbed_and_kept_with_its_live_word() {
+    let fixture = Fixture::open().await;
+    let context = fixture.space.context();
+    let author = fixture.account(fixture.owner, false);
+    let secret = "vault-secret-value";
+    let launch = LaunchSecrets {
+        token: None,
+        values: vec![secret.into()],
+    };
+    seal_launch(&fixture, "r-live", &launch).await;
+    coding_row(
+        &fixture,
+        "r-live",
+        BackgroundProcessStatus::Running,
+        Some("session-7"),
+    )
+    .await;
+    let (frames, mut outgoing) = tokio::sync::mpsc::channel(8);
+    let link = fixture.space.plane.links.connect_with_version(
+        fixture.computer,
+        frames,
+        AccessCapabilities::UNSUPPORTED,
+        None,
+        None,
+        ScreenDeclaration::default(),
+        neha_computer::channel::CHANNEL_VERSION,
+        None,
+    );
+    let reply = peek_conversation(
+        "r-live",
+        neha::coding_conversation::CodingConversationTurn {
+            agent_session_id: Some("session-7".to_owned()),
+            prompt: Some(format!("use {secret} to call the API")),
+            replies: vec![format!("read {secret} and retried")],
+            live_status: Some(neha::coding_conversation::CodingLiveStatus::RunningCommand),
+            status: neha::coding_conversation::CodingTurnStatus::Running,
+            ..neha::coding_conversation::CodingConversationTurn::default()
+        },
+    );
+    let snapshot: ProcessSessionSnapshot = serde_json::from_value(
+        inspect_conversation_with_answer(
+            &fixture,
+            &context,
+            &author,
+            &link,
+            &mut outgoing,
+            "r-live",
+            reply,
+        )
+        .await
+        .unwrap()
+        .result,
+    )
+    .unwrap();
+    let conversation = snapshot
+        .conversation
+        .as_ref()
+        .expect("a live conversation answers");
+    assert_eq!(
+        conversation.status,
+        neha::coding_conversation::CodingTurnStatus::Running
+    );
+    assert_eq!(
+        conversation.turns[0].live_status,
+        Some(neha::coding_conversation::CodingLiveStatus::RunningCommand)
+    );
+    let json = serde_json::to_string(&snapshot).unwrap();
+    assert!(
+        !json.contains(secret),
+        "the answer carries no secret: {json}"
+    );
+    assert!(json.contains("[redacted]"), "{json}");
+    assert_eq!(conversation.cwd.as_deref(), Some("/home/ada/Neha/project"));
+
+    // An ended row would answer a snapshot; a running row leaves the durable
+    // snapshot to the exit capture, so the row still has none.
+    let stored = fixture
+        .space
+        .plane
+        .store
+        .background_process(fixture.computer, "r-live".to_owned())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.conversation_snapshot, None);
+}
+
+/// Two turns of one business session stitch in start order inside the caller's
+/// own permission domain; the same session id on another User's row, another
+/// Conversation, or another Computer never joins.
+#[tokio::test(flavor = "multi_thread")]
+async fn same_session_turns_stitch_only_inside_one_permission_domain() {
+    let fixture = Fixture::open().await;
+    let context = fixture.space.context();
+    let author = fixture.account(fixture.owner, false);
+    for (session, chat, acting, replies, at) in [
+        ("t-1", fixture.chat_owner, fixture.owner, "first", 1_000_i64),
+        ("t-2", fixture.chat_owner, fixture.owner, "second", 2_000),
+    ] {
+        let mut turn = coding_row(
+            &fixture,
+            session,
+            BackgroundProcessStatus::Exited,
+            Some("session-7"),
+        )
+        .await;
+        if chat != fixture.chat_owner || acting != fixture.owner {
+            turn.chat_id = chat;
+            turn.acting_user_id = acting;
+        }
+        turn.created_at = at;
+        turn.updated_at = at;
+        turn.conversation_snapshot = Some(snapshot_for(
+            &[replies],
+            neha::coding_conversation::CodingTurnStatus::Completed,
+        ));
+        fixture
+            .space
+            .plane
+            .store
+            .insert_background_process(turn)
+            .await
+            .unwrap();
+    }
+    // Another acting User in the same Conversation.
+    let mut other_user = coding_row(
+        &fixture,
+        "t-3",
+        BackgroundProcessStatus::Exited,
+        Some("session-7"),
+    )
+    .await;
+    other_user.acting_user_id = fixture.member;
+    other_user.created_at = 3_000;
+    other_user.updated_at = 3_000;
+    other_user.conversation_snapshot = Some(snapshot_for(
+        &["not mine"],
+        neha::coding_conversation::CodingTurnStatus::Completed,
+    ));
+    fixture
+        .space
+        .plane
+        .store
+        .insert_background_process(other_user)
+        .await
+        .unwrap();
+    // Another Conversation for the same acting User.
+    let mut other_chat = coding_row(
+        &fixture,
+        "t-4",
+        BackgroundProcessStatus::Exited,
+        Some("session-7"),
+    )
+    .await;
+    other_chat.chat_id = fixture.chat_member;
+    other_chat.created_at = 4_000;
+    other_chat.updated_at = 4_000;
+    other_chat.conversation_snapshot = Some(snapshot_for(
+        &["not mine either"],
+        neha::coding_conversation::CodingTurnStatus::Completed,
+    ));
+    fixture
+        .space
+        .plane
+        .store
+        .insert_background_process(other_chat)
+        .await
+        .unwrap();
+
+    let snapshot: ProcessSessionSnapshot = serde_json::from_value(
+        execute(
+            &context,
+            &author,
+            &session(),
+            Id::new(),
+            CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+                computer: fixture.computer,
+                session_id: "t-2".to_owned(),
+                view: ProcessSessionView::Conversation,
+            }),
+        )
+        .await
+        .unwrap()
+        .result,
+    )
+    .unwrap();
+    let conversation = snapshot.conversation.expect("the stitched answer");
+    let ids: Vec<&str> = conversation
+        .turns
+        .iter()
+        .map(|turn| turn.process_session_id.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        vec!["t-1", "t-2"],
+        "only this acting User's turns in this Conversation join, in start order"
+    );
+    assert_eq!(conversation.turns[0].replies, vec!["first".to_owned()]);
+    assert_eq!(conversation.turns[1].replies, vec!["second".to_owned()]);
+    assert!(!conversation.truncated);
+}
+
+/// More than twenty earlier turns keeps only the newest twenty and marks the
+/// conversation truncated.
+#[tokio::test(flavor = "multi_thread")]
+async fn more_than_twenty_turns_keep_the_newest_and_set_truncated() {
+    let fixture = Fixture::open().await;
+    let context = fixture.space.context();
+    let author = fixture.account(fixture.owner, false);
+    for index in 0..23_i64 {
+        let mut turn = coding_row(
+            &fixture,
+            &format!("h-{index}"),
+            BackgroundProcessStatus::Exited,
+            Some("session-7"),
+        )
+        .await;
+        turn.created_at = 1_000 + index;
+        turn.updated_at = 1_000 + index;
+        turn.conversation_snapshot = Some(snapshot_for(
+            &[format!("turn {index}").as_str()],
+            neha::coding_conversation::CodingTurnStatus::Completed,
+        ));
+        fixture
+            .space
+            .plane
+            .store
+            .insert_background_process(turn)
+            .await
+            .unwrap();
+    }
+    let snapshot: ProcessSessionSnapshot = serde_json::from_value(
+        execute(
+            &context,
+            &author,
+            &session(),
+            Id::new(),
+            CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+                computer: fixture.computer,
+                session_id: "h-22".to_owned(),
+                view: ProcessSessionView::Conversation,
+            }),
+        )
+        .await
+        .unwrap()
+        .result,
+    )
+    .unwrap();
+    let conversation = snapshot.conversation.expect("the stitched answer");
+    assert_eq!(
+        conversation.turns.len(),
+        21,
+        "the target turn plus the newest twenty earlier turns"
+    );
+    assert!(conversation.truncated, "the omitted turns set truncated");
+    assert_eq!(
+        conversation.turns.first().unwrap().process_session_id,
+        "h-2",
+        "the oldest two earlier turns are the ones omitted"
+    );
+    assert_eq!(
+        conversation.turns.last().unwrap().process_session_id,
+        "h-22"
+    );
+}
+
+/// A stored snapshot is scrubbed again with the current keys, so a Vault value
+/// added after the exit is removed on read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_snapshot_is_scrubbed_again_with_current_keys() {
+    let fixture = Fixture::open().await;
+    let context = fixture.space.context();
+    let author = fixture.account(fixture.owner, false);
+    let entry = Id::new();
+    let sealed = Id::new();
+    let secret = "sk-rotated-after-exit-0001";
+    let ciphertext = fixture
+        .space
+        .plane
+        .secrets
+        .seal_vault_value(entry, fixture.owner, sealed, secret)
+        .unwrap();
+    fixture
+        .space
+        .record_with_vault(
+            Id::new(),
+            "vault-saved-after-exit",
+            vec![
+                EventDraft::new(
+                    EventKind::VaultSaved,
+                    Author::User(fixture.owner),
+                    json!({
+                        "entry": entry,
+                        "owner": fixture.owner,
+                        "kind": "secret",
+                        "name": "late-key",
+                        "label": "Late key",
+                        "hint": "Added after the process exited.",
+                        "bots": "all",
+                        "request": null,
+                        "replaced": null,
+                        "sealed": sealed,
+                    }),
+                )
+                .acting(fixture.owner),
+            ],
+            json!({}),
+            vec![neha_record_sql::store::VaultValueWrite::Upsert {
+                entry,
+                owner: fixture.owner,
+                sealed,
+                ciphertext,
+            }],
+        )
+        .await;
+    let mut turn = coding_row(
+        &fixture,
+        "late-key",
+        BackgroundProcessStatus::Exited,
+        Some("session-7"),
+    )
+    .await;
+    // The snapshot was written before the key existed, so it still carries it.
+    turn.conversation_snapshot = Some(snapshot_for(
+        &[format!("called the API with {secret}").as_str()],
+        neha::coding_conversation::CodingTurnStatus::Completed,
+    ));
+    fixture
+        .space
+        .plane
+        .store
+        .insert_background_process(turn)
+        .await
+        .unwrap();
+    let snapshot: ProcessSessionSnapshot = serde_json::from_value(
+        execute(
+            &context,
+            &author,
+            &session(),
+            Id::new(),
+            CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+                computer: fixture.computer,
+                session_id: "late-key".to_owned(),
+                view: ProcessSessionView::Conversation,
+            }),
+        )
+        .await
+        .unwrap()
+        .result,
+    )
+    .unwrap();
+    let json = serde_json::to_string(&snapshot).unwrap();
+    assert!(
+        !json.contains(secret),
+        "a value added after the exit is scrubbed on read: {json}"
+    );
+    assert!(json.contains("[redacted]"), "{json}");
 }

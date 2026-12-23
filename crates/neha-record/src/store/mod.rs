@@ -489,6 +489,34 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
     fn background_processes_all(
         &self,
     ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>>;
+    /// Returns the recent recorded turns of one coding-agent session inside
+    /// one permission domain, oldest first.
+    ///
+    /// The domain is the Computer, the acting User, and the Conversation: a
+    /// turn recorded under another User or Conversation never joins the
+    /// stitch, even when the agent's session id is identical. Only rows that
+    /// already carry a scrubbed conversation snapshot answer, and at most
+    /// `limit` of the newest turns are returned.
+    fn background_processes_for_conversation(
+        &self,
+        computer: Id,
+        acting_user_id: Id,
+        chat_id: Id,
+        agent_session_id: String,
+        limit: usize,
+    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>>;
+    /// Records one coding conversation captured for a background process.
+    ///
+    /// A `None` session id or snapshot keeps the value already recorded, so a
+    /// later no-op capture never erases an earlier answer; a row that no longer
+    /// exists is a silent no-op.
+    fn set_background_conversation(
+        &self,
+        computer: Id,
+        session: String,
+        agent_session_id: Option<String>,
+        snapshot: Option<String>,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
     /// Records that one background process exited.
     fn mark_background_process_exited(
         &self,

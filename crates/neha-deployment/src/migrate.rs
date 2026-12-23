@@ -4139,7 +4139,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn certified_v68_source_without_usage_totals_or_reservations_copies_into_v70_and_resumes_on_expanded_69_target()
+    async fn certified_v69_source_without_reservation_table_or_conversation_columns_copies_into_v71_and_resumes_on_expanded_70_target()
      {
         let Some(url) = neha_record_sql::postgres::test_database_url() else {
             return;
@@ -4148,31 +4148,31 @@ mod tests {
         let seed = seed_space(&directory.path().join("home"), Id::new()).await;
         append_rich_migration_corpus(&seed).await;
 
-        // Rewind the certified SQLite source cleanly to schema 68 (without the
-        // additive schema 69 usage-total objects or schema 70 reservation
-        // table) while keeping its trust markers certified so migration copies
-        // rows directly without rebuilding projections.
+        // Rewind the certified SQLite source cleanly to schema 69 (without the
+        // additive schema 70 reservation table or schema 71 conversation
+        // columns) while keeping its trust markers certified so migration
+        // copies rows directly without rebuilding projections.
         let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
         let mut source = open_sqlite_rw(&database).await;
         for statement in [
-            "DROP INDEX runs_started_at",
-            "DROP TABLE bot_usage_totals",
-            "DROP TABLE bot_usage_cost_totals",
             "DROP TABLE bot_workspace_dir_reservations",
+            "ALTER TABLE background_processes DROP COLUMN agent_tool",
+            "ALTER TABLE background_processes DROP COLUMN agent_session_id",
+            "ALTER TABLE background_processes DROP COLUMN conversation_snapshot",
         ] {
             sqlx::query(statement).execute(&mut source).await.unwrap();
         }
-        sqlx::query("PRAGMA user_version = 68")
+        sqlx::query("PRAGMA user_version = 69")
             .execute(&mut source)
             .await
             .unwrap();
-        sqlx::query("UPDATE meta SET value = '68' WHERE key = 'min_reader_version'")
+        sqlx::query("UPDATE meta SET value = '69' WHERE key = 'min_reader_version'")
             .execute(&mut source)
             .await
             .unwrap();
         source.close().await.unwrap();
 
-        // 1. Direct copy + atomic `--resume` on a contracted 69/69 target.
+        // 1. Direct copy + atomic `--resume` on a contracted 70/70 target.
         let target = TestTarget::fresh(&url).await;
         let migrated = run_migration(&seed.root, &target, false, false)
             .await
@@ -4186,7 +4186,7 @@ mod tests {
                 .fetch_one(&target.admin)
                 .await
                 .unwrap();
-        assert!(msg_count > 0, "v68 messages must copy into v70 messages");
+        assert!(msg_count > 0, "v69 messages must copy into v71 messages");
         let usage_totals: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM bot_usage_totals WHERE space_id = $1")
                 .bind(*seed.space.as_uuid())
@@ -4195,14 +4195,14 @@ mod tests {
                 .unwrap();
         assert_eq!(
             usage_totals, 1,
-            "an N-1 schema 68 source backfills usage totals from the copied started Run"
+            "a schema 69 source carries the usage totals copied with its Run"
         );
         let run_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM runs WHERE space_id = $1")
             .bind(*seed.space.as_uuid())
             .fetch_one(&target.admin)
             .await
             .unwrap();
-        assert!(run_count > 0, "v68 runs must copy into v70 runs");
+        assert!(run_count > 0, "v69 runs must copy into v71 runs");
         run_migration(&seed.root, &target, false, true)
             .await
             .unwrap();
@@ -4222,7 +4222,7 @@ mod tests {
                 .unwrap();
         assert_eq!(
             watermark_count, 0,
-            "the schema 68 source starts with no digest watermark rows"
+            "the schema 69 source starts with no digest watermark rows"
         );
         let peer_count: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM p2p_peers WHERE space_id = $1")
@@ -4232,7 +4232,7 @@ mod tests {
                 .unwrap();
         assert_eq!(
             peer_count, 0,
-            "the schema 68 source has no P2P peer rows to copy"
+            "the schema 69 source has no P2P peer rows to copy"
         );
         let link_count: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM bot_template_links WHERE space_id = $1")
@@ -4242,7 +4242,7 @@ mod tests {
                 .unwrap();
         assert_eq!(
             link_count, 0,
-            "the schema 68 source has no template link rows to copy"
+            "the schema 69 source has no template link rows to copy"
         );
         let prompt_rows: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM bots \
@@ -4254,9 +4254,9 @@ mod tests {
         .unwrap();
         assert_eq!(prompt_rows, 0, "seeded Bots copy without starter prompts");
 
-        // 2. Direct copy + `--resume` onto an expanded 69/69 PostgreSQL target
-        //    (schema 70 objects present while the physical version and reader
-        //    gate stay at 69, matching the pinned N-1 baseline).
+        // 2. Direct copy + `--resume` onto an expanded 70/70 PostgreSQL target
+        //    (schema 70/71 objects present while the physical version and
+        //    reader gate stay at 70, matching the pinned N-1 baseline).
         target.reset().await;
         let mut admin_conn = target.admin.acquire().await.unwrap();
         let expanded_space = SCHEMA_VERSION - 1;
@@ -4302,7 +4302,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn certified_v68_source_with_auxiliary_rows_copies_into_v70() {
+    async fn certified_v69_source_with_auxiliary_rows_copies_into_v71() {
         let Some(url) = neha_record_sql::postgres::test_database_url() else {
             return;
         };
@@ -4311,16 +4311,16 @@ mod tests {
         append_rich_migration_corpus(&seed).await;
         materialize_sqlite_projections(&seed.root, seed.space).await;
 
-        // A certified schema 68 source predates the schema 69 usage-total
-        // objects and the schema 70 reservation table, while its auxiliary
+        // A certified schema 69 source predates the schema 70 reservation
+        // table and the schema 71 conversation columns, while its auxiliary
         // and template-link rows must migrate faithfully.
         let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
         let mut source = open_sqlite_rw(&database).await;
         for statement in [
-            "DROP INDEX runs_started_at",
-            "DROP TABLE bot_usage_totals",
-            "DROP TABLE bot_usage_cost_totals",
             "DROP TABLE bot_workspace_dir_reservations",
+            "ALTER TABLE background_processes DROP COLUMN agent_tool",
+            "ALTER TABLE background_processes DROP COLUMN agent_session_id",
+            "ALTER TABLE background_processes DROP COLUMN conversation_snapshot",
         ] {
             sqlx::query(statement).execute(&mut source).await.unwrap();
         }
@@ -4353,11 +4353,11 @@ mod tests {
             .await
             .unwrap();
         assert!(source_bots > 0, "the seed corpus carries a Bot row");
-        sqlx::query("PRAGMA user_version = 68")
+        sqlx::query("PRAGMA user_version = 69")
             .execute(&mut source)
             .await
             .unwrap();
-        sqlx::query("UPDATE meta SET value = '68' WHERE key = 'min_reader_version'")
+        sqlx::query("UPDATE meta SET value = '69' WHERE key = 'min_reader_version'")
             .execute(&mut source)
             .await
             .unwrap();
@@ -4372,7 +4372,7 @@ mod tests {
             .fetch_one(&target.admin)
             .await
             .unwrap();
-        assert_eq!(bots, source_bots, "schema 68 Bots copy into schema 70");
+        assert_eq!(bots, source_bots, "schema 69 Bots copy into schema 71");
         let prompt_rows: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM bots \
              WHERE space_id = $1 AND starter_prompts_json IS NOT NULL",

@@ -1089,6 +1089,13 @@ impl RedactingRuntime<'_> {
             neha_loop::tools::MAX_PROCESS_LABEL_CHARS,
         )
         .unwrap_or_default();
+        let agent_kind = neha::coding_conversation::detect_coding_agent_command(command);
+        let agent_tool = agent_kind.map(|kind| kind.as_str().to_owned());
+        let agent_session_id = agent_kind
+            .and_then(|kind| {
+                neha::coding_conversation::extract_session_id_from_command(kind, command)
+            })
+            .filter(|session_id| neha::coding_conversation::is_safe_session_id(session_id));
         let row = neha_record_sql::store::background::BackgroundProcessRow {
             computer_id: computer,
             session_id: reply.session.clone(),
@@ -1134,6 +1141,9 @@ impl RedactingRuntime<'_> {
             } else {
                 None
             },
+            agent_tool,
+            agent_session_id,
+            conversation_snapshot: None,
         };
         if let Err(error) = self.store.insert_background_process(row.clone()).await {
             tracing::warn!(

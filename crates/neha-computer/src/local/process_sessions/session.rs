@@ -9,6 +9,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use neha::coding_conversation::{
+    CodingAgentKind, CodingConversationInput, CodingConversationTurn, MAX_PROMPT_BYTES,
+    parse_coding_conversation_turn,
+};
 use tokio::sync::Notify;
 
 use crate::channel::{ProcessSignal, WatchReason};
@@ -45,6 +49,40 @@ pub(super) struct SessionState {
     pub(super) watch_dirty: bool,
 }
 
+/// The opening standard input a session took before its first output.
+///
+/// A coding agent's stream protocol does not echo the instruction it was given
+/// on standard input, so the session keeps the start of that input to show as
+/// the turn's prompt. The capture is bounded, never rewrites what it already
+/// kept, and closes as soon as the bound or output ends it.
+#[derive(Default)]
+pub(super) struct StdinHead {
+    text: String,
+    /// Whether the bound cut a write, so no later one belongs to the head.
+    closed: bool,
+}
+
+impl StdinHead {
+    pub(super) fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    /// Appends one write's opening bytes while the head is still open.
+    fn capture(&mut self, text: &str) {
+        if self.closed || text.is_empty() {
+            return;
+        }
+        let remaining = MAX_PROMPT_BYTES.saturating_sub(self.text.len());
+        if text.len() <= remaining {
+            self.text.push_str(text);
+            return;
+        }
+        let end = floor_char_boundary(text, remaining);
+        self.text.push_str(&text[..end]);
+        self.closed = true;
+    }
+}
+
 /// How one session's input reaches its command.
 pub(super) enum SessionInput {
     /// A pipe session's standard input.
@@ -63,6 +101,13 @@ pub(super) struct Session {
     pub(super) bot: String,
     pub(super) run: String,
     pub(super) command: String,
+    /// The coding agent this session drives, recognized once at its start.
+    ///
+    /// Recognition is a property of the command and never changes, so the
+    /// write path can skip capturing standard input for every other program.
+    pub(super) agent: Option<CodingAgentKind>,
+    /// The bounded opening standard input taken before the first output.
+    pub(super) stdin_head: Mutex<StdinHead>,
     pub(super) pty: bool,
     /// Serializes one session's read and stop protocol.
     ///
@@ -406,6 +451,76 @@ pub(super) fn push_offline_front(queue: &mut VecDeque<SessionEvent>, event: Sess
     queue.push_front(event);
 }
 
+/// Remembers one write's opening bytes while the session has produced none.
+///
+/// Only a recognized coding agent keeps a head: a program that reads its input
+/// has no use for its opening keystrokes being retained. The caller holds both
+/// guards, state before head, as the capture and the conversation read both
+/// take them in that order.
+fn capture_stdin_head(
+    agent: Option<CodingAgentKind>,
+    state: &SessionState,
+    head: &mut StdinHead,
+    text: &str,
+) {
+    if agent.is_none() || state.stdout.total > 0 || state.stderr.total > 0 {
+        return;
+    }
+    head.capture(text);
+}
+
+/// The retained state one conversation turn is reduced from.
+///
+/// It owns copies of the two rings so the parse runs after the state lock is
+/// released, and carries the bounded head the session captured before output.
+struct ConversationSnapshot {
+    stdin_head: String,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    exited: bool,
+    exit_code: Option<i32>,
+    signal: Option<i32>,
+    lost_bytes: u64,
+}
+
+impl ConversationSnapshot {
+    fn from_state(state: &SessionState, stdin_head: String) -> Self {
+        Self {
+            stdin_head,
+            stdout: state.stdout.retained(),
+            stderr: state.stderr.retained(),
+            exited: state.exited,
+            exit_code: state.exit_code,
+            signal: state.signal,
+            // The parse drops the first stdout line when the ring evicted the
+            // bytes before it. A stderr eviction says nothing about that line,
+            // so counting both would throw away a whole reply that survived.
+            lost_bytes: state.stdout.retained_start(),
+        }
+    }
+}
+
+/// Reduces one session's retained state to its coding agent's conversation.
+///
+/// Returns `None` when the command drives none of the recognized agents.
+fn conversation_turn_from(
+    command: &str,
+    kind: CodingAgentKind,
+    snapshot: &ConversationSnapshot,
+) -> CodingConversationTurn {
+    let input = CodingConversationInput {
+        command,
+        stdin_head: &snapshot.stdin_head,
+        stdout: &snapshot.stdout,
+        stderr: &snapshot.stderr,
+        exit_code: snapshot.exit_code,
+        signal: snapshot.signal,
+        running: !snapshot.exited,
+        lost_bytes: snapshot.lost_bytes,
+    };
+    parse_coding_conversation_turn(kind, &input)
+}
+
 impl Session {
     /// Whether this session really belongs to one Run, rather than to an owner
     /// key.
@@ -597,6 +712,7 @@ impl Session {
             written: 0,
             note: None,
             screen: None,
+            conversation: None,
         })
     }
 
@@ -623,6 +739,7 @@ impl Session {
             written: 0,
             note: None,
             screen: None,
+            conversation: None,
             watch_id: None,
         })
     }
@@ -651,9 +768,60 @@ impl Session {
             signal: state.signal,
             pty: self.pty,
             screen: Some(screen),
+            conversation: None,
             written: 0,
             note: None,
         })
+    }
+
+    /// Reads this session's retained state as its coding agent's conversation.
+    ///
+    /// The state lock is held only to copy the retained streams and the
+    /// bounded standard-input head; the parse runs after it is released. A
+    /// session whose command drives none of the recognized agents answers
+    /// `Ok(None)`.
+    pub(super) fn conversation_turn(&self) -> Result<Option<CodingConversationTurn>, String> {
+        let Some(kind) = self.agent else {
+            return Ok(None);
+        };
+        let snapshot = self.conversation_snapshot();
+        Ok(Some(conversation_turn_from(&self.command, kind, &snapshot)))
+    }
+
+    /// Builds one conversation answer for a person's inspect without touching
+    /// the stream cursors.
+    ///
+    /// Only a session driven by one of the recognized coding agents answers;
+    /// any other session is refused with the reason the view cannot be shown.
+    pub(super) fn conversation_reply(&self) -> Result<ProcessReply, String> {
+        let Some(kind) = self.agent else {
+            return Err("this session does not run a recognized coding agent".to_owned());
+        };
+        let snapshot = self.conversation_snapshot();
+        Ok(ProcessReply {
+            watch_id: None,
+            session: self.id.clone(),
+            stdout: Chunk::default(),
+            stderr: Chunk::default(),
+            exited: snapshot.exited,
+            exit_code: snapshot.exit_code,
+            signal: snapshot.signal,
+            pty: self.pty,
+            screen: None,
+            conversation: Some(conversation_turn_from(&self.command, kind, &snapshot)),
+            written: 0,
+            note: None,
+        })
+    }
+
+    /// Copies the state one conversation parse reads, under both locks.
+    fn conversation_snapshot(&self) -> ConversationSnapshot {
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let head = self
+            .stdin_head
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        ConversationSnapshot::from_state(&state, head.as_str().to_owned())
     }
 
     /// Renders this session's terminal as logical lines.
@@ -958,6 +1126,11 @@ impl Session {
         let Some(input) = guard.as_mut() else {
             return Err("the session no longer accepts input".to_owned());
         };
+        // Remember the opening input before the agent's first output can close
+        // the window: a coding agent's stream protocol never echoes the
+        // prompt, so this bounded copy is the only record of it. The state is
+        // taken before the head, matching the conversation read's order.
+        self.remember_stdin_head(text);
         let result = match input {
             SessionInput::Pipe(stdin) => {
                 stdin.write_all(text.as_bytes()).await.map(|()| text.len())
@@ -991,6 +1164,19 @@ impl Session {
             }
             Err(error) => Err(format!("cannot write to the session: {error}")),
         }
+    }
+
+    /// Records one write's opening bytes until the first output or the bound.
+    fn remember_stdin_head(&self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let mut head = self
+            .stdin_head
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        capture_stdin_head(self.agent, &state, &mut head, text);
     }
 
     /// What this session knows about its leader right now.
@@ -1914,5 +2100,115 @@ impl Session {
             stdout_cursor: state.stdout.retained_start(),
             stderr_cursor: state.stderr.retained_start(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use neha::coding_conversation::{CodingTurnStatus, detect_coding_agent_command};
+
+    const DSH_RUNNING: &str = concat!(
+        "{\"type\":\"session\",\"session\":{\"sessionId\":\"session-abc\"}}\n",
+        "{\"type\":\"text\",\"text\":\"I will check the paste handler.\"}\n",
+        "{\"type\":\"tool_call\",\"tool\":\"read_file\"}\n",
+    );
+
+    const DSH_COMPLETED: &str = concat!(
+        "{\"type\":\"session\",\"session\":{\"sessionId\":\"session-abc\"}}\n",
+        "{\"type\":\"text\",\"text\":\"I will check the paste handler.\"}\n",
+        "{\"type\":\"tool_call\",\"tool\":\"read_file\"}\n",
+        "{\"type\":\"tool_result\",\"tool\":\"read_file\",\"output\":\"...\"}\n",
+        "{\"type\":\"text\",\"text\":\"The root cause is the CSP img-src rule; fixed.\"}\n",
+        "{\"type\":\"final\",\"sessionId\":\"session-abc\",\"reason\":{\"kind\":\"completed\"}}\n",
+    );
+
+    const DSH_COMMAND: &str = "dsh --profile headless --json \"fix it\"";
+
+    #[test]
+    fn a_dsh_session_reduces_to_its_conversation_turn() {
+        let mut state = SessionState::default();
+        state.stdout.push(DSH_COMPLETED.as_bytes());
+        state.exited = true;
+        state.exit_code = Some(0);
+        let snapshot = ConversationSnapshot::from_state(&state, "fix it".to_owned());
+        let kind = detect_coding_agent_command(DSH_COMMAND).expect("a dsh command is an agent");
+        let turn = conversation_turn_from(DSH_COMMAND, kind, &snapshot);
+        assert_eq!(turn.agent_session_id.as_deref(), Some("session-abc"));
+        assert_eq!(turn.prompt.as_deref(), Some("fix it"));
+        assert_eq!(
+            turn.replies,
+            vec![
+                "I will check the paste handler.".to_owned(),
+                "The root cause is the CSP img-src rule; fixed.".to_owned(),
+            ]
+        );
+        assert_eq!(turn.status, CodingTurnStatus::Completed);
+        assert_eq!(turn.live_status, None);
+    }
+
+    #[test]
+    fn a_running_dsh_session_reports_what_it_is_doing() {
+        let mut state = SessionState::default();
+        state.stdout.push(DSH_RUNNING.as_bytes());
+        let snapshot = ConversationSnapshot::from_state(&state, "fix it".to_owned());
+        let kind = detect_coding_agent_command(DSH_COMMAND).expect("a dsh command is an agent");
+        let turn = conversation_turn_from(DSH_COMMAND, kind, &snapshot);
+        assert_eq!(turn.status, CodingTurnStatus::Running);
+        assert_eq!(
+            turn.live_status,
+            Some(neha::coding_conversation::CodingLiveStatus::Reading)
+        );
+    }
+
+    #[test]
+    fn a_non_coding_command_has_no_conversation() {
+        assert_eq!(detect_coding_agent_command("sh -c 'echo hi'"), None);
+    }
+
+    #[test]
+    fn a_session_keeps_only_the_stdin_head_before_its_first_output() {
+        let mut state = SessionState::default();
+        let mut head = StdinHead::default();
+        capture_stdin_head(Some(CodingAgentKind::Dsh), &state, &mut head, "fix it");
+        assert_eq!(head.as_str(), "fix it");
+        state.stdout.push(b"{\"type\":\"text\"}\n");
+        capture_stdin_head(Some(CodingAgentKind::Dsh), &state, &mut head, " and more");
+        assert_eq!(head.as_str(), "fix it");
+
+        let mut state = SessionState::default();
+        let mut head = StdinHead::default();
+        state.stderr.push(b"warning\n");
+        capture_stdin_head(Some(CodingAgentKind::Dsh), &state, &mut head, "ignored");
+        assert_eq!(head.as_str(), "");
+
+        let state = SessionState::default();
+        let mut head = StdinHead::default();
+        capture_stdin_head(None, &state, &mut head, "ignored");
+        assert_eq!(head.as_str(), "", "a non-coding session keeps no head");
+    }
+
+    #[test]
+    fn a_stdin_head_stops_at_four_kibibytes_on_a_character_boundary() {
+        let state = SessionState::default();
+        let mut head = StdinHead::default();
+        let kind = Some(CodingAgentKind::Dsh);
+        capture_stdin_head(kind, &state, &mut head, &"a".repeat(MAX_PROMPT_BYTES - 1));
+        capture_stdin_head(kind, &state, &mut head, "é");
+        assert_eq!(
+            head.as_str().len(),
+            MAX_PROMPT_BYTES - 1,
+            "a multi-byte character is never split"
+        );
+        capture_stdin_head(kind, &state, &mut head, "tail");
+        assert_eq!(
+            head.as_str().len(),
+            MAX_PROMPT_BYTES - 1,
+            "a cut head takes no later write"
+        );
+
+        let mut head = StdinHead::default();
+        capture_stdin_head(kind, &state, &mut head, &"b".repeat(MAX_PROMPT_BYTES + 100));
+        assert_eq!(head.as_str().len(), MAX_PROMPT_BYTES);
     }
 }

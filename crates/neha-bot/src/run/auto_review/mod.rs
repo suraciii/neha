@@ -3583,6 +3583,9 @@ mod tests {
             updated_at: 0,
             exited_at: Some(1),
             expires_at: None,
+            agent_tool: None,
+            agent_session_id: None,
+            conversation_snapshot: None,
         };
         let note = super::format_process_wake_metadata(&row).expect("metadata note");
         assert!(note.contains("Label: Run backend tests"), "{note}");

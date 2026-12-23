@@ -638,6 +638,35 @@ describe("coding agent rows and copy actions", () => {
     await waitFor(() => expect(writeText).toHaveBeenLastCalledWith("opencode -s ses_fix_auth"));
   });
 
+  it("prefers the backend's tool and session over the command line", () => {
+    const commands = commandOf(() => {
+      throw new Error("unexpected command");
+    });
+    const view = render(() => (
+      <BackgroundProcessSection
+        items={[
+          item({
+            session_id: "session-wrapped",
+            label: undefined,
+            // The starter passed the whole prompt through a wrapper: the
+            // command line names no tool, but the Space recognized one.
+            command: "node run-agent.mjs --task-file /tmp/task.txt",
+            agent_tool: "codex",
+            agent_session_id: "thread-from-stream",
+          }),
+        ]}
+        commands={commands}
+        onChanged={vi.fn()}
+      />
+    ));
+    const row = element<HTMLElement>(view.container, "[data-session='session-wrapped']");
+    expect(row.querySelector(".process-head .badge")?.textContent).toBe("Codex");
+    expect(row.querySelector(".process-ref")?.textContent).toBe("Session thread-from-stream");
+    expect(row.querySelector(".process-ref-row .process-copy")?.getAttribute("aria-label")).toBe(
+      "Copy resume command",
+    );
+  });
+
   it("names copied and failed copy actions on the copy button", async () => {
     const writeText = vi.fn(async () => {});
     setClipboard(writeText);
@@ -829,5 +858,133 @@ describe("ProcessStop safeguards", () => {
     await waitFor(() => expect(view.container.querySelector(".process-confirm-stop")).toBeNull());
     const stop = element<HTMLButtonElement>(view.container, ".process-stop");
     await waitFor(() => expect(document.activeElement).toBe(stop));
+  });
+});
+
+describe("conversation entries", () => {
+  const snapshot = (session: string) => ({
+    session_id: session,
+    computer: "p1",
+    bot: "b1",
+    status: "exited" as const,
+    pty: true,
+    can_stop: false,
+    label: "Fix the image preview",
+    conversation: {
+      tool: "dsh" as const,
+      status: "completed" as const,
+      turns: [
+        {
+          process_session_id: session,
+          status: "completed" as const,
+          prompt: "Fix the preview.",
+          replies: ["Fixed."],
+        },
+      ],
+    },
+  });
+
+  it("offers the conversation only on an inspectable coding agent row", () => {
+    const commands = commandOf(() => {
+      throw new Error("unexpected command");
+    });
+    const view = render(() => (
+      <BackgroundProcessSection
+        items={[
+          item({ session_id: "agent-dsh", command: "dsh --profile headless" }),
+          item({
+            session_id: "agent-backend",
+            label: undefined,
+            command: "node run-agent.mjs",
+            agent_tool: "claude",
+          }),
+          item({
+            session_id: "agent-ended",
+            command: "codex resume thread-1",
+            status: "exited",
+            exit_code: 0,
+            can_stop: false,
+          }),
+          item({ session_id: "ordinary", label: "Dev server", command: "bun dev" }),
+          item({
+            session_id: "redacted",
+            can_inspect: false,
+            can_stop: false,
+            command: "claude --resume secret",
+          }),
+        ]}
+        commands={commands}
+        onChanged={vi.fn()}
+      />
+    ));
+    for (const id of ["agent-dsh", "agent-backend", "agent-ended"]) {
+      const row = element<HTMLElement>(view.container, `[data-session='${id}']`);
+      const entry = row.querySelector(".process-actions .coding-conv-entry");
+      expect(entry?.textContent, id).toBe("View conversation");
+      expect(entry?.querySelector("use")?.getAttribute("href"), id).toBe("/sprite.svg#i-message");
+      // The row itself is never a nested button around its own controls.
+      expect(row.querySelector("button > button"), id).toBeNull();
+    }
+    for (const id of ["ordinary", "redacted"]) {
+      const row = element<HTMLElement>(view.container, `[data-session='${id}']`);
+      expect(row.querySelector(".coding-conv-entry"), id).toBeNull();
+    }
+    // Opening the view is a reader's action, never a background read.
+    expect(commands.command).not.toHaveBeenCalled();
+  });
+
+  it("opens the conversation from a row without any inspect request of its own", async () => {
+    const commands = commandOf((name) => {
+      if (name === "process_session_inspect") return snapshot("agent-dsh");
+      throw new Error(`unexpected command ${name}`);
+    });
+    const view = render(() => (
+      <BackgroundProcessSection
+        items={[item({ session_id: "agent-dsh", command: "dsh --profile headless" })]}
+        commands={commands}
+        onChanged={vi.fn()}
+      />
+    ));
+    fireEvent.click(
+      element<HTMLButtonElement>(view.container, ".process-actions .coding-conv-entry"),
+    );
+    const dialog = await waitFor(() => element<HTMLElement>(document, ".coding-conv"));
+    expect(dialog).toBeTruthy();
+    await waitFor(() =>
+      expect(commands.command).toHaveBeenCalledWith("process_session_inspect", {
+        computer: "p1",
+        session_id: "agent-dsh",
+        view: "conversation",
+      }),
+    );
+  });
+
+  it("closes the quick list before the conversation opens, and returns focus to the pill", async () => {
+    const commands = commandOf((name) => {
+      if (name === "process_session_inspect") return snapshot("agent-dsh");
+      throw new Error(`unexpected command ${name}`);
+    });
+    const view = render(() => (
+      <BackgroundProcessPill
+        items={[item({ session_id: "agent-dsh", command: "dsh --profile headless" })]}
+        commands={commands}
+        onOpen={vi.fn()}
+        onChanged={vi.fn()}
+      />
+    ));
+    const trigger = element<HTMLButtonElement>(view.container, ".chat__processes");
+    fireEvent.click(trigger);
+    const panel = await waitFor(() => element<HTMLElement>(document, ".chat__processes-panel"));
+    fireEvent.click(element<HTMLButtonElement>(panel, ".coding-conv-entry"));
+    // The quick list closes in the same press that opens the reading dialog.
+    flush();
+    expect(document.querySelector(".chat__processes-panel")).toBeNull();
+    const dialog = await waitFor(() => element<HTMLElement>(document.body, ".coding-conv"));
+    expect(dialog).toBeTruthy();
+
+    fireEvent.click(element<HTMLButtonElement>(dialog, ".dialog__close"));
+    await waitFor(() => expect(document.querySelector(".coding-conv")).toBeNull());
+    // The keyboard comes back to the control that opened the quick list.
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 });

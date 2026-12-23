@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use neha::coding_conversation::{CodingAgentKind, CodingTurnStatus, detect_coding_agent_command};
 use neha::computer::ProcessInfo;
 use neha::computer::{SessionEnded, SessionEvent, SyncedProcessSession};
 use neha::id::Id;
@@ -33,6 +34,7 @@ use zeroize::Zeroizing;
 
 use crate::ports::{BotHost, BotLinksPort, BotSecrets, PlaneHolder};
 use crate::process_sessions::{LaunchSecrets, ProcessSessions};
+use crate::run::conversation::{scrub_turn, snapshot_json};
 use crate::run::process_wake::{EndStage, WakeOutcome, has_final_output};
 use futures_util::future::BoxFuture;
 use neha_record::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
@@ -352,6 +354,146 @@ pub async fn delete_launch_secrets(secrets: &dyn BotSecrets, computer: Id, sessi
     }
 }
 
+/// Returns the coding agent one background row drives, when any.
+fn coding_agent_kind(row: &BackgroundProcessRow) -> Option<CodingAgentKind> {
+    row.agent_tool
+        .as_deref()
+        .and_then(CodingAgentKind::parse)
+        .or_else(|| detect_coding_agent_command(&row.command_summary))
+}
+
+/// Schedules the scrubbed conversation capture of one exiting process.
+///
+/// The capture runs in its own short task so the exit path's per-session
+/// terminal gate is never held across the Computer's stream parse or the Vault
+/// read. Only a recognized coding agent is considered, and a row that already
+/// carries a snapshot is left alone. Every missing precondition keeps the
+/// snapshot absent: no online session, no launch rules, or no verifiable
+/// scrubber means nothing is written.
+pub fn schedule_conversation_capture(
+    scope: EventScope,
+    computer: Id,
+    row: BackgroundProcessRow,
+    stopped: bool,
+) {
+    if row.conversation_snapshot.is_some() || coding_agent_kind(&row).is_none() {
+        return;
+    }
+    tokio::spawn(async move {
+        let Some(deps) = scope.upgrade() else {
+            return;
+        };
+        capture_conversation(&deps, computer, row, stopped).await;
+    });
+}
+
+/// Captures one exited coding agent's scrubbed conversation into its row.
+///
+/// The launch rules and the current + historical Vault values are resolved
+/// before anything is written: when either cannot be named, the answers stay
+/// withheld instead of storing a partial scrub.
+pub async fn capture_conversation(
+    deps: &crate::run::RunDeps,
+    computer: Id,
+    row: BackgroundProcessRow,
+    stopped: bool,
+) {
+    let plane = &deps.plane;
+    if plane.is_closed() || coding_agent_kind(&row).is_none() {
+        return;
+    }
+    let turn = match plane
+        .links
+        .process_conversation(computer, row.bot_id, &row.owner_key, &row.session_id)
+        .await
+    {
+        Ok(Some(turn)) => turn,
+        Ok(None) => return,
+        Err(error) => {
+            tracing::debug!(
+                target: "neha::process",
+                event = "process.conversation_unavailable",
+                computer = %computer,
+                error = %error,
+                "a coding agent's conversation could not be read for capture"
+            );
+            return;
+        }
+    };
+    let launch = match plane
+        .process_sessions()
+        .launch_secrets(computer, &row.session_id)
+    {
+        Some(launch) => Some(launch),
+        None => load_launch_secrets(plane.secrets.as_ref(), computer, &row.session_id).await,
+    };
+    let Some(launch) = launch else {
+        return;
+    };
+    let Some(scrubber) = crate::run::redaction::inspect_scrubber(
+        &plane.state,
+        plane.store.as_ref(),
+        Some(plane.secrets.as_ref()),
+        row.acting_user_id,
+        computer,
+        &launch,
+    )
+    .await
+    else {
+        return;
+    };
+    let Some(snapshot) = captured_snapshot(&turn, Some(&scrubber), true, stopped) else {
+        return;
+    };
+    // The snapshot is already scrubbed, so its session id is the one to keep.
+    let agent_session_id = crate::run::conversation::decode_snapshot(&snapshot)
+        .and_then(|stored| stored.agent_session_id);
+    if let Err(error) = plane
+        .store
+        .set_background_conversation(
+            computer,
+            row.session_id.clone(),
+            agent_session_id,
+            Some(snapshot),
+        )
+        .await
+    {
+        tracing::warn!(
+            target: "neha::process",
+            event = "process.conversation_write_failed",
+            computer = %computer,
+            error = %error,
+            "a coding agent's conversation snapshot could not be recorded"
+        );
+    }
+}
+
+/// Reduces one captured turn to the snapshot a row records, or `None` when the
+/// answer must stay withheld.
+///
+/// A missing launch rule or scrubber is a fail-closed refusal, never a partial
+/// answer. Every human-readable field passes through the scrubber, the
+/// transient running word is cleared, a person's stop is recorded as such with
+/// no failure text, and the serialized result is held to the snapshot budget.
+pub fn captured_snapshot(
+    turn: &neha::coding_conversation::CodingConversationTurn,
+    scrubber: Option<&crate::run::redaction::Scrubbed>,
+    launch_available: bool,
+    stopped: bool,
+) -> Option<String> {
+    let scrubber = scrubber?;
+    if !launch_available {
+        return None;
+    }
+    let mut turn = scrub_turn(turn, scrubber);
+    turn.live_status = None;
+    if stopped {
+        turn.status = CodingTurnStatus::Stopped;
+        turn.error = None;
+    }
+    snapshot_json(&turn)
+}
+
 /// Starts one in-process manager's event consumer.
 ///
 /// The manager belongs to a Computer this Space runs itself, so its events
@@ -524,6 +666,12 @@ pub async fn on_ended(deps: &crate::run::RunDeps, computer: Id, ended: SessionEn
     } else {
         ended.stop_reason.as_deref()
     };
+    schedule_conversation_capture(
+        EventScope::from_deps(deps),
+        computer,
+        row.clone(),
+        user_stopped || stop_reason == Some(USER_STOPPED_REASON),
+    );
     if !already_exited || backfilled {
         plane
             .links
@@ -919,6 +1067,12 @@ pub async fn on_sync(deps: &crate::run::RunDeps, computer: Id, synced: Vec<Synce
             } else {
                 "the Computer reconnected after the process ended"
             };
+            schedule_conversation_capture(
+                EventScope::from_deps(deps),
+                computer,
+                current.clone(),
+                user_stopped || stop_reason == USER_STOPPED_REASON,
+            );
             plane
                 .links
                 .notify_background_changed(computer, Some(acting_user_id));
@@ -1076,6 +1230,12 @@ pub async fn wake_unregistered_exit(
     } else {
         reason
     };
+    schedule_conversation_capture(
+        EventScope::from_deps(deps),
+        computer,
+        row.clone(),
+        reason == USER_STOPPED_REASON,
+    );
     let settled = wake_ended(
         deps,
         computer,
@@ -1159,6 +1319,12 @@ pub async fn finish_reconciled_end(
     } else {
         reason
     };
+    schedule_conversation_capture(
+        EventScope::from_deps(deps),
+        computer,
+        row.clone(),
+        reason == USER_STOPPED_REASON,
+    );
     if !user_stopped && sessions.is_exit_wake_consumed(computer, &session) {
         if row.notify_on_exit {
             let thread = row.thread_id.unwrap_or(row.origin_message_id);
@@ -1216,6 +1382,10 @@ pub async fn mark_foreground_exit_collected(
                     let thread = row.thread_id.unwrap_or(row.origin_message_id);
                     let _ = plane.host.settle_thread_tasks(row.chat_id, thread).await;
                 }
+            }
+            if let Some(scope) = plane.process_sessions().event_scope() {
+                let stopped = sessions.peek_user_stopped(computer, session);
+                schedule_conversation_capture(scope, computer, row, stopped);
             }
         }
         Ok(Some(_)) | Ok(None) => {}
@@ -1908,9 +2078,70 @@ pub fn listing_entry(
 
 #[cfg(test)]
 mod tests {
+    use neha::coding_conversation::{CodingConversationTurn, CodingLiveStatus, CodingTurnStatus};
     use neha::id::Id;
 
-    use super::{clean_text, owner_key};
+    use crate::run::redaction::Scrubbed;
+
+    use super::{captured_snapshot, clean_text, owner_key};
+
+    /// Builds one captured turn whose text still carries a launch secret.
+    fn captured_turn() -> CodingConversationTurn {
+        CodingConversationTurn {
+            agent_session_id: Some("session-7".to_owned()),
+            prompt: Some("fix the build with vault-secret-value".to_owned()),
+            replies: vec!["I ran tests with vault-secret-value".to_owned()],
+            live_status: Some(CodingLiveStatus::RunningCommand),
+            status: CodingTurnStatus::Completed,
+            error: None,
+            truncated: false,
+        }
+    }
+
+    #[test]
+    fn a_capture_scrubs_its_text_and_never_stores_the_live_word() {
+        let scrubber = Scrubbed::new(None, &["vault-secret-value".to_owned()]);
+        let json = captured_snapshot(&captured_turn(), Some(&scrubber), true, false)
+            .expect("a small turn fits the snapshot budget");
+        assert!(!json.contains("vault-secret-value"), "{json}");
+        assert!(json.contains("[redacted]"), "{json}");
+        assert!(!json.contains("live_status"), "{json}");
+        let stored: CodingConversationTurn = serde_json::from_str(&json).unwrap();
+        assert_eq!(stored.live_status, None);
+        assert_eq!(stored.agent_session_id.as_deref(), Some("session-7"));
+        assert_eq!(stored.status, CodingTurnStatus::Completed);
+    }
+
+    #[test]
+    fn a_capture_without_launch_rules_or_a_scrubber_writes_nothing() {
+        let scrubber = Scrubbed::empty();
+        assert_eq!(
+            captured_snapshot(&captured_turn(), None, true, false),
+            None,
+            "a scrubber that cannot be verified keeps the answer withheld"
+        );
+        assert_eq!(
+            captured_snapshot(&captured_turn(), Some(&scrubber), false, false),
+            None,
+            "missing launch rules keep the answer withheld"
+        );
+    }
+
+    #[test]
+    fn a_stopped_capture_records_the_stop_and_drops_the_failure_text() {
+        let scrubber = Scrubbed::empty();
+        let mut turn = captured_turn();
+        turn.status = CodingTurnStatus::Failed;
+        turn.error = Some("killed by signal".to_owned());
+        let json = captured_snapshot(&turn, Some(&scrubber), true, true)
+            .expect("a small turn fits the snapshot budget");
+        let stored: CodingConversationTurn = serde_json::from_str(&json).unwrap();
+        assert_eq!(stored.status, CodingTurnStatus::Stopped);
+        assert_eq!(
+            stored.error, None,
+            "a person's stop is not a failure reason"
+        );
+    }
 
     #[test]
     fn the_owner_key_names_the_whole_ownership_domain() {

@@ -50,6 +50,7 @@ import CopyableValue from "@/shared/ui/CopyableValue";
 import Disclosure from "@/shared/ui/Disclosure";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import RunStatusMark, { type RunMarkStatus } from "@/shared/ui/RunStatusMark";
 import { LoadingState } from "@/shared/ui/Spinner";
 import { BackgroundProcessPeek } from "@/widgets/background-processes";
 import { ComputerUpdateControls, ComputerUpdatePolicyControl } from "@/widgets/computer-update";
@@ -67,7 +68,6 @@ import { planProgress } from "../model/runs";
 import { listSubagents, type SubagentItem, type SubagentListItem } from "../model/runtime";
 import { SubagentList } from "./chat/ChatHeader";
 import { preloadScreenPanel, screenAvailable } from "./preloadScreenPanel";
-import RunStatusMark, { type RunMarkStatus } from "./RunStatusMark";
 import SidebarSchedule, { type SidebarScheduleProps } from "./SidebarSchedule";
 import "./ComputerPanel.css";
 

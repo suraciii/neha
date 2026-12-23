@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use neha::coding_conversation::detect_coding_agent_command;
 use tokio::sync::Notify;
 
 use super::*;
@@ -512,7 +513,9 @@ impl ProcessManager {
             id: ticket.id.clone(),
             bot: request.bot.to_owned(),
             run: request.run.to_owned(),
+            agent: detect_coding_agent_command(request.command),
             command: request.command.to_owned(),
+            stdin_head: Mutex::new(StdinHead::default()),
             pty,
             owner_key: ticket.owner_key.clone(),
             label: clean_label(request.label),
@@ -874,6 +877,10 @@ impl ProcessManager {
     /// touches no cursor: it answers what the terminal shows now and leaves the
     /// stream boundary exactly where it was. A read may also arm or spend a
     /// one-shot watch in the same call.
+    ///
+    /// A conversation view is refused here: it is a snapshot of the whole
+    /// retained stream, not a cursor page, so it is asked for with
+    /// [`peek`](Self::peek) instead.
     #[allow(clippy::too_many_arguments)]
     pub async fn read<'a>(
         &self,
@@ -886,6 +893,11 @@ impl ProcessManager {
         watch: Option<WatchUpdate>,
     ) -> Result<ProcessReply, String> {
         let session = self.session(owner.into(), session)?;
+        if view == ProcessReadView::Conversation {
+            return Err(
+                "a conversation read is a snapshot and does not wait; use a peek".to_owned(),
+            );
+        }
         // Every validation and the whole wait come before the watch change: a
         // read the session refuses must leave the armed watch exactly as it
         // found it, so a retry does not spend a wake the caller never got.
@@ -939,10 +951,27 @@ impl ProcessManager {
         view: ProcessReadView,
     ) -> Result<ProcessReply, String> {
         let session = self.session(owner.into(), session)?;
-        if !view.is_stream() {
-            return session.screen_reply();
+        match view {
+            ProcessReadView::Stream => session.peek_reply(),
+            ProcessReadView::Screen => session.screen_reply(),
+            ProcessReadView::Conversation => session.conversation_reply(),
         }
-        session.peek_reply()
+    }
+
+    /// Reads one session's natural-language coding conversation turn.
+    ///
+    /// The turn is reduced from the whole retained stream in the Computer, so
+    /// only the prompt, reply paragraphs, state, and live status cross the
+    /// wire. A session driven by no recognized coding agent answers `Ok(None)`;
+    /// an unknown or foreign session is refused with the manager's usual
+    /// "this Computer has no session" message.
+    pub async fn conversation<'a>(
+        &self,
+        owner: impl Into<SessionOwner<'a>>,
+        session: &str,
+    ) -> Result<Option<CodingConversationTurn>, String> {
+        let session = self.session(owner.into(), session)?;
+        session.conversation_turn()
     }
 
     /// Writes text, or delivers one signal, into one session.
@@ -1005,6 +1034,7 @@ impl ProcessManager {
             signal: None,
             pty: session.pty,
             screen: None,
+            conversation: None,
             written,
             note,
             watch_id,

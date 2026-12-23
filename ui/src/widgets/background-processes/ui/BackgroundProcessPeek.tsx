@@ -16,12 +16,12 @@ import {
 import type { Commands } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import {
-  detectCodingAgent,
   listedProcesses,
   type ProcessSessionItem,
   processCwd,
   processDetail,
   processTitle,
+  resolveCodingAgent,
 } from "@/shared/lib/computers";
 import { createNarrowViewport } from "@/shared/lib/interaction";
 import { createHistoryDialog } from "@/shared/lib/navigation";
@@ -64,7 +64,7 @@ function PeekRow(props: {
   // or only that it ended when the Computer reported none.
   const hint = () =>
     processDetail(props.item, props.now) ?? (running() ? null : t("chat.processes.exited"));
-  const agent = createMemo(() => (props.item.can_inspect ? detectCodingAgent(props.item) : null));
+  const agent = createMemo(() => resolveCodingAgent(props.item));
   // A row with nothing to show or do opens nothing: it is a plain line with no
   // disclosure, so the chevron never promises details that are not there.
   const hasDetails = () =>

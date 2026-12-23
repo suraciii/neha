@@ -443,6 +443,9 @@ fn process_write_branch_matches_the_owner_schedule_rules() {
                 updated_at: 0,
                 exited_at: None,
                 expires_at: None,
+                agent_tool: None,
+                agent_session_id: None,
+                conversation_snapshot: None,
             })
             .await
             .expect("the background process row records");

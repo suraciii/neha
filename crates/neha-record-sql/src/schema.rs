@@ -4,11 +4,12 @@
 //! tables. A home keeps it at a fixed name; the schema version lives inside
 //! the database and is upgraded in place.
 //!
-//! The fresh baseline is the schema 68 layout folded into one canonical DDL
-//! list. Only the additive schema 69 usage-total tables and `runs.started_at`
-//! index and the schema 70 `bot_workspace_dir_reservations` projection table
-//! upgrade an existing database; anything older than the oldest supported
-//! baseline (schema 68) is refused instead of half-upgraded.
+//! The fresh baseline is the schema 69 layout folded into one canonical DDL
+//! list. Only the additive schema 70 `bot_workspace_dir_reservations`
+//! projection table and the schema 71 coding-conversation columns on
+//! `background_processes` upgrade an existing database; anything older than
+//! the oldest supported baseline (schema 69) is refused instead of
+//! half-upgraded.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,10 +20,11 @@ use crate::db::DbExec;
 
 pub use neha::schema::{
     BOT_TEMPLATE_LINKS_SCHEMA_VERSION, BOT_USAGE_TOTALS_SCHEMA_VERSION,
-    BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION, COMPUTE_POOLS_SPACE_SCHEMA_VERSION,
-    COMPUTER_UPDATE_POLICY_SCHEMA_VERSION, DIGEST_WATERMARKS_SCHEMA_VERSION,
-    EVENT_RETENTION_SCHEMA_VERSION, P2P_PEERS_SCHEMA_VERSION, SCHEMA_VERSION, SchemaError,
-    build_schema_version, parse_schema_build_label, schema_build_label,
+    BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION, CODING_CONVERSATION_SCHEMA_VERSION,
+    COMPUTE_POOLS_SPACE_SCHEMA_VERSION, COMPUTER_UPDATE_POLICY_SCHEMA_VERSION,
+    DIGEST_WATERMARKS_SCHEMA_VERSION, EVENT_RETENTION_SCHEMA_VERSION, P2P_PEERS_SCHEMA_VERSION,
+    SCHEMA_VERSION, SchemaError, build_schema_version, parse_schema_build_label,
+    schema_build_label,
 };
 
 /// Maps a SQL backend failure into the pure schema error, preserving
@@ -400,6 +402,10 @@ pub const REQUIRED_AUXILIARY_COLUMNS: &[(&str, &[&str])] = &[
     ),
     ("bots", &["starter_prompts_json"]),
     ("computers", &["update_policy"]),
+    (
+        "background_processes",
+        &["agent_tool", "agent_session_id", "conversation_snapshot"],
+    ),
 ];
 
 /// Every static index in the folded schema 65 baseline plus the additive
@@ -554,17 +560,19 @@ pub const V38_PROJECTION_TABLES: [&str; 1] = ["file_scopes"];
 /// The oldest Space schema the current build upgrades in place.
 const OLDEST_SUPPORTED_SCHEMA_VERSION: i64 = SCHEMA_VERSION - 2;
 
-/// The single fresh baseline: the complete schema 67 layout, in creation order.
+/// The single fresh baseline: the complete schema 69 layout, in creation order.
 ///
 /// The schema 62 `runs_active_bot_chat` index, the schema 63
 /// `digest_watermarks` preference table, the schema 64 `p2p_peers` auxiliary
 /// table, the schema 65 `bot_template_links` projection table and
 /// `bots.starter_prompts_json` column, the schema 66 web-search columns, and
-/// the schema 67 lookup indexes are folded in here. The additive schema 68
-/// update policy and schema 69 usage-total objects are applied after this
-/// baseline, so a version-0 database reaches the current schema through the
-/// same upgrade path as a schema 67/68 database.
-const BASELINE_V68_STATEMENTS: &[&str] = &[
+/// the schema 67 lookup indexes are folded in here, together with the schema 68
+/// `computers.update_policy` column and the schema 69 usage-total tables and
+/// `runs.started_at` index. The additive schema 70 reservation table and
+/// schema 71 coding-conversation columns are applied after this baseline, so a
+/// version-0 database reaches the current schema through the same upgrade path
+/// as a schema 69/70 database.
+const BASELINE_V69_STATEMENTS: &[&str] = &[
     "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     "CREATE TABLE events (seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, class TEXT NOT NULL, version INTEGER NOT NULL, at INTEGER NOT NULL, author TEXT NOT NULL, acting TEXT, command TEXT, data TEXT NOT NULL)",
     "CREATE TABLE commands (command_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, first_seq INTEGER NOT NULL, last_seq INTEGER NOT NULL, result TEXT, created_at INTEGER NOT NULL DEFAULT 0)",
@@ -796,6 +804,11 @@ const BASELINE_V68_STATEMENTS: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS background_processes_owner_key ON background_processes(owner_key)",
     "CREATE INDEX IF NOT EXISTS p2p_peers_owner ON p2p_peers(owner_user_id)",
     "CREATE INDEX IF NOT EXISTS usage_records_bot_created ON usage_records(bot_id, created_at DESC)",
+    // Schema 69 folded into the baseline: the usage-total projection tables
+    // and the `runs.started_at` index.
+    VERSION_SIXTY_NINE_STATEMENTS[0],
+    VERSION_SIXTY_NINE_STATEMENTS[1],
+    VERSION_SIXTY_NINE_STATEMENTS[2],
     "INSERT INTO meta (key, value) VALUES ('last_seq', '0')",
 ];
 
@@ -952,6 +965,19 @@ pub const VERSION_SEVENTY_STATEMENTS: &[&str] = &[
         folder_name TEXT NOT NULL, \
         owner_bot_id TEXT, \
         PRIMARY KEY (computer_id, folder_name))",
+];
+
+/// Version 71 adds the coding-conversation columns to `background_processes`.
+///
+/// All three columns are nullable and additive, so a schema 70 reader keeps
+/// its explicit column lists and a missing value reads as "no conversation
+/// captured yet": `agent_tool` names one of the six recognized coding agents,
+/// `agent_session_id` is an allowlisted session id, and
+/// `conversation_snapshot` is the scrubbed, size-bounded JSON of one turn.
+pub const VERSION_SEVENTY_ONE_STATEMENTS: &[&str] = &[
+    "ALTER TABLE background_processes ADD COLUMN agent_tool TEXT",
+    "ALTER TABLE background_processes ADD COLUMN agent_session_id TEXT",
+    "ALTER TABLE background_processes ADD COLUMN conversation_snapshot TEXT",
 ];
 
 fn parse_workspace_meta_seq(value: &str, key: &str) -> Result<Seq, SchemaError> {
@@ -1376,10 +1402,10 @@ pub async fn backfill_workspace_dir_reservations(
     Ok(reservations.len())
 }
 
-/// The statements for each schema version after the schema 68 baseline, in
+/// The statements for each schema version after the schema 69 baseline, in
 /// upgrade order.
 const MIGRATIONS: [&[&str]; (SCHEMA_VERSION - OLDEST_SUPPORTED_SCHEMA_VERSION) as usize] =
-    [VERSION_SIXTY_NINE_STATEMENTS, VERSION_SEVENTY_STATEMENTS];
+    [VERSION_SEVENTY_STATEMENTS, VERSION_SEVENTY_ONE_STATEMENTS];
 
 async fn read_version_and_gate(
     connection: &mut SqliteConnection,
@@ -1405,10 +1431,10 @@ async fn read_version_and_gate(
     Ok((version, stored_min_reader_version))
 }
 
-/// Verifies that a current schema-69 SQLite Space carries every required
+/// Verifies that a current SQLite Space carries every required
 /// auxiliary table, column, and index. Older schema versions are allowed to
-/// lack the additive schema 67/68/69 objects and are upgraded by [`migrate`], so
-/// the check is a no-op unless `PRAGMA user_version` is already current.
+/// lack the later additive objects and are upgraded by [`migrate`], so the
+/// check is a no-op unless `PRAGMA user_version` is already current.
 pub(crate) async fn verify_current_sqlite_catalog(
     connection: &mut SqliteConnection,
 ) -> Result<(), SchemaError> {
@@ -1519,8 +1545,8 @@ async fn record_current_reader(
 /// Creates or upgrades the Space database.
 ///
 /// A current database that already records its reader gate opens without a
-/// write transaction. A version 0 database receives `BASELINE_V67_STATEMENTS`
-/// and then the additive migration steps; schema 67 and schema 68 databases
+/// write transaction. A version 0 database receives `BASELINE_V69_STATEMENTS`
+/// and then the additive migration steps; schema 69 and schema 70 databases
 /// receive only the additive steps they are missing. A database older than
 /// `OLDEST_SUPPORTED_SCHEMA_VERSION` is refused.
 pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
@@ -1558,7 +1584,7 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
         .await
         .map_err(crate::schema::schema_database)?;
     if version == 0 {
-        for statement in BASELINE_V68_STATEMENTS {
+        for statement in BASELINE_V69_STATEMENTS {
             sqlx::query(sqlx::AssertSqlSafe(*statement))
                 .execute(&mut *transaction)
                 .await

@@ -77,6 +77,21 @@ pub trait BotProcessManager: Send + Sync {
     fn reclaim_expired_background(&self) -> usize;
     /// Ends the background sessions one owner scope names.
     fn stop_scope(&self, bot: &str, owner_key: Option<&str>, session: Option<&str>);
+    /// Reads one background session's coding conversation turn.
+    ///
+    /// `Ok(None)` means this manager's Computer does not run the session as a
+    /// recognized coding agent, or a test implementation that keeps no
+    /// conversation. A manager that holds no such session answers `Err`.
+    fn conversation<'a>(
+        &'a self,
+        bot: &'a str,
+        owner_key: &'a str,
+        session: &'a str,
+    ) -> BoxFuture<'a, Result<Option<neha::coding_conversation::CodingConversationTurn>, String>>
+    {
+        let _ = (bot, owner_key, session);
+        Box::pin(async { Ok(None) })
+    }
 }
 
 /// Builds the process manager of one local Computer.
@@ -274,6 +289,22 @@ pub trait BotLinksPort: Send + Sync {
         owner_key: Option<&str>,
         session: Option<&str>,
     );
+    /// Reads one background session's coding conversation turn on its Computer.
+    ///
+    /// `Ok(None)` means the Computer is too old to answer the conversation
+    /// view or the session does not run a recognized coding agent. A Computer
+    /// that is disconnected or refuses the read answers `Err`.
+    fn process_conversation<'a>(
+        &'a self,
+        computer: Id,
+        bot: Id,
+        owner_key: &'a str,
+        session: &'a str,
+    ) -> BoxFuture<'a, Result<Option<neha::coding_conversation::CodingConversationTurn>, String>>
+    {
+        let _ = (computer, bot, owner_key, session);
+        Box::pin(async { Ok(None) })
+    }
     /// Returns the origin a Local Computer's daemon reaches.
     fn origin(&self, computer: Id) -> Option<String>;
     /// Returns the public Host a daemon's bot environment carries.

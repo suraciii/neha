@@ -1969,6 +1969,9 @@ mod process_events {
             updated_at: now_millis(),
             exited_at: (status == BackgroundProcessStatus::Exited).then(now_millis),
             expires_at: None,
+            agent_tool: None,
+            agent_session_id: None,
+            conversation_snapshot: None,
         }
     }
 

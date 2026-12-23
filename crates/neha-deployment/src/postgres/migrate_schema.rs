@@ -16,6 +16,7 @@ use neha_record_sql::postgres::schema::{
     quote_pg_identifier, release_schema_session_lock, space_tables_present, table_exists,
     v63_schema_present, v64_schema_present, v65_schema_present, v66_schema_present,
     v67_schema_present, v68_schema_present, v69_schema_present, v70_schema_present,
+    v71_schema_present,
 };
 use neha_record_sql::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use sqlx::Connection as _;
@@ -524,6 +525,7 @@ async fn verify_contract_objects_present(
         || !v68_schema_present(connection).await?
         || !v69_schema_present(connection).await?
         || !v70_schema_present(connection).await?
+        || !v71_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
         || !host_v15_schema_present(connection).await?
         || !host_v16_schema_present(connection).await?
@@ -532,7 +534,7 @@ async fn verify_contract_objects_present(
         || !host_v19_schema_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70 objects and valid clean indexes) and Host schema 15/16/17/18/19 objects; run migrate-schema --expand first"
+            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71 objects and valid clean indexes) and Host schema 15/16/17/18/19 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -2918,8 +2920,9 @@ mod tests {
             }
         }
 
-        // Rollout objects stay expandable: missing schema 65/66/67/68 objects refuse
-        // contract with the expand guidance, and expand installs them again.
+        // Rollout objects stay expandable: missing schema 65/66/67/68/71
+        // objects refuse contract with the expand guidance, and expand installs
+        // them again.
         for statement in [
             "DROP TABLE IF EXISTS bot_template_links",
             "ALTER TABLE bots DROP COLUMN starter_prompts_json",
@@ -2928,6 +2931,9 @@ mod tests {
             "ALTER TABLE runs DROP COLUMN usage_web_search_requests",
             "ALTER TABLE usage_records DROP COLUMN web_search_requests",
             "ALTER TABLE computers DROP COLUMN update_policy",
+            "ALTER TABLE background_processes DROP COLUMN agent_tool",
+            "ALTER TABLE background_processes DROP COLUMN agent_session_id",
+            "ALTER TABLE background_processes DROP COLUMN conversation_snapshot",
         ] {
             sqlx::query(statement).execute(&mut *conn).await.unwrap();
         }
@@ -2939,7 +2945,7 @@ mod tests {
             matches!(&contract_error, PostgresError::Config(_))
                 && contract_error
                     .to_string()
-                    .contains("schema 63/64/65/66/67/68/69/70 objects")
+                    .contains("schema 63/64/65/66/67/68/69/70/71 objects")
                 && contract_error
                     .to_string()
                     .contains("migrate-schema --expand"),
@@ -2954,6 +2960,7 @@ mod tests {
         assert!(super::v66_schema_present(&mut conn).await.unwrap());
         assert!(super::v67_schema_present(&mut conn).await.unwrap());
         assert!(super::v68_schema_present(&mut conn).await.unwrap());
+        assert!(super::v71_schema_present(&mut conn).await.unwrap());
         assert!(super::clean_space_indexes_valid(&mut conn).await.unwrap());
         drop(conn);
         admin.close().await;

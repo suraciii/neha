@@ -264,10 +264,10 @@ pub async fn table_version(
 ///
 /// The additive schema 63 `digest_watermarks`, schema 64 `p2p_peers`, schema
 /// 65 `bot_template_links`, schema 69 usage-total tables, and schema 70
-/// reservation table are gated
+/// reservation table, plus the schema 71 coding-conversation columns, are gated
 /// separately by [`v63_schema_present`], [`v64_schema_present`],
-/// [`v65_schema_present`], [`v69_schema_present`], and
-/// [`v70_schema_present`]; schema 66 columns are gated by [`v66_schema_present`]
+/// [`v65_schema_present`], [`v69_schema_present`], [`v70_schema_present`], and
+/// [`v71_schema_present`]; schema 66 columns are gated by [`v66_schema_present`]
 /// so unexpanded N-1/N-2 databases report the exact rollout requirement;
 /// schema 67 lookup indexes are enforced by [`clean_space_indexes_valid`].
 pub async fn space_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {

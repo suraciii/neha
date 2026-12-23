@@ -1586,6 +1586,9 @@ async fn a_running_notify_on_exit_background_process_holds_a_board_task_until_it
             updated_at: 1_000,
             exited_at: None,
             expires_at: None,
+            agent_tool: None,
+            agent_session_id: None,
+            conversation_snapshot: None,
         })
         .await
         .unwrap();
@@ -1773,6 +1776,9 @@ async fn a_running_notify_on_exit_background_process_holds_a_board_task_until_it
             updated_at: 1_000,
             exited_at: None,
             expires_at: None,
+            agent_tool: None,
+            agent_session_id: None,
+            conversation_snapshot: None,
         })
         .await
         .unwrap();
@@ -1843,6 +1849,9 @@ async fn a_running_notify_on_exit_background_process_holds_a_board_task_until_it
             updated_at: 1_000,
             exited_at: None,
             expires_at: None,
+            agent_tool: None,
+            agent_session_id: None,
+            conversation_snapshot: None,
         })
         .await
         .unwrap();
@@ -1993,6 +2002,9 @@ async fn a_running_notify_on_exit_background_process_holds_a_board_task_until_it
             updated_at: 1_000,
             exited_at: None,
             expires_at: None,
+            agent_tool: None,
+            agent_session_id: None,
+            conversation_snapshot: None,
         })
         .await
         .unwrap();
@@ -2111,6 +2123,9 @@ async fn a_running_notify_on_exit_background_process_holds_a_board_task_until_it
             updated_at: 1_000,
             exited_at: None,
             expires_at: None,
+            agent_tool: None,
+            agent_session_id: None,
+            conversation_snapshot: None,
         })
         .await
         .unwrap();

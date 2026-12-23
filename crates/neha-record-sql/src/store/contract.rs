@@ -8932,6 +8932,9 @@ fn background_row(computer: Id, bot: Id, chat: Id, owner_key: &str) -> Backgroun
         updated_at: 1_000,
         exited_at: None,
         expires_at: None,
+        agent_tool: None,
+        agent_session_id: None,
+        conversation_snapshot: None,
     }
 }
 
@@ -10282,6 +10285,242 @@ async fn background_processes_round_trip_and_cascade_deletes<F: ContractFixture>
             .await
             .unwrap(),
         None
+    );
+}
+
+/// The schema 71 conversation columns round-trip, normalize on write, and
+/// stitch only inside one permission domain.
+async fn background_conversation_round_trips_and_stitches_one_domain<F: ContractFixture>() {
+    let (first, second) = F::open_pair().await;
+    let computer = Id::new();
+    let other_computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let other_chat = Id::new();
+    let acting = Id::new();
+    let other_acting = Id::new();
+
+    let mut first_turn = background_row(computer, bot, chat, "owner-a");
+    first_turn.session_id = "turn-1".to_owned();
+    first_turn.acting_user_id = acting;
+    first_turn.agent_tool = Some("claude".to_owned());
+    first_turn.agent_session_id = Some("session-abc123".to_owned());
+    first_turn.conversation_snapshot = Some(r#"{"replies":["old"]}"#.to_owned());
+    first_turn.created_at = 1_000;
+    first_turn.updated_at = 1_000;
+    first
+        .store
+        .insert_background_process(first_turn.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        first
+            .store
+            .background_process(computer, "turn-1".to_owned())
+            .await
+            .unwrap(),
+        Some(first_turn.clone()),
+        "the three conversation columns survive the round trip"
+    );
+
+    // A tool name this build does not know and a session id that is not a
+    // shell-safe identifier are both dropped rather than stored.
+    let mut untrusted = background_row(computer, bot, chat, "owner-a");
+    untrusted.session_id = "untrusted".to_owned();
+    untrusted.acting_user_id = acting;
+    untrusted.agent_tool = Some("not-an-agent".to_owned());
+    untrusted.agent_session_id = Some("bad; rm -rf /".to_owned());
+    first
+        .store
+        .insert_background_process(untrusted)
+        .await
+        .unwrap();
+    let stored = first
+        .store
+        .background_process(computer, "untrusted".to_owned())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.agent_tool, None, "an unknown agent name is dropped");
+    assert_eq!(
+        stored.agent_session_id, None,
+        "an unsafe session id is never stored"
+    );
+
+    // The other turns of the same business session, one under another acting
+    // User and one in another Conversation, must never join the stitch.
+    for (session, acting_user, chat_id, at) in [
+        ("turn-2", acting, chat, 2_000_i64),
+        ("turn-3", other_acting, chat, 3_000),
+        ("turn-4", acting, other_chat, 4_000),
+        ("turn-5", acting, chat, 5_000),
+    ] {
+        let mut row = background_row(computer, bot, chat_id, "owner-a");
+        row.session_id = session.to_owned();
+        row.acting_user_id = acting_user;
+        row.agent_tool = Some("claude".to_owned());
+        row.agent_session_id = Some("session-abc123".to_owned());
+        row.conversation_snapshot = Some(format!(r#"{{"replies":["{session}"]}}"#));
+        row.created_at = at;
+        row.updated_at = at;
+        first.store.insert_background_process(row).await.unwrap();
+    }
+    // A same-domain row with no snapshot never answers a stitched turn.
+    let mut snapshot_less = background_row(computer, bot, chat, "owner-a");
+    snapshot_less.session_id = "turn-6".to_owned();
+    snapshot_less.acting_user_id = acting;
+    snapshot_less.agent_tool = Some("claude".to_owned());
+    snapshot_less.agent_session_id = Some("session-abc123".to_owned());
+    snapshot_less.created_at = 6_000;
+    first
+        .store
+        .insert_background_process(snapshot_less)
+        .await
+        .unwrap();
+    // The same session id on another Computer is another domain too.
+    let mut foreign_computer = background_row(other_computer, bot, chat, "owner-a");
+    foreign_computer.session_id = "turn-7".to_owned();
+    foreign_computer.acting_user_id = acting;
+    foreign_computer.agent_tool = Some("claude".to_owned());
+    foreign_computer.agent_session_id = Some("session-abc123".to_owned());
+    foreign_computer.conversation_snapshot = Some("{}".to_owned());
+    foreign_computer.created_at = 7_000;
+    foreign_computer.updated_at = 7_000;
+    first
+        .store
+        .insert_background_process(foreign_computer)
+        .await
+        .unwrap();
+
+    let domain = first
+        .store
+        .background_processes_for_conversation(
+            computer,
+            acting,
+            chat,
+            "session-abc123".to_owned(),
+            21,
+        )
+        .await
+        .unwrap();
+    let sessions: Vec<&str> = domain.iter().map(|row| row.session_id.as_str()).collect();
+    assert_eq!(
+        sessions,
+        vec!["turn-1", "turn-2", "turn-5"],
+        "only this Computer, acting User, and Conversation join, oldest first, and only rows with a snapshot"
+    );
+    let limited = first
+        .store
+        .background_processes_for_conversation(
+            computer,
+            acting,
+            chat,
+            "session-abc123".to_owned(),
+            2,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        limited
+            .iter()
+            .map(|row| row.session_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["turn-2", "turn-5"],
+        "the limit keeps the newest turns in ascending order"
+    );
+    assert!(
+        second
+            .store
+            .background_processes_for_conversation(
+                computer,
+                acting,
+                chat,
+                "session-abc123".to_owned(),
+                21,
+            )
+            .await
+            .unwrap()
+            .is_empty(),
+        "another Space never answers this Space's turns"
+    );
+
+    // Recording a capture keeps an already recorded value when the caller has
+    // nothing new, and a row that is already gone is a silent no-op.
+    first
+        .store
+        .set_background_conversation(
+            computer,
+            "turn-6".to_owned(),
+            Some("session-new".to_owned()),
+            Some(r#"{"replies":["captured"]}"#.to_owned()),
+        )
+        .await
+        .unwrap();
+    let captured = first
+        .store
+        .background_process(computer, "turn-6".to_owned())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(captured.agent_session_id.as_deref(), Some("session-new"));
+    assert_eq!(
+        captured.conversation_snapshot.as_deref(),
+        Some(r#"{"replies":["captured"]}"#)
+    );
+    assert!(
+        captured.updated_at > 6_000,
+        "recording a capture moves updated_at"
+    );
+    first
+        .store
+        .set_background_conversation(computer, "turn-6".to_owned(), None, None)
+        .await
+        .unwrap();
+    let kept = first
+        .store
+        .background_process(computer, "turn-6".to_owned())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        kept.agent_session_id.as_deref(),
+        Some("session-new"),
+        "a later no-op capture keeps the recorded session id"
+    );
+    assert_eq!(
+        kept.conversation_snapshot, captured.conversation_snapshot,
+        "a later no-op capture keeps the recorded snapshot"
+    );
+    first
+        .store
+        .set_background_conversation(
+            computer,
+            "never-recorded".to_owned(),
+            Some("session-new".to_owned()),
+            Some("{}".to_owned()),
+        )
+        .await
+        .unwrap();
+    first
+        .store
+        .set_background_conversation(
+            computer,
+            "turn-6".to_owned(),
+            Some("unsafe id".to_owned()),
+            None,
+        )
+        .await
+        .unwrap();
+    let guarded = first
+        .store
+        .background_process(computer, "turn-6".to_owned())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        guarded.agent_session_id.as_deref(),
+        Some("session-new"),
+        "an unsafe session id is dropped instead of replacing the recorded one"
     );
 }
 
@@ -12952,6 +13191,8 @@ macro_rules! contract_tests {
             contract_case!(channel_delivered_cards_missed_notices_and_user_locales_round_trip);
 
             contract_case!(background_processes_round_trip_and_cascade_deletes);
+
+            contract_case!(background_conversation_round_trips_and_stitches_one_domain);
 
             contract_case!(workspace_archive_ledger_round_trips_and_gates_transitions);
 

@@ -37,6 +37,9 @@ pub enum ErrorCode {
     Internal,
     /// The Space or a dependency is temporarily unavailable.
     Unavailable,
+    /// The Space cannot verify the redaction rules that withhold secrets, so
+    /// it withholds the content instead of answering it.
+    RedactionUnavailable,
     /// The request would exceed a limit the Space sets.
     Quota,
     /// The sign-in challenge expired or was spent; the client signs in again.
@@ -45,7 +48,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code the command surface can return.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::InvalidArgument,
         Self::Unauthorized,
         Self::Forbidden,
@@ -58,6 +61,7 @@ impl ErrorCode {
         Self::Cancelled,
         Self::Internal,
         Self::Unavailable,
+        Self::RedactionUnavailable,
         Self::Quota,
         Self::ChallengeExpired,
     ];
@@ -78,6 +82,7 @@ impl ErrorCode {
             Self::Cancelled => "cancelled",
             Self::Internal => "internal",
             Self::Unavailable => "unavailable",
+            Self::RedactionUnavailable => "redaction_unavailable",
             Self::Quota => "quota",
             Self::ChallengeExpired => "challenge_expired",
         }
@@ -94,7 +99,7 @@ impl fmt::Display for ErrorCode {
 mod tests {
     use super::ErrorCode;
 
-    const GOLDEN: [&str; 14] = [
+    const GOLDEN: [&str; 15] = [
         "invalid_argument",
         "unauthorized",
         "forbidden",
@@ -107,6 +112,7 @@ mod tests {
         "cancelled",
         "internal",
         "unavailable",
+        "redaction_unavailable",
         "quota",
         "challenge_expired",
     ];

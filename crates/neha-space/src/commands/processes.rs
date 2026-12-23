@@ -8,21 +8,43 @@
 //! process, never its Conversation, label, command, or working directory, and
 //! a Space Admin gets neither privilege from being an Admin.
 
+use neha::coding_conversation::{
+    CodingAgentKind, CodingConversationTurn, CodingTurnStatus, detect_coding_agent_command,
+    is_safe_session_id,
+};
 use neha::id::Id;
 use neha::surface::{
-    ProcessSessionInspect, ProcessSessionItem, ProcessSessionList, ProcessSessionListResult,
-    ProcessSessionScreen, ProcessSessionSnapshot, ProcessSessionStatus, ProcessSessionStop,
-    ProcessSessionStopResult, ProcessSessionStream, ProcessSessionView,
+    ProcessSessionConversation, ProcessSessionConversationTurn, ProcessSessionInspect,
+    ProcessSessionItem, ProcessSessionList, ProcessSessionListResult, ProcessSessionScreen,
+    ProcessSessionSnapshot, ProcessSessionStatus, ProcessSessionStop, ProcessSessionStopResult,
+    ProcessSessionStream, ProcessSessionView,
 };
 
 use super::{ApiError, CommandContext, Outcome};
 use neha::time::Timestamp;
+use neha_bot::run::conversation::{decode_snapshot, fit_turn, scrub_turn, snapshot_json};
+use neha_bot::run::redaction::Scrubbed;
 use neha_record::state::StateAccess as _;
 use neha_record_sql::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
 
 /// The answer for an ended process whose Computer no longer holds its session.
 const ENDED_OUTPUT_GONE: &str =
     "this background process has ended and its output is no longer retained";
+
+/// The answer for a Computer that cannot reduce a coding conversation.
+const CONVERSATION_UNAVAILABLE: &str =
+    "this Computer cannot show this conversation; update its software";
+
+/// Why a running conversation is withheld when its launch rules cannot be named.
+const LAUNCH_RULES_WITHHELD: &str =
+    "this background process's launch rules are unavailable, so its conversation is withheld";
+
+/// Why a conversation is withheld when its redaction rules cannot be verified.
+const REDACTION_RULES_WITHHELD: &str =
+    "this background process's redaction rules cannot be verified, so its conversation is withheld";
+
+/// The most earlier turns one stitched conversation carries.
+const MAX_HISTORY_TURNS: usize = 20;
 
 /// Lists the background processes one caller may see.
 pub(crate) async fn process_session_list(
@@ -116,6 +138,9 @@ pub(crate) async fn process_session_inspect(
             "this background process has no terminal screen; pass --stream to read its output",
         ));
     }
+    if request.view == ProcessSessionView::Conversation {
+        return inspect_conversation(context, account, &row).await;
+    }
     let scrubber = inspect_scrubber(context, account, &row).await?;
     let reply = match read_reply(context, &row, request.view).await {
         Ok(reply) => reply,
@@ -146,6 +171,9 @@ pub(crate) async fn process_session_inspect(
             lost_bytes: reply.stdout.lost_bytes + reply.stderr.lost_bytes,
             at_end: reply.stdout.at_end && reply.stderr.at_end,
         }),
+        // A conversation read answered above; this arm only keeps the match
+        // exhaustive for the compiler.
+        ProcessSessionView::Conversation => None,
     };
     let result = ProcessSessionSnapshot {
         session_id: row.session_id.clone(),
@@ -161,6 +189,7 @@ pub(crate) async fn process_session_inspect(
         exit_code: row.exit_code,
         screen,
         stream,
+        conversation: None,
     };
     Ok(Outcome {
         committed: None,
@@ -169,6 +198,284 @@ pub(crate) async fn process_session_inspect(
         queued: Vec::new(),
         events: Vec::new(),
     })
+}
+
+/// Reads one coding agent's natural-language conversation.
+///
+/// The caller already passed `readable_row`, so another User, a Computer's
+/// owner, and a Space Admin are refused before any text is read. An ended row
+/// answers its stored scrubbed snapshot first and only falls back to its
+/// Computer while that Computer still holds the session; a running row reads
+/// its Computer live. Every path re-scrubs the text, withholds it when the
+/// scrubber cannot be verified, and stitches earlier turns that share the same
+/// safe session id inside the caller's own Computer, acting User, and
+/// Conversation permission domain.
+async fn inspect_conversation(
+    context: &CommandContext<'_>,
+    account: Id,
+    row: &BackgroundProcessRow,
+) -> Result<Outcome, ApiError> {
+    let kind = row_agent_kind(row).ok_or_else(|| {
+        ApiError::invalid_argument("this background process does not run a recognized coding agent")
+    })?;
+    let exited = row.status == BackgroundProcessStatus::Exited;
+    let mut target: Option<CodingConversationTurn> = None;
+    let mut target_scrubber: Option<Scrubbed> = None;
+    let mut used_snapshot = false;
+    if exited
+        && let Some(stored) = row
+            .conversation_snapshot
+            .as_deref()
+            .and_then(decode_snapshot)
+    {
+        let scrubber = resolve_snapshot_scrubber(context, row).await?;
+        let mut turn = scrub_turn(&stored, &scrubber);
+        turn.live_status = None;
+        target = Some(fit_turn(turn));
+        target_scrubber = Some(scrubber);
+        used_snapshot = true;
+    }
+    if target.is_none() {
+        let withheld = if exited {
+            REDACTION_RULES_WITHHELD
+        } else {
+            LAUNCH_RULES_WITHHELD
+        };
+        // A running row withholds before it reads: the Computer must never be
+        // asked for text this Space cannot scrub. An ended row asks its
+        // Computer first, so "the session is gone" keeps its own answer; the
+        // scrubber is still required before one byte reaches the client.
+        let scrubber = if exited {
+            None
+        } else {
+            Some(
+                inspect_scrubber(context, account, row)
+                    .await
+                    .map_err(|_| ApiError::redaction_unavailable(withheld))?,
+            )
+        };
+        let turn = match read_conversation_turn(context, row).await {
+            Ok(Some(turn)) => turn,
+            Ok(None) => return Err(ApiError::unavailable(CONVERSATION_UNAVAILABLE)),
+            Err(message) if exited && session_no_longer_held(&message) => {
+                return Err(ApiError::not_found(ENDED_OUTPUT_GONE));
+            }
+            Err(message) => return Err(ApiError::unavailable(message)),
+        };
+        let scrubber = match scrubber {
+            Some(scrubber) => scrubber,
+            None => inspect_scrubber(context, account, row)
+                .await
+                .map_err(|_| ApiError::redaction_unavailable(withheld))?,
+        };
+        let mut turn = scrub_turn(&turn, &scrubber);
+        if exited {
+            turn.live_status = None;
+        } else {
+            turn.status = CodingTurnStatus::Running;
+        }
+        let turn = fit_turn(turn);
+        if exited && let Some(snapshot) = snapshot_json(&turn) {
+            // The Computer still held the session; keep the scrubbed turn for
+            // the reader that arrives after the session is released.
+            let _ = context
+                .store
+                .set_background_conversation(
+                    row.computer_id,
+                    row.session_id.clone(),
+                    turn.agent_session_id.clone(),
+                    Some(snapshot),
+                )
+                .await;
+        }
+        target = Some(turn);
+        target_scrubber = Some(scrubber);
+    }
+    let target = target.expect("the conversation path resolved a target turn");
+    let scrubber = target_scrubber.expect("the conversation path resolved a scrubber");
+    let effective_agent_session_id = target
+        .agent_session_id
+        .clone()
+        .or_else(|| row.agent_session_id.clone())
+        .filter(|session_id| is_safe_session_id(session_id));
+    let mut truncated = target.truncated;
+    let mut ordered: Vec<(i64, String, ProcessSessionConversationTurn)> = Vec::new();
+    ordered.push((
+        row.created_at,
+        row.session_id.clone(),
+        conversation_turn(row, target.clone()),
+    ));
+    if let Some(session_id) = effective_agent_session_id.as_deref() {
+        // Two extra rows past the history budget distinguish "exactly the
+        // newest twenty earlier turns" from "more exist", whether or not the
+        // target row itself is inside the returned window: the target turn is
+        // dropped from the window, and the remaining overflow row proves an
+        // older turn was omitted.
+        let rows = context
+            .store
+            .background_processes_for_conversation(
+                row.computer_id,
+                row.acting_user_id,
+                row.chat_id,
+                session_id.to_owned(),
+                MAX_HISTORY_TURNS + 2,
+            )
+            .await
+            .map_err(|error| ApiError::internal(error.to_string()))?;
+        let mut history: Vec<BackgroundProcessRow> = rows
+            .into_iter()
+            .filter(|candidate| candidate.session_id != row.session_id)
+            .filter(|candidate| row_agent_kind(candidate) == Some(kind))
+            .filter(|candidate| candidate.conversation_snapshot.is_some())
+            .collect();
+        if history.len() > MAX_HISTORY_TURNS {
+            truncated = true;
+            history.drain(..history.len() - MAX_HISTORY_TURNS);
+        }
+        if !history.is_empty() {
+            let history_scrubber = if used_snapshot {
+                scrubber.clone()
+            } else {
+                resolve_snapshot_scrubber(context, row).await?
+            };
+            for candidate in history {
+                let Some(stored) = candidate
+                    .conversation_snapshot
+                    .as_deref()
+                    .and_then(decode_snapshot)
+                else {
+                    continue;
+                };
+                let mut turn = scrub_turn(&stored, &history_scrubber);
+                turn.live_status = None;
+                let turn = fit_turn(turn);
+                truncated |= turn.truncated;
+                ordered.push((
+                    candidate.created_at,
+                    candidate.session_id.clone(),
+                    ProcessSessionConversationTurn {
+                        process_session_id: candidate.session_id.clone(),
+                        started_at: millis_timestamp(candidate.created_at),
+                        ended_at: candidate.exited_at.and_then(millis_timestamp),
+                        status: turn.status,
+                        exit_code: candidate.exit_code,
+                        prompt: turn.prompt,
+                        replies: turn.replies,
+                        live_status: None,
+                        error: turn.error,
+                    },
+                ));
+            }
+        }
+    }
+    ordered.sort_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)));
+    let turns: Vec<ProcessSessionConversationTurn> =
+        ordered.into_iter().map(|(_, _, turn)| turn).collect();
+    let resume_cmd = effective_agent_session_id
+        .as_deref()
+        .and_then(|session_id| kind.resume_command(session_id));
+    let conversation = ProcessSessionConversation {
+        tool: kind,
+        agent_session_id: effective_agent_session_id,
+        cwd: non_empty(scrubber.text(&row.cwd)),
+        status: target.status,
+        resume_cmd,
+        truncated,
+        turns,
+    };
+    let result = ProcessSessionSnapshot {
+        session_id: row.session_id.clone(),
+        computer: row.computer_id,
+        bot: row.bot_id,
+        status: status(row.status),
+        pty: row.pty,
+        can_stop: can_stop_row(context, account, row),
+        label: non_empty(row.label.clone()),
+        command: non_empty(row.command_summary.clone()),
+        cwd: non_empty(row.cwd.clone()),
+        started_at: Timestamp::from_microseconds(row.created_at.saturating_mul(1_000)),
+        exit_code: row.exit_code,
+        screen: None,
+        stream: None,
+        conversation: Some(conversation),
+    };
+    Ok(Outcome {
+        committed: None,
+        result: serde_json::to_value(result)
+            .map_err(|error| ApiError::internal(error.to_string()))?,
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+/// Returns the coding agent one background row drives, when any.
+fn row_agent_kind(row: &BackgroundProcessRow) -> Option<CodingAgentKind> {
+    row.agent_tool
+        .as_deref()
+        .and_then(CodingAgentKind::parse)
+        .or_else(|| detect_coding_agent_command(&row.command_summary))
+}
+
+/// Resolves the current-key scrubber one stored conversation snapshot needs.
+async fn resolve_snapshot_scrubber(
+    context: &CommandContext<'_>,
+    row: &BackgroundProcessRow,
+) -> Result<Scrubbed, ApiError> {
+    neha_bot::run::redaction::snapshot_scrubber(
+        context.state,
+        context.store,
+        Some(context.secrets),
+        row.acting_user_id,
+        row.computer_id,
+    )
+    .await
+    .ok_or_else(|| ApiError::redaction_unavailable(REDACTION_RULES_WITHHELD))
+}
+
+/// Reads one live coding conversation turn from the Computer that holds it.
+async fn read_conversation_turn(
+    context: &CommandContext<'_>,
+    row: &BackgroundProcessRow,
+) -> Result<Option<CodingConversationTurn>, String> {
+    let bot = row.bot_id.to_string();
+    if let Some(manager) = context.local_process_managers.get(row.computer_id) {
+        return manager
+            .conversation(
+                neha_computer::SessionOwner::Background {
+                    bot: &bot,
+                    owner_key: &row.owner_key,
+                },
+                &row.session_id,
+            )
+            .await;
+    }
+    context
+        .links
+        .conversation(row.computer_id, &bot, &row.owner_key, &row.session_id)
+        .await
+}
+
+/// Shapes one resolved target turn as the wire turn the snapshot lists.
+fn conversation_turn(
+    row: &BackgroundProcessRow,
+    turn: CodingConversationTurn,
+) -> ProcessSessionConversationTurn {
+    ProcessSessionConversationTurn {
+        process_session_id: row.session_id.clone(),
+        started_at: millis_timestamp(row.created_at),
+        ended_at: row.exited_at.and_then(millis_timestamp),
+        status: turn.status,
+        exit_code: row.exit_code,
+        prompt: turn.prompt,
+        replies: turn.replies,
+        live_status: turn.live_status,
+        error: turn.error,
+    }
+}
+
+/// Converts a stored millisecond column into the wire timestamp.
+fn millis_timestamp(millis: i64) -> Option<Timestamp> {
+    Timestamp::from_microseconds(millis.saturating_mul(1_000))
 }
 
 /// Renders one stream answer, keeping stdout and stderr distinguishable.
@@ -356,6 +663,12 @@ fn full_item(
     account: Id,
     state: &neha_record::state::State,
 ) -> ProcessSessionItem {
+    let agent_tool = row_agent_kind(row);
+    let agent_session_id = row
+        .agent_session_id
+        .as_deref()
+        .filter(|session_id| is_safe_session_id(session_id))
+        .map(str::to_owned);
     ProcessSessionItem {
         session_id: row.session_id.clone(),
         computer: row.computer_id,
@@ -372,6 +685,8 @@ fn full_item(
         cwd: non_empty(row.cwd.clone()),
         pty: Some(row.pty),
         watch_armed: Some(row.watch_id.is_some()),
+        agent_tool,
+        agent_session_id,
     }
 }
 
@@ -398,6 +713,8 @@ fn resource_item(
         cwd: None,
         pty: None,
         watch_armed: None,
+        agent_tool: None,
+        agent_session_id: None,
     }
 }
 
@@ -546,6 +863,7 @@ fn process_view(view: ProcessSessionView) -> neha_computer::ProcessReadView {
     match view {
         ProcessSessionView::Stream => neha_computer::ProcessReadView::Stream,
         ProcessSessionView::Screen => neha_computer::ProcessReadView::Screen,
+        ProcessSessionView::Conversation => neha_computer::ProcessReadView::Conversation,
     }
 }
 

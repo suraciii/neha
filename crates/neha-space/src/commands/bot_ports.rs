@@ -173,6 +173,23 @@ impl BotProcessManager for SpaceProcessManager {
     fn stop_scope(&self, bot: &str, owner_key: Option<&str>, session: Option<&str>) {
         self.inner.stop_scope(bot, owner_key, session);
     }
+
+    fn conversation<'a>(
+        &'a self,
+        bot: &'a str,
+        owner_key: &'a str,
+        session: &'a str,
+    ) -> BoxFuture<'a, Result<Option<neha::coding_conversation::CodingConversationTurn>, String>>
+    {
+        Box::pin(async move {
+            self.inner
+                .conversation(
+                    neha_computer::SessionOwner::Background { bot, owner_key },
+                    session,
+                )
+                .await
+        })
+    }
 }
 
 /// The Space's concrete in-process process managers, keyed by Computer.
@@ -623,6 +640,33 @@ impl BotLinksPort for CommandPlane {
         notify_stop_scope(&self.links, computer, bot, owner_key, session);
     }
 
+    fn process_conversation<'a>(
+        &'a self,
+        computer: Id,
+        bot: Id,
+        owner_key: &'a str,
+        session: &'a str,
+    ) -> BoxFuture<'a, Result<Option<neha::coding_conversation::CodingConversationTurn>, String>>
+    {
+        Box::pin(async move {
+            let bot = bot.to_string();
+            if let Some(manager) = self.local_process_managers.get(computer) {
+                return manager
+                    .conversation(
+                        neha_computer::SessionOwner::Background {
+                            bot: &bot,
+                            owner_key,
+                        },
+                        session,
+                    )
+                    .await;
+            }
+            self.links
+                .conversation(computer, &bot, owner_key, session)
+                .await
+        })
+    }
+
     fn origin(&self, computer: Id) -> Option<String> {
         self.links.origin(computer)
     }
@@ -813,6 +857,20 @@ impl BotLinksPort for crate::computer_link::ComputerLinks {
         session: Option<&str>,
     ) {
         notify_stop_scope(self, computer, bot, owner_key, session);
+    }
+
+    fn process_conversation<'a>(
+        &'a self,
+        computer: Id,
+        bot: Id,
+        owner_key: &'a str,
+        session: &'a str,
+    ) -> BoxFuture<'a, Result<Option<neha::coding_conversation::CodingConversationTurn>, String>>
+    {
+        Box::pin(async move {
+            let bot = bot.to_string();
+            self.conversation(computer, &bot, owner_key, session).await
+        })
     }
 
     fn origin(&self, computer: Id) -> Option<String> {

@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use zeroize::Zeroize;
 
+use crate::coding_conversation::{CodingAgentKind, CodingLiveStatus, CodingTurnStatus};
 use crate::id::Id;
 use crate::record::{ComputerSharing, ScreenGeometry};
 use crate::time::Timestamp;
@@ -236,6 +237,11 @@ pub enum ProcessSessionView {
     Stream,
     /// The rendered terminal screen.
     Screen,
+    /// The natural-language conversation a recognized coding agent had.
+    ///
+    /// Only a process the Space recognizes as one of the six coding agents
+    /// answers this view; the other processes have no conversation.
+    Conversation,
 }
 
 /// One background process as the list reports it.
@@ -294,6 +300,21 @@ pub struct ProcessSessionItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub watch_armed: Option<bool>,
+    /// The coding agent the command line drives, when the caller may inspect it.
+    ///
+    /// The Space recognizes the tool from the recorded command line, so the
+    /// panel can offer the conversation view even before the agent's stream
+    /// named its session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agent_tool: Option<CodingAgentKind>,
+    /// The agent's safe business session id, when the Space knows it.
+    ///
+    /// An explicit session flag in the command line fills it from the start;
+    /// the agent's own stream fills it when the process ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agent_session_id: Option<String>,
 }
 
 /// The list answer.
@@ -346,6 +367,70 @@ pub struct ProcessSessionStopResult {
     pub stopped: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct ProcessSessionConversationTurn {
+    /// The Computer's session id that ran this turn.
+    pub process_session_id: String,
+    /// When the turn started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub started_at: Option<Timestamp>,
+    /// When the turn ended, when it has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ended_at: Option<Timestamp>,
+    /// How the turn ended, or that it still runs.
+    pub status: CodingTurnStatus,
+    /// The process exit code, when it ended normally.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub exit_code: Option<i32>,
+    /// The instruction the Bot sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub prompt: Option<String>,
+    /// The agent's reply paragraphs, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replies: Vec<String>,
+    /// What the agent is doing now; present only while the turn runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub live_status: Option<CodingLiveStatus>,
+    /// The concise failure or refused-action reason, when it failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<String>,
+}
+
+/// One coding conversation, stitched across the turns that share a business
+/// session id.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct ProcessSessionConversation {
+    /// The agent that produced the conversation.
+    pub tool: CodingAgentKind,
+    /// The business session id the turns share, when the agent named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agent_session_id: Option<String>,
+    /// The working directory the process ran in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cwd: Option<String>,
+    /// How the latest turn ended, or that it still runs.
+    pub status: CodingTurnStatus,
+    /// The command a person pastes to take the session over locally.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub resume_cmd: Option<String>,
+    /// Whether earlier content was trimmed by the ring or the snapshot budget.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+    /// The turns in start order.
+    pub turns: Vec<ProcessSessionConversationTurn>,
+}
+
 /// The inspect answer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
@@ -390,4 +475,8 @@ pub struct ProcessSessionSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub stream: Option<ProcessSessionStream>,
+    /// The coding conversation, when the caller asked for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub conversation: Option<ProcessSessionConversation>,
 }

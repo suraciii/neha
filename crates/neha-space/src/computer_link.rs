@@ -2671,6 +2671,61 @@ impl ComputerLinks {
         self.link(computer).map(|link| link.channel_version())
     }
 
+    /// Reads one background session's coding conversation from its Computer.
+    ///
+    /// A Computer that predates the conversation channel version answers
+    /// `Ok(None)` without being sent a view it cannot render; a disconnected
+    /// Computer cannot read its output and answers `Err`.
+    pub async fn conversation(
+        &self,
+        computer: Id,
+        bot: &str,
+        owner_key: &str,
+        session: &str,
+    ) -> Result<Option<neha::coding_conversation::CodingConversationTurn>, String> {
+        let Some(link) = self.link(computer) else {
+            return Err(
+                "this Computer is disconnected; it cannot read its output right now".to_owned(),
+            );
+        };
+        if link.channel_version() < neha::computer::CODING_CONVERSATION_CHANNEL_VERSION {
+            return Ok(None);
+        }
+        let id = self.next_id();
+        let answer = link
+            .request(
+                id,
+                HostFrame::ProcessPeek {
+                    id,
+                    bot: bot.to_owned(),
+                    session: session.to_owned(),
+                    owner_key: owner_key.to_owned(),
+                    view: neha_computer::ProcessReadView::Conversation,
+                },
+            )
+            .await;
+        match answer {
+            Answer::ActionResult { result, .. } if result.status == ActionStatus::Succeeded => {
+                let reply: neha_computer::ProcessReply = serde_json::from_str(&result.output.text)
+                    .map_err(|error| {
+                        format!("the Computer answered an invalid process reply: {error}")
+                    })?;
+                Ok(reply.conversation)
+            }
+            Answer::ActionResult { result, .. } => Err(format!(
+                "the Computer could not read the conversation: {}",
+                result.output.text
+            )),
+            Answer::Failed(message) => Err(message),
+            Answer::Gone(message) => Err(format!(
+                "the Computer disconnected before it could read the conversation: {message}"
+            )),
+            _ => Err(
+                "the Computer answered a conversation request with an unexpected frame".to_owned(),
+            ),
+        }
+    }
+
     /// Returns the access capabilities the Computer last declared.
     #[must_use]
     pub fn access_capabilities(&self, computer: Id) -> Option<AccessCapabilities> {
