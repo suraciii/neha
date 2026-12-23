@@ -8,7 +8,7 @@ use super::{
         resolve_placement_owner, snapshot_expired,
     },
     http::{Replay, ReplayBody},
-    tunnel::{CopyOutcome, FrameProgress, copy_to_client},
+    tunnel::{CopyOutcome, FrameProgress, TunnelActivity, copy_to_client},
 };
 use crate::directory::{ClusterDirectory, ClusterNode, DirectoryError, SpacePlacement};
 use axum::body::Body;
@@ -1305,7 +1305,7 @@ async fn copy_to_client_stops_at_frame_boundary_without_reading_next_frame() {
     let (mut backend_tx, mut backend_rx) = tokio::io::duplex(256);
     let (mut client_tx, mut client_rx) = tokio::io::duplex(256);
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
-    let (activity_tx, _) = tokio::sync::watch::channel(Instant::now());
+    let activity = Arc::new(TunnelActivity::new());
     let mut frames = FrameProgress::default();
 
     // Deliver only the first half of Frame N before shutdown starts.
@@ -1318,7 +1318,7 @@ async fn copy_to_client_stops_at_frame_boundary_without_reading_next_frame() {
             &mut frames,
             &mut shutdown_rx,
             Duration::from_secs(10),
-            activity_tx,
+            activity,
         )
         .await;
         (outcome, frames, backend_rx)
@@ -1363,7 +1363,7 @@ async fn copy_to_client_handles_dropped_shutdown_sender_without_spinning() {
     let (_backend_tx, mut backend_rx) = tokio::io::duplex(64);
     let (mut client_tx, _client_rx) = tokio::io::duplex(64);
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
-    let (activity_tx, _) = tokio::sync::watch::channel(Instant::now());
+    let activity = Arc::new(TunnelActivity::new());
     let mut frames = FrameProgress::default();
 
     drop(shutdown_tx);
@@ -1375,11 +1375,57 @@ async fn copy_to_client_handles_dropped_shutdown_sender_without_spinning() {
             &mut frames,
             &mut shutdown_rx,
             Duration::from_secs(10),
-            activity_tx,
+            activity,
         ),
     )
     .await
     .expect("dropped shutdown sender must exit cleanly")
     .unwrap();
     assert!(matches!(outcome, CopyOutcome::Close(_)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn copy_to_client_resets_idle_deadline_on_activity_and_times_out_when_idle() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let (mut backend_tx, mut backend_rx) = tokio::io::duplex(256);
+    let (mut client_tx, mut client_rx) = tokio::io::duplex(256);
+    let (_shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+    let activity = Arc::new(TunnelActivity::new());
+    let mut frames = FrameProgress::default();
+
+    let copy = tokio::spawn(async move {
+        copy_to_client(
+            &mut backend_rx,
+            &mut client_tx,
+            &mut frames,
+            &mut shutdown_rx,
+            Duration::from_secs(10),
+            activity,
+        )
+        .await
+    });
+
+    // Advance 6s, then send a frame: the pinned idle timer must reset lazily
+    // when the original 10s deadline fires at t=10s instead of timing out.
+    tokio::time::advance(Duration::from_secs(6)).await;
+    backend_tx.write_all(b"\x81\x02hi").await.unwrap();
+    let mut received = [0_u8; 4];
+    client_rx.read_exact(&mut received).await.unwrap();
+    assert_eq!(&received, b"\x81\x02hi");
+
+    tokio::time::advance(Duration::from_secs(9)).await;
+    tokio::task::yield_now().await;
+    assert!(
+        !copy.is_finished(),
+        "activity at t=6s must extend the 10s idle timeout past t=15s"
+    );
+
+    // At t=16s (10s after last activity) the tunnel times out cleanly.
+    tokio::time::advance(Duration::from_secs(2)).await;
+    let error = copy
+        .await
+        .unwrap()
+        .expect_err("10s of inactivity must return TimedOut");
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
 }
