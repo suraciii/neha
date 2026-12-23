@@ -2851,7 +2851,7 @@ mod tests {
             matches!(&contract_error, PostgresError::Config(_))
                 && contract_error
                     .to_string()
-                    .contains("schema 63/64/65/66/67/68 objects")
+                    .contains("schema 63/64/65/66/67/68/69 objects")
                 && contract_error
                     .to_string()
                     .contains("migrate-schema --expand"),

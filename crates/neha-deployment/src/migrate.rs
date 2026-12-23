@@ -694,7 +694,7 @@ async fn verify_target_versions(
                 && host_minimum == Some(HOST_SCHEMA_VERSION - 2)));
     require(space_supported && host_supported, || {
         format!(
-            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with baseline and schema 63/64/65/66/67/68 objects, and Host {}/{} or expanded {}/{} or {}/{} with Host schema 15, 16, 17, and 18 objects; run migrate-schema --expand before migration",
+            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with baseline and schema 63/64/65/66/67/68/69 objects, and Host {}/{} or expanded {}/{} or {}/{} with Host schema 15, 16, 17, 18, and 19 objects; run migrate-schema --expand before migration",
             space_version,
             version_label(space_minimum),
             host_version,
@@ -2176,7 +2176,7 @@ mod tests {
             ) {
                 assert!(
                     message.contains("migrate-schema --expand")
-                        && message.contains("schema 63/64/65/66/67/68 objects"),
+                        && message.contains("schema 63/64/65/66/67/68/69 objects"),
                     "{case}: {error}"
                 );
             }
