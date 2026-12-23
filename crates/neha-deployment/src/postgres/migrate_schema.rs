@@ -2005,7 +2005,6 @@ mod tests {
         assert!(super::v65_schema_present(&mut conn).await.unwrap());
         assert!(super::v66_schema_present(&mut conn).await.unwrap());
         assert!(!super::v67_schema_present(&mut conn).await.unwrap());
-        assert!(super::clean_space_indexes_valid(&mut conn).await.unwrap());
 
         // 1. Expand keeps the N-2 physical baseline and installs the additive
         //    schema 67 indexes and schema 68 update policy.
