@@ -181,11 +181,21 @@ impl StandingRunTracker {
     /// Adds the active Standing Work Run IDs a tick read. After a lag the set
     /// is rebuilt from that authoritative read instead of keeping IDs whose
     /// queue or finish events may have been dropped.
+    ///
+    /// This does not end the resync: a tick that fails after the read must
+    /// still keep the tracker unreliable until [`Self::mark_resynced`].
     fn remember_active(&mut self, active_ids: &[Id]) {
         if !self.reliable {
             self.active.clear();
         }
         self.active.extend(active_ids.iter().copied());
+    }
+
+    /// Marks the active-set rebuild complete after the whole tick succeeded.
+    ///
+    /// Clearing the resync only here means a failure after `remember_active`
+    /// cannot let the next ignored event mark the tracker reliable.
+    fn mark_resynced(&mut self) {
         self.needs_resync = false;
     }
 
@@ -735,6 +745,9 @@ async fn tick_with_halt(
         }
     }
     wake_standing_bots(server, halt).await?;
+    // The tick is complete: a later successful settle may mark the tracker
+    // reliable once the broadcast backlog is drained.
+    standing_runs.mark_resynced();
     Ok(())
 }
 
@@ -1029,6 +1042,7 @@ mod tests {
         assert!(tracker.finish(active));
 
         tracker.record_queued(queued);
+        tracker.mark_resynced();
         tracker.mark_synced_when_drained(true);
         tracker.remember_active(&[Id::new()]);
         assert!(
@@ -1257,6 +1271,7 @@ mod tests {
         );
 
         tracker.remember_active(&[]);
+        tracker.mark_resynced();
         settle_watcher_result(
             Ok(EventAction::Ticked),
             true,
@@ -1298,7 +1313,10 @@ mod tests {
         // A tick that rebuilt the active set before failing still waits for a
         // successful tick to settle its reliability.
         tracker.remember_active(&[Id::new()]);
-        assert!(!tracker.needs_resync);
+        assert!(
+            tracker.needs_resync,
+            "a failed tick after the active read must keep the resync pending"
+        );
         assert!(!tracker.reliable);
         assert!(
             settle_watcher_result(
@@ -1319,6 +1337,21 @@ mod tests {
             finished_run_interest(false, tracker.reliable, false, true),
             FinishedRunInterest::Lookup
         );
+        // An ignored event after the failed tick must not clear the pending
+        // resync merely because the broadcast buffer is empty.
+        settle_watcher_result(
+            Ok(EventAction::Ignored),
+            true,
+            &mut tracker,
+            &mut backoff,
+            &mut pending_check_recovery,
+        )
+        .unwrap();
+        assert!(
+            !tracker.reliable && tracker.needs_resync,
+            "an ignored event cannot settle a failed tick's resync"
+        );
+        tracker.mark_resynced();
         settle_watcher_result(
             Ok(EventAction::Ticked),
             true,
