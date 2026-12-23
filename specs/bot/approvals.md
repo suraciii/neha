@@ -24,7 +24,7 @@ A Bot can run commands, change files, control desktop apps, and change Space res
 
 ## Principles
 
-- **External taint guides Auto review, not hard Local friction**: Where the owner watches, a Home or granted Local Computer follows its policy whatever the Run read. Under `Auto review` a review Model checks a change after external taint, skipping reads and proven read-only shell pipelines.
+- **External taint guides Auto review, not hard Local friction**: Where the owner watches, a Home or granted Local Computer follows its policy whatever the Run read. Under `Auto review` a review Model checks a change after external taint, skipping reads, proven read-only shell pipelines, and declared-read-only Skill scripts.
 - **Computer MCP shares the machine's trust**: It runs only in the owner's solo containers; Hosted and Local answers are internal, while Space MCP and SSH are external. Explicit `Ask` rules, policy, and `Auto review` after external taint apply.
 - **Per-machine policy governs Local execution and updates**: Only a Local Computer's owner sets its `Run directly`, `Ask once`, or `Ask every time` policy and its automatic-update choice. `Ask once` waits for the first-use answer; only `Minimal prompts` where the owner watches skips it.
 - **High-risk boundaries never auto-skip**: SSH actions, Neha's configuration, explicit `Ask` rules, outgoing drafts, blind Vault fills, non-owner, shared, or unattended Local mutations, and privilege changes never auto-skip in any mode. Privilege changes, external-taint Review cards, and every Computer update MUST NOT be bypassed by lasting `Allow` rules.

@@ -2284,8 +2284,8 @@ mod read_only_script_tests {
     use serde_json::json;
 
     use crate::approval::{
-        cautions, cautions_for_call, cautions_for_call_with_script, is_read_only_shell_command,
-        skill_script_is_read_only,
+        ScriptCall, call_is_read_only, cautions, cautions_for_call, cautions_for_call_with_script,
+        is_read_only_shell_command, skill_script_is_read_only,
     };
 
     #[test]
@@ -2540,5 +2540,158 @@ mod read_only_script_tests {
             )
             .is_empty()
         );
+    }
+
+    /// The `run_skill_script` call a test adds for one identity.
+    fn script_call(identity: &neha_loop::ScriptIdentity) -> neha_loop::RecordedCall {
+        neha_loop::RecordedCall {
+            tool: neha_loop::tools::RUN_SKILL_SCRIPT.to_owned(),
+            arguments: json!({
+                "skill": "email",
+                "script": identity.name,
+                "arguments": ["folders"],
+            }),
+            ..neha_loop::RecordedCall::default()
+        }
+    }
+
+    /// The resolved `ScriptCall` the Approval plan carries for one identity.
+    fn resolved(identity: &neha_loop::ScriptIdentity) -> ScriptCall {
+        ScriptCall {
+            skill: identity.skill,
+            name: identity.name.clone(),
+            sha256: identity.sha256.clone(),
+        }
+    }
+
+    #[test]
+    fn only_a_declared_read_only_script_is_the_taint_dimensions_read_only_proof() {
+        let sha = "a".repeat(64);
+        let (state, identity) = skill_script_state(script_metadata("mail-read.sh", &sha, true));
+        let call = script_call(&identity);
+
+        // The declared script is the taint dimension's read-only proof, the
+        // same answer a read-only shell pipeline gives.
+        assert!(call_is_read_only(
+            &state,
+            Some(&resolved(&identity)),
+            &call,
+            PathStyle::Posix
+        ));
+        assert!(call_is_read_only(
+            &state,
+            None,
+            &neha_loop::RecordedCall {
+                tool: neha_loop::tools::SHELL.to_owned(),
+                arguments: json!({"command": "ls -la | head"}),
+                ..neha_loop::RecordedCall::default()
+            },
+            PathStyle::Posix
+        ));
+
+        // A `readOnly: false` script of the same shape is a mutation.
+        let (unmarked, unmarked_identity) =
+            skill_script_state(script_metadata("mail-read.sh", &sha, false));
+        assert!(!call_is_read_only(
+            &unmarked,
+            Some(&resolved(&unmarked_identity)),
+            &script_call(&unmarked_identity),
+            PathStyle::Posix
+        ));
+
+        // A forced ask or an outgoing draft outranks the read-only flag.
+        for forced in [
+            SkillScript {
+                always_ask: true,
+                ..script_metadata("mail-send.sh", &sha, true)
+            },
+            SkillScript {
+                outgoing_draft: Some(OutgoingDraftSpec {
+                    source: "email".to_owned(),
+                    kind: OutgoingDraftKind::Email,
+                    flags: std::collections::BTreeMap::from([("to".to_owned(), "--to".to_owned())]),
+                    keys: std::collections::BTreeMap::new(),
+                    reply_link: None,
+                }),
+                ..script_metadata("mail-send.sh", &sha, true)
+            },
+        ] {
+            let (state, identity) = skill_script_state(forced);
+            assert!(!call_is_read_only(
+                &state,
+                Some(&resolved(&identity)),
+                &script_call(&identity),
+                PathStyle::Posix
+            ));
+        }
+
+        // A digest, name, or skill mismatch, and no metadata at all, all fail
+        // closed to a mutation.
+        for (state, identity) in [
+            (
+                state.clone(),
+                neha_loop::ScriptIdentity {
+                    sha256: "b".repeat(64),
+                    ..identity.clone()
+                },
+            ),
+            (
+                state.clone(),
+                neha_loop::ScriptIdentity {
+                    name: "other.sh".to_owned(),
+                    ..identity.clone()
+                },
+            ),
+            (
+                state.clone(),
+                neha_loop::ScriptIdentity {
+                    skill: Id::new(),
+                    ..identity.clone()
+                },
+            ),
+            (State::default(), identity.clone()),
+        ] {
+            assert!(!call_is_read_only(
+                &state,
+                Some(&resolved(&identity)),
+                &script_call(&identity),
+                PathStyle::Posix
+            ));
+        }
+
+        // A resolved script never makes another tool read-only: only a tool's
+        // own proof counts, and an unresolved script proves nothing.
+        let (state, identity) = skill_script_state(script_metadata("mail-read.sh", &sha, true));
+        for (tool, arguments) in [
+            (
+                neha_loop::tools::WRITE_FILE,
+                json!({"path": "n.txt", "content": "x"}),
+            ),
+            (
+                neha_loop::tools::PROCESS_START,
+                json!({"command": "rm -rf target", "wait_ms": 0}),
+            ),
+            (neha_loop::tools::SHELL, json!({"command": "ls; rm -rf /"})),
+        ] {
+            assert!(
+                !call_is_read_only(
+                    &state,
+                    Some(&resolved(&identity)),
+                    &neha_loop::RecordedCall {
+                        tool: tool.to_owned(),
+                        arguments,
+                        ..neha_loop::RecordedCall::default()
+                    },
+                    PathStyle::Posix
+                ),
+                "{tool} must never borrow a script's read-only proof"
+            );
+        }
+        assert!(!call_is_read_only(
+            &state,
+            None,
+            &script_call(&identity),
+            PathStyle::Posix
+        ));
     }
 }

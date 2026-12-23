@@ -32,5 +32,6 @@ Install after User confirmation.
 
 ## Observe an existing session (read-only)
 
+- `coding-observe.mjs` calls both commands and returns the session text: `run_skill_script(skill: "coding", script: "coding-observe.mjs", arguments: ["reply", "--agent", "opencode", "--id", "<id>"])`.
 - `opencode session list --standalone --format json` lists saved sessions, and `opencode session export --standalone --sanitize <id>` exports one session as sanitized JSON. Both are read-only and ship with the CLI, so they keep working across session-storage schema changes.
 - Read session data only to follow a session the User started outside your run; leave credential and environment files (`.credentials.yaml`, `.env`, or the CLI's auth store) untouched.

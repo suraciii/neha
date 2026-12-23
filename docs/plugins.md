@@ -419,10 +419,13 @@ object whose fields are optional:
   script runs, as if it had read remote mail, so later writes cannot run on
   that taint alone.
 - `readOnly: true` declares that every run of the script only reads and changes
-  nothing, so its Approval card drops the irreversible warning. It is a
-  presentation hint, not a way around approval: the script still follows the
-  same Approval, lasting-rule, and first-use rules, and a forced Approval card
-  still appears. It may be combined with `externalRead: true`. It cannot be
+  nothing. Its Approval card drops the irreversible warning, and external
+  content the Run read earlier does not raise an extra review card for it
+  alone. It is not a way around approval: the script still follows the
+  machine's own policy, the first-use and first-run rules, and every lasting
+  rule, so an explicit `Ask` rule still asks. The declaration covers the
+  exact script bytes the manifest described, so a changed script needs a new
+  declaration. It may be combined with `externalRead: true`. It cannot be
   combined with `alwaysAsk: true` or `outgoingDraft`: such a declaration is
   reported in the install's skipped list, forces an ordinary Approval card,
   and ignores `readOnly`.

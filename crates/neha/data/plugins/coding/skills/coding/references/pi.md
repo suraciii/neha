@@ -44,6 +44,7 @@ With `--mode json`, `pi` still exits `0` when the assistant `stopReason` is `"er
 
 ## Observe an existing session (read-only)
 
+- `coding-observe.mjs` lists and reads these files without unpacking anything by hand: `run_skill_script(skill: "coding", script: "coding-observe.mjs", arguments: ["reply", "--agent", "pi", "--id", "<id>"])`.
 - pi stores each session as plain JSONL at `~/.pi/agent/sessions/--<encoded-cwd>--/<timestamp>_<id>.jsonl`, where the directory name encodes the session's cwd. Read that file directly (its tail, for example) to follow a session the User started outside your run; leave credential and environment files (`.credentials.yaml`, `.env`, pi's auth store) untouched.
 
 ## Export an HTML report

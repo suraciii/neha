@@ -52,6 +52,7 @@ fn every_official_package_is_valid_embeddable_package_data() {
             ] {
                 expected_files.insert(format!("skills/coding/references/{reference}"));
             }
+            expected_files.insert("skills/coding/scripts/coding-observe.mjs".to_owned());
         } else if office {
             expected_files.insert("skills/office/SKILL.md".to_owned());
             for reference in ["pptx.md", "docx.md", "xlsx.md", "pdf.md"] {
@@ -207,7 +208,39 @@ fn every_official_package_is_valid_embeddable_package_data() {
                  any source code: delegate code investigation and changes to a coding agent \
                  rather than inspecting code directly."
             );
-            assert!(skill.scripts.is_empty());
+            assert_eq!(skill.scripts.len(), 1, "coding carries one script");
+            let observe = &skill.scripts[0];
+            assert_eq!(observe.name, "coding-observe.mjs");
+            assert!(
+                observe.read_only,
+                "the observer never writes, so it declares readOnly"
+            );
+            assert!(!observe.always_ask, "the observer does not force an ask");
+            assert!(
+                !observe.external_read,
+                "the observer reads sessions on this Computer, not a remote service"
+            );
+            assert!(observe.outgoing_draft.is_none());
+            assert_eq!(
+                observe.content.lines().next(),
+                Some("#!/usr/bin/env node"),
+                "the observer starts with a bare node shebang on every platform"
+            );
+            assert!(
+                !observe.content.contains("require("),
+                "the observer is an ES module with no npm dependency"
+            );
+            for needle in [
+                "zstdDecompressSync",
+                "session_projcache",
+                "unsupported_format",
+                "agent_unavailable",
+            ] {
+                assert!(
+                    observe.content.contains(needle),
+                    "the observer handles {needle}"
+                );
+            }
             assert!(skill.assets.is_empty());
             assert_eq!(
                 skill
@@ -297,6 +330,12 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 ("opencode.md", "which -a opencode"),
                 ("opencode.md", "Windows: install Node.js"),
                 ("opencode.md", "container boundary"),
+                ("dsh.md", "coding-observe.mjs"),
+                ("pi.md", "coding-observe.mjs"),
+                ("agy.md", "coding-observe.mjs"),
+                ("opencode.md", "coding-observe.mjs"),
+                ("codex.md", "coding-observe.mjs"),
+                ("claude.md", "coding-observe.mjs"),
             ] {
                 assert!(
                     reference(name).contains(needle),
@@ -338,6 +377,9 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 "isolated directory or Hosted sandbox",
                 "report the reason",
                 "source edits stay with the coding agent",
+                "coding-observe.mjs",
+                "run_skill_script",
+                "unsupported_format",
             ] {
                 assert!(
                     skill.body.contains(needle),

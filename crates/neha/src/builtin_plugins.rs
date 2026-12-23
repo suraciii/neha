@@ -287,6 +287,12 @@ static PACKAGES: LazyLock<[BuiltinPackage; 12]> = LazyLock::new(|| {
                     "skills/coding/references/opencode.md",
                     include_bytes!("../data/plugins/coding/skills/coding/references/opencode.md"),
                 ),
+                (
+                    "skills/coding/scripts/coding-observe.mjs",
+                    include_bytes!(
+                        "../data/plugins/coding/skills/coding/scripts/coding-observe.mjs"
+                    ),
+                ),
             ],
         ),
         package(

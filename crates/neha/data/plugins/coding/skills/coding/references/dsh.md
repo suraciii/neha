@@ -44,6 +44,7 @@ Out of the box, only `DEEPSEEK_API_KEY` (`deepseek-official` / `deepseek-flash`)
 
 ## Working with `dsh web` and Desktop
 
+- `coding-observe.mjs` reads the projcache for `list`/`status` and decompresses the session log for `reply`: `run_skill_script(skill: "coding", script: "coding-observe.mjs", arguments: ["reply", "--agent", "dsh", "--id", "<id>", "--turns", "5"])`.
 A session has one writer: `dsh web` cannot write while a run holds the session, and `dsh web` holds the lock from its first write until that process exits. Resume only sessions that headless created; sessions created by `dsh web` carry `agentPreset: "standard"` and headless refuses to adopt them.
 
 To check progress on an existing `dsh web` or Desktop session without taking it over:

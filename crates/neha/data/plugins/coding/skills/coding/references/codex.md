@@ -33,5 +33,6 @@ Install after User confirmation.
 
 ## Observe an existing session (read-only)
 
+- `coding-observe.mjs` reads the index and rollout files: `run_skill_script(skill: "coding", script: "coding-observe.mjs", arguments: ["reply", "--agent", "codex", "--id", "<thread-id>"])`.
 - Saved sessions are plain JSONL at `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*-<uuid>.jsonl` (`$CODEX_HOME` defaults to `~/.codex`), with `session_index.jsonl` in that same home mapping session IDs to thread names and update times.
 - Read session data only to follow a session the User started outside your run; leave credential and environment files (`auth.json`, `.credentials.yaml`, `.env`) untouched.

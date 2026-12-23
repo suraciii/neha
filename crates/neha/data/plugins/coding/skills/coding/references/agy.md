@@ -31,6 +31,7 @@ Install after User confirmation.
 
 ## Observe an existing session (read-only)
 
+- `coding-observe.mjs` wraps both sources: `run_skill_script(skill: "coding", script: "coding-observe.mjs", arguments: ["list", "--agent", "agy"])`, then `status` or `reply --id <conversation-id>`.
 - `agy conversations list` lists saved conversations with ID, status, size, and title; `--limit` and `--sort` adjust the list.
 - Plain-text history lives at `~/.gemini/antigravity-cli/history.jsonl`; each conversation's transcript is `~/.gemini/antigravity-cli/brain/<conversation-id>/.system_generated/logs/transcript.jsonl`.
 - Use these commands and files to follow a session the User started outside your run. Read session data only: leave credential and environment files (`.credentials.yaml`, `.env`, OAuth token files) untouched.

@@ -242,9 +242,19 @@ async fn creating_a_bot_with_coding_installs_and_binds_it_atomically() {
                 .collect::<Vec<_>>(),
             vec!["coding"]
         );
-        assert!(
-            state.skills.iter().all(|skill| skill.scripts.is_empty()),
-            "coding carries no executable script"
+        let coding = state
+            .skills
+            .iter()
+            .find(|skill| skill.name == "coding")
+            .expect("coding carries its Skill");
+        assert_eq!(
+            coding
+                .scripts
+                .iter()
+                .map(|script| (script.name.as_str(), script.read_only))
+                .collect::<Vec<_>>(),
+            vec![("coding-observe.mjs", true)],
+            "coding carries only its read-only observer"
         );
     }
     let events = space
@@ -426,12 +436,15 @@ async fn a_member_cannot_install_an_official_plugin_but_can_enable_an_installed_
 
     let member_id = Id::new();
     let member = primary(&space, member_id, "Eve", false).await;
+    // `coding` carries its read-only observer script, so enabling it is a
+    // reviewed change even for an installed Space Plugin; the Member keeps
+    // the authority to enable it.
     let enabled = call_with_approval(
         &space,
         &member,
         Id::new(),
         create_call("Member Dev", member.computer, &["coding"], &[]),
-        false,
+        true,
     )
     .await
     .expect("a Member enables an installed Space Plugin");

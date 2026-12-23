@@ -3769,11 +3769,17 @@ pub struct SkillScript {
     /// allow rule.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub always_ask: bool,
-    /// Whether every run of this script is read-only, so its Approval card
-    /// need not call it irreversible.
+    /// Whether every run of this script only reads and changes nothing, so it
+    /// joins the external-taint read-only exemption and drops the Approval
+    /// card's irreversible warning.
     ///
-    /// This is a presentation hint for the Approval card. It never replaces
-    /// an Approval, a lasting rule, or a forced ask.
+    /// The exemption applies only to a script installed from a manifest that
+    /// declared `readOnly`, and only when the call's skill, script name, and
+    /// `sha256` digest all match that declaration. A declared script runs
+    /// without an extra card for external taint alone; the machine's own
+    /// `Allow`/`Ask` policy, a first use, a first script run, and an explicit
+    /// `Ask` rule still decide, and `alwaysAsk` or an outgoing draft still
+    /// forces its card. It never relaxes a shell, write, or MCP tool.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read_only: bool,
     /// The editable outgoing draft this script sends, when it sends one.
@@ -3790,9 +3796,12 @@ pub struct SkillScript {
 /// draft gate from a script whose bytes did not change. Changes that add
 /// protection or replace the script bytes apply normally.
 ///
-/// `read_only` is deliberately not preserved: it only softens the Approval
-/// card's wording, so removing it takes effect even when the bytes stay the
-/// same.
+/// `read_only` is deliberately not preserved, and that direction is
+/// fail-closed: the incoming declaration is the only authority. Removing
+/// `readOnly` from a manifest therefore removes the external-taint read-only
+/// exemption even when the script's bytes stay the same, while re-declaring it
+/// covers the new bytes. Preserving a stale `read_only` would keep an
+/// exemption the manifest no longer claims.
 pub fn preserve_script_safety_metadata(existing: &[SkillScript], incoming: &mut [SkillScript]) {
     for script in incoming {
         let Some(previous) = existing
