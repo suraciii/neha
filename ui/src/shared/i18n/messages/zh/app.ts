@@ -1292,6 +1292,7 @@ const app: Record<AppKey, string> = {
   "chat.processes.conversation.failure.denied": "该动作没有获得授权。",
   "chat.processes.conversation.failure.deniedNamed": "以下动作没有获得授权：{actions}。",
   "chat.processes.conversation.failure.exitCode": "进程以退出码 {code} 结束。",
+  "chat.processes.conversation.failure.unsuccessfulStatus": "该代理没有报告成功状态。",
   "chat.processes.conversation.failure.reported": "该代理报告了错误。",
   "chat.processes.conversation.failure.stopped": "该代理已停止：{reason}。",
   "chat.processes.conversation.failure.stoppedWithReason": "该代理因 {reason} 停止。",

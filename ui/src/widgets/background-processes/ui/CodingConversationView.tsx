@@ -110,7 +110,9 @@ const EXIT_CODE = /^The process exited with code (-?\d+)$/;
 const STOPPED_WITH_REASON = /^The agent stopped with reason "(.*)"$/;
 const STOPPED = /^The agent stopped: (.+)$/;
 const ENDED_WITH_STATUS = /^The agent ended with status "(.*)"$/;
-const ENDED_WITH_REASON = /^The agent ended with reason "(.*)"$/;
+// dsh names this one as the run, not the agent: it is the `final.reason.kind`
+// its stream reported when it did not complete.
+const ENDED_WITH_REASON = /^The run ended with reason "(.*)"$/;
 
 function failureText(error: string): string {
   if (error === "The run ended without a completion event") {
@@ -119,8 +121,11 @@ function failureText(error: string): string {
   if (error === "The agent was denied permission for an action") {
     return t("chat.processes.conversation.failure.denied");
   }
-  if (error === "The agent reported an error") {
+  if (error === "The agent reported an error" || error === "The run reported an error") {
     return t("chat.processes.conversation.failure.reported");
+  }
+  if (error === "The agent did not report a successful status") {
+    return t("chat.processes.conversation.failure.unsuccessfulStatus");
   }
   if (error === "The run failed") {
     return t("chat.processes.conversation.failure.unknown");
@@ -138,10 +143,11 @@ function failureText(error: string): string {
   }
   const exitCode = EXIT_CODE.exec(error);
   if (exitCode !== null) {
-    // The parser already writes a sentence; the view names the same fact in
-    // the reader's copy of `chat.processes.exitCode` so one wording describes
-    // an exit code everywhere.
-    return t("chat.processes.exitCode", { code: Number.parseInt(exitCode[1] ?? "0", 10) });
+    // A failure line is a sentence, like every other mapping here, so it names
+    // the exit code in a sentence too rather than in the row's own label.
+    return t("chat.processes.conversation.failure.exitCode", {
+      code: Number.parseInt(exitCode[1] ?? "0", 10),
+    });
   }
   const stoppedWithReason = STOPPED_WITH_REASON.exec(error);
   if (stoppedWithReason !== null) {

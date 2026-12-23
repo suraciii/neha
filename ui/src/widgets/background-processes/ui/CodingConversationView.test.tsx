@@ -528,10 +528,17 @@ describe("CodingConversationView", () => {
     // Every fixed sentence the parser writes is answered in the reader's copy
     // too, so a Chinese reader never sees an English failure line.
     for (const [raw, expected] of [
-      ["The process exited with code 1", "退出码 1"],
+      // Every literal is copied from `crates/neha/src/coding_conversation.rs`
+      // so a renamed producer shows up here instead of silently staying English.
+      ["The process exited with code 1", "进程以退出码 1 结束。"],
       ["The agent reported an error", "该代理报告了错误。"],
+      ["The run reported an error", "该代理报告了错误。"],
+      ["The run failed", "执行失败。"],
       ["The agent stopped: print_timeout", "该代理已停止：print_timeout。"],
-      ['The agent ended with reason "print_timeout"', "该代理因 print_timeout 结束。"],
+      ['The agent stopped with reason "error"', "该代理因 error 停止。"],
+      ['The agent ended with status "ERROR"', "该代理以状态 ERROR 结束。"],
+      ['The run ended with reason "cancelled"', "该代理因 cancelled 结束。"],
+      ["The agent did not report a successful status", "该代理没有报告成功状态。"],
       ["The run ended without a reason", "该代理没有给出原因就结束了。"],
     ] as const) {
       cleanup();

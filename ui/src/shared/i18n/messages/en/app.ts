@@ -1357,6 +1357,8 @@ const app = {
   "chat.processes.conversation.failure.deniedNamed":
     "The agent was denied permission for: {actions}.",
   "chat.processes.conversation.failure.exitCode": "The process exited with code {code}.",
+  "chat.processes.conversation.failure.unsuccessfulStatus":
+    "The agent did not report a successful status.",
   "chat.processes.conversation.failure.reported": "The agent reported an error.",
   "chat.processes.conversation.failure.stopped": "The agent stopped: {reason}.",
   "chat.processes.conversation.failure.stoppedWithReason":
