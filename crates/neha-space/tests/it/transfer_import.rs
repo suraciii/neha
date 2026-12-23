@@ -3423,7 +3423,7 @@ mod postgres {
             .fetch_one(&mut *tx)
             .await
             .unwrap();
-        let meta = scoped_meta(&mut *tx).await;
+        let meta = scoped_meta(&mut tx).await;
         assert_eq!(
             meta.get("workspace_dir_table_seq").map(String::as_str),
             Some("20"),
