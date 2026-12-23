@@ -3954,7 +3954,7 @@ mod tests {
     #[test]
     #[allow(clippy::too_many_lines)]
     fn every_fixed_failure_sentence_is_produced_exactly_as_the_client_expects() {
-        let cases = [
+        let mut cases: Vec<FixedFailure<'_>> = vec![
             FixedFailure {
                 sentence: "The run ended without a completion event",
                 kind: CodingAgentKind::Dsh,
@@ -3966,14 +3966,6 @@ mod tests {
             FixedFailure {
                 sentence: "The run reported an error",
                 kind: CodingAgentKind::Dsh,
-                stdout: "{\"type\":\"error\"}",
-                exit_code: Some(0),
-                signal: None,
-                status: None,
-            },
-            FixedFailure {
-                sentence: "The agent reported an error",
-                kind: CodingAgentKind::Claude,
                 stdout: "{\"type\":\"error\"}",
                 exit_code: Some(0),
                 signal: None,
@@ -4073,6 +4065,32 @@ mod tests {
                 status: None,
             },
         ];
+        // Six parsers write this same sentence, so each one is pinned: a copy
+        // that drifts alone would otherwise stay green.
+        // Four parsers write this same sentence from five places (`agy` keys
+        // its events on `event`, and `codex` writes it for both `turn.failed`
+        // and a top-level `error`), so every copy is pinned: one that drifts
+        // alone would otherwise stay green on both sides. `dsh` writes its own
+        // "run" variant, pinned above, and `pi` reports a stop reason instead.
+        for (kind, stdout) in [
+            (CodingAgentKind::Codex, "{\"type\":\"error\"}"),
+            (
+                CodingAgentKind::Codex,
+                "{\"type\":\"turn.failed\",\"error\":{}}",
+            ),
+            (CodingAgentKind::Claude, "{\"type\":\"error\"}"),
+            (CodingAgentKind::Opencode, "{\"type\":\"error\"}"),
+            (CodingAgentKind::Agy, "{\"event\":\"error\"}"),
+        ] {
+            cases.push(FixedFailure {
+                sentence: "The agent reported an error",
+                kind,
+                stdout,
+                exit_code: Some(0),
+                signal: None,
+                status: None,
+            });
+        }
         for case in cases {
             let turn = parse_full(
                 case.kind,
