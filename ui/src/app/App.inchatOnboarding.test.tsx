@@ -7,6 +7,7 @@ import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
 import { ProtocolError } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
 import { space } from "@/test/fakeSpace";
 import { button, element, mobile, openSettingsSection, renderApp, useView } from "@/test/view";
 
@@ -83,15 +84,9 @@ describe("In-chat Primary Bot onboarding", () => {
     expect(nehaRow.textContent).toContain("Primary");
     expect(nehaRow.textContent).toContain("Needs a model");
 
-    // Composer stays visible in place but locked with the calm placeholder.
-    const composerInput = element<HTMLTextAreaElement>(view, ".composer__input");
-    expect(composerInput.disabled).toBe(true);
-    expect(composerInput.placeholder).toBe("Connect a model and Neha is ready to work.");
-    expect(element<HTMLButtonElement>(view, ".composer__send").disabled).toBe(true);
-    const blockedComposer = composerInput.closest("form.composer");
-    expect(blockedComposer?.classList.contains("composer--blocked")).toBe(true);
-    // A full-sentence blocked prompt keeps its wrapping on a phone.
-    expect(blockedComposer?.classList.contains("composer--idle")).toBe(false);
+    // The welcome card owns the room of the blocked composer: no unusable
+    // message box is rendered before a Model is ready.
+    expect(view.container.querySelector(".composer__input")).toBeNull();
 
     // Connect a catalog Provider inline inside Neha's Chat.
     await waitFor(() =>
@@ -144,7 +139,7 @@ describe("In-chat Primary Bot onboarding", () => {
       "Personal models are only for your own private chat with this Bot.",
     );
     expect(view.container.querySelector("[data-onboarding-open-models]")).toBeNull();
-    expect(element<HTMLTextAreaElement>(view, ".composer__input").disabled).toBe(true);
+    expect(view.container.querySelector(".composer__input")).toBeNull();
 
     // Expand the Personal Provider connect flow.
     flush(() =>
@@ -276,7 +271,17 @@ describe("In-chat Primary Bot onboarding", () => {
 
     const view = renderApp();
     await waitFor(() => expect(element(view, '[data-chat-onboarding="needs_setup"]')).toBeTruthy());
-    expect(element<HTMLTextAreaElement>(view, ".composer__input").disabled).toBe(true);
+    expect(view.container.querySelector(".composer__input")).toBeNull();
+    // The phone moves the welcome card's language choice into the header as a
+    // globe; changing it keeps focus on the same control.
+    const locale = element<HTMLSelectElement>(view, ".chat__head select.locale-switch__select");
+    expect(locale.getAttribute("aria-label")).toBe("Language");
+    locale.focus();
+    flush(() => fireEvent.change(locale, { target: { value: "zh-CN" } }));
+    expect(locale.value).toBe("zh-CN");
+    expect(document.activeElement).toBe(locale);
+    expect(view.container.textContent).toContain("你好，我是 Neha");
+    flush(() => setLocale("en-US"));
 
     // Back returns to Roster, where Neha shows Primary + Needs a model.
     flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".chat__back")));

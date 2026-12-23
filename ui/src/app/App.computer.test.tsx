@@ -138,7 +138,7 @@ describe("the Chat's Computer panel", () => {
     // A wide Chat opens as two columns until the reader asks for the overview.
     expect(view.baseElement.querySelector(".computer")).toBeNull();
     expect(element(view, ".chat__name").getAttribute("aria-expanded")).toBe("false");
-    expect(element(view, ".chat__name-chev")).toBeTruthy();
+    expect(view.container.querySelector(".chat__name-chev")).toBeNull();
     expect(view.container.querySelector(".chat__bot-settings")).toBeNull();
     flush(() => fireEvent.click(element(view, ".chat__name")));
     expect(element(view, ".computer__settings")).toBeTruthy();

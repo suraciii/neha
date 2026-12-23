@@ -94,6 +94,17 @@ export function createMessageTimeline(
   // here until its app answers the host's teardown request (or the bounded wait
   // ends), hidden and in its place.
   const [rows, setRows] = createSignal<ChatRow[]>([]);
+  // A hidden Card is still a row until its host finishes retiring it. The
+  // stream, header and composer must agree on when to offer first-run setup.
+  const hasContent = createMemo(
+    () =>
+      rows().length > 0 ||
+      (props.group ? (props.activities?.length ?? 0) > 0 : props.activity != null) ||
+      props.stopped !== null ||
+      status.approvalCards().length > 0 ||
+      props.credentials.length > 0 ||
+      status.takeover() !== null,
+  );
   // A deep link may name a reply that the Group stream otherwise keeps inside
   // its Thread. Keep that one Message in the stream after the route clears, so
   // the focus effect can still land on it.
@@ -1063,6 +1074,7 @@ export function createMessageTimeline(
 
   return {
     rows,
+    hasContent,
     retiringRow,
     removeRow,
     setStream,

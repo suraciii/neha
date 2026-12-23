@@ -104,11 +104,11 @@ describe("the Bot details panel", () => {
 
   it("opens an overview from the title, then settings only from the gear", async () => {
     const view = await openChat();
-    // The Chat header's picture, name, and quiet chevron are one control into
-    // the same panel, so the header offers one focus target.
+    // The Chat header's picture and name are one control into the same panel,
+    // so the header offers one focus target and no disclosure glyph.
     const control = element(view, ".chat__name");
     expect(control.querySelector(".chat__avatar")).toBeTruthy();
-    expect(control.querySelector(".chat__name-chev")).toBeTruthy();
+    expect(control.querySelector(".chat__name-chev")).toBeNull();
     expect(element(view, ".chat__identity").querySelectorAll("button")).toHaveLength(1);
     const reads = space.asked.filter((name) => name === "bot_show").length;
     flush(() => fireEvent.click(control));

@@ -63,6 +63,7 @@ import { createChatIdentity } from "./chat/identity";
 import MessageTimeline from "./chat/MessageTimeline";
 import type { ChatViewProps } from "./chat/props";
 import { createChatStatus } from "./chat/status";
+import { templateSuggestionsFrom } from "./chat/suggestions";
 import {
   type ComposerContext,
   type ComposerContextAccepted,
@@ -1144,6 +1145,26 @@ export default function ChatView(props: ChatViewProps) {
     );
   });
 
+  // The onboarding a loaded, empty one-to-one Chat shows in place of its
+  // ordinary empty state. A template Bot's own starter prompts need no Model,
+  // and a ready alternative Model leaves the composer's capsule as the one
+  // action.
+  const emptyOnboarding = createMemo(() => {
+    if (!props.conversationLoaded || props.group != null || unavailable() || !props.bot) {
+      return null;
+    }
+    const readiness = modelReadiness();
+    if (readiness === "ready") return null;
+    if (readiness === "model_unavailable" && canSwitchModel()) return null;
+    if (props.draft === "" && templateSuggestionsFrom(props.bot.starter_prompts) !== null) {
+      return null;
+    }
+    return { bot: props.bot, readiness };
+  });
+
+  const firstRunWelcome = () =>
+    !timeline.hasContent() && emptyOnboarding()?.readiness === "needs_setup";
+
   // A Model is unavailable but another one this reader can write is ready:
   // the composer's capsule becomes the one action, and its send press opens
   // the chooser. The readiness itself stays model_unavailable, and sending
@@ -1206,6 +1227,14 @@ export default function ChatView(props: ChatViewProps) {
     modelChoice,
     () => modelBlockedPlaceholder() === undefined,
   );
+  // Setup replaces only an unused composer. An unconfirmed first send can
+  // leave both the draft and the stream empty while Check status is needed.
+  const hideComposer = () =>
+    firstRunWelcome() &&
+    props.draft === "" &&
+    composer.attachments().length === 0 &&
+    composer.quote() == null &&
+    composer.unconfirmed() === null;
   // A single Chat shows a known upload failure beside the draft it will retry,
   // so the top Banner stays for errors the composer does not own. A lost
   // receipt has its own notice beside the composer, but that notice must not
@@ -1392,6 +1421,7 @@ export default function ChatView(props: ChatViewProps) {
         identity={identity}
         status={status}
         timeline={timeline}
+        emptyOnboarding={emptyOnboarding()}
         fold={foldController}
         playback={audioPlayback}
         billingSupportUrl={quotaStatus()?.deployment_credit?.billing_support_url ?? null}
@@ -1763,6 +1793,8 @@ export default function ChatView(props: ChatViewProps) {
     <section
       ref={chatSection}
       class={`chat${props.group ? " chat--group" : " chat--single"}${
+        firstRunWelcome() ? " chat--welcome" : ""
+      }${
         threadId() !== null ? " chat--thread" : ""
       }${threadId() !== null && compactThread() ? " chat--thread-compact" : ""}${
         threadId() !== null && threadWide() && !compactThread() ? " chat--thread-wide" : ""
@@ -1789,6 +1821,8 @@ export default function ChatView(props: ChatViewProps) {
           onJumpToWait={() => timeline.jumpToWait()}
           canJumpToWait={() => timeline.hasWaitTarget()}
           audioPlayback={audioPlayback}
+          firstRunWelcome={firstRunWelcome()}
+          narrowColumn={chatNarrow()}
           onOpenMembers={openMembers}
           onGroupAction={openGroupAction}
         />
@@ -1907,7 +1941,7 @@ export default function ChatView(props: ChatViewProps) {
 
         {/* The composer stays with Stream; the Canvas is a modal document and
             never replaces this conversation column. */}
-        <Show when={groupView() !== "threads"}>
+        <Show when={groupView() !== "threads" && !hideComposer()}>
           <Show
             when={unavailable()}
             fallback={
