@@ -250,7 +250,12 @@ test("the shell starts through a real CommonJS require", async (t) => {
   await calls.ready();
 
   assert.deepEqual(calls.protocols, ["neha"], "the trusted ui:// scheme is installed");
-  assert.equal(calls.windows.length, 1, "the shell created its window");
+  const expectedWindows = process.platform === "darwin" || process.platform === "win32" ? 2 : 1;
+  assert.equal(
+    calls.windows.length,
+    expectedWindows,
+    "the shell created its main window (plus companion orb on macOS/Windows)",
+  );
   const declared = new Set(Object.values(CHANNELS));
   // 50 channels are invoked by a page; the remaining channels are events the
   // main process sends, so they never reach ipcMain.handle.
