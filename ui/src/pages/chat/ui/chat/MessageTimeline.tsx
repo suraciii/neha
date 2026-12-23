@@ -193,6 +193,9 @@ type MessageTimelineProps = Pick<
   // The live conversation owns the composer: the single Chat's jobline keeps
   // Stop and opens Run details without repeating the Dock's state words.
   voiceActive?: boolean;
+  // The composer's end control currently owns Stop, so the single Chat's
+  // jobline keeps no second Stop control.
+  composerStop?: boolean;
   // Whether the page has read the Space's Model list. Suggestions wait for
   // it: the empty Chat must not spend a Model call before it knows one exists.
   modelsLoaded?: boolean;
@@ -1337,9 +1340,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   };
   // Stop belongs to the one real Run the page can stop: its identity comes from
   // the existing canStop/stopTarget, and it never answers an Approval or clears
-  // a queued Message.
+  // a queued Message. The ordinary running single Chat moves this one control
+  // into the composer; every other state keeps it on the jobline.
   const JobStop = () => (
-    <Show when={props.canStop}>
+    <Show when={props.canStop && !props.composerStop}>
       <span class="chat__job-pipe" aria-hidden="true" />
       <IconButton
         class="chat__stop chat__job-stop"

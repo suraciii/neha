@@ -28,7 +28,7 @@ A total that only covers unpriced calls shows Unknown. A total that mixes priced
 
 ## Run activity
 
-While a Run works, the activity line above the message field tells you what the Bot is doing. In a single Chat, **Stop** appears beside the line while you can stop the Run. A Group keeps **Stop** in the Chat header.
+The activity line above the message field tells you what the Bot is doing. In a single Chat with **Join the current work** selected, the empty message field ends in a **Stop** square while the Bot works. Text or a File turns it into a send arrow. Pressing Enter in an empty field never stops the Run. To keep a draft, open the Run details from the activity line when available and select **Stop** there. A Group keeps **Stop** in the Chat header.
 
 If the Bot has a plan, select the live activity line in your single Chat or open the Bot's overview and select **Activity → Current work**. The card shows completed steps, the current step, and what comes next. Choose **View full process** for Run details. Close the card to return to the same Chat or overview with your draft intact.
 

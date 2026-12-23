@@ -1127,6 +1127,7 @@ async function runChat(page, combo, shared, alreadyOpen) {
   await settle(page);
   const message = `${SEARCH_QUERY} visual check for ${combo.id}.`;
   const release = shared.mock.holdFor(message);
+  const stopButton = `.composer__pill button[aria-label="Stop ${BOT_NAME}"]`;
   let stopShown = false;
   try {
     const composer = page.locator('textarea[name="message"]');
@@ -1139,8 +1140,8 @@ async function runChat(page, combo, shared, alreadyOpen) {
     );
     await page.locator('button[aria-label="Send Message"]').click();
     try {
-      await waitVisible(page, ".chat__stop", "the Chat Stop button", 60_000);
-      await page.locator(".chat__head--stoppable").waitFor({ timeout: 60_000 });
+      await waitVisible(page, stopButton, "the Chat Stop button", 60_000);
+      await page.locator(".chat__head .chat__avatar .bav--working").waitFor({ timeout: 60_000 });
       await waitVisible(
         page,
         ".chat__live .activity__title",
@@ -1165,7 +1166,12 @@ async function runChat(page, combo, shared, alreadyOpen) {
           selector: ".chat__head .chat__avatar .bav--working",
           withinViewport: true,
         },
-        { id: "chat.status-stop", selector: ".chat__stop", textRegex: "Stop", withinViewport: true },
+        { id: "chat.status-stop", selector: stopButton, withinViewport: true },
+        {
+          id: "chat.no-duplicate-stop",
+          selector: ".chat__live .chat__job-stop, .chat__live .chat__job-pipe",
+          visibility: "hidden",
+        },
         {
           id: "chat.activity",
           selector: ".chat__live .activity__title",
@@ -1182,9 +1188,9 @@ async function runChat(page, combo, shared, alreadyOpen) {
           withinViewport: true,
         },
         {
-          id: "chat.send",
+          id: "chat.send-hidden-while-working",
           selector: 'button[aria-label="Send Message"]',
-          withinViewport: true,
+          visibility: "hidden",
         },
       ],
       checks: [
@@ -1213,7 +1219,7 @@ async function runChat(page, combo, shared, alreadyOpen) {
         `text=${(await page.locator("body").innerText()).slice(-1200)}`,
     );
   }
-  await waitHidden(page, ".chat__stop", "the Chat Stop button after the reply", 60_000);
+  await waitHidden(page, stopButton, "the Chat Stop button after the reply", 60_000);
   if (combo.id === MATRIX[0].id) {
     record(
       proof.bootstrap.checks,

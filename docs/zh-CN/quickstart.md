@@ -103,7 +103,9 @@ neha chat send "Hello! Summarize what you can do."
   neha chat send --bot "$BOT_ID" "Check the files in your workspace."
   ```
 
-每个 Bot 在其电脑的工作目录下拥有独立文件夹。Bot 一次只处理一个请求；在它忙碌期间发出的消息会并入当前工作，除非你在**设置 → 偏好设置**中选择了**稍后排队**（`neha preference set queue`）。随时可点击输入框上方的**停止**（或运行 `neha run stop <run-id>`）取消正在进行的运行。
+每个 Bot 在其电脑的工作目录下拥有独立文件夹。Bot 一次只处理一个请求。在它忙碌期间发出的消息会并入当前工作，除非你在**设置 → 偏好设置**中选择了**稍后排队**（`neha preference set queue`）。
+
+默认情况下，Bot 工作时，点击空输入框右端的方块即可停止当前工作。输入文字或添加附件后，方块会变成发送箭头。也可以运行 `neha run stop <run-id>` 停止当前工作。
 
 ## 在浏览器中管理 Bot
 

@@ -818,15 +818,15 @@ describe("App with a Chat the Space already knows", () => {
     space.messages.push(request("m1", "r1", "please work"));
     const view = await openChat();
 
-    // The Run works, so the Stop control is shown and the composer stays live;
-    // no per-Message mode or generic caption sits above it.
-    await waitFor(() => expect(element(view, ".chat__stop")).toBeTruthy());
+    // The Run works, so the composer's end control carries Stop and the
+    // composer stays live; no per-Message mode or generic caption sits above it.
+    await waitFor(() => expect(element(view, ".composer__send.composer__stop")).toBeTruthy());
     expect(view.container.querySelector(".composer__mode")).toBeNull();
     expect(view.container.querySelector(".composer__pending")).toBeNull();
     expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
     expect(view.container.querySelector(".composer__queue")).toBeNull();
-    expect(element<HTMLButtonElement>(view, ".chat__stop").getAttribute("aria-label")).toContain(
-      "Stop",
-    );
+    expect(
+      element<HTMLButtonElement>(view, ".composer__send.composer__stop").getAttribute("aria-label"),
+    ).toContain("Stop");
   });
 });
