@@ -1,8 +1,12 @@
-// The chooser must follow native update state through the push event alone: the
-// user can cancel a download in the native dialog without any page visibility
-// change, and the footer has to leave "Downloading…" and enable Update/Install.
-// A pending QR scan owns the form: submit, cancel, input, and Back must not race
-// the scanner, and the lock must be released however the scan settles.
+// The shell's first screen is a Space chooser, not a form: scanning is the
+// primary action, the address field lives in a bottom sheet that is the only
+// thing that opens the keyboard, and every panel is one Back away from the
+// surface it came from.
+//
+// These tests drive the bundled chooser.js against a minimal DOM and a fake
+// NehaSpace bridge. They assert what a reader can see and what the native side
+// receives, so a changed selector, a leaked pairing code, or a lost focus
+// restoration fails here.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -16,6 +20,16 @@ const errorSource = readFileSync(join(ANDROID, "www", "error.js"), "utf8");
 const chooserHtml = readFileSync(join(ANDROID, "www", "index.html"), "utf8");
 const errorHtml = readFileSync(join(ANDROID, "www", "error.html"), "utf8");
 const styles = readFileSync(join(ANDROID, "www", "styles.css"), "utf8");
+
+const PANEL_IDS = [
+  "panel-address",
+  "panel-help",
+  "panel-settings",
+  "panel-version",
+  "panel-notifications",
+  "panel-manage",
+  "panel-remove",
+];
 
 function shellTextAssets(directory = join(ANDROID, "www"), prefix = "") {
   const assets = {};
@@ -34,27 +48,41 @@ function shellTextAssets(directory = join(ANDROID, "www"), prefix = "") {
   return assets;
 }
 
-function element(tag = "div") {
+function createNode(tag, document) {
   const listeners = new Map();
-  const removedClasses = [];
-  return {
-    tag,
+  const classes = new Set();
+  const node = {
+    tagName: tag,
     hidden: false,
     disabled: false,
+    checked: false,
+    inert: false,
     textContent: "",
     value: "",
+    placeholder: "",
     title: "",
     className: "",
     type: "",
+    scrollTop: 0,
     children: [],
     attributes: {},
-    removedClasses,
+    focusCount: 0,
     classList: {
-      add() {},
-      remove(name) {
-        removedClasses.push(name);
+      add(name) {
+        classes.add(name);
       },
-      toggle() {},
+      remove(name) {
+        classes.delete(name);
+      },
+      toggle(name, force) {
+        const next = force === undefined ? !classes.has(name) : force;
+        if (next) classes.add(name);
+        else classes.delete(name);
+        return next;
+      },
+      contains(name) {
+        return classes.has(name);
+      },
     },
     addEventListener(type, listener) {
       const entries = listeners.get(type) || [];
@@ -67,18 +95,26 @@ function element(tag = "div") {
     append(...nodes) {
       this.children.push(...nodes);
     },
-    appendChild(node) {
-      this.children.push(node);
+    appendChild(child) {
+      this.children.push(child);
     },
-    replaceChildren() {
-      this.children = [];
+    replaceChildren(...nodes) {
+      this.children = [...nodes];
     },
     setAttribute(name, value) {
-      this.attributes[name] = value;
+      this.attributes[name] = String(value);
     },
-    removeAttribute() {},
+    getAttribute(name) {
+      return this.attributes[name] ?? null;
+    },
+    removeAttribute(name) {
+      delete this.attributes[name];
+    },
     remove() {},
-    focus() {},
+    focus() {
+      this.focusCount += 1;
+      document.activeElement = this;
+    },
     scrollIntoView() {},
     querySelector() {
       return null;
@@ -87,81 +123,138 @@ function element(tag = "div") {
       return [];
     },
   };
+  return node;
 }
 
-function openChooser(initialUpdate, options = {}) {
-  let update = initialUpdate;
+/**
+ * Seeds the fake elements with the attributes the shipped page declares, so a
+ * test starts from the state a reader sees rather than from an all-empty node
+ * that quietly disagrees with index.html.
+ */
+function seedFromHtml(document) {
+  const tag = /<([a-zA-Z][\w-]*)(\s[^>]*)?>/g;
+  let match = tag.exec(chooserHtml);
+  while (match) {
+    const attributes = {};
+    const attribute = /([\w-]+)(?:="([^"]*)")?/g;
+    let found = attribute.exec(match[2] || "");
+    while (found) {
+      attributes[found[1]] = found[2] ?? "";
+      found = attribute.exec(match[2] || "");
+    }
+    const id = attributes.id;
+    if (id) {
+      const node = document.getElementById(id);
+      for (const [name, value] of Object.entries(attributes)) {
+        if (name === "id") continue;
+        node.attributes[name] = value;
+      }
+      if ("hidden" in attributes) node.hidden = true;
+      if ("disabled" in attributes) node.disabled = true;
+      if (attributes.placeholder !== undefined) node.placeholder = attributes.placeholder;
+      if (attributes.type !== undefined) node.type = attributes.type;
+      if (id === "update-beta") node.checked = "checked" in attributes;
+    }
+    match = tag.exec(chooserHtml);
+  }
+}
+
+function openChooser(options = {}) {
+  let state = options.state || { origin: null, spaces: [], active: null, limit: 20 };
+  let update = options.update || null;
   let pushState = options.pushState || { distributors: [], defaultDistributor: null, spaces: [] };
   let scan = options.scan || (async () => ({ cancelled: true }));
-  let state = options.state || { origin: null, spaces: [], active: null, limit: 20 };
-  const betaCalls = [];
-  const connectCalls = [];
-  const pushCalls = [];
-  const forgetCalls = [];
-  const syncCalls = [];
+  let nextCheck = options.nextCheck || update;
+  const calls = {
+    connect: [],
+    forget: [],
+    switch: [],
+    beta: [],
+    push: [],
+    distributor: [],
+    sync: 0,
+    scan: 0,
+    checkUpdate: 0,
+    startUpdate: 0,
+  };
   const elements = new Map();
   const listeners = new Map();
-  const docListeners = new Map();
-  const intervals = [];
+  const documentListeners = new Map();
   const document = {
     hidden: false,
-    body: element("body"),
+    activeElement: null,
+    body: createNode("body", null),
     documentElement: options.documentElement,
     getElementById(id) {
-      if (!elements.has(id)) elements.set(id, element(id));
+      if (!elements.has(id)) elements.set(id, createNode("div", document));
       return elements.get(id);
     },
     createElement(tag) {
-      return element(tag);
+      return createNode(tag, document);
+    },
+    createElementNS(_namespace, tag) {
+      return createNode(tag, document);
     },
     addEventListener(type, listener) {
-      const entries = docListeners.get(type) || [];
+      const entries = documentListeners.get(type) || [];
       entries.push(listener);
-      docListeners.set(type, entries);
+      documentListeners.set(type, entries);
     },
   };
+  document.body.ownerDocument = document;
+  seedFromHtml(document);
+
   const plugin = {
     state: async () => state,
     syncCatalog: options.oldShell
       ? undefined
       : async () => {
-          syncCalls.push("sync");
-          if (options.syncCatalog) return options.syncCatalog();
+          calls.sync += 1;
+          if (options.syncCatalog) return options.syncCatalog(state);
           return state;
         },
     connect: async ({ address }) => {
-      connectCalls.push(address);
+      calls.connect.push(address);
       if (options.connectError) throw options.connectError;
     },
+    scanQr: () => {
+      calls.scan += 1;
+      return scan();
+    },
+    switchSpace: async ({ origin }) => {
+      calls.switch.push(origin);
+      if (options.switchError) throw options.switchError;
+    },
     forget: async ({ origin }) => {
-      forgetCalls.push(origin);
-      state = {
-        ...state,
-        spaces: state.spaces.filter((s) => s.origin !== origin),
-      };
+      calls.forget.push(origin);
+      state = { ...state, spaces: state.spaces.filter((space) => space.origin !== origin) };
       pushState = {
         ...pushState,
-        spaces: pushState.spaces.filter((s) => s.origin !== origin),
+        spaces: pushState.spaces.filter((space) => space.origin !== origin),
       };
-      return { logoutConfirmed: true };
+      if (options.forgetError) throw options.forgetError;
+      return { logoutConfirmed: options.logoutConfirmed !== false };
     },
-    scanQr: () => scan(),
     updateState: async () => update,
-    addListener(event, listener) {
-      listeners.set(event, listener);
-      return Promise.resolve({ remove() {} });
+    checkUpdate: async () => {
+      calls.checkUpdate += 1;
+      if (options.checkError) throw options.checkError;
+      update = nextCheck;
+      return update;
     },
-    checkUpdate: async () => update,
-    startUpdate: async () => {},
+    startUpdate: async () => {
+      calls.startUpdate += 1;
+      if (options.startError) throw options.startError;
+    },
     setReceiveBeta: async ({ enabled }) => {
-      betaCalls.push(enabled);
+      calls.beta.push(enabled);
       if (options.betaError) throw options.betaError;
       update = { ...update, receiveBeta: enabled };
       return update;
     },
     pushState: async () => pushState,
     setPushEnabled: async (args) => {
-      pushCalls.push({
+      calls.push.push({
         origin: args.origin,
         enabled: args.enabled,
         distributor: args.distributor,
@@ -169,24 +262,31 @@ function openChooser(initialUpdate, options = {}) {
       if (options.pushError) throw options.pushError;
       pushState = {
         ...pushState,
-        spaces: pushState.spaces.map((s) =>
-          s.origin === args.origin
+        spaces: pushState.spaces.map((space) =>
+          space.origin === args.origin
             ? {
-                ...s,
+                ...space,
                 enabled: args.enabled,
-                status: args.enabled ? "registering" : "off",
+                status: args.enabled ? "active" : "off",
                 distributor: args.enabled ? args.distributor : null,
               }
-            : s,
+            : space,
         ),
       };
       return pushState;
     },
     setPushDistributor: async ({ distributor }) => {
+      calls.distributor.push(distributor);
+      if (options.distributorError) throw options.distributorError;
       pushState = { ...pushState, defaultDistributor: distributor };
       return pushState;
     },
+    addListener(event, listener) {
+      listeners.set(event, listener);
+      return Promise.resolve({ remove() {} });
+    },
   };
+
   const sandbox = {
     Capacitor: { Plugins: { NehaSpace: plugin } },
     console,
@@ -196,25 +296,34 @@ function openChooser(initialUpdate, options = {}) {
     navigator: options.locale || { language: "en-US", languages: ["en-US"] },
     URL,
     setInterval() {
-      intervals.push("timer");
+      throw new Error("the chooser must not poll");
     },
   };
   sandbox.window = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(source, sandbox, { filename: "chooser.js" });
+
   return {
     body: document.body,
-    element(id) {
+    calls,
+    el(id) {
       return document.getElementById(id);
     },
-    hasListener(event) {
-      return listeners.has(event);
+    panel() {
+      for (const id of PANEL_IDS) {
+        if (!document.getElementById(id).hidden) return id.replace("panel-", "");
+      }
+      return null;
     },
-    update(next) {
+    sheetOpen() {
+      return document.getElementById("shade").hidden === false;
+    },
+    active() {
+      return document.activeElement;
+    },
+    setUpdate(next) {
       update = next;
-    },
-    setPushState(next) {
-      pushState = next;
+      nextCheck = next;
     },
     emit(event) {
       const listener = listeners.get(event);
@@ -222,22 +331,28 @@ function openChooser(initialUpdate, options = {}) {
       listener();
     },
     fireDocument(type) {
-      for (const listener of docListeners.get(type) || []) listener();
+      for (const listener of documentListeners.get(type) || []) listener();
     },
     setHidden(hidden) {
       document.hidden = hidden;
     },
-    intervals,
-    betaCalls,
-    connectCalls,
-    pushCalls,
-    forgetCalls,
-    syncCalls,
     scan(handler) {
       scan = handler;
     },
     back() {
       return sandbox.nehaChooserBack();
+    },
+    escape() {
+      let prevented = false;
+      for (const listener of documentListeners.get("keydown") || []) {
+        listener({
+          key: "Escape",
+          preventDefault() {
+            prevented = true;
+          },
+        });
+      }
+      return prevented;
     },
   };
 }
@@ -245,10 +360,10 @@ function openChooser(initialUpdate, options = {}) {
 function openError(options = {}) {
   const elements = new Map();
   const document = {
-    body: element("body"),
+    body: createNode("body", null),
     documentElement: options.documentElement,
     getElementById(id) {
-      if (!elements.has(id)) elements.set(id, element(id));
+      if (!elements.has(id)) elements.set(id, createNode("div", document));
       return elements.get(id);
     },
     addEventListener() {},
@@ -264,154 +379,342 @@ function openError(options = {}) {
   vm.runInContext(errorSource, sandbox, { filename: "error.js" });
   return {
     body: document.body,
-    element(id) {
+    el(id) {
       return document.getElementById(id);
     },
   };
 }
 
 async function settle() {
-  for (let index = 0; index < 8; index++) await Promise.resolve();
+  for (let index = 0; index < 12; index++) await Promise.resolve();
 }
 
-test("the chooser follows native update events without polling or visibility changes", async () => {
-  const downloading = {
-    currentVersion: "2026.12.1",
-    channel: "stable",
-    status: "downloading",
-    supported: true,
-    availableVersion: "2026.12.2",
-    availableVersionCode: 202612002,
-    size: 8812544,
-    cached: false,
+function savedState(spaces, active = spaces[0]?.origin ?? null) {
+  return {
+    origin: active,
+    spaces: spaces.map((space) => ({ ...space, active: space.origin === active })),
+    active,
+    limit: 20,
   };
-  const chooser = openChooser(downloading);
+}
+
+const TWO_SPACES = savedState([
+  { origin: "https://studio.example.com", label: "studio.example.com" },
+  { origin: "https://home.example.com", label: "Home", direct: true },
+]);
+
+test("a cold start shows the chooser and leaves the keyboard closed", async () => {
+  const chooser = openChooser();
   await settle();
 
-  const footer = chooser.element("update-footer");
-  const action = chooser.element("update-action");
-  assert.equal(chooser.hasListener("updateChanged"), true);
-  assert.equal(footer.hidden, false);
-  assert.equal(action.textContent, "Downloading…");
-  assert.equal(action.disabled, true);
+  assert.equal(chooser.el("home").hidden, false);
+  assert.equal(chooser.el("saved").hidden, true);
+  assert.equal(chooser.el("scan").hidden, false);
+  assert.equal(chooser.el("manual").hidden, false);
+  assert.equal(chooser.el("help").hidden, false);
+  assert.equal(chooser.el("add").hidden, true);
+  assert.equal(chooser.el("nav-back").hidden, true);
+  assert.equal(chooser.el("lede").textContent, "Connect your Space");
+  assert.equal(chooser.sheetOpen(), false);
 
-  // The native side cancels the download and reports the available update; the
-  // page never becomes hidden and no timer runs.
-  chooser.update({ ...downloading, status: "available" });
-  chooser.emit("updateChanged");
-  await settle();
-  assert.equal(action.textContent, "Update to v2026.12.2 (8.4 MB)");
-  assert.equal(action.disabled, false);
-
-  // A verified APK that a later cancel kept cached offers Install.
-  chooser.update({ ...downloading, status: "ready_to_install", cached: true });
-  chooser.emit("updateChanged");
-  await settle();
-  assert.equal(action.textContent, "Install v2026.12.2");
-  assert.equal(action.disabled, false);
-
-  assert.deepEqual(chooser.intervals, []);
+  // Nothing on the first screen may summon the keyboard: the address field is
+  // only created and focused by the sheet that asks for an address.
+  assert.equal(chooser.el("address").focusCount, 0);
+  assert.equal(chooser.panel(), null);
+  assert.equal(chooser.calls.scan, 0);
 });
 
-test("the chooser persists the Beta preference and shows the build's default", async () => {
-  const idle = {
-    currentVersion: "2026.12.0-beta.1",
-    channel: "beta",
-    status: "idle",
-    supported: true,
-    availableVersion: null,
-    availableVersionCode: 0,
-    size: 0,
-    cached: false,
-    receiveBeta: true,
-    betaBuild: true,
-  };
-  const chooser = openChooser(idle);
+test("a saved list replaces the welcome actions with rows and an add button", async () => {
+  const chooser = openChooser({ state: TWO_SPACES });
   await settle();
 
-  const toggle = chooser.element("update-beta");
-  assert.equal(toggle.checked, true);
-  assert.equal(toggle.attributes["aria-checked"], "true");
-  assert.equal(toggle.disabled, false);
+  assert.equal(chooser.el("saved").hidden, false);
+  assert.equal(chooser.el("home").hidden, true);
+  assert.equal(chooser.el("spaces-title").textContent, "Choose a Space");
+  const rows = chooser.el("spaces").children;
+  assert.equal(rows.length, 2);
 
-  // Turning Beta off keeps this Beta install; the next Stable release is the
-  // way back and the hint says the app never downgrades.
-  toggle.checked = false;
-  toggle.fire("change");
-  assert.equal(toggle.attributes["aria-checked"], "false");
-  await settle();
-  assert.deepEqual(chooser.betaCalls, [false]);
-  assert.equal(toggle.checked, false);
-  assert.equal(toggle.attributes["aria-checked"], "false");
-  assert.match(chooser.element("update-beta-hint").textContent, /never downgrades/);
+  const active = rows[0];
+  assert.equal(active.attributes["data-origin"], "https://studio.example.com");
+  const [open, more] = active.children;
+  assert.equal(open.attributes["aria-current"], "true");
+  assert.equal(open.attributes["aria-label"], "Open studio.example.com");
+  assert.equal(open.children[1].children[0].textContent, "studio.example.com");
+  assert.equal(open.children[1].children[1].textContent, "Current");
+  assert.equal(more.attributes["aria-label"], "Manage studio.example.com");
+
+  // A direct Space keeps its name and is told apart from a web Space.
+  const direct = rows[1];
+  assert.equal(direct.children[0].attributes["aria-label"], "Switch to Home");
+  assert.equal(direct.children[0].children[1].children[0].textContent, "Home");
+
+  assert.equal(chooser.el("add").hidden, false);
+  assert.equal(chooser.el("add-label").textContent, "Add a Space");
 });
 
-test("the Beta switch rolls back aria-checked when the native update fails", async () => {
-  const chooser = openChooser(
-    {
-      currentVersion: "2026.12.0-beta.1",
-      channel: "beta",
-      status: "idle",
-      supported: true,
-      availableVersion: null,
-      availableVersionCode: 0,
-      size: 0,
-      cached: false,
-      receiveBeta: true,
-      betaBuild: true,
-    },
-    { betaError: new Error("The Beta preference could not be saved.") },
-  );
+test("the row menu removes a Space only after its own confirmation", async () => {
+  const chooser = openChooser({ state: TWO_SPACES });
   await settle();
 
-  const toggle = chooser.element("update-beta");
-  assert.equal(toggle.attributes["aria-checked"], "true");
-  toggle.checked = false;
-  toggle.fire("change");
-  assert.equal(toggle.attributes["aria-checked"], "false");
+  const directRow = chooser.el("spaces").children[1];
+  const more = directRow.children[1];
+  more.fire("click");
+  assert.equal(chooser.panel(), "manage");
+  assert.equal(chooser.el("sheet-title").textContent, "Home");
+  assert.equal(chooser.active(), chooser.el("sheet"));
+
+  chooser.el("manage-remove").fire("click");
+  assert.equal(chooser.panel(), "remove");
+  assert.equal(chooser.el("sheet-title").textContent, "Remove from this device?");
+  // A direct Space has no session to end; the wording must not promise one.
+  assert.match(chooser.el("remove-text").textContent, /keeps this device paired/);
+  assert.doesNotMatch(chooser.el("remove-text").textContent, /signs this device out/);
+  assert.deepEqual(chooser.calls.forget, []);
+
+  chooser.el("remove-confirm").fire("click");
   await settle();
 
-  assert.equal(toggle.checked, true);
-  assert.equal(toggle.attributes["aria-checked"], "true");
-  assert.equal(chooser.element("error").hidden, false);
-  assert.equal(chooser.element("error").textContent, "Could not check for updates");
+  assert.deepEqual(chooser.calls.forget, ["https://home.example.com"]);
+  assert.equal(chooser.sheetOpen(), false);
+  assert.equal(chooser.el("spaces").children.length, 1);
+  assert.equal(chooser.active(), chooser.el("add"));
 });
 
-test("the chooser hands an exact scanned address to the connect flow", async () => {
-  const chooser = openChooser(undefined);
+test("a web Space confirms removal with sign-out wording and can be cancelled", async () => {
+  const chooser = openChooser({ state: TWO_SPACES });
   await settle();
 
-  const scan = chooser.element("scan");
-  assert.equal(scan.textContent, "Scan QR code");
-  chooser.scan(async () => ({ value: "https://pc.ts.net/connect?pair=abc" }));
-  scan.fire("click");
-  await settle();
+  chooser.el("spaces").children[0].children[1].fire("click");
+  chooser.el("manage-remove").fire("click");
+  assert.match(chooser.el("remove-text").textContent, /signs this device out/);
+  assert.match(chooser.el("remove-text").textContent, /studio\.example\.com/);
 
-  // The /connect path and pair query must survive for the phone's ceremony.
-  assert.deepEqual(chooser.connectCalls, ["https://pc.ts.net/connect?pair=abc"]);
-  assert.equal(chooser.element("address").value, "https://pc.ts.net/connect?pair=abc");
-  assert.equal(chooser.element("error").hidden, true);
+  chooser.el("remove-cancel").fire("click");
+  assert.equal(chooser.panel(), "manage");
+  assert.equal(chooser.active(), chooser.el("manage-remove"));
+  assert.deepEqual(chooser.calls.forget, []);
 });
 
-test("a cancelled scan keeps the typed address and explains the note", async () => {
-  const chooser = openChooser(undefined);
+test("removing the active Space leaves the reload to the native shell", async () => {
+  const chooser = openChooser({
+    state: savedState([{ origin: "https://only.example.com", label: "only.example.com" }]),
+  });
   await settle();
-  const address = chooser.element("address");
-  address.value = "https://typed.example.com";
+
+  chooser.el("spaces").children[0].children[1].fire("click");
+  chooser.el("manage-remove").fire("click");
+  chooser.el("remove-confirm").fire("click");
+  await settle();
+
+  // Removing the active Space makes the shell reload this page with the new
+  // list, so the page must not paint a half-removed list over the reload.
+  assert.deepEqual(chooser.calls.forget, ["https://only.example.com"]);
+  assert.equal(chooser.el("error").hidden, true);
+  assert.equal(chooser.el("remove-error").hidden, true);
+});
+
+test("adding a Space returns to the list through the nav Back", async () => {
+  const chooser = openChooser({ state: TWO_SPACES });
+  await settle();
+
+  chooser.el("add").fire("click");
+  assert.equal(chooser.el("home").hidden, false);
+  assert.equal(chooser.el("saved").hidden, true);
+  assert.equal(chooser.el("lede").textContent, "Add another Space");
+  assert.equal(chooser.el("nav-back").hidden, false);
+  assert.equal(chooser.el("add").hidden, true);
+
+  chooser.el("nav-back").fire("click");
+  assert.equal(chooser.el("saved").hidden, false);
+  assert.equal(chooser.el("lede").textContent, "Connect your Space");
+  assert.equal(chooser.el("nav-back").hidden, true);
+  assert.equal(chooser.back(), false);
+});
+
+test("the address sheet opens focused, closes with Escape, and restores focus", async () => {
+  const chooser = openChooser();
+  await settle();
+
+  chooser.el("manual").fire("click");
+  assert.equal(chooser.sheetOpen(), true);
+  assert.equal(chooser.panel(), "address");
+  assert.equal(chooser.el("sheet-title").textContent, "Space address or invitation link");
+  assert.equal(chooser.el("address").focusCount, 1);
+  assert.equal(chooser.el("address").attributes["aria-labelledby"], "sheet-title");
+  assert.equal(chooser.el("address").attributes["aria-describedby"], "hint");
+
+  assert.equal(chooser.escape(), true);
+  assert.equal(chooser.sheetOpen(), false);
+  assert.equal(chooser.active(), chooser.el("manual"));
+});
+
+test("a blank address cannot continue and no connect is attempted", async () => {
+  const chooser = openChooser();
+  await settle();
+
+  chooser.el("manual").fire("click");
+  chooser.el("form").fire("submit", { preventDefault() {} });
+  await settle();
+
+  assert.equal(chooser.el("hint").textContent, "Enter a Space address or invitation link.");
+  assert.equal(chooser.el("hint").classList.contains("error"), true);
+  assert.equal(chooser.el("field").classList.contains("invalid"), true);
+  assert.equal(chooser.el("address").attributes["aria-invalid"], "true");
+  assert.deepEqual(chooser.calls.connect, []);
+  assert.equal(chooser.el("submit").textContent, "Continue");
+});
+
+test("a typed address reaches the native connect flow verbatim", async () => {
+  const chooser = openChooser();
+  await settle();
+  const mixed = "https://neha.example.com/space-invite#tok1234567890123456";
+
+  chooser.el("manual").fire("click");
+  chooser.el("address").value = mixed;
+  chooser.el("address").fire("input");
+  assert.equal(chooser.el("clear").hidden, false);
+  chooser.el("form").fire("submit", { preventDefault() {} });
+  await settle();
+
+  assert.deepEqual(chooser.calls.connect, [mixed]);
+  // The fragment is what signs the phone in; a browser would drop it.
+  assert.equal(chooser.el("submit").textContent, "Connecting…");
+  assert.equal(chooser.el("address").disabled, true);
+});
+
+test("the clear button empties the address and disables Continue", async () => {
+  const chooser = openChooser();
+  await settle();
+
+  chooser.el("manual").fire("click");
+  chooser.el("address").value = "https://typed.example.com";
+  chooser.el("address").fire("input");
+  chooser.el("clear").fire("click");
+
+  assert.equal(chooser.el("address").value, "");
+  assert.equal(chooser.el("clear").hidden, true);
+  assert.equal(chooser.el("submit").disabled, true);
+  assert.equal(chooser.active(), chooser.el("address"));
+});
+
+test("a scan connects the exact text without opening or filling the address field", async () => {
+  const chooser = openChooser();
+  await settle();
+  const scanned = "https://pc.ts.net/connect?pair=abc";
+
+  chooser.scan(async () => ({ value: scanned }));
+  chooser.el("scan").fire("click");
+  await settle();
+
+  assert.deepEqual(chooser.calls.connect, [scanned]);
+  // The pairing link is a credential: it must never reach the field, a draft,
+  // or a message the reader can copy.
+  assert.equal(chooser.sheetOpen(), false);
+  assert.equal(chooser.panel(), null);
+  assert.equal(chooser.el("address").value, "");
+  assert.equal(chooser.el("note").hidden, true);
+  assert.equal(chooser.el("error").hidden, true);
+  // A resolved connect is a handoff: the actions stay locked until the Space
+  // page reports back.
+  assert.equal(chooser.el("submit").textContent, "Connecting…");
+  assert.equal(chooser.el("scan").disabled, true);
+
+  chooser.emit("authEnded");
+  await settle();
+  assert.equal(chooser.el("submit").textContent, "Continue");
+  assert.equal(chooser.el("scan").disabled, false);
+});
+
+test("a bare direct connect code is handed over untouched and never echoed", async () => {
+  const code = "neha-connect/1:AQDtSSjGKNHCxurpAziQWZVhKVknOlxj-TY2wUYUrIc30QE";
+  const chooser = openChooser();
+  await settle();
+
+  chooser.scan(async () => ({ value: code }));
+  chooser.el("scan").fire("click");
+  await settle();
+
+  assert.deepEqual(chooser.calls.connect, [code]);
+  assert.equal(chooser.el("address").value, "");
+  assert.equal(chooser.sheetOpen(), false);
+  assert.equal(chooser.el("scan-label").textContent, "Scan QR code");
+});
+
+test("a refused pairing code shows the native words and keeps the code off screen", async () => {
+  const code = "neha-connect/1:AQDtSSjGKNHCxurpAziQWZVhKVknOlxj-TY2wUYUrIc30QE";
+  const chooser = openChooser({
+    connectError: new Error("That connect code is no longer valid or was refused."),
+  });
+  await settle();
+
+  chooser.scan(async () => ({ value: code }));
+  chooser.el("scan").fire("click");
+  await settle();
+
+  assert.equal(chooser.el("error").hidden, false);
+  assert.match(chooser.el("error").textContent, /no longer valid/);
+  assert.equal(chooser.sheetOpen(), false);
+  assert.equal(chooser.el("address").value, "");
+  assert.equal(chooser.el("scan").disabled, false);
+});
+
+test("a refused plain address from a scan stays editable in the address sheet", async () => {
+  const chooser = openChooser({
+    connectError: new Error(
+      "Remote Spaces require an encrypted https:// address; only a local address on this device may use http://.",
+    ),
+  });
+  await settle();
+
+  chooser.scan(async () => ({ value: "http://pc.ts.net/" }));
+  chooser.el("scan").fire("click");
+  await settle();
+
+  assert.equal(chooser.panel(), "address");
+  assert.equal(chooser.el("address").value, "http://pc.ts.net/");
+  assert.equal(chooser.el("address").disabled, false);
+  assert.equal(chooser.el("submit").disabled, false);
+  assert.match(chooser.el("hint").textContent, /https:\/\//);
+  assert.equal(chooser.el("hint").classList.contains("error"), true);
+});
+
+test("a refused invitation link with a fragment is not copied into the field", async () => {
+  const invite = "https://neha.example.com/space-invite#tok1234567890123456";
+  const chooser = openChooser({ connectError: new Error("That invitation was refused.") });
+  await settle();
+
+  chooser.scan(async () => ({ value: invite }));
+  chooser.el("scan").fire("click");
+  await settle();
+
+  assert.equal(chooser.el("address").value, "");
+  assert.equal(chooser.sheetOpen(), false);
+  assert.match(chooser.el("error").textContent, /invitation was refused/);
+});
+
+test("a cancelled scan explains itself under the actions and keeps the typed draft", async () => {
+  const chooser = openChooser();
+  await settle();
+  chooser.el("manual").fire("click");
+  chooser.el("address").value = "https://typed.example.com";
+  chooser.el("address").fire("input");
+  chooser.escape();
 
   chooser.scan(async () => ({ cancelled: true }));
-  chooser.element("scan").fire("click");
+  chooser.el("scan").fire("click");
   await settle();
 
-  assert.deepEqual(chooser.connectCalls, []);
-  assert.equal(address.value, "https://typed.example.com");
-  assert.equal(chooser.element("error").hidden, true);
-  assert.equal(chooser.element("note").hidden, false);
-  assert.match(chooser.element("note").textContent, /still type the address/);
+  assert.deepEqual(chooser.calls.connect, []);
+  assert.equal(chooser.el("note").hidden, false);
+  assert.match(chooser.el("note").textContent, /still type the address/);
+  assert.equal(chooser.el("error").hidden, true);
+  // Reopening the sheet keeps what the reader already typed.
+  chooser.el("manual").fire("click");
+  assert.equal(chooser.el("address").value, "https://typed.example.com");
 });
 
 test("a denied camera permission keeps manual entry and shows the native note", async () => {
-  const chooser = openChooser(undefined);
+  const chooser = openChooser();
   await settle();
 
   chooser.scan(async () => {
@@ -421,52 +724,20 @@ test("a denied camera permission keeps manual entry and shows the native note", 
     refusal.code = "CAMERA_PERMISSION_DENIED";
     throw refusal;
   });
-  chooser.element("scan").fire("click");
+  chooser.el("scan").fire("click");
   await settle();
 
-  assert.deepEqual(chooser.connectCalls, []);
-  assert.equal(chooser.element("error").hidden, true);
-  assert.match(chooser.element("note").textContent, /Camera access is needed/);
+  assert.deepEqual(chooser.calls.connect, []);
+  assert.equal(chooser.el("error").hidden, true);
+  assert.match(chooser.el("note").textContent, /Camera access is needed/);
+  assert.equal(chooser.el("manual").disabled, false);
 });
 
-test("a refused scanned address stays editable and shows the native message", async () => {
-  const chooser = openChooser(undefined, {
-    connectError: new Error(
-      "Remote Spaces require an encrypted https:// address; only a local address on this device may use http://.",
-    ),
-  });
+test("a pending scan owns the screen: one scanner, no form, Back consumed", async () => {
+  const chooser = openChooser({ state: TWO_SPACES });
   await settle();
-
-  chooser.scan(async () => ({ value: "http://pc.ts.net/connect?pair=abc" }));
-  chooser.element("scan").fire("click");
-  await settle();
-
-  const address = chooser.element("address");
-  assert.equal(address.value, "http://pc.ts.net/connect?pair=abc");
-  assert.equal(address.disabled, false);
-  assert.equal(chooser.element("submit").disabled, false);
-  assert.equal(chooser.element("submit").textContent, "Continue");
-  assert.equal(chooser.element("scan").disabled, false);
-  assert.equal(chooser.element("error").hidden, false);
-  assert.match(chooser.element("error").textContent, /https:\/\//);
-});
-
-test("a pending scan locks the form and consumes Back", async () => {
-  const chooser = openChooser(undefined, {
-    state: {
-      origin: "https://saved.example.com",
-      spaces: [{ origin: "https://saved.example.com", label: "saved.example.com", active: true }],
-      active: "https://saved.example.com",
-      limit: 20,
-    },
-  });
-  await settle();
-  chooser.element("add").fire("click");
-  const scan = chooser.element("scan");
-  const submit = chooser.element("submit");
-  const cancel = chooser.element("cancel");
-  const address = chooser.element("address");
-  const form = chooser.element("form");
+  chooser.el("add").fire("click");
+  chooser.el("manual").fire("click");
 
   let finishScan;
   chooser.scan(
@@ -475,179 +746,544 @@ test("a pending scan locks the form and consumes Back", async () => {
         finishScan = resolve;
       }),
   );
-  scan.fire("click");
+  chooser.el("scan").fire("click");
   await settle();
 
-  assert.equal(form.hidden, false);
-  assert.equal(scan.disabled, true);
-  assert.equal(submit.disabled, true);
-  assert.equal(cancel.disabled, true);
-  assert.equal(address.disabled, true);
+  // The sheet that was open closes rather than sitting under the scanner.
+  assert.equal(chooser.sheetOpen(), false);
+  assert.equal(chooser.el("scan").disabled, true);
+  assert.equal(chooser.el("manual").disabled, true);
+  assert.equal(chooser.el("help").disabled, true);
+  assert.equal(chooser.el("scan-label").textContent, "Opening camera…");
 
-  // Back/Escape is consumed without closing the Add another form, and a stray
-  // submit or cancel event cannot race the pending scanner.
+  // A second tap and Back cannot start a second scanner or leave the page.
+  chooser.el("scan").fire("click");
   assert.equal(chooser.back(), true);
-  form.fire("submit", { preventDefault() {} });
-  cancel.fire("click");
   await settle();
-  assert.equal(form.hidden, false);
-  assert.deepEqual(chooser.connectCalls, []);
+  assert.equal(chooser.calls.scan, 1);
 
   finishScan({ cancelled: true });
   await settle();
-
-  assert.equal(form.hidden, false);
-  assert.equal(scan.disabled, false);
-  assert.equal(submit.disabled, false);
-  assert.equal(cancel.disabled, false);
-  assert.equal(address.disabled, false);
-  assert.equal(chooser.element("note").hidden, false);
-  assert.match(chooser.element("note").textContent, /still type the address/);
-
-  // With the lock released, Back closes the Add another form again.
-  assert.equal(chooser.back(), true);
-  assert.equal(form.hidden, true);
+  assert.equal(chooser.el("scan").disabled, false);
+  assert.equal(chooser.el("scan-label").textContent, "Scan QR code");
+  assert.match(chooser.el("note").textContent, /Scan cancelled/);
 });
 
-test("a synchronous scan failure releases the form lock", async () => {
-  const chooser = openChooser(undefined);
+test("a synchronous scan failure releases the controls", async () => {
+  const chooser = openChooser();
   await settle();
 
   chooser.scan(() => {
     throw new Error("The scanner is unavailable.");
   });
-  chooser.element("scan").fire("click");
+  chooser.el("scan").fire("click");
   await settle();
 
-  assert.equal(chooser.element("scan").disabled, false);
-  assert.equal(chooser.element("submit").disabled, false);
-  assert.equal(chooser.element("cancel").disabled, false);
-  assert.equal(chooser.element("address").disabled, false);
-  assert.equal(chooser.element("error").hidden, false);
-  assert.match(chooser.element("error").textContent, /scanner is unavailable/);
+  assert.equal(chooser.el("scan").disabled, false);
+  assert.equal(chooser.el("manual").disabled, false);
+  assert.equal(chooser.el("error").hidden, false);
+  assert.match(chooser.el("error").textContent, /scanner is unavailable/);
 });
 
-test("a pending successful scan keeps the form busy while connecting", async () => {
-  const chooser = openChooser(undefined);
-  await settle();
-  let finishScan;
-  chooser.scan(
-    () =>
-      new Promise((resolve) => {
-        finishScan = resolve;
-      }),
-  );
-  chooser.element("scan").fire("click");
+test("the help sheet explains both places and hands back to scanning or typing", async () => {
+  const chooser = openChooser();
   await settle();
 
-  assert.equal(chooser.element("submit").disabled, true);
-  assert.equal(chooser.element("scan").disabled, true);
+  chooser.el("help").fire("click");
+  assert.equal(chooser.panel(), "help");
+  assert.equal(chooser.el("sheet-title").textContent, "Where do I find the QR code?");
+  assert.match(chooser.el("help-desktop-detail").textContent, /Remote access/);
+  assert.match(chooser.el("help-web-detail").textContent, /Connect phone/);
 
-  finishScan({ value: "https://pc.ts.net/connect?pair=abc" });
-  await settle();
+  chooser.el("help-manual").fire("click");
+  assert.equal(chooser.panel(), "address");
 
-  // A successful connect hands off to the Space WebView; the form stays busy
-  // instead of re-enabling buttons beside a stale "Connecting…" label.
-  assert.deepEqual(chooser.connectCalls, ["https://pc.ts.net/connect?pair=abc"]);
-  assert.equal(chooser.element("address").value, "https://pc.ts.net/connect?pair=abc");
-  assert.equal(chooser.element("submit").textContent, "Connecting…");
-  assert.equal(chooser.element("scan").disabled, true);
-  assert.equal(chooser.element("submit").disabled, true);
-  assert.equal(chooser.element("address").disabled, true);
-  assert.equal(chooser.element("cancel").disabled, true);
+  // Back walks one layer at a time: address -> help -> closed.
+  assert.equal(chooser.back(), true);
+  assert.equal(chooser.panel(), "help");
+  assert.equal(chooser.active(), chooser.el("help-manual"));
+  assert.equal(chooser.back(), true);
+  assert.equal(chooser.sheetOpen(), false);
+  assert.equal(chooser.active(), chooser.el("help"));
+  assert.equal(chooser.back(), false);
 });
 
-test("the Chinese chooser localizes its static copy, feedback, and updates", async () => {
-  const documentElement = { lang: "" };
-  const idle = {
-    currentVersion: "2026.12.0",
-    channel: "stable",
-    status: "available",
-    supported: true,
-    availableVersion: "2026.12.2",
-    availableVersionCode: 202612002,
-    size: 8812544,
-    cached: false,
-  };
-  const zh = { language: "zh-CN", languages: ["zh-CN"] };
-  const chooser = openChooser(idle, { locale: zh, documentElement });
-  await settle();
-
-  assert.equal(documentElement.lang, "zh-CN");
-  assert.deepEqual(chooser.body.removedClasses, ["booting"]);
-  assert.equal(chooser.element("lede").textContent, "选择一个 Space。");
-  assert.equal(chooser.element("spaces-title").textContent, "已保存的 Space");
-  assert.equal(chooser.element("address-label").textContent, "Space 地址");
-  assert.equal(chooser.element("hint").textContent, "邀请链接或浏览器地址栏中就有这个地址。");
-  assert.equal(chooser.element("empty").textContent, "还没有保存的 Space。");
-  assert.equal(chooser.element("add").textContent, "添加另一个 Space");
-  assert.equal(chooser.element("scan").textContent, "扫码连接");
-  assert.equal(chooser.element("submit").textContent, "继续");
-  assert.equal(chooser.element("cancel").textContent, "取消");
-  assert.equal(chooser.element("update-beta-label").textContent, "接收 Beta 预览版");
-  assert.match(chooser.element("update-beta-hint").textContent, /不会降级/);
-  assert.equal(chooser.element("update-action").textContent, "更新到 v2026.12.2（8.4 MB）");
-
-  chooser.element("form").fire("submit", { preventDefault() {} });
-  assert.equal(chooser.element("error").textContent, "请输入你的 Space 地址。");
-
-  chooser.element("scan").fire("click");
-  await settle();
-  assert.equal(chooser.element("note").textContent, "已取消扫码。你仍可手动输入地址。");
-  assert.equal(chooser.element("error").hidden, true);
-});
-
-test("the Chinese chooser localizes saved Space actions and stays in Space wording", async () => {
-  const chooser = openChooser(undefined, {
-    locale: { language: "zh-CN", languages: ["zh-CN"] },
-    state: {
-      origin: "https://a.example.com",
-      spaces: [
-        { origin: "https://a.example.com", label: "a.example.com", active: true },
-        { origin: "https://b.example.com", label: "b.example.com" },
-      ],
-      active: "https://a.example.com",
-      limit: 20,
+test("settings without a UnifiedPush distributor opens Version and updates directly", async () => {
+  const chooser = openChooser({
+    update: {
+      currentVersion: "2026.12.1",
+      channel: "stable",
+      status: "idle",
+      supported: true,
+      availableVersion: null,
+      size: 0,
+      cached: false,
+      receiveBeta: false,
     },
   });
   await settle();
 
-  const [activeRow, idleRow] = chooser.element("spaces").children;
-  const activeNameLine = activeRow.children[0].children[0];
-  assert.equal(activeNameLine.children[0].textContent, "a.example.com");
-  assert.equal(activeNameLine.children[1].textContent, "当前");
-  const [open, remove] = activeRow.children[1].children;
-  assert.equal(open.textContent, "打开");
-  assert.equal(open.attributes["aria-label"], "打开 a.example.com");
-  assert.equal(remove.textContent, "移除");
-  assert.equal(remove.attributes["aria-label"], "移除并退出登录 a.example.com");
-
-  const [switchButton] = idleRow.children[1].children;
-  assert.equal(switchButton.textContent, "切换");
-  assert.equal(switchButton.attributes["aria-label"], "切换到 b.example.com");
+  chooser.el("settings-open").fire("click");
+  assert.equal(chooser.panel(), "version");
+  assert.equal(chooser.el("sheet-title").textContent, "Version and updates");
+  assert.equal(chooser.el("update-version").textContent, "v2026.12.1");
+  assert.equal(chooser.el("settings-notifications").hidden, true);
 });
 
-test("the bundled pages carry the ids their localized scripts rewrite", () => {
-  assert.match(chooserHtml, /<body class="booting">/);
-  assert.match(errorHtml, /<body class="booting">/);
-  for (const id of [
-    "lede",
-    "spaces-title",
-    "address-label",
-    "hint",
-    "empty",
-    "add",
-    "scan",
-    "submit",
-    "cancel",
-    "push-title",
-    "push-distributor-label",
-    "update-action",
-    "update-beta-label",
-    "update-beta-hint",
-  ]) {
-    assert.match(chooserHtml, new RegExp(`id="${id}"`), `index.html has #${id}`);
+test("settings lists Notifications only when a distributor is installed", async () => {
+  const chooser = openChooser({
+    state: TWO_SPACES,
+    update: {
+      currentVersion: "2026.12.1",
+      channel: "stable",
+      status: "idle",
+      supported: true,
+      availableVersion: null,
+      size: 0,
+      cached: false,
+      receiveBeta: false,
+    },
+    pushState: {
+      distributors: [{ pkg: "io.heckel.ntfy", label: "ntfy" }],
+      defaultDistributor: "io.heckel.ntfy",
+      spaces: [
+        {
+          origin: "https://studio.example.com",
+          label: "studio.example.com",
+          enabled: false,
+          status: "off",
+        },
+      ],
+    },
+  });
+  await settle();
+
+  chooser.el("settings-open").fire("click");
+  assert.equal(chooser.panel(), "settings");
+  assert.equal(chooser.el("settings-version-value").textContent, "v2026.12.1");
+  assert.equal(chooser.el("settings-notifications").hidden, false);
+
+  chooser.el("settings-notifications").fire("click");
+  assert.equal(chooser.panel(), "notifications");
+  assert.equal(chooser.el("sheet-title").textContent, "Notifications");
+  const [row] = chooser.el("push-spaces").children;
+  const toggle = row.children[0].children[0];
+  assert.equal(toggle.attributes.role, "switch");
+  assert.equal(toggle.attributes["aria-checked"], "false");
+  assert.equal(row.children[1].textContent, "Off");
+});
+
+test("a notification refusal reports inside its own panel and rolls the switch back", async () => {
+  const denied = new Error("Allow notifications to enable UnifiedPush.");
+  denied.code = "NOTIFICATION_PERMISSION_DENIED";
+  const chooser = openChooser({
+    state: TWO_SPACES,
+    update: {
+      currentVersion: "2026.12.1",
+      channel: "stable",
+      status: "idle",
+      supported: true,
+      availableVersion: null,
+      size: 0,
+      cached: false,
+      receiveBeta: false,
+    },
+    pushError: denied,
+    pushState: {
+      distributors: [{ pkg: "io.heckel.ntfy", label: "ntfy" }],
+      defaultDistributor: "io.heckel.ntfy",
+      spaces: [
+        {
+          origin: "https://studio.example.com",
+          label: "studio.example.com",
+          enabled: false,
+          status: "off",
+        },
+      ],
+    },
+  });
+  await settle();
+
+  chooser.el("settings-open").fire("click");
+  chooser.el("settings-notifications").fire("click");
+  const [row] = chooser.el("push-spaces").children;
+  const toggle = row.children[0].children[0];
+  toggle.checked = true;
+  toggle.fire("change");
+  assert.equal(toggle.attributes["aria-checked"], "true");
+  await settle();
+
+  assert.equal(chooser.el("push-note").hidden, false);
+  assert.match(chooser.el("push-note").textContent, /Allow notifications/);
+  // The panel stays on screen with the switch back where it was.
+  assert.equal(chooser.panel(), "notifications");
+  const [restored] = chooser.el("push-spaces").children;
+  assert.equal(restored.children[0].children[0].checked, false);
+  assert.equal(restored.children[0].children[0].attributes["aria-checked"], "false");
+  assert.deepEqual(chooser.calls.push, [
+    { origin: "https://studio.example.com", enabled: true, distributor: "io.heckel.ntfy" },
+  ]);
+});
+
+test("a distributor change failure also reports inside the notification panel", async () => {
+  const chooser = openChooser({
+    update: {
+      currentVersion: "2026.12.1",
+      channel: "stable",
+      status: "idle",
+      supported: true,
+      availableVersion: null,
+      size: 0,
+      cached: false,
+      receiveBeta: false,
+    },
+    distributorError: new Error("That distributor refused the subscription."),
+    pushState: {
+      distributors: [
+        { pkg: "io.heckel.ntfy", label: "ntfy" },
+        { pkg: "org.unifiedpush.distributor.nextpush", label: "NextPush" },
+      ],
+      defaultDistributor: "io.heckel.ntfy",
+      spaces: [{ origin: "https://a.example.com", label: "a.example.com", enabled: false }],
+    },
+  });
+  await settle();
+
+  chooser.el("settings-open").fire("click");
+  chooser.el("settings-notifications").fire("click");
+  const select = chooser.el("push-distributor");
+  assert.equal(select.children.length, 2);
+  select.value = "org.unifiedpush.distributor.nextpush";
+  select.fire("change");
+  await settle();
+
+  assert.equal(chooser.el("push-note").hidden, false);
+  assert.match(chooser.el("push-note").textContent, /refused the subscription/);
+  assert.equal(chooser.panel(), "notifications");
+  assert.deepEqual(chooser.calls.distributor, ["org.unifiedpush.distributor.nextpush"]);
+});
+
+test("only the reported status decides whether an update check succeeded", async () => {
+  const base = {
+    currentVersion: "2026.12.1",
+    channel: "stable",
+    supported: true,
+    availableVersion: null,
+    size: 0,
+    cached: false,
+    receiveBeta: false,
+  };
+  const upToDate = openChooser({
+    update: { ...base, status: "idle" },
+    nextCheck: { ...base, status: "up_to_date" },
+  });
+  await settle();
+  upToDate.el("settings-open").fire("click");
+  upToDate.el("update-action").fire("click");
+  await settle();
+  assert.equal(upToDate.el("update-status").hidden, false);
+  assert.equal(upToDate.el("update-status").textContent, "Neha is up to date.");
+
+  // checkUpdate resolves for a failed check too, so an idle-looking state must
+  // not be reported as "up to date".
+  const failed = openChooser({
+    update: { ...base, status: "idle" },
+    nextCheck: { ...base, status: "error" },
+  });
+  await settle();
+  failed.el("settings-open").fire("click");
+  failed.el("update-action").fire("click");
+  await settle();
+  assert.equal(failed.el("update-status").hidden, false);
+  assert.equal(failed.el("update-status").textContent, "Could not check for updates");
+});
+
+test("an available update names its version and offers to install it", async () => {
+  const available = {
+    currentVersion: "2026.12.1",
+    channel: "stable",
+    status: "available",
+    supported: true,
+    availableVersion: "2026.12.2",
+    size: 8812544,
+    cached: false,
+    receiveBeta: false,
+  };
+  const chooser = openChooser({ update: available });
+  await settle();
+
+  assert.equal(chooser.el("update-dot").hidden, false);
+  chooser.el("settings-open").fire("click");
+  assert.equal(chooser.el("update-action").textContent, "Update to v2026.12.2 (8.4 MB)");
+  assert.equal(chooser.el("update-action").disabled, false);
+  chooser.el("update-action").fire("click");
+  await settle();
+  assert.equal(chooser.calls.startUpdate, 1);
+  assert.equal(chooser.calls.checkUpdate, 0);
+});
+
+test("the version panel follows native update events without polling", async () => {
+  const downloading = {
+    currentVersion: "2026.12.1",
+    channel: "stable",
+    status: "downloading",
+    supported: true,
+    availableVersion: "2026.12.2",
+    size: 8812544,
+    cached: false,
+    receiveBeta: false,
+  };
+  const chooser = openChooser({ update: downloading });
+  await settle();
+  chooser.el("settings-open").fire("click");
+
+  const action = chooser.el("update-action");
+  assert.equal(action.textContent, "Downloading…");
+  assert.equal(action.disabled, true);
+
+  chooser.setUpdate({ ...downloading, status: "available" });
+  chooser.emit("updateChanged");
+  await settle();
+  assert.equal(action.textContent, "Update to v2026.12.2 (8.4 MB)");
+  assert.equal(action.disabled, false);
+
+  chooser.setUpdate({ ...downloading, status: "ready_to_install", cached: true });
+  chooser.emit("updateChanged");
+  await settle();
+  assert.equal(action.textContent, "Install v2026.12.2");
+});
+
+test("the Beta switch persists its choice and rolls back when the shell refuses", async () => {
+  const beta = {
+    currentVersion: "2026.12.0-beta.1",
+    channel: "beta",
+    status: "idle",
+    supported: true,
+    availableVersion: null,
+    size: 0,
+    cached: false,
+    receiveBeta: true,
+    betaBuild: true,
+  };
+  const chooser = openChooser({ update: beta });
+  await settle();
+  chooser.el("settings-open").fire("click");
+
+  const toggle = chooser.el("update-beta");
+  assert.equal(toggle.checked, true);
+  assert.equal(toggle.attributes["aria-checked"], "true");
+
+  toggle.checked = false;
+  toggle.fire("change");
+  assert.equal(toggle.attributes["aria-checked"], "false");
+  await settle();
+  assert.deepEqual(chooser.calls.beta, [false]);
+  assert.equal(toggle.checked, false);
+  assert.match(chooser.el("update-beta-hint").textContent, /never downgrades/);
+
+  const refused = openChooser({
+    update: beta,
+    betaError: new Error("The Beta preference could not be saved."),
+  });
+  await settle();
+  refused.el("settings-open").fire("click");
+  const rollback = refused.el("update-beta");
+  rollback.checked = false;
+  rollback.fire("change");
+  await settle();
+  assert.equal(rollback.checked, true);
+  assert.equal(rollback.attributes["aria-checked"], "true");
+  assert.equal(refused.el("update-status").hidden, false);
+  assert.equal(refused.el("update-status").textContent, "Could not check for updates");
+});
+
+test("a switch failure keeps the row usable and shows the native words", async () => {
+  const chooser = openChooser({
+    state: TWO_SPACES,
+    switchError: new Error("That Space is not saved on this device."),
+  });
+  await settle();
+
+  const row = chooser.el("spaces").children[1];
+  row.children[0].fire("click");
+  await settle();
+
+  assert.deepEqual(chooser.calls.switch, ["https://home.example.com"]);
+  assert.equal(chooser.el("error").hidden, false);
+  assert.match(chooser.el("error").textContent, /not saved on this device/);
+  assert.equal(chooser.el("spaces").children[1].children[0].disabled, false);
+  assert.equal(chooser.active(), chooser.el("spaces").children[1].children[0]);
+});
+
+test("the add button refuses a 21st Space and says why", async () => {
+  const spaces = Array.from({ length: 20 }, (_, index) => ({
+    origin: `https://s${index}.example.com`,
+    label: `s${index}.example.com`,
+  }));
+  const chooser = openChooser({ state: savedState(spaces) });
+  await settle();
+
+  assert.equal(chooser.el("add").disabled, true);
+  assert.equal(chooser.el("add-label").textContent, "Space limit reached");
+  assert.match(chooser.el("add").attributes["aria-label"], /up to 20 Spaces/);
+});
+
+test("the chooser merges a Hosted catalog sync and keeps the active Space", async () => {
+  const local = savedState([{ origin: "https://team.example.com", label: "team.example.com" }]);
+  const merged = savedState([
+    { origin: "https://team.example.com", label: "team.example.com" },
+    { origin: "https://ops.example.com", label: "ops.example.com" },
+  ]);
+  const chooser = openChooser({ state: local, syncCatalog: () => merged });
+  await settle();
+
+  assert.equal(chooser.calls.sync, 1);
+  assert.equal(chooser.el("spaces").children.length, 2);
+  assert.equal(
+    chooser.el("spaces").children[1].children[0].children[1].children[0].textContent,
+    "ops.example.com",
+  );
+});
+
+test("an offline catalog sync and an older shell both keep the saved list", async () => {
+  const local = savedState([{ origin: "https://team.example.com", label: "team.example.com" }]);
+  const offline = openChooser({
+    state: local,
+    syncCatalog: async () => {
+      throw new Error("offline");
+    },
+  });
+  await settle();
+  assert.equal(offline.el("spaces").children.length, 1);
+  assert.equal(offline.el("error").hidden, true);
+
+  const oldShell = openChooser({ state: local, oldShell: true });
+  await settle();
+  assert.equal(oldShell.calls.sync, 0);
+  assert.equal(oldShell.el("spaces").children.length, 1);
+  assert.equal(oldShell.el("error").hidden, true);
+});
+
+test("the chooser unlocks the address sheet after a Custom Tabs handoff", async () => {
+  const chooser = openChooser();
+  await settle();
+
+  chooser.el("manual").fire("click");
+  chooser.el("address").value = "https://neha.example.com/space-invite#tok1234567890123456";
+  chooser.el("address").fire("input");
+  chooser.el("form").fire("submit", { preventDefault() {} });
+  await settle();
+  assert.equal(chooser.el("submit").textContent, "Connecting…");
+  assert.equal(chooser.el("address").disabled, true);
+
+  // Returning from a cancelled or declined Custom Tab unlocks the sheet.
+  chooser.setHidden(false);
+  chooser.fireDocument("visibilitychange");
+  await settle();
+  assert.equal(chooser.el("submit").textContent, "Continue");
+  assert.equal(chooser.el("address").disabled, false);
+
+  // authEnded covers the case where the chooser never left the foreground.
+  chooser.el("form").fire("submit", { preventDefault() {} });
+  await settle();
+  assert.equal(chooser.el("submit").disabled, true);
+  chooser.emit("authEnded");
+  await settle();
+  assert.equal(chooser.el("submit").disabled, false);
+});
+
+test("the Chinese chooser localizes the first screen, panels, and feedback", async () => {
+  const documentElement = { lang: "" };
+  const chooser = openChooser({
+    locale: { language: "zh-CN", languages: ["zh-CN"] },
+    documentElement,
+    update: {
+      currentVersion: "2026.12.0",
+      channel: "stable",
+      status: "available",
+      supported: true,
+      availableVersion: "2026.12.2",
+      size: 8812544,
+      cached: false,
+      receiveBeta: false,
+    },
+  });
+  await settle();
+
+  assert.equal(documentElement.lang, "zh-CN");
+  assert.deepEqual(chooser.body.classList.contains("booting"), false);
+  assert.equal(chooser.el("lede").textContent, "连接你的 Space");
+  assert.equal(chooser.el("scan-label").textContent, "扫码连接");
+  assert.equal(chooser.el("manual-label").textContent, "输入地址或邀请链接");
+  assert.equal(chooser.el("help-label").textContent, "在哪里找到二维码？");
+
+  chooser.el("help").fire("click");
+  assert.equal(chooser.el("sheet-title").textContent, "在哪里找到二维码？");
+  assert.match(chooser.el("help-desktop-detail").textContent, /远程访问/);
+  assert.equal(chooser.el("help-manual-label").textContent, "我有地址或邀请链接");
+
+  chooser.el("help-manual").fire("click");
+  assert.equal(chooser.el("sheet-title").textContent, "Space 地址或邀请链接");
+  assert.equal(chooser.el("hint").textContent, "从浏览器地址栏复制，或粘贴邀请链接。");
+  assert.equal(chooser.el("submit").textContent, "继续");
+
+  chooser.el("form").fire("submit", { preventDefault() {} });
+  assert.equal(chooser.el("hint").textContent, "请输入 Space 地址或邀请链接。");
+
+  chooser.el("sheet-close").fire("click");
+  chooser.el("settings-open").fire("click");
+  assert.equal(chooser.el("sheet-title").textContent, "版本与更新");
+  assert.equal(chooser.el("update-beta-label").textContent, "接收 Beta 预览版");
+  assert.match(chooser.el("update-beta-hint").textContent, /不会降级/);
+  assert.equal(chooser.el("update-action").textContent, "更新到 v2026.12.2（8.4 MB）");
+});
+
+test("the Chinese saved list keeps Space wording and the Current marker", async () => {
+  const chooser = openChooser({
+    locale: { language: "zh-CN", languages: ["zh-CN"] },
+    state: TWO_SPACES,
+  });
+  await settle();
+
+  assert.equal(chooser.el("spaces-title").textContent, "选择 Space");
+  assert.equal(chooser.el("add-label").textContent, "添加 Space");
+  const [activeRow, idleRow] = chooser.el("spaces").children;
+  assert.equal(activeRow.children[0].children[1].children[1].textContent, "当前");
+  assert.equal(activeRow.children[1].attributes["aria-label"], "管理 studio.example.com");
+  assert.equal(idleRow.children[0].attributes["aria-label"], "切换到 Home");
+});
+
+test("the bundled pages keep their strict CSP, ids, and no device chrome", () => {
+  for (const html of [chooserHtml, errorHtml]) {
+    const csp = html.match(/http-equiv="Content-Security-Policy"\s+content="([^"]+)"/)?.[1];
+    assert.ok(csp, "the page declares a Content-Security-Policy");
+    assert.match(csp, /default-src 'self'/);
+    assert.doesNotMatch(csp, /unsafe-inline|unsafe-eval|\*/);
+    assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/i, "no inline script");
+    assert.doesNotMatch(html, /\sstyle="/i, "no inline style attribute");
   }
+  // The page fills the real app window: no drawn status bar, gesture handle,
+  // device shell, or demo data.
+  assert.doesNotMatch(chooserHtml, /class="(?:os|gesture|device|scan-target)"/);
+  assert.doesNotMatch(chooserHtml, /12:42|离线演示|demo/i);
+
+  // A fake DOM that fabricates an element for every id would miss broken bindings.
+  for (const [, id] of source.matchAll(/(?:getElementById|writeText)\("([\w-]+)"/g)) {
+    assert.ok(chooserHtml.includes(`id="${id}"`), `missing #${id} in index.html`);
+  }
+  // The root note belongs under the three first-screen actions.
+  const home = chooserHtml.slice(
+    chooserHtml.indexOf('id="home"'),
+    chooserHtml.indexOf('id="saved"'),
+  );
+  assert.ok(home.indexOf('id="note"') > home.indexOf('id="help"'));
+  // The address field takes its accessible name from the sheet heading.
+  const addressInput = chooserHtml.match(/<input\b[^>]*\bid="address"[^>]*>/)?.[0];
+  assert.ok(addressInput);
+  assert.match(addressInput, /aria-labelledby="sheet-title"/);
+  assert.match(addressInput, /\binputmode="url"/);
+  assert.doesNotMatch(addressInput, /\bautofocus\b/);
+
   for (const id of ["title", "detail", "retry", "choose"]) {
     assert.match(errorHtml, new RegExp(`id="${id}"`), `error.html has #${id}`);
   }
@@ -658,10 +1294,6 @@ test("the Android shell assets avoid technical leaks and retired Chinese terms",
   for (const file of ["index.html", "error.html", "chooser.js", "error.js", "styles.css"]) {
     assert.equal(typeof assets[file], "string", `www/${file} is a discovered text asset`);
   }
-  // Runtime Chinese chooser assertions and the Web i18n guard cover structured
-  // copy. For raw shell assets, strip only documented non-product compounds
-  // before rejecting Space/workspace aliases; Canvas and English domain words
-  // stay allowed because these files mix locales, identifiers, and comments.
   const forbidden = [
     ["deployment backup commands", /neha deployment backup/i],
     ["private config paths", /~\/\.config\/neha/i],
@@ -670,7 +1302,6 @@ test("the Android shell assets avoid technical leaks and retired Chinese terms",
     ["retired Chinese terms", /计算机|凭据|子代理|运维|候选名单/],
   ];
   for (const [file, text] of Object.entries(assets)) {
-    assert.equal(typeof text, "string", `${file} is a text asset`);
     for (const [label, pattern] of forbidden) {
       assert.equal(
         pattern.test(text),
@@ -699,18 +1330,18 @@ test("the Android shell assets avoid technical leaks and retired Chinese terms",
 
 test("the error page follows the device language for its copy and actions", async () => {
   const english = openError();
-  assert.deepEqual(english.body.removedClasses, ["booting"]);
-  assert.equal(english.element("title").textContent, "This Space cannot be reached.");
-  assert.equal(english.element("detail").textContent, "Check the connection and try again.");
-  assert.equal(english.element("retry").textContent, "Try again");
-  assert.equal(english.element("choose").textContent, "Change Space");
-  english.element("retry").fire("click");
+  assert.equal(english.body.classList.contains("booting"), false);
+  assert.equal(english.el("title").textContent, "This Space cannot be reached.");
+  assert.equal(english.el("detail").textContent, "Check the connection and try again.");
+  assert.equal(english.el("retry").textContent, "Try again");
+  assert.equal(english.el("choose").textContent, "Change Space");
+  english.el("retry").fire("click");
   await settle();
-  assert.equal(english.element("error").textContent, "Open this screen in the Neha app to retry.");
-  english.element("choose").fire("click");
+  assert.equal(english.el("error").textContent, "Open this screen in the Neha app to retry.");
+  english.el("choose").fire("click");
   await settle();
   assert.equal(
-    english.element("error").textContent,
+    english.el("error").textContent,
     "Open this screen in the Neha app to change the Space.",
   );
 
@@ -720,13 +1351,13 @@ test("the error page follows the device language for its copy and actions", asyn
     documentElement,
   });
   assert.equal(documentElement.lang, "zh-CN");
-  assert.equal(chinese.element("title").textContent, "无法连接这个 Space。");
-  assert.equal(chinese.element("detail").textContent, "请检查网络连接后重试。");
-  assert.equal(chinese.element("retry").textContent, "重试");
-  assert.equal(chinese.element("choose").textContent, "切换 Space");
-  chinese.element("retry").fire("click");
+  assert.equal(chinese.el("title").textContent, "无法连接这个 Space。");
+  assert.equal(chinese.el("detail").textContent, "请检查网络连接后重试。");
+  assert.equal(chinese.el("retry").textContent, "重试");
+  assert.equal(chinese.el("choose").textContent, "切换 Space");
+  chinese.el("retry").fire("click");
   await settle();
-  assert.equal(chinese.element("error").textContent, "请在 Neha 应用中打开此页面以重试。");
+  assert.equal(chinese.el("error").textContent, "请在 Neha 应用中打开此页面以重试。");
 });
 
 test("the error page restores its localized retry action after a failed retry", async () => {
@@ -738,421 +1369,11 @@ test("the error page restores its localized retry action after a failed retry", 
       },
     },
   });
-  chinese.element("retry").fire("click");
-  assert.equal(chinese.element("retry").disabled, true);
-  assert.equal(chinese.element("retry").textContent, "正在重试…");
+  chinese.el("retry").fire("click");
+  assert.equal(chinese.el("retry").disabled, true);
+  assert.equal(chinese.el("retry").textContent, "正在重试…");
   await settle();
-  assert.equal(chinese.element("retry").disabled, false);
-  assert.equal(chinese.element("retry").textContent, "重试");
-  assert.equal(chinese.element("error").textContent, "仍然无法连接这个 Space。");
-});
-
-test("UnifiedPush stays completely hidden when zero distributors are installed", async () => {
-  const chooser = openChooser(undefined, {
-    state: {
-      origin: "https://a.example.com",
-      spaces: [{ origin: "https://a.example.com", label: "a.example.com", active: true }],
-      active: "https://a.example.com",
-      limit: 20,
-    },
-    pushState: {
-      distributors: [],
-      defaultDistributor: null,
-      spaces: [
-        { origin: "https://a.example.com", label: "a.example.com", enabled: false, status: "off" },
-      ],
-    },
-  });
-  await settle();
-
-  assert.equal(chooser.element("push-section").hidden, true);
-});
-
-test("UnifiedPush renders distributor picker and per-Space toggle when a distributor exists", async () => {
-  const initialPush = {
-    distributors: [
-      { pkg: "io.heckel.ntfy", label: "ntfy" },
-      { pkg: "org.unifiedpush.distributor.nextpush", label: "NextPush" },
-    ],
-    defaultDistributor: "io.heckel.ntfy",
-    spaces: [
-      {
-        origin: "https://a.example.com",
-        label: "a.example.com",
-        enabled: false,
-        status: "off",
-        distributor: null,
-      },
-      {
-        origin: "https://27loajpwfzhrnydt.p2p.neha.invalid",
-        label: "Home",
-        enabled: true,
-        status: "pending",
-        distributor: "io.heckel.ntfy",
-      },
-    ],
-  };
-  const chooser = openChooser(undefined, {
-    state: {
-      origin: "https://a.example.com",
-      spaces: [
-        { origin: "https://a.example.com", label: "a.example.com", active: true },
-        {
-          origin: "https://27loajpwfzhrnydt.p2p.neha.invalid",
-          label: "Home",
-          active: false,
-          direct: true,
-        },
-      ],
-      active: "https://a.example.com",
-      limit: 20,
-    },
-    pushState: initialPush,
-  });
-  await settle();
-
-  assert.equal(chooser.element("push-section").hidden, false);
-  assert.equal(chooser.hasListener("pushChanged"), true);
-  const select = chooser.element("push-distributor");
-  assert.equal(select.children.length, 2);
-  assert.equal(select.value, "io.heckel.ntfy");
-  assert.equal(chooser.element("push-spaces").children.length, 2);
-  const directPushRow = chooser.element("push-spaces").children[1];
-  assert.equal(directPushRow.children[0].children[1].textContent, "Home");
-  assert.equal(directPushRow.children[1].textContent, "Connecting…");
-
-  const [row] = chooser.element("push-spaces").children;
-  const toggle = row.children[0].children[0];
-  assert.equal(toggle.attributes.role, "switch");
-  assert.equal(toggle.checked, false);
-  assert.equal(toggle.attributes["aria-checked"], "false");
-  assert.equal(row.children[1].textContent, "Off");
-
-  toggle.checked = true;
-  toggle.fire("change");
-  assert.equal(toggle.attributes["aria-checked"], "true");
-  await settle();
-
-  assert.deepEqual(chooser.pushCalls, [
-    { origin: "https://a.example.com", enabled: true, distributor: "io.heckel.ntfy" },
-  ]);
-  const [updatedRow] = chooser.element("push-spaces").children;
-  assert.equal(updatedRow.children[0].children[0].attributes["aria-checked"], "true");
-  assert.equal(updatedRow.children[1].textContent, "Connecting…");
-
-  const directToggle = chooser.element("push-spaces").children[1].children[0].children[0];
-  assert.equal(directToggle.attributes["aria-checked"], "true");
-  directToggle.checked = false;
-  directToggle.fire("change");
-  assert.equal(directToggle.attributes["aria-checked"], "false");
-  await settle();
-  assert.deepEqual(chooser.pushCalls[1], {
-    origin: "https://27loajpwfzhrnydt.p2p.neha.invalid",
-    enabled: false,
-    distributor: "io.heckel.ntfy",
-  });
-  assert.equal(
-    chooser.element("push-spaces").children[1].children[0].children[0].attributes["aria-checked"],
-    "false",
-  );
-
-  // Distributor NEW_ENDPOINT pushes active state via pushChanged.
-  chooser.setPushState({
-    ...initialPush,
-    spaces: [
-      {
-        origin: "https://a.example.com",
-        label: "a.example.com",
-        enabled: true,
-        status: "active",
-        distributor: "io.heckel.ntfy",
-      },
-    ],
-  });
-  chooser.emit("pushChanged");
-  await settle();
-  const [activeRow] = chooser.element("push-spaces").children;
-  assert.equal(activeRow.children[1].textContent, "On");
-});
-
-test("UnifiedPush permission denial shows a note and restores the toggle", async () => {
-  const denied = new Error("Allow notifications to enable UnifiedPush.");
-  denied.code = "NOTIFICATION_PERMISSION_DENIED";
-  const chooser = openChooser(undefined, {
-    locale: { language: "zh-CN", languages: ["zh-CN"] },
-    pushError: denied,
-    pushState: {
-      distributors: [{ pkg: "io.heckel.ntfy", label: "ntfy" }],
-      defaultDistributor: "io.heckel.ntfy",
-      spaces: [
-        { origin: "https://a.example.com", label: "a.example.com", enabled: false, status: "off" },
-      ],
-    },
-  });
-  await settle();
-
-  assert.equal(chooser.element("push-title").textContent, "通知（UnifiedPush）");
-  const [row] = chooser.element("push-spaces").children;
-  const toggle = row.children[0].children[0];
-  assert.equal(toggle.attributes["aria-checked"], "false");
-  toggle.checked = true;
-  toggle.fire("change");
-  assert.equal(toggle.attributes["aria-checked"], "true");
-  await settle();
-
-  const restoredRow = chooser.element("push-spaces").children[0];
-  assert.equal(restoredRow.children[0].children[0].checked, false);
-  assert.equal(restoredRow.children[0].children[0].attributes["aria-checked"], "false");
-  assert.equal(chooser.element("error").hidden, true);
-  assert.match(chooser.element("note").textContent, /Allow notifications/);
-});
-
-test("chooser unlocks the connect form on visibilitychange and authEnded after Custom Tabs handoff", async () => {
-  const chooser = openChooser(undefined);
-  await settle();
-
-  const address = chooser.element("address");
-  const submit = chooser.element("submit");
-  const scan = chooser.element("scan");
-  const form = chooser.element("form");
-
-  address.value = "https://neha.example.com/space-invite#tok1234567890123456";
-  form.fire("submit", { preventDefault() {} });
-  await settle();
-
-  // Immediately after handoff, the form stays busy while Custom Tabs is opening.
-  assert.equal(submit.disabled, true);
-  assert.equal(address.disabled, true);
-  assert.equal(scan.disabled, true);
-  assert.equal(submit.textContent, "Connecting…");
-
-  // Returning from a cancelled/declined Custom Tab fires visibilitychange and unlocks the form.
-  chooser.setHidden(false);
-  chooser.fireDocument("visibilitychange");
-  await settle();
-
-  assert.equal(submit.disabled, false);
-  assert.equal(address.disabled, false);
-  assert.equal(scan.disabled, false);
-  assert.equal(submit.textContent, "Continue");
-
-  // Also test authEnded (e.g. no browser installed, chooser stayed visible the whole time).
-  address.value = "https://neha.example.com/space-invite#tok1234567890123456";
-  form.fire("submit", { preventDefault() {} });
-  await settle();
-  assert.equal(submit.disabled, true);
-
-  assert.equal(chooser.hasListener("authEnded"), true);
-  chooser.emit("authEnded");
-  await settle();
-
-  assert.equal(submit.disabled, false);
-  assert.equal(address.disabled, false);
-  assert.equal(scan.disabled, false);
-  assert.equal(submit.textContent, "Continue");
-});
-
-test("forgetting a non-active Space refreshes UnifiedPush rows and removes the forgotten Space", async () => {
-  const chooser = openChooser(undefined, {
-    state: {
-      origin: "https://a.example.com",
-      spaces: [
-        { origin: "https://a.example.com", label: "a.example.com", active: true },
-        { origin: "https://b.example.com", label: "b.example.com", active: false },
-      ],
-      active: "https://a.example.com",
-      limit: 20,
-    },
-    pushState: {
-      distributors: [{ pkg: "io.heckel.ntfy", label: "ntfy" }],
-      defaultDistributor: "io.heckel.ntfy",
-      spaces: [
-        { origin: "https://a.example.com", label: "a.example.com", enabled: false, status: "off" },
-        { origin: "https://b.example.com", label: "b.example.com", enabled: false, status: "off" },
-      ],
-    },
-  });
-  await settle();
-
-  assert.equal(chooser.element("push-spaces").children.length, 2);
-
-  // Trigger Remove -> confirm Remove on the non-active Space b.example.com.
-  const idleRow = chooser.element("spaces").children[1];
-  const actions = idleRow.children[1];
-  idleRow.querySelector = (sel) => (sel === ".space-actions" ? actions : null);
-  const removeBtn = actions.children[1];
-  removeBtn.fire("click");
-  // Confirmation panel is appended as the 3rd child of idleRow.
-  const confirmPanel = idleRow.children[2];
-  const confirmRemoveBtn = confirmPanel.children[1].children[1];
-  confirmRemoveBtn.fire("click");
-  await settle();
-
-  assert.deepEqual(chooser.forgetCalls, ["https://b.example.com"]);
-  assert.equal(chooser.element("push-spaces").children.length, 1);
-  assert.equal(
-    chooser.element("push-spaces").children[0].children[0].children[1].textContent,
-    "a.example.com",
-  );
-});
-
-test("the chooser merges a Hosted catalog sync without changing the active Space", async () => {
-  const local = {
-    origin: "https://team.example.com",
-    spaces: [{ origin: "https://team.example.com", label: "team.example.com", active: true }],
-    active: "https://team.example.com",
-    limit: 20,
-  };
-  const merged = {
-    origin: "https://team.example.com",
-    spaces: [
-      { origin: "https://team.example.com", label: "team.example.com", active: true },
-      { origin: "https://ops.example.com", label: "ops.example.com", active: false },
-    ],
-    active: "https://team.example.com",
-    limit: 20,
-  };
-  const chooser = openChooser(undefined, {
-    state: local,
-    syncCatalog: () => merged,
-  });
-  await settle();
-
-  assert.deepEqual(chooser.syncCalls, ["sync"]);
-  assert.equal(chooser.element("spaces").children.length, 2);
-  assert.equal(
-    chooser.element("spaces").children[1].children[0].children[0].children[0].textContent,
-    "ops.example.com",
-  );
-});
-
-test("an offline catalog sync keeps the locally saved list", async () => {
-  const chooser = openChooser(undefined, {
-    state: {
-      origin: "https://team.example.com",
-      spaces: [{ origin: "https://team.example.com", label: "team.example.com", active: true }],
-      active: "https://team.example.com",
-      limit: 20,
-    },
-    syncCatalog: async () => {
-      throw new Error("offline");
-    },
-  });
-  await settle();
-
-  assert.equal(chooser.syncCalls.length, 1);
-  assert.equal(chooser.element("spaces").children.length, 1);
-  assert.equal(chooser.element("error").hidden, true);
-});
-
-test("an older shell without catalog sync still loads the saved list", async () => {
-  const chooser = openChooser(undefined, {
-    oldShell: true,
-    state: {
-      origin: "https://team.example.com",
-      spaces: [{ origin: "https://team.example.com", label: "team.example.com", active: true }],
-      active: "https://team.example.com",
-      limit: 20,
-    },
-  });
-  await settle();
-
-  assert.equal(chooser.syncCalls.length, 0);
-  assert.equal(chooser.element("spaces").children.length, 1);
-  assert.equal(chooser.element("error").hidden, true);
-});
-
-test("a scanned connect code and a mixed link reach the native connect flow verbatim", async () => {
-  const code = "neha-connect/1:AQDtSSjGKNHCxurpAziQWZVhKVknOlxj-TY2wUYUrIc30QE";
-  const mixed = `https://pc.ts.net/connect?pair=abc#p2p=${code}`;
-
-  const chooser = openChooser(undefined);
-  await settle();
-
-  // The chooser does not interpret the code: the native side confirms, pairs,
-  // and saves the direct Space. The exact text must arrive unchanged.
-  chooser.scan(async () => ({ value: code }));
-  chooser.element("scan").fire("click");
-  await settle();
-  assert.deepEqual(chooser.connectCalls, [code]);
-  assert.equal(chooser.element("address").value, code);
-  assert.equal(chooser.element("submit").textContent, "Connecting…");
-
-  // A mixed link keeps its fragment, which a browser would drop.
-  chooser.element("form").fire("submit", { preventDefault() {} });
-  await settle();
-  chooser.element("address").value = mixed;
-  chooser.element("form").fire("submit", { preventDefault() {} });
-  await settle();
-  assert.equal(chooser.connectCalls[chooser.connectCalls.length - 1], mixed);
-});
-
-test("a declined direct pairing is a note that unlocks the form, not an error", async () => {
-  const cancelled = new Error("");
-  cancelled.code = "DIRECT_PAIR_CANCELLED";
-  const chooser = openChooser(undefined, { connectError: cancelled });
-  await settle();
-
-  const address = chooser.element("address");
-  address.value = "neha-connect/1:AQDtSSjGKNHCxurpAziQWZVhKVknOlxj-TY2wUYUrIc30QE";
-  chooser.element("form").fire("submit", { preventDefault() {} });
-  await settle();
-
-  assert.equal(chooser.element("submit").disabled, false);
-  assert.equal(chooser.element("scan").disabled, false);
-  assert.equal(address.disabled, false);
-  assert.equal(chooser.element("submit").textContent, "Continue");
-  assert.equal(chooser.element("error").hidden, true);
-  assert.equal(chooser.element("note").hidden, false);
-  assert.match(chooser.element("note").textContent, /Connecting was cancelled/);
-
-  // A refused pairing keeps the native words as an error on the address field.
-  const refused = openChooser(undefined, {
-    connectError: new Error("That connect code is no longer valid or was refused."),
-  });
-  await settle();
-  refused.element("address").value =
-    "neha-connect/1:AQDtSSjGKNHCxurpAziQWZVhKVknOlxj-TY2wUYUrIc30QE";
-  refused.element("form").fire("submit", { preventDefault() {} });
-  await settle();
-  assert.equal(refused.element("submit").disabled, false);
-  assert.equal(refused.element("error").hidden, false);
-  assert.match(refused.element("error").textContent, /no longer valid/);
-});
-
-test("a direct Space confirms removal with direct wording and keeps its name", async () => {
-  const chooser = openChooser(undefined, {
-    locale: { language: "zh-CN", languages: ["zh-CN"] },
-    state: {
-      origin: "https://a.example.com",
-      spaces: [
-        { origin: "https://a.example.com", label: "a.example.com", active: true },
-        {
-          origin: "https://27loajpwfzhrnydt.p2p.neha.invalid",
-          label: "家里",
-          active: false,
-          direct: true,
-        },
-      ],
-      active: "https://a.example.com",
-      limit: 20,
-    },
-  });
-  await settle();
-
-  const directRow = chooser.element("spaces").children[1];
-  assert.equal(directRow.children[0].children[0].children[0].textContent, "家里");
-  const actions = directRow.children[1];
-  directRow.querySelector = (sel) => (sel === ".space-actions" ? actions : null);
-  actions.children[1].fire("click");
-  const panel = directRow.children[2];
-  assert.match(panel.children[0].textContent, /移除此设备之前，电脑仍会把它记为已配对/);
-  assert.doesNotMatch(panel.children[0].textContent, /退出登录/);
-
-  // An ordinary Space keeps the sign-out wording.
-  const webRow = chooser.element("spaces").children[0];
-  const webActions = webRow.children[1];
-  webRow.querySelector = (sel) => (sel === ".space-actions" ? webActions : null);
-  webActions.children[1].fire("click");
-  assert.match(webRow.children[2].children[0].textContent, /退出登录/);
+  assert.equal(chinese.el("retry").disabled, false);
+  assert.equal(chinese.el("retry").textContent, "重试");
+  assert.equal(chinese.el("error").textContent, "仍然无法连接这个 Space。");
 });
