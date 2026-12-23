@@ -164,6 +164,86 @@ public class SpaceBootstrapTest {
     }
 
     @Test
+    public void deploymentRootIsOnlyASubdomainAnswerNamingTheOriginAsItsOwnRoot() {
+        // A Hosted Subdomain deployment root answers its Console config and
+        // names itself as the root; that is the Account's entry point.
+        assertEquals(
+            "https://example.com",
+            SpaceBootstrap.deploymentRoot(
+                "https://example.com",
+                "{\"address_mode\":\"subdomain\",\"root_origin\":\"https://example.com\"," +
+                    "\"console\":{\"default_section\":\"spaces\"},\"initialized\":true}"
+            )
+        );
+        assertEquals(
+            "http://localhost:7612",
+            SpaceBootstrap.deploymentRoot(
+                "http://localhost:7612/",
+                "{\"address_mode\":\"subdomain\",\"root_origin\":\"http://localhost:7612\"}"
+            )
+        );
+        // A Space subdomain beneath a root is never its own root.
+        assertNull(
+            SpaceBootstrap.deploymentRoot(
+                "https://acme.example.com",
+                "{\"address_mode\":\"subdomain\",\"root_origin\":\"https://example.com\"}"
+            )
+        );
+        // SingleOrigin shares its one Space, so that origin stays a Space.
+        assertNull(
+            SpaceBootstrap.deploymentRoot(
+                "https://example.com",
+                "{\"address_mode\":\"single_origin\",\"root_origin\":\"https://example.com\"}"
+            )
+        );
+        // An uninitialized or unrelated answer proves nothing.
+        assertNull(
+            SpaceBootstrap.deploymentRoot(
+                "https://example.com",
+                "{\"initialized\":false,\"console\":{\"default_section\":\"spaces\"}}"
+            )
+        );
+        assertNull(
+            SpaceBootstrap.deploymentRoot("https://example.com", "{\"code\":\"not_found\"}")
+        );
+        assertNull(SpaceBootstrap.deploymentRoot("https://example.com", "{not-json}"));
+        assertNull(
+            SpaceBootstrap.deploymentRoot(
+                "https://example.com",
+                "{\"address_mode\":\"subdomain\",\"root_origin\":\"https://example.com/console\"}"
+            )
+        );
+        assertNull(
+            SpaceBootstrap.deploymentRoot(
+                "https://example.com",
+                "{\"address_mode\":\"subdomain\",\"root_origin\":\"https://evil.test\"}"
+            )
+        );
+        // A non-root address can never be promoted to a root.
+        assertNull(
+            SpaceBootstrap.deploymentRoot(
+                "https://example.com/console",
+                "{\"address_mode\":\"subdomain\",\"root_origin\":\"https://example.com\"}"
+            )
+        );
+    }
+
+    @Test
+    public void mayNameDeploymentRootAllowsTheBareOriginAndRootEntryPagesOnly() {
+        assertTrue(SpaceBootstrap.mayNameDeploymentRoot("https://example.com"));
+        assertTrue(SpaceBootstrap.mayNameDeploymentRoot("https://example.com/"));
+        assertTrue(SpaceBootstrap.mayNameDeploymentRoot("https://example.com/console/spaces"));
+        assertTrue(SpaceBootstrap.mayNameDeploymentRoot("https://example.com/login?space=acme"));
+        assertTrue(SpaceBootstrap.mayNameDeploymentRoot("https://example.com/setup#token"));
+        assertTrue(SpaceBootstrap.mayNameDeploymentRoot("https://example.com/device"));
+        // An ordinary Space page or invitation link never waits on a root probe.
+        assertFalse(SpaceBootstrap.mayNameDeploymentRoot("https://acme.example.com/chat/42"));
+        assertFalse(SpaceBootstrap.mayNameDeploymentRoot("https://acme.example.com/console-other"));
+        assertFalse(SpaceBootstrap.mayNameDeploymentRoot("https://acme.example.com/administrator"));
+        assertFalse(SpaceBootstrap.mayNameDeploymentRoot(null));
+    }
+
+    @Test
     public void canonicalRootLoginRequiresSameOriginLoginPathSingleSpaceAndNoFragmentOrCredentials() {
         String root = "https://example.com";
         assertTrue(SpaceBootstrap.isCanonicalRootLogin(root, "https://example.com/login?space=acme"));

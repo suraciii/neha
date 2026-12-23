@@ -185,22 +185,71 @@ public class NehaSpacePlugin extends Plugin {
             call.reject(getContext().getString(R.string.error_shell_unavailable));
             return;
         }
-        try {
-            if (!store.add(address.origin())) {
-                call.reject(
-                    getContext().getString(R.string.error_space_limit, SpaceList.MAX_SPACES)
-                );
-                return;
-            }
-        } catch (IllegalArgumentException refused) {
-            call.reject(addressErrorMessage(refused));
-            return;
-        }
+        // The saved list already knows the refusals a save would meet. They stay
+        // a hint, not a verdict: a deployment root is never saved, so it may
+        // still reach its Console with the cap full or a sibling port saved
+        // under the same hostname.
+        SpaceList saved = store.spaces();
+        String refusal = !saved.contains(address.origin())
+                && saved.origins().size() >= SpaceList.MAX_SPACES
+            ? getContext().getString(R.string.error_space_limit, SpaceList.MAX_SPACES)
+            : saved.hasHostnameConflict(address.origin())
+                ? getContext().getString(R.string.error_hostname_conflict)
+                : null;
         call.setKeepAlive(true);
         new Thread(
             () -> {
-                SpaceBootstrap bootstrap = fetchBootstrap(address.origin());
-                if (bootstrap != null) store.setBootstrap(address.origin(), bootstrap);
+                AddressKind kind = classifyAddress(address.origin());
+                // A deployment root is the Account's entry point, not a Space:
+                // it serves the bridge-less Console, and its one-time
+                // /__auth handoff to a Space only completes from the root
+                // overlay. Saving it as a Space would render the Console in the
+                // Space WebView, where that handoff can only leave the app.
+                if (kind != null && kind.deploymentRoot != null) {
+                    MainActivity rootShell = shell();
+                    if (rootShell == null) {
+                        call.setKeepAlive(false);
+                        call.reject(getContext().getString(R.string.error_shell_unavailable));
+                        return;
+                    }
+                    rootShell.runOnUiThread(
+                        () -> {
+                            call.setKeepAlive(false);
+                            call.resolve();
+                            if (rootShell.isFinishing() || rootShell.isDestroyed()) return;
+                            // Keep the entry page the reader supplied (/device,
+                            // /reset, a Console section); openDeploymentRoot
+                            // falls back to Your Spaces for anything else.
+                            rootShell.openDeploymentRoot(kind.deploymentRoot, address.page());
+                        }
+                    );
+                    return;
+                }
+                if (refusal != null) {
+                    // The address is no deployment root, so the hint stands.
+                    call.setKeepAlive(false);
+                    call.reject(refusal);
+                    return;
+                }
+                try {
+                    if (!store.add(address.origin())) {
+                        call.setKeepAlive(false);
+                        call.reject(
+                            getContext().getString(
+                                R.string.error_space_limit,
+                                SpaceList.MAX_SPACES
+                            )
+                        );
+                        return;
+                    }
+                } catch (IllegalArgumentException refused) {
+                    call.setKeepAlive(false);
+                    call.reject(addressErrorMessage(refused));
+                    return;
+                }
+                if (kind != null && kind.space != null) {
+                    store.setBootstrap(address.origin(), kind.space);
+                }
                 MainActivity current = shell();
                 if (current == null) {
                     call.setKeepAlive(false);
@@ -1089,13 +1138,82 @@ public class NehaSpacePlugin extends Plugin {
         if (result.networkError || result.status < 200 || result.status >= 300 || result.body == null) {
             return null;
         }
-        SpaceBootstrap direct = SpaceBootstrap.parse(origin, result.body);
+        return bootstrapFrom(origin, result.body);
+    }
+
+    /**
+     * The Space topology one successful bootstrap answer proves, including a
+     * custom domain that the deployment root must confirm.
+     */
+    private static SpaceBootstrap bootstrapFrom(String origin, String body) {
+        SpaceBootstrap direct = SpaceBootstrap.parse(origin, body);
         if (direct != null) return direct;
-        String candidateRoot = SpaceBootstrap.extractCustomDomainRootCandidate(origin, result.body);
+        String candidateRoot = SpaceBootstrap.extractCustomDomainRootCandidate(origin, body);
         if (candidateRoot != null && verifyCustomSpaceDomain(candidateRoot, origin)) {
             return SpaceBootstrap.of(origin, SpaceBootstrap.MODE_SUBDOMAIN, candidateRoot, true);
         }
         return null;
+    }
+
+    /**
+     * What one typed address is: a deployment root, a Space, or neither yet.
+     *
+     * <p>Exactly one field is set, and an unreachable or refused address leaves
+     * both null so the caller keeps the address rules' ordinary answer.
+     */
+    static final class AddressKind {
+
+        final String deploymentRoot;
+        final SpaceBootstrap space;
+
+        AddressKind(String deploymentRoot, SpaceBootstrap space) {
+            this.deploymentRoot = deploymentRoot;
+            this.space = space;
+        }
+    }
+
+    /**
+     * Classifies a typed address by the answers only it can give.
+     *
+     * <p>A Space answers {@code /api/space/bootstrap}; a Subdomain deployment
+     * root serves the Console instead and names itself as its own root. The
+     * Space answer is asked first because it is the common case and settles the
+     * question in one request. A SingleOrigin deployment answers a Space
+     * bootstrap too, so its Console shares its one Space and stays a Space here.
+     *
+     * <p>An address that does not answer at all is not asked twice: both probes
+     * would wait out the same timeout, so the caller reports the failure once.
+     */
+    static AddressKind classifyAddress(String origin) {
+        if (origin == null) return null;
+        FetchResult bootstrap = fetchJson(origin, "/api/space/bootstrap");
+        if (bootstrap.networkError) return null;
+        if (bootstrap.status >= 200 && bootstrap.status < 300 && bootstrap.body != null) {
+            SpaceBootstrap space = bootstrapFrom(origin, bootstrap.body);
+            if (space != null) return new AddressKind(null, space);
+        }
+        String deploymentRoot = fetchDeploymentRoot(origin);
+        if (deploymentRoot != null) return new AddressKind(deploymentRoot, null);
+        return null;
+    }
+
+    /**
+     * The deployment root {@code origin} itself is, or {@code null} when it is
+     * an ordinary Space or cannot be classified.
+     *
+     * <p>A deployment root answers {@code /api/host/config} (its Console's
+     * public config) and names itself as the root of a Subdomain deployment.
+     * A Space subdomain answers {@code /api/space/bootstrap} instead and is
+     * never its own root, so a blocked or spoofed answer stays an ordinary
+     * Space address.
+     */
+    static String fetchDeploymentRoot(String origin) {
+        if (origin == null) return null;
+        FetchResult result = fetchJson(origin, "/api/host/config");
+        if (result.networkError || result.status < 200 || result.status >= 300 || result.body == null) {
+            return null;
+        }
+        return SpaceBootstrap.deploymentRoot(origin, result.body);
     }
 
     /**
