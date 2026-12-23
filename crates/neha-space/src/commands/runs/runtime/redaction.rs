@@ -279,6 +279,12 @@ pub(super) async fn scrub_view_card_for_run(
     normalized_prefixes.dedup();
 
     let mut input = arguments.normalized();
+    // Every external URL a Card carries must survive scrubbing unchanged.
+    // `url::Url::parse` accepts `[redacted]` in a query or path (and the
+    // validator only sees the scrubbed value), so a rewritten URL could still
+    // look valid while carrying a marker in place of a Vault value. A URL that
+    // changes at all is refused instead of being silently rewritten.
+    let urls_before = input.external_urls();
     if input.any_text(|text| secrets.contains_in_base64(text)) {
         return Err("a view Card cannot carry a credential".to_owned());
     }
@@ -291,6 +297,9 @@ pub(super) async fn scrub_view_card_for_run(
         }
     });
     let input = input.normalized();
+    if input.external_urls() != urls_before {
+        return Err("a view Card URL cannot carry a credential".to_owned());
+    }
     input.validate().map_err(|error| error.to_string())?;
     if input.any_text(|text| secrets.contains_unredacted_in_text(text))
         || input.any_meter_number(|number| {

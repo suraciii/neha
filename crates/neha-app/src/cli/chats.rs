@@ -526,6 +526,15 @@ pub(super) enum FileCommand {
         #[arg(long)]
         out: Option<std::path::PathBuf>,
     },
+    /// Upload a File into the Chat without sending a Message, and print its id
+    /// for a Card to reference. Runs in a Bot's shell only.
+    Put {
+        /// The file to upload.
+        path: std::path::PathBuf,
+        /// Print the uploaded File as JSON instead of the one-line summary.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 pub(super) async fn chat(command: ChatCommand) -> Result<()> {
@@ -2040,24 +2049,34 @@ fn bot_workspace_dir_from(
 
 pub(super) async fn file(command: FileCommand) -> Result<()> {
     if let Some(bot) = client::BotSession::from_env()? {
-        let FileCommand::Get { file, out } = command;
-        let (name, bytes) = bot.download(file).await?;
-        let workspace = if out.is_none() {
-            Some(bot_workspace_dir()?)
-        } else {
-            None
-        };
-        write_downloaded(name, bytes, out, workspace)?;
+        match command {
+            FileCommand::Get { file, out } => {
+                let (name, bytes) = bot.download(file).await?;
+                let workspace = if out.is_none() {
+                    Some(bot_workspace_dir()?)
+                } else {
+                    None
+                };
+                write_downloaded(name, bytes, out, workspace)?;
+            }
+            // The upload alone reaches the Space: no Message follows it, so a
+            // Card can show the File without a second bare copy in the Chat.
+            FileCommand::Put { path, json } => {
+                let uploaded = bot.upload(&path).await?;
+                neha_computer::daemon::bot::print_file_put(&uploaded, json)?;
+            }
+        }
 
         return Ok(());
     }
+    let FileCommand::Get { file, out } = command else {
+        bail!(
+            "`neha file put` runs in a Bot's shell; a User sends a File with `neha chat send --file <path>`"
+        );
+    };
     let credential = Credential::load()?;
-    match command {
-        FileCommand::Get { file, out } => {
-            let (name, bytes) = client::download_file(&credential, file).await?;
-            write_downloaded(name, bytes, out, None)?;
-        }
-    }
+    let (name, bytes) = client::download_file(&credential, file).await?;
+    write_downloaded(name, bytes, out, None)?;
 
     Ok(())
 }

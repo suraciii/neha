@@ -2713,6 +2713,299 @@ fn finished_run_cards_collects_view_cards_in_order_for_plain_text_delivery() {
     );
 }
 
+#[test]
+fn view_card_link_actions_travel_as_text_instead_of_an_interactive_hint() {
+    let card = |actions: serde_json::Value| {
+        ViewCardInput::from_json_value(&serde_json::json!({
+            "title": "Today's Hacker News",
+            "body": [{
+                "kind": "detail",
+                "label": "Story",
+                "value": "Rust 2.0",
+                "url": "https://example.com/story",
+            }],
+            "actions": actions,
+        }))
+        .unwrap()
+    };
+    let link_only = card(serde_json::json!([
+        {"kind": "link", "label": "Open home", "url": "https://news.ycombinator.com"}
+    ]));
+    assert!(!view_card_is_interactive(&link_only));
+    assert!(view_card_is_interactive(&card(serde_json::json!([
+        {"kind": "prompt", "text": "Summarize"}
+    ]))));
+    assert!(view_card_is_interactive(&card(serde_json::json!([
+        {"kind": "copy", "label": "Copy", "text": "x"}
+    ]))));
+    // Tabs and folds render as their plain text; only footer actions need the client.
+    let tabs = ViewCardInput::from_json_value(&serde_json::json!({
+        "title": "Tabs",
+        "body": [{
+            "kind": "tabs",
+            "items": [
+                {"label": "One", "body": [{"kind": "text", "text": "first"}]},
+                {"label": "Two", "body": [{"kind": "text", "text": "second"}]},
+            ],
+        }],
+    }))
+    .unwrap();
+    assert!(!view_card_is_interactive(&tabs));
+
+    let composed = compose_finished_reply_text_for(
+        None,
+        &[link_only],
+        &[],
+        Some("https://neha.example"),
+        ChannelLocale::En,
+    );
+    assert_eq!(
+        composed,
+        "Today's Hacker News\n- Story: Rust 2.0 — https://example.com/story\n\n\
+         Open home: https://news.ycombinator.com"
+    );
+    assert!(
+        !composed.contains("Open in Neha"),
+        "a link-only Card adds no interactive hint: {composed}"
+    );
+
+    let prompted = compose_finished_reply_text_for(
+        None,
+        &[card(serde_json::json!([
+            {"kind": "prompt", "text": "Summarize"}
+        ]))],
+        &[],
+        Some("https://neha.example"),
+        ChannelLocale::En,
+    );
+    assert!(
+        prompted.contains("Open in Neha for interactive actions: https://neha.example"),
+        "{prompted}"
+    );
+}
+
+#[tokio::test]
+async fn finished_run_merges_conversation_scoped_view_card_images_into_reply_files() {
+    use neha::record::{Author, EventDraft, EventKind, RunFinished, VIEW_CARD_KIND};
+    use neha_record_sql::store::AppendRequest;
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = crate::home::Home::open(directory.path()).unwrap();
+    let running = crate::space::start::start_with_clock(
+        home,
+        0,
+        std::sync::Arc::new(neha_record::clock::ManualClock::default()),
+    )
+    .await
+    .unwrap();
+    let server = crate::server::test_support::server_for_test(&running);
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let board = Id::new();
+    let trigger = Id::new();
+    let run = Id::new();
+    let reply = Id::new();
+    let command = Id::new();
+    let card_png = Id::new();
+    let card_png2 = Id::new();
+    let card_png3 = Id::new();
+    let card_svg = Id::new();
+    let foreign_png = Id::new();
+    let message_files: Vec<Id> = (0..8).map(|_| Id::new()).collect();
+    let file_added = |file: Id, chat: Id, name: &str, media_type: &str| {
+        EventDraft::new(
+            EventKind::FileAdded,
+            Author::User(owner),
+            serde_json::json!({
+                "file": file,
+                "chat": chat,
+                "name": name,
+                "media_type": media_type,
+                "size": 12,
+                "sha256": "a".repeat(64),
+            }),
+        )
+    };
+    let card_message = |body: serde_json::Value| {
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::Bot(bot),
+            serde_json::json!({
+                "message": Id::new(),
+                "chat": chat,
+                "text": "",
+                "run": run,
+                "card": {
+                    "kind": VIEW_CARD_KIND,
+                    "input": {"title": "Checkout", "body": body},
+                },
+            }),
+        )
+        .acting(owner)
+    };
+    let mut drafts = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(owner),
+            serde_json::json!({"display_name": "Ada", "is_admin": true}),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/ws",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Scout",
+                "computer": computer,
+                "chat": chat,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            serde_json::json!({"chat": chat, "owner": owner, "bot": bot}),
+        ),
+        EventDraft::new(
+            EventKind::BoardCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "board": board,
+                "owner": owner,
+                "name": "Roadmap",
+                "standalone": true,
+                "claimants": [],
+                "tags": [],
+            }),
+        ),
+    ];
+    for file in &message_files {
+        drafts.push(file_added(*file, chat, "report.txt", "text/plain"));
+    }
+    drafts.push(file_added(card_png, chat, "checkout.png", "image/png"));
+    drafts.push(file_added(
+        card_png2,
+        chat,
+        "order.png",
+        "IMAGE/PNG; charset=binary",
+    ));
+    drafts.push(file_added(card_png3, chat, "cart.png", "image/png"));
+    drafts.push(file_added(card_svg, chat, "diagram.svg", "image/svg+xml"));
+    drafts.push(file_added(foreign_png, board, "board.png", "image/png"));
+    let mut reply_file_ids = message_files.clone();
+    reply_file_ids.push(card_png);
+    drafts.extend([
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            serde_json::json!({"message": trigger, "chat": chat, "text": "check the order"}),
+        ),
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            serde_json::json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": command,
+                "message": trigger,
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            serde_json::json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": command,
+                "message": trigger,
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::Bot(bot),
+            serde_json::json!({
+                "message": reply,
+                "chat": chat,
+                "text": "Done",
+                "run": run,
+                "files": reply_file_ids,
+            }),
+        )
+        .acting(owner)
+        .at_version(5),
+        // The cap (10) is already reached after the first embedded image; the
+        // SVG is refused by type, the Board File by scope, and `card_png` is
+        // already on the reply, so only the first two card images can join.
+        card_message(serde_json::json!([
+            {"kind": "image", "file_id": card_png2},
+            {"kind": "image", "file_id": card_svg},
+            {"kind": "image", "file_id": foreign_png},
+        ])),
+        card_message(serde_json::json!([
+            {"kind": "image", "file_id": card_png},
+            {"kind": "image", "file_id": card_png3},
+        ])),
+        EventDraft::new(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            serde_json::json!({"run": run, "status": "succeeded", "reply": reply}),
+        )
+        .acting(owner),
+    ]);
+    server
+        .plane
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            format!("channel-view-card-images-{run}"),
+            drafts,
+        ))
+        .await
+        .expect("append the Run with embedded view Card images");
+
+    let finished: RunFinished =
+        serde_json::from_value(serde_json::json!({"run": run, "status": "succeeded"})).unwrap();
+    let finished = finished_run(server, &finished, None)
+        .await
+        .expect("the Run has a reply");
+    let mut expected = message_files.clone();
+    expected.extend([card_png, card_png2]);
+    assert_eq!(
+        finished
+            .reply_files
+            .iter()
+            .map(|file| file.id)
+            .collect::<Vec<_>>(),
+        expected,
+        "only safe raster images of the Run's own Conversation join the reply Files, \
+         deduplicated and within the message File cap"
+    );
+    assert!(
+        finished
+            .reply_files
+            .iter()
+            .all(|file| file.id != card_svg && file.id != foreign_png && file.id != card_png3),
+        "SVG, foreign-conversation, and over-cap images stay out"
+    );
+
+    running.shutdown().await;
+}
+
 struct FinishedStandingRun<'a> {
     run: Id,
     status: &'a str,

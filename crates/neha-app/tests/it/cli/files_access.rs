@@ -354,6 +354,188 @@ async fn a_download_needs_a_space_name_only_when_the_destination_is_implicit() {
     space_task.abort();
 }
 
+/// The File the `neha file put` stub Space records for one upload.
+const BOT_PUT_FILE_ID: &str = "0190a5d0-0000-7000-8000-000000000201";
+
+/// One request the `neha file put` stub Space received.
+#[derive(Clone, Debug)]
+struct BotUploadRequest {
+    method: String,
+    path: String,
+    authorization: Option<String>,
+    body: Vec<u8>,
+}
+
+/// Answers the `/api/bot/*` endpoints a Bot shell's `neha file put` reaches:
+/// an upload is recorded under the name and media type the Bot sent, and any
+/// other request is only recorded, so a test can prove none was made.
+async fn bot_upload_stub_answer(
+    axum::extract::State(requests): axum::extract::State<Arc<Mutex<Vec<BotUploadRequest>>>>,
+    method: axum::http::Method,
+    uri: axum::http::Uri,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> axum::Json<serde_json::Value> {
+    let path = uri.path();
+    let query = uri.query().unwrap_or("");
+    requests.lock().unwrap().push(BotUploadRequest {
+        method: method.to_string(),
+        path: if query.is_empty() {
+            path.to_owned()
+        } else {
+            format!("{path}?{query}")
+        },
+        authorization: headers
+            .get("authorization")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned),
+        body: body.to_vec(),
+    });
+    let query_value = |name: &str| {
+        let prefix = format!("{name}=");
+        query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix(prefix.as_str()))
+            .map(percent_decoded)
+    };
+    axum::Json(json!({
+        "id": BOT_PUT_FILE_ID,
+        "chat": Id::new(),
+        "name": query_value("name").unwrap_or_else(|| "notes.txt".to_owned()),
+        "media_type": query_value("media_type").unwrap_or_else(|| "text/plain".to_owned()),
+        "size": body.len(),
+        "sha256": "00",
+        "author": {"kind": "bot", "id": Id::new()},
+        "at": "2026-01-01T00:00:00Z",
+        "seq": "1",
+    }))
+}
+
+/// Decodes the percent-escapes a query value carries, such as the `/` of a
+/// media type.
+fn percent_decoded(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let hex = bytes.get(index + 1..index + 3);
+        if bytes[index] == b'%'
+            && let Some(high) = hex.and_then(|hex| (hex[0] as char).to_digit(16))
+            && let Some(low) = hex.and_then(|hex| (hex[1] as char).to_digit(16))
+        {
+            decoded.push(u8::try_from(high * 16 + low).unwrap());
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_shell_uploads_a_file_with_file_put_and_sends_no_message() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let app = Router::new()
+        .fallback(bot_upload_stub_answer)
+        .with_state(Arc::clone(&requests));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the upload stub listens");
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    let chat = Id::new().to_string();
+    const PNG_BYTES: &str = "png-bytes";
+    let shot = directory.path().join("checkout.png");
+    std::fs::write(&shot, PNG_BYTES).unwrap();
+    let path = shot.to_string_lossy().into_owned();
+    let environment = [
+        ("NEHA_BOT_TOKEN", "run-token"),
+        ("NEHA_SPACE_URL", url.as_str()),
+        ("NEHA_CHAT", chat.as_str()),
+    ];
+
+    // The one line names the File for a Card, with the media type its
+    // extension gave it and the size the Space received.
+    let put = cli_with_env(&home, &credential, &["file", "put", &path], &environment);
+    assert!(
+        put.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&put.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&put.stdout),
+        format!(
+            "Uploaded {BOT_PUT_FILE_ID} (checkout.png, image/png, {} bytes)\n",
+            PNG_BYTES.len()
+        )
+    );
+    // Only the upload reached the Space, under the run token: no Message
+    // follows it.
+    {
+        let requests = requests.lock().unwrap();
+        let [upload] = requests.as_slice() else {
+            panic!("one request, not {requests:?}")
+        };
+        assert_eq!(upload.method, "POST");
+        assert!(
+            upload.path.starts_with("/api/bot/files?"),
+            "{}",
+            upload.path
+        );
+        assert!(upload.path.contains("name=checkout.png"), "{}", upload.path);
+        assert_eq!(upload.body, PNG_BYTES.as_bytes());
+        assert_eq!(upload.authorization.as_deref(), Some("Bearer run-token"));
+    }
+
+    // `--json` prints the File record alone.
+    let put = cli_with_env(
+        &home,
+        &credential,
+        &["file", "put", "--json", &path],
+        &environment,
+    );
+    assert!(
+        put.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&put.stderr)
+    );
+    let text = String::from_utf8_lossy(&put.stdout);
+    assert!(!text.contains("Uploaded"), "{text}");
+    let record: serde_json::Value = serde_json::from_str(&text).expect("valid File JSON");
+    assert_eq!(record["id"], json!(BOT_PUT_FILE_ID));
+    assert_eq!(record["name"], json!("checkout.png"));
+    assert_eq!(record["media_type"], json!("image/png"));
+    assert_eq!(record["size"], json!(PNG_BYTES.len()));
+
+    // Every request was an upload; none was a Message.
+    {
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2, "{requests:?}");
+        assert!(
+            requests.iter().all(|request| {
+                request.method == "POST" && request.path.starts_with("/api/bot/files?")
+            }),
+            "{requests:?}"
+        );
+    }
+
+    // Outside a Bot's shell the command points a User at `chat send` instead
+    // of reading a credential.
+    let user = cli(&home, &credential, &["file", "put", &path]);
+    assert!(!user.status.success());
+    let stderr = String::from_utf8_lossy(&user.stderr);
+    assert!(stderr.contains("Bot"), "{stderr}");
+    assert!(stderr.contains("neha chat send --file"), "{stderr}");
+
+    server.abort();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bot_owner_reads_native_access_and_a_run_can_name_its_directory() {
     if !local_computer_ready() {

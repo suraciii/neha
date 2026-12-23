@@ -324,7 +324,7 @@ enum Top {
         #[command(subcommand)]
         command: pages::LibraryCommand,
     },
-    /// Download Files.
+    /// Download or upload Files.
     File {
         #[command(subcommand)]
         command: chats::FileCommand,

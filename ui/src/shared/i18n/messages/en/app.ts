@@ -1134,6 +1134,8 @@ const app = {
   "chat.card.failed": "This card could not be shown.",
   "chat.card.fullscreen.enter": "Fullscreen",
   "chat.card.fullscreen.exit": "Exit fullscreen",
+  "chat.card.image": "Card image",
+  "chat.card.imageUnavailable": "Image unavailable",
   "chat.card.loading": "Loading card…",
   "chat.card.placeholder": "This card cannot be shown.",
   "chat.card.title": "Interactive card",

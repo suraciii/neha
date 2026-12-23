@@ -1809,12 +1809,7 @@ fn add_inline_headers(headers: &mut HeaderMap, media_type: &'static str) {
 
 /// Returns the media type without parameters, trimmed and lowercased.
 fn normalized_media_type(media_type: &str) -> String {
-    media_type
-        .split(';')
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase()
+    neha::file::normalized_media_type(media_type)
 }
 
 /// A single byte range the server can answer for one representation.

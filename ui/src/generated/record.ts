@@ -5127,7 +5127,15 @@ label: string,
 /**
  * Plain text copied on click.
  */
-text: string, };
+text: string, } | { "kind": "link",
+/**
+ * Short button label.
+ */
+label: string,
+/**
+ * Validated external URL.
+ */
+url: string, };
 
 /**
  * Semantic tone for a badge pill, matching the client `Badge` primitive.
@@ -5151,7 +5159,7 @@ subtitle?: string | null,
  */
 body: Array<ViewCardNode>,
 /**
- * Optional footer actions (`prompt` draft fills or `copy`).
+ * Optional footer actions (`prompt` draft fills, `copy`, or `link`).
  */
 actions?: Array<ViewCardAction>, };
 
@@ -5197,13 +5205,21 @@ tone?: ViewCardTone | null, } | { "kind": "detail",
  */
 label: string,
 /**
- * Right-aligned value.
+ * Optional right-aligned value.
  */
-value: string,
+value?: string | null,
 /**
  * Optional quiet explanatory note beneath the label.
  */
-note?: string | null, } | { "kind": "badge",
+note?: string | null,
+/**
+ * Optional safe external URL opened from the whole row.
+ */
+url?: string | null,
+/**
+ * Optional semantic tone for the value; dropped when there is no value.
+ */
+tone?: ViewCardTone | null, } | { "kind": "badge",
 /**
  * Badge text.
  */
@@ -5247,7 +5263,19 @@ body: Array<ViewCardNode>,
 /**
  * Whether the disclosure starts expanded.
  */
-default_open?: boolean, };
+default_open?: boolean, } | { "kind": "image",
+/**
+ * Identifier of a File uploaded in this conversation (`neha file put`).
+ */
+file_id: string,
+/**
+ * Optional alternative text for assistive technology.
+ */
+alt?: string | null,
+/**
+ * Optional visible caption beneath the image.
+ */
+caption?: string | null, };
 
 /**
  * One named tab inside a [`ViewCardNode::Tabs`] group.

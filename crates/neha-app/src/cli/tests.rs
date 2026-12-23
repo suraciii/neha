@@ -3767,6 +3767,52 @@ fn chat_send_accepts_repeated_files_in_order() {
 }
 
 #[test]
+fn file_put_names_one_path_and_takes_json_before_or_after_it() {
+    use super::chats::FileCommand;
+    use clap::CommandFactory as _;
+
+    // The `file` help offers the upload beside the download.
+    let mut root = super::Cli::command();
+    let file = root.find_subcommand_mut("file").expect("file subcommand");
+    let help = file.render_help().to_string();
+    assert!(help.contains("get"), "{help}");
+    assert!(help.contains("put"), "{help}");
+    let put_help = file
+        .find_subcommand_mut("put")
+        .expect("file put subcommand")
+        .render_help()
+        .to_string();
+    assert!(put_help.contains("<PATH>"), "{put_help}");
+    assert!(put_help.contains("--json"), "{put_help}");
+
+    for line in [
+        &["file", "put", "checkout.png"][..],
+        &["file", "put", "--json", "checkout.png"][..],
+        &["file", "put", "checkout.png", "--json"][..],
+    ] {
+        let Top::File {
+            command: FileCommand::Put { path, json },
+        } = parse(line)
+        else {
+            panic!("expected a file put: {line:?}");
+        };
+        assert_eq!(path, std::path::PathBuf::from("checkout.png"), "{line:?}");
+        assert_eq!(json, line.contains(&"--json"), "{line:?}");
+    }
+
+    // A missing path and a second path are refused.
+    for line in [
+        &["file", "put"][..],
+        &["file", "put", "one.png", "two.png"][..],
+    ] {
+        assert!(
+            Cli::try_parse_from(std::iter::once("neha").chain(line.iter().copied())).is_err(),
+            "{line:?} was accepted"
+        );
+    }
+}
+
+#[test]
 fn a_bot_shell_notice_separates_count_and_byte_truncation() {
     use super::chats::truncation_notice;
 

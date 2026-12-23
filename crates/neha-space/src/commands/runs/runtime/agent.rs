@@ -752,6 +752,41 @@ impl RedactingRuntime<'_> {
             Ok(scrubbed) => scrubbed,
             Err(error) => return ActionResult::failed(error),
         };
+        // Every embedded image must be a safe raster File of this Conversation.
+        // `files_in_scope` checks the Conversation's `file_scopes`, so a deleted
+        // File or one owned by another Chat, Group, or Board is refused with
+        // the same fixed error as a missing identifier and reveals nothing
+        // about its existence elsewhere.
+        let image_ids = input.image_ids();
+        if !image_ids.is_empty() {
+            let files = match plane
+                .store
+                .reader()
+                .files_in_scope(log.chat, image_ids.clone())
+                .await
+            {
+                Ok(files) => files,
+                Err(_) => {
+                    return ActionResult::failed(
+                        "the Space could not verify the view Card's image files".to_owned(),
+                    );
+                }
+            };
+            for file_id in &image_ids {
+                let Some(file) = files.get(file_id) else {
+                    return ActionResult::failed(
+                        "referenced image file was not found in this conversation".to_owned(),
+                    );
+                };
+                if !neha::file::is_safe_raster_image_media_type(&file.media_type) {
+                    return ActionResult::failed(
+                        "a view Card image must be a PNG, JPEG, WebP, or GIF file; upload it \
+                         with a matching .png, .jpg, .webp, or .gif extension"
+                            .to_owned(),
+                    );
+                }
+            }
+        }
         let scrubbed_json = match serde_json::to_value(&input) {
             Ok(value) => value,
             Err(error) => return ActionResult::failed(error.to_string()),

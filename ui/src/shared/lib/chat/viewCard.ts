@@ -12,6 +12,7 @@ import type {
   ViewCardTab,
   ViewCardTone,
 } from "@/shared/api";
+import { externalLink } from "@/shared/lib/domain";
 
 export const VIEW_CARD_KIND = "view";
 
@@ -20,6 +21,10 @@ const MAX_DEPTH = 4;
 const MAX_ACTIONS = 3;
 const MAX_ROW_ITEMS = 4;
 const MAX_TABS = 5;
+const MAX_IMAGES = 4;
+
+// Mirrors the Rust `Id` UUID wire shape for image nodes, case-insensitively.
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const METRIC_TONES = new Set<ViewCardTone>(["neutral", "success", "danger"]);
 const BADGE_TONES = new Set<ViewCardBadgeTone>([
@@ -67,6 +72,12 @@ function readOptionalSingleLine(value: unknown): string | undefined {
   return readSingleLine(value) ?? undefined;
 }
 
+function readExternalLink(value: unknown): string | undefined {
+  const trimmed = readSingleLine(value);
+  if (trimmed === null || externalLink(trimmed) === null) return undefined;
+  return trimmed;
+}
+
 function readMultiline(value: unknown): string | null {
   if (typeof value !== "string") return null;
   if (BIDI_OR_ZERO_WIDTH.test(value)) return null;
@@ -83,6 +94,7 @@ function readMultiline(value: unknown): string | null {
 
 interface ParseBudget {
   nodes: number;
+  images: number;
 }
 
 interface Nesting {
@@ -134,14 +146,36 @@ function parseNode(
     }
     case "detail": {
       const label = readSingleLine(obj.label);
-      const value = readSingleLine(obj.value);
-      if (label === null || value === null) return null;
+      if (label === null) return null;
+      const value = readOptionalSingleLine(obj.value);
       const note = readOptionalSingleLine(obj.note);
+      const url = readExternalLink(obj.url);
+      const tone =
+        value !== undefined &&
+        typeof obj.tone === "string" &&
+        METRIC_TONES.has(obj.tone as ViewCardTone)
+          ? (obj.tone as ViewCardTone)
+          : undefined;
       return {
         kind: "detail",
         label,
-        value,
+        ...(value === undefined ? {} : { value }),
         ...(note === undefined ? {} : { note }),
+        ...(url === undefined ? {} : { url }),
+        ...(tone === undefined ? {} : { tone }),
+      };
+    }
+    case "image": {
+      const fileId = typeof obj.file_id === "string" ? obj.file_id : null;
+      if (fileId === null || !UUID.test(fileId) || budget.images >= MAX_IMAGES) return null;
+      const alt = readOptionalSingleLine(obj.alt);
+      const caption = readOptionalSingleLine(obj.caption);
+      budget.images += 1;
+      return {
+        kind: "image",
+        file_id: fileId,
+        ...(alt === undefined ? {} : { alt }),
+        ...(caption === undefined ? {} : { caption }),
       };
     }
     case "badge": {
@@ -243,6 +277,11 @@ function parseAction(raw: unknown): ViewCardAction | null {
     const text = readMultiline(obj.text);
     return label === null || text === null ? null : { kind: "copy", label, text };
   }
+  if (obj.kind === "link") {
+    const label = readSingleLine(obj.label);
+    const url = readExternalLink(obj.url);
+    return label === null || url === undefined ? null : { kind: "link", label, url };
+  }
   return null;
 }
 
@@ -259,7 +298,7 @@ export function viewCardReference(card: Card): ViewCardInput | null {
   if (title === null) return null;
   const subtitle = readOptionalSingleLine(obj.subtitle);
 
-  const budget: ParseBudget = { nodes: 0 };
+  const budget: ParseBudget = { nodes: 0, images: 0 };
   const nesting: Nesting = { inRow: false, inTabs: false, inFold: false };
   const body: ViewCardNode[] = [];
   for (const child of obj.body) {
@@ -298,10 +337,16 @@ export function viewCardSummary(card: Card | null | undefined): string {
 function inlinePlainNode(node: ViewCardNode): string | null {
   switch (node.kind) {
     case "metric":
-    case "detail":
       return node.note
         ? `${node.label}: ${node.value} (${node.note})`
         : `${node.label}: ${node.value}`;
+    case "detail": {
+      let rendered = node.label;
+      if (node.value !== undefined) rendered = `${rendered}: ${node.value}`;
+      if (node.note) rendered = `${rendered} (${node.note})`;
+      if (node.url) rendered = `${rendered} — ${node.url}`;
+      return rendered;
+    }
     case "badge":
       return `[${node.label}]`;
     case "meter":
@@ -320,7 +365,7 @@ function renderNodesPlain(nodes: readonly ViewCardNode[], indent: number, out: s
         break;
       case "text":
         for (const line of node.text.split("\n")) {
-          out.push(line.trim() === "" ? "" : `${pad}${line}`);
+          out.push(`${pad}${line}`);
         }
         break;
       case "metric":
@@ -329,6 +374,11 @@ function renderNodesPlain(nodes: readonly ViewCardNode[], indent: number, out: s
       case "meter": {
         const inline = inlinePlainNode(node);
         if (inline) out.push(`${pad}- ${inline}`);
+        break;
+      }
+      case "image": {
+        const label = node.caption ?? node.alt;
+        out.push(label ? `${pad}- [Image: ${label}]` : `${pad}- [Image]`);
         break;
       }
       case "row": {

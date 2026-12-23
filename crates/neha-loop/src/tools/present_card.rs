@@ -1,16 +1,16 @@
 //! The `present_card` built-in presentation tool.
 //!
 //! It presents one quiet, data-only structured Card in the conversation using
-//! Neha's closed catalog of nine paper-ink primitives (`row`, `divider`,
-//! `text`, `metric`, `detail`, `badge`, `meter`, `tabs`, `fold`) and up to
-//! three declarative footer actions (`prompt`, `copy`). It touches no
-//! Computer, asks no approval, and carries no executable code, raw HTML,
-//! remote images, or unsafe URL schemes.
+//! Neha's closed catalog of ten paper-ink primitives (`row`, `divider`,
+//! `text`, `metric`, `detail`, `badge`, `meter`, `tabs`, `fold`, `image`) and
+//! up to three declarative footer actions (`prompt`, `copy`, `link`). It
+//! touches no Computer, asks no approval, and carries no executable code, raw
+//! HTML, remote images, or unsafe URL schemes.
 
 use neha::record::{
-    MAX_VIEW_CARD_ACTIONS, MAX_VIEW_CARD_LABEL_CHARS, MAX_VIEW_CARD_NOTE_CHARS,
-    MAX_VIEW_CARD_SUBTITLE_CHARS, MAX_VIEW_CARD_TEXT_CHARS, MAX_VIEW_CARD_TITLE_CHARS,
-    ViewCardInput,
+    MAX_VIEW_CARD_ACTIONS, MAX_VIEW_CARD_DETAIL_LABEL_CHARS, MAX_VIEW_CARD_LABEL_CHARS,
+    MAX_VIEW_CARD_NOTE_CHARS, MAX_VIEW_CARD_SUBTITLE_CHARS, MAX_VIEW_CARD_TEXT_CHARS,
+    MAX_VIEW_CARD_TITLE_CHARS, MAX_VIEW_CARD_URL_CHARS, ViewCardInput,
 };
 use serde_json::{Value, json};
 
@@ -27,12 +27,87 @@ pub use neha::tool::PRESENT_CARD;
 /// Provider while `parse` enforces the exact typed Rust schema.
 #[must_use]
 pub fn present_card_spec() -> ToolSpec {
+    // The schema is assembled from fragments: one `json!` literal this deep
+    // would exceed the default macro recursion limit while serializing the same
+    // bytes. The fragments are cloned into the final document unchanged.
+    let child_node = json!({
+        "type": "object",
+        "properties": {"kind": {"type": "string"}}
+    });
+    let node_properties = json!({
+        "kind": {
+            "type": "string",
+            "enum": ["row", "divider", "text", "metric", "detail", "badge", "meter", "tabs", "fold", "image"]
+        },
+        "text": {"type": "string", "minLength": 1, "maxLength": MAX_VIEW_CARD_TEXT_CHARS},
+        "muted": {"type": "boolean"},
+        "label": {"type": "string", "minLength": 1, "maxLength": MAX_VIEW_CARD_DETAIL_LABEL_CHARS},
+        "value": {"oneOf": [{"type": "string"}, {"type": "number"}]},
+        "max": {"type": "number", "minimum": 0},
+        "value_text": {"type": "string", "minLength": 1, "maxLength": MAX_VIEW_CARD_NOTE_CHARS},
+        "note": {"type": "string", "minLength": 1, "maxLength": MAX_VIEW_CARD_NOTE_CHARS},
+        "tone": {"type": "string", "enum": ["neutral", "accent", "subtle", "success", "warning", "danger"]},
+        "title": {"type": "string", "minLength": 1, "maxLength": MAX_VIEW_CARD_LABEL_CHARS},
+        "url": {"type": "string", "minLength": 1, "maxLength": MAX_VIEW_CARD_URL_CHARS},
+        "file_id": {"type": "string", "minLength": 1, "maxLength": 36},
+        "alt": {"type": "string", "minLength": 1, "maxLength": MAX_VIEW_CARD_NOTE_CHARS},
+        "caption": {"type": "string", "minLength": 1, "maxLength": MAX_VIEW_CARD_NOTE_CHARS},
+        "default_open": {"type": "boolean"},
+        "items": {
+            "type": "array",
+            "minItems": 2,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string"},
+                    "label": {"type": "string"},
+                    "value": {"oneOf": [{"type": "string"}, {"type": "number"}]},
+                    "body": {
+                        "type": "array",
+                        "items": child_node.clone()
+                    }
+                }
+            }
+        },
+        "body": {
+            "type": "array",
+            "minItems": 1,
+            "items": child_node
+        }
+    });
+    let body_schema = json!({
+        "type": "array",
+        "minItems": 1,
+        "description": "Ordered nodes (max 32 total, depth 4). Kinds: divider; text{text,muted?}; metric{label,value,note?,tone?:neutral|success|danger}; detail{label,value?,note?,url?,tone?}; image{file_id,alt?,caption?} (max 4; only this conversation's image file_id or `neha file put`, never an external image URL); badge{label,tone?:neutral|accent|subtle|success|warning|danger}; meter{label,value,max>0,value_text?,tone?:accent|success|danger}; row{items:[2-4 nodes, no row/tabs/divider]}; tabs{items:[2-5 {label,body}, no nested tabs]}; fold{title,body,default_open?, no nested fold/tabs}. Long lists over 5-6 entries use fold or tabs.",
+        "items": {
+            "type": "object",
+            "properties": node_properties,
+            "required": ["kind"],
+            "additionalProperties": false
+        }
+    });
+    let actions_schema = json!({
+        "type": "array",
+        "maxItems": MAX_VIEW_CARD_ACTIONS,
+        "description": "Optional footer actions: prompt{text} (single-line <=80 chars) fills the composer; copy{label,text} copies text (multiline text must appear verbatim in the Card); link{label,url} opens a safe external URL.",
+        "items": {
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "enum": ["prompt", "copy", "link"]},
+                "label": {"type": "string", "minLength": 1, "maxLength": MAX_VIEW_CARD_LABEL_CHARS},
+                "text": {"type": "string", "minLength": 1, "maxLength": MAX_VIEW_CARD_TEXT_CHARS},
+                "url": {"type": "string", "minLength": 1, "maxLength": MAX_VIEW_CARD_URL_CHARS}
+            },
+            "required": ["kind"],
+            "additionalProperties": false
+        }
+    });
     ToolSpec {
         name: PRESENT_CARD.to_owned(),
-        description: "Show a compact structured Card for key metrics, comparisons, tabs, or \
-                      collapsible details. Use plain Markdown for ordinary answers and a Page \
+        description: "Show a compact structured Card for key metrics, comparisons, tabs, images, \
+                      or collapsible details. Use plain Markdown for ordinary answers and a Page \
                       for full shareable reports. At most 2 Cards/Run, 32 nodes; `prompt` \
-                      pre-fills the composer."
+                      pre-fills the composer and `link` opens an external page."
             .to_owned(),
         parameters: json!({
             "type": "object",
@@ -47,74 +122,8 @@ pub fn present_card_spec() -> ToolSpec {
                     "minLength": 1,
                     "maxLength": MAX_VIEW_CARD_SUBTITLE_CHARS
                 },
-                "body": {
-                    "type": "array",
-                    "minItems": 1,
-                    "description": "Ordered nodes (max 32 total, depth 4). Kinds: divider; text{text,muted?}; metric{label,value,note?,tone?:neutral|success|danger}; detail{label,value,note?}; badge{label,tone?:neutral|accent|subtle|success|warning|danger}; meter{label,value,max>0,value_text?,tone?:accent|success|danger}; row{items:[2-4 nodes, no row/tabs/divider]}; tabs{items:[2-5 {label,body}, no nested tabs]}; fold{title,body,default_open?, no nested fold/tabs}.",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "kind": {
-                                "type": "string",
-                                "enum": ["row", "divider", "text", "metric", "detail", "badge", "meter", "tabs", "fold"]
-                            },
-                            "text": {"type": "string", "minLength": 1, "maxLength": MAX_VIEW_CARD_TEXT_CHARS},
-                            "muted": {"type": "boolean"},
-                            "label": {"type": "string", "minLength": 1, "maxLength": MAX_VIEW_CARD_LABEL_CHARS},
-                            "value": {"oneOf": [{"type": "string"}, {"type": "number"}]},
-                            "max": {"type": "number", "minimum": 0},
-                            "value_text": {"type": "string", "minLength": 1, "maxLength": MAX_VIEW_CARD_NOTE_CHARS},
-                            "note": {"type": "string", "minLength": 1, "maxLength": MAX_VIEW_CARD_NOTE_CHARS},
-                            "tone": {"type": "string", "enum": ["neutral", "accent", "subtle", "success", "warning", "danger"]},
-                            "title": {"type": "string", "minLength": 1, "maxLength": MAX_VIEW_CARD_LABEL_CHARS},
-                            "default_open": {"type": "boolean"},
-                            "items": {
-                                "type": "array",
-                                "minItems": 2,
-                                "items": {
-                                    "type": "object",
-                                    "properties": {
-                                        "kind": {"type": "string"},
-                                        "label": {"type": "string"},
-                                        "value": {"oneOf": [{"type": "string"}, {"type": "number"}]},
-                                        "body": {
-                                            "type": "array",
-                                            "items": {
-                                                "type": "object",
-                                                "properties": {"kind": {"type": "string"}}
-                                            }
-                                        }
-                                    }
-                                }
-                            },
-                            "body": {
-                                "type": "array",
-                                "minItems": 1,
-                                "items": {
-                                    "type": "object",
-                                    "properties": {"kind": {"type": "string"}}
-                                }
-                            }
-                        },
-                        "required": ["kind"],
-                        "additionalProperties": false
-                    }
-                },
-                "actions": {
-                    "type": "array",
-                    "maxItems": MAX_VIEW_CARD_ACTIONS,
-                    "description": "Optional footer actions: prompt{text} (single-line <=80 chars) fills the composer; copy{label,text} copies text (multiline text must appear verbatim in the Card).",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "kind": {"type": "string", "enum": ["prompt", "copy"]},
-                            "label": {"type": "string", "minLength": 1, "maxLength": MAX_VIEW_CARD_LABEL_CHARS},
-                            "text": {"type": "string", "minLength": 1, "maxLength": MAX_VIEW_CARD_TEXT_CHARS}
-                        },
-                        "required": ["kind", "text"],
-                        "additionalProperties": false
-                    }
-                }
+                "body": body_schema,
+                "actions": actions_schema
             },
             "required": ["title", "body"],
             "additionalProperties": false
@@ -123,7 +132,8 @@ pub fn present_card_spec() -> ToolSpec {
 }
 
 /// Parses and validates one `present_card` call, normalizing common model JSON
-/// quirks (`null` optionals, numeric `metric`/`detail` values, `fold.label`).
+/// quirks (`null` optionals, numeric `metric`/`detail` values, `detail.href`/
+/// `image.file` aliases, blank `detail.value`, `fold.label`).
 ///
 /// Errors intentionally never echo raw JSON keys, enum variants, or values so
 /// `RunReply.calls[].refused` cannot leak secrets from malformed calls.
@@ -139,6 +149,7 @@ pub fn parse(arguments: &str) -> Result<ViewCardInput, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use neha::record::{ViewCardAction, ViewCardNode};
 
     fn assert_no_bare_object_or_exclusive_min(schema: &Value) {
         match schema {
@@ -180,11 +191,134 @@ mod tests {
             !serialized.contains("$ref"),
             "tool schema stays free of $ref for provider portability"
         );
+        let node_properties = &spec.parameters["properties"]["body"]["items"]["properties"];
         assert!(
-            serialized.len() <= 2_700,
+            node_properties["kind"]["enum"]
+                .as_array()
+                .is_some_and(|kinds| kinds.iter().any(|kind| kind == "image")),
+            "the node kind enum includes the local image primitive"
+        );
+        assert_eq!(
+            node_properties["label"]["maxLength"],
+            json!(MAX_VIEW_CARD_DETAIL_LABEL_CHARS),
+            "the flat label limit admits 100-character detail labels"
+        );
+        for key in ["url", "file_id", "alt", "caption"] {
+            assert!(
+                node_properties.get(key).is_some(),
+                "the node schema declares {key}"
+            );
+        }
+        let action_properties = &spec.parameters["properties"]["actions"]["items"];
+        assert_eq!(action_properties["required"], json!(["kind"]));
+        assert_eq!(
+            action_properties["properties"]["kind"]["enum"],
+            json!(["prompt", "copy", "link"])
+        );
+        assert!(
+            action_properties["properties"].get("url").is_some(),
+            "link actions declare url"
+        );
+        // Raised from 2,700 to 3,200 bytes for detail.url, actions.link, and image.
+        // The schema is serialized into every tool-bearing prompt, so it stays tight.
+        assert!(
+            serialized.len() <= 3_200,
             "present_card schema must stay compact across every turn (was {} bytes)",
             serialized.len()
         );
+    }
+
+    #[test]
+    fn parse_accepts_images_and_link_actions_and_refuses_unsafe_ones() {
+        let file_id = "01890a5d-ac96-774b-bcce-b302099a8057";
+        let valid = json!({
+            "title": "Checkout",
+            "body": [
+                {"kind": "detail", "label": "L".repeat(MAX_VIEW_CARD_DETAIL_LABEL_CHARS), "href": "https://example.com/"},
+                {"kind": "image", "file": file_id, "alt": "Receipt", "caption": "Checkout page"},
+                {"kind": "fold", "title": "More", "body": [{"kind": "image", "file_id": file_id}]}
+            ],
+            "actions": [
+                {"kind": "link", "label": " Open store ", "href": "https://example.com/"},
+                {"kind": "prompt", "text": "Confirm"}
+            ]
+        });
+        let parsed = parse(&valid.to_string()).expect("image and link card parses");
+        assert!(matches!(
+            &parsed.body[0],
+            ViewCardNode::Detail { url: Some(url), .. } if url == "https://example.com/"
+        ));
+        assert!(matches!(
+            &parsed.body[1],
+            ViewCardNode::Image {
+                alt: Some(alt),
+                caption: Some(caption),
+                ..
+            } if alt == "Receipt" && caption == "Checkout page"
+        ));
+        assert!(matches!(
+            &parsed.actions[0],
+            ViewCardAction::Link { label, url }
+                if label == "Open store" && url == "https://example.com/"
+        ));
+
+        let image = |file_id: &str| json!({"kind": "image", "file_id": file_id});
+        let bad_cards = [
+            (
+                "external image URL",
+                json!({"title": "T", "body": [
+                    {"kind": "image", "file_id": file_id, "url": "https://example.com/a.png"}
+                ]}),
+            ),
+            (
+                "external image src",
+                json!({"title": "T", "body": [
+                    {"kind": "image", "file_id": file_id, "src": "https://example.com/a.png"}
+                ]}),
+            ),
+            (
+                "version 4 file id",
+                json!({"title": "T", "body": [
+                    {"kind": "image", "file_id": "01890a5d-ac96-474b-bcce-b302099a8057"}
+                ]}),
+            ),
+            (
+                "five images",
+                json!({"title": "T", "body": [
+                    image(file_id), image(file_id), image(file_id), image(file_id), image(file_id)
+                ]}),
+            ),
+            (
+                "detail label over 100",
+                json!({"title": "T", "body": [
+                    {"kind": "detail", "label": "L".repeat(MAX_VIEW_CARD_DETAIL_LABEL_CHARS + 1)}
+                ]}),
+            ),
+            (
+                "javascript link",
+                json!({"title": "T", "body": [{"kind": "divider"}], "actions": [
+                    {"kind": "link", "label": "X", "url": "javascript:alert(1)"}
+                ]}),
+            ),
+            (
+                "plain http link",
+                json!({"title": "T", "body": [{"kind": "divider"}], "actions": [
+                    {"kind": "link", "label": "X", "url": "http://example.com/"}
+                ]}),
+            ),
+            (
+                "link without url",
+                json!({"title": "T", "body": [{"kind": "divider"}], "actions": [
+                    {"kind": "link", "label": "X"}
+                ]}),
+            ),
+        ];
+        for (what, bad) in bad_cards {
+            assert!(
+                parse(&bad.to_string()).is_err(),
+                "present_card accepted {what}: {bad}"
+            );
+        }
     }
 
     #[test]
@@ -245,6 +379,20 @@ mod tests {
             format!("{{{secret}"),
         ] {
             let err = parse(&leaky).expect_err("malformed call must fail");
+            assert!(
+                !err.contains(secret),
+                "present_card refusal echoed raw input: {err}"
+            );
+        }
+        for leaky in [
+            json!({"title": "T", "body": [
+                {"kind": "detail", "label": "x", "url": format!("https://example.com/?k={secret}\u{202E}")}
+            ]}),
+            json!({"title": "T", "body": [{"kind": "divider"}], "actions": [
+                {"kind": "link", "label": "x", "url": format!("https://user:{secret}@example.com/")}
+            ]}),
+        ] {
+            let err = parse(&leaky.to_string()).expect_err("malformed call must fail");
             assert!(
                 !err.contains(secret),
                 "present_card refusal echoed raw input: {err}"

@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, createUniqueId, For, Match, Show, Switch } from "solid-js";
-import type { Card, ViewCardAction, ViewCardNode, ViewCardTab } from "@/shared/api";
+import { FileLightbox, type FileLightboxImage } from "@/entities/file";
+import type { Card, FileSummary, ViewCardAction, ViewCardNode, ViewCardTab } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { createCopyFeedback } from "@/shared/lib/interaction";
 import { sameJson } from "@/shared/lib/primitives";
@@ -9,11 +10,14 @@ import Button from "@/shared/ui/Button";
 import { CardPlaceholder } from "@/shared/ui/CardPlaceholder";
 import DetailRow from "@/shared/ui/DetailRow";
 import Disclosure from "@/shared/ui/Disclosure";
+import Icon from "@/shared/ui/Icon";
 import Markdown from "@/shared/ui/Markdown";
 import Meter from "@/shared/ui/Meter";
 import TabBar, { Tab, TabPanel } from "@/shared/ui/TabBar";
 import { viewCardReference } from "./viewCardReference";
 import "./ViewCard.css";
+
+type ViewCardImageNode = Extract<ViewCardNode, { kind: "image" }>;
 
 export interface ViewCardProps {
   card: Card;
@@ -23,11 +27,54 @@ export interface ViewCardProps {
    * Chats, or inert composers, which hides `prompt` actions while keeping `copy`.
    */
   onPrompt?: (text: string) => void;
+  /**
+   * File metadata for the card's images. Their real names, extensions included,
+   * travel to the lightbox so desktop open/save keeps an extension.
+   */
+  files?: Record<string, FileSummary>;
 }
 
 function formatMeterNumber(value: number): string {
   if (Number.isInteger(value)) return String(value);
   return String(Number(value.toFixed(2)));
+}
+
+function collectImageNodes(nodes: readonly ViewCardNode[], out: ViewCardImageNode[]): void {
+  for (const node of nodes) {
+    switch (node.kind) {
+      case "image":
+        out.push(node);
+        break;
+      case "row":
+        collectImageNodes(node.items, out);
+        break;
+      case "tabs":
+        for (const tab of node.items) collectImageNodes(tab.body, out);
+        break;
+      case "fold":
+        collectImageNodes(node.body, out);
+        break;
+      default:
+        break;
+    }
+  }
+}
+
+// The name a reader sees for a picture: the File's real name (extension
+// included), then the caption or alt the Card carries, then the quiet fallback.
+function cardImageName(
+  node: ViewCardImageNode,
+  files: Record<string, FileSummary> | undefined,
+): string {
+  return files?.[node.file_id]?.name ?? node.caption ?? node.alt ?? t("chat.card.image");
+}
+
+interface CardRenderContext {
+  images: () => readonly ViewCardImageNode[];
+  failedImages: () => ReadonlySet<string>;
+  files: () => Record<string, FileSummary> | undefined;
+  openImage: (node: ViewCardImageNode, trigger: HTMLButtonElement) => void;
+  failImage: (fileId: string) => void;
 }
 
 // One declarative presentational Card rendered directly from Neha's closed
@@ -38,46 +85,112 @@ export default function ViewCard(props: ViewCardProps) {
   const parsed = createMemo(() => viewCardReference(props.card), {
     equals: sameJson,
   });
+  const imageNodes = createMemo<ViewCardImageNode[]>(() => {
+    const view = parsed();
+    if (!view) return [];
+    const found: ViewCardImageNode[] = [];
+    collectImageNodes(view.body, found);
+    return found;
+  });
+  const imageIndexes = createMemo(() => {
+    const indexes = new Map<ViewCardImageNode, number>();
+    imageNodes().forEach((node, index) => {
+      indexes.set(node, index);
+    });
+    return indexes;
+  });
+  // One gallery for every picture on the Card, in reading order.
+  const lightboxImages = createMemo<FileLightboxImage[]>(() =>
+    imageNodes().map((node) => ({
+      id: node.file_id,
+      name: cardImageName(node, props.files),
+    })),
+  );
+  const [failedImages, setFailedImages] = createSignal<ReadonlySet<string>>(new Set());
+  const [lightbox, setLightbox] = createSignal<{
+    index: number;
+    trigger: HTMLButtonElement;
+  } | null>(null);
+
+  function openImage(node: ViewCardImageNode, trigger: HTMLButtonElement) {
+    setLightbox({ index: imageIndexes().get(node) ?? 0, trigger });
+  }
+
+  function failImage(fileId: string) {
+    setFailedImages((current) => {
+      if (current.has(fileId)) return current;
+      const next = new Set(current);
+      next.add(fileId);
+      return next;
+    });
+  }
 
   return (
-    <Show when={parsed()} fallback={<CardPlaceholder kind={props.card.kind} />}>
-      {(view) => {
-        const visibleActions = () =>
-          (view().actions ?? []).filter(
-            (action) => action.kind !== "prompt" || props.onPrompt !== undefined,
-          );
-        return (
-          <section class="view-card" data-view-card="" aria-labelledby={titleId}>
-            <header class="view-card__head">
-              <h3 class="view-card__title" id={titleId}>
-                {view().title}
-              </h3>
-              <Show when={view().subtitle}>
-                {(subtitle) => <p class="view-card__subtitle">{subtitle()}</p>}
+    <>
+      <Show when={parsed()} fallback={<CardPlaceholder kind={props.card.kind} />}>
+        {(view) => {
+          const context: CardRenderContext = {
+            images: imageNodes,
+            failedImages,
+            files: () => props.files,
+            openImage,
+            failImage,
+          };
+          const visibleActions = () =>
+            (view().actions ?? []).filter(
+              (action) => action.kind !== "prompt" || props.onPrompt !== undefined,
+            );
+          return (
+            <section class="view-card" data-view-card="" aria-labelledby={titleId}>
+              <header class="view-card__head">
+                <h3 class="view-card__title" id={titleId}>
+                  {view().title}
+                </h3>
+                <Show when={view().subtitle}>
+                  {(subtitle) => <p class="view-card__subtitle">{subtitle()}</p>}
+                </Show>
+              </header>
+
+              <div class="view-card__body">{renderNodes(view().body, view().title, context)}</div>
+
+              <Show when={visibleActions().length > 0}>
+                <footer class="view-card__actions">
+                  <For each={visibleActions()}>
+                    {(action) => <CardActionControl action={action} onPrompt={props.onPrompt} />}
+                  </For>
+                </footer>
               </Show>
-            </header>
-
-            <div class="view-card__body">{renderNodes(view().body, view().title)}</div>
-
-            <Show when={visibleActions().length > 0}>
-              <footer class="view-card__actions">
-                <For each={visibleActions()}>
-                  {(action) => <CardActionControl action={action} onPrompt={props.onPrompt} />}
-                </For>
-              </footer>
-            </Show>
-          </section>
-        );
-      }}
-    </Show>
+            </section>
+          );
+        }}
+      </Show>
+      <Show when={lightbox()} keyed>
+        {(current) => (
+          <FileLightbox
+            images={lightboxImages()}
+            index={current.index}
+            restoreFocus={() => current.trigger}
+            onClose={() => setLightbox(null)}
+          />
+        )}
+      </Show>
+    </>
   );
 }
 
-function renderNodes(nodes: readonly ViewCardNode[], cardTitle: string): JSX.Element {
-  return <For each={nodes}>{(node) => renderNode(node, cardTitle)}</For>;
+function renderNodes(
+  nodes: readonly ViewCardNode[],
+  cardTitle: string,
+  context: CardRenderContext,
+): JSX.Element {
+  return <For each={nodes}>{(node) => renderNode(node, cardTitle, context)}</For>;
 }
 
-function renderNode(node: ViewCardNode, cardTitle: string): JSX.Element {
+function renderNode(
+  node: ViewCardNode,
+  cardTitle: string,
+  context: CardRenderContext,
+): JSX.Element {
   switch (node.kind) {
     case "divider":
       return <hr class="view-card__divider" />;
@@ -88,7 +201,7 @@ function renderNode(node: ViewCardNode, cardTitle: string): JSX.Element {
           class={badgesOnly ? "view-card__row view-card__row--badges" : "view-card__row"}
           data-count={String(node.items.length)}
         >
-          {renderNodes(node.items, cardTitle)}
+          {renderNodes(node.items, cardTitle, context)}
         </div>
       );
     }
@@ -117,11 +230,9 @@ function renderNode(node: ViewCardNode, cardTitle: string): JSX.Element {
       );
     }
     case "detail":
-      return (
-        <DetailRow label={node.label} note={node.note ?? undefined} class="view-card__detail">
-          {node.value}
-        </DetailRow>
-      );
+      return <CardDetailRow node={node} />;
+    case "image":
+      return <CardImage node={node} context={context} />;
     case "badge":
       return (
         <Badge tone={node.tone ?? "neutral"} class="view-card__badge">
@@ -150,7 +261,7 @@ function renderNode(node: ViewCardNode, cardTitle: string): JSX.Element {
       );
     }
     case "tabs":
-      return <CardTabs label={cardTitle} items={node.items} />;
+      return <CardTabs label={cardTitle} items={node.items} context={context} />;
     case "fold":
       return (
         <Disclosure
@@ -158,13 +269,103 @@ function renderNode(node: ViewCardNode, cardTitle: string): JSX.Element {
           defaultOpen={node.default_open === true}
           class="view-card__fold"
         >
-          <div class="view-card__fold-body">{renderNodes(node.body, cardTitle)}</div>
+          <div class="view-card__fold-body">{renderNodes(node.body, cardTitle, context)}</div>
         </Disclosure>
       );
   }
 }
 
-function CardTabs(props: { label: string; items: readonly ViewCardTab[] }) {
+function CardDetailRow(props: { node: Extract<ViewCardNode, { kind: "detail" }> }) {
+  const node = () => props.node;
+  const link = () => node().url ?? undefined;
+  const classes = () =>
+    [
+      "view-card__detail",
+      link() ? "view-card__detail--link" : "",
+      node().value === undefined ? "view-card__detail--novalue" : "",
+      node().value !== undefined && node().tone ? `view-card__detail--${node().tone}` : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+  const content = () => {
+    const detail = node();
+    if (detail.value === undefined && detail.url === undefined) return undefined;
+    return (
+      <>
+        <Show when={detail.value}>
+          {(value) => <span class="view-card__detail-text">{value()}</span>}
+        </Show>
+        <Show when={detail.url}>
+          <Icon name="arrow-up-right" size="sm" class="view-card__detail-arrow" />
+        </Show>
+      </>
+    );
+  };
+  return (
+    <DetailRow
+      label={node().label}
+      note={node().note ?? undefined}
+      href={link()}
+      target={link() ? "_blank" : undefined}
+      rel={link() ? "noopener noreferrer" : undefined}
+      title={link()}
+      class={classes()}
+    >
+      {content()}
+    </DetailRow>
+  );
+}
+
+function CardImage(props: { node: ViewCardImageNode; context: CardRenderContext }) {
+  const name = () => cardImageName(props.node, props.context.files());
+  const failed = () => props.context.failedImages().has(props.node.file_id);
+  const total = () => props.context.images().length;
+  const label = () => {
+    const position = props.context.images().indexOf(props.node);
+    const index = position >= 0 ? position + 1 : 1;
+    return total() > 1
+      ? t("chat.file.viewIndexed", { index, count: total(), name: name() })
+      : t("chat.file.view", { name: name() });
+  };
+  return (
+    <figure class="view-card__image-frame">
+      <Show
+        when={!failed()}
+        fallback={
+          <div class="view-card__image-unavailable">
+            <Icon name="image" size="sm" />
+            <span>{t("chat.card.imageUnavailable")}</span>
+          </div>
+        }
+      >
+        <button
+          type="button"
+          class="view-card__image-btn"
+          aria-label={label()}
+          onClick={(event) => props.context.openImage(props.node, event.currentTarget)}
+        >
+          <img
+            class="view-card__image"
+            src={`/api/files/${encodeURIComponent(props.node.file_id)}?inline=1`}
+            alt={props.node.alt ?? ""}
+            loading="lazy"
+            decoding="async"
+            onError={() => props.context.failImage(props.node.file_id)}
+          />
+        </button>
+      </Show>
+      <Show when={props.node.caption}>
+        {(caption) => <figcaption class="view-card__image-caption">{caption()}</figcaption>}
+      </Show>
+    </figure>
+  );
+}
+
+function CardTabs(props: {
+  label: string;
+  items: readonly ViewCardTab[];
+  context: CardRenderContext;
+}) {
   const [selected, setSelected] = createSignal(0);
   const groupId = createUniqueId();
   const activeIndex = () => Math.min(selected(), Math.max(0, props.items.length - 1));
@@ -193,7 +394,7 @@ function CardTabs(props: { label: string; items: readonly ViewCardTab[] }) {
             labelledBy={`${groupId}-tab-${index()}`}
             hidden={activeIndex() !== index()}
           >
-            {renderNodes(tab.body, props.label)}
+            {renderNodes(tab.body, props.label, props.context)}
           </TabPanel>
         )}
       </For>
@@ -211,7 +412,7 @@ function CardActionControl(props: { action: ViewCardAction; onPrompt?: (text: st
           <Button
             variant="quiet"
             size="sm"
-            iconEnd="arrow-up-right"
+            icon="message"
             onClick={() => props.onPrompt?.(prompt().text)}
           >
             {prompt().text}
@@ -251,6 +452,21 @@ function CardActionControl(props: { action: ViewCardAction; onPrompt?: (text: st
             </>
           );
         }}
+      </Match>
+      <Match when={props.action.kind === "link" ? props.action : null}>
+        {(link) => (
+          <Button
+            variant="quiet"
+            size="sm"
+            iconEnd="arrow-up-right"
+            href={link().url}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={link().url}
+          >
+            {link().label}
+          </Button>
+        )}
       </Match>
     </Switch>
   );

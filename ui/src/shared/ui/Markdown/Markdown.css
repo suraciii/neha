@@ -13,6 +13,33 @@
     margin-top: 14px;
   }
 
+  /* A prose link is a quiet ink underline. Web links carry a small globe before
+     the words and reveal the destination on hover; the link stays plain inline
+     (never inline-flex) so long CJK links wrap inside the paragraph. */
+  .md-link {
+    color: var(--ink);
+    text-decoration: underline;
+    text-decoration-color: var(--line-strong);
+    text-underline-offset: 2px;
+    border-radius: 4px;
+  }
+
+  .md-link:hover {
+    background: var(--ink-hover-soft);
+    text-decoration-color: var(--ink);
+  }
+
+  /* More specific than Icon.css's `.icon` size in the same layer, so the globe
+     follows the prose size instead of the 16px control glyph. */
+  .icon.md-link__icon {
+    display: inline-block;
+    width: 0.9em;
+    height: 0.9em;
+    margin-inline-end: 0.25em;
+    vertical-align: -0.12em;
+    color: var(--ink-3);
+  }
+
   .md-heading {
     margin: 16px 0 6px;
     font-weight: 600;
