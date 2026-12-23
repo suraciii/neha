@@ -200,4 +200,65 @@ describe("SegmentedControl", () => {
     expect(buttons.map((button) => button.getAttribute("tabindex"))).toEqual(["-1", "-1"]);
     expect(buttons.map((button) => button.getAttribute("aria-pressed"))).toEqual(["true", "false"]);
   });
+
+  it("clears the current choice through onClear and keeps onChange for the others", () => {
+    const onChange = vi.fn();
+    const onClear = vi.fn();
+    const [value, setValue] = createSignal<"yes" | "no" | "">("yes");
+    const view = render(() => (
+      <SegmentedControl<"yes" | "no" | "">
+        items={[
+          { value: "yes", label: "Yes" },
+          { value: "no", label: "No" },
+        ]}
+        value={value()}
+        label="Notify"
+        onChange={(next) => {
+          onChange(next);
+          setValue(next);
+        }}
+        onClear={() => {
+          onClear();
+          setValue("");
+        }}
+      />
+    ));
+    const buttons = Array.from(
+      view.container.querySelectorAll<HTMLButtonElement>(".segmented__item"),
+    );
+    const no = buttons[1] as HTMLButtonElement;
+
+    flush(() => fireEvent.click(no));
+    expect(onChange).toHaveBeenLastCalledWith("no");
+    expect(onClear).not.toHaveBeenCalled();
+    expect(buttons.map((button) => button.getAttribute("aria-pressed"))).toEqual(["false", "true"]);
+
+    // Clicking the chosen item clears it; no item is pressed, and the group
+    // keeps one Tab stop on the first usable item.
+    flush(() => fireEvent.click(no));
+    expect(onClear).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(buttons.map((button) => button.getAttribute("aria-pressed"))).toEqual([
+      "false",
+      "false",
+    ]);
+    expect(buttons.map((button) => button.getAttribute("tabindex"))).toEqual(["0", "-1"]);
+
+    // Choosing again from the cleared state still reports the new value.
+    flush(() => fireEvent.click(buttons[0] as HTMLButtonElement));
+    expect(onChange).toHaveBeenLastCalledWith("yes");
+    expect(buttons.map((button) => button.getAttribute("aria-pressed"))).toEqual(["true", "false"]);
+  });
+
+  it("re-chooses the selected item when no onClear is given", () => {
+    const onChange = vi.fn();
+    const view = render(() => (
+      <SegmentedControl items={ITEMS} value="threads" label="Group view" onChange={onChange} />
+    ));
+    const buttons = Array.from(
+      view.container.querySelectorAll<HTMLButtonElement>(".segmented__item"),
+    );
+    flush(() => fireEvent.click(buttons[1] as HTMLButtonElement));
+    expect(onChange).toHaveBeenCalledWith("threads");
+  });
 });

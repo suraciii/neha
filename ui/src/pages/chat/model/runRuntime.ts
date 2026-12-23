@@ -24,7 +24,12 @@ import { isAudienceApproval, mergeApprovals, mergeGroupApprovals } from "@/share
 import { webActionSources, webActivitiesOf } from "@/shared/lib/tools";
 import { hasUsage } from "@/shared/lib/usage";
 import { liveActionResultHint, liveActionSummary } from "./actionIntent";
-import { mergeRefreshedMessages, previewOf, unpackMessagePage } from "./messages";
+import {
+  mergeRefreshedMessages,
+  previewableMessage,
+  previewOf,
+  unpackMessagePage,
+} from "./messages";
 import type { LiveRetention } from "./retention";
 import type { RunRegistry } from "./runRegistry";
 import type { RunOutcome, RunStep } from "./runs";
@@ -982,7 +987,10 @@ export function createRunRuntime(deps: RunDeps) {
         });
       }
       mergeFiles(deps.setChatState, files);
-      const last = shown.at(-1);
+      // A `skill_save` Card never names a Chat's preview, exactly as the
+      // record's cold read skips it: the refresh names the last Message before
+      // it, and a Chat that holds only such Cards has no preview.
+      const last = previewableMessage(shown);
       if (last) {
         // A Group refresh reads `roots_only: true`, so never let an older root
         // message overwrite a newer Thread-reply preview already on the roster.
@@ -994,6 +1002,12 @@ export function createRunRuntime(deps: RunDeps) {
           existing.at !== undefined &&
           compareTimestamps(existing.at, last.at) > 0;
         if (!staleGroupRoot) setPreview(deps.setChatState, chat.id, previewOf(last));
+      } else if (shown.length > 0 && !isGroup(chat) && !hasMore) {
+        // The whole Chat is `skill_save` Cards, which the record never
+        // previews: drop any preview an earlier state left on the roster. A
+        // page with older history cannot prove that, and a Group's roots-only
+        // page leaves the preview to a Thread reply the record may name.
+        setPreview(deps.setChatState, chat.id, null);
       }
       await reconcileRun(chat, shown, generation);
     } catch (reason) {

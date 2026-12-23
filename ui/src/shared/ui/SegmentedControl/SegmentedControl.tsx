@@ -5,7 +5,9 @@ import "./SegmentedControl.css";
 // A compact switch between a small fixed set of views or options: a 32px sunken
 // track (40px on a phone) whose items share equal width. The chosen item carries
 // the roving tab stop; the arrow keys, Home, and End move focus and selection
-// together. Anything above four choices belongs in a different control.
+// together. A caller may offer a deselect path through `onClear`; without it the
+// control always keeps one choice. Anything above four choices belongs in a
+// different control.
 export interface SegmentedItem<T extends string> {
   value: T;
   label: string;
@@ -22,6 +24,11 @@ export default function SegmentedControl<T extends string>(props: {
   class?: string;
   disabled?: boolean;
   onChange: (value: T) => void;
+  // Clicking the item that already holds the value clears the choice instead
+  // of re-choosing it. The control still renders the value it is given: a
+  // cleared value matches no item and leaves the group's one Tab stop on the
+  // first usable item.
+  onClear?: () => void;
 }) {
   let group: HTMLFieldSetElement | undefined;
 
@@ -111,7 +118,10 @@ export default function SegmentedControl<T extends string>(props: {
                   disabled={props.disabled || current().disabled}
                   aria-pressed={props.value === value ? "true" : "false"}
                   tabindex={tabStop() === value ? 0 : -1}
-                  onClick={() => props.onChange(value)}
+                  onClick={() => {
+                    if (props.value === value && props.onClear) props.onClear();
+                    else props.onChange(value);
+                  }}
                 >
                   <Show when={current().icon}>{(icon) => <Icon name={icon()} size="sm" />}</Show>
                   {current().label}

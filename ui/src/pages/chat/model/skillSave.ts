@@ -377,16 +377,24 @@ export function skillSaveSavedLine(
     : t("chat.skillSave.saved", { title: reference.title });
 }
 
-// A terminal Card's one quiet word: undone, cancelled, or replaced. A saved
-// Card has its own line; pending has its confirmation.
-export function skillSaveTerminalLine(state: SkillSaveCardState): string | null {
+// A terminal Card's one quiet line: undone, cancelled, or replaced, naming
+// the flow when its title is known. A saved Card has its own line; pending
+// has its confirmation.
+export function skillSaveTerminalLine(state: SkillSaveCardState, title?: string): string | null {
+  const cleanTitle = title?.trim() ?? "";
   switch (state) {
     case "undone":
-      return t("chat.skillSave.undone");
+      return cleanTitle === ""
+        ? t("chat.skillSave.undone")
+        : t("chat.skillSave.undoneWithTitle", { title: cleanTitle });
     case "dismissed":
-      return t("chat.skillSave.dismissed");
+      return cleanTitle === ""
+        ? t("chat.skillSave.dismissed")
+        : t("chat.skillSave.dismissedWithTitle", { title: cleanTitle });
     case "replaced":
-      return t("chat.skillSave.replaced");
+      return cleanTitle === ""
+        ? t("chat.skillSave.replaced")
+        : t("chat.skillSave.replacedWithTitle", { title: cleanTitle });
     default:
       return null;
   }

@@ -104,16 +104,20 @@ export default function QuestionCard(props: QuestionCardProps) {
   // own falls back to the Question's recorded input; with neither, the head
   // renders no empty heading.
   const heading = () => props.text.trim() || input().text.trim();
-  // Choices are the fast path; a Question with no choices has no other way to
-  // answer, so its field stays in view. A short form keeps its note in view
-  // below its fields.
-  const showText = () => !isForm() && (!hasOptions() || draftOpen() || props.embedded === true);
-  // A field with words never folds away: Send must not carry text the Card
-  // stops showing. The control can fold the empty field the User just opened.
-  const showToggle = () => !isForm() && !props.embedded && hasOptions() && text().trim() === "";
+  // Choices and short forms start with their note folded; a Question with no
+  // choices has no other way to answer, so its field stays in view, and a dock
+  // keeps the note below its fields. A field with words never folds away: Send
+  // must not carry text the Card stops showing.
+  const showText = () =>
+    props.embedded === true || draftOpen() || text().trim() !== "" || (!isForm() && !hasOptions());
+  // The control can fold the empty field the User just opened. A short form
+  // always has a note field to open; a choice Question does; an open Question
+  // with no choices keeps its field in view.
+  const showToggle = () => !props.embedded && text().trim() === "" && (isForm() || hasOptions());
   const hasChoice = () => (mode() === "multi" ? picked().length > 0 : option() !== null);
   const toggleLabel = () => {
     if (draftOpen()) return t("chat.question.collapse");
+    if (isForm()) return t("chat.question.addNote");
     return hasChoice() ? t("chat.question.addNote") : t("chat.question.writeAnswer");
   };
   const toggleDraft = () => {
@@ -337,6 +341,7 @@ export default function QuestionCard(props: QuestionCardProps) {
               value={value()}
               label={field.label}
               disabled={props.pending}
+              onClear={() => updateAnswer(field.id, null)}
               onChange={(next) => {
                 if (next === "yes" || next === "no") setBoolean(field.id, next === "yes");
               }}
@@ -508,7 +513,7 @@ export default function QuestionCard(props: QuestionCardProps) {
               </fieldset>
             </Show>
           </Show>
-          <Show when={isForm()}>
+          <Show when={isForm() && showText()}>
             <Field label={t("chat.question.note")}>
               <Textarea
                 ref={(element) => {
@@ -523,7 +528,7 @@ export default function QuestionCard(props: QuestionCardProps) {
               />
             </Field>
           </Show>
-          <Show when={showText()}>
+          <Show when={!isForm() && showText()}>
             <label class="field">
               <span class="field__label">{t("chat.question.answer")}</span>
               <textarea

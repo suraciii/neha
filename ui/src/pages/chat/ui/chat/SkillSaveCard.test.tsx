@@ -149,13 +149,18 @@ describe("SkillSaveCard", () => {
     fireEvent.click(view.getByRole("button", { name: "View" }));
     expect(command).toHaveBeenCalledWith("skill_detail", { skill: "skill-1" });
     await waitFor(() => {
-      expect(text(view.container)).toContain("1. Collect the docs.");
+      expect(text(view.container)).toContain("Collect the docs.");
       expect(text(view.container)).toContain("echo collect");
     });
     expect(view.container.querySelector(".skill-save-card__description")?.textContent).toBe(
       "Write the weekly status report from the named docs.",
     );
-    expect(view.container.querySelector(".skill-save-card__body")?.tagName).toBe("PRE");
+    // The instruction body is ordinary prose rendered through Markdown, not a
+    // monospace code block; the script source below keeps its PRE.
+    const body = view.container.querySelector(".skill-save-card__body");
+    expect(body?.tagName).toBe("DIV");
+    expect(body?.querySelector(".md-list")).toBeTruthy();
+    expect(body?.querySelector("pre")).toBeNull();
     expect(view.container.querySelector(".skill-save-card__script-name")?.textContent).toBe(
       "collect.sh",
     );
@@ -208,7 +213,7 @@ describe("SkillSaveCard", () => {
     );
     expect(view.container.querySelector("[data-skill-save-error]")).toBeTruthy();
     fireEvent.click(view.getByRole("button", { name: "Try again" }));
-    await waitFor(() => expect(text(view.container)).toContain("1. Collect the docs."));
+    await waitFor(() => expect(text(view.container)).toContain("Collect the docs."));
     expect(attempts).toBe(2);
   });
 
@@ -231,7 +236,7 @@ describe("SkillSaveCard", () => {
           ?.getAttribute("data-skill-save-card"),
       ).toBe("undone");
     });
-    expect(text(view.container)).toContain("Undone");
+    expect(text(view.container)).toContain("Undone: Weekly report");
     expect(buttons(view.container)).toEqual([]);
   });
 
@@ -275,20 +280,23 @@ describe("SkillSaveCard", () => {
     ).toBe("saved");
   });
 
-  it("draws terminal Cards quiet with no buttons", () => {
-    for (const [state, copy] of [
-      ["undone", "Undone"],
-      ["dismissed", "Cancelled"],
-      ["replaced", "Replaced by a newer draft"],
+  it("draws terminal Cards quiet with the flow title and falls back to the short line", () => {
+    for (const [state, title, copy] of [
+      ["undone", "Weekly report", "Undone: Weekly report"],
+      ["dismissed", "Weekly report", "Cancelled: Weekly report"],
+      ["replaced", "Weekly report", "Replaced: Weekly report"],
+      ["undone", "", "Undone"],
+      ["dismissed", "", "Cancelled"],
+      ["replaced", "", "Replaced by a newer draft"],
     ] as const) {
       const { command, commands } = silentCommands();
-      const ref = reference({ state, reasons: [] });
+      const ref = reference({ state, reasons: [], title });
       const view = render(() => (
         <SkillSaveCard card={cardOf()} view={viewOf(ref)} commands={commands} />
       ));
       const article = view.container.querySelector<HTMLElement>("[data-skill-save-card]");
       expect(article?.getAttribute("data-skill-save-card"), state).toBe(state);
-      expect(article?.textContent, state).toContain(copy);
+      expect(article?.textContent, `${state}:${title}`).toContain(copy);
       expect(buttons(view.container), state).toEqual([]);
       expect(command, state).not.toHaveBeenCalled();
       view.unmount();
@@ -442,7 +450,7 @@ describe("SkillSaveCard", () => {
       ).toBe("dismissed");
     });
     expect(command).toHaveBeenCalledWith("skill_draft_dismiss", { draft: DRAFT });
-    expect(text(view.container)).toContain("Cancelled");
+    expect(text(view.container)).toContain("Cancelled: Weekly report");
     expect(buttons(view.container)).toEqual([]);
   });
 
@@ -562,13 +570,14 @@ describe("SkillSaveCard", () => {
     fireEvent.click(view.container.querySelector("summary") as HTMLElement);
     expect(command).toHaveBeenCalledWith("skill_draft_show", { draft: DRAFT });
     await waitFor(() => {
-      expect(text(view.container)).toContain("1. Collect the docs.");
+      expect(text(view.container)).toContain("Collect the docs.");
       expect(text(view.container)).toContain("echo collect");
     });
     expect(view.container.querySelector("details")?.open).toBe(true);
     // The description is edited in the card above the fold, so the full
     // content does not repeat it.
     expect(view.container.querySelector(".skill-save-card__description")).toBeNull();
+    expect(view.container.querySelector(".skill-save-card__body")?.tagName).toBe("DIV");
     expect(view.container.querySelector(".skill-save-card__script-source")?.tagName).toBe("PRE");
   });
 
@@ -610,7 +619,7 @@ describe("SkillSaveCard", () => {
           ?.getAttribute("data-skill-save-card"),
       ).toBe("replaced");
     });
-    expect(text(rendered.container)).toContain("Replaced by a newer draft");
+    expect(text(rendered.container)).toContain("Replaced: Weekly report");
     expect(buttons(rendered.container)).toEqual([]);
     expect(rendered.container.querySelector("form, input, textarea, summary")).toBeNull();
   });

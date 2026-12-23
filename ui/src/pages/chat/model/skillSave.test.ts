@@ -333,11 +333,16 @@ describe("Skill save copy helpers", () => {
     expect(skillSaveSavedLine(copyReference({ updated: true }))).toBe(
       "Updated Skill: Weekly report",
     );
+    expect(skillSaveTerminalLine("pending")).toBeNull();
+    expect(skillSaveTerminalLine("saved")).toBeNull();
     expect(skillSaveTerminalLine("undone")).toBe("Undone");
     expect(skillSaveTerminalLine("dismissed")).toBe("Cancelled");
     expect(skillSaveTerminalLine("replaced")).toBe("Replaced by a newer draft");
-    expect(skillSaveTerminalLine("pending")).toBeNull();
-    expect(skillSaveTerminalLine("saved")).toBeNull();
+    expect(skillSaveTerminalLine("undone", "Weekly report")).toBe("Undone: Weekly report");
+    expect(skillSaveTerminalLine("dismissed", "Weekly report")).toBe("Cancelled: Weekly report");
+    expect(skillSaveTerminalLine("replaced", "Weekly report")).toBe("Replaced: Weekly report");
+    expect(skillSaveTerminalLine("undone", "  Weekly report  ")).toBe("Undone: Weekly report");
+    expect(skillSaveTerminalLine("undone", "   ")).toBe("Undone");
 
     flush(() => setLocale("zh-CN"));
     expect(skillSaveCardHeading(copyReference())).toBe("记住这套流程");
@@ -347,6 +352,10 @@ describe("Skill save copy helpers", () => {
     expect(skillSaveTerminalLine("undone")).toBe("已撤销");
     expect(skillSaveTerminalLine("dismissed")).toBe("已取消");
     expect(skillSaveTerminalLine("replaced")).toBe("被新草稿替换");
+    expect(skillSaveTerminalLine("undone", "Weekly report")).toBe("已撤销：Weekly report");
+    expect(skillSaveTerminalLine("dismissed", "Weekly report")).toBe("已取消：Weekly report");
+    expect(skillSaveTerminalLine("replaced", "Weekly report")).toBe("已替换：Weekly report");
+    expect(skillSaveTerminalLine("replaced", "  ")).toBe("被新草稿替换");
   });
 
   it("states the script reminder and outside-content hint only when they apply", () => {

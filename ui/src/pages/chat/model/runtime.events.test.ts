@@ -377,6 +377,132 @@ describe("the runtime's Board event split", () => {
   });
 });
 
+describe("the runtime's roster preview refresh", () => {
+  const chat = {
+    id: "h1",
+    owner: "u1",
+    bot: "b1",
+    status: "idle",
+    active_run: null,
+    plan: null,
+  } as unknown as Chat;
+  const group: Group = {
+    id: "g1",
+    owner: "u1",
+    name: "Project",
+    created: "2026-01-01T00:00:00.000Z",
+    members: [],
+    status: "idle",
+    active_runs: [],
+  };
+
+  function message(
+    id: string,
+    seq: string,
+    text: string,
+    card?: Message["card"],
+    chatId = "h1",
+  ): Message {
+    return {
+      id,
+      chat: chatId,
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      text,
+      at: `2026-01-01T00:00:0${seq}.000Z`,
+      seq,
+      run: null,
+      file: null,
+      ...(card ? { card } : {}),
+    } as Message;
+  }
+
+  it("keeps the previous Message's preview when a refresh ends on a skill_save Card", async () => {
+    const fixture = runtime({
+      state: { chats: [chat], activeChat: chat },
+      messages: [message("m1", "1", "hello"), message("m2", "2", "", { kind: "skill_save" })],
+    });
+    await fixture.value.refreshConversation();
+    flush();
+
+    expect(fixture.chatState.previews.h1).toEqual({
+      text: "hello",
+      file: false,
+      card: false,
+      at: "2026-01-01T00:00:01.000Z",
+    });
+  });
+
+  it("still marks an ordinary app Card's preview as an app", async () => {
+    const fixture = runtime({
+      state: { chats: [chat], activeChat: chat },
+      messages: [message("m1", "1", "", { kind: "app" })],
+    });
+    await fixture.value.refreshConversation();
+    flush();
+
+    expect(fixture.chatState.previews.h1).toMatchObject({
+      text: "",
+      file: false,
+      card: true,
+    });
+  });
+
+  it("clears a stale preview when the Chat holds only skill_save Cards", async () => {
+    const fixture = runtime({
+      state: {
+        chats: [chat],
+        activeChat: chat,
+        previews: { h1: { text: "Sent an app", file: false, card: true } },
+      },
+      messages: [message("m1", "1", "", { kind: "skill_save" })],
+    });
+    await fixture.value.refreshConversation();
+    flush();
+
+    expect(fixture.chatState.previews.h1).toBeNull();
+  });
+
+  it("skips a skill_save root when a Group refresh picks its preview", async () => {
+    const fixture = runtime({
+      state: { groups: [group], activeGroup: group },
+      messages: [
+        message("m1", "1", "hello", undefined, "g1"),
+        message("m2", "2", "", { kind: "skill_save" }, "g1"),
+      ],
+    });
+    await fixture.value.refreshConversation();
+    flush();
+
+    expect(fixture.chatState.previews.g1).toEqual({
+      text: "hello",
+      file: false,
+      card: false,
+      at: "2026-01-01T00:00:01.000Z",
+    });
+  });
+
+  it("keeps a newer Group Thread reply preview over a skill_save root", async () => {
+    const fixture = runtime({
+      state: {
+        groups: [group],
+        activeGroup: group,
+        previews: {
+          g1: { text: "thread reply", file: false, at: "2026-01-01T00:00:05.000Z" },
+        },
+      },
+      messages: [message("m1", "1", "", { kind: "skill_save" }, "g1")],
+    });
+    await fixture.value.refreshConversation();
+    flush();
+
+    expect(fixture.chatState.previews.g1).toMatchObject({
+      text: "thread reply",
+      at: "2026-01-01T00:00:05.000Z",
+    });
+  });
+});
+
 describe("the runtime's live Question Card", () => {
   it("keeps multi and fields from a Message Card before the request lands", () => {
     const { record, chatState } = runtime();

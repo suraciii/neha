@@ -1,9 +1,10 @@
 // What a Chat's Message read gives the view: the projection the roster
 // shows, and the row identity a refresh must keep.
 
-import type { Handoff, Message, Preview } from "@/shared/api";
+import type { Card, Handoff, Message, Preview } from "@/shared/api";
 import { messageFiles, viewCardSummary } from "@/shared/lib/chat";
 import { compareSeq, sameJson } from "@/shared/lib/primitives";
+import { SKILL_SAVE_CARD_KIND } from "./skillSave";
 
 export { unpackMessagePage } from "@/shared/api";
 export { messageFiles } from "@/shared/lib/chat";
@@ -115,7 +116,8 @@ export function prependEarlierMessages(previous: Message[], earlier: Message[]):
   return optimistic.length === 0 ? merged : [...merged, ...optimistic];
 }
 
-// What the roster shows for a Chat's last Message.
+// What the roster shows for one Message: a Chat's preview names the Message
+// `previewableMessage` picks, while the composer previews its optimistic one.
 export function previewOf(message: Message): Preview {
   const text = message.text.trim() === "" ? viewCardSummary(message.card) : message.text;
   return {
@@ -124,4 +126,21 @@ export function previewOf(message: Message): Preview {
     card: message.card != null,
     at: message.at,
   };
+}
+
+// A `skill_save` Card records a Skill's save state, not a Message's content.
+// The record skips it when it builds a Chat's preview, so the live stream and
+// a refresh skip it too and keep the last real Message on the roster.
+export function previewableCard(card: Card | null | undefined): boolean {
+  return card?.kind !== SKILL_SAVE_CARD_KIND;
+}
+
+// The Message whose preview a Chat shows: the last one the roster may name, or
+// null when every Message in the list is a `skill_save` Card.
+export function previewableMessage(messages: readonly Message[]): Message | null {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message !== undefined && previewableCard(message.card)) return message;
+  }
+  return null;
 }
