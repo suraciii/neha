@@ -60,10 +60,11 @@ export default function ProviderDirectoryStep(props: { model: ProviderConnectMod
       openRow(0);
       return;
     }
-    if (event.key === "Enter" && m.vendorQuery().trim() !== "" && choices().length === 1) {
-      event.preventDefault();
-      choices()[0]?.click();
-    }
+    if (event.key !== "Enter") return;
+    // Never let a search submit the surrounding connection form.
+    event.preventDefault();
+    const results = choices();
+    if (m.vendorQuery().trim() && results.length === 1) results[0]?.click();
   }
 
   function withinRows(event: KeyboardEvent) {

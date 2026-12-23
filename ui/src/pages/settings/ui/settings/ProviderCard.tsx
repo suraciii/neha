@@ -201,24 +201,8 @@ export default function ProviderCard(props: {
   // A second press belongs to this switch, never to another Model: a row the
   // Enabled filter would hide stays with its own undo until the reader picks
   // another view.
-  function flip(model: Model, next: boolean) {
-    if (!onlyEnabledView()) return;
-    setRetained((kept) => {
-      const updated = new Set(kept);
-      if (next) updated.delete(model.id);
-      else updated.add(model.id);
-      return updated;
-    });
-  }
-
-  async function restore(model: Model) {
-    if (props.busy || saving()) return;
-    setRetained((kept) => {
-      const updated = new Set(kept);
-      updated.delete(model.id);
-      return updated;
-    });
-    await props.onSet(model.id, { enabled: true });
+  function retain(model: Model) {
+    if (onlyEnabledView()) setRetained((kept) => new Set(kept).add(model.id));
   }
 
   function showNote(text: string | null) {
@@ -330,8 +314,7 @@ export default function ProviderCard(props: {
     }
   }
 
-  // Folding is the whole header's job. A filter belongs to this visit, so
-  // collapsing returns the card to its plain list.
+  // Folding ends the undo window without changing the search or filter.
   function fold() {
     clearRetained();
     props.onToggle(!props.open);
@@ -709,8 +692,7 @@ export default function ProviderCard(props: {
                                 onSet={props.onSet}
                                 onReset={props.onReset}
                                 onConfigure={props.onConfigure}
-                                onFlip={flip}
-                                onRestore={() => void restore(model())}
+                                onDisable={retain}
                               />
                             )}
                           </Show>

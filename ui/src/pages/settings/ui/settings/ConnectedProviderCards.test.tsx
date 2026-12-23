@@ -181,10 +181,15 @@ describe("ConnectedProviderCards", () => {
     ];
     // The caller answers a write by reading the list again, so the row keeps
     // the Model the Space now holds rather than the one it showed before.
+    let finishUndo = () => {};
+    const restoring = new Promise<void>((resolve) => {
+      finishUndo = resolve;
+    });
     const { view, onSet, setModels } = renderCards({
       models,
       open: ["p-openai"],
       onSet: async (id, overrides) => {
+        if (overrides.enabled) await restoring;
         setModels((current) =>
           current.map((entry) => (entry.id === id ? { ...entry, overrides } : entry)),
         );
@@ -202,8 +207,15 @@ describe("ConnectedProviderCards", () => {
     // The row stays where it was, states what happened, and offers one undo.
     expect(view.container.textContent).toContain("Spare");
     expect(spare.textContent).toContain("Disabled");
-    flush(() => fireEvent.click(within(spare).getByRole("button", { name: /Undo/u })));
-    await waitFor(() => expect(onSet).toHaveBeenLastCalledWith("m2", { enabled: true }));
+    const undo = within(spare).getByRole<HTMLButtonElement>("button", { name: /Undo/u });
+    await waitFor(() => expect(undo.disabled).toBe(false));
+    undo.focus();
+    flush(() => fireEvent.click(undo));
+    expect(onSet).toHaveBeenLastCalledWith("m2", { enabled: true });
+    expect(rowNamed(view, "Spare")).toBe(spare);
+    finishUndo();
+    await waitFor(() => expect(document.activeElement).toBe(within(spare).getByRole("switch")));
+    expect(spare.textContent).not.toContain("Disabled");
   });
 
   it("leaves the default Model its mark instead of a switch", () => {

@@ -1463,14 +1463,15 @@ describe("ProviderConnectForm in Settings", () => {
     expect(view.container.querySelector('input[name="api_key"]')).not.toBeNull();
   });
 
-  it("never submits a form from a query that matched no vendor", () => {
+  it("prevents implicit form submission unless the reader chooses a Provider", () => {
     const view = form({ vendors: brandDirectory, connectedProviders: [] });
-    input(view.container, "vendor_search", "没有这个提供商");
-    flush(() =>
-      fireEvent.keyDown(view.getByRole("searchbox", { name: "Search Providers" }), {
-        key: "Enter",
-      }),
-    );
+    const field = view.getByRole("searchbox", { name: "Search Providers" });
+    for (const term of ["", "a", "没有这个提供商"]) {
+      input(view.container, "vendor_search", term);
+      const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+      flush(() => fireEvent(field, enter));
+      expect(enter.defaultPrevented).toBe(true);
+    }
     expect(view.container.querySelector(".provider-directory")).not.toBeNull();
     expect(view.onConnect).not.toHaveBeenCalled();
   });

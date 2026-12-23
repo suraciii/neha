@@ -47,17 +47,24 @@ export default function ModelRow(props: {
   onReset: (model: string, fields: ModelOverrideField[]) => Promise<boolean>;
   // Opens the Model's configuration page in place of the Models pane.
   onConfigure?: (model: Model) => void;
-  // Reports the reader's choice before the write settles, so the list can keep
-  // the row it is about to hide.
-  onFlip?: (model: Model, next: boolean) => void;
-  // Puts a just-disabled row back to enabled.
-  onRestore?: () => void;
+  // Keep the row mounted through both the write and a possible undo.
+  onDisable?: (model: Model) => void;
 }) {
   // The switch answers the press at once. A failed write puts the record's
   // value back; a successful one clears the local value when the refreshed
   // Model arrives.
   const [toggling, setToggling] = createSignal<boolean | null>(null);
   const [savingState, setSavingState] = createSignal(false);
+  let toggle: HTMLInputElement | undefined;
+  let restoreFocus = false;
+  createEffect(
+    () => !savingState() && !props.busy,
+    (ready) => {
+      if (!ready || !restoreFocus) return;
+      restoreFocus = false;
+      if (document.activeElement === document.body) toggle?.focus({ preventScroll: true });
+    },
+  );
   const model = () => props.model;
   const name = () => modelLabel(model());
   const role = () => modelRole(model());
@@ -80,8 +87,10 @@ export default function ModelRow(props: {
   // belongs to chat rows alone.
   const showsHint = () => chat() && metadataUnavailable(model(), props.vendor);
 
-  async function flip(next: boolean) {
-    props.onFlip?.(model(), next);
+  async function flip(next: boolean, source: HTMLElement | undefined = toggle) {
+    if (savingState() || props.busy || props.providerEnabled === false) return;
+    restoreFocus = document.activeElement === source;
+    if (!next) props.onDisable?.(model());
     setToggling(next);
     setSavingState(true);
     try {
@@ -113,7 +122,7 @@ export default function ModelRow(props: {
           <Show when={deprecated(model())}>
             <Badge tone="warning">{t("model.deprecated")}</Badge>
           </Show>
-          <Show when={props.retained === true && !enabled()}>
+          <Show when={props.retained && !enabled()}>
             <small class="model-row__state" role="status">
               {t("settings.models.disable.state")}
             </small>
@@ -155,14 +164,14 @@ export default function ModelRow(props: {
         </div>
       </div>
       <div class="model-row__actions">
-        <Show when={props.retained === true && !enabled()}>
+        <Show when={props.retained && !enabled() && props.admin && props.configurable !== false}>
           <Button
             class="model-row__undo"
             variant="link"
             size="sm"
             ariaLabel={t("settings.models.disable.undoNamed", { name: name() })}
-            disabled={props.busy}
-            onClick={() => props.onRestore?.()}
+            disabled={props.busy || savingState() || props.providerEnabled === false}
+            onClick={(event) => void flip(true, event.currentTarget)}
           >
             {t("settings.models.disable.undo")}
           </Button>
@@ -176,6 +185,9 @@ export default function ModelRow(props: {
           }
         >
           <Switch
+            ref={(element) => {
+              toggle = element;
+            }}
             checked={checked()}
             disabled={props.busy || savingState() || props.providerEnabled === false}
             ariaDescribedBy={
