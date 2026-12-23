@@ -4,7 +4,7 @@
 // against a real record. These tests read the surface the client shows for one
 // answer, and the keyboard that reaches it: one registry, one Escape, and no
 // shortcut that fires where the User is typing.
-import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { BoardView, Group, Message, SearchResults } from "@/shared/api";
@@ -270,14 +270,9 @@ describe("the search surface", () => {
     await openSearch(view);
     await type(view, "launch");
     await waitFor(() => expect(headings(view)).toContain("Groups"));
-    // The scope chip is the first value chip; its own list keeps the kinds
-    // apart under headings.
-    const select = view.baseElement.querySelector<HTMLSelectElement>(".search__select");
-    if (!select) throw new Error("no scope narrowing");
-    expect(select.getAttribute("aria-label")).toBe("Scope");
-    expect([...select.querySelectorAll("optgroup")].map((group) => group.label)).toContain(
-      "Groups",
-    );
+    // The scope picker names the current narrowing.
+    const scope = screen.getByRole("button", { name: "Scope: All scopes" });
+    expect(scope.getAttribute("aria-label")).toBe("Scope: All scopes");
     const result = rows(view).find((row) => row.textContent?.includes("Launch"))!;
     flush(() => fireEvent.click(result));
     await waitFor(() =>
@@ -287,9 +282,12 @@ describe("the search surface", () => {
 
     await openSearch(view);
     await type(view, "launch");
-    const narrowed = view.baseElement.querySelector<HTMLSelectElement>(".search__select");
-    if (!narrowed) throw new Error("no Group narrowing after reopen");
-    flush(() => fireEvent.change(narrowed, { target: { value: "group:g1" } }));
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Scope: All scopes" })));
+    await waitFor(() => expect(screen.getByRole("dialog", { name: "Scope" })).toBeTruthy());
+    const menu = screen.getByRole("dialog", { name: "Scope" });
+    // The searchable menu keeps the kinds apart under their headings.
+    expect(within(menu).getByRole("group", { name: "Groups" })).toBeTruthy();
+    flush(() => fireEvent.click(within(menu).getByRole("option", { name: "Launch" })));
     await waitFor(() => expect(lastSearch().chat).toBe("g1"));
   });
 
@@ -377,7 +375,7 @@ describe("the search surface", () => {
     expect(headings(view)).toContain("Canvas");
     const shown = rows(view)[0]?.textContent ?? "";
     expect(shown).toContain("Launch");
-    expect(shown).toContain("in Launch");
+    expect(shown).toContain("shared notes");
     expect(shown).toContain("Ada");
     // The Canvas keeps its own mark rather than borrowing Messages' or Files'.
     expect(rows(view)[0]?.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-book");
@@ -559,20 +557,19 @@ describe("the search surface", () => {
     expect(shown[0]).toContain("the budget is approved");
     // A Message's words appear once: the row is the snippet.
     expect(shown[0]?.match(/the budget is approved/g) ?? []).toHaveLength(1);
-    expect(shown[0]).toContain("in Scout");
+    expect(shown[0]).toContain("Scout");
     expect(shown[0]).toContain("Ada");
     expect(shown[1]).toContain("a budget note from Quill");
-    expect(shown[1]).toContain("in Quill");
+    expect(shown[1]).toContain("Quill");
     // A File names its File, and opens at the Message that carried it.
     expect(shown[2]).toContain("budget.xlsx");
-    expect(shown[2]).toContain("the sheet is attached");
-    // A Bot names itself, its Chat, and when it was created.
+    expect(shown[2]).not.toContain("the sheet is attached");
+    // A Bot names itself.
     expect(shown[3]).toContain("Sage");
-    expect(shown[3]).toContain("created");
 
     // The day speaks the language the User chose.
     flush(() => setLocale("zh-CN"));
-    await waitFor(() => expect(rows(view)[0]?.textContent).toContain("11 月 20 日"));
+    await waitFor(() => expect(rows(view)[0]?.textContent).toContain("11月20日"));
   });
 
   it("holds the keyboard while it is open: Tab stays in, an outside focus comes back", async () => {
@@ -636,7 +633,7 @@ describe("the search surface", () => {
     // never claims to be a Bot or a Group.
     expect(headings(view)).toEqual(["Other"]);
     expect(rows(view)[0]?.textContent).not.toContain("Group");
-    expect(rows(view)[0]?.textContent).toContain("created");
+    expect(rows(view)[0]?.textContent).toContain("the widget that matched");
   });
 
   it("narrows with a Bot, a File, and a time range, and loads older matches by cursor", async () => {
@@ -673,11 +670,11 @@ describe("the search surface", () => {
     await type(view, "budget");
     await waitFor(() => expect(rows(view)).toHaveLength(4));
 
-    // The Bot narrowing names one Bot's Chat.
-    const [botSelect] = Array.from(
-      view.baseElement.querySelectorAll<HTMLSelectElement>(".search__select"),
-    );
-    flush(() => fireEvent.change(botSelect!, { target: { value: "bot:b2" } }));
+    // The Bot narrowing names one Bot's Chat from the searchable scope picker.
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Scope: All scopes" })));
+    await waitFor(() => expect(screen.getByRole("dialog", { name: "Scope" })).toBeTruthy());
+    const menu = screen.getByRole("dialog", { name: "Scope" });
+    flush(() => fireEvent.click(within(menu).getByRole("option", { name: space.otherBot.name })));
     await waitFor(() => expect(lastSearch()).toMatchObject({ bot: "b2" }));
 
     // The File narrowing names Messages that carry a File.
@@ -686,10 +683,11 @@ describe("the search surface", () => {
     expect(button(view, "With a File").getAttribute("aria-pressed")).toBe("true");
 
     // A time range reaches back from now.
-    const [, rangeSelect] = Array.from(
-      view.baseElement.querySelectorAll<HTMLSelectElement>(".search__select"),
+    flush(() =>
+      fireEvent.change(screen.getByRole("combobox", { name: "Time" }), {
+        target: { value: "day" },
+      }),
     );
-    flush(() => fireEvent.change(rangeSelect!, { target: { value: "day" } }));
     await waitFor(() => {
       const since = lastSearch().since;
       expect(typeof since).toBe("string");
@@ -723,15 +721,14 @@ describe("the search surface", () => {
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Sage"));
 
     await openSearch(view);
-    const recent = element(view, ".search__recent");
+    const recent = screen.getByRole("listbox", { name: "Recent visits" });
     expect(recent.textContent).toContain("Recent visits");
     expect(recent.textContent).toContain("Sage");
-    // The conversations offered below are not visits.
-    expect(recent.querySelectorAll(".search__row")).toHaveLength(1);
-    expect(
-      element(view, ".search__scopes").querySelectorAll(".search__row").length,
-    ).toBeGreaterThan(0);
-    flush(() => fireEvent.click(recent.querySelector<HTMLElement>(".search__row")!));
+    // The old conversation shortcuts are gone; the visits are the whole
+    // blank surface.
+    expect(headings(view)).toEqual(["Recent visits"]);
+    const visit = within(recent).getByRole("option");
+    flush(() => fireEvent.click(visit));
     await waitFor(() => expect(view.baseElement.querySelector(".search")).toBeNull());
   });
 
@@ -751,6 +748,29 @@ describe("the search surface", () => {
     history.back();
     await waitFor(() => expect(view.baseElement.querySelector(".app--detail")).toBeNull());
     expect(view.baseElement.querySelector(".search")).toBeNull();
+  });
+
+  it("closes the scope picker on a phone's Back before the search itself", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.chats = [space.chat, space.otherChat, space.thirdChat];
+    space.extraBots = [space.thirdBot];
+    space.searchAnswers.budget = groupedAnswer();
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Sage")).toBeTruthy());
+    await openSearch(view);
+    await type(view, "budget");
+    await waitFor(() => expect(rows(view)).toHaveLength(4));
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Scope: All scopes" })));
+    await waitFor(() => expect(screen.getByRole("dialog", { name: "Scope" })).toBeTruthy());
+
+    // The picker's own step leaves first, with the search words and matches
+    // still underneath.
+    history.back();
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Scope" })).toBeNull());
+    expect(view.baseElement.querySelector(".search")).toBeTruthy();
+    expect(element<HTMLInputElement>(view, ".search-input__field").value).toBe("budget");
+    expect(rows(view)).toHaveLength(4);
   });
 
   it("opens each result at its place", async () => {
@@ -827,7 +847,7 @@ describe("a Page result", () => {
 
     expect(headings(view)).toEqual(["Pages"]);
     expect(rows(view)[0]?.textContent).toContain("Q3 report");
-    expect(rows(view)[0]?.textContent).toContain(`in ${space.bot.name}`);
+    expect(rows(view)[0]?.textContent).toContain(space.bot.name);
     expect(rows(view)[0]?.textContent).not.toContain("Group");
 
     // The Page opens in the viewer over its own Chat, at its current version.
@@ -859,7 +879,7 @@ describe("a Page result", () => {
     await openSearch(view);
     await type(view, "report");
     await waitFor(() => expect(rows(view)).toHaveLength(1));
-    expect(rows(view)[0]?.textContent).toContain("in Launch");
+    expect(rows(view)[0]?.textContent).toContain("Launch");
 
     flush(() => fireEvent.click(rows(view)[0]!));
     await waitFor(() =>
@@ -892,7 +912,7 @@ describe("a Page result", () => {
     await openSearch(view);
     await type(view, "report");
     await waitFor(() => expect(rows(view)).toHaveLength(1));
-    expect(rows(view)[0]?.textContent).toContain("in Launch Board");
+    expect(rows(view)[0]?.textContent).toContain("Launch Board");
 
     flush(() => fireEvent.click(rows(view)[0]!));
     await waitFor(() => expect(element(view, ".board-library")).toBeTruthy());
@@ -909,7 +929,7 @@ describe("a Page result", () => {
     await openSearch(view);
     await type(view, "report");
     await waitFor(() => expect(rows(view)).toHaveLength(1));
-    expect(rows(view)[0]?.textContent).not.toContain(" in ");
+    expect(rows(view)[0]?.textContent).not.toContain(space.bot.name);
 
     // No result is a dead link: the Page opens over the main area.
     flush(() => fireEvent.click(rows(view)[0]!));

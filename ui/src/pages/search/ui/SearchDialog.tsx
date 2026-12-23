@@ -21,16 +21,16 @@ import type {
 } from "@/shared/api";
 import { locale, type MessageKey, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
-import { dayLabel, plainPreview, timeOfDay } from "@/shared/lib/format";
+import { effectiveTimeZone, plainPreview, timeOfDay, zonedDayNumber } from "@/shared/lib/format";
 import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
 import EmptyState from "@/shared/ui/EmptyState";
-import { Select } from "@/shared/ui/Field";
-import FilterChip from "@/shared/ui/FilterChip";
 import Icon, { type IconName } from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import Kbd from "@/shared/ui/Kbd";
 import SearchInput from "@/shared/ui/SearchInput";
 import { LoadingState } from "@/shared/ui/Spinner";
+import SearchFiltersBar, { type SearchRange } from "./SearchFilters";
 import "./SearchDialog.css";
 
 // How long the surface waits after a keystroke before it asks the Space. A
@@ -38,21 +38,18 @@ import "./SearchDialog.css";
 const SEARCH_DELAY_MS = 150;
 
 // How far back each time range reaches, in hours.
-const SEARCH_RANGES = {
+const SEARCH_RANGES: Record<SearchRange, number | null> = {
   any: null,
   day: 24,
   week: 24 * 7,
   month: 24 * 30,
-} as const;
-
-type SearchRange = keyof typeof SEARCH_RANGES;
-
-const RANGE_LABELS: Record<SearchRange, MessageKey> = {
-  any: "search.filter.any",
-  day: "search.filter.day",
-  week: "search.filter.week",
-  month: "search.filter.month",
 };
+
+// A long group would push every later kind off the screen, so it shows its
+// newest few matches and offers the rest at its tail. Only a group with
+// another non-empty group after it is worth folding.
+const FOLD_OVER = 5;
+const FOLD_SHOWN = 3;
 
 const KIND_LABELS: Record<SearchKind, MessageKey> = {
   message: "search.kind.message",
@@ -68,10 +65,6 @@ const KIND_LABELS: Record<SearchKind, MessageKey> = {
 // client's one neutral kind word keeps such a group from borrowing another
 // kind's name, "Group" above all.
 const NEUTRAL_KIND: MessageKey = "browse.category.other";
-
-// How many conversations a blank surface offers as a scope. The rest stay one
-// chip press away, so the blank surface never grows into a second roster.
-const SCOPE_SHORTCUTS = 6;
 
 /** What the surface asks the Space for besides the words. */
 export interface SearchFilters {
@@ -117,23 +110,13 @@ function kindLabel(kind: SearchKind): string {
   return t(Object.hasOwn(KIND_LABELS, kind) ? KIND_LABELS[kind] : NEUTRAL_KIND);
 }
 
-function kindIcon(kind: SearchKind): IconName {
-  // Every labelled kind keeps its own mark; a kind this build does not know
-  // stays the neutral dot rather than borrowing another kind's icon.
-  if (kind === "file") return "file";
-  if (kind === "page") return "presentation";
-  if (kind === "group") return "users";
-  if (kind === "board") return "columns";
-  if (kind === "canvas") return "book";
-  if (kind === "message" || kind === "bot") return "message";
-  return "dot";
-}
-
 // The words the reader typed mark the matching run in the title and snippet.
 // The preview is escaped before the pattern is built, so the query stays text.
-function Highlighted(props: { text: string; query: string }) {
+// Only Message words are Markdown, so only they take the preview treatment;
+// names such as File titles keep every character they were given.
+function Highlighted(props: { text: string; query: string; plain?: boolean }) {
   const parts = createMemo(() => {
-    const source = plainPreview(props.text);
+    const source = props.plain === false ? props.text : plainPreview(props.text);
     const needle = props.query.trim();
     if (needle === "") return [source];
     const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -150,92 +133,133 @@ function Highlighted(props: { text: string; query: string }) {
   );
 }
 
+// A match keeps its conversation or Bot as its mark: a Bot's own picture, a
+// Group's or Board's icon, or the neutral Message mark when the source is not
+// among the lists this page holds.
+type RowSource =
+  { via: "bot"; name: string; picture?: Bot["picture"] } | { via: "icon"; icon: IconName };
+
+function RowSourceIcon(props: { source: RowSource }) {
+  const bot = () => {
+    const source = props.source;
+    return source.via === "bot" ? source : null;
+  };
+  const icon = () => {
+    const source = props.source;
+    return source.via === "icon" ? source.icon : "dot";
+  };
+  return (
+    <span class="search__row-icon">
+      <Show when={bot()} fallback={<Icon name={icon()} size="md" />}>
+        {(source) => <BotAvatar name={source().name} picture={source().picture} size="md" />}
+      </Show>
+    </span>
+  );
+}
+
 function ResultRow(props: {
   kind: SearchKind;
   result: SearchResult;
-  meta: string;
   query: string;
-  bots: Bot[];
-  // An option in the combobox listbox keeps the keyboard in the field; a
-  // recent row is an ordinary button.
-  option?: { id: string; selected: boolean };
-  // The mark at the row's end: a result opens in place, a scope shortcut
-  // narrows the surface.
-  end?: IconName;
-  // A shortcut names what it does, since its visible words are only a name.
-  ariaLabel?: string;
-  current?: boolean;
-  class?: string;
+  // The source and author in the reader's words; the row only says it once.
+  meta?: string;
+  time?: string | null;
+  // The one-line kind at the end of a recent visit.
+  type?: string;
+  source: RowSource;
+  option: { id: string; selected: boolean };
   onOpen: () => void;
-  onHover?: () => void;
+  onHover: () => void;
 }) {
-  const title = () => props.result.title ?? props.result.snippet ?? "";
-  const content = () => (
-    <>
-      {/* A Bot shows its picture; every other kind its mark in a quiet tile. */}
-      <span class="search__row-icon">
-        <Show
-          when={props.kind === "bot" ? props.result.title : null}
-          fallback={<Icon name={kindIcon(props.kind)} size="sm" />}
-        >
-          {(name) => {
-            const known = () => props.bots.find((bot) => bot.name === name());
-            return <BotAvatar name={name()} picture={known()?.picture} size="sm" />;
-          }}
-        </Show>
-      </span>
+  // A Message's own words are the result; a File's carrier text is the
+  // Message hit beside it, so the File row shows its name alone.
+  const primary = () => {
+    if (props.kind === "message") return props.result.snippet ?? props.result.title ?? "";
+    return props.result.title ?? props.result.snippet ?? "";
+  };
+  const secondary = () => {
+    if (props.kind === "message" || props.kind === "file") return null;
+    return props.result.title != null && props.result.snippet != null ? props.result.snippet : null;
+  };
+  const primaryPlain = () => props.kind === "message" || props.result.title == null;
+  const rowClass = () =>
+    [
+      "search__row",
+      props.type !== undefined
+        ? "search__row--entity"
+        : props.kind === "message"
+          ? "search__row--message"
+          : props.kind === "file"
+            ? "search__row--file"
+            : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+  const hasMeta = () =>
+    props.type === undefined && ((props.meta ?? "") !== "" || (props.time ?? null) !== null);
+  return (
+    <div
+      class={rowClass()}
+      id={props.option.id}
+      role="option"
+      tabindex={-1}
+      aria-selected={props.option.selected ? "true" : "false"}
+      onMouseMove={() => props.onHover()}
+      onClick={() => props.onOpen()}
+      onKeyDown={(event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        props.onOpen();
+      }}
+    >
+      <RowSourceIcon source={props.source} />
       <span class="search__row-body">
         <span class="search__row-title">
-          <Highlighted text={title()} query={props.query} />
+          <Highlighted text={primary()} query={props.query} plain={primaryPlain()} />
         </span>
-        <Show when={props.result.title != null && props.result.snippet != null}>
-          <span class="search__row-snippet">
-            <Highlighted text={props.result.snippet ?? ""} query={props.query} />
+        <Show when={secondary()}>
+          {(snippet) => (
+            <span class="search__row-snippet">
+              <Highlighted text={snippet()} query={props.query} />
+            </span>
+          )}
+        </Show>
+        <Show when={hasMeta()}>
+          <span class="search__row-meta">
+            <Show when={(props.meta ?? "") !== ""}>
+              <span class="search__row-source">{props.meta}</span>
+            </Show>
+            <Show when={props.time != null}>
+              <time class="search__row-time" datetime={props.result.at ?? undefined}>
+                {props.time}
+              </time>
+            </Show>
           </span>
         </Show>
-        <Show when={props.meta !== ""}>
-          <span class="search__row-meta">{props.meta}</span>
-        </Show>
       </span>
-      <Icon name={props.end ?? "chevron-right"} size="sm" class="search__row-end" />
-    </>
+      <Show when={props.type}>
+        <span class="search__row-type">{props.type}</span>
+      </Show>
+    </div>
   );
-  return (
-    <Show
-      when={props.option}
-      fallback={
-        <button
-          class={["search__row", props.class ?? ""].filter(Boolean).join(" ")}
-          type="button"
-          aria-label={props.ariaLabel}
-          aria-current={props.current ? "true" : undefined}
-          onClick={() => props.onOpen()}
-        >
-          {content()}
-        </button>
-      }
-    >
-      {(option) => (
-        // biome-ignore lint/a11y/useFocusableInteractive: the combobox keeps focus and moves aria-activedescendant; options stay out of the tab order.
-        <div
-          class="search__row"
-          id={option().id}
-          role="option"
-          tabindex={-1}
-          aria-selected={option().selected ? "true" : "false"}
-          onMouseEnter={props.onHover}
-          onClick={() => props.onOpen()}
-          onKeyDown={(event) => {
-            if (event.key !== "Enter" && event.key !== " ") return;
-            event.preventDefault();
-            props.onOpen();
-          }}
-        >
-          {content()}
-        </div>
-      )}
-    </Show>
-  );
+}
+
+// Recent visits and search hits open identically. The group tail is the only
+// option that expands in place instead of navigating.
+type NavItem = RecentSearchVisit | { more: SearchKind };
+
+// A normal search shows Messages first; the file narrowing makes Files the
+// leading kind. The Space's order inside every group is never touched.
+function arrangeGroups(
+  groups: SearchResults["groups"],
+  fileFirst: boolean,
+): SearchResults["groups"] {
+  const shown = groups.filter((group) => group.results.length > 0);
+  const first = fileFirst ? "file" : "message";
+  return [
+    ...shown.filter((group) => group.kind === first),
+    ...shown.filter((group) => group.kind !== first),
+  ];
 }
 
 interface SearchDialogProps {
@@ -272,6 +296,15 @@ export default function SearchDialog(props: SearchDialogProps) {
   // The words the shown answer was asked for: typing the next ones keeps the
   // old rows on screen and their highlight stays true to them.
   const [answeredQuery, setAnsweredQuery] = createSignal("");
+  // The file narrowing the shown answer was asked with, so a pending change
+  // does not reorder the answer already on screen.
+  const [answeredFileOnly, setAnsweredFileOnly] = createSignal(false);
+  // Which long groups the reader already opened. A condition change starts
+  // over; older pages keep the reader's choice.
+  const [expandedGroups, setExpandedGroups] = createSignal<ReadonlySet<SearchKind>>(new Set());
+  // The blank surface keeps the narrowings behind a quiet toggle until the
+  // reader opens them, so the first look stays a field and recent visits.
+  const [filtersOpen, setFiltersOpen] = createSignal(false);
   const [active, setActive] = createSignal(0);
   const listId = createUniqueId();
   let generation = 0;
@@ -311,7 +344,7 @@ export default function SearchDialog(props: SearchDialogProps) {
     return current.kind === "all" ? "all" : `${current.kind}:${current.id}`;
   }
 
-  async function requestMatches(before: SearchCursor | null) {
+  async function requestMatches() {
     const current = generation;
     const words = query().trim();
     if (composing || words === "") {
@@ -325,12 +358,13 @@ export default function SearchDialog(props: SearchDialogProps) {
         ...scopeFilters(),
         file: fileOnly(),
         since: sentSince,
-        ...(before === null ? {} : { before }),
       });
       if (current !== generation) return;
       setAnswer(found);
+      setExpandedGroups(new Set<SearchKind>());
       setNextCursor(found.next_cursor ?? null);
       setAnsweredQuery(words);
+      setAnsweredFileOnly(fileOnly());
       answeredSince = sentSince;
       setLegacyOlder(false);
       setError(null);
@@ -342,6 +376,7 @@ export default function SearchDialog(props: SearchDialogProps) {
       setAnswer(null);
       setNextCursor(null);
       setAnsweredQuery("");
+      setAnsweredFileOnly(false);
       setLoading(false);
     }
   }
@@ -359,7 +394,7 @@ export default function SearchDialog(props: SearchDialogProps) {
       setLoading(false);
       return;
     }
-    void requestMatches(null);
+    void requestMatches();
   }
 
   // Loads the next page of older matches the answer named and appends it to
@@ -471,11 +506,13 @@ export default function SearchDialog(props: SearchDialogProps) {
     setError(null);
     setLoadingMore(false);
     setActive(0);
+    setFiltersOpen(false);
     if (value.trim() === "") {
       setLoading(false);
       setAnswer(null);
       setNextCursor(null);
       setAnsweredQuery("");
+      setAnsweredFileOnly(false);
       return;
     }
     if (composing) {
@@ -484,11 +521,13 @@ export default function SearchDialog(props: SearchDialogProps) {
     }
     timer = window.setTimeout(() => {
       timer = undefined;
-      void requestMatches(null);
+      void requestMatches();
     }, SEARCH_DELAY_MS);
   }
 
   function narrow() {
+    // Before typing, let the reader adjust several conditions in one go.
+    if (query().trim() === "") setFiltersOpen(true);
     // A narrowing is read after the signal it set lands: the field the User
     // moved writes its value first, and the search reads that value.
     queueMicrotask(() => search());
@@ -563,83 +602,128 @@ export default function SearchDialog(props: SearchDialogProps) {
     return deleted ? t("group.botDeleted", { name: deleted.name }) : null;
   }
 
-  function when(at: string | null | undefined): string | null {
+  // Share the three calendar formats across all pages of the current search.
+  const calendar = createMemo(() => {
+    const timeZone = effectiveTimeZone();
+    const day: Intl.DateTimeFormatOptions = { timeZone, month: "short", day: "numeric" };
+    return {
+      year: new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric" }),
+      local: new Intl.DateTimeFormat(locale(), day),
+      full: new Intl.DateTimeFormat(locale(), { ...day, year: "numeric" }),
+    };
+  });
+
+  // A short time: the clock for today, a word for yesterday, and the calendar
+  // day after that, with the year only when it is not the current one. Every
+  // boundary is the viewer's calendar day.
+  function shortWhen(at: string | null | undefined): string | null {
     if (at == null) return null;
-    const day = dayLabel(at, locale());
-    const time = timeOfDay(at);
-    if (day === "" || time === "") return null;
-    return `${day} · ${time}`;
+    const date = new Date(at);
+    if (Number.isNaN(date.getTime())) return null;
+    const tz = effectiveTimeZone();
+    const now = new Date();
+    const day = zonedDayNumber(date, tz);
+    const today = zonedDayNumber(now, tz);
+    if (day === today) return timeOfDay(at, tz) || null;
+    if (day === today - 1) return t("search.yesterday");
+    const { year, local, full } = calendar();
+    return (year.format(date) === year.format(now) ? local : full).format(date);
   }
 
-  // What one row says about where it is, who wrote it, and when.
+  // What the row says before the time: where it sits and who wrote it, each
+  // once. A title that already names the place does not say it again, and a
+  // Bot writing in its own Chat does not repeat its name.
   function meta(kind: SearchKind, result: SearchResult): string {
+    const title =
+      kind === "message"
+        ? (result.snippet ?? result.title ?? "")
+        : (result.title ?? result.snippet ?? "");
+    const place = placeName(result.place);
+    const author = authorName(result.author);
     const parts: string[] = [];
-    if (kind === "message" || kind === "file" || kind === "page" || kind === "canvas") {
-      const place = placeName(result.place);
-      if (place !== null) parts.push(t("search.result.in", { place }));
-      const author = authorName(result.author);
-      if (author !== null) parts.push(author);
-      const at = when(result.at);
-      if (at !== null) parts.push(at);
-    } else if (kind === "bot" || kind === "group" || kind === "board") {
-      parts.push(
-        kind === "bot"
-          ? t("search.result.bot")
-          : kind === "group"
-            ? t("search.result.group")
-            : t("search.result.board"),
-      );
-      const at = when(result.at);
-      if (at !== null) parts.push(t("search.result.created", { when: at }));
-    } else {
-      // An unknown kind says only when the record holds the result; the row
-      // never claims to be a Bot or a Group.
-      const at = when(result.at);
-      if (at !== null) parts.push(t("search.result.created", { when: at }));
-    }
-
+    if (place !== null && place !== title) parts.push(place);
+    if (author !== null && author !== place && author !== title) parts.push(author);
     return parts.join(" · ");
   }
 
-  function groupsWithMatches(): SearchResults["groups"] {
-    return answer()?.groups.filter((group) => group.results.length > 0) ?? [];
+  // The leading mark: a Message borrows its source's picture or icon; a Bot
+  // result shows the Bot itself; every other kind keeps its own file/page mark.
+  function rowSource(kind: SearchKind, result: SearchResult): RowSource {
+    if (kind === "bot") {
+      const known =
+        props.bots.find((bot) => bot.id === result.id) ??
+        props.bots.find((bot) => bot.name === result.title);
+      const name = result.title ?? known?.name;
+      if (name !== undefined && name !== "") {
+        return { via: "bot", name, picture: known?.picture };
+      }
+      return { via: "icon", icon: "message" };
+    }
+    if (kind === "group") return { via: "icon", icon: "users" };
+    if (kind === "board") return { via: "icon", icon: "columns" };
+    if (kind === "file") return { via: "icon", icon: "file" };
+    if (kind === "page") return { via: "icon", icon: "presentation" };
+    if (kind === "canvas") return { via: "icon", icon: "book" };
+    if (kind === "message") {
+      const place = result.place;
+      if (place != null) {
+        if (props.groups.some((known) => known.id === place)) {
+          return { via: "icon", icon: "users" };
+        }
+        if (props.boards.some((known) => known.board === place)) {
+          return { via: "icon", icon: "columns" };
+        }
+        const bot = props.bots.find((known) => known.chat === place);
+        if (bot !== undefined && bot.name !== "") {
+          return { via: "bot", name: bot.name, picture: bot.picture };
+        }
+      }
+      return { via: "icon", icon: "message" };
+    }
+    return { via: "icon", icon: "dot" };
   }
 
-  const resultGroups = createMemo(() => {
+  function entityType(kind: SearchKind): string {
+    if (kind === "bot") return t("search.result.bot");
+    if (kind === "group") return t("search.result.group");
+    if (kind === "board") return t("search.result.board");
+    return kindLabel(kind);
+  }
+
+  const resultGroups = createMemo(() => arrangeGroups(answer()?.groups ?? [], answeredFileOnly()));
+
+  const plans = createMemo(() => {
+    const groups = resultGroups();
     let offset = 0;
-    return groupsWithMatches().map((group) => {
+    return groups.map((group, index) => {
+      const foldable =
+        (group.kind === "message" || group.kind === "file") &&
+        group.results.length > FOLD_OVER &&
+        index < groups.length - 1;
+      const folded = foldable && !expandedGroups().has(group.kind);
+      const shown = folded ? group.results.slice(0, FOLD_SHOWN) : group.results;
       const start = offset;
-      offset += group.results.length;
-      return { kind: group.kind, results: group.results, start };
+      offset += shown.length + (folded ? 1 : 0);
+      return { group, shown, folded, start };
     });
   });
 
-  const flatResults = createMemo(() =>
-    resultGroups().flatMap((group) =>
-      group.results.map((result, index) => ({
-        kind: group.kind,
-        result,
-        index: group.start + index,
-      })),
-    ),
-  );
+  const blankSurface = () => !error() && !loading() && answer() === null && query().trim() === "";
 
-  // The conversations a blank surface offers as a scope: Bots first, then
-  // Groups, each one already readable by this account.
-  const scopeShortcuts = createMemo(() => {
-    const bots = props.bots.map((bot) => ({ kind: "bot" as const, id: bot.id, name: bot.name }));
-    const groups = props.groups.map((group) => ({
-      kind: "group" as const,
-      id: group.id,
-      name: group.name,
-    }));
-    return [...bots, ...groups].slice(0, SCOPE_SHORTCUTS);
+  const navItems = createMemo<NavItem[]>(() => {
+    if (blankSurface()) return props.recent ?? [];
+    const items: NavItem[] = [];
+    for (const { group, shown, folded } of plans()) {
+      for (const result of shown) items.push({ kind: group.kind, result });
+      if (folded) items.push({ more: group.kind });
+    }
+    return items;
   });
 
   // The highlighted row wraps around; Enter opens it, or the first row when
   // the pointer never chose one.
   const effectiveActive = () => {
-    const count = flatResults().length;
+    const count = navItems().length;
     if (count === 0) return -1;
     const at = active();
     return at >= 0 && at < count ? at : 0;
@@ -665,17 +749,40 @@ export default function SearchDialog(props: SearchDialogProps) {
     return scope().kind !== "all" || fileOnly() || range() !== "any";
   }
 
-  function isScope(kind: "bot" | "group", id: string): boolean {
-    const current = scope();
-    return current.kind !== "all" && current.kind === kind && current.id === id;
+  const filtersVisible = () => query().trim() !== "" || hasActiveFilters() || filtersOpen();
+
+  const showFilterToggle = () => query() === "" && !hasActiveFilters();
+
+  function toggleFilters() {
+    setFiltersOpen((open) => !open);
   }
 
-  // A shortcut narrows the surface to one conversation and hands the keyboard
-  // back to the field, ready for the words.
-  function limitScope(kind: "bot" | "group", id: string) {
-    setScope({ kind, id });
+  // The narrowed field changes the answer; its chip or toggle keeps the
+  // pointer, never the field, so a phone does not open its keyboard for it.
+  function changeScope(value: string) {
+    setScope(parseScope(value));
     narrow();
-    input?.focus();
+  }
+
+  function changeRange(value: SearchRange) {
+    setRange(value);
+    narrow();
+  }
+
+  function changeFileOnly(value: boolean) {
+    setFileOnly(value);
+    narrow();
+  }
+
+  // The reader opens the rest of a long group. The first newly shown record
+  // takes its place in the list, while the field keeps the keyboard.
+  function expandGroup(kind: SearchKind, firstNewIndex: number) {
+    setExpandedGroups((known) => {
+      const next = new Set(known);
+      next.add(kind);
+      return next;
+    });
+    setActive(firstNewIndex);
   }
 
   function openResult(kind: SearchKind, result: SearchResult) {
@@ -688,8 +795,11 @@ export default function SearchDialog(props: SearchDialogProps) {
   function onFieldKeyDown(event: KeyboardEvent) {
     if (event.isComposing || event.keyCode === 229) return;
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    // While typing, the last answer stays visible but the keyboard must not
+    // open one of its rows as if it answered the new words or conditions.
+    if (loading() || query().trim() !== answeredQuery()) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      const count = flatResults().length;
+      const count = navItems().length;
       if (count === 0) return;
       event.preventDefault();
       setActive((current) => {
@@ -699,23 +809,20 @@ export default function SearchDialog(props: SearchDialogProps) {
       return;
     }
     if (event.key === "Home" || event.key === "End") {
-      const count = flatResults().length;
+      const count = navItems().length;
       if (count === 0) return;
       event.preventDefault();
       setActive(event.key === "Home" ? 0 : count - 1);
       return;
     }
     if (event.key !== "Enter") return;
-    const item = flatResults()[effectiveActive()];
+    const at = effectiveActive();
+    const item = navItems()[at];
     if (item === undefined) return;
     event.preventDefault();
-    openResult(item.kind, item.result);
+    if ("more" in item) expandGroup(item.more, at);
+    else openResult(item.kind, item.result);
   }
-
-  // The two value chips are native selects styled as the shared chip: each
-  // keeps its own accessible name, so the chip's visible words stay the value.
-  const scopeChipClass = () => `search__select${scope().kind === "all" ? "" : " is-active"}`;
-  const rangeChipClass = () => `search__select${range() === "any" ? "" : " is-active"}`;
 
   return (
     <DialogShell
@@ -729,21 +836,34 @@ export default function SearchDialog(props: SearchDialogProps) {
       initialFocus={() => input}
       onClose={props.onClose}
       headerContent={() => (
-        <SearchInput
-          class="search__field search__input"
-          value={query()}
-          placeholder={t("search.placeholder")}
-          ariaLabel={t("search.title")}
-          role="combobox"
-          ariaExpanded={resultGroups().length > 0}
-          ariaControls={resultGroups().length > 0 ? listId : undefined}
-          ariaActiveDescendant={activeOptionId()}
-          ariaAutocomplete="list"
-          ariaHasPopup="listbox"
-          ref={bindInput}
-          onInput={typeQuery}
-          onKeyDown={onFieldKeyDown}
-        />
+        <div class="search__input-wrap">
+          <SearchInput
+            class="search__field search__input"
+            value={query()}
+            placeholder={t("search.placeholder")}
+            ariaLabel={t("search.title")}
+            role="combobox"
+            ariaExpanded={navItems().length > 0}
+            ariaControls={navItems().length > 0 ? listId : undefined}
+            ariaActiveDescendant={activeOptionId()}
+            ariaAutocomplete="list"
+            ariaHasPopup="listbox"
+            ref={bindInput}
+            onInput={typeQuery}
+            onKeyDown={onFieldKeyDown}
+          />
+          <Show when={showFilterToggle()}>
+            <IconButton
+              icon="filter"
+              label={t("search.filters")}
+              size="lg"
+              class="search__filter-toggle"
+              ariaExpanded={filtersVisible()}
+              ariaControls="search-filters"
+              onClick={toggleFilters}
+            />
+          </Show>
+        </div>
       )}
       // Cancel sits beside the field, where the eye already is, and is the
       // surface's one close control.
@@ -753,122 +873,48 @@ export default function SearchDialog(props: SearchDialogProps) {
         </Button>
       }
     >
-      {/* biome-ignore lint/a11y/useSemanticElements: the narrowings are a chip pair over selects and a toggle, not a form fieldset. */}
-      <div class="search__filters" role="group" aria-label={t("search.filters")}>
-        <Select
-          id="search-scope"
-          class={scopeChipClass()}
-          ariaLabel={t("search.scope")}
-          value={scopeValue()}
-          onChange={(event) => {
-            setScope(parseScope(event.currentTarget.value));
-            narrow();
-          }}
-        >
-          <option value="all">{t("search.scope.all")}</option>
-          <Show when={props.bots.length > 0}>
-            {/* The group heading keeps a Bot's name apart from a Group's or a
-                Board's of the same name without repeating the kind in the chip. */}
-            <optgroup label={t("search.kind.bot")}>
-              <For each={props.bots}>
-                {(known) => <option value={`bot:${known.id}`}>{known.name}</option>}
-              </For>
-            </optgroup>
-          </Show>
-          <Show when={props.groups.length > 0}>
-            <optgroup label={t("search.kind.group")}>
-              <For each={props.groups}>
-                {(known) => <option value={`group:${known.id}`}>{known.name}</option>}
-              </For>
-            </optgroup>
-          </Show>
-          <Show when={props.boards.length > 0}>
-            <optgroup label={t("search.kind.board")}>
-              <For each={props.boards}>
-                {(known) => <option value={`board:${known.board}`}>{known.name}</option>}
-              </For>
-            </optgroup>
-          </Show>
-        </Select>
-        <FilterChip
-          active={fileOnly()}
-          onClick={() => {
-            setFileOnly(!fileOnly());
-            narrow();
-          }}
-        >
-          <Icon name="paperclip" size="sm" />
-          {t("search.filter.file")}
-        </FilterChip>
-        <Select
-          id="search-range"
-          class={rangeChipClass()}
-          ariaLabel={t("search.filter.range")}
-          value={range()}
-          onChange={(event) => {
-            setRange(event.currentTarget.value as SearchRange);
-            narrow();
-          }}
-        >
-          <For each={Object.keys(SEARCH_RANGES) as SearchRange[]}>
-            {(known) => <option value={known}>{t(RANGE_LABELS[known])}</option>}
-          </For>
-        </Select>
-      </div>
+      <Show when={filtersVisible()}>
+        <SearchFiltersBar
+          bots={props.bots}
+          groups={props.groups}
+          boards={props.boards}
+          scope={scopeValue()}
+          range={range()}
+          fileOnly={fileOnly()}
+          onScope={changeScope}
+          onRange={changeRange}
+          onFileOnly={changeFileOnly}
+        />
+      </Show>
       <section
         class="search__body"
         aria-live="polite"
         aria-busy={loading() ? "true" : "false"}
         aria-label={t("search.results")}
       >
-        <Show when={!error() && !loading() && answer() === null && query().trim() === ""}>
+        <Show when={blankSurface()}>
           <Show when={props.recent !== undefined && props.recent.length > 0}>
-            <section class="search__recent" aria-label={t("search.recent")}>
+            <div class="search__recent" id={listId} role="listbox" aria-label={t("search.recent")}>
               <h2 class="search__heading">{t("search.recent")}</h2>
-              <ul class="search__results">
-                <For each={props.recent}>
-                  {(visit) => (
-                    <li>
+              <ul class="search__results" role="presentation">
+                <For each={props.recent ?? []}>
+                  {(visit, index) => (
+                    <li role="presentation">
                       <ResultRow
                         kind={visit.kind}
                         result={visit.result}
-                        meta={meta(visit.kind, visit.result)}
                         query=""
-                        bots={props.bots}
+                        type={entityType(visit.kind)}
+                        source={rowSource(visit.kind, visit.result)}
+                        option={{ id: optionId(index()), selected: effectiveActive() === index() }}
+                        onHover={() => setActive(index())}
                         onOpen={() => openResult(visit.kind, visit.result)}
                       />
                     </li>
                   )}
                 </For>
               </ul>
-            </section>
-          </Show>
-          {/* With nothing to recall, the surface offers the conversations to
-              narrow to instead of an empty list. */}
-          <Show when={scopeShortcuts().length > 0}>
-            <section class="search__scopes" aria-label={t("search.scopes")}>
-              <h2 class="search__heading">{t("search.scopes")}</h2>
-              <ul class="search__results">
-                <For each={scopeShortcuts()}>
-                  {(known) => (
-                    <li>
-                      <ResultRow
-                        kind={known.kind}
-                        result={{ id: known.id, title: known.name, place: known.id }}
-                        meta=""
-                        query=""
-                        bots={props.bots}
-                        end="arrow-up-right"
-                        ariaLabel={t("search.scope.in", { name: known.name })}
-                        current={isScope(known.kind, known.id)}
-                        class="search__row--scope"
-                        onOpen={() => limitScope(known.kind, known.id)}
-                      />
-                    </li>
-                  )}
-                </For>
-              </ul>
-            </section>
+            </div>
           </Show>
         </Show>
         <Show when={error()}>
@@ -886,7 +932,7 @@ export default function SearchDialog(props: SearchDialogProps) {
         </Show>
         <Show when={answer() !== null}>
           <Show
-            when={resultGroups().length > 0}
+            when={plans().length > 0}
             fallback={
               // A blank answer hands the reader the one reset that moves them
               // on: the filters go and the words stay, or the words go.
@@ -913,34 +959,71 @@ export default function SearchDialog(props: SearchDialogProps) {
             }
           >
             <div class="search__list" id={listId} role="listbox" aria-label={t("search.results")}>
-              <For each={resultGroups()}>
-                {(group) => (
+              <For each={plans()}>
+                {(plan) => (
                   // biome-ignore lint/a11y/useSemanticElements: each kind group labels a listbox section, not a form fieldset.
-                  <section class="search__group" role="group" aria-label={kindLabel(group.kind)}>
-                    <h2 class="search__heading">{kindLabel(group.kind)}</h2>
+                  <section
+                    class="search__group"
+                    role="group"
+                    aria-label={kindLabel(plan.group.kind)}
+                  >
+                    <h2 class="search__heading">{kindLabel(plan.group.kind)}</h2>
                     <ul class="search__results" role="presentation">
-                      <For each={group.results}>
+                      <For each={plan.shown}>
                         {(result, index) => {
-                          const flat = () => group.start + index();
+                          const flat = () => plan.start + index();
                           return (
                             <li role="presentation">
                               <ResultRow
-                                kind={group.kind}
+                                kind={plan.group.kind}
                                 result={result}
-                                meta={meta(group.kind, result)}
                                 query={answeredQuery()}
-                                bots={props.bots}
+                                meta={meta(plan.group.kind, result)}
+                                time={shortWhen(result.at)}
+                                source={rowSource(plan.group.kind, result)}
                                 option={{
                                   id: optionId(flat()),
                                   selected: effectiveActive() === flat(),
                                 }}
                                 onHover={() => setActive(flat())}
-                                onOpen={() => openResult(group.kind, result)}
+                                onOpen={() => openResult(plan.group.kind, result)}
                               />
                             </li>
                           );
                         }}
                       </For>
+                      <Show when={plan.folded}>
+                        <li role="presentation">
+                          <div
+                            class="search__row search__row--more"
+                            id={optionId(plan.start + plan.shown.length)}
+                            role="option"
+                            tabindex={-1}
+                            aria-selected={
+                              effectiveActive() === plan.start + plan.shown.length
+                                ? "true"
+                                : "false"
+                            }
+                            onMouseMove={() => setActive(plan.start + plan.shown.length)}
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={() =>
+                              expandGroup(plan.group.kind, plan.start + plan.shown.length)
+                            }
+                            onKeyDown={(event) => {
+                              if (event.key !== "Enter" && event.key !== " ") return;
+                              event.preventDefault();
+                              expandGroup(plan.group.kind, plan.start + plan.shown.length);
+                            }}
+                          >
+                            {t(
+                              plan.group.kind === "message"
+                                ? "search.moreMessages"
+                                : "search.moreFiles",
+                            )}
+                            <Icon name="chevron-down" size="sm" />
+                          </div>
+                        </li>
+                      </Show>
                     </ul>
                   </section>
                 )}
@@ -985,31 +1068,33 @@ export default function SearchDialog(props: SearchDialogProps) {
           </Show>
         </Show>
       </section>
-      <footer class="search__foot">
-        <div class="search__keys">
-          <span class="search__key">
-            <Kbd size="sm" ariaLabel={t("search.key.arrowUp")}>
-              ↑
-            </Kbd>
-            <Kbd size="sm" ariaLabel={t("search.key.arrowDown")}>
-              ↓
-            </Kbd>
-            {t("search.key.move")}
-          </span>
-          <span class="search__key">
-            <Kbd size="sm" ariaLabel={t("search.key.enter")}>
-              ↵
-            </Kbd>
-            {t("search.key.open")}
-          </span>
-          <span class="search__key">
-            <Kbd size="sm" ariaLabel={t("search.key.escapeKey")}>
-              Esc
-            </Kbd>
-            {t("search.key.escape")}
-          </span>
-        </div>
-      </footer>
+      <Show when={navItems().length > 0}>
+        <footer class="search__foot">
+          <div class="search__keys">
+            <span class="search__key">
+              <Kbd size="sm" ariaLabel={t("search.key.arrowUp")}>
+                ↑
+              </Kbd>
+              <Kbd size="sm" ariaLabel={t("search.key.arrowDown")}>
+                ↓
+              </Kbd>
+              {t("search.key.move")}
+            </span>
+            <span class="search__key">
+              <Kbd size="sm" ariaLabel={t("search.key.enter")}>
+                ↵
+              </Kbd>
+              {t("search.key.open")}
+            </span>
+            <span class="search__key">
+              <Kbd size="sm" ariaLabel={t("search.key.escapeKey")}>
+                Esc
+              </Kbd>
+              {t("search.key.escape")}
+            </span>
+          </div>
+        </footer>
+      </Show>
     </DialogShell>
   );
 }
