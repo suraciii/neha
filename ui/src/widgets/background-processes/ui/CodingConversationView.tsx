@@ -399,11 +399,13 @@ export default function CodingConversationView(props: CodingConversationViewProp
     return kind === null ? null : codingAgentLabel(kind);
   };
 
+  // The Space scrubs the conversation's own `cwd`, while the envelope one is
+  // the recorded command summary's directory: prefer the scrubbed copy.
   const cwd = () => {
-    const fromSnapshot = snapshot()?.cwd?.trim() ?? "";
-    if (fromSnapshot !== "") return fromSnapshot;
     const fromConversation = conversation()?.cwd?.trim() ?? "";
-    return fromConversation === "" ? null : fromConversation;
+    if (fromConversation !== "") return fromConversation;
+    const fromSnapshot = snapshot()?.cwd?.trim() ?? "";
+    return fromSnapshot === "" ? null : fromSnapshot;
   };
 
   const agentSessionId = () => {

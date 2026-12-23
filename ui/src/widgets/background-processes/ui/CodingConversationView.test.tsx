@@ -130,6 +130,21 @@ afterEach(() => {
 });
 
 describe("CodingConversationView", () => {
+  it("shows the scrubbed conversation directory over the recorded command one", async () => {
+    const h = setup(() =>
+      snapshot({
+        cwd: "/elsewhere/recorded",
+        conversation: conversation({ cwd: "/workspace/neha/scrubbed" }),
+      }),
+    );
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector(".coding-conv__meta")).toBeTruthy(),
+    );
+    const meta = element(h.view.baseElement, ".coding-conv__meta");
+    expect(meta.textContent).toContain("…/neha/scrubbed");
+    expect(meta.textContent).not.toContain("elsewhere");
+  });
+
   it("reads the conversation, names the tool, and renders the prompt and Markdown reply", async () => {
     const h = setup(() => snapshot());
     await waitFor(() =>
