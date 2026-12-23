@@ -195,20 +195,11 @@ test("Direct access is on by default and its own changes restart a Local Space",
   });
   assert.equal(relay.ok, true);
   assert.equal(relay.config.directRelayUrl, "https://direct-relay.example.com");
-  assert.equal(
-    validateRemoteAccess({
-      ...emptyRemoteAccess(),
-      directRelayUrl: "http://relay.example.com",
-    }).ok,
-    false,
-  );
-  assert.equal(
-    validateRemoteAccess({
-      ...emptyRemoteAccess(),
-      directRelayUrl: "https://relay.example.com/path",
-    }).ok,
-    false,
-  );
+  for (const directRelayUrl of ["http://relay.example.com", "https://relay.example.com/path", 42]) {
+    const refused = validateRemoteAccess({ ...emptyRemoteAccess(), directRelayUrl });
+    assert.equal(refused.ok, false, String(directRelayUrl));
+    assert.equal(refused.code, "remote_access.direct_relay_invalid", String(directRelayUrl));
+  }
   // A save from a shell before Direct existed keeps the saved switch as-is.
   const offDirect = { ...emptyRemoteAccess(), direct: false };
   assert.equal(
@@ -248,6 +239,7 @@ test("A direct relay fingerprint is saved in lower case, belongs to its relay, a
       directCaSha256: bad,
     });
     assert.equal(refused.ok, false, String(bad));
+    assert.equal(refused.code, "remote_access.direct_ca_invalid", String(bad));
   }
 
   // Clearing the relay address clears its fingerprint, and whatever the page
@@ -503,6 +495,7 @@ test("relay validation canonicalizes a bare host while enabled", () => {
     relayUrl: "http://relay.example.com",
   });
   assert.equal(refused.ok, false);
+  assert.equal(refused.code, "remote_access.relay_url_invalid");
   assert.match(refused.message, /https/);
 });
 
@@ -545,6 +538,7 @@ test("Remote Access refuses every external address a proxy cannot front", () => 
   for (const [externalOrigin, pattern] of refusals) {
     const result = validateRemoteAccess({ ...base, externalOrigin });
     assert.equal(result.ok, false, externalOrigin);
+    assert.equal(result.code, "remote_access.origin_invalid", externalOrigin);
     assert.match(result.message, pattern, externalOrigin);
   }
 });
@@ -559,6 +553,7 @@ test("Remote Access refuses ports outside 1024 to 65535", () => {
   for (const port of [0, 80, 1023, 65536, 3.5, "7337", null, Number.NaN]) {
     const result = validateRemoteAccess({ ...base, port });
     assert.equal(result.ok, false, String(port));
+    assert.equal(result.code, "remote_access.port_invalid", String(port));
     assert.match(result.message, /port/);
   }
   assert.equal(validateRemoteAccess({ ...base, port: 1024 }).ok, true);
@@ -600,6 +595,7 @@ test("Remote Access refuses a proxy list the Space could not parse", () => {
   ]) {
     const result = validateRemoteAccess({ ...base, trustedProxies });
     assert.equal(result.ok, false, String(trustedProxies));
+    assert.equal(result.code, "remote_access.trusted_proxies_invalid", String(trustedProxies));
     assert.match(result.message, /trusted proxies/);
   }
   for (const trustedProxies of [
@@ -716,6 +712,7 @@ test("relay validation requires a relay origin while enabled and accepts legacy 
     relayUrl: "",
   });
   assert.equal(empty.ok, false);
+  assert.equal(empty.code, "remote_access.relay_url_invalid");
   assert.match(empty.message, /relay address/);
 
   const off = validateRemoteAccess(
@@ -732,6 +729,7 @@ test("relay validation requires a relay origin while enabled and accepts legacy 
 
   const badMode = validateRemoteAccess({ ...validated.config, mode: "tunnel" });
   assert.equal(badMode.ok, false);
+  assert.equal(badMode.code, "remote_access.mode_invalid");
   assert.match(badMode.message, /mode/);
 
   // A payload from before mode existed with a proxy address validates as proxy.
@@ -751,6 +749,7 @@ test("relay validation requires a relay origin while enabled and accepts legacy 
     externalOrigin: "http://my-pc.tailnet.ts.net",
   });
   assert.equal(badProxy.ok, false);
+  assert.equal(badProxy.code, "remote_access.origin_invalid");
   assert.match(badProxy.message, /https/);
 
   // A no-mode payload naming only a relay address is a relay save.

@@ -15,6 +15,7 @@ const source = readFileSync(join(ANDROID, "www", "chooser.js"), "utf8");
 const errorSource = readFileSync(join(ANDROID, "www", "error.js"), "utf8");
 const chooserHtml = readFileSync(join(ANDROID, "www", "index.html"), "utf8");
 const errorHtml = readFileSync(join(ANDROID, "www", "error.html"), "utf8");
+const styles = readFileSync(join(ANDROID, "www", "styles.css"), "utf8");
 
 function element(tag = "div") {
   const listeners = new Map();
@@ -598,6 +599,38 @@ test("the bundled pages carry the ids their localized scripts rewrite", () => {
   }
 });
 
+test("the Android shell assets avoid technical leaks and retired product terms", () => {
+  const assets = {
+    "index.html": chooserHtml,
+    "error.html": errorHtml,
+    "chooser.js": source,
+    "error.js": errorSource,
+    "styles.css": styles,
+  };
+  const forbidden = [
+    ["deployment backup commands", /neha deployment backup/i],
+    ["private config paths", /~\/\.config\/neha/i],
+    ["raw HTTP status placeholders", /HTTP \{status\}/i],
+    ["cookie terminology", /\bcookies\b/i],
+    ["retired Chinese terms", /空间|计算机|凭据|子代理|工作区|画布/],
+    ["retired English terms", /\b(?:Workspaces?|Canvases?|Vaults?|Primary|Subagents?)\b/i],
+  ];
+  for (const [file, text] of Object.entries(assets)) {
+    assert.equal(typeof text, "string", `${file} is a text asset`);
+    for (const [label, pattern] of forbidden) {
+      assert.equal(
+        pattern.test(text),
+        false,
+        `${file} contains ${label}: ${text.match(pattern)?.[0]}`,
+      );
+    }
+  }
+  assert.doesNotMatch(styles, /font-weight:\s*(?:550|650)\s*;/i);
+  const betaInput = chooserHtml.match(/<input\b[^>]*\bid="update-beta"[^>]*>/)?.[0];
+  assert.ok(betaInput, "index.html has the Beta checkbox");
+  assert.match(betaInput, /\brole="switch"/);
+});
+
 test("the error page follows the device language for its copy and actions", async () => {
   const english = openError();
   assert.deepEqual(english.body.removedClasses, ["booting"]);
@@ -724,6 +757,7 @@ test("UnifiedPush renders distributor picker and per-Space toggle when a distrib
 
   const [row] = chooser.element("push-spaces").children;
   const toggle = row.children[0].children[0];
+  assert.equal(toggle.attributes.role, "switch");
   assert.equal(toggle.checked, false);
   assert.equal(row.children[1].textContent, "Off");
 

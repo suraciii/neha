@@ -218,7 +218,7 @@ describe("PluginBrowseView", () => {
     expect(row?.textContent).toContain("Update available");
     expect(row?.querySelector("button")).toBeTruthy();
     expect(view.container.querySelector('[data-browse-action="update"]')).toBeNull();
-    expect(view.container.textContent).toContain("An Admin adds packages to this Space");
+    expect(view.container.textContent).toContain("An Admin adds plugins to this Space");
   });
 
   it("filters by source and shows the empty state with Clear filters", () => {
@@ -343,7 +343,7 @@ describe("PluginBrowseView", () => {
     expect(view.container.querySelector("[data-directory-entry]")?.textContent).toContain(
       "Official domain verified",
     );
-    expect(view.container.textContent).toContain("An Admin adds directory packages to this Space.");
+    expect(view.container.textContent).toContain("An Admin adds directory plugins to this Space.");
     expect(onDirectoryOpen).not.toHaveBeenCalled();
   });
 

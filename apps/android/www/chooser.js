@@ -920,6 +920,7 @@
       labelEl.className = "push-space-toggle";
       const checkbox = document.createElement("input");
       checkbox.type = "checkbox";
+      checkbox.setAttribute("role", "switch");
       checkbox.checked = space.enabled === true;
       checkbox.disabled = pushBusy;
       checkbox.addEventListener("change", () => {

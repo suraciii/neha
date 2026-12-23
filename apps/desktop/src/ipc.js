@@ -957,7 +957,7 @@ function createIpc({ ctx, electron, lib }) {
         return { ok: true };
       } catch (error) {
         ctx.log("could not connect to the direct Space:", messageOf(error));
-        return { ok: false, message: messageOf(error) };
+        return { ok: false, code: "spaces.add.failed", message: messageOf(error) };
       }
     }
     const token = {};
@@ -974,13 +974,17 @@ function createIpc({ ctx, electron, lib }) {
         return { ok: false, waiting: true, host: began.host };
       }
       if (began.status === "failed") {
-        return { ok: false, message: "the browser did not open" };
+        return {
+          ok: false,
+          code: "spaces.add.browser_failed",
+          message: "the browser did not open",
+        };
       }
       await ctx.addRemoteSpace(target, began.bootstrap);
       return { ok: true };
     } catch (error) {
       ctx.logLoadError("could not connect to the Space", selection.originKey(target), error);
-      return { ok: false, message: messageOf(error) };
+      return { ok: false, code: "spaces.add.failed", message: messageOf(error) };
     }
   }
 
@@ -1037,12 +1041,18 @@ function createIpc({ ctx, electron, lib }) {
 
     ipcMain.handle(CHANNELS.openYourSpaces, async (/** @type {IpcInvokeEvent} */ event) => {
       const source = ctx.rootForSender(event.sender);
-      if (source === null) return { ok: false, message: "this page has no deployment root" };
+      if (source === null) {
+        return {
+          ok: false,
+          code: "spaces.root.missing",
+          message: "this page has no deployment root",
+        };
+      }
       try {
         await ctx.openRoot(source.root, `${source.root}/`, source.key);
         return { ok: true };
       } catch (error) {
-        return { ok: false, message: messageOf(error) };
+        return { ok: false, code: "spaces.root.open_failed", message: messageOf(error) };
       }
     });
 
@@ -1054,13 +1064,19 @@ function createIpc({ ctx, electron, lib }) {
     ipcMain.handle(CHANNELS.spacesOpenRoot, async (/** @type {IpcInvokeEvent} */ event) => {
       if (!ctx.isTrustedPage(event.sender)) return { ok: false };
       const target = ctx.pickerRoot();
-      if (target === null) return { ok: false, message: "this app has no deployment root" };
+      if (target === null) {
+        return {
+          ok: false,
+          code: "spaces.root.missing",
+          message: "this app has no deployment root",
+        };
+      }
       try {
         await ctx.openRoot(target.root, `${target.root}/`, target.key);
         ctx.closePicker();
         return { ok: true };
       } catch (error) {
-        return { ok: false, message: messageOf(error) };
+        return { ok: false, code: "spaces.root.open_failed", message: messageOf(error) };
       }
     });
 
@@ -1079,7 +1095,7 @@ function createIpc({ ctx, electron, lib }) {
         ctx.localOrigin = null;
         await ctx.showLauncher();
         ctx.showLocalStartFailure(error);
-        return { ok: false, message: messageOf(error) };
+        return { ok: false, code: "local.start_failed", message: messageOf(error) };
       }
     });
 
@@ -1138,13 +1154,18 @@ function createIpc({ ctx, electron, lib }) {
       CHANNELS.remoteAccessSet,
       async (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ config) => {
         if (!isTrustedUiSender(/** @type {IpcInvokeEvent} */ event)) {
-          return { ok: false, message: "this page cannot change Remote Access" };
+          return {
+            ok: false,
+            code: "remote_access.forbidden",
+            message: "this page cannot change Remote Access",
+          };
         }
         try {
           return await ctx.setRemoteAccess(config);
         } catch (error) {
           return {
             ok: false,
+            code: "remote_access.save_failed",
             message:
               /** @type {{ message?: string }} */ (error)?.message ||
               "Remote Access could not be saved",
@@ -1167,9 +1188,24 @@ function createIpc({ ctx, electron, lib }) {
     ipcMain.handle(
       CHANNELS.remoteAccessShowPairing,
       async (/** @type {IpcInvokeEvent} */ event) => {
-        if (!isTrustedUiSender(/** @type {IpcInvokeEvent} */ event)) return { ok: false };
-        const result = await ctx.connectPhoneFromMenu();
-        return result && typeof result.ok === "boolean" ? result : { ok: false };
+        if (!isTrustedUiSender(/** @type {IpcInvokeEvent} */ event)) {
+          return { ok: false, code: "pairing.forbidden" };
+        }
+        try {
+          const result = await ctx.connectPhoneFromMenu();
+          if (!result || typeof result.ok !== "boolean") {
+            return { ok: false, code: "pairing.open_failed" };
+          }
+          // A refusal already carries its code from the pairing path; a mock
+          // or legacy answer without one still gets the operation-level code
+          // instead of dropping it.
+          if (result.ok === false && typeof result.code !== "string") {
+            return { ...result, code: "pairing.open_failed" };
+          }
+          return result;
+        } catch {
+          return { ok: false, code: "pairing.open_failed" };
+        }
       },
     );
 

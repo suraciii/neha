@@ -468,11 +468,13 @@ describe("App management", () => {
     expect(fullAccessStatus()).toContain("Full access is off.");
     expect(fullAccessStatus()).not.toContain("Full access is on.");
     const risk = () => element(view, ".inline-confirm__hint").textContent ?? "";
-    // With the sandbox off the Bot can also read Neha's configuration
-    // directory: the saved pairing, the machine's token, and CLI sessions.
-    expect(risk()).toContain("~/.config/neha");
-    expect(risk()).toContain("machine's token");
-    expect(risk()).toContain("CLI sessions");
+    // With the sandbox off the Bot can also read what Neha saved on this
+    // Computer: the pairing, the machine token, and CLI sign-in sessions. The
+    // risk names those facts and not the directory path that holds them.
+    expect(risk()).toContain("saved pairing");
+    expect(risk()).toContain("machine token");
+    expect(risk()).toContain("command-line sign-in sessions");
+    expect(risk()).not.toContain("~/.config/neha");
     // The confirm button is on screen while the risk is, so the answer comes
     // after the risk has been read.
     expect(button(view, "Turn on full access")).toBeTruthy();

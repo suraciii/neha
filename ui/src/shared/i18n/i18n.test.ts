@@ -273,7 +273,6 @@ describe("i18n", () => {
       "API",
       "AT-SPI",
       "CLI",
-      "Cookie",
       "HTML",
       "http",
       "HTTP",
@@ -574,6 +573,53 @@ describe("i18n", () => {
     expect(chinese["roster.new.blocked.admin"]).toBe("需先配置 Space 默认模型");
     expect(chinese["roster.new.blocked.member"]).toContain("Space 管理员");
     expect(chinese["bots.new.personalModel"]).toContain("Space 未设默认模型");
+  });
+
+  it("keeps retired Chinese wordings and technical leaks out of the catalogs", () => {
+    const english = catalogs["en-US"] as Record<string, string>;
+    const chinese = catalogs["zh-CN"] as Record<string, string>;
+    // The Space is never localized into 空间: the word is only the disk space
+    // a full disk lacks, so a key may use it while its English says so.
+    const diskSpaceKeys = new Set([
+      "desktop.update.error.backupFailed",
+      "desktop.remoteAccess.tokenSaveFailed",
+    ]);
+    for (const key of diskSpaceKeys) expect(english[key], key).toMatch(/disk space/i);
+    // The Group is 群组; 群聊 is only how a messaging channel names the outside
+    // group chats it ignores.
+    const outsideGroupChatKeys = new Set(["settings.channels.telegram.pair.instructions"]);
+    for (const key of outsideGroupChatKeys) expect(english[key], key).toContain("Group chats");
+    for (const [key, value] of Object.entries(chinese)) {
+      if (!diskSpaceKeys.has(key)) expect(value, key).not.toContain("空间");
+      if (!outsideGroupChatKeys.has(key)) expect(value, key).not.toContain("群聊");
+      // A Subagent is 子任务, the Operator is 部署管理员, and the Board is 看板.
+      expect(value, key).not.toMatch(/子代理|运维|候选名单/);
+    }
+    // Neither reader meets the deployment's home path, a protocol status
+    // placeholder, a shell command, or the browser word for a sign-in session.
+    for (const catalog of Object.values(catalogs)) {
+      for (const [key, value] of Object.entries(catalog)) {
+        expect(value, key).not.toMatch(/\.config\/neha\b/);
+        expect(value, key).not.toMatch(/\bHTTP\s*\{\w*\}/);
+        expect(value, key).not.toMatch(/neha deployment backup/i);
+        expect(value, key).not.toMatch(/\bcookies?\b/i);
+      }
+    }
+  });
+
+  it("names the plugin screens' object a plugin in both locales", () => {
+    // CONTEXT.md retires "package": the reader browses and installs plugins,
+    // and an index or an archive is a plugin's. Key names keep their history;
+    // the values do not. Chinese keeps 包 for other words (包括, 面包), so its
+    // gate covers the plugin screens' keys only.
+    const english = catalogs["en-US"] as Record<string, string>;
+    const chinese = catalogs["zh-CN"] as Record<string, string>;
+    for (const [key, value] of Object.entries(chinese)) {
+      if (/^(?:browse|package|plugins)\./.test(key)) expect(value, key).not.toContain("包");
+    }
+    for (const [key, value] of Object.entries(english)) {
+      expect(value, key).not.toMatch(/\bpackages?\b/i);
+    }
   });
 
   it("remembers the chosen locale", () => {

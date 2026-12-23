@@ -391,10 +391,17 @@ const core = {
     "The address your reverse proxy or Tailscale Serve provides, with a valid certificate.",
   "desktop.remoteAccess.originPlaceholder": "https://my-pc.tailnet.ts.net",
   "desktop.remoteAccess.pairingFailed": "The pairing dialog could not be opened. Try again.",
+  "desktop.remoteAccess.pairingLocalNotRunning": "Start the Local Space before connecting a phone.",
+  "desktop.remoteAccess.pairingRelayUnavailable":
+    "Phones cannot reach this Space through the relay yet. Check Remote Access settings before pairing a phone.",
+  "desktop.remoteAccess.pairingRemoteOff":
+    "Turn on Remote Access or Direct access before connecting a phone.",
   "desktop.remoteAccess.pairingUnavailable":
     "This desktop version cannot open the pairing dialog. Open Settings, then Connect phone.",
   "desktop.remoteAccess.port": "Local port",
   "desktop.remoteAccess.portError": "Enter a whole port number from 1024 to 65535.",
+  "desktop.remoteAccess.portInUse":
+    "Port {port} is already in use. Choose another port and save again.",
   "desktop.remoteAccess.preventSleep": "Keep this computer awake while Remote Access is on",
   "desktop.remoteAccess.proxies": "Trusted proxies",
   "desktop.remoteAccess.proxiesHint":
@@ -428,6 +435,8 @@ const core = {
   "desktop.remoteAccess.relayTokenChanged":
     "The saved invite token belongs to another relay. Enter the invite token for this address.",
   "desktop.remoteAccess.relayTokenError": "Enter the relay invite token.",
+  "desktop.remoteAccess.relayTokenInvalid":
+    "That invite token is not valid. Paste the invite token from your relay.",
   "desktop.remoteAccess.relayTokenHint": "The invite token configured on the relay.",
   "desktop.remoteAccess.relayTokenPlaceholder": "Paste the invite token",
   "desktop.remoteAccess.relayTokenSaved": "Saved. Leave this blank to keep it.",
@@ -445,6 +454,8 @@ const core = {
     "Confirm the account password is strong, and add an Authenticator or Passkey after the first phone connects.",
   "desktop.remoteAccess.security.title": "Before the first phone connects",
   "desktop.remoteAccess.showPairing": "Show phone pairing QR",
+  "desktop.remoteAccess.startFailed":
+    "Saved, but the Local Space did not start. Check the Local Space and try again.",
   "desktop.remoteAccess.statusOff": "Off",
   "desktop.remoteAccess.statusOn": "On",
   "desktop.remoteAccess.statusDirect": "Direct",
@@ -465,8 +476,12 @@ const core = {
   "desktop.remoteAccess.tokenCleared": "The saved invite token was cleared.",
   "desktop.remoteAccess.tokenClearedDisabled":
     "The saved invite token was cleared and Remote Access was turned off.",
+  "desktop.remoteAccess.tokenRemoveFailed":
+    "The relay invite token could not be removed. Check permissions, then try again.",
+  "desktop.remoteAccess.tokenSaveFailed":
+    "The relay invite token could not be saved. Check permissions and free disk space, then try again.",
   "desktop.remoteAccess.trustNote":
-    "A relay or TLS proxy can see decrypted traffic and cookies. Use a relay or proxy you run or trust.",
+    "A relay or TLS proxy can see decrypted traffic and sign-in sessions. Use a relay or proxy you run or trust.",
   "desktop.remoteAccess.web.title": "Web and relay access (optional)",
   "desktop.spaces.title": "Your Spaces",
   "desktop.starting": "Starting…",
@@ -480,7 +495,7 @@ const core = {
   "desktop.update.beta": "Receive Beta previews",
   "desktop.update.betaHelp": "About Beta previews",
   "desktop.update.betaHint":
-    "Beta builds download only when you choose. Turning this off returns to the Stable channel with the next Stable release; it never downgrades. Back up your data before updating:",
+    "Beta builds download only when you choose. Turning this off returns to the Stable channel with the next Stable release; it never downgrades. Back up your Local Space data before updating.",
   "desktop.update.confirm":
     "Restart Neha to install v{version}? Local Space and Local Computer will stop temporarily.",
   "desktop.update.confirmRemote": "The current remote viewing or control session will disconnect.",
@@ -958,6 +973,7 @@ const core = {
   "setup.provider.more": "More providers…",
   "setup.provider.required": "Enter an address, an API key, and a Model name.",
   "setup.readsImages": "Reads images",
+  "spaces.add.browserFailed": "The browser did not open. Try connecting again.",
   "spaces.add.button": "Add a Space…",
   "spaces.add.connect": "Connect",
   "spaces.add.connecting": "Connecting…",
@@ -986,15 +1002,20 @@ const core = {
   "spaces.remove": "Remove",
   "spaces.remove.action": "Remove from this app",
   "spaces.remove.aria": "Remove {label}",
+  "spaces.remove.cleanupFailed": "The Local Computer pairing could not be cleaned up. Try again.",
   "spaces.remove.confirm": "Remove {label} from this app?",
   "spaces.remove.confirmText":
     "This stops this Space's Local Computer and forgets its local pairing, removes the Space from this app, and signs this computer out when the Space answers. It does not leave or delete the Space.",
   "spaces.remove.failed": "That Space could not be removed.",
+  "spaces.remove.local": "The Local Space cannot be removed from this app.",
+  "spaces.remove.notSaved": "That Space is not saved in this app anymore.",
   "spaces.rename": "Rename",
   "spaces.rename.aria": "Rename {label}",
   "spaces.rename.failed": "That name could not be saved.",
   "spaces.rename.label": "Space name",
+  "spaces.rename.local": "The Local Space has no name to change.",
   "spaces.rename.save": "Save name",
+  "spaces.root.missing": "This app has no deployment to open.",
   "spaces.sync.action": "Sync deployments",
   "spaces.sync.done": "Spaces updated.",
   "spaces.sync.failed": "Could not sync deployments.",

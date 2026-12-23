@@ -458,7 +458,7 @@ function needsSpaceRestart(previous, next) {
  *
  * @param {unknown} input
  * @param {unknown} [previous]
- * @returns {{ ok: true, config: RemoteAccessConfig } | { ok: false, message: string }}
+ * @returns {{ ok: true, config: RemoteAccessConfig } | { ok: false, message: string, code: string }}
  */
 function validateRemoteAccess(input, previous = REMOTE_ACCESS_DEFAULTS) {
   const prior = readRemoteAccess(previous);
@@ -470,7 +470,11 @@ function validateRemoteAccess(input, previous = REMOTE_ACCESS_DEFAULTS) {
   let mode;
   if (source.mode !== undefined) {
     if (source.mode !== "relay" && source.mode !== "proxy") {
-      return { ok: false, message: "Remote Access mode must be relay or proxy" };
+      return {
+        ok: false,
+        code: "remote_access.mode_invalid",
+        message: "Remote Access mode must be relay or proxy",
+      };
     }
     mode = source.mode;
   } else if (source.externalOrigin !== undefined && source.relayUrl === undefined) {
@@ -486,6 +490,7 @@ function validateRemoteAccess(input, previous = REMOTE_ACCESS_DEFAULTS) {
   if (!Number.isInteger(port) || port < REMOTE_ACCESS_PORT_MIN || port > REMOTE_ACCESS_PORT_MAX) {
     return {
       ok: false,
+      code: "remote_access.port_invalid",
       message: `Choose a port between ${REMOTE_ACCESS_PORT_MIN} and ${REMOTE_ACCESS_PORT_MAX}`,
     };
   }
@@ -498,6 +503,7 @@ function validateRemoteAccess(input, previous = REMOTE_ACCESS_DEFAULTS) {
   ) {
     return {
       ok: false,
+      code: "remote_access.trusted_proxies_invalid",
       message:
         "The trusted proxies must be a comma-separated list of IP addresses, IP/prefix ranges, or hostnames (for example 127.0.0.1,::1), at most 512 characters.",
     };
@@ -508,7 +514,11 @@ function validateRemoteAccess(input, previous = REMOTE_ACCESS_DEFAULTS) {
   let directRelayUrl = prior.directRelayUrl;
   if (source.directRelayUrl !== undefined) {
     if (typeof source.directRelayUrl !== "string") {
-      return { ok: false, message: "The direct relay address must be text." };
+      return {
+        ok: false,
+        code: "remote_access.direct_relay_invalid",
+        message: "The direct relay address must be text.",
+      };
     }
     if (source.directRelayUrl.trim() === "") {
       directRelayUrl = "";
@@ -518,6 +528,7 @@ function validateRemoteAccess(input, previous = REMOTE_ACCESS_DEFAULTS) {
       } catch (error) {
         return {
           ok: false,
+          code: "remote_access.direct_relay_invalid",
           message: /** @type {{ message?: string }} */ (error).message ?? String(error),
         };
       }
@@ -532,7 +543,11 @@ function validateRemoteAccess(input, previous = REMOTE_ACCESS_DEFAULTS) {
     directCaSha256 = "";
   } else if (source.directCaSha256 !== undefined) {
     if (typeof source.directCaSha256 !== "string") {
-      return { ok: false, message: "The relay certificate fingerprint must be text." };
+      return {
+        ok: false,
+        code: "remote_access.direct_ca_invalid",
+        message: "The relay certificate fingerprint must be text.",
+      };
     }
     if (source.directCaSha256.trim() === "") {
       directCaSha256 = "";
@@ -542,6 +557,7 @@ function validateRemoteAccess(input, previous = REMOTE_ACCESS_DEFAULTS) {
       } catch (error) {
         return {
           ok: false,
+          code: "remote_access.direct_ca_invalid",
           message: /** @type {{ message?: string }} */ (error).message ?? String(error),
         };
       }
@@ -569,6 +585,7 @@ function validateRemoteAccess(input, previous = REMOTE_ACCESS_DEFAULTS) {
       } catch (error) {
         return {
           ok: false,
+          code: "remote_access.relay_url_invalid",
           message: /** @type {{ message?: string }} */ (error).message ?? String(error),
         };
       }
@@ -599,6 +616,7 @@ function validateRemoteAccess(input, previous = REMOTE_ACCESS_DEFAULTS) {
       } catch (error) {
         return {
           ok: false,
+          code: "remote_access.origin_invalid",
           message: /** @type {{ message?: string }} */ (error).message ?? String(error),
         };
       }

@@ -1119,7 +1119,9 @@ describe("connected Providers", () => {
     fireEvent.click(within(card).getByRole("button", { name: "Add model" }));
     flush();
     fireEvent.click(within(card).getByRole("button", { name: "Fetch available models" }));
-    await waitFor(() => expect(card.textContent).toContain("The API key was rejected (HTTP 401)"));
+    await waitFor(() => expect(card.textContent).toContain("The API key was rejected."));
+    // A refusal is stated in words; the HTTP status stays out of the copy.
+    expect(card.textContent).not.toContain("HTTP 401");
   });
 
   it("enables every Model of a Provider in one write", async () => {

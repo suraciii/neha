@@ -110,8 +110,23 @@ export interface RemoteAccessView {
 
 /** A Remote Access save: a refusal, or the updated view plus an optional warning. */
 export type RemoteAccessSaveResult =
-  | { ok: false; message: string }
-  | { ok: true; view: RemoteAccessView; warning?: string };
+  | {
+      ok: false;
+      /** Kept for older renderers and diagnostics. */
+      message: string;
+      /** Stable refusal code; a newer page localizes it. */
+      code?: string;
+      /** Non-sensitive values the code's copy interpolates. */
+      params?: Record<string, string | number>;
+    }
+  | {
+      ok: true;
+      view: RemoteAccessView;
+      warning?: string;
+      /** Stable code for a saved-but-not-started warning. */
+      warningCode?: string;
+      warningParams?: Record<string, string | number>;
+    };
 
 /** The sleep-prevention holder the Remote Access domain keeps. */
 export interface SleepBlocker {
@@ -445,8 +460,8 @@ export interface ShellContext {
   readModel: () => SavedModel;
   refreshSystemLocale: () => void;
   rememberRoot: (value: unknown) => void;
-  removeSpace: (key: string) => Promise<{ ok: boolean; message?: string }>;
-  renameSpace: (key: string, label: unknown) => { ok: boolean; message?: string };
+  removeSpace: (key: string) => Promise<{ ok: boolean; code?: string; message?: string }>;
+  renameSpace: (key: string, label: unknown) => { ok: boolean; code?: string; message?: string };
   selectionFile: () => string;
   setLocale: (
     locale: unknown,
@@ -473,9 +488,14 @@ export interface ShellContext {
 
   // --- Remote Access (remote-access.js) -----------------------------------
   broadcastRemoteAccessChanged: (view: RemoteAccessView) => void;
-  connectPhoneFromMenu: () => Promise<{ ok: boolean; message?: string }>;
+  connectPhoneFromMenu: () => Promise<{
+    ok: boolean;
+    code?: string;
+    params?: Record<string, string | number>;
+    message?: string;
+  }>;
   hasRelayToken: () => boolean;
-  prepareRelayToken: () => { ok: boolean; message?: string };
+  prepareRelayToken: () => { ok: boolean; code?: string; message?: string };
   relayTokenFile: () => string;
   remoteAccessStatus: () => RemoteAccessStatus;
   remoteAccessView: () => RemoteAccessView;

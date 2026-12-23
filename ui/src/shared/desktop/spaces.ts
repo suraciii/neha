@@ -46,9 +46,18 @@ export interface SpaceListAnswer {
   last: string | null;
 }
 
+/** Non-sensitive values a localized refusal or warning may interpolate. */
+export type DesktopMessageParams = Record<string, string | number>;
+
 export interface BridgeResult {
   ok: boolean;
+  // Kept for older renderers and diagnostics; a page never shows it raw. New
+  // shells also send a stable `code` for the refusal it describes.
   message?: string;
+  // Stable slug naming a known refusal; an older shell omits it.
+  code?: string;
+  // Values the code's localized copy interpolates, such as a port.
+  params?: DesktopMessageParams;
   /** The Space answers on the web, so the browser is finishing the sign-in. */
   waiting?: boolean;
   /** The deployment root that browser page belongs to. */
@@ -145,8 +154,27 @@ export type RemoteAccessSave =
       // The settings were saved, but the Local Space did not come back; the
       // same draft may be submitted again to retry the start.
       warning?: string;
+      // Stable slug naming a saved-but-not-started warning; an older shell
+      // omits it and the page shows its localized fallback.
+      warningCode?: string;
+      warningParams?: DesktopMessageParams;
     }
-  | { ok: false; message: string };
+  | {
+      ok: false;
+      // Kept for older renderers and diagnostics; a page never shows it raw.
+      message: string;
+      code?: string;
+      params?: DesktopMessageParams;
+    };
+
+/** The shell's answer to opening the phone pairing dialog. */
+export interface PhonePairingResult {
+  ok: boolean;
+  // Kept for older renderers and diagnostics; a page never shows it raw.
+  message?: string;
+  code?: string;
+  params?: DesktopMessageParams;
+}
 
 export interface SpacesPanelLayout {
   x: number;
@@ -203,7 +231,7 @@ export interface LauncherBridge {
   onRemoteAccessChanged?(callback: (view: RemoteAccessView) => void): () => void;
   // Opens the shell's phone pairing dialog from the relay-connected view. An
   // older shell omits the method.
-  showPhonePairing?(): Promise<{ ok: boolean; message?: string }>;
+  showPhonePairing?(): Promise<PhonePairingResult>;
   // Syncs the chosen interface language with the desktop shell's native menus
   // and tray. An older shell omits the method.
   setLocale?(locale: Locale | null, options?: { initial?: boolean }): Promise<unknown> | void;

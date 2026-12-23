@@ -58,18 +58,19 @@ function picker(listed: SpaceEntry[] = spaces) {
 
 // The trusted launcher bridge the picker shares with the launcher page.
 function launcher() {
+  const chooseLocal = vi.fn().mockResolvedValue({ ok: true });
   const waitRemoteLogin = vi.fn<() => Promise<RemoteLoginOutcome>>();
   const cancelRemoteLogin = vi.fn<() => Promise<RemoteLoginOutcome>>();
   waitRemoteLogin.mockResolvedValue({ status: "approved" });
   cancelRemoteLogin.mockResolvedValue({ status: "cancelled" });
   (window as Window).nehaDesktop = {
-    chooseLocal: vi.fn().mockResolvedValue({ ok: true }),
+    chooseLocal,
     connectRemote: vi.fn().mockResolvedValue({ ok: true }),
     waitRemoteLogin,
     cancelRemoteLogin,
     platform: "linux",
   };
-  return { waitRemoteLogin, cancelRemoteLogin };
+  return { chooseLocal, waitRemoteLogin, cancelRemoteLogin };
 }
 
 function rows(view: ReturnType<typeof render>): HTMLButtonElement[] {
@@ -167,6 +168,56 @@ describe("the Spaces picker", () => {
     await waitFor(() => expect(api.sync).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(view.container.textContent).toContain("Spaces updated."));
   });
+
+  it("localizes a sync refusal and a missing deployment root", async () => {
+    const api = picker();
+    const view = render(() => <SpacesMenu />);
+    await waitFor(() => expect(rows(view)).toHaveLength(3));
+    await waitFor(() => expect(button(view, "Your Spaces")).toBeTruthy());
+
+    const rawSync = "could not read the deployments";
+    api.sync.mockResolvedValueOnce({ ok: false, code: "spaces.sync.failed", message: rawSync });
+    flush(() => fireEvent.click(action(view, "Sync deployments")));
+    await waitFor(() =>
+      expect(view.container.querySelector(".spaces__error")?.textContent).toBe(
+        t("spaces.sync.failed"),
+      ),
+    );
+    expect(view.container.querySelector(".spaces__error")?.textContent).not.toContain(rawSync);
+
+    api.sync.mockResolvedValueOnce({ ok: false, message: rawSync });
+    flush(() => fireEvent.click(action(view, "Sync deployments")));
+    await waitFor(() =>
+      expect(view.container.querySelector(".spaces__error")?.textContent).toBe(
+        t("spaces.sync.failed"),
+      ),
+    );
+    expect(view.container.querySelector(".spaces__error")?.textContent).not.toContain(rawSync);
+
+    const rawRoot = "this app has no deployment root";
+    api.openYourSpaces.mockResolvedValueOnce({
+      ok: false,
+      code: "spaces.root.missing",
+      message: rawRoot,
+    });
+    flush(() => fireEvent.click(button(view, "Your Spaces")));
+    await waitFor(() =>
+      expect(view.container.querySelector(".spaces__error")?.textContent).toBe(
+        t("spaces.root.missing"),
+      ),
+    );
+    expect(view.container.querySelector(".spaces__error")?.textContent).not.toContain(rawRoot);
+
+    api.openYourSpaces.mockResolvedValueOnce({ ok: false, message: rawRoot });
+    flush(() => fireEvent.click(button(view, "Your Spaces")));
+    await waitFor(() =>
+      expect(view.container.querySelector(".spaces__error")?.textContent).toBe(
+        t("spaces.add.yourSpacesFailed"),
+      ),
+    );
+    expect(view.container.querySelector(".spaces__error")?.textContent).not.toContain(rawRoot);
+  });
+
   it("does not add a group heading when only Hosted Spaces are saved", async () => {
     picker(spaces.filter((space) => space.kind === "remote"));
     const view = render(() => <SpacesMenu />);
@@ -312,6 +363,69 @@ describe("the Spaces picker", () => {
     );
   });
 
+  it("localizes rename and remove refusals and falls back for an older shell", async () => {
+    const api = picker();
+    const view = render(() => <SpacesMenu />);
+    await waitFor(() => expect(rows(view)).toHaveLength(3));
+
+    // Rename: a known code names its copy; an older shell's sentence never shows.
+    const rawRename = "the name could not be saved";
+    api.rename.mockResolvedValueOnce({
+      ok: false,
+      code: "spaces.rename.local",
+      message: rawRename,
+    });
+    flush(() => fireEvent.click(action(view, "Rename Acme")));
+    const field = view.container.querySelector<HTMLInputElement>(".spacelist__rename-input");
+    flush(() => fireEvent.input(field!, { target: { value: "Acme Studio" } }));
+    flush(() => fireEvent.click(action(view, "Save name")));
+    await waitFor(() =>
+      expect(view.container.querySelector(".spaces__error")?.textContent).toBe(
+        t("spaces.rename.local"),
+      ),
+    );
+    expect(view.container.querySelector(".spaces__error")?.textContent).not.toContain(rawRename);
+
+    api.rename.mockResolvedValueOnce({ ok: false, message: rawRename });
+    flush(() => fireEvent.click(action(view, "Save name")));
+    await waitFor(() =>
+      expect(view.container.querySelector(".spaces__error")?.textContent).toBe(
+        t("spaces.rename.failed"),
+      ),
+    );
+    expect(view.container.querySelector(".spaces__error")?.textContent).not.toContain(rawRename);
+    flush(() => fireEvent.keyDown(field!, { key: "Escape" }));
+    await waitFor(() =>
+      expect(view.container.querySelector(".spacelist__rename-input")).toBeNull(),
+    );
+
+    // Remove: a cleanup failure keeps its exact code, an older shell its fallback.
+    const rawRemove = "the pairing table could not be cleaned up";
+    api.remove.mockResolvedValueOnce({
+      ok: false,
+      code: "spaces.remove.cleanup_failed",
+      message: rawRemove,
+    });
+    flush(() => fireEvent.click(action(view, "Remove Acme")));
+    flush(() => fireEvent.click(button(view, "Remove from this app")));
+    await waitFor(() =>
+      expect(view.container.querySelector(".spaces__error")?.textContent).toBe(
+        t("spaces.remove.cleanupFailed"),
+      ),
+    );
+    expect(view.container.querySelector(".spaces__error")?.textContent).not.toContain(rawRemove);
+    expect(view.container.querySelectorAll(".spacelist__row")).toHaveLength(3);
+
+    api.remove.mockResolvedValueOnce({ ok: false, message: rawRemove });
+    flush(() => fireEvent.click(button(view, "Remove from this app")));
+    await waitFor(() =>
+      expect(view.container.querySelector(".spaces__error")?.textContent).toBe(
+        t("spaces.remove.failed"),
+      ),
+    );
+    expect(view.container.querySelector(".spaces__error")?.textContent).not.toContain(rawRemove);
+  });
+
   it("cancels only the row edit on Escape, not the picker", async () => {
     const api = picker();
     const view = render(() => <SpacesMenu />);
@@ -387,6 +501,72 @@ describe("the Spaces picker", () => {
     flush(() => fireEvent.input(field(), { target: { value: link } }));
     flush(() => fireEvent.click(button(view, "Connect")));
     await waitFor(() => expect(api.add).toHaveBeenLastCalledWith(link));
+  });
+
+  it("localizes add and local-start refusals and falls back for an older shell", async () => {
+    const api = picker(spaces.filter((space) => space.kind !== "local"));
+    const shell = launcher();
+    const view = render(() => <SpacesMenu />);
+    await waitFor(() => expect(rows(view)).toHaveLength(2));
+
+    // Add: a browser-open refusal maps to its code; an older shell falls back.
+    const rawAdd = "the browser did not open";
+    flush(() => fireEvent.click(button(view, "Add a Space…")));
+    const field = view.container.querySelector<HTMLInputElement>('input[name="space_url"]');
+    flush(() => fireEvent.input(field!, { target: { value: "https://new.example" } }));
+    api.add.mockResolvedValueOnce({
+      ok: false,
+      code: "spaces.add.browser_failed",
+      message: rawAdd,
+    });
+    flush(() => fireEvent.click(button(view, "Connect")));
+    await waitFor(() =>
+      expect(view.container.querySelector(".spaces__add [role='alert']")?.textContent).toBe(
+        t("spaces.add.browserFailed"),
+      ),
+    );
+    expect(view.container.querySelector(".spaces__add [role='alert']")?.textContent).not.toContain(
+      rawAdd,
+    );
+
+    api.add.mockResolvedValueOnce({ ok: false, message: rawAdd });
+    flush(() => fireEvent.click(button(view, "Connect")));
+    await waitFor(() =>
+      expect(view.container.querySelector(".spaces__add [role='alert']")?.textContent).toBe(
+        t("spaces.add.failed"),
+      ),
+    );
+    expect(view.container.querySelector(".spaces__add [role='alert']")?.textContent).not.toContain(
+      rawAdd,
+    );
+
+    // The local start: a known code and an older shell both stay localized.
+    const rawStart = "the child exited before listening";
+    shell.chooseLocal.mockResolvedValueOnce({
+      ok: false,
+      code: "local.start_failed",
+      message: rawStart,
+    });
+    flush(() =>
+      fireEvent.click(view.container.querySelector<HTMLButtonElement>(".spaces__local")!),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector(".spaces__error")?.textContent).toBe(
+        t("desktop.error.local"),
+      ),
+    );
+    expect(view.container.querySelector(".spaces__error")?.textContent).not.toContain(rawStart);
+
+    shell.chooseLocal.mockResolvedValueOnce({ ok: false, message: rawStart });
+    flush(() =>
+      fireEvent.click(view.container.querySelector<HTMLButtonElement>(".spaces__local")!),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector(".spaces__error")?.textContent).toBe(
+        t("desktop.error.local"),
+      ),
+    );
+    expect(view.container.querySelector(".spaces__error")?.textContent).not.toContain(rawStart);
   });
 
   it.each(["close", "backdrop", "Escape"] as const)(
@@ -599,8 +779,11 @@ describe("the Spaces picker", () => {
 
     flush(() => fireEvent.click(button(view, "Your Spaces")));
     await waitFor(() =>
-      expect(view.container.querySelector(".spaces__error")?.textContent).toBe("nope"),
+      expect(view.container.querySelector(".spaces__error")?.textContent).toBe(
+        t("spaces.add.yourSpacesFailed"),
+      ),
     );
+    expect(view.container.querySelector(".spaces__error")?.textContent).not.toContain("nope");
   });
 
   it("hides Your Spaces when the shell knows no deployment root", async () => {

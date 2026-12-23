@@ -312,6 +312,16 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
     return "Relay Remote Access needs a saved relay invite token; enter it in Remote Access settings.";
   }
 
+  /** The stable code beside one token state that blocked a start.
+   * @param {unknown} problem
+   * @returns {"remote_access.token_missing" | "remote_access.token_unreadable"}
+   */
+  function relayTokenProblemCode(problem) {
+    return problem === "unreadable"
+      ? "remote_access.token_unreadable"
+      : "remote_access.token_missing";
+  }
+
   /** Reads the saved relay token for existence or rollback, never logging it. */
   function savedRelayToken() {
     return resolveRelayToken().token;
@@ -330,11 +340,16 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
    * reports whether the relay child has a token file to read, so a missing
    * token fails the start clearly instead of handing the CLI a path that does
    * not exist.
+   * @returns {{ ok: true } | { ok: false, code: "remote_access.token_missing" | "remote_access.token_unreadable", message: string }}
    */
   function prepareRelayToken() {
     const { token, problem } = resolveRelayToken();
     return token === null
-      ? { ok: false, message: relayTokenProblemMessage(problem) }
+      ? {
+          ok: false,
+          code: relayTokenProblemCode(problem),
+          message: relayTokenProblemMessage(problem),
+        }
       : { ok: true };
   }
 
@@ -346,16 +361,22 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
    * refused before trimming, and the trimmed value must be non-empty, contain
    * no spaces, and fit the length limit. The refusal never echoes the value.
    * @param {unknown} value
+   * @returns {{ ok: true, token: string } | { ok: false, code: string, message: string }}
    */
   function parseRelayToken(value) {
     if (typeof value !== "string") {
-      return { ok: false, message: "The relay invite token must be text." };
+      return {
+        ok: false,
+        code: "remote_access.token_invalid",
+        message: "The relay invite token must be text.",
+      };
     }
     for (let index = 0; index < value.length; index += 1) {
       const code = value.charCodeAt(index);
       if (code < 0x20 || code > 0x7e) {
         return {
           ok: false,
+          code: "remote_access.token_invalid",
           message:
             "The relay invite token must be one line of visible ASCII characters without control characters.",
         };
@@ -363,16 +384,25 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
     }
     const token = value.trim();
     if (token === "") {
-      return { ok: false, message: "Enter the relay invite token." };
+      return {
+        ok: false,
+        code: "remote_access.token_empty",
+        message: "Enter the relay invite token.",
+      };
     }
     if (token.length > RELAY_TOKEN_MAX) {
       return {
         ok: false,
+        code: "remote_access.token_invalid",
         message: `The relay invite token must be at most ${RELAY_TOKEN_MAX} characters.`,
       };
     }
     if (token.includes(" ")) {
-      return { ok: false, message: "The relay invite token must not contain spaces." };
+      return {
+        ok: false,
+        code: "remote_access.token_invalid",
+        message: "The relay invite token must not contain spaces.",
+      };
     }
     return { ok: true, token };
   }
@@ -643,7 +673,9 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
   async function applyRemoteAccess(input) {
     const previous = selection.remoteAccessConfig(ctx.model);
     const validated = selection.validateRemoteAccess(input, previous);
-    if ("message" in validated) return { ok: false, message: validated.message };
+    if ("message" in validated) {
+      return { ok: false, code: validated.code, message: validated.message };
+    }
     const next = validated.config;
     const source =
       typeof input === "object" && input !== null ? /** @type {Record<string, any>} */ (input) : {};
@@ -652,13 +684,14 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
     if (clearRequested && rawToken !== undefined) {
       return {
         ok: false,
+        code: "remote_access.token_conflict",
         message: "Choose either a new relay invite token or clearing the saved one, not both.",
       };
     }
     let token = null;
     if (rawToken !== undefined) {
       const parsed = parseRelayToken(rawToken);
-      if ("message" in parsed) return { ok: false, message: parsed.message };
+      if ("message" in parsed) return { ok: false, code: parsed.code, message: parsed.message };
       token = parsed.token;
     }
     const relayUrlChanged = next.relayUrl !== previous.relayUrl;
@@ -666,18 +699,20 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
       if (token === null && clearRequested) {
         return {
           ok: false,
+          code: "remote_access.token_missing",
           message: "An enabled relay needs an invite token; turn Remote Access off instead.",
         };
       }
       if (token === null && relayUrlChanged) {
         return {
           ok: false,
+          code: "remote_access.relay_changed",
           message: "The relay address changed; enter the invite token for the new relay.",
         };
       }
       if (token === null) {
         const prepared = prepareRelayToken();
-        if (!prepared.ok) return { ok: false, message: prepared.message };
+        if (!prepared.ok) return { ok: false, code: prepared.code, message: prepared.message };
       }
     }
     const sameConfig = selection.sameRemoteAccess(previous, next);
@@ -726,7 +761,11 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
         writeRelayToken(/** @type {string} */ (token));
       } catch (error) {
         ctx.log("the relay invite token could not be saved:", errorCode(error) || "I/O error");
-        return { ok: false, message: "The relay invite token could not be saved." };
+        return {
+          ok: false,
+          code: "remote_access.token_save_failed",
+          message: "The relay invite token could not be saved.",
+        };
       }
     }
     try {
@@ -746,6 +785,10 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
       throw error;
     }
     let warning;
+    /** @type {string | undefined} */
+    let warningCode;
+    /** @type {Record<string, string | number> | undefined} */
+    let warningParams;
     if (tokenInvalidated) {
       try {
         removeRelayToken();
@@ -763,6 +806,7 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
         }
         return {
           ok: false,
+          code: "remote_access.token_remove_failed",
           message:
             "The relay invite token could not be removed; check its file permissions and try again.",
         };
@@ -801,6 +845,12 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
         warning === undefined || warning === startWarning
           ? startWarning
           : `${startWarning} ${warning}`;
+      if (failure?.portConflict === true) {
+        warningCode = "remote_access.start_warning_port_in_use";
+        warningParams = { port: next.port };
+      } else {
+        warningCode = "remote_access.start_warning_failed";
+      }
       // A taken port already showed its own, actionable dialog.
       if (failure?.portConflict !== true) ctx.showLocalStartFailure(error);
       if (ctx.activeKey === selection.LOCAL_KEY) {
@@ -812,7 +862,10 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
     ctx.installMenu();
     const view = ctx.remoteAccessView();
     broadcastRemoteAccessChanged(view);
-    return warning === undefined ? { ok: true, view } : { ok: true, view, warning };
+    if (warning === undefined) return { ok: true, view };
+    return warningParams === undefined
+      ? { ok: true, view, warning, warningCode }
+      : { ok: true, view, warning, warningCode, warningParams };
   }
 
   /**
@@ -869,18 +922,20 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
    * access is on. With both off there is nothing a phone could reach, and the
    * action says so instead of opening a dialog no phone can answer.
    *
-   * Every refusal is reported as `{ ok: false, message }` so the trusted page
-   * can explain it instead of assuming the dialog opened.
+   * Every refusal is reported as `{ ok: false, code, message }` so the trusted
+   * page can explain it instead of assuming the dialog opened; the code lets a
+   * newer page localize it while older pages keep the message.
    */
   async function connectPhoneFromMenu() {
     const config = selection.remoteAccessConfig(ctx.model);
     if (!config.enabled && !config.direct) {
-      return { ok: false, message: "Remote Access is off." };
+      return { ok: false, code: "pairing.remote_off", message: "Remote Access is off." };
     }
     const status = remoteAccessStatus();
     if (relayBlocksPhonePairing(status)) {
       return {
         ok: false,
+        code: "pairing.relay_unavailable",
         message:
           status.relayProbeStatus === "failed"
             ? "Phones cannot reach this Space through the relay yet. Check Remote Access settings before pairing a phone."
@@ -896,11 +951,16 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
       } catch (error) {
         return {
           ok: false,
+          code: "pairing.launcher_failed",
           message:
             /** @type {{ message?: string }} */ (error)?.message || "the launcher could not open",
         };
       }
-      return { ok: false, message: "Start This computer before connecting a phone." };
+      return {
+        ok: false,
+        code: "pairing.local_not_running",
+        message: "Start This computer before connecting a phone.",
+      };
     }
     try {
       const entry = ctx.spaces.get(selection.LOCAL_KEY);
@@ -915,7 +975,11 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
         const shown = ctx.spaces.get(selection.LOCAL_KEY);
         const view = shown?.view;
         if (!view || view.webContents.isDestroyed()) {
-          return { ok: false, message: "The Local Space page is not available." };
+          return {
+            ok: false,
+            code: "pairing.local_unavailable",
+            message: "The Local Space page is not available.",
+          };
         }
         // The cached startup URL keeps `/setup#token` for the child's lifetime;
         // a client that finished setup shows `/` in the live view. Only a page
@@ -936,6 +1000,7 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
       } catch {}
       return {
         ok: false,
+        code: "pairing.open_failed",
         message:
           /** @type {{ message?: string }} */ (error)?.message ||
           "The Connect phone dialog could not open.",

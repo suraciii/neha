@@ -359,6 +359,13 @@ test("a refused direct pairing removes its code and staging files, and a cancell
     failed.main.logLines.some((line) => line.includes(CODE)),
     false,
   );
+  // The same failure through the trusted connect endpoint carries the
+  // operation-level code beside the raw error sentence.
+  const handled = plain(await connectDirect(failed.main, CODE));
+  assert.equal(handled.ok, false);
+  assert.equal(handled.code, "spaces.add.failed");
+  assert.match(handled.message, /refused the direct pairing/);
+  assert.equal(failing.spawns.length, 2);
 
   const spawning = bridgeSpawner();
   const cancelled = setup(t, spawning);

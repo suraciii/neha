@@ -136,7 +136,9 @@ describe("DesktopUpdateFooter", () => {
     expect(shell.api.setReceiveBeta).toHaveBeenCalledWith(true);
     flush(() => shell.emit({ ...idle, receiveBeta: true }));
     expect(description?.hidden).toBe(false);
-    expect(description?.textContent).toContain("neha deployment backup");
+    expect(description?.textContent).toContain("Back up your Local Space data before updating.");
+    expect(description?.textContent).not.toContain("neha deployment backup");
+    expect(description?.querySelector("code")).toBeNull();
     flush(() => shell.emit(idle));
     expect(description?.hidden).toBe(true);
   });

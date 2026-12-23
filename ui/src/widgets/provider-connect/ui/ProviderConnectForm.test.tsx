@@ -832,9 +832,9 @@ describe("ProviderConnectForm", () => {
     input(view.container, "base_url", "https://api.acme.test/v1");
     input(view.container, "api_key", "sk-secret");
     flush(() => fireEvent.click(view.getByRole("button", { name: "Test connection" })));
-    await waitFor(() =>
-      expect(view.container.textContent).toContain("The API key was rejected (HTTP 401)"),
-    );
+    await waitFor(() => expect(view.container.textContent).toContain("The API key was rejected."));
+    // A refusal is stated in words; the HTTP status stays out of the copy.
+    expect(view.container.textContent).not.toContain("HTTP 401");
     expect(view.container.querySelector<HTMLInputElement>('input[name="api_key"]')?.value).toBe(
       "sk-secret",
     );

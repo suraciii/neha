@@ -15,6 +15,9 @@
   --ink: #0a0a0a;
   --muted: #525252;
   --line: #e8e8e8;
+  --control-line: #8a8a8a;
+  --ink-4: #606060;
+  --focus: #0877e5;
   --error: #b42318;
   --sunken: #ebebeb;
 }
@@ -28,6 +31,9 @@
     --ink: #f5f5f5;
     --muted: #a3a3a3;
     --line: #2a2a2a;
+    --control-line: #6b6b6b;
+    --ink-4: #9a9a9a;
+    --focus: #65afff;
     --error: #f97066;
     --sunken: #242424;
   }
@@ -99,7 +105,7 @@ body.booting .screen {
 .wordmark {
   margin: 16px 0 0;
   font-size: 34px;
-  font-weight: 650;
+  font-weight: 600;
   letter-spacing: -0.02em;
 }
 
@@ -118,7 +124,7 @@ body.booting .screen {
   display: block;
   margin: 0 0 8px 4px;
   font-size: 14px;
-  font-weight: 550;
+  font-weight: 500;
 }
 
 .input {
@@ -209,7 +215,7 @@ body.booting .screen {
 .screen--message .title {
   margin: 24px 0 0;
   font-size: 26px;
-  font-weight: 650;
+  font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.2;
 }
@@ -247,7 +253,7 @@ body.booting .screen {
   background: var(--ground);
   color: var(--ink);
   font-size: 15px;
-  font-weight: 550;
+  font-weight: 500;
   line-height: 1.2;
   text-decoration: none;
   white-space: nowrap;
@@ -336,7 +342,7 @@ body.booting .screen {
   background: var(--sunken);
   color: var(--muted);
   font-size: 13px;
-  font-weight: 550;
+  font-weight: 500;
   line-height: 1.2;
 }
 
@@ -357,7 +363,7 @@ body.booting .screen {
   background: var(--ground);
   color: var(--ink);
   font-size: 14px;
-  font-weight: 550;
+  font-weight: 500;
   text-decoration: none;
 }
 
@@ -441,7 +447,7 @@ body.booting .screen {
 .push-distributor-label {
   color: var(--muted);
   font-size: 13px;
-  font-weight: 550;
+  font-weight: 500;
 }
 
 .push-distributor-select {
@@ -488,14 +494,6 @@ body.booting .screen {
   cursor: pointer;
 }
 
-.push-space-toggle input {
-  flex: 0 0 auto;
-  width: 18px;
-  height: 18px;
-  margin: 0;
-  accent-color: var(--ink);
-}
-
 .push-space-name {
   min-width: 0;
   overflow: hidden;
@@ -530,13 +528,61 @@ body.booting .screen {
   color: var(--ink);
   font-size: 13px;
   line-height: 1.4;
+  cursor: pointer;
 }
 
-.update-toggle input {
-  width: 18px;
+.update-toggle input,
+.push-space-toggle input {
+  --switch-thumb: var(--ink-4);
+  width: 34px;
   height: 18px;
   margin: 0;
-  accent-color: var(--ink);
+  flex: 0 0 auto;
+  appearance: none;
+  -webkit-appearance: none;
+  border: 1px solid var(--control-line);
+  border-radius: 999px;
+  background-color: var(--sunken);
+  background-image: radial-gradient(circle at center, var(--switch-thumb) 0 7px, transparent 7px);
+  background-repeat: no-repeat;
+  background-position: 2px center;
+  background-size: 14px 14px;
+  background-origin: border-box;
+  cursor: pointer;
+  transition:
+    background-color 140ms cubic-bezier(0.2, 0.7, 0.3, 1),
+    background-position 140ms cubic-bezier(0.2, 0.7, 0.3, 1),
+    border-color 140ms cubic-bezier(0.2, 0.7, 0.3, 1);
+}
+
+.update-toggle input:checked,
+.push-space-toggle input:checked {
+  --switch-thumb: var(--ground);
+  border-color: var(--ink);
+  background-color: var(--ink);
+  background-position: 18px center;
+}
+
+.update-toggle input:focus-visible,
+.push-space-toggle input:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.update-toggle input:disabled,
+.push-space-toggle input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.update-toggle:has(input:disabled),
+.push-space-toggle:has(input:disabled) {
+  cursor: not-allowed;
+}
+
+.update-toggle input:hover:not(:disabled),
+.push-space-toggle input:hover:not(:disabled) {
+  border-color: var(--muted);
 }
 
 .update-hint {

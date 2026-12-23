@@ -719,10 +719,18 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
   /** @param {string} key */
   async function removeSpace(key) {
     if (key === selection.LOCAL_KEY) {
-      return { ok: false, message: "the Local Space cannot be removed from this app" };
+      return {
+        ok: false,
+        code: "spaces.remove.local",
+        message: "the Local Space cannot be removed from this app",
+      };
     }
     if (selection.addressOf(ctx.model, key) === null) {
-      return { ok: false, message: "that Space is not saved here" };
+      return {
+        ok: false,
+        code: "spaces.remove.not_saved",
+        message: "that Space is not saved here",
+      };
     }
     if (ctx.rootReturnKey === key) ctx.rootReturnKey = null;
     // Removing a Space stops the Local Computer it started and forgets that one
@@ -733,6 +741,7 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
       ctx.log("could not forget the Space's Local Computer pairing:", errorMessage(error));
       return {
         ok: false,
+        code: "spaces.remove.cleanup_failed",
         message: "that Space's Local Computer could not be cleaned up; try again",
       };
     }
@@ -852,7 +861,13 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
 
   /** @param {string} key @param {unknown} label */
   function renameSpace(key, label) {
-    if (key === selection.LOCAL_KEY) return { ok: false, message: "the Local Space has no name" };
+    if (key === selection.LOCAL_KEY) {
+      return {
+        ok: false,
+        code: "spaces.rename.local",
+        message: "the Local Space has no name",
+      };
+    }
     ctx.writeModel(selection.rename(ctx.model, key, label));
     if (ctx.activeKey === key) {
       ctx.applyWindowTitle();

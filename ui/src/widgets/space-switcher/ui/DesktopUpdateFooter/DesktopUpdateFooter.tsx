@@ -323,7 +323,7 @@ export default function DesktopUpdateFooter() {
               id={betaHintId}
               hidden={!betaHelpVisible()}
             >
-              {t("desktop.update.betaHint")} <code>neha deployment backup</code>
+              {t("desktop.update.betaHint")}
             </p>
           </Show>
         </footer>

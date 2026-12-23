@@ -215,9 +215,33 @@ test("adding a Space from the picker shares the browser sign-in path", async (t)
   context.__began = { status: "failed" };
   assert.deepEqual(plain(await add(event, "https://space.example.com")), {
     ok: false,
+    code: "spaces.add.browser_failed",
     message: "the browser did not open",
   });
   assert.deepEqual(plain(calls), [["begin", "https://space.example.com"]]);
+
+  // A runtime failure while beginning the sign-in has the operation-level code.
+  calls.length = 0;
+  vm.runInContext(
+    `beginRemoteConnect = async (target) => {
+      __calls.push(["begin", target]);
+      throw new Error("network down");
+    };`,
+    context,
+  );
+  assert.deepEqual(plain(await add(event, "https://space.example.com")), {
+    ok: false,
+    code: "spaces.add.failed",
+    message: "network down",
+  });
+  assert.deepEqual(plain(calls), [["begin", "https://space.example.com"]]);
+  vm.runInContext(
+    `beginRemoteConnect = async (target) => {
+      __calls.push(["begin", target]);
+      return __began;
+    };`,
+    context,
+  );
 
   // Ready saves the Space with the probed bootstrap, then closes the picker.
   calls.length = 0;
@@ -250,6 +274,71 @@ test("adding a Space from the picker shares the browser sign-in path", async (t)
     },
   );
   assert.deepEqual(plain(calls), []);
+});
+
+test("root views, the local start, and a failed open report stable codes beside the raw message", async (t) => {
+  const { app, context, pickerView } = setupShell(t);
+  const plain = (value) => JSON.parse(JSON.stringify(value));
+  const sender = { isDestroyed: () => false };
+  context.__launcher = sender;
+  vm.runInContext("launcherView = { webContents: __launcher };", context);
+  const event = { sender };
+
+  // No saved root for this sender's Space: the root page is refused with a code.
+  context.rootForSender = () => null;
+  context.pickerRoot = () => null;
+  assert.deepEqual(plain(await app.ipc.get(CHANNELS.openYourSpaces)(event)), {
+    ok: false,
+    code: "spaces.root.missing",
+    message: "this page has no deployment root",
+  });
+  const pickerFrame = {
+    url: "neha://ui/spaces.html",
+    processId: 1,
+    routingId: 1,
+    isDestroyed: () => false,
+  };
+  pickerView.webContents.mainFrame = pickerFrame;
+  context.pickerView = pickerView;
+  const pickerEvent = { sender: pickerView.webContents, senderFrame: pickerFrame };
+  assert.deepEqual(plain(await app.ipc.get(CHANNELS.spacesOpenRoot)(pickerEvent)), {
+    ok: false,
+    code: "spaces.root.missing",
+    message: "this app has no deployment root",
+  });
+
+  // A view that fails while opening a known root keeps the raw message and
+  // carries the operation-level code.
+  context.rootForSender = () => ({ key: "local", root: "https://deploy.example" });
+  context.pickerRoot = () => ({ key: "local", root: "https://deploy.example" });
+  vm.runInContext("openRoot = async () => { throw new Error('view failed'); };", context);
+  assert.deepEqual(plain(await app.ipc.get(CHANNELS.openYourSpaces)(event)), {
+    ok: false,
+    code: "spaces.root.open_failed",
+    message: "view failed",
+  });
+  assert.deepEqual(plain(await app.ipc.get(CHANNELS.spacesOpenRoot)(pickerEvent)), {
+    ok: false,
+    code: "spaces.root.open_failed",
+    message: "view failed",
+  });
+
+  // The local Space start failure keeps its raw message for diagnostics.
+  vm.runInContext(
+    `
+      openLocalSpace = async () => { throw new Error("child failed"); };
+      stopController = async () => {};
+      stopSpace = async () => {};
+      showLauncher = () => {};
+      showLocalStartFailure = () => {};
+    `,
+    context,
+  );
+  assert.deepEqual(plain(await app.ipc.get(CHANNELS.chooseLocal)(event)), {
+    ok: false,
+    code: "local.start_failed",
+    message: "child failed",
+  });
 });
 
 test("a Space add that finishes after its picker closes or is replaced leaves no browser wait", async (t) => {
