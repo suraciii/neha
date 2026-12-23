@@ -3823,8 +3823,7 @@
       white-space: nowrap;
     }
 
-    /* Queue and Join can replace the arrow while the Bot is working. Keep
-       the label, without adding an empty draft row as soon as the Run starts. */
+    /* Keep Queue, Answer and Resend on one row with an empty draft. */
     .chat--single .composer .btn.composer__send.composer__send--word {
       padding-inline: var(--sp-2);
     }

@@ -1760,7 +1760,7 @@ describe("ChatView", () => {
     flush(() => fireEvent.input(input, { target: { value: "hello" } }));
     fireEvent.pointerDown(action);
     flush(() => fireEvent.input(input, { target: { value: "   " } }));
-    flush(() => fireEvent.click(action));
+    flush(() => fireEvent.click(action, { detail: 1 }));
     fireEvent.keyDown(input, { key: "Enter" });
 
     flush(() => fireEvent.input(input, { target: { value: "ni hao" } }));
@@ -1769,7 +1769,7 @@ describe("ChatView", () => {
     fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
     fireEvent.pointerDown(action);
     fireEvent.compositionEnd(input);
-    flush(() => fireEvent.click(action));
+    flush(() => fireEvent.click(action, { detail: 1 }));
     expect(onSend).not.toHaveBeenCalled();
     expect(onStop).not.toHaveBeenCalled();
     flush(() => fireEvent.input(input, { target: { value: "你好" } }));
@@ -1777,6 +1777,14 @@ describe("ChatView", () => {
     await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
     expect(onSend.mock.calls[0]?.[0]).toBe("你好");
     expect(onStop).not.toHaveBeenCalled();
+
+    // A pointer dragged away without a click cannot swallow a later
+    // activation by assistive technology.
+    flush(() => fireEvent.input(input, { target: { value: "unused" } }));
+    fireEvent.pointerDown(action);
+    flush(() => fireEvent.input(input, { target: { value: "" } }));
+    flush(() => fireEvent.click(action, { detail: 0 }));
+    expect(onStop).toHaveBeenCalledTimes(1);
   });
 
   it("shows Stop only while the followed Run can be stopped", () => {

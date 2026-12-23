@@ -223,7 +223,7 @@ export default function Composer(props: ComposerProps) {
   let inputTouched = false;
   let pendingSelection: { start: number; end: number } | undefined;
   let composing = false;
-  let pressed: "send" | "stop" | "composing" | null = null;
+  let pressed: { action: "send" | "stop" | "composing"; pointer: boolean } | null = null;
   const setInput = (element: HTMLTextAreaElement | undefined) => {
     inputEl = element;
     composer.setComposer(element);
@@ -809,15 +809,18 @@ export default function Composer(props: ComposerProps) {
   createEffect(
     () => ({ active: mergedStop(), onChange: props.onComposerStopChange }),
     ({ active, onChange }) => {
+      if (!active) pressed = null;
       onChange?.(active);
     },
   );
-  function rememberPress() {
-    pressed = composing ? "composing" : showStop() ? "stop" : "send";
+  function rememberPress(pointer: boolean) {
+    pressed = { action: composing ? "composing" : showStop() ? "stop" : "send", pointer };
   }
   function onPrimaryClick(event: MouseEvent) {
     const action = showStop() ? "stop" : "send";
-    const changed = pressed !== null && pressed !== action;
+    // A keyboard or assistive click (detail 0) is not the release of a
+    // pointer that was dragged away without a click.
+    const changed = pressed?.pointer === event.detail > 0 && pressed.action !== action;
     pressed = null;
     // Never reinterpret a held press or the second half of a double click as
     // Stop. A new click or keyboard activation works immediately after Send.
@@ -1007,10 +1010,13 @@ export default function Composer(props: ComposerProps) {
         },
       ]}
       onPointerDown={(event) => {
-        if (event.target.closest(".composer__primary")) rememberPress();
+        if (event.target.closest(".composer__primary")) rememberPress(true);
       }}
       onPointerCancel={() => {
         pressed = null;
+      }}
+      onFocusOut={(event) => {
+        if (event.target.matches(".composer__primary")) pressed = null;
       }}
       onSubmit={(event) => {
         if (dictating() || voiceOpen() || composing) {
@@ -1540,6 +1546,7 @@ export default function Composer(props: ComposerProps) {
                         variant="primary"
                         type={showStop() ? "button" : "submit"}
                         class={`composer__send composer__primary${showStop() ? " composer__stop" : ""}`}
+                        title={showStop() ? t("chat.stop") : undefined}
                         ariaLabel={
                           showStop()
                             ? props.stopping
@@ -1556,7 +1563,7 @@ export default function Composer(props: ComposerProps) {
                         onKeyDown={(event) => {
                           if (event.key !== "Enter" && event.key !== " ") return;
                           if (event.repeat) event.preventDefault();
-                          else rememberPress();
+                          else rememberPress(false);
                         }}
                         onClick={onPrimaryClick}
                       >
