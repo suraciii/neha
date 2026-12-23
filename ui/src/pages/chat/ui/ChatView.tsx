@@ -1227,13 +1227,14 @@ export default function ChatView(props: ChatViewProps) {
     modelChoice,
     () => modelBlockedPlaceholder() === undefined,
   );
-  // A draft the reader already holds keeps its composer: hiding it would drop
-  // text, attachments, or a quote before the Model is ready.
+  // Setup replaces only an unused composer. An unconfirmed first send can
+  // leave both the draft and the stream empty while Check status is needed.
   const hideComposer = () =>
     firstRunWelcome() &&
     props.draft === "" &&
     composer.attachments().length === 0 &&
-    composer.quote() == null;
+    composer.quote() == null &&
+    composer.unconfirmed() === null;
   // A single Chat shows a known upload failure beside the draft it will retry,
   // so the top Banner stays for errors the composer does not own. A lost
   // receipt has its own notice beside the composer, but that notice must not
@@ -1821,6 +1822,7 @@ export default function ChatView(props: ChatViewProps) {
           canJumpToWait={() => timeline.hasWaitTarget()}
           audioPlayback={audioPlayback}
           firstRunWelcome={firstRunWelcome()}
+          narrowColumn={chatNarrow()}
           onOpenMembers={openMembers}
           onGroupAction={openGroupAction}
         />

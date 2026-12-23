@@ -3067,6 +3067,28 @@ describe("ChatView", () => {
     );
   });
 
+  it("can still check an unconfirmed first Message after losing Model access", async () => {
+    const [connected, setConnected] = createSignal(true);
+    const refresh = vi.fn(async () => {});
+    const { container } = view({
+      models: () => (connected() ? modelChoices : []),
+      providers: () => (connected() ? modelProviders : []),
+      onSend: async () => "unknown",
+      onRefreshConversation: refresh,
+    });
+    const input = element<HTMLTextAreaElement>(container, ".composer__input");
+    flush(() => fireEvent.input(input, { target: { value: "Check the invitation" } }));
+    fireEvent.submit(element<HTMLFormElement>(container, ".composer"));
+    await waitFor(() => expect(container.querySelector(".composer__check")).toBeTruthy());
+    expect(input.value).toBe("");
+    flush(() => setConnected(false));
+    await waitFor(() =>
+      expect(container.querySelector('[data-chat-onboarding="needs_setup"]')).toBeTruthy(),
+    );
+    fireEvent.click(element<HTMLButtonElement>(container, ".composer__check"));
+    expect(refresh).toHaveBeenCalledOnce();
+  });
+
   it("keeps the Model onboarding path for an empty Chat whose Bot has no starter prompts", async () => {
     const command = vi.fn(async () => ({}));
     const screen = view({

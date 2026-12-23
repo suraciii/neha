@@ -109,6 +109,7 @@ function header(
     detailActing?: string;
     detailError?: string;
     background?: Chat["background"];
+    narrowColumn?: boolean;
     status?: ChatStatus;
     approvals?: Approval[];
     busy?: boolean;
@@ -223,6 +224,7 @@ function header(
     return (
       <ChatHeader
         {...base}
+        narrowColumn={options.narrowColumn}
         status={status}
         groupNotifications={groupNotifications}
         onJumpToWait={base.onJumpToWait}
@@ -911,6 +913,22 @@ describe("ChatHeader narrow controls", () => {
     expect(view.baseElement.querySelector('[data-phone-action="subagents"]')).toBeNull();
     flush(() => fireEvent.click(screen));
     expect(view.onScreenToggle).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps background work and Screen reachable in a narrow desktop Chat", async () => {
+    const view = header({ narrowColumn: true, computer: screenComputer, processes: [running] });
+    await waitFor(() =>
+      expect(view.command).toHaveBeenCalledWith("process_session_list", { chat: "h1" }),
+    );
+    expect(
+      view.container.querySelector(".chat__background, .chat__processes, .chat__screen"),
+    ).toBeNull();
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__more")));
+    for (const action of ["subagents", "processes", "screen"]) {
+      await waitFor(() =>
+        expect(view.baseElement.querySelector(`[data-phone-action="${action}"]`)).toBeTruthy(),
+      );
+    }
   });
 
   it("adds no overflow trigger to a quiet single Chat with no secondary controls", () => {

@@ -133,6 +133,7 @@ type ChatHeaderProps = Pick<
   // The empty first-run Chat is waiting for its first Model. A phone moves the
   // welcome card's language switch up here so the card keeps its room.
   firstRunWelcome?: boolean;
+  narrowColumn?: boolean;
 };
 
 function subagentStatus(status: RunStatus): string {
@@ -469,7 +470,14 @@ export default function ChatHeader(props: ChatHeaderProps) {
   }));
   const runningProcessesHere = processList.running;
 
-  const phone = createMediaQuery("(max-width: 560px)");
+  const phoneViewport = createMediaQuery("(max-width: 560px)");
+  // A split desktop Chat can be narrower than a tablet. Give background
+  // work the same menu as on phones, without hiding a lone Screen button.
+  const compactActions = () =>
+    phoneViewport() ||
+    (!props.group &&
+      props.narrowColumn === true &&
+      (background().length > 0 || runningProcessesHere().length > 0));
   // The shell hands the Chat the whole viewport below this width, so the
   // welcome's language choice moves into this header through the same band.
   const narrowViewport = createNarrowViewport();
@@ -636,7 +644,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
     return readOnly() ? t("chat.screen.watchAria", { name: status.title() }) : t("chat.screen");
   };
   const singleHasSecondary = () =>
-    phone() &&
+    compactActions() &&
     !props.group &&
     ((available() && props.bot && screenReady()) ||
       background().length > 0 ||
@@ -644,13 +652,11 @@ export default function ChatHeader(props: ChatHeaderProps) {
   const menuLabel = () =>
     props.group ? t("group.more", { name: props.group.name }) : t("chat.more");
 
-  // A phone's overflow menu owns the secondary popovers. Leaving the phone
-  // band or switching Conversations closes them so no layer outlives its
-  // trigger.
+  // Close secondary popovers when their overflow trigger goes away.
   createEffect(
-    () => phone(),
-    (isPhone) => {
-      if (isPhone) return;
+    () => compactActions(),
+    (compact) => {
+      if (compact) return;
       setMoreMenu(false);
       setPhoneSubagentsOpen(false);
       setPhoneProcessesOpen(false);
@@ -716,7 +722,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
                 data-group-action="threads"
                 onSelect={() => props.onGroupView("threads")}
               />
-              <Show when={phone() && available()}>
+              <Show when={compactActions() && available()}>
                 <MenuItem
                   icon="book"
                   label={t("group.view.canvas")}
@@ -727,7 +733,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
             </>
           )}
         </Show>
-        <Show when={phone() && available() && props.bot && screenReady()}>
+        <Show when={compactActions() && available() && props.bot && screenReady()}>
           <MenuItem
             icon="monitor"
             label={screenLabel()}
@@ -738,7 +744,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
             }}
           />
         </Show>
-        <Show when={phone() && background().length > 0}>
+        <Show when={compactActions() && background().length > 0}>
           <MenuItem
             icon="branch"
             label={t("chat.subagent.title")}
@@ -747,7 +753,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
             onSelect={() => setPhoneSubagentsOpen(true)}
           />
         </Show>
-        <Show when={phone() && runningProcessesHere().length > 0}>
+        <Show when={compactActions() && runningProcessesHere().length > 0}>
           <MenuItem
             icon="terminal"
             label={t("chat.processes.title")}
@@ -822,7 +828,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
           label={t("chat.back")}
           size="lg"
           shape="circle"
-          variant={phone() && !props.group ? "ghost" : "outline"}
+          variant={phoneViewport() && !props.group ? "ghost" : "outline"}
           onClick={props.onBack}
         />
       </div>
@@ -914,7 +920,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
           headEndEl = element;
         }}
       >
-        <Show when={!phone() && background().length > 0}>
+        <Show when={!compactActions() && background().length > 0}>
           <SubagentPanel
             items={background()}
             commands={props.commands}
@@ -927,7 +933,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
         {/* The pill hides its trigger and popover when no process is running,
           while the phone overflow menu item is gated by the running list
           above. */}
-        <Show when={!phone()}>
+        <Show when={!compactActions()}>
           <BackgroundProcessPill
             items={runningProcessesHere()}
             resetKey={props.conversationId}
@@ -936,7 +942,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
             onChanged={processList.refresh}
           />
         </Show>
-        <Show when={phone()}>
+        <Show when={compactActions()}>
           <BackgroundProcessPill
             hideTrigger
             anchor={moreMenuTrigger()}
@@ -949,7 +955,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
             onChanged={processList.refresh}
           />
         </Show>
-        <Show when={phone() && background().length > 0}>
+        <Show when={compactActions() && background().length > 0}>
           <SubagentSurface
             anchor={moreMenuTrigger()}
             open={phoneSubagentsOpen()}
@@ -1011,7 +1017,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
               onClick={pauseOffscreen}
             />
           </Show>
-          <Show when={available() && props.group && !phone()}>
+          <Show when={available() && props.group && !compactActions()}>
             <IconButton
               class={`chat__canvas-entry${props.canvasOpen ? " chat__canvas-entry--open" : ""}`}
               id="group-view-canvas"
@@ -1030,7 +1036,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
               onClick={props.onCanvasToggle}
             />
           </Show>
-          <Show when={available() && props.bot && screenReady() && !phone()}>
+          <Show when={available() && props.bot && screenReady() && !compactActions()}>
             <HeaderScreenButton
               open={props.screenOpen === true}
               ariaLabel={screenAria()}
@@ -1039,7 +1045,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
               onClick={props.onScreenToggle}
             />
           </Show>
-          <Show when={phone() && singleHasSecondary()}>{overflowMenu("chat__more-wrap")}</Show>
+          <Show when={singleHasSecondary()}>{overflowMenu("chat__more-wrap")}</Show>
           {/* A single Chat keeps its Stop on the jobline above the composer,
             where the work it ends is named. A Group keeps the header control:
             its own composer is shared by several Bots' Runs. */}

@@ -976,6 +976,7 @@
      and the right-side actions; the centre track gives way first, so a long
      name ellipsizes before it can cover any of them. */
   .chat--single .chat__head {
+    container-type: inline-size;
     display: grid;
     --chat-side-track: minmax(var(--chat-head-side, 0px), 1fr);
     grid-template-columns: var(--chat-side-track) minmax(0, auto) var(--chat-side-track);
@@ -1003,11 +1004,15 @@
   .chat--single .chat__head-end {
     display: flex;
     grid-column: 3;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: flex-end;
     justify-self: end;
     gap: inherit;
     width: max-content;
+    /* The last few primary controls (e.g. Pause, a waiting Card and More)
+       can coexist even on a 320px phone. Wrap before squeezing out the Bot. */
+    max-width: calc(50cqi - 52px);
   }
 
   .chat--single .chat__name {

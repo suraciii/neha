@@ -183,6 +183,14 @@ describe("ChatView stylesheet", () => {
     expect(head.get("grid-template-columns")).toBe(
       "var(--chat-side-track) minmax(0, auto) var(--chat-side-track)",
     );
+    // A wait, off-screen audio and More together must not consume both
+    // sides of a 320px Chat. Bound the controls by the column, not the window.
+    const end = declarationsOf(
+      ruleFor((rule) => rule.selectors.includes(".chat--single .chat__head-end")),
+    );
+    expect(head.get("container-type")).toBe("inline-size");
+    expect(end.get("max-width")).toMatch(/50cqi - /);
+    expect(end.get("flex-wrap")).toBe("wrap");
     const shifted = rulesWhere(
       (rule) =>
         rule.selectors.some((selector) => selector.includes(".chat--single .chat__identity")) &&
