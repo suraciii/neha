@@ -1181,6 +1181,131 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn local_space_with_space_id_and_dot_localhost_host_is_retryable_then_created() {
+        const SPACE: &str = "01a22339-d491-72c4-96c4-aa076e308e2f";
+        let host = "neha-4b62d9ce7d98c7fc.localhost:7337";
+        let create_for = |public_host: &str| {
+            HttpRequest::builder()
+                .method(Method::POST)
+                .uri("/v1/workers")
+                .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .header("x-neha-epoch", "1")
+                .body(Body::from(
+                    json!({
+                        "computer": COMPUTER,
+                        "space_id": SPACE,
+                        "workspace": format!("spaces/{SPACE}/workspaces/{COMPUTER}"),
+                        "public_host": public_host,
+                        "token": "worker-token",
+                    })
+                    .to_string(),
+                ))
+                .unwrap()
+        };
+
+        let (app, _, docker) = app(false);
+        // Before `PUT /v1/local-space`, an off-machine domain is still a 400,
+        // while a valid Local Space `.localhost` host answers retryable 503.
+        let off_machine = app
+            .clone()
+            .oneshot(create_for("evil.example"))
+            .await
+            .unwrap();
+        assert_eq!(off_machine.status(), StatusCode::BAD_REQUEST);
+        let before = app.clone().oneshot(create_for(host)).await.unwrap();
+        assert_eq!(before.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(before.headers().get(header::RETRY_AFTER).unwrap(), "1");
+
+        let registration = HttpRequest::builder()
+            .method(Method::PUT)
+            .uri("/v1/local-space")
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .body(Body::from(
+                json!({"url": "http://host.docker.internal:8790", "host": host}).to_string(),
+            ))
+            .unwrap();
+        let registered = app.clone().oneshot(registration).await.unwrap();
+        assert_eq!(registered.status(), StatusCode::NO_CONTENT);
+
+        let after = app.oneshot(create_for(host)).await.unwrap();
+        assert_eq!(after.status(), StatusCode::CREATED);
+        let create_body = docker
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|call| call.path.contains("/containers/create?name=neha-worker-"))
+            .and_then(|call| call.body.clone())
+            .expect("the created container payload");
+        assert!(
+            create_body["Env"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(format!("NEHA_WORKER_HOST={host}")))
+        );
+    }
+
+    #[tokio::test]
+    async fn local_space_ip_loopback_registration_keeps_localhost_confinement() {
+        const SPACE: &str = "01a22339-d491-72c4-96c4-aa076e308e2f";
+        for registered_host in ["[::1]:7337", "127.0.0.1:7337"] {
+            let (app, _, _) = app(false);
+            let registration = HttpRequest::builder()
+                .method(Method::PUT)
+                .uri("/v1/local-space")
+                .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .body(Body::from(
+                    json!({"url": "http://host.docker.internal:8790", "host": registered_host})
+                        .to_string(),
+                ))
+                .unwrap();
+            let registered = app.clone().oneshot(registration).await.unwrap();
+            assert_eq!(
+                registered.status(),
+                StatusCode::NO_CONTENT,
+                "{registered_host}"
+            );
+
+            let make_req = |public_host: &str| {
+                HttpRequest::builder()
+                    .method(Method::POST)
+                    .uri("/v1/workers")
+                    .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                    .header("x-neha-epoch", "1")
+                    .body(Body::from(
+                        json!({
+                            "computer": COMPUTER,
+                            "space_id": SPACE,
+                            "workspace": format!("spaces/{SPACE}/workspaces/{COMPUTER}"),
+                            "public_host": public_host,
+                            "token": "worker-token",
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap()
+            };
+
+            for bad in ["[", "abc.[:7337", "abc.127.0.0.1:7337", "evil.example"] {
+                let response = app.clone().oneshot(make_req(bad)).await.unwrap();
+                assert_eq!(
+                    response.status(),
+                    StatusCode::BAD_REQUEST,
+                    "registered={registered_host} bad={bad}"
+                );
+            }
+            let valid = app
+                .oneshot(make_req("neha-4b62d9ce7d98c7fc.localhost:7337"))
+                .await
+                .unwrap();
+            assert_eq!(
+                valid.status(),
+                StatusCode::CREATED,
+                "registered={registered_host}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn invalid_requests_answer_four_hundred_with_the_contract_message() {
         let (app, _, _) = app(true);
         let bodies = [
