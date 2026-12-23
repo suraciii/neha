@@ -79,6 +79,20 @@ Deployment on its next command without a restart.
 start-up configuration. A Space opened without a Control Plane reads its own
 `<home>/config.toml`.
 
+An installed official built-in Plugin follows Neha releases. After a Neha
+upgrade, each one takes the built-in content of the running release when the
+Space opens, as long as that content removes no Skill or MCP server and
+changes no server address. The sync keeps the Plugin's enabled or disabled
+state, its Bot bindings, its Vault credentials, and its Approval rules, and
+its version is the Neha release version; the embedded manifests omit the
+optional manifest `version` field. When the new content removes a Skill or a
+server, changes a server address, or cannot be applied, the Plugin keeps its
+current content and an Admin sees **Update** for a manual decision. Setting
+`builtin_index = false` skips the sync for every built-in package, and a
+`hidden_builtins` entry skips it for that package. The sync installs no
+built-in package that is not installed and leaves an external Plugin with
+the same name alone.
+
 ## Allow a source
 
 A Space installs an external Plugin only from a source the Deployment allows
@@ -696,14 +710,15 @@ the error and a **Try again** action, and a preview says the installed packages
 could not be confirmed instead of offering **Install**.
 
 A Plugin's page is the same before and after installation. The top of the page
-shows the package icon, name, author · version, and either **Install** or **✓
-Installed**. **Features** lists what the Plugin does as a flat set of icon,
-short title, and one sentence; built-in packages use Neha's own copy for those
-features, and another package falls back to the Skills, servers, or description
-it really carries. The homepage is one line. Source, identifier, servers,
-Skills, skipped lines, and content digest sit in the collapsed **Technical
-details**; the Skills inside stay read-only. A preview keeps the real source
-and digest visible above that fold.
+shows the package icon and name, the author Neha alone for an official
+built-in Plugin or author · version for any other package, and either
+**Install** or **✓ Installed**. **Features** lists what the Plugin does as a
+flat set of icon, short title, and one sentence; built-in packages use Neha's
+own copy for those features, and another package falls back to the Skills,
+servers, or description it really carries. The homepage is one line. Source,
+version, identifier, servers, Skills, skipped lines, and content digest sit in
+the collapsed **Technical details**; the Skills inside stay read-only. A
+preview keeps the real source and digest visible above that fold.
 
 An installed Plugin's page lists its connections, including OAuth client
 settings for an Admin, and the Tools of each connected server by name and

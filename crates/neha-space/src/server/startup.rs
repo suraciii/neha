@@ -2324,6 +2324,15 @@ async fn wake_space(
 }
 
 impl SpaceServer {
+    /// Synchronizes installed built-in official plugins with this Neha release.
+    ///
+    /// Runs before the push cursor and Run recovery, so a resumed Run sees
+    /// this build's embedded Skills. A failure never blocks serving the Space.
+    async fn sync_builtin_plugins(&self) {
+        let context = self.plane.context(Id::new());
+        crate::commands::command_root(crate::commands::sync_builtin_plugins(&context)).await;
+    }
+
     /// Validates the browser client, records the browser authority, recovers
     /// interrupted Runs, reconciles pairings and orphan Computer tokens, and
     /// issues the local start ticket before the listener serves traffic.
@@ -2349,6 +2358,10 @@ impl SpaceServer {
         if let Ok(mut runtime) = self.runtime.lock() {
             runtime.url = Some(format!("http://{addr}"));
         }
+        // Sync installed built-in plugins before the cursor and recovery: a
+        // resumed Run then sees this release's embedded Skills, and the push
+        // follower does not announce a silent upgrade.
+        self.sync_builtin_plugins().await;
         // Capture the cursor before recovery. A run that recovery fails during
         // startup is a RunFinished and belongs to this start's notification stream.
         let push_cursor = self.store.last_seq().await.map_err(ServerError::Store)?;

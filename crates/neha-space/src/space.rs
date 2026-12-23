@@ -354,6 +354,15 @@ impl OpeningSpace {
         self.server.store.last_seq().await
     }
 
+    /// Synchronizes installed built-in official plugins with this Neha release.
+    ///
+    /// Runs before the push cursor and Run recovery, so a resumed Run sees
+    /// this build's embedded Skills. A failure never blocks opening the Space.
+    pub async fn sync_builtin_plugins(&self) {
+        let context = self.server.plane.context(Id::new());
+        crate::commands::command_root(crate::commands::sync_builtin_plugins(&context)).await;
+    }
+
     /// Starts catalog refresh and recovers Runs interrupted before this open.
     pub async fn recover_runs(&self) -> Result<(), StoreError> {
         self.tasks

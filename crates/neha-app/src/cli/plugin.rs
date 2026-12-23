@@ -14,7 +14,7 @@ use neha::surface::CommandCall;
 use neha_space::commands::responses::{
     InstalledPackage, PluginEnabledResult, PluginInstallResult, PluginRemoveResult,
 };
-use neha_space::plugins::{PackageServerView, PackageView, newer_version};
+use neha_space::plugins::{PackageServerView, PackageView, builtin_update_needed, newer_version};
 
 use super::{CleanupStyle, escape_text, print_cleanup};
 use crate::client::{self, Credential};
@@ -791,6 +791,7 @@ fn install_index_call(
             installed,
             &index,
             &preview.name,
+            &preview.digest,
             preview.version.as_deref(),
         ),
         index,
@@ -798,13 +799,18 @@ fn install_index_call(
     }
 }
 
-/// The installed digest an index install updates from, when the Space holds a
-/// package from the same index under the same name and the offered version is
-/// newer.
+/// The installed digest an index install updates from.
+///
+/// A package from the same index under the same name is an update only when
+/// the offered package supersedes the installed one. A built-in official
+/// package is judged by its content digest and the monotonic release version:
+/// a changed digest updates unless the installed version is newer. A package
+/// from any other index updates only when the offered version is newer.
 fn installed_update_digest(
     installed: &[InstalledPackage],
     index: &str,
     name: &str,
+    offered_digest: &str,
     offered_version: Option<&str>,
 ) -> Option<String> {
     let identity = if index == neha_space::builtin_plugins::OFFICIAL {
@@ -812,12 +818,22 @@ fn installed_update_digest(
     } else {
         neha_space::plugins::index_source_identity(index)
     };
+    let is_official = index == neha_space::builtin_plugins::OFFICIAL;
     installed
         .iter()
         .find(|package| {
             package.name == name
                 && package.source_identity.as_deref() == Some(identity.as_str())
-                && newer_version(offered_version, package.version.as_deref())
+                && if is_official {
+                    builtin_update_needed(
+                        offered_digest,
+                        offered_version,
+                        &package.digest,
+                        package.version.as_deref(),
+                    )
+                } else {
+                    newer_version(offered_version, package.version.as_deref())
+                }
         })
         .map(|package| package.digest.clone())
 }
@@ -1601,6 +1617,18 @@ mod tests {
             Some(installed_digest.as_str())
         );
 
+        let mut same_version = installed_package(
+            "reports",
+            Some("index:https://index.example.com"),
+            &installed_digest,
+        );
+        same_version.version = Some("1.3.0".to_owned());
+        assert_eq!(
+            installed_update_digest(&[same_version], index, "reports", &digest, Some("1.3.0")),
+            None,
+            "the same version from an external index is a reinstall, not an update"
+        );
+
         let builtin = installed_package("context7", Some("builtin://official"), &installed_digest);
         let mut builtin_preview = package("context7");
         builtin_preview.version = Some("1.3.0".to_owned());
@@ -1629,6 +1657,7 @@ mod tests {
                 std::slice::from_ref(&builtin),
                 "https://index.example.com",
                 "context7",
+                &digest,
                 Some("1.3.0"),
             ),
             None,
@@ -1639,10 +1668,52 @@ mod tests {
                 &[builtin],
                 neha_space::builtin_plugins::OFFICIAL,
                 "context7",
+                &digest,
                 Some("1.2.0"),
             ),
+            Some(installed_digest.clone()),
+            "a built-in package updates at the same version when its digest changed"
+        );
+    }
+
+    #[test]
+    fn a_builtin_update_follows_its_content_digest_and_release_version() {
+        let installed_digest = "a".repeat(64);
+        let offered_digest = "b".repeat(64);
+        let mut same_digest = installed_package(
+            "context7",
+            Some(neha_space::builtin_plugins::OFFICIAL),
+            &installed_digest,
+        );
+        same_digest.version = Some("2026.11.1".to_owned());
+        assert_eq!(
+            installed_update_digest(
+                &[same_digest],
+                neha_space::builtin_plugins::OFFICIAL,
+                "context7",
+                &installed_digest,
+                Some("2026.12.1"),
+            ),
             None,
-            "the same version is a reinstall, not an update"
+            "an unchanged built-in package stays current even when the release version moved on"
+        );
+
+        let mut newer_installed = installed_package(
+            "context7",
+            Some(neha_space::builtin_plugins::OFFICIAL),
+            &installed_digest,
+        );
+        newer_installed.version = Some("2099.1.0".to_owned());
+        assert_eq!(
+            installed_update_digest(
+                &[newer_installed],
+                neha_space::builtin_plugins::OFFICIAL,
+                "context7",
+                &offered_digest,
+                Some("2026.12.1"),
+            ),
+            None,
+            "a newer installed version does not move back to an older built-in package"
         );
     }
 

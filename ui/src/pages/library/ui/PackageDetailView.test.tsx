@@ -229,7 +229,7 @@ describe("PackageDetailView", () => {
     const text = view.container.textContent ?? "";
 
     expect(element(view, "[data-package-name]").textContent).toBe("reports");
-    expect(text).toContain("Acme · 1.2.0");
+    expect(element(view, ".package-detail__subtitle").textContent).toBe("Acme · 1.2.0");
     expect(text).toContain("Writes the weekly report from the record.");
     expect(text).toContain("Writes the weekly report from the record.");
     expect(maybeButton(view, "Remove")).toBeNull();
@@ -254,6 +254,8 @@ describe("PackageDetailView", () => {
     const details = element<HTMLDetailsElement>(view, "[data-technical-details]");
     expect(details.open).toBe(false);
     expect(details.textContent).toContain("Content digest");
+    expect(details.textContent).toContain("Version");
+    expect(details.textContent).toContain("1.2.0");
     expect(details.textContent).toContain("https://github.com/example/reports");
     expect(details.textContent).toContain("Identifier");
     expect(details.textContent).toContain("mcp.json: the server");
@@ -370,6 +372,8 @@ describe("PackageDetailView", () => {
     expect(previewFeatures.join("\n")).toContain("只有你确认草稿后，Bot 才会发送。");
     expect(element(installed.view, ".package-detail__homepage").textContent).toContain("插件主页");
     expect(element(installed.view, ".package-detail__homepage").textContent).toContain("GitHub");
+    expect(element(preview.view, ".package-detail__subtitle").textContent).toBe("Neha");
+    expect(element(installed.view, ".package-detail__subtitle").textContent).toBe("Neha");
   });
 
   it("offers Update to an Admin when the source has a newer version", () => {

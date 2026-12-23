@@ -28,10 +28,11 @@ use crate::mcp::{HeaderClass, header_class};
 use crate::package_index::InstalledPackage;
 use crate::plugins::{
     InlineMcpPluginSpec, Package, PackageAsset, PackageServerView, PackageSkillView, PackageView,
-    Source, decode_stored_archive, directory_source_identity, encode_stored_archive,
-    extract_archive, extract_archive_subdir, fetch_archive, index_source_identity, neha_version,
-    normalize_plugin_name, parse_source, read_authorized_directory,
-    repository_subdir_source_identity, synthesize_mcp_plugin, url_source_identity, validate,
+    Source, builtin_digest, builtin_update_needed, decode_stored_archive,
+    directory_source_identity, encode_stored_archive, extract_archive, extract_archive_subdir,
+    fetch_archive, index_source_identity, neha_version, normalize_plugin_name, parse_source,
+    read_authorized_directory, repository_subdir_source_identity, synthesize_mcp_plugin,
+    url_source_identity, validate,
 };
 use neha_blob::blobs::{Blobs, BlobsError};
 use neha_record::state::State;
@@ -445,9 +446,9 @@ pub(super) async fn read_index_package(
         if plugins.hidden_builtins.iter().any(|hidden| hidden == name) {
             return Err(ApiError::not_found("the index offers no such package"));
         }
-        let Some(builtin) = crate::builtin_plugins::find(name) else {
+        if crate::builtin_plugins::find(name).is_none() {
             return Err(ApiError::not_found("the index offers no such package"));
-        };
+        }
         // A built-in package has one source identity: the directory URI. An
         // archive URL cannot pin it, even when its content digest is right.
         if let Some(pin) = pin
@@ -457,36 +458,16 @@ pub(super) async fn read_index_package(
                 "the package's source changed since it was previewed; review it again before installing",
             ));
         }
-        let files = crate::builtin_plugins::files(builtin);
-        let package = validate(&files).map_err(plugin_error)?;
-        if package.manifest.name != name {
-            return Err(ApiError::invalid_argument(format!(
-                "the index lists a package named `{name}`, and its archive names `{}`",
-                package.manifest.name
-            )));
-        }
-        let digest = crate::plugins::digest(&files);
+        let read = read_builtin_package(name)?;
         if let Some(pin) = pin
-            && pin.digest != digest
+            && pin.digest != read.digest
         {
             return Err(ApiError::invalid_argument(
                 "the package changed since it was previewed; review it again before installing",
             ));
         }
-        let mut skipped = Vec::new();
-        skipped.extend(package.skipped.clone());
-        let version = record_version(package.manifest.version.as_deref(), &mut skipped);
 
-        return Ok(ReadPackage {
-            source: crate::builtin_plugins::OFFICIAL.to_owned(),
-            source_identity: crate::builtin_plugins::OFFICIAL.to_owned(),
-            commit: None,
-            files,
-            package,
-            digest,
-            version,
-            skipped,
-        });
+        return Ok(read);
     }
     // The same read a browse would show, from the cache when it is fresh: an
     // index that answered a moment ago is the index an install reads.
@@ -691,6 +672,40 @@ fn record_version(version: Option<&str>, skipped: &mut Vec<String>) -> Option<St
         }
         version => version.map(str::to_owned),
     }
+}
+
+/// Reads and validates one package the built-in official directory embeds.
+///
+/// A built-in package carries no version of its own: the record stamps the
+/// current Neha release version, while the content digest decides whether an
+/// installed copy is stale. The interactive install path and the startup sync
+/// share this one read, so both see the same files, digest, and version.
+fn read_builtin_package(name: &str) -> Result<ReadPackage, ApiError> {
+    let Some(builtin) = crate::builtin_plugins::find(name) else {
+        return Err(ApiError::not_found("the index offers no such package"));
+    };
+    let files = crate::builtin_plugins::files(builtin);
+    let package = validate(&files).map_err(plugin_error)?;
+    if package.manifest.name != name {
+        return Err(ApiError::invalid_argument(format!(
+            "the index lists a package named `{name}`, and its archive names `{}`",
+            package.manifest.name
+        )));
+    }
+    let mut skipped = Vec::new();
+    skipped.extend(package.skipped.clone());
+    let digest = crate::plugins::digest(&files);
+
+    Ok(ReadPackage {
+        source: crate::builtin_plugins::OFFICIAL.to_owned(),
+        source_identity: crate::builtin_plugins::OFFICIAL.to_owned(),
+        commit: None,
+        files,
+        package,
+        digest,
+        version: Some(crate::builtin_plugins::VERSION.to_owned()),
+        skipped,
+    })
 }
 
 /// States the servers one plan keeps, as a package view lists them.
@@ -2006,10 +2021,26 @@ async fn plan_package_install(
     expected_installed_digest: Option<&str>,
 ) -> Result<PlannedInstall, ApiError> {
     let plan = plan_install(context, prepared, expected_installed_digest)?;
-    let published = publish_package(context, prepared, &plan).await?;
+    finish_package_install(context, account, prepared, &plan).await
+}
+
+/// Publishes one already-planned package install and prepares its events.
+///
+/// The caller holds `roles`, `library`, and `approvals` in the global lock
+/// order and has decided the plan may publish: no byte is written before that
+/// decision, so a guarded sync can refuse a destructive change with nothing
+/// stored. The returned drafts, credential removals, and answer are the exact
+/// events the interactive install appends.
+async fn finish_package_install(
+    context: &CommandContext<'_>,
+    account: &Account,
+    prepared: &PreparedInstall,
+    plan: &InstallPlan,
+) -> Result<PlannedInstall, ApiError> {
+    let published = publish_package(context, prepared, plan).await?;
     let mcp_outgoing_drafts_declared = !prepared.package.mcp_outgoing_drafts.is_empty()
         || prepared.package.mcp_outgoing_drafts_forced;
-    let components = component_events(&plan, &published, account.id, mcp_outgoing_drafts_declared)?;
+    let components = component_events(plan, &published, account.id, mcp_outgoing_drafts_declared)?;
     let secret_writes = components
         .removed_server_ids
         .iter()
@@ -2053,7 +2084,7 @@ async fn plan_package_install(
         })
         .collect();
     let skipped = plan.skipped.clone();
-    let (drafts, result) = install_record(prepared, &plan, &components, rule_drafts, account.id);
+    let (drafts, result) = install_record(prepared, plan, &components, rule_drafts, account.id);
 
     Ok(PlannedInstall {
         servers,
@@ -2136,6 +2167,268 @@ pub(super) async fn install_official(
         drafts: planned.drafts,
         secret_writes: planned.secret_writes,
     })
+}
+
+/// Whether an automatic built-in sync leaves every existing component in place.
+///
+/// The sync updates an installed copy in place. Moving an MCP server to a
+/// different endpoint or dropping one would clear its Vault credential,
+/// Approval rules, and Bot bindings, so any such change waits for an Admin to
+/// confirm it through Update.
+fn is_non_destructive_builtin_sync(plan: &InstallPlan) -> bool {
+    plan.align_components
+        && plan
+            .old_servers
+            .iter()
+            .all(|old| plan.servers.iter().any(|new| server_matches(old, new)))
+        && plan
+            .old_skills
+            .iter()
+            .all(|old| plan.skills.iter().any(|new| old.name == new.name))
+}
+
+/// Returns the installed built-in official packages whose content is stale.
+fn stale_builtin_packages(state: &neha_record::state::State) -> Vec<&'static str> {
+    state
+        .plugins
+        .iter()
+        .filter(|plugin| {
+            plugin.source_identity.as_deref() == Some(crate::builtin_plugins::OFFICIAL)
+        })
+        .filter_map(|plugin| {
+            let package = crate::builtin_plugins::find(&plugin.name)?;
+            let digest = builtin_digest(package.name)?;
+            builtin_update_needed(
+                digest,
+                Some(crate::builtin_plugins::VERSION),
+                &plugin.digest,
+                plugin.version.as_deref(),
+            )
+            .then_some(package.name)
+        })
+        .collect()
+}
+
+/// Returns the deterministic Space Admin an automatic built-in sync acts for.
+///
+/// The Owner is preferred; otherwise the eligible Admin with the smallest
+/// identifier. The update is recorded as that Admin's command, so the record
+/// keeps one accountable author instead of inventing a System author.
+fn space_admin(state: &neha_record::state::State) -> Option<Account> {
+    let chosen = state
+        .users
+        .values()
+        .filter(|user| user.role.owns())
+        .min_by_key(|user| user.id)
+        .or_else(|| {
+            state
+                .users
+                .values()
+                .filter(|user| user.role.administers())
+                .min_by_key(|user| user.id)
+        })?;
+
+    Some(Account {
+        id: chosen.id,
+        display_name: chosen.display_name.clone(),
+        is_admin: chosen.role.administers(),
+        role: chosen.role,
+    })
+}
+
+/// Logs one built-in synchronization failure without failing the Space open.
+fn warn_builtin_sync_failed(name: &str, error: impl std::fmt::Display) {
+    tracing::warn!(
+        target: "neha::space",
+        event = "plugins.builtin_sync.failed",
+        plugin = name,
+        error = %error,
+        "an installed built-in plugin did not synchronize"
+    );
+}
+
+/// Synchronizes installed built-in official packages with this Neha release.
+///
+/// Runs when a Space opens, before the push cursor and Run recovery, so a Bot
+/// immediately sees this build's embedded Skill bodies. An installed built-in
+/// package whose content digest changed syncs silently when every existing MCP
+/// server keeps its name and endpoint and every existing Skill keeps its name;
+/// enablement, Bot bindings, Vault credentials, and Approval rules stay
+/// intact. A destructive change, a newer installed version, a Deployment
+/// policy that hides the package, or a failure leaves the record as it is and
+/// logs a structured warning, so the Space still opens and an Admin can apply
+/// the update manually. With nothing stale the call does no I/O.
+pub(crate) async fn sync_builtin_plugins(context: &CommandContext<'_>) {
+    let candidates = match context.state.read() {
+        Ok(state) => stale_builtin_packages(&state),
+        Err(_) => {
+            tracing::warn!(
+                target: "neha::space",
+                event = "plugins.builtin_sync.state_unreadable",
+                "installed built-in plugins were not synchronized"
+            );
+            return;
+        }
+    };
+    if candidates.is_empty() {
+        return;
+    }
+    let deployment = match context.deployment_plugins().await {
+        Ok(deployment) => deployment,
+        Err(_) => {
+            tracing::warn!(
+                target: "neha::space",
+                event = "plugins.builtin_sync.policy_unreadable",
+                "installed built-in plugins were not synchronized"
+            );
+            return;
+        }
+    };
+    if !deployment.plugins.builtin_index {
+        return;
+    }
+    for name in candidates {
+        if deployment
+            .plugins
+            .hidden_builtins
+            .iter()
+            .any(|hidden| hidden == name)
+        {
+            continue;
+        }
+        sync_builtin_plugin(context, name).await;
+    }
+}
+
+/// Synchronizes one installed built-in official package.
+///
+/// A failure is this package's own: it is logged and never blocks the Space
+/// from opening or the other packages from syncing.
+async fn sync_builtin_plugin(context: &CommandContext<'_>, name: &'static str) {
+    let prepared = match read_builtin_package(name).and_then(|read| prepare_install(read, None)) {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            warn_builtin_sync_failed(name, error);
+            return;
+        }
+    };
+    let Some(account) = context
+        .state
+        .read()
+        .ok()
+        .and_then(|state| space_admin(&state))
+    else {
+        return;
+    };
+
+    // The global order is `roles` -> `library` -> `approvals`, matching an
+    // interactive install; the plan, the File store writes, and the append run
+    // under all three so the sync sees one library state.
+    let _roles = context.locks.roles().await;
+    let _library = context.locks.library().await;
+    let _approvals = context.locks.approvals().await;
+
+    let (plugin, installed_digest) = {
+        let Ok(state) = context.state.read() else {
+            warn_builtin_sync_failed(name, "state lock");
+            return;
+        };
+        let still_admin = state
+            .users
+            .get(&account.id)
+            .is_some_and(|user| user.role.administers());
+        if !still_admin {
+            return;
+        }
+        let Some(current) = state.plugins.iter().find(|plugin| {
+            plugin.name == name
+                && plugin.source_identity.as_deref() == Some(crate::builtin_plugins::OFFICIAL)
+        }) else {
+            return;
+        };
+        let Some(digest) = builtin_digest(name) else {
+            return;
+        };
+        if !builtin_update_needed(
+            digest,
+            Some(crate::builtin_plugins::VERSION),
+            &current.digest,
+            current.version.as_deref(),
+        ) {
+            return;
+        }
+        (current.plugin, current.digest.clone())
+    };
+    let mut command_id = Id::from_deterministic(
+        0,
+        &[
+            &b"builtin-plugin-sync"[..],
+            plugin.as_uuid().as_bytes(),
+            prepared.digest.as_bytes(),
+        ],
+    );
+    let fingerprint = format!("builtin-plugin-sync:{plugin}:{}", prepared.digest);
+    // The deterministic id names one (plugin, target digest) transition. A
+    // development or canary build that moves content back and forth can find
+    // an older transition's recorded answer while the installed copy still
+    // differs from the target; that answer is not this sync's result, so
+    // record the new transition under a fresh id. The under-lock recheck
+    // above already proved the installed content is not the target.
+    match replay_owned(context.store, command_id, &fingerprint, &account).await {
+        Ok(None) => {}
+        Ok(Some(_)) | Err(_) => command_id = Id::new(),
+    }
+    let plan = match plan_install(context, &prepared, Some(&installed_digest)) {
+        Ok(plan) => plan,
+        Err(error) => {
+            warn_builtin_sync_failed(name, error);
+            return;
+        }
+    };
+    if !is_non_destructive_builtin_sync(&plan) {
+        tracing::warn!(
+            target: "neha::space",
+            event = "plugins.builtin_sync.skipped_destructive",
+            plugin = name,
+            "an installed built-in plugin changed its MCP servers or removed components; it waits for an Admin to update it"
+        );
+        return;
+    }
+    let planned = match finish_package_install(context, &account, &prepared, &plan).await {
+        Ok(planned) => planned,
+        Err(error) => {
+            warn_builtin_sync_failed(name, error);
+            return;
+        }
+    };
+    let appended = match append_with_secrets(
+        context.store,
+        command_id,
+        fingerprint,
+        planned.drafts,
+        Some(planned.result.clone()),
+        planned.secret_writes,
+    )
+    .await
+    {
+        Ok(appended) => appended,
+        Err(error) => {
+            warn_builtin_sync_failed(name, error);
+            return;
+        }
+    };
+    if appended.existing {
+        return;
+    }
+    context.mcp_tools.invalidate();
+    tracing::info!(
+        target: "neha::space",
+        event = "plugins.builtin_sync.updated",
+        plugin = name,
+        version = crate::builtin_plugins::VERSION,
+        digest = %prepared.digest,
+        "an installed built-in plugin synchronized with this Neha release"
+    );
 }
 
 /// One MCP server an official install created or kept.
@@ -2257,7 +2550,9 @@ struct InstallPlan {
 /// The preview showed this same plan against the state it read; the install
 /// applies it again now that it holds the locks, and records what it did. An
 /// update is refused when the installed package changed since the caller
-/// reviewed it, or offers an older version than the one installed.
+/// reviewed it, or when an external source offers an older version than the
+/// one installed. A built-in official package updates on changed content as
+/// long as the installed version is not newer than this Neha release.
 fn plan_install(
     context: &CommandContext<'_>,
     prepared: &PreparedInstall,
@@ -2273,6 +2568,21 @@ fn plan_install(
             .iter()
             .find(|view| view.name == prepared.name)
             .cloned();
+        // Even without a caller-supplied precondition, never move an installed
+        // built-in copy to an older Neha release: a rolling cluster or an old
+        // CLI must not undo the content a newer release already synced.
+        if prepared.source_identity == crate::builtin_plugins::OFFICIAL
+            && let Some(current) = replaced.as_ref()
+            && current.source_identity.as_deref() == Some(crate::builtin_plugins::OFFICIAL)
+            && crate::package_index::newer_version(
+                current.version.as_deref(),
+                prepared.version.as_deref(),
+            )
+        {
+            return Err(ApiError::invalid_argument(
+                "the package offers an older version; remove it first or install a newer one",
+            ));
+        }
         if let Some(expected) = expected_installed_digest {
             let current = replaced.as_ref().filter(|old| {
                 old.digest == expected
@@ -2283,7 +2593,23 @@ fn plan_install(
                     "the installed package changed; review the update again",
                 ));
             };
-            if !crate::package_index::newer_version(
+            if prepared.source_identity == crate::builtin_plugins::OFFICIAL {
+                if prepared.digest == current.digest {
+                    return Err(ApiError::invalid_argument(
+                        "the installed package is already up to date",
+                    ));
+                }
+                // A built-in package stamps the Neha release version: an older
+                // binary never replaces a copy a newer release already synced.
+                if crate::package_index::newer_version(
+                    current.version.as_deref(),
+                    prepared.version.as_deref(),
+                ) {
+                    return Err(ApiError::invalid_argument(
+                        "the package offers an older version; remove it first or install a newer one",
+                    ));
+                }
+            } else if !crate::package_index::newer_version(
                 prepared.version.as_deref(),
                 current.version.as_deref(),
             ) {

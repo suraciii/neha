@@ -202,6 +202,12 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
     return t("plugins.bots.some", { count: current.count });
   };
   const shownName = () => displayPackageName(view().name, view().source);
+  const subtitle = () => {
+    const page = view();
+    const parts =
+      page.source === "builtin://official" ? [page.author] : [page.author, page.version];
+    return parts.filter((part): part is string => part !== null).join(" · ");
+  };
   const [openTools, setOpenTools] = createSignal<Record<string, boolean>>({});
 
   function toggleTools(server: string) {
@@ -260,12 +266,8 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
           <h1 class="package-detail__name" data-package-name>
             {shownName()}
           </h1>
-          <Show when={view().author !== null || view().version !== null}>
-            <p class="package-detail__subtitle">
-              {[view().author, view().version]
-                .filter((part): part is string => part !== null)
-                .join(" · ")}
-            </p>
+          <Show when={subtitle()}>
+            {(text) => <p class="package-detail__subtitle">{text()}</p>}
           </Show>
           <Show when={view().description}>
             {(description) => (
@@ -827,6 +829,14 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
             <span class="fact__label">{t("package.source")}</span>
             <span class="fact__value mono">{view().source}</span>
           </div>
+          <Show when={view().version}>
+            {(version) => (
+              <div class="fact">
+                <span class="fact__label">{t("package.version")}</span>
+                <span class="fact__value mono">{version()}</span>
+              </div>
+            )}
+          </Show>
           <div class="fact">
             <span class="fact__label">{t("package.identifier")}</span>
             <span class="fact__value mono">{view().name}</span>

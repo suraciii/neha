@@ -123,7 +123,8 @@ pub struct IndexEntryView {
     pub index: usize,
     /// The package's name in the index.
     pub name: String,
-    /// The version the index declares.
+    /// The version the index declares, or the current Neha release version for
+    /// the built-in official directory.
     pub version: Option<String>,
     /// What the package is, clipped to what a page shows.
     pub description: Option<String>,
@@ -137,7 +138,10 @@ pub struct IndexEntryView {
     pub icon: Option<String>,
     /// The installed package's version under the same name, when it names one.
     pub installed_version: Option<String>,
-    /// Whether the same source identity offers a parseable newer SemVer version.
+    /// Whether the same source identity offers an update: an external index
+    /// needs a parseable newer SemVer version, while the built-in official
+    /// directory needs a changed content digest and an installed version no
+    /// newer than this Neha release.
     pub update_available: bool,
 }
 

@@ -1,7 +1,6 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "context7",
-  "version": "1.0.0",
   "description": "Look up current library documentation and code examples.",
   "author": { "name": "Neha" },
   "homepage": "https://context7.com/",

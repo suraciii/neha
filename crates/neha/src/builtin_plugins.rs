@@ -13,13 +13,19 @@ use base64::engine::general_purpose::STANDARD;
 /// The URL that names the built-in official directory.
 pub const OFFICIAL: &str = "builtin://official";
 
+/// The Neha release version every built-in official package syncs to.
+///
+/// Built-in packages ship inside the binary and change with Neha itself, so
+/// they carry no version of their own; their content digest decides whether an
+/// installed copy is stale, and this release version stamps the record and
+/// keeps a rolling cluster from moving a Space back to an older build.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// One package in the built-in official directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuiltinPackage {
     /// The directory and manifest name.
     pub name: &'static str,
-    /// The package version.
-    pub version: &'static str,
     /// One sentence shown in Browse.
     pub description: &'static str,
     /// The shelf Browse files it under.
@@ -34,7 +40,6 @@ pub struct BuiltinPackage {
 
 fn package(
     name: &'static str,
-    version: &'static str,
     description: &'static str,
     category: &'static str,
     keywords: &'static [&'static str],
@@ -43,7 +48,6 @@ fn package(
 ) -> BuiltinPackage {
     BuiltinPackage {
         name,
-        version,
         description,
         category,
         keywords,
@@ -56,7 +60,6 @@ static PACKAGES: LazyLock<[BuiltinPackage; 12]> = LazyLock::new(|| {
     [
         package(
             "linear",
-            "1.0.1",
             "Plan and track Linear issues and projects from Neha.",
             "project-management",
             &["linear", "issues", "projects", "planning"],
@@ -78,7 +81,6 @@ static PACKAGES: LazyLock<[BuiltinPackage; 12]> = LazyLock::new(|| {
         ),
         package(
             "notion",
-            "1.0.1",
             "Search and work with Notion pages and databases from Neha.",
             "knowledge",
             &["notion", "pages", "databases", "search"],
@@ -100,7 +102,6 @@ static PACKAGES: LazyLock<[BuiltinPackage; 12]> = LazyLock::new(|| {
         ),
         package(
             "sentry",
-            "1.0.1",
             "Inspect Sentry issues and events from Neha.",
             "monitoring",
             &["sentry", "errors", "issues", "monitoring"],
@@ -122,7 +123,6 @@ static PACKAGES: LazyLock<[BuiltinPackage; 12]> = LazyLock::new(|| {
         ),
         package(
             "context7",
-            "1.0.0",
             "Look up current library documentation and code examples.",
             "documentation",
             &["context7", "documentation", "libraries", "examples"],
@@ -144,7 +144,6 @@ static PACKAGES: LazyLock<[BuiltinPackage; 12]> = LazyLock::new(|| {
         ),
         package(
             "excalidraw",
-            "1.0.0",
             "Draw diagrams and whiteboards from your conversations.",
             "design",
             &["excalidraw", "diagram", "whiteboard", "canvas"],
@@ -166,7 +165,6 @@ static PACKAGES: LazyLock<[BuiltinPackage; 12]> = LazyLock::new(|| {
         ),
         package(
             "drawio",
-            "1.0.0",
             "Create and edit diagrams and whiteboards from Neha.",
             "design",
             &["drawio", "diagrams", "flowchart", "whiteboard"],
@@ -188,7 +186,6 @@ static PACKAGES: LazyLock<[BuiltinPackage; 12]> = LazyLock::new(|| {
         ),
         package(
             "fastmail",
-            "1.0.2",
             "Triage your Fastmail inbox, draft replies, and review them before sending.",
             "communication",
             &["fastmail", "email", "inbox", "mail", "triage"],
@@ -216,7 +213,6 @@ static PACKAGES: LazyLock<[BuiltinPackage; 12]> = LazyLock::new(|| {
         ),
         package(
             "gmail",
-            "1.0.1",
             "Triage your Gmail inbox, summarize, and draft replies for you to send in Gmail.",
             "communication",
             &["gmail", "google", "email", "inbox", "mail", "triage"],
@@ -239,7 +235,6 @@ static PACKAGES: LazyLock<[BuiltinPackage; 12]> = LazyLock::new(|| {
         ),
         package(
             "coding",
-            "1.4.1",
             "Drive coding agents (dsh, pi, Claude Code, Codex, Antigravity, OpenCode) to read, change, and verify software, and install or configure them on your Computer.",
             "development",
             &[
@@ -296,7 +291,6 @@ static PACKAGES: LazyLock<[BuiltinPackage; 12]> = LazyLock::new(|| {
         ),
         package(
             "github",
-            "1.0.1",
             "Inspect GitHub issues, pull requests, code reviews, and repositories from Neha.",
             "development",
             &[
@@ -329,7 +323,6 @@ static PACKAGES: LazyLock<[BuiltinPackage; 12]> = LazyLock::new(|| {
         ),
         package(
             "email",
-            "1.1.0",
             "Read, search, and draft mail in any IMAP/SMTP mailbox, and send only after you approve the draft.",
             "communication",
             &["email", "mail", "inbox", "imap", "smtp"],
@@ -367,7 +360,6 @@ static PACKAGES: LazyLock<[BuiltinPackage; 12]> = LazyLock::new(|| {
         ),
         package(
             "office",
-            "1.2.2",
             "Create, read, edit, convert, recalculate, or visually inspect Word (.docx/.doc), PowerPoint (.pptx/.ppt), Excel (.xlsx/.xls), and PDF files.",
             "productivity",
             &[

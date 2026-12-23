@@ -8,7 +8,7 @@ Users want their Bots to reach external services, follow reusable workflows, and
 
 - **Fixed Kernel, data-only Plugins**: Neha's Kernel stays closed and static. Installing a Plugin adds MCP servers and Skills as data without running install hooks or loading dynamic code into the Space.
 - **Aligned tools and instructions**: Bundling MCP servers with companion Skills in one Plugin keeps tool schemas paired with the workflow guidance Bots need to use them well.
-- **Zero-setup official catalog plus local Skills**: An embedded read-only official Plugin index gives every Space first-party capabilities immediately. Users and Admins can also author Space Skills or connect custom MCP servers.
+- **Zero-setup official catalog plus local Skills**: An embedded read-only official Plugin index gives every Space first-party capabilities immediately; Users and Admins can author Space Skills or connect custom MCP servers. An installed official built-in Plugin syncs with each Neha release when its components stay compatible, while an external Plugin keeps its own version until an Admin reviews its update.
 - **Deployment-governed catalog**: An Operator sets the Deployment's official catalog, approved indexes and sources, public directory policy, and Deployment OAuth clients in the Control Plane. Every Space reads the current settings without reopening, while the embedded catalog stays a replaceable default.
 - **Library as a view**: A Bot's Library and a Board's Library surface authored Pages and Space-held Files directly from the Record. They never create a second file store or leak the internals of a Computer's working directory.
 

@@ -19,6 +19,10 @@ fn every_official_package_is_valid_embeddable_package_data() {
     let mut mcp_skill_names = BTreeSet::new();
     let mut coding_body = None;
     assert_eq!(find("no-such-package"), None);
+    assert!(
+        semver::Version::parse(neha::builtin_plugins::VERSION).is_ok(),
+        "the Neha release version stamps installed built-in packages"
+    );
     for package in entries() {
         assert!(names.insert(package.name), "duplicate {}", package.name);
         assert_eq!(find(package.name), Some(package));
@@ -88,7 +92,11 @@ fn every_official_package_is_valid_embeddable_package_data() {
             loaded.skipped
         );
         assert_eq!(loaded.manifest.name, package.name);
-        assert_eq!(loaded.manifest.version.as_deref(), Some(package.version));
+        assert!(
+            loaded.manifest.version.is_none(),
+            "{} embeds no version of its own; the Neha release version stamps it",
+            package.name
+        );
         assert_eq!(
             loaded.manifest.description.as_deref(),
             Some(package.description)
@@ -152,7 +160,6 @@ fn every_official_package_is_valid_embeddable_package_data() {
         );
 
         if coding {
-            assert_eq!(package.version, "1.4.1");
             assert_eq!(package.category, "development");
             assert!(
                 !package_files.contains_key("mcp.json"),
@@ -174,7 +181,6 @@ fn every_official_package_is_valid_embeddable_package_data() {
                     "extensions",
                     "keywords",
                     "name",
-                    "version",
                 ]),
                 "coding names only the manifest fields it uses"
             );
@@ -324,7 +330,6 @@ fn every_official_package_is_valid_embeddable_package_data() {
             coding_body = Some(skill.body.clone());
         } else if office {
             assert_eq!(package.category, "productivity");
-            assert_eq!(package.version, "1.2.2");
             assert!(
                 !package_files.contains_key("mcp.json"),
                 "office carries no mcp.json"
@@ -345,7 +350,6 @@ fn every_official_package_is_valid_embeddable_package_data() {
                     "extensions",
                     "keywords",
                     "name",
-                    "version",
                 ]),
                 "office names only the manifest fields it uses"
             );
@@ -367,7 +371,6 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 json!(skill.description),
                 "plugin.json carries the same description"
             );
-            assert_eq!(manifest["version"], json!(package.version));
             assert!(skill.scripts.is_empty(), "office carries no scripts");
             assert!(skill.assets.is_empty());
             assert_eq!(
@@ -724,7 +727,6 @@ fn every_official_package_is_valid_embeddable_package_data() {
                     "homepage",
                     "keywords",
                     "name",
-                    "version",
                 ]),
                 "email names only the manifest fields it uses"
             );
@@ -799,7 +801,6 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 package.name
             );
             if github {
-                assert_eq!(package.version, "1.0.1");
                 assert_eq!(package.category, "development");
                 assert_eq!(
                     loaded.manifest.homepage.as_deref(),

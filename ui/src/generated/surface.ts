@@ -1954,7 +1954,8 @@ index: number,
  */
 name: string,
 /**
- * The version the index declares.
+ * The version the index declares, or the current Neha release version for
+ * the built-in official directory.
  */
 version: string | null,
 /**
@@ -1982,7 +1983,10 @@ icon: string | null,
  */
 installed_version: string | null,
 /**
- * Whether the same source identity offers a parseable newer SemVer version.
+ * Whether the same source identity offers an update: an external index
+ * needs a parseable newer SemVer version, while the built-in official
+ * directory needs a changed content digest and an installed version no
+ * newer than this Neha release.
  */
 update_available: boolean, };
 

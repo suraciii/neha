@@ -8,8 +8,9 @@ use crate::plugins::{index_source_identity, repository_source_identity};
 use super::{
     CachedIndex, INDEX_CACHE_TTL, IndexDocument, IndexIcon, IndexPayload, InlineMcpServer,
     InstalledPackage, MAX_BROWSE_PACKAGES, MAX_ICON_BYTES, MAX_ICON_FETCHES, MAX_ICON_TOTAL_BYTES,
-    MAX_INDEX_PACKAGES, PackageIndexCache, base_key, base_parts, browse, fetch_index, parse_base,
-    parse_document, resolve_archive, resolve_icons_within,
+    MAX_INDEX_PACKAGES, PackageIndexCache, base_key, base_parts, browse, builtin_digest,
+    builtin_update_needed, fetch_index, parse_base, parse_document, resolve_archive,
+    resolve_icons_within,
 };
 
 /// A digest an index may name.
@@ -527,6 +528,10 @@ async fn browsing_puts_builtin_first_and_derives_installed_and_update_fields() {
         }
     };
     let official = crate::builtin_plugins::OFFICIAL;
+    let version = crate::builtin_plugins::VERSION;
+    let current_linear_digest = builtin_digest("linear").unwrap().to_owned();
+    let mut linear = held("linear", Some("1.0.1"), official, Some(official.to_owned()));
+    linear.digest = current_linear_digest;
     let installed = [
         held(
             "context7",
@@ -534,8 +539,20 @@ async fn browsing_puts_builtin_first_and_derives_installed_and_update_fields() {
             official,
             Some(official.to_owned()),
         ),
-        held("linear", Some("1.0.1"), official, Some(official.to_owned())),
+        linear,
         held("sentry", Some("0.9.0"), official, Some(official.to_owned())),
+        held(
+            "excalidraw",
+            Some(version),
+            official,
+            Some(official.to_owned()),
+        ),
+        held(
+            "drawio",
+            Some("2099.1.0"),
+            official,
+            Some(official.to_owned()),
+        ),
         held(
             "reports",
             Some("1.2.0"),
@@ -638,6 +655,7 @@ async fn browsing_puts_builtin_first_and_derives_installed_and_update_fields() {
     assert!(!entry("notion").installed);
     assert_eq!(entry("notion").installed_version, None);
     assert!(!entry("notion").update_available);
+    assert_eq!(entry("context7").version.as_deref(), Some(version));
 
     assert!(entry("context7").installed);
     assert_eq!(
@@ -645,17 +663,25 @@ async fn browsing_puts_builtin_first_and_derives_installed_and_update_fields() {
         Some("1.0.0")
     );
     assert!(
-        !entry("context7").update_available,
-        "the same version at another digest is not an update"
+        entry("context7").update_available,
+        "a built-in content change updates over an older install"
     );
     assert!(entry("linear").installed);
     assert!(
         !entry("linear").update_available,
-        "the same version and digest is current"
+        "the same content digest is current"
     );
     assert!(
         entry("sentry").update_available,
         "a newer version from the same source is an update"
+    );
+    assert!(
+        entry("excalidraw").update_available,
+        "changed content at the same release version is an update"
+    );
+    assert!(
+        !entry("drawio").update_available,
+        "an installed version newer than this release is not downgraded"
     );
 
     for name in [
@@ -713,6 +739,29 @@ async fn browsing_puts_builtin_first_and_derives_installed_and_update_fields() {
     assert!(
         !entry("legacy").update_available,
         "an old record without a source identity never claims an update"
+    );
+}
+
+#[test]
+fn builtin_updates_follow_the_content_digest_and_a_monotonic_release_version() {
+    let old = "1".repeat(64);
+    let new = "2".repeat(64);
+
+    assert!(
+        builtin_update_needed(&new, Some("2026.12.1"), &old, Some("1.3.3")),
+        "an older SemVer install updates to the embedded content"
+    );
+    assert!(
+        builtin_update_needed(&new, Some("2026.12.1"), &old, Some("2026.12.1")),
+        "changed content at the same release version updates"
+    );
+    assert!(
+        !builtin_update_needed(&old, Some("2026.12.2"), &old, Some("2026.12.1")),
+        "the same digest is current even across releases"
+    );
+    assert!(
+        !builtin_update_needed(&new, Some("2026.12.1"), &old, Some("2026.12.2")),
+        "an installed version newer than the offered one is never downgraded"
     );
 }
 
