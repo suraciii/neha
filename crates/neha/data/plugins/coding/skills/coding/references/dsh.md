@@ -1,6 +1,6 @@
 # dsh
 
-Read this before installing, configuring, or running `dsh`.
+Read this before installing, configuring, running, or observing `dsh`.
 
 ## Install and prerequisite
 
@@ -44,6 +44,13 @@ Out of the box, only `DEEPSEEK_API_KEY` (`deepseek-official` / `deepseek-flash`)
 ## Working with `dsh web` and Desktop
 
 A session has one writer: `dsh web` cannot write while a run holds the session, and `dsh web` holds the lock from its first write until that process exits. Resume only sessions that headless created; sessions created by `dsh web` carry `agentPreset: "standard"` and headless refuses to adopt them.
+
+To check progress on an existing `dsh web` or Desktop session without taking it over:
+
+- Use a configured read-only `dsh` observer tool or MCP first when available.
+- Otherwise read the plain JSON projection cache at `$DSH_HOME/storages/session_projcache/sessions/<session-id>.json` (`turnBoundary`, `turnOutline`, `sessionStats`, `todos`, `goal`, `userQuestions`, `approvalState`, plus `timeline` when enabled) for current state and brief activity without decompressing `.jsonl.zstd`—it refreshes atomically on `turn/end` and periodically during active runs.
+- When the target `dsh` window is open on screen and a quick UI status check is enough, read-only `app_observe` works without extra setup or write approvals.
+- Read the tail of `session.v4.jsonl.zstd` in read-only mode only when you genuinely need an untruncated assistant reply beyond the 120-character `turnOutline` preview, and leave `$DSH_HOME/.credentials.yaml` untouched.
 
 ## Windows
 
