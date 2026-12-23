@@ -761,14 +761,24 @@ describe("the theme's palette", () => {
     }
   });
 
-  it("keeps Android shell palette tokens aligned with tokens.css", () => {
+  it("keeps Android shell palette, focus, geometry, and typography aligned with tokens.css", () => {
     const androidCss = readAndroid("www", "styles.css");
     const pairs: readonly [string, string][] = [
       ["--ground", "--ground"],
       ["--ink", "--ink"],
       ["--muted", "--ink-3"],
       ["--line", "--line"],
+      ["--line-strong", "--line-strong"],
+      ["--control-line", "--control-line"],
+      ["--ink-4", "--ink-4"],
+      ["--focus", "--focus"],
+      ["--accent-soft", "--accent-soft"],
+      ["--warning", "--warning"],
+      ["--warning-soft", "--warning-soft"],
+      ["--warning-line", "--warning-line"],
       ["--error", "--danger"],
+      ["--danger-soft", "--danger-soft"],
+      ["--danger-line", "--danger-line"],
       ["--sunken", "--sunken"],
     ];
 
@@ -784,6 +794,69 @@ describe("the theme's palette", () => {
       expect(androidLight[androidToken], `android light ${androidToken}`).toBe(light[themeToken]);
       expect(androidDark[androidToken], `android dark ${androidToken}`).toBe(dark[themeToken]);
     }
+    const rootTokens = sheetCustomProps(
+      TOKENS,
+      read("src", "shared", "styles", "tokens.css"),
+      ":root",
+    );
+    expect(androidLight["--r-sm"]).toBe(rootTokens["--r-sm"]);
+    expect(androidLight["--r-md"]).toBe(rootTokens["--r-md"]);
+    expect(androidLight["--r-pill"]).toBe(rootTokens["--r-pill"]);
+
+    const sheet = parseSheet("apps/android/www/styles.css", androidCss);
+    const flat = flatten(sheet);
+    const propOf = (decls: readonly { prop: string; value: string }[], prop: string) =>
+      decls
+        .filter((d) => d.prop === prop)
+        .at(-1)
+        ?.value.trim();
+    // Every keyboard focus outline in the Android shell uses blue --focus, never --ink.
+    const focusRules = flat.filter((entry) =>
+      entry.selectors.some((selector) => selector.includes(":focus-visible")),
+    );
+    expect(focusRules.length).toBeGreaterThan(0);
+    for (const entry of focusRules) {
+      const outline = propOf(entry.declarations, "outline");
+      expect(outline, `${entry.selectors.join(", ")} uses blue --focus`).toContain("var(--focus)");
+    }
+
+    // Text selection uses soft neutral --accent-soft, matching reset.css.
+    const selection = flat.filter((entry) => entry.selectors.includes("::selection"));
+    expect(selection).toHaveLength(1);
+    expect(propOf(selection[0]?.declarations ?? [], "background")).toBe("var(--accent-soft)");
+    expect(propOf(selection[0]?.declarations ?? [], "color")).toBe("var(--ink)");
+
+    // Inputs and primary controls match the 44px mobile floor and 10px --r-md radius.
+    for (const selector of [".input", ".action", ".scan"]) {
+      const rules = flat.filter((entry) => entry.selectors.includes(selector));
+      expect(rules.length, `${selector} rule`).toBeGreaterThan(0);
+      const decls = rules.flatMap((entry) => entry.declarations);
+      expect(propOf(decls, "height"), `${selector} height`).toBe("44px");
+      expect(propOf(decls, "border-radius"), `${selector} radius`).toBe("var(--r-md)");
+    }
+
+    // Chinese typography closes display tracking and raises body line-height.
+    const zhBody = flat.find((entry) => entry.selectors.includes('html[lang="zh-CN"] body'));
+    expect(propOf(zhBody?.declarations ?? [], "line-height")).toBe("1.6");
+    for (const heading of [
+      'html[lang="zh-CN"] .wordmark',
+      'html[lang="zh-CN"] .screen--message .title',
+    ]) {
+      const zhHeading = flat.find((entry) => entry.selectors.includes(heading));
+      expect(propOf(zhHeading?.declarations ?? [], "letter-spacing"), heading).toBe("0");
+    }
+
+    // Launcher adaptive icon background stays on the dark --ground neutral.
+    const iconBg = readAndroid(
+      "android",
+      "app",
+      "src",
+      "main",
+      "res",
+      "values",
+      "ic_launcher_background.xml",
+    );
+    expect(iconBg.toLowerCase()).toContain(dark["--ground"]);
   });
 
   it("keeps the light chrome white-neutral and the dark chrome neutral", () => {

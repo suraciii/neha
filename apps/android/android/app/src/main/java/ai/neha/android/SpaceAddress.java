@@ -20,7 +20,7 @@ final class SpaceAddress {
     static final String EMPTY = "Enter the address of your Space.";
     static final String INVALID = "Enter a Space address such as https://space.example.com.";
     static final String CREDENTIALS = "The Space address must not carry credentials.";
-    static final String SCHEME = "A remote Space must use https; only a loopback Space may use http.";
+    static final String SCHEME = "Remote Spaces require an encrypted https:// address; only a local address on this device may use http://.";
     static final String HOST = "That address does not name a Space host.";
 
     private static final Pattern LOCAL_HOST = Pattern.compile("^neha-[a-f0-9]+\\.localhost$");

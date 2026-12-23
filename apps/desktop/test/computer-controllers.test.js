@@ -491,9 +491,9 @@ test("a daemon waiting on an update reports the state without a short restart", 
     await publishConnectFailure(child, "version_mismatch");
     assert.equal(controllerState(main, ACME, "status"), "Needs update");
     await publishConnectFailure(child, "space_outdated");
-    assert.equal(controllerState(main, ACME, "status"), "Space outdated");
-    assert.equal(menuSubmenu(main)[0].label, "Space outdated");
-    assert.equal(vm.runInContext("aggregateComputerStatus()", main.context), "Space outdated");
+    assert.equal(controllerState(main, ACME, "status"), "Space needs update");
+    assert.equal(menuSubmenu(main)[0].label, "Space needs update");
+    assert.equal(vm.runInContext("aggregateComputerStatus()", main.context), "Space needs update");
 
     await publish(child, "computer.connected");
     assert.equal(controllerState(main, ACME, "status"), "Online");

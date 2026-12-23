@@ -4,7 +4,6 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.net.Uri;
 import android.webkit.CookieManager;
-import android.widget.Toast;
 import androidx.browser.customtabs.CustomTabsIntent;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -154,14 +153,14 @@ final class CustomTabsAuth {
                 );
                 if (!isCurrent(myGen)) return;
                 if (startResp.status < 200 || startResp.status >= 300 || startResp.body == null) {
-                    showToastOnUi(R.string.oidc_start_failed);
+                    showErrorOnUi(R.string.oidc_start_failed);
                     notifyEnded();
                     return;
                 }
                 OidcHandoff.ConnectStart started = OidcHandoff.parseConnectStart(startResp.body);
                 String connectCookie = OidcHandoff.extractConnectCookie(startResp.setCookies);
                 if (started == null || connectCookie == null) {
-                    showToastOnUi(R.string.oidc_start_failed);
+                    showErrorOnUi(R.string.oidc_start_failed);
                     notifyEnded();
                     return;
                 }
@@ -171,7 +170,7 @@ final class CustomTabsAuth {
                     started.code()
                 );
                 if (browserUrl == null) {
-                    showToastOnUi(R.string.oidc_start_failed);
+                    showErrorOnUi(R.string.oidc_start_failed);
                     notifyEnded();
                     return;
                 }
@@ -307,7 +306,7 @@ final class CustomTabsAuth {
             }
             if (!openCustomTabOrBrowser(browserUrl)) {
                 cancelSession(session);
-                Toast.makeText(activity, R.string.oidc_browser_unavailable, Toast.LENGTH_SHORT).show();
+                activity.showErrorNotice(R.string.oidc_browser_unavailable);
                 notifyEnded();
                 return;
             }
@@ -443,12 +442,8 @@ final class CustomTabsAuth {
         }
     }
 
-    private void showToastOnUi(int messageRes) {
-        activity.runOnUiThread(() -> {
-            if (!activity.isFinishing() && !activity.isDestroyed()) {
-                Toast.makeText(activity, messageRes, Toast.LENGTH_SHORT).show();
-            }
-        });
+    private void showErrorOnUi(int messageRes) {
+        activity.showErrorNotice(messageRes);
     }
 
     private static String hostCookiesFor(String origin) {

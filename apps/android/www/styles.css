@@ -15,15 +15,25 @@
   --ink: #0a0a0a;
   --muted: #525252;
   --line: #e8e8e8;
+  --line-strong: #d4d4d4;
   --control-line: #8a8a8a;
   --ink-4: #606060;
   --focus: #0877e5;
+  --accent-soft: #e1e1e1;
+  --warning: #c24700;
+  --warning-soft: #fff5ed;
+  --warning-line: #fac89e;
   --error: #b42318;
+  --danger-soft: #fbe9e7;
+  --danger-line: #f2c9c4;
   --sunken: #ebebeb;
+  --r-sm: 8px;
+  --r-md: 10px;
+  --r-pill: 999px;
 }
 
 /* The pages follow the device theme, like the client. Only the neutral role
-   list and the danger colour change; every rule below reads them. */
+   list and the semantic status colours change; every rule below reads them. */
 @media (prefers-color-scheme: dark) {
   :root {
     color-scheme: dark;
@@ -31,10 +41,17 @@
     --ink: #f5f5f5;
     --muted: #a3a3a3;
     --line: #2a2a2a;
+    --line-strong: #3a3a3a;
     --control-line: #6b6b6b;
     --ink-4: #9a9a9a;
     --focus: #65afff;
+    --accent-soft: #2a2a2a;
+    --warning: #ff9f43;
+    --warning-soft: #2a180a;
+    --warning-line: #693710;
     --error: #f97066;
+    --danger-soft: #331a17;
+    --danger-line: #5b2a24;
     --sunken: #242424;
   }
 }
@@ -54,7 +71,10 @@ body {
   min-height: 100%;
   background: var(--ground);
   color: var(--ink);
-  font-family: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+  font-family:
+    "Inter", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", system-ui,
+    -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+  line-height: 1.5;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -129,10 +149,10 @@ body.booting .screen {
 
 .input {
   width: 100%;
-  height: 52px;
-  padding: 0 18px;
-  border: 1px solid var(--line);
-  border-radius: 26px;
+  height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
   background: var(--ground);
   color: var(--ink);
   caret-color: var(--ink);
@@ -146,7 +166,7 @@ body.booting .screen {
 }
 
 .input:focus-visible {
-  outline: 2px solid var(--ink);
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 
@@ -155,22 +175,28 @@ body.booting .screen {
 }
 
 .error {
-  margin: 8px 4px 0;
+  width: 100%;
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--danger-line);
+  border-radius: var(--r-md);
+  background: var(--danger-soft);
   color: var(--error);
-  font-size: 14px;
-  line-height: 1.4;
+  font-size: 13px;
+  line-height: 1.45;
+  text-align: left;
 }
 
 .action {
   width: 100%;
-  height: 52px;
+  height: 44px;
   margin-top: 16px;
   border: 0;
-  border-radius: 26px;
+  border-radius: var(--r-md);
   background: var(--ink);
   color: var(--ground);
   font: inherit;
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 600;
   cursor: pointer;
 }
@@ -183,19 +209,19 @@ body.booting .screen {
   margin-top: 18px;
   padding: 10px 16px;
   border: 0;
-  border-radius: 20px;
+  border-radius: var(--r-sm);
   background: none;
   color: var(--muted);
   font: inherit;
-  font-size: 15px;
+  font-size: 14px;
   text-decoration: underline;
   cursor: pointer;
 }
 
 .action:focus-visible,
 .quiet:focus-visible {
-  outline: 2px solid var(--ink);
-  outline-offset: 3px;
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
 }
 
 .hint {
@@ -245,14 +271,14 @@ body.booting .screen {
 
 .scan {
   flex: 0 0 auto;
-  height: 52px;
+  height: 44px;
   margin: 0;
-  padding: 0 18px;
-  border: 1px solid var(--line);
-  border-radius: 26px;
+  padding: 0 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
   background: var(--ground);
   color: var(--ink);
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 500;
   line-height: 1.2;
   text-decoration: none;
@@ -264,8 +290,8 @@ body.booting .screen {
 }
 
 ::selection {
-  background: var(--ink);
-  color: var(--ground);
+  background: var(--accent-soft);
+  color: var(--ink);
 }
 
 .screen--chooser {
@@ -338,7 +364,7 @@ body.booting .screen {
 .active-mark {
   padding: 3px 8px;
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: var(--sunken);
   color: var(--muted);
   font-size: 13px;
@@ -358,8 +384,8 @@ body.booting .screen {
   min-height: 44px;
   margin: 0;
   padding: 0 14px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
   background: var(--ground);
   color: var(--ink);
   font-size: 14px;
@@ -368,7 +394,8 @@ body.booting .screen {
 }
 
 .row-action.danger {
-  border-color: var(--error);
+  border-color: var(--danger-line);
+  background: var(--danger-soft);
   color: var(--error);
 }
 
@@ -454,8 +481,8 @@ body.booting .screen {
   width: 100%;
   min-height: 44px;
   padding: 0 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
   background: var(--ground);
   color: var(--ink);
   font: inherit;
@@ -463,7 +490,7 @@ body.booting .screen {
 }
 
 .push-distributor-select:focus-visible {
-  outline: 2px solid var(--ink);
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 
@@ -541,7 +568,7 @@ body.booting .screen {
   appearance: none;
   -webkit-appearance: none;
   border: 1px solid var(--control-line);
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background-color: var(--sunken);
   background-image: radial-gradient(circle at center, var(--switch-thumb) 0 7px, transparent 7px);
   background-repeat: no-repeat;
@@ -627,10 +654,29 @@ body.booting .screen {
   .row-action:hover:not(:disabled) {
     background: var(--sunken);
   }
+
+  .row-action.danger:hover:not(:disabled) {
+    border-color: var(--error);
+    background: var(--danger-soft);
+  }
 }
 
 .row-action:active:not(:disabled) {
   background: var(--line);
+}
+
+.row-action.danger:active:not(:disabled) {
+  border-color: var(--error);
+  background: var(--danger-soft);
+}
+
+html[lang="zh-CN"] body {
+  line-height: 1.6;
+}
+
+html[lang="zh-CN"] .wordmark,
+html[lang="zh-CN"] .screen--message .title {
+  letter-spacing: 0;
 }
 
 @media (prefers-reduced-motion: reduce) {

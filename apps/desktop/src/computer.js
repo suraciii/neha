@@ -396,7 +396,7 @@ function createComputer({ ctx, electron, lib }) {
    * @param {ComputerController} controller
    */
   function controllerAwaitingUpdate(controller) {
-    return controller.status === "Needs update" || controller.status === "Space outdated";
+    return controller.status === "Needs update" || controller.status === "Space needs update";
   }
 
   /** How long a crashed controller waits before its next automatic restart.
@@ -602,8 +602,8 @@ function createComputer({ ctx, electron, lib }) {
     if (controllers.some((controller) => controller.status === "Needs update")) {
       return "Needs update";
     }
-    if (controllers.some((controller) => controller.status === "Space outdated")) {
-      return "Space outdated";
+    if (controllers.some((controller) => controller.status === "Space needs update")) {
+      return "Space needs update";
     }
     if (controllers.some((controller) => controller.status === "Update available")) {
       return "Update available";

@@ -338,13 +338,18 @@ public class NehaSpacePlugin extends Plugin {
     @ActivityCallback
     private void scanResult(PluginCall call, ActivityResult result) {
         if (call == null) return;
+        Intent data = result.getData();
         if (result.getResultCode() != android.app.Activity.RESULT_OK) {
+            int errorRes = data == null ? 0 : data.getIntExtra(ScanActivity.EXTRA_SCAN_ERROR, 0);
+            if (errorRes != 0) {
+                call.reject(getContext().getString(errorRes));
+                return;
+            }
             JSObject cancelled = new JSObject();
             cancelled.put("cancelled", true);
             call.resolve(cancelled);
             return;
         }
-        Intent data = result.getData();
         String value = data == null ? null : data.getStringExtra(ScanActivity.EXTRA_SCANNED_TEXT);
         if (value == null || value.trim().isEmpty()) {
             call.reject(getContext().getString(R.string.error_scan_empty));

@@ -12,7 +12,6 @@ import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
@@ -62,6 +61,7 @@ import java.util.concurrent.atomic.AtomicLong;
 public class ScanActivity extends AppCompatActivity {
 
     public static final String EXTRA_SCANNED_TEXT = "ai.neha.android.scannedText";
+    public static final String EXTRA_SCAN_ERROR = "ai.neha.android.scanError";
 
     // A phone screen holds still long enough for a few frames a second; asking
     // ZXing for every camera frame would only heat the device.
@@ -308,8 +308,9 @@ public class ScanActivity extends AppCompatActivity {
 
     private void failToOpen() {
         if (finished.getAndSet(true)) return;
-        Toast.makeText(this, R.string.camera_unavailable, Toast.LENGTH_SHORT).show();
-        setResult(RESULT_CANCELED);
+        Intent result = new Intent();
+        result.putExtra(EXTRA_SCAN_ERROR, R.string.camera_unavailable);
+        setResult(RESULT_CANCELED, result);
         finish();
     }
 
