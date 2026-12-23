@@ -634,6 +634,49 @@ describe("Message timeline responsiveness", () => {
     layout.scrollHeight = 2800;
     flush(() => observer.report(false));
     expect(layout.scrollTop).toBe(2800);
+    layout.scrollTop = 2800 - layout.clientHeight;
+
+    // A small (2–24px) growth #2 arriving before the queued programmatic scroll
+    // fires must also catch up to the foot instead of stalling short inside
+    // the tolerance band.
+    layout.scrollHeight = 2816;
+    layout.scrollTop = 2400;
+    flush(() => stream.dispatchEvent(new Event("scroll")));
+    expect(layout.scrollTop).toBe(2816);
+    layout.scrollTop = 2816 - layout.clientHeight;
+    flush(() => stream.dispatchEvent(new Event("scroll")));
+    expect(layout.scrollTop).toBe(2416);
+
+    // A same-frame gentle (<24px) scroll up after a programmatic jump must keep
+    // the new foot as reference so an observer callback with no further growth
+    // does not snap the reader back down, while genuine later growth still
+    // follows.
+    layout.scrollHeight = 2900;
+    flush(() => observer.report(false));
+    expect(layout.scrollTop).toBe(2900);
+    layout.scrollTop = 2500 - 10;
+    flush(() => stream.dispatchEvent(new Event("scroll")));
+    expect(layout.scrollTop).toBe(2490);
+    flush(() => observer.report(false));
+    expect(layout.scrollTop).toBe(2490);
+    layout.scrollHeight = 2920;
+    flush(() => observer.report(false));
+    expect(layout.scrollTop).toBe(2920);
+    layout.scrollTop = 2920 - layout.clientHeight;
+    flush(() => stream.dispatchEvent(new Event("scroll")));
+    expect(layout.scrollTop).toBe(2520);
+
+    // A same-frame user scroll up after a programmatic jump must be recognized
+    // as leaving the foot instead of pulling the reader back down.
+    layout.scrollHeight = 3000;
+    flush(() => observer.report(false));
+    expect(layout.scrollTop).toBe(3000);
+    layout.scrollTop = 2600 - 40;
+    flush(() => stream.dispatchEvent(new Event("scroll")));
+    expect(layout.scrollTop).toBe(2560);
+    layout.scrollHeight = 3200;
+    flush(() => observer.report(false));
+    expect(layout.scrollTop).toBe(2560);
   });
 
   it("resets the Group foot reference on a conversation switch and releases the mark on unmount", async () => {

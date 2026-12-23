@@ -178,14 +178,17 @@ impl StandingRunTracker {
         self.active.remove(&run)
     }
 
-    /// Adds the active Standing Work Run IDs a tick read. After a lag the set
-    /// is rebuilt from that authoritative read instead of keeping IDs whose
-    /// queue or finish events may have been dropped.
+    /// Adds the active Standing Work Run IDs a tick read. While a resync is
+    /// still needed after a lag or unreadable `RunQueued`, the set is rebuilt
+    /// from that authoritative read; once `needs_resync` is cleared, any later
+    /// tick during backlog drain only extends the set so an in-flight Run
+    /// whose `RunFinished` is still queued in the broadcast channel cannot be
+    /// erased before its finish event arrives.
     ///
     /// This does not end the resync: a tick that fails after the read must
     /// still keep the tracker unreliable until [`Self::mark_resynced`].
     fn remember_active(&mut self, active_ids: &[Id]) {
-        if !self.reliable {
+        if self.needs_resync {
             self.active.clear();
         }
         self.active.extend(active_ids.iter().copied());
@@ -590,7 +593,7 @@ async fn on_event(
 
     // An idle watcher pays one read lock and no SQL: with no Automation and
     // no Standing Work Run there is nothing to scan, pause, or wake.
-    if !recover_checks && !standing_work_present(server)? {
+    if !recover_checks && !standing_runs.needs_resync && !standing_work_present(server)? {
         return Ok(EventAction::Ignored);
     }
 
@@ -602,7 +605,14 @@ async fn on_event(
     if handle_finished && let Some(finished) = finished.as_ref() {
         handle_run_finished(server, &ops, finished).await?;
     }
-    tick_with_halt(server, &ops, recover_checks, halt, standing_runs).await?;
+    tick_with_halt(
+        server,
+        &ops,
+        recover_checks || standing_runs.needs_resync,
+        halt,
+        standing_runs,
+    )
+    .await?;
     Ok(EventAction::Ticked)
 }
 
@@ -1363,6 +1373,29 @@ mod tests {
         assert!(tracker.reliable);
         assert!(!pending_check_recovery);
         assert_eq!(backoff, Duration::ZERO);
+    }
+
+    #[test]
+    fn remember_active_during_post_lag_drain_preserves_queued_runs_after_resync() {
+        let mut tracker = StandingRunTracker::new();
+        let in_flight = Id::new();
+        tracker.mark_lagged();
+        // The resync tick rebuilt the active set and succeeded, clearing
+        // `needs_resync`, while buffered events still keep `reliable == false`.
+        tracker.remember_active(&[]);
+        tracker.mark_resynced();
+        assert!(!tracker.needs_resync && !tracker.reliable);
+        // A Run queued in the backlog enters `active`, then finishes in SQL
+        // before its `RunFinished` is broadcast; a second tick while draining
+        // must not erase it from `active`.
+        tracker.record_queued(in_flight);
+        tracker.remember_active(&[]);
+        tracker.mark_synced_when_drained(true);
+        assert!(tracker.reliable);
+        assert!(
+            tracker.finish(in_flight),
+            "post-resync drain ticks must keep runs recorded from the backlog"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

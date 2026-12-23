@@ -240,9 +240,10 @@ async fn pack_with_limit(
     let client = transfer_client(None).map_err(PackError::Failed)?;
 
     let (tx, rx) = mpsc::channel::<Result<Vec<u8>, io::Error>>(TRANSFER_CHUNKS);
-    let cancel = Arc::new(AtomicBool::new(false));
-    let writer_cancel = Arc::clone(&cancel);
-    let writer = tokio::task::spawn_blocking(move || second_pass(&workspace, tx, writer_cancel));
+    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    let handle = tokio::runtime::Handle::current();
+    let writer =
+        tokio::task::spawn_blocking(move || second_pass(&workspace, tx, cancel_rx, handle));
     let progress = Arc::new(AtomicU64::new(0));
     let upload = {
         let counted = Arc::clone(&progress);
@@ -284,7 +285,7 @@ async fn pack_with_limit(
     };
     // A response may arrive before the request body stream ends (an early
     // error or redirect); stop the compressor so the blocking task finishes.
-    cancel.store(true, Ordering::Relaxed);
+    let _ = cancel_tx.send(true);
     let written = writer
         .await
         .map_err(|error| PackError::Failed(anyhow!("the archive upload task failed: {error}")))?;
@@ -529,13 +530,15 @@ fn classify_pack_error(error: anyhow::Error) -> PackError {
 fn second_pass(
     workspace: &Path,
     tx: mpsc::Sender<Result<Vec<u8>, io::Error>>,
-    cancel: Arc<AtomicBool>,
+    cancel: tokio::sync::watch::Receiver<bool>,
+    handle: tokio::runtime::Handle,
 ) -> Result<ArchiveSummary> {
     let sink = ChannelSink {
         hasher: Sha256::new(),
         bytes: 0,
         tx,
         cancel,
+        handle,
     };
     let sink = write_archive(workspace, sink)?;
     let (sha256, bytes) = sink.finish();
@@ -967,7 +970,8 @@ struct ChannelSink {
     hasher: Sha256,
     bytes: u64,
     tx: mpsc::Sender<Result<Vec<u8>, io::Error>>,
-    cancel: Arc<AtomicBool>,
+    cancel: tokio::sync::watch::Receiver<bool>,
+    handle: tokio::runtime::Handle,
 }
 
 impl ChannelSink {
@@ -980,27 +984,41 @@ impl io::Write for ChannelSink {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         self.hasher.update(buffer);
         self.bytes = self.bytes.saturating_add(buffer.len() as u64);
-        let mut chunk = Ok(buffer.to_vec());
-        loop {
-            if self.cancel.load(Ordering::Relaxed) {
-                return Err(io::Error::new(
-                    io::ErrorKind::BrokenPipe,
-                    "the upload was cancelled",
-                ));
+        if *self.cancel.borrow() {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "the upload was cancelled",
+            ));
+        }
+        let chunk = Ok(buffer.to_vec());
+        match self.tx.try_send(chunk) {
+            Ok(()) => Ok(buffer.len()),
+            Err(mpsc::error::TrySendError::Full(returned)) => {
+                let tx = &self.tx;
+                let cancel = &mut self.cancel;
+                self.handle.block_on(async {
+                    tokio::select! {
+                        biased;
+                        changed = cancel.wait_for(|&cancelled| cancelled) => {
+                            let _ = changed;
+                            Err(io::Error::new(
+                                io::ErrorKind::BrokenPipe,
+                                "the upload was cancelled",
+                            ))
+                        }
+                        sent = tx.send(returned) => sent.map(|()| buffer.len()).map_err(|_| {
+                            io::Error::new(
+                                io::ErrorKind::BrokenPipe,
+                                "the upload stream closed",
+                            )
+                        }),
+                    }
+                })
             }
-            match self.tx.try_send(chunk) {
-                Ok(()) => return Ok(buffer.len()),
-                Err(mpsc::error::TrySendError::Full(returned)) => {
-                    chunk = returned;
-                    std::thread::sleep(Duration::from_millis(2));
-                }
-                Err(mpsc::error::TrySendError::Closed(_)) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::BrokenPipe,
-                        "the upload stream closed",
-                    ));
-                }
-            }
+            Err(mpsc::error::TrySendError::Closed(_)) => Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "the upload stream closed",
+            )),
         }
     }
 

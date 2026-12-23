@@ -873,13 +873,23 @@ impl<W: AsyncWrite + Unpin> ArchiveWriter<W> {
             return Ok(());
         }
         while !input.is_empty() {
-            let take = input.len().min(READ_CHUNK);
-            let mut raw_in = std::mem::take(&mut self.raw_in);
-            raw_in.clear();
-            raw_in.extend_from_slice(&input[..take]);
-            self.raw_in = raw_in;
+            let space = READ_CHUNK.saturating_sub(self.raw_in.len());
+            let take = input.len().min(space);
+            self.raw_in.extend_from_slice(&input[..take]);
+            input = &input[take..];
+            if self.raw_in.len() >= READ_CHUNK {
+                self.flush_raw_in().await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Compresses and emits everything currently staged in [`Self::raw_in`].
+    async fn flush_raw_in(&mut self) -> Result<(), TransferError> {
+        while !self.raw_in.is_empty() {
+            let staged = self.raw_in.len();
             let (status, consumed) = self.compress_step(flate2::FlushCompress::None).await?;
-            if consumed > take {
+            if consumed > staged {
                 return Err(TransferError::archive("gzip encoder consumed beyond input"));
             }
             if self.raw_out.is_empty() && consumed == 0 && status != flate2::Status::StreamEnd {
@@ -889,7 +899,11 @@ impl<W: AsyncWrite + Unpin> ArchiveWriter<W> {
             let result = self.write_compressed(&output).await;
             self.raw_out = output;
             result?;
-            input = &input[consumed..];
+            if consumed == staged {
+                self.raw_in.clear();
+            } else if consumed > 0 {
+                self.raw_in.drain(..consumed);
+            }
         }
         Ok(())
     }
@@ -1087,6 +1101,7 @@ impl<W: AsyncWrite + Unpin> ArchiveWriter<W> {
         }
         let end = [0_u8; BLOCK * 2];
         self.write_uncompressed(&end).await?;
+        self.flush_raw_in().await?;
         // Flush all pending deflate output.
         loop {
             self.raw_in.clear();

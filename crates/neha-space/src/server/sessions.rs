@@ -33,6 +33,24 @@ pub(super) async fn revocation_ends(
     }
 }
 
+/// Whether one revocation broadcast ends a read-only viewer's Session without
+/// extending its `last_seen` timestamp.
+pub(super) async fn revocation_ends_read_only(
+    server: &Arc<SpaceServer>,
+    account: Id,
+    session: &crate::identity::Session,
+    revoked: Result<Id, broadcast::error::RecvError>,
+) -> bool {
+    match revoked {
+        Ok(ended) => ended == session.id,
+        Err(broadcast::error::RecvError::Lagged(_)) => !server
+            .session_exists_with_source(account, session)
+            .await
+            .unwrap_or(false),
+        Err(broadcast::error::RecvError::Closed) => false,
+    }
+}
+
 /// Adds the Record entry for a Membership the Control Plane already admitted.
 pub(super) async fn append_join(server: &SpaceServer, account: &Account) -> Result<(), ApiError> {
     let joined = EventDraft::new(
