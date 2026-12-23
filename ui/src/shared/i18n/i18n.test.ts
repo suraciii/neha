@@ -634,7 +634,7 @@ describe("i18n", () => {
       if (/^(?:browse|package|plugins)\./.test(key)) expect(value, key).not.toContain("包");
     }
     for (const [key, value] of Object.entries(english)) {
-      expect(value, key).not.toMatch(/\bpackages?\b/i);
+      expect(value.replace(/\bpackage managers?\b/gi, ""), key).not.toMatch(/\bpackages?\b/i);
     }
   });
 

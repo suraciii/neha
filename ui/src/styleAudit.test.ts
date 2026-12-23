@@ -6,6 +6,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { findRules, layerOf, readAllSheets } from "@/test/cssAudit";
+import { jsxElements, readProduction } from "@/test/tsxAudit";
 
 const all = readAllSheets();
 
@@ -322,5 +323,59 @@ describe("the static style audit", () => {
       .filter(({ path }) => !importedPaths.has(resolve(srcRoot, path)))
       .map(({ path }) => path);
     expect(orphans).toEqual([]);
+  });
+
+  it("ratchets native HTML title attributes so new controls use the shared Tooltip", () => {
+    // Only <iframe> legitimately uses the native HTML title attribute for
+    // frame naming. Existing native title= sites are ratcheted down to zero in
+    // follow-up primitive migrations; no new native title= may be introduced.
+    const MAX_NATIVE_TITLES = 82;
+    const nativeTitles: string[] = [];
+    for (const file of readProduction(".tsx")) {
+      for (const element of jsxElements(file)) {
+        const isNative = /^[a-z]/.test(element.tag) && element.tag !== "iframe";
+        if (!isNative) continue;
+        if (element.attributes.some((attr) => !("spread" in attr) && attr.name === "title")) {
+          nativeTitles.push(`${file.path} :: <${element.tag}>`);
+        }
+      }
+    }
+    expect(nativeTitles.length, `native title= count (${nativeTitles.length})`).toBeLessThanOrEqual(
+      MAX_NATIVE_TITLES,
+    );
+  });
+
+  it("ratchets raw font-size and nonzero px spacing declarations outside tokens.css", () => {
+    // New stylesheets must draw type sizes from --text-* and spacing from
+    // --sp-* / --gap-* / --inset-* instead of adding raw px literals.
+    const MAX_RAW_FONT_SIZES = 47;
+    const MAX_RAW_SPACING_PX = 692;
+    const SPACING_PROP =
+      /^(?:gap|row-gap|column-gap|padding|margin)(?:-(?:top|right|bottom|left|inline|block|inline-start|inline-end|block-start|block-end))?$/;
+    const RAW_NONZERO_PX = /(?:^|[\s(,+-])(?:0?\.[1-9]\d*|[1-9]\d*(?:\.\d+)?)px\b/;
+    let rawFontSizes = 0;
+    let rawSpacingPx = 0;
+    for (const { path, root } of all) {
+      if (path === "shared/styles/tokens.css") continue;
+      root.walkDecls((declaration) => {
+        const value = declaration.value.trim();
+        if (
+          declaration.prop === "font-size" &&
+          !/^var\(--text-/.test(value) &&
+          !/^(?:inherit|initial|unset)$/.test(value)
+        ) {
+          rawFontSizes++;
+        }
+        if (SPACING_PROP.test(declaration.prop) && RAW_NONZERO_PX.test(value)) {
+          rawSpacingPx++;
+        }
+      });
+    }
+    expect(rawFontSizes, `raw font-size count (${rawFontSizes})`).toBeLessThanOrEqual(
+      MAX_RAW_FONT_SIZES,
+    );
+    expect(rawSpacingPx, `raw px spacing count (${rawSpacingPx})`).toBeLessThanOrEqual(
+      MAX_RAW_SPACING_PX,
+    );
   });
 });

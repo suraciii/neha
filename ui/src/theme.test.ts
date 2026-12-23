@@ -418,6 +418,7 @@ const TEXT_PAIRS: [string, string][] = [
   ["--ink-2", "--card-surface"],
   ["--ink-3", "--card-surface"],
   ["--ink-4", "--card-surface"],
+  ["--warning", "--card-surface"],
   ["--danger", "--card-surface"],
   ["--success", "--card-surface"],
   ["--ink", "--card-pill-active"],
@@ -438,6 +439,10 @@ const TEXT_PAIRS: [string, string][] = [
   ["--accent-2", "--sunken"],
   ["--attention", "--attention-soft"],
   ["--attention", "--bg"],
+  ["--warning", "--warning-soft"],
+  ["--warning", "--bg"],
+  ["--warning", "--raised"],
+  ["--warning", "--sidebar"],
   ["--danger", "--danger-soft"],
   ["--danger", "--bg"],
   ["--success", "--success-soft"],
@@ -479,6 +484,12 @@ const BOUNDARY_PAIRS: [string, string][] = [
   ["--accent", "--bg"],
   ["--attention", "--raised"],
   ["--attention", "--card-surface"],
+  ["--warning-bar", "--bg"],
+  ["--warning-bar", "--raised"],
+  ["--warning-bar", "--line"],
+  ["--warning-bar", "--sunken"],
+  ["--warning-bar", "--warning-soft"],
+  ["--warning-bar", "--card-line"],
 ];
 
 // The product's eleven picture colours stand on the ground.
@@ -822,15 +833,19 @@ describe("the theme's palette", () => {
   });
 
   it("keeps saturated colour for pictures, keyboard focus and semantic marks", () => {
-    // Pictures, multi-series charts, focus, and the danger/success marks are
-    // the only chromatic values: the accent, the attention state, every
-    // surface, and every line are neutral in both themes. A tinted token cannot
-    // land without failing here, and neither can the old palette: its paper
-    // ground and forest accent are listed as forbidden.
+    // Pictures, multi-series charts, focus, and the warning/danger/success marks
+    // are the only chromatic values: the accent, the neutral attention state,
+    // every surface, and every line stay neutral in both themes. A tinted token
+    // cannot land without failing here, and neither can the old palette: its
+    // paper ground and forest accent are listed as forbidden.
     const CHROMATIC = new Set([
       ...PICTURE_COLORS,
       ...CHROMATIC_CHART_COLORS,
       "--focus",
+      "--warning",
+      "--warning-soft",
+      "--warning-line",
+      "--warning-bar",
       "--danger",
       "--danger-soft",
       "--danger-line",

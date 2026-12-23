@@ -10,7 +10,7 @@
   }
 
   html[lang="zh-CN"] body {
-    line-height: 1.6;
+    line-height: var(--lh-cjk);
   }
 
   html[lang="zh-CN"] .chat__text,

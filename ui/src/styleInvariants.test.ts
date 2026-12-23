@@ -2398,6 +2398,101 @@ function borderShadowFindings(entries: FlatRule[]): string[] {
     const shadow = scoped.some((entry) => entry.declarations.some(isShadow));
     if (border && shadow) findings.push(`${path} :: ${selector}`);
   }
+  // Descendant/modifier rules that add an elevation shadow onto a subject whose
+  // base class in the same file declares a border must explicitly clear that
+  // border in the same (or unconditional) media scope (for example
+  // `.thread-view` + `.chat--thread-wide .thread-view`).
+  const isBorderClear = (declaration: Declaration, prop: string): boolean => {
+    const value = declaration.value.trim();
+    if (!["0", "none", "transparent"].includes(value)) return false;
+    return declaration.prop === "border" || declaration.prop === prop;
+  };
+  const stripBalanced = (input: string): string => {
+    let result = "";
+    let paren = 0;
+    let bracket = 0;
+    for (const ch of input) {
+      if (ch === "[") {
+        bracket++;
+        continue;
+      }
+      if (ch === "]") {
+        if (bracket > 0) bracket--;
+        continue;
+      }
+      if (bracket > 0) continue;
+      if (ch === "(") {
+        paren++;
+        continue;
+      }
+      if (ch === ")") {
+        if (paren > 0) paren--;
+        continue;
+      }
+      if (paren === 0) result += ch;
+    }
+    return result;
+  };
+  const mediaKey = (media: readonly string[]): string => media.join("\u0000");
+  const baseBordersByFile = new Map<
+    string,
+    Map<string, { prop: string; media: readonly string[] }[]>
+  >();
+  for (const { path, selector, entries: scoped } of bySelector.values()) {
+    if (!/^\.[a-zA-Z0-9_-]+$/.test(selector)) continue;
+    const decls: { prop: string; media: readonly string[] }[] = [];
+    for (const entry of scoped) {
+      for (const declaration of entry.declarations) {
+        if (isBorder(declaration)) decls.push({ prop: declaration.prop, media: entry.media });
+      }
+    }
+    if (decls.length === 0) continue;
+    let fileMap = baseBordersByFile.get(path);
+    if (!fileMap) {
+      fileMap = new Map();
+      baseBordersByFile.set(path, fileMap);
+    }
+    fileMap.set(selector, decls);
+  }
+  for (const { path, selector, entries: scoped } of bySelector.values()) {
+    if (/^\.[a-zA-Z0-9_-]+$/.test(selector)) continue;
+    const shadowEntries = scoped.filter((entry) =>
+      entry.declarations.some(
+        (d) => d.prop === "box-shadow" && d.value.trim().startsWith("var(--elev-"),
+      ),
+    );
+    if (shadowEntries.length === 0) continue;
+    const fileMap = baseBordersByFile.get(path);
+    if (!fileMap) continue;
+    const stripped = stripBalanced(selector);
+    const tail = stripped.split(/[\s>+~]+/).pop() ?? "";
+    if (tail.includes("::")) continue;
+    const subjectClasses = tail.match(/\.[a-zA-Z0-9_-]+/g) ?? [];
+    for (const cls of subjectClasses) {
+      const inherited = fileMap.get(cls);
+      if (!inherited) continue;
+      const uncleared = new Set<string>();
+      for (const shadowEntry of shadowEntries) {
+        const sMedia = mediaKey(shadowEntry.media);
+        const activeBaseProps = new Set(
+          inherited
+            .filter((b) => b.media.length === 0 || mediaKey(b.media) === sMedia)
+            .map((b) => b.prop),
+        );
+        for (const prop of activeBaseProps) {
+          const cleared = scoped.some(
+            (clearEntry) =>
+              (clearEntry.media.length === 0 || mediaKey(clearEntry.media) === sMedia) &&
+              clearEntry.declarations.some((d) => isBorderClear(d, prop)),
+          );
+          if (!cleared) uncleared.add(prop);
+        }
+      }
+      if (uncleared.size > 0) {
+        findings.push(`${path} :: ${selector} inherits ${[...uncleared].join(", ")} from ${cls}`);
+      }
+    }
+  }
   // The portaled surface draws a shadow only; a border would add a second
   // edge on top of the shadow the primitive already owns.
   for (const entry of entries) {
@@ -3146,6 +3241,15 @@ describe("the stylesheet invariants", () => {
         .probe-hover-border:hover { border-color: var(--line-strong); }
         .probe-hover-focus { border: 1px solid var(--line); }
         .probe-hover-focus:hover:focus-visible { box-shadow: var(--focus-ring); }
+        .probe-pane { border-left: 1px solid var(--line); }
+        .probe-wide .probe-pane { box-shadow: var(--elev-popover); }
+        .probe-cleared .probe-pane { border-left: 0; box-shadow: var(--elev-popover); }
+        .probe-media .probe-pane { box-shadow: var(--elev-popover); }
+        .probe-pane::after { box-shadow: var(--elev-popover); }
+        .probe-has:has(.probe-pane) { box-shadow: var(--elev-popover); }
+        @media (max-width: 900px) {
+          .probe-media .probe-pane { border-left: 0; box-shadow: none; }
+        }
       }
       @layer primitives {
         .probe-popover { border: 1px solid var(--line); }
@@ -3161,6 +3265,8 @@ describe("the stylesheet invariants", () => {
       "fixture.css :: .probe-where-hover",
       "fixture.css :: .probe-is-hover",
       "fixture.css :: .probe-not-focus",
+      "fixture.css :: .probe-wide .probe-pane inherits border-left from .probe-pane",
+      "fixture.css :: .probe-media .probe-pane inherits border-left from .probe-pane",
     ]);
   });
 

@@ -7,7 +7,7 @@ export interface MeterProps {
   max: number;
   /** Names what the bar measures for a reader. */
   label: string;
-  tone?: "accent" | "danger" | "success";
+  tone?: "accent" | "warning" | "danger" | "success";
   /** A zero whole has no arithmetic fraction. "full" keeps the legacy
    * exhausted reading of a zero limit or a zero grant; the default is empty. */
   zeroMax?: "empty" | "full";
