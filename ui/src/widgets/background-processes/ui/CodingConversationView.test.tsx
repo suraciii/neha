@@ -525,6 +525,30 @@ describe("CodingConversationView", () => {
         "没有收到完成事件就结束了。",
       ),
     );
+    // Every fixed sentence the parser writes is answered in the reader's copy
+    // too, so a Chinese reader never sees an English failure line.
+    for (const [raw, expected] of [
+      ["The process exited with code 1", "退出码 1"],
+      ["The agent reported an error", "该代理报告了错误。"],
+      ["The agent stopped: print_timeout", "该代理已停止：print_timeout。"],
+      ['The agent ended with reason "print_timeout"', "该代理因 print_timeout 结束。"],
+      ["The run ended without a reason", "该代理没有给出原因就结束了。"],
+    ] as const) {
+      cleanup();
+      const localized = setup(() =>
+        snapshot({
+          conversation: conversation({
+            status: "failed",
+            turns: [turn({ status: "failed", replies: [], error: raw })],
+          }),
+        }),
+      );
+      await waitFor(() =>
+        expect(element(localized.view.baseElement, ".coding-conv__turn-error").textContent).toBe(
+          expected,
+        ),
+      );
+    }
     // A reason the view does not know keeps the parser's own wording.
     cleanup();
     const unknown = setup(() =>
