@@ -61,7 +61,7 @@ import {
   type ProviderPreviewInput,
   vendorConnectArguments,
 } from "@/widgets/provider-connect";
-import { effectiveSettingsSection, type SettingsSection } from "./route";
+import { canonicalSettingsSection, effectiveSettingsSection, type SettingsSection } from "./route";
 import { createPreferencesSection } from "./sections/preferences";
 import { createSessionSection } from "./sections/session";
 import type { SettingsState, SharedSettingsReads } from "./store";
@@ -132,6 +132,7 @@ export function createSettings(deps: SettingsDeps) {
   // reads while the pane shows Preferences.
   const effectiveSection = () =>
     effectiveSettingsSection(deps.section(), soloLocal()) ?? "preferences";
+  const canonicalSection = () => canonicalSettingsSection(effectiveSection());
   const pane = () => (deps.open() ? effectiveSection() : null);
   function capturePane() {
     const origin = untrack(pane);
@@ -1229,9 +1230,7 @@ export function createSettings(deps: SettingsDeps) {
     adminComputersRequest += 1;
   });
   const canReadAdminComputers = () =>
-    deps.open() &&
-    (effectiveSection() === "computers" || effectiveSection() === "space-computers") &&
-    account()?.is_admin === true;
+    deps.open() && canonicalSection() === "computers" && account()?.is_admin === true;
 
   async function refreshAdminComputers(): Promise<void> {
     const request = ++adminComputersRequest;
@@ -1666,23 +1665,21 @@ export function createSettings(deps: SettingsDeps) {
     },
   );
 
-  // The Space mute is read with Preferences, where its group now lives, and
-  // on the old Notifications address that used to own it, so the rest of the
-  // client does not depend on the push endpoint being configured.
+  // The Space mute is read with Preferences, where its group now lives, and on
+  // any legacy address (Notifications, Space Labs) that resolves there, so the
+  // rest of the client does not depend on the push endpoint being configured.
   createEffect(
-    () =>
-      deps.open() &&
-      (effectiveSection() === "preferences" || effectiveSection() === "notifications"),
+    () => deps.open() && canonicalSection() === "preferences",
     (shown, previous) => {
       if (shown && previous !== true) void deps.loadMutes();
     },
   );
 
-  // The sending preference belongs to the signed-in User, so its section
-  // reads it when it opens.
+  // The sending preference belongs to the signed-in User, so Preferences (and
+  // any legacy alias that lands on it) and Approvals read it when they open.
   createEffect(
     () =>
-      deps.open() && (effectiveSection() === "preferences" || effectiveSection() === "approvals"),
+      deps.open() && (canonicalSection() === "preferences" || canonicalSection() === "approvals"),
     (shown, previous) => {
       if (shown && previous !== true) void preferences.refreshPreferences();
     },
@@ -1721,10 +1718,7 @@ export function createSettings(deps: SettingsDeps) {
   // scope it starts on: the Personal list offers the Space scope only for a
   // Space whose inventory is not empty, and a direct Space address shows it.
   createEffect(
-    () =>
-      deps.open() &&
-      (effectiveSection() === "computers" || effectiveSection() === "space-computers") &&
-      account()?.is_admin === true,
+    () => deps.open() && canonicalSection() === "computers" && account()?.is_admin === true,
     (shown, previous) => {
       if (shown && previous !== true) void refreshAdminComputers();
     },
@@ -1735,10 +1729,7 @@ export function createSettings(deps: SettingsDeps) {
   // the Space scope. A direct Space address reads both, so switching back to
   // the Personal scope already has its answer.
   createEffect(
-    () =>
-      deps.open() &&
-      (effectiveSection() === "usage" || effectiveSection() === "space-usage") &&
-      usageIdentity(),
+    () => deps.open() && canonicalSection() === "usage" && usageIdentity(),
     (shown, previous) => {
       if (shown && previous !== shown) void refreshMyUsage();
     },
@@ -1759,8 +1750,7 @@ export function createSettings(deps: SettingsDeps) {
   );
 
   createEffect(
-    () =>
-      deps.open() && (effectiveSection() === "models" || effectiveSection() === "personal-models"),
+    () => deps.open() && canonicalSection() === "models",
     (shown, previous) => {
       if (shown && previous !== true) void refreshQuotaStatus();
     },
@@ -1769,29 +1759,28 @@ export function createSettings(deps: SettingsDeps) {
   // Another client's Computer change reaches an open Admin inventory, and an
   // open Personal Computers list: a Computer created by another client or
   // redeemed with a one-time pairing token appears without a manual retry. The
-  // unified Computers page shows either scope, so its Personal scope refreshes
-  // both lists and a direct Space address refreshes the inventory it shows.
+  // unified Computers page hosts both scopes regardless of whether it opened
+  // via `computers` or `space-computers`, so either refreshes both lists.
   createEffect(
     () => deps.computerEvents(),
     (count, previous) => {
       if (previous === undefined || count === previous) return;
-      const section = untrack(() => (deps.open() ? effectiveSection() : null));
+      const section = untrack(() => (deps.open() ? canonicalSection() : null));
       if (section === "computers") {
         void refreshComputers();
-        void refreshAdminComputers();
-      } else if (section === "space-computers") {
         void refreshAdminComputers();
       }
     },
   );
 
-  // A rule another client saved or removed reaches an open Approvals list.
+  // A rule another client saved or removed reaches an open Approvals list, and
+  // refreshes Preferences (including legacy aliases that land on Preferences).
   createEffect(
     () => deps.ruleEvents(),
     (count, previous) => {
       if (previous === undefined || count === previous) return;
       if (batchRemovingRules) return;
-      const section = untrack(() => (deps.open() ? effectiveSection() : null));
+      const section = untrack(() => (deps.open() ? canonicalSection() : null));
       if (section === "approvals" || section === "preferences") {
         void preferences.refreshPreferences();
       }

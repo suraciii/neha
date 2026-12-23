@@ -1074,4 +1074,54 @@ describe("the mobile client", () => {
       release();
     }
   });
+
+  it("unwinds phone subpage history when switching from Connect phone to Channels", async () => {
+    history.replaceState(null, "");
+    mobile();
+    const { api } = await import("@/shared/api");
+    vi.spyOn(api, "connectPair").mockResolvedValue({
+      nonce: "nonce-1",
+      connect_url: "https://phone.space.test/connect?pair=nonce-1",
+      expires_in: 300,
+    });
+    const view = renderApp({
+      deployment: {
+        deployment_mode: "local",
+        address_mode: "single_origin",
+        connect_enabled: true,
+        external_origin: "https://phone.space.test",
+      },
+    });
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    openSettings(view);
+    await waitFor(() => expect(element(view, ".settings__nav")).toBeTruthy());
+
+    flush(() => fireEvent.click(element(view, '.settings__item[data-section="account"]')));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-phone-connect-open]")).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(element(view, "[data-phone-connect-open]")));
+    await waitFor(() => expect(view.baseElement.querySelector(".phone-connect-page")).toBeTruthy());
+    await waitFor(() => expect(history.state?.nehaSettingsSubpage?.depth).toBe(1));
+
+    // Jump straight from the Connect phone subview into Channels.
+    flush(() =>
+      fireEvent.click(
+        within(view.baseElement).getByRole("button", { name: "Chat on WeChat or Telegram" }),
+      ),
+    );
+    await waitFor(() =>
+      expect(within(view.baseElement).getByRole("dialog", { name: "Channels" })).toBeTruthy(),
+    );
+    expect(view.baseElement.querySelector(".phone-connect-page")).toBeNull();
+    expect(history.state?.settings).toBe(true);
+    expect(history.state?.section).toBe("channels");
+    expect(history.state?.nehaSettingsSubpage).toBeUndefined();
+
+    // System Back must close Settings cleanly rather than landing on an
+    // orphaned Account entry underneath Channels.
+    history.back();
+    await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
+    expect(rosterRow(view, "Scout")).toBeTruthy();
+  });
 });

@@ -373,6 +373,7 @@ pub(crate) async fn finish_quiet_run(
         tainted: taint.tainted,
         external_taint: taint.external,
         instruction: InstructionState::default(),
+        web_search: None,
     };
     let arguments = json!({"command": command});
     let parsed = neha_loop::tools::action(neha_loop::tools::SHELL, &arguments.to_string())

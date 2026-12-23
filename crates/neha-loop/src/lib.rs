@@ -19,9 +19,9 @@ pub use run::{
     Authorization, BudgetExceeded, Compaction, CompactionMode, Decision, Delivery, Dispatched,
     KEPT_TOOL_RESULTS, LoadedTools, LoopError, McpIdentity, QuestionAnswer, RecordedCall, Recorder,
     Resume, RunOutcome, RunRequest, Runtime, ScriptIdentity, Steer, VaultAnswer, Waiting,
-    WaitingApproval, WaitingCredential, WaitingQuestion, Yield, call_id, chars_of,
-    context_threshold, estimate_tokens, estimate_tokens_with_system, input_budget, message_chars,
-    prune_for_budget, retain_tokens, run, wire_max_output,
+    WaitingApproval, WaitingCredential, WaitingQuestion, WebSearchStepPlan, Yield, call_id,
+    chars_of, context_threshold, estimate_tokens, estimate_tokens_with_system, input_budget,
+    message_chars, prune_for_budget, retain_tokens, run, wire_max_output,
 };
 pub use tools::{
     BrowserBatch, BrowserStep, ScreenBatch, ScreenStep, SpaceCall, SpaceManagementCall,

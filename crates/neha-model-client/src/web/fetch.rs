@@ -119,13 +119,14 @@ async fn fetch_inner(
             return Err(WebError::Http {
                 status,
                 detail: crate::truncate_detail(&detail),
+                retry_after: None,
             });
         }
         return page_from_response(response, current, options).await;
     }
 }
 
-/// Validates the URL form shared by built-in and Provider Fetch.
+/// Validates the URL form used by built-in Fetch.
 pub(super) fn validate_fetch_url(url: &str, check_host: bool) -> Result<reqwest::Url, WebError> {
     if url.len() > 8_192 || url.chars().any(char::is_control) {
         return Err(WebError::InvalidUrl(
@@ -168,7 +169,7 @@ async fn ensure_host_allowed(
 
 fn ensure_redirect_allowed(next: &reqwest::Url, options: &WebFetchOptions) -> Result<(), WebError> {
     if options.external_taint {
-        let host = next.host_str().unwrap_or_default().to_ascii_lowercase();
+        let host = normalize_host(next.host_str().unwrap_or_default());
         if !options
             .grounded_hosts
             .iter()
@@ -192,6 +193,7 @@ fn origin(url: &reqwest::Url) -> (String, String, u16) {
 
 fn normalize_host(host: &str) -> String {
     host.trim()
+        .trim_end_matches('.')
         .trim_start_matches('[')
         .trim_end_matches(']')
         .trim_end_matches('.')
@@ -815,10 +817,7 @@ fn linear_html_fallback(html: &str) -> HtmlExtraction {
     }
     HtmlExtraction {
         title: String::new(),
-        markdown: decode_entities(&text)
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" "),
+        markdown: text.split_whitespace().collect::<Vec<_>>().join(" "),
     }
 }
 
@@ -909,6 +908,14 @@ mod tests {
         grounded.external_taint = false;
         grounded.grounded_hosts.clear();
         assert!(ensure_redirect_allowed(&next, &grounded).is_ok());
+
+        let ipv6 = reqwest::Url::parse("https://[2001:db8::1]/b").unwrap();
+        let options = WebFetchOptions {
+            external_taint: true,
+            grounded_hosts: vec!["[2001:DB8::1]".to_owned()],
+            ..WebFetchOptions::default()
+        };
+        assert!(ensure_redirect_allowed(&ipv6, &options).is_ok());
     }
 
     #[test]
@@ -966,6 +973,12 @@ mod tests {
         let extracted = extract_html(&excessive, "https://example.com/");
         assert!(extracted.markdown.contains("still readable"));
         assert!(extracted.markdown.len() < excessive.len());
+    }
+
+    #[test]
+    fn linear_html_fallback_decodes_entities_exactly_once() {
+        let extracted = linear_html_fallback("<p>A &amp;amp; B &amp; C &#38;#65; &unknown;</p>");
+        assert_eq!(extracted.markdown, "A &amp; B & C &#65; &unknown;");
     }
 
     #[test]

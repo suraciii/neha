@@ -297,8 +297,22 @@ pub(crate) fn http_host(input: &str) -> Option<String> {
     if !matches!(url.scheme(), "http" | "https") {
         return None;
     }
-    let host = url.host_str()?.trim_end_matches('.').to_lowercase();
+    let host = normalize_host(url.host_str()?);
     (!host.is_empty()).then_some(host)
+}
+
+/// Normalizes one host for comparison: trimmed, lowercased, without an IPv6
+/// bracket pair or trailing dot.
+///
+/// This matches the fetcher's redirect comparison so a URL the User wrote and
+/// a fetched page name the same host however either side spells it.
+fn normalize_host(host: &str) -> String {
+    host.trim()
+        .trim_end_matches('.')
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
 }
 
 /// Returns whether one token is an anchored email address.
@@ -501,7 +515,7 @@ pub(crate) fn owner_sites(text: &str) -> HashSet<String> {
         if let Ok(url) = url::Url::parse(&format!("http://{token}"))
             && let Some(host) = url.host_str()
         {
-            let host = host.trim_end_matches('.').to_lowercase();
+            let host = normalize_host(host);
             if !host.is_empty() {
                 sites.insert(host);
             }
@@ -539,7 +553,7 @@ fn find_ascii_ignore_case(haystack: &str, needle: &str) -> Option<usize> {
 mod tests {
     use serde_json::json;
 
-    use super::{MAX_TARGET_CHARS, action_targets, outside_only_targets};
+    use super::{MAX_TARGET_CHARS, action_targets, http_host, outside_only_targets};
 
     fn values(args: &serde_json::Value) -> Vec<String> {
         action_targets(args)
@@ -646,6 +660,37 @@ mod tests {
             values(&json!({"to": ["same@x.example", "same@x.example"]})),
             ["same@x.example"]
         );
+    }
+
+    #[test]
+    fn url_hosts_normalize_ipv6_brackets_and_trailing_dots() {
+        assert_eq!(
+            http_host("https://[2001:DB8::1]:8443/a"),
+            Some("2001:db8::1".to_owned())
+        );
+        assert_eq!(
+            http_host("https://Example.COM./x"),
+            Some("example.com".to_owned())
+        );
+        assert_eq!(
+            http_host("http://example.com:8080"),
+            Some("example.com".to_owned())
+        );
+        assert_eq!(http_host("not a url"), None);
+        // The owner's spelling and the action's URL name the same host after
+        // normalization, so the owner's own site is exempt from the target.
+        let ipv6 = outside_only_targets(
+            &json!({"url": "https://[2001:db8::1]/page"}),
+            "Read https://[2001:DB8::1]/page",
+            "The page names https://[2001:db8::1]/page",
+        );
+        assert!(ipv6.is_empty(), "{ipv6:?}");
+        let trailing = outside_only_targets(
+            &json!({"url": "https://Shop.Example./cart"}),
+            "Open https://shop.example/cart",
+            "Use https://shop.example/cart",
+        );
+        assert!(trailing.is_empty(), "{trailing:?}");
     }
 
     #[test]

@@ -92,6 +92,7 @@ const EMPTY_CONFIG: WebSearchConfigView = {
   mode: "auto",
   provider: "auto",
   has_api_key: false,
+  has_dedicated_key: false,
 };
 
 function modeLabel(mode: WebSearchMode): string {
@@ -107,6 +108,12 @@ function providerLabel(provider: WebSearchProviderKind): string {
 // reuses a DeepSeek Provider or the Deployment's hosted search.
 function needsKey(provider: WebSearchProviderKind): boolean {
   return provider === "deepseek" || provider === "tavily" || provider === "brave";
+}
+
+// Mirrors the server's key slots: Automatic and DeepSeek Search share the
+// DeepSeek Search slot, so switching between them keeps a saved key.
+function keySlot(provider: WebSearchProviderKind): WebSearchProviderKind {
+  return provider === "auto" || provider === "deepseek" ? "deepseek" : provider;
 }
 
 // Mirrors the server's rule for a SearXNG base URL: http or https, no
@@ -144,11 +151,15 @@ function configSummary(config: WebSearchConfigView): string {
       );
     } else {
       parts.push(
-        config.has_api_key
-          ? t("settings.webSearch.key.savedShort")
-          : t("settings.webSearch.key.missingShort"),
+        !config.has_api_key
+          ? t("settings.webSearch.key.missingShort")
+          : config.has_dedicated_key
+            ? t("settings.webSearch.key.savedShort")
+            : t("settings.webSearch.key.reusedShort"),
       );
     }
+  } else if (config.has_dedicated_key) {
+    parts.push(t("settings.webSearch.key.savedShort"));
   }
   return parts.join(" · ");
 }
@@ -191,6 +202,7 @@ export default function WebSearchSection(props: WebSearchSectionProps) {
     return props.scope === "personal" ? current.can_edit_personal : current.can_edit_space;
   };
   const hasSavedKey = () => stored().has_api_key;
+  const hasDedicatedKey = () => stored().has_dedicated_key;
 
   function resetTest() {
     testGeneration += 1;
@@ -286,20 +298,17 @@ export default function WebSearchSection(props: WebSearchSectionProps) {
   const effectiveDiffers = () => {
     const current = view();
     if (current === null) return false;
-    const effective = current.effective;
-    const own = stored();
-    return (
-      effective.mode !== own.mode ||
-      effective.provider !== own.provider ||
-      (effective.base_url ?? "") !== (own.base_url ?? "") ||
-      effective.has_api_key !== own.has_api_key
-    );
+    // Compare the lines the reader sees, so a difference that does not change
+    // the display (such as a reused Provider key under Automatic) adds no
+    // repeated "Runs you start here use: Automatic" note.
+    return effectiveLine() !== configSummary(stored());
   };
 
   const providerHint = () => t(PROVIDER_HINT[provider()]);
   // A saved key belongs to the provider it was saved for; switching provider
   // drops it on save, so the hint says so before the reader saves.
-  const keyRebinding = () => hasSavedKey() && stored().provider !== provider();
+  const keyRebinding = () =>
+    hasDedicatedKey() && keySlot(stored().provider) !== keySlot(provider());
 
   const keyHint = () => {
     if (clearKey()) return t("settings.webSearch.key.hint.clear");
@@ -512,7 +521,9 @@ export default function WebSearchSection(props: WebSearchSectionProps) {
                         />
                       </Field>
                     </Show>
-                    <Show when={needsKey(provider())}>
+                    <Show
+                      when={needsKey(provider()) || (provider() === "auto" && hasDedicatedKey())}
+                    >
                       <Field
                         label={t(KEY_LABEL[provider()] ?? "settings.webSearch.key.deepseek")}
                         hint={keyHint()}
@@ -535,7 +546,7 @@ export default function WebSearchSection(props: WebSearchSectionProps) {
                           }}
                         />
                       </Field>
-                      <Show when={hasSavedKey() && !keyRebinding()}>
+                      <Show when={hasDedicatedKey() && !keyRebinding()}>
                         <Checkbox
                           class="web-search__clear"
                           checked={clearKey()}

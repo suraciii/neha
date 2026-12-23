@@ -5092,6 +5092,7 @@ mod journal {
             tainted: false,
             external_taint: false,
             instruction: neha_bot::run::InstructionState::default(),
+            web_search: None,
         };
 
         let board = neha::id::Id::new();

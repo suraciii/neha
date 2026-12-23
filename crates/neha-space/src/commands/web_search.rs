@@ -7,7 +7,7 @@
 
 use neha::record::{Author, EventDraft, EventKind};
 use neha::surface::{
-    StoredWebSearchConfig, VaultSecret, WebSearchConfigView, WebSearchProviderKind,
+    StoredWebSearchConfig, VaultSecret, WebSearchConfigView, WebSearchMode, WebSearchProviderKind,
     WebSearchSettingsView, WebSearchTestResult,
 };
 use serde_json::json;
@@ -86,9 +86,12 @@ fn key_slot(provider: WebSearchProviderKind) -> WebSearchProviderKind {
 /// The view of one scope's configuration and key presence.
 fn config_view(config: Option<&StoredWebSearchConfig>, has_api_key: bool) -> WebSearchConfigView {
     match config {
-        Some(config) => WebSearchConfigView::from_stored(config, has_api_key),
+        Some(config) => {
+            WebSearchConfigView::from_stored(config, has_api_key).with_dedicated_key(has_api_key)
+        }
         None => WebSearchConfigView {
             has_api_key,
+            has_dedicated_key: has_api_key,
             ..WebSearchConfigView::automatic()
         },
     }
@@ -485,12 +488,27 @@ pub(super) async fn web_search_test(
     )
     .await;
     let Some(resolved) = resolved else {
+        let deployment_unavailable = match context.delegated_models() {
+            Some((space_id, models)) => {
+                models.catalog(space_id).await.ok().is_some_and(|catalog| {
+                    let view = catalog.web_search;
+                    view.mode != WebSearchMode::Auto
+                        || view.provider != WebSearchProviderKind::Auto
+                        || view.has_api_key
+                })
+            }
+            None => false,
+        };
         return test_outcome(WebSearchTestResult {
             ok: false,
             provider: config.provider,
             provider_name: provider_label(config.provider).to_owned(),
             result_count: 0,
-            error: Some(no_test_source_error(&config)),
+            error: Some(no_test_source_error(
+                &config,
+                effective_scope == WebSearchScope::Deployment,
+                deployment_unavailable,
+            )),
         });
     };
     let result = match neha_model_client::web::search(
@@ -531,8 +549,23 @@ fn test_outcome(result: WebSearchTestResult) -> Result<Outcome, ApiError> {
 }
 
 /// Explains why a scope's saved configuration resolved no search source.
-fn no_test_source_error(config: &StoredWebSearchConfig) -> String {
-    if config.names_provider() {
+fn no_test_source_error(
+    config: &StoredWebSearchConfig,
+    inherited_deployment: bool,
+    deployment_unavailable: bool,
+) -> String {
+    if inherited_deployment {
+        let backend = if config.names_provider() {
+            format!(
+                "the Deployment's {} web search",
+                provider_label(config.provider)
+            )
+        } else {
+            "the Deployment's web search".to_owned()
+        };
+        return format!("{backend} is unavailable for this Space");
+    }
+    let mut message = if config.names_provider() {
         let backend = provider_label(config.provider);
         match config.provider {
             WebSearchProviderKind::Searxng => {
@@ -543,7 +576,11 @@ fn no_test_source_error(config: &StoredWebSearchConfig) -> String {
     } else {
         "no web search source is connected; save a Search API key or enable a DeepSeek Provider"
             .to_owned()
+    };
+    if deployment_unavailable && !config.names_provider() {
+        message.push_str("; the Deployment's web search is unavailable for this Space");
     }
+    message
 }
 
 /// Maps one failed test search to a safe result that never echoes the key.
@@ -596,8 +633,26 @@ mod tests {
             provider,
             ..StoredWebSearchConfig::default()
         };
-        assert!(no_test_source_error(&config(WebSearchProviderKind::Searxng)).contains("base URL"));
-        assert!(no_test_source_error(&config(WebSearchProviderKind::Tavily)).contains("API key"));
-        assert!(no_test_source_error(&config(WebSearchProviderKind::Auto)).contains("source"));
+        assert!(
+            no_test_source_error(&config(WebSearchProviderKind::Searxng), false, false)
+                .contains("base URL")
+        );
+        assert!(
+            no_test_source_error(&config(WebSearchProviderKind::Tavily), false, false)
+                .contains("API key")
+        );
+        assert!(
+            no_test_source_error(&config(WebSearchProviderKind::Auto), false, false)
+                .contains("source")
+        );
+        let deployment = no_test_source_error(&config(WebSearchProviderKind::Auto), false, true);
+        assert!(deployment.contains("Deployment"), "{deployment}");
+        assert!(
+            deployment.contains("unavailable for this Space"),
+            "{deployment}"
+        );
+        let inherited = no_test_source_error(&config(WebSearchProviderKind::Tavily), true, true);
+        assert!(inherited.contains("Deployment's Tavily"), "{inherited}");
+        assert!(!inherited.contains("API key"), "{inherited}");
     }
 }

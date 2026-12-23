@@ -582,6 +582,23 @@ pub struct ResolvedRunModel {
     pub web_search: RunWebSearchPlan,
 }
 
+/// The Provider, Model, and Conversation one Run's per-step web routing reads.
+///
+/// The loop re-plans the web tools before every Model step; this handle is
+/// what the Run recorder carries so it can ask the Model port for the current
+/// plan without naming the command plane.
+#[derive(Clone, Debug)]
+pub struct RunWebSearchRefresh {
+    /// The Provider the Run calls.
+    pub provider: ProviderView,
+    /// The Model the Run calls.
+    pub model: ModelView,
+    /// The Chat the Run works in.
+    pub chat: Id,
+    /// The acting User.
+    pub acting: Id,
+}
+
 /// The Model adapter a Run and its Auto review call.
 pub trait BotModelPort: Send + Sync {
     /// Runs one Model call through the loop's provider-neutral seam.
@@ -612,6 +629,24 @@ pub trait BotModelPort: Send + Sync {
         acting: Id,
         default_thinking: Option<neha::surface::ThinkingLevel>,
     ) -> BoxFuture<'a, Result<ResolvedRunModel, crate::error::BotError>>;
+
+    /// Re-plans the web tools one Model step offers from the current state.
+    ///
+    /// The loop asks before every step, so a native-field refusal or a
+    /// client-search cooldown changes the next request. `None` keeps the plan
+    /// the Run started with; a Model port without a Space routing answers
+    /// `None`, which leaves the tool table untouched.
+    fn refresh_run_web_search<'a>(
+        &'a self,
+        state: StateRef<'a>,
+        provider: &'a ProviderView,
+        model: &'a ModelView,
+        chat: Id,
+        acting: Id,
+    ) -> BoxFuture<'a, Option<RunWebSearchPlan>> {
+        let _ = (state, provider, model, chat, acting);
+        Box::pin(async { None })
+    }
 }
 
 /// The Run execution entry points the Bot queue calls.

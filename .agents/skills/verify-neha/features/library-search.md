@@ -14,13 +14,15 @@ PR 3 live-verifiable surface (schema 58 / protocol 43).
 
 ## Entry points
 
-- Global Search UI and routing: `ui/src/pages/search/ui/SearchDialog.tsx`, `SearchPage.tsx`, `ui/src/app/model/route.ts`, `ui/src/app/App.tsx`, `ui/src/pages/chat/model/pageOpen.ts`, `ui/src/pages/chat/ui/ChatView.tsx`.
+- Global Search UI and routing: `ui/src/pages/search/ui/{SearchDialog,SearchFilters,SearchPage}.tsx`, `ui/src/app/model/route.ts`, `ui/src/app/App.tsx`, `ui/src/pages/chat/model/pageOpen.ts`, `ui/src/pages/chat/ui/ChatView.tsx`.
 - Library UI: `ui/src/pages/chat/ui/BotLibrary.tsx`, `ui/src/pages/chat/model/library.ts`, `ui/src/pages/boards/ui/BoardLibrary.tsx`, `ui/src/pages/boards/ui/BoardView.tsx`, `ui/src/shared/lib/domain/boards.ts`.
 - Server/read: `crates/neha-space/src/commands/search.rs`, `commands/page.rs`, `commands/admission.rs`, `crates/neha-record/src/{store,state}`, `crates/neha-record-sql/src/store/{reads,auxiliary,handle,sqlite,postgres}.rs`, schema `crates/neha-record-sql/src/{schema.rs,postgres/schema.rs}`, `eng/chaos-baseline.lock`.
 - Bot tool: `crates/neha/src/tool.rs`, `crates/neha-loop/src/tools.rs`, `crates/neha-bot/src/run/{action,journal}.rs`, `crates/neha-bot/src/run/auto_review/mod.rs`, `crates/neha-space/src/commands/runs/summary.rs`, `crates/neha/src/guides/collaboration.md`.
 - CLI: `crates/neha-app/src/cli/{search,pages}.rs`.
 
 ## Verify-neha recipe
+
+For Global Search, send six Messages containing the same phrase. Attach a File whose name contains the phrase to the last Message. Search for the phrase and press Enter without moving the selection: the last Message opens. Repeat and use the arrow keys to select **More messages**. Enter expands the group and selects the first newly visible Message. Choose **With a File** and check that Files now precede Messages. On a phone, open the scope picker and go Back: the search stays open. Choose a scope that excludes the matches, then **Clear filters**. The words stay and the matches return.
 
 1. Launch a fresh Local state (`control-neha.mjs launch --binary ... --ui ui/dist`) and run `setup-owner`. Install `scripts/e2e` dependencies in the worktree used as the script's repo root (or point it at a worktree that has Playwright).
 2. Sign in, create a Bot, ask it to create a Page and send a File through the real Bot shell (the first-use Local Computer consent is answered once); the mock Model calls `shell`, then later `library_search` with no approval.

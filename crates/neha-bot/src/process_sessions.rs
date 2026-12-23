@@ -99,12 +99,12 @@ impl Window {
         }
     }
 
-    /// Moves the pending tail to the front of the buffer.
+    /// Moves the pending tail to the front of the buffer in place.
     fn compact(&mut self) {
         if self.start == 0 {
             return;
         }
-        self.raw = self.raw.split_off(self.start);
+        self.raw.drain(..self.start);
         self.start = 0;
     }
 }
