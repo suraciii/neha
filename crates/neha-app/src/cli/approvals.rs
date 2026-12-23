@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
-use neha::record::{OutgoingDraftValues, QuestionDecision, RuleEffect};
+use neha::record::{OutgoingDraftValues, QuestionAnswer, QuestionDecision, RuleEffect};
 use neha::surface::CommandCall;
 use neha::time::Timestamp;
 use neha_record::state::{
@@ -143,11 +143,14 @@ pub(super) enum QuestionCommand {
     },
     /// Answer one Question; the waiting run continues.
     ///
-    /// Give TEXT, --option, or both.
+    /// Give TEXT, --option, or both. --option picks an option of a
+    /// single-choice Question; a multiple-choice Question or a 2 to 4 field
+    /// form takes TEXT as its answer.
     Answer {
         /// The Question identifier.
         question: Id,
-        /// The one-based option number shown by `question list` or `show`.
+        /// The one-based option number of a single-choice Question, shown by
+        /// `question list` or `show`.
         #[arg(long, value_name = "N", value_parser = parse_option_number)]
         option: Option<usize>,
         /// Answer text; quote text that contains spaces.
@@ -620,7 +623,7 @@ pub(super) async fn question(command: QuestionCommand) -> Result<()> {
                 &credential,
                 CommandCall::QuestionDecide {
                     question,
-                    decision: QuestionDecision::Skipped,
+                    decision: QuestionAnswer::Skipped,
                 },
             )
             .await?;
@@ -684,14 +687,7 @@ fn question_conversation(conversations: &[ConversationView], chat: Id) -> String
 /// Formats one waiting Question as a single line.
 pub(super) fn question_row(question: &QuestionView, bots: &[BotListEntry]) -> Result<String> {
     let bot = question.bot;
-    let options = question
-        .input
-        .options
-        .iter()
-        .flatten()
-        .enumerate()
-        .map(|(index, option)| format!("  {}. {}", index + 1, escape_text(option)))
-        .collect::<String>();
+    let details = question_summary(&question.input);
     let expiry = question
         .expires_at
         .and_then(|expires| remaining_minutes(&expires.to_string(), Timestamp::now()))
@@ -704,13 +700,89 @@ pub(super) fn question_row(question: &QuestionView, bots: &[BotListEntry]) -> Re
         .unwrap_or_default();
 
     Ok(format!(
-        "{}  {}  {} ({})  {}{options}{expiry}",
+        "{}  {}  {} ({})  {}{details}{expiry}",
         question.question,
         question.run,
         escape_text(&question_bot_name(bots, bot)),
         bot,
         escape_text(&question.input.text),
     ))
+}
+
+/// The compact choices or fields `question list` appends to a Question row.
+fn question_summary(input: &neha::record::QuestionInput) -> String {
+    let mut out = String::new();
+    let multi = input.multi == Some(true);
+    if let Some(fields) = input.fields.as_deref().filter(|fields| !fields.is_empty()) {
+        out.push_str(&format!("  [{} fields]", fields.len()));
+        for (index, field) in fields.iter().enumerate() {
+            out.push_str(&format!(
+                "  {}. {}",
+                index + 1,
+                escape_text(field.label.trim())
+            ));
+            match &field.kind {
+                neha::record::QuestionFieldKind::Choice { options } => {
+                    out.push_str(&format!(": {}", option_list(options)));
+                }
+                neha::record::QuestionFieldKind::MultiChoice { options } => {
+                    out.push_str(&format!(": multi-select {}", option_list(options)));
+                }
+                neha::record::QuestionFieldKind::Text { placeholder } => {
+                    match placeholder
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|hint| !hint.is_empty())
+                    {
+                        Some(hint) => {
+                            out.push_str(&format!(": placeholder {}", escape_text(hint)));
+                        }
+                        None => out.push_str(": text"),
+                    }
+                }
+                neha::record::QuestionFieldKind::Boolean {
+                    yes_label,
+                    no_label,
+                } => {
+                    let (yes, no) = boolean_labels(yes_label.as_deref(), no_label.as_deref());
+                    out.push_str(&format!(": {} / {}", escape_text(&yes), escape_text(&no)));
+                }
+            }
+        }
+        return out;
+    }
+    if multi {
+        out.push_str("  [multi-select]");
+    }
+    if let Some(options) = input.options.as_deref() {
+        for (index, option) in options.iter().enumerate() {
+            out.push_str(&format!("  {}. {}", index + 1, escape_text(option)));
+        }
+    }
+    out
+}
+
+/// One field's numbered options as `1. A, 2. B`.
+fn option_list(options: &[String]) -> String {
+    options
+        .iter()
+        .enumerate()
+        .map(|(index, option)| format!("{}. {}", index + 1, escape_text(option)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Returns the two labels a boolean field shows, with English defaults.
+fn boolean_labels(yes: Option<&str>, no: Option<&str>) -> (String, String) {
+    let yes = yes
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .unwrap_or("Yes");
+    let no = no
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .unwrap_or("No");
+    (yes.to_owned(), no.to_owned())
 }
 
 /// The state a Question's details show.
@@ -745,15 +817,25 @@ pub(super) fn question_answer(
     question: &QuestionView,
     option: Option<usize>,
     text: Option<String>,
-) -> Result<QuestionDecision> {
+) -> Result<QuestionAnswer> {
+    let multi = question.input.multi == Some(true);
+    let form = question.input.fields.is_some();
+    if option.is_some() && (multi || form) {
+        bail!(
+            "--option picks one option of a single-choice Question; \
+             pass the answer as the TEXT argument for a multiple-choice Question or a form"
+        );
+    }
     let Some(option) = option else {
         let text = text.unwrap_or_default();
         if text.trim().is_empty() {
             bail!("a Question answer needs text or --option");
         }
-        return Ok(QuestionDecision::Answered {
+        return Ok(QuestionAnswer::Answered {
             text: text.trim().to_owned(),
             option: None,
+            options: None,
+            answers: None,
         });
     };
     let options = question
@@ -773,9 +855,11 @@ pub(super) fn question_answer(
         format!("{chosen}\n{typed}")
     };
 
-    Ok(QuestionDecision::Answered {
+    Ok(QuestionAnswer::Answered {
         text,
         option: Some(option - 1),
+        options: None,
+        answers: None,
     })
 }
 
@@ -809,9 +893,53 @@ pub(super) fn write_question_details(
     {
         writeln!(out, "  detail {}", escape_text(detail))?;
     }
+    if question.input.multi == Some(true) {
+        writeln!(out, "  multi-select")?;
+    }
     if let Some(options) = question.input.options.as_ref() {
         for (index, option) in options.iter().enumerate() {
             writeln!(out, "  option {} {}", index + 1, escape_text(option))?;
+        }
+    }
+    if let Some(fields) = question.input.fields.as_ref() {
+        for (field_index, field) in fields.iter().enumerate() {
+            writeln!(
+                out,
+                "  field {} {}",
+                field_index + 1,
+                escape_text(field.label.trim())
+            )?;
+            match &field.kind {
+                neha::record::QuestionFieldKind::Choice { options } => {
+                    for (index, option) in options.iter().enumerate() {
+                        writeln!(out, "    option {} {}", index + 1, escape_text(option))?;
+                    }
+                }
+                neha::record::QuestionFieldKind::MultiChoice { options } => {
+                    writeln!(out, "    multi-select")?;
+                    for (index, option) in options.iter().enumerate() {
+                        writeln!(out, "    option {} {}", index + 1, escape_text(option))?;
+                    }
+                }
+                neha::record::QuestionFieldKind::Text { placeholder } => {
+                    match placeholder
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|hint| !hint.is_empty())
+                    {
+                        Some(hint) => writeln!(out, "    placeholder {}", escape_text(hint))?,
+                        None => writeln!(out, "    text")?,
+                    }
+                }
+                neha::record::QuestionFieldKind::Boolean {
+                    yes_label,
+                    no_label,
+                } => {
+                    let (yes, no) = boolean_labels(yes_label.as_deref(), no_label.as_deref());
+                    writeln!(out, "    yes {}", escape_text(&yes))?;
+                    writeln!(out, "    no {}", escape_text(&no))?;
+                }
+            }
         }
     }
     if let Some(answer) = question.answer {

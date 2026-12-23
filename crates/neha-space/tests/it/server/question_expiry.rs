@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use neha::id::Id;
-use neha::record::{Event, EventKind, QuestionDecision};
+use neha::record::{Event, EventKind, QuestionAnswer, QuestionDecision, QuestionFieldAnswer};
 use neha::seq::Seq;
 use neha::surface::{GroupCreate, MessageSend};
 use neha_space::test_support::expiry::ManualClock;
@@ -338,7 +338,7 @@ async fn ask(fixture: &mut Fixture, arguments: Value) -> (Id, Event) {
     (run, requested)
 }
 
-async fn decide_question(fixture: &mut Fixture, question: Id, decision: QuestionDecision) -> Value {
+async fn decide_question(fixture: &mut Fixture, question: Id, decision: QuestionAnswer) -> Value {
     command(
         &mut fixture.local.socket,
         Id::new(),
@@ -384,9 +384,11 @@ async fn a_question_card_answer_message_and_resume_round_trip() {
     decide_question(
         &mut fixture,
         question,
-        QuestionDecision::Answered {
+        QuestionAnswer::Answered {
             text: "Staging".to_owned(),
             option: Some(0),
+            options: None,
+            answers: None,
         },
     )
     .await;
@@ -448,9 +450,11 @@ async fn an_option_with_free_text_answers_and_an_unknown_option_is_refused() {
         Id::new(),
         CommandCall::QuestionDecide {
             question,
-            decision: QuestionDecision::Answered {
+            decision: QuestionAnswer::Answered {
                 text: "Staging".to_owned(),
                 option: Some(5),
+                options: None,
+                answers: None,
             },
         },
     )
@@ -464,9 +468,11 @@ async fn an_option_with_free_text_answers_and_an_unknown_option_is_refused() {
     decide_question(
         &mut fixture,
         question,
-        QuestionDecision::Answered {
+        QuestionAnswer::Answered {
             text: combined.clone(),
             option: Some(0),
+            options: None,
+            answers: None,
         },
     )
     .await;
@@ -515,6 +521,203 @@ async fn an_option_with_free_text_answers_and_an_unknown_option_is_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn multi_select_and_short_form_questions_take_structured_and_partial_answers() {
+    let multi_input = json!({
+        "text": "Which checks?",
+        "options": ["Lint", "Tests", "Build"],
+        "multi": true,
+    });
+    let form_input = json!({
+        "text": "Which settings?",
+        "fields": [
+            {"id": "env", "label": "Environment", "kind": "choice", "options": ["Staging", "Production"]},
+            {"id": "note", "label": "Note", "kind": "text", "placeholder": "Anything else?"}
+        ],
+    });
+    let mut fixture = fixture(vec![
+        tool("ask_user", multi_input.clone()),
+        tool("ask_user", form_input.clone()),
+        text("All set."),
+    ])
+    .await;
+    let (run, requested) = ask(&mut fixture, multi_input).await;
+    let multi_question: Id = serde_json::from_value(requested.data["question"].clone()).unwrap();
+    for bad in [
+        QuestionAnswer::Answered {
+            text: "Lint".to_owned(),
+            option: Some(0),
+            options: None,
+            answers: None,
+        },
+        QuestionAnswer::Answered {
+            text: "Lint".to_owned(),
+            option: None,
+            options: Some(Vec::new()),
+            answers: None,
+        },
+        QuestionAnswer::Answered {
+            text: "Lint".to_owned(),
+            option: None,
+            options: Some(vec![0, 0]),
+            answers: None,
+        },
+        QuestionAnswer::Answered {
+            text: "Lint".to_owned(),
+            option: None,
+            options: Some(vec![3]),
+            answers: None,
+        },
+    ] {
+        let refused = try_command(
+            &mut fixture.local.socket,
+            Id::new(),
+            CommandCall::QuestionDecide {
+                question: multi_question,
+                decision: bad,
+            },
+        )
+        .await;
+        assert_eq!(
+            refused.unwrap_err().0,
+            neha::error::ErrorCode::InvalidArgument
+        );
+    }
+    let decided = decide_question(
+        &mut fixture,
+        multi_question,
+        QuestionAnswer::Answered {
+            text: "Lint, Build".to_owned(),
+            option: None,
+            options: Some(vec![0, 2]),
+            answers: None,
+        },
+    )
+    .await;
+    assert_eq!(decided["decision"]["options"], json!([0, 2]));
+    assert_eq!(decided["decision"]["text"], json!("Lint, Build"));
+
+    let form_requested =
+        next_event(&mut fixture.events, EventKind::QuestionRequested, Some(run)).await;
+    assert_eq!(form_requested.data["input"], form_input);
+    let form_question: Id =
+        serde_json::from_value(form_requested.data["question"].clone()).unwrap();
+    let answer = |id: &str| QuestionFieldAnswer {
+        id: id.to_owned(),
+        option: None,
+        options: None,
+        text: None,
+        boolean: None,
+    };
+    for bad in [
+        QuestionAnswer::Answered {
+            text: "Environment: Staging".to_owned(),
+            option: Some(0),
+            options: None,
+            answers: None,
+        },
+        QuestionAnswer::Answered {
+            text: "Nothing".to_owned(),
+            option: None,
+            options: None,
+            answers: Some(Vec::new()),
+        },
+        QuestionAnswer::Answered {
+            text: "Twice".to_owned(),
+            option: None,
+            options: None,
+            answers: Some(vec![
+                QuestionFieldAnswer {
+                    option: Some(0),
+                    ..answer("env")
+                },
+                QuestionFieldAnswer {
+                    option: Some(1),
+                    ..answer("env")
+                },
+            ]),
+        },
+        QuestionAnswer::Answered {
+            text: "Unknown".to_owned(),
+            option: None,
+            options: None,
+            answers: Some(vec![QuestionFieldAnswer {
+                option: Some(0),
+                ..answer("missing")
+            }]),
+        },
+        QuestionAnswer::Answered {
+            text: "Out of range".to_owned(),
+            option: None,
+            options: None,
+            answers: Some(vec![QuestionFieldAnswer {
+                option: Some(2),
+                ..answer("env")
+            }]),
+        },
+        QuestionAnswer::Answered {
+            text: "Wrong part".to_owned(),
+            option: None,
+            options: None,
+            answers: Some(vec![QuestionFieldAnswer {
+                option: Some(0),
+                text: Some("extra".to_owned()),
+                ..answer("env")
+            }]),
+        },
+        QuestionAnswer::Answered {
+            text: "Blank note".to_owned(),
+            option: None,
+            options: None,
+            answers: Some(vec![QuestionFieldAnswer {
+                text: Some("  ".to_owned()),
+                ..answer("note")
+            }]),
+        },
+    ] {
+        let refused = try_command(
+            &mut fixture.local.socket,
+            Id::new(),
+            CommandCall::QuestionDecide {
+                question: form_question,
+                decision: bad,
+            },
+        )
+        .await;
+        assert_eq!(
+            refused.unwrap_err().0,
+            neha::error::ErrorCode::InvalidArgument
+        );
+    }
+    // Only one of the two fields is answered; the other stays empty.
+    let decided = decide_question(
+        &mut fixture,
+        form_question,
+        QuestionAnswer::Answered {
+            text: "Environment: Production".to_owned(),
+            option: None,
+            options: None,
+            answers: Some(vec![QuestionFieldAnswer {
+                option: Some(1),
+                ..answer("env")
+            }]),
+        },
+    )
+    .await;
+    assert_eq!(
+        decided["decision"]["answers"],
+        json!([{"id": "env", "option": 1}])
+    );
+    let finished = next_event(&mut fixture.events, EventKind::RunFinished, Some(run)).await;
+    assert_eq!(finished.data["status"], "succeeded");
+    {
+        let recorded = fixture.recorded.lock().unwrap();
+        assert!(tool_result_recorded(&recorded, "Lint, Build"));
+        assert!(tool_result_recorded(&recorded, "Environment: Production"));
+    }
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn only_the_acting_user_answers_and_skip_continues_without_a_message() {
     let mut fixture = fixture(vec![
         tool("ask_user", json!({"text": "Continue?"})),
@@ -530,7 +733,7 @@ async fn only_the_acting_user_answers_and_skip_continues_without_a_message() {
         Id::new(),
         CommandCall::QuestionDecide {
             question,
-            decision: QuestionDecision::Skipped,
+            decision: QuestionAnswer::Skipped,
         },
     )
     .await;
@@ -548,7 +751,7 @@ async fn only_the_acting_user_answers_and_skip_continues_without_a_message() {
         "a non-member cannot list another User's Questions"
     );
 
-    decide_question(&mut fixture, question, QuestionDecision::Skipped).await;
+    decide_question(&mut fixture, question, QuestionAnswer::Skipped).await;
     let finished = next_event(&mut fixture.events, EventKind::RunFinished, Some(run)).await;
     assert_eq!(finished.data["status"], "succeeded");
     assert!(tool_result_recorded(
@@ -689,6 +892,8 @@ async fn two_devices_answering_one_question_record_one_decision_and_replay() {
         Some(QuestionDecision::Answered {
             text: "second device".to_owned(),
             option: None,
+            options: None,
+            answers: None,
         })
     );
     second.close(None).await.unwrap();
@@ -750,6 +955,8 @@ async fn a_message_waiting_for_the_gate_answers_a_new_question_instead_of_stoppi
             Some(QuestionDecision::Answered {
                 text: "second device".to_owned(),
                 option: None,
+                options: None,
+                answers: None,
             })
         );
     }
@@ -777,9 +984,11 @@ async fn a_question_then_plan_resume_records_the_plan_once() {
     decide_question(
         &mut fixture,
         question,
-        QuestionDecision::Answered {
+        QuestionAnswer::Answered {
             text: "Yes".to_owned(),
             option: None,
+            options: None,
+            answers: None,
         },
     )
     .await;
@@ -829,9 +1038,11 @@ async fn a_question_then_retired_delete_credential_keeps_the_entry() {
     decide_question(
         &mut fixture,
         question,
-        QuestionDecision::Answered {
+        QuestionAnswer::Answered {
             text: "Yes".to_owned(),
             option: None,
+            options: None,
+            answers: None,
         },
     )
     .await;
@@ -905,7 +1116,7 @@ async fn an_attended_question_has_no_deadline_and_does_not_expire() {
         assert!(state.questions.values().all(|question| !question.expired));
     }
     let question: Id = serde_json::from_value(requested.data["question"].clone()).unwrap();
-    decide_question(&mut fixture, question, QuestionDecision::Skipped).await;
+    decide_question(&mut fixture, question, QuestionAnswer::Skipped).await;
     next_event(&mut fixture.events, EventKind::RunFinished, Some(run)).await;
     fixture.shutdown().await;
 }
@@ -1394,6 +1605,8 @@ async fn an_unaddressed_group_message_answers_the_only_pending_question() {
             Some(QuestionDecision::Answered {
                 text: "Continue".to_owned(),
                 option: None,
+                options: None,
+                answers: None,
             })
         );
     }
@@ -1457,6 +1670,8 @@ async fn a_group_writer_message_answers_the_question_and_addresses_another_bot()
             Some(QuestionDecision::Answered {
                 text: "Bob starts B".to_owned(),
                 option: None,
+                options: None,
+                answers: None,
             })
         );
     }
@@ -1552,6 +1767,8 @@ async fn an_unaddressed_group_writer_message_answers_the_question() {
             Some(QuestionDecision::Answered {
                 text: "Bob starts B".to_owned(),
                 option: None,
+                options: None,
+                answers: None,
             })
         );
     }
@@ -1593,9 +1810,11 @@ async fn a_group_writer_answers_questions_and_spectators_read_the_result() {
         Id::new(),
         CommandCall::QuestionDecide {
             question,
-            decision: QuestionDecision::Answered {
+            decision: QuestionAnswer::Answered {
                 text: "Yes".to_owned(),
                 option: None,
+                options: None,
+                answers: None,
             },
         },
     )
@@ -1632,7 +1851,7 @@ async fn a_group_writer_answers_questions_and_spectators_read_the_result() {
     )
     .await;
     let question: Id = serde_json::from_value(requested.data["question"].clone()).unwrap();
-    decide_question(&mut fixture, question, QuestionDecision::Skipped).await;
+    decide_question(&mut fixture, question, QuestionAnswer::Skipped).await;
     next_event(
         &mut spectator_events,
         EventKind::QuestionDecided,
@@ -1873,9 +2092,11 @@ async fn a_mixed_question_then_approval_resumes_once_across_a_restart() {
     decide_question(
         &mut fixture,
         question,
-        QuestionDecision::Answered {
+        QuestionAnswer::Answered {
             text: "Yes".to_owned(),
             option: None,
+            options: None,
+            answers: None,
         },
     )
     .await;
@@ -1989,9 +2210,11 @@ async fn an_expired_previous_step_keeps_its_skip_when_the_next_question_resumes_
     decide_question(
         &mut fixture,
         question,
-        QuestionDecision::Answered {
+        QuestionAnswer::Answered {
             text: "Yes".to_owned(),
             option: None,
+            options: None,
+            answers: None,
         },
     )
     .await;

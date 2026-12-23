@@ -4,6 +4,8 @@
 
 use super::*;
 
+use neha::record::QuestionAnswer;
+
 /// One frame the client sends; `type` decides the rest.
 #[derive(Debug, Deserialize)]
 pub(super) struct ClientFrame {
@@ -148,6 +150,7 @@ pub(super) enum Waiting {
         run: Id,
         question: Id,
         options: Vec<String>,
+        multi: bool,
     },
     /// A Vault request waits on screen; voice never answers it.
     Credential { run: Id },
@@ -415,20 +418,22 @@ pub(super) fn read_chat_state(server: &SpaceServer, chat: Id) -> Option<ChatReco
                 "The Bot asks to allow an action.".to_owned(),
             ));
         } else if let Some(question) = run.question {
-            let (summary, options) = state
+            let (summary, options, multi) = state
                 .question(question)
                 .map(|view| {
                     (
                         view.input.text.clone(),
                         view.input.options.clone().unwrap_or_default(),
+                        view.input.multi == Some(true),
                     )
                 })
-                .unwrap_or_else(|| ("The Bot asks a question.".to_owned(), Vec::new()));
+                .unwrap_or_else(|| ("The Bot asks a question.".to_owned(), Vec::new(), false));
             waits.push((
                 Waiting::Question {
                     run: run.id,
                     question,
                     options,
+                    multi,
                 },
                 summary,
             ));
@@ -483,11 +488,33 @@ pub(super) fn matching_option(options: &[String], text: &str) -> Option<usize> {
     options.iter().position(|option| normalize(option) == said)
 }
 
+/// Builds the answer the listener's words give one waiting Question.
+///
+/// Only a single-choice Question maps the spoken words to an option index; a
+/// multi-select Question or a short form keeps the spoken text alone, so the
+/// authoritative answer check accepts what the person actually said.
+pub(super) fn voice_decision(text: &str, options: &[String], multi: bool) -> QuestionAnswer {
+    let option = if multi {
+        None
+    } else {
+        matching_option(options, text)
+    };
+    QuestionAnswer::Answered {
+        text: text.to_owned(),
+        option,
+        options: None,
+        answers: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Head, Speech, WaitSet, Waiting, matching_option, wav};
+    use super::{Head, Speech, WaitSet, Waiting, matching_option, voice_decision, wav};
     use crate::server::voice_session::PCM16_BYTES_PER_MS;
     use neha::id::Id;
+    use neha::record::{
+        QuestionAnswer, QuestionDecision, QuestionField, QuestionFieldKind, QuestionInput,
+    };
 
     #[test]
     fn a_recording_is_wrapped_as_a_16k_mono_wav() {
@@ -510,6 +537,81 @@ mod tests {
         assert_eq!(matching_option(&options, "rollback"), None);
         assert_eq!(matching_option(&options, "let's roll back"), None);
     }
+
+    #[test]
+    fn a_multi_select_or_form_question_answers_by_voice_text_alone() {
+        let options = vec!["Deploy now".to_owned(), "Roll back".to_owned()];
+        let single = QuestionInput {
+            text: "Ship?".to_owned(),
+            options: Some(options.clone()),
+            multi: None,
+            fields: None,
+            detail: None,
+        };
+        let decision = voice_decision("deploy now", &options, false);
+        assert_eq!(
+            decision,
+            QuestionAnswer::Answered {
+                text: "deploy now".to_owned(),
+                option: Some(0),
+                options: None,
+                answers: None,
+            }
+        );
+        assert!(single.validate_decision(&decision.into()).is_ok());
+
+        // A spoken option label is only text for a multi-select Question.
+        let multi = QuestionInput {
+            text: "Which checks?".to_owned(),
+            options: Some(options.clone()),
+            multi: Some(true),
+            fields: None,
+            detail: None,
+        };
+        let decision = voice_decision("deploy now", &options, true);
+        assert_eq!(
+            decision,
+            QuestionAnswer::Answered {
+                text: "deploy now".to_owned(),
+                option: None,
+                options: None,
+                answers: None,
+            }
+        );
+        let decision: QuestionDecision = decision.into();
+        assert!(multi.validate_decision(&decision).is_ok());
+
+        let form = QuestionInput {
+            text: "Which settings?".to_owned(),
+            options: None,
+            multi: None,
+            fields: Some(vec![
+                QuestionField {
+                    id: "env".to_owned(),
+                    label: "Environment".to_owned(),
+                    kind: QuestionFieldKind::Choice { options },
+                },
+                QuestionField {
+                    id: "note".to_owned(),
+                    label: "Note".to_owned(),
+                    kind: QuestionFieldKind::Text { placeholder: None },
+                },
+            ]),
+            detail: None,
+        };
+        let decision = voice_decision("deploy now", &[], false);
+        assert_eq!(
+            decision,
+            QuestionAnswer::Answered {
+                text: "deploy now".to_owned(),
+                option: None,
+                options: None,
+                answers: None,
+            }
+        );
+        assert!(form.validate_decision(&decision.into()).is_ok());
+    }
+
     #[test]
     fn two_waiting_runs_resolve_independently_and_keep_voice_closed() {
         let mut waits = WaitSet::default();
@@ -554,6 +656,7 @@ mod tests {
                     run: question,
                     question: Id::new(),
                     options: vec!["Yes".to_owned()],
+                    multi: false,
                 },
                 summary.to_owned(),
             )

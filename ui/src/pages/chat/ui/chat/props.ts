@@ -36,6 +36,7 @@ import type {
 } from "@/shared/api";
 import type { ActionTarget } from "@/shared/lib/navigation";
 import type { CredentialSubmission } from "@/shared/lib/vault";
+import type { QuestionDraft } from "@/widgets/answer-cards";
 import type {
   CustomProviderInput,
   ProviderConnectFormProps,
@@ -264,8 +265,8 @@ export interface ChatViewProps {
   threadDraftEdits?: Record<string, number>;
   onThreadDraft?: (thread: string, text: string) => void;
   onThreadEdit?: (thread: string, text: string) => void;
-  questionDrafts?: Record<string, { option: number | null; text: string }>;
-  onQuestionDraft?: (question: string, draft: { option: number | null; text: string }) => void;
+  questionDrafts?: Record<string, QuestionDraft>;
+  onQuestionDraft?: (question: string, draft: QuestionDraft) => void;
   // What a send left behind, so the composer knows whether to take its Message
   // back. `unknown` means the client cannot confirm the delivery, so the draft
   // stays where the User left it.

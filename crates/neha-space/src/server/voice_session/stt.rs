@@ -686,6 +686,7 @@ impl Conversation {
                     run,
                     question,
                     options,
+                    multi,
                 },
             summary,
         }) = self.waiting.take_only_question()
@@ -696,10 +697,7 @@ impl Conversation {
             self.force_state("waiting", None).await;
             return;
         };
-        let decision = QuestionDecision::Answered {
-            text: text.to_owned(),
-            option: matching_option(&options, text),
-        };
+        let decision = voice_decision(text, &options, multi);
         match self
             .execute(CommandCall::QuestionDecide { question, decision })
             .await
@@ -717,6 +715,7 @@ impl Conversation {
                             run,
                             question,
                             options,
+                            multi,
                         },
                         summary,
                     );

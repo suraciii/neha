@@ -28,6 +28,7 @@ import type {
 import { indexFiles } from "@/shared/api";
 import { byApproval, isAudienceApproval } from "@/shared/lib/chat";
 import { compareSeq, sameJson } from "@/shared/lib/primitives";
+import type { QuestionDraft } from "@/widgets/answer-cards";
 import type { ChatQuote } from "./chatQuote";
 import { byRequest, isRequestAnswered, mergeCredentials } from "./credentials";
 import { emptyMemories } from "./panels";
@@ -233,10 +234,7 @@ export interface TakeoverPending {
   takeControl: boolean;
 }
 
-export interface QuestionDraft {
-  option: number | null;
-  text: string;
-}
+export type { QuestionDraft };
 
 // The latest answer another client reported for an Approval, kept so a Board
 // Task Thread can finish a Card it already shows after the waiting list stops
@@ -593,7 +591,9 @@ export function showQuestion(setChat: ChatSetter, question: QuestionView) {
     if (!known) draft.questions[question.question] = { ...question };
     else {
       // A Message can arrive just before its requested event. Fill in the
-      // request's metadata without replacing a newer answer or outcome.
+      // request's authoritative input and metadata without replacing a newer
+      // answer or outcome.
+      known.input = question.input;
       if (known.call === "") known.call = question.call;
       if (known.acting === "") known.acting = question.acting;
       if (known.expires_at === null) known.expires_at = question.expires_at;

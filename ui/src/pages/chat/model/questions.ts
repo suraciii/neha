@@ -3,6 +3,7 @@
 
 import type { QuestionDecision, QuestionView, RecordEvent } from "@/shared/api";
 import { compareSeq } from "@/shared/lib/primitives";
+import type { QuestionDecisionView } from "@/widgets/answer-cards";
 
 export function questionRequested(event: RecordEvent): QuestionView | null {
   if (event.kind !== "neha.question.requested") return null;
@@ -32,11 +33,33 @@ export function questionDecision(value: unknown): QuestionDecision | null {
   const decision = value as Record<string, unknown>;
   if (decision.kind === "skipped") return { kind: "skipped" };
   if (decision.kind !== "answered" || typeof decision.text !== "string") return null;
-  return {
+  const parsed: Extract<QuestionDecisionView, { kind: "answered" }> = {
     kind: "answered",
     text: decision.text,
-    ...(typeof decision.option === "number" ? { option: decision.option } : {}),
   };
+  if (typeof decision.option === "number") parsed.option = decision.option;
+  if (
+    Array.isArray(decision.options) &&
+    decision.options.every((index) => typeof index === "number" && Number.isInteger(index))
+  ) {
+    parsed.options = [...(decision.options as number[])];
+  }
+  if (
+    Array.isArray(decision.answers) &&
+    decision.answers.every(
+      (answer) =>
+        answer !== null &&
+        typeof answer === "object" &&
+        !Array.isArray(answer) &&
+        typeof (answer as { id?: unknown }).id === "string",
+    )
+  ) {
+    parsed.answers = decision.answers as Extract<
+      QuestionDecisionView,
+      { kind: "answered" }
+    >["answers"];
+  }
+  return parsed;
 }
 
 // A read can describe the record before a live event landed. The newer event

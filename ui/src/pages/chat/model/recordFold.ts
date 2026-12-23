@@ -7,6 +7,7 @@ import {
   approvalRequested,
   isAudienceApproval,
   readOutgoingDraftValues,
+  readQuestionInput,
   viewCardSummary,
 } from "@/shared/lib/chat";
 import { webActionSources, webActivitiesOf } from "@/shared/lib/tools";
@@ -434,8 +435,8 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     if (text === "" && carriedFiles.length === 0 && card === null) return;
     const id = typeof event.data.message === "string" ? event.data.message : null;
     if (card?.kind === "question" && card.question && id && event.author.kind === "bot" && run) {
-      const input = card.input as { text?: unknown; options?: unknown; detail?: unknown } | null;
-      if (input && typeof input.text === "string") {
+      const input = readQuestionInput(card.input);
+      if (input !== null) {
         showQuestion(host.setChatState, {
           question: card.question,
           answer: null,
@@ -447,17 +448,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
           step: retiredField("step", isNumber) ?? 0,
           index: retiredField("index", isNumber) ?? 0,
           call: retiredField("call", isString) ?? "",
-          input: {
-            text: input.text,
-            ...(Array.isArray(input.options)
-              ? {
-                  options: input.options.filter(
-                    (option): option is string => typeof option === "string",
-                  ),
-                }
-              : {}),
-            ...(typeof input.detail === "string" ? { detail: input.detail } : {}),
-          },
+          input,
           decision: null,
           expired: false,
           expires_at: null,

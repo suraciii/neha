@@ -87,7 +87,8 @@ Neha ignores any `/start` or message sent in a group, supergroup, or channel cha
 | A photo album | Batched briefly (up to 10 items) into a single User Message carrying all Files |
 | A voice note or audio file | Saved as a File attachment for the Bot, with a short localized duration echo |
 | A document or video (up to 20 MiB inbound / 50 MiB outbound) | A File in the Chat |
-| A waiting Approval, Question, Control, or Credential card | Native inline buttons (`Allow once`, `Always allow`, `Deny`, option buttons, `Skip`, or `Decline` plus a secure client link for Vault or takeover) |
+| A waiting Approval, Question, Control, or Credential card | Native inline buttons (`Allow once`, `Always allow`, `Deny`, single-choice option buttons, `Skip`, or `Decline` plus a secure client link for Vault or takeover) |
+| A multiple-choice Question or a short form | Plain text with numbered choices or fields; reply in your own words, with no inline option buttons |
 | Tapping an inline button | Executes the decision once and updates the card in place, removing settled buttons |
 | Settling a card in Web, Desktop, or CLI | Automatically clears the stale Telegram inline buttons in place |
 | Proactive results and Automations | Delivered immediately without a 24-hour window restriction, with typing indicators while the Bot runs |
@@ -109,6 +110,8 @@ Waiting cards pass through a four-second window. One card then arrives on its ow
 | Several waiting items | Include the card's tag; `全部允许` allows every pending Approval in the target Bot's Chat once |
 | Control request | `0`, `0 #T<tag>`, `暂不`, or `skip` declines |
 | Credential request | `0`, `0 #V<tag>`, `拒绝`, or `decline` declines; enter the value in a Neha client |
+
+A Question can offer one choice, several choices, or a short form of 2 to 4 fields. Its multiple-choice list is marked `可多选` (`multi-select` in English) and numbers every choice; a short form lists each field with numbered choices, yes-or-no labels, or a text hint, and says you may answer just some fields in one plain-language reply. On Telegram, only a single-choice Question or an open text Question carries inline buttons, including `Skip`; a multiple-choice Question or a short form arrives as plain text with no inline option buttons. In WeChat and Telegram, answer a multiple-choice Question or a short form in your own words; a bare number is recorded as your text, not as an option index. `/skip` and `/skip #Q<tag>` still skip. The CLI shows the same Cards: `neha question list` marks a multiple-choice Question with `[multi-select]`, `neha question show` displays `multi-select` and each field, and `neha question answer <id> "…"` answers any Question with text while `--option` picks one option only on a single-choice Question.
 
 Delivered waiting cards are persisted in the Space database, so bare replies to a lone delivered card continue to work even after a Space restart or Cluster passivation. On Telegram, you can tap the card's native Inline Keyboard buttons directly instead of typing tags.
 

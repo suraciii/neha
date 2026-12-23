@@ -377,6 +377,91 @@ describe("the runtime's Board event split", () => {
   });
 });
 
+describe("the runtime's live Question Card", () => {
+  it("keeps multi and fields from a Message Card before the request lands", () => {
+    const { record, chatState } = runtime();
+    const fields = [
+      { id: "env", label: "Environment", kind: "choice", options: ["Staging", "Production"] },
+      { id: "name", label: "Release name", kind: "text", placeholder: "e.g. Spring" },
+    ];
+    record().handleRecordEvent(
+      event(
+        "neha.message.added",
+        {
+          chat: "h1",
+          message: "mq",
+          run: "r1",
+          text: "Plan the release",
+          card: {
+            kind: "question",
+            question: "q1",
+            input: { text: "Plan the release", fields },
+          },
+        },
+        "1",
+        { kind: "bot", id: "b1" },
+      ),
+    );
+    record().handleRecordEvent(
+      event(
+        "neha.message.added",
+        {
+          chat: "h1",
+          message: "mq2",
+          run: "r2",
+          text: "Which regions?",
+          card: {
+            kind: "question",
+            question: "q2",
+            input: { text: "Which regions?", options: ["EU", "US", "Asia"] },
+          },
+        },
+        "2",
+        { kind: "bot", id: "b1" },
+      ),
+    );
+    flush();
+    expect(chatState.questions.q1?.input).toEqual({ text: "Plan the release", fields });
+    expect(chatState.questions.q2?.input).toEqual({
+      text: "Which regions?",
+      options: ["EU", "US", "Asia"],
+    });
+
+    record().handleRecordEvent(
+      event(
+        "neha.question.requested",
+        {
+          question: "q2",
+          message: "mq2",
+          run: "r2",
+          chat: "h1",
+          bot: "b1",
+          acting: "u1",
+          step: 1,
+          index: 0,
+          call: "call-r2",
+          input: {
+            text: "Which regions?",
+            options: ["EU", "US", "Asia"],
+            multi: true,
+            detail: "Pick any.",
+          },
+          expires_at: null,
+        },
+        "3",
+      ),
+    );
+    flush();
+    expect(chatState.questions.q2?.input).toEqual({
+      text: "Which regions?",
+      options: ["EU", "US", "Asia"],
+      multi: true,
+      detail: "Pick any.",
+    });
+    expect(chatState.questions.q2?.call).toBe("call-r2");
+  });
+});
+
 describe("the runtime's deferred Group unread", () => {
   it("marks another User's Group Message unread once calibration names the Group", async () => {
     const group: Group = {

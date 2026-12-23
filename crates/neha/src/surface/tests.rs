@@ -4,11 +4,12 @@ use super::{
     CatCoatsId, CatEarsId, ClientFrame, CommandCall, GrokbotGaze, GrokbotShape, GummyMaterial,
     MIN_PROTOCOL_VERSION, McpAdd, MessageSend, PROTOCOL_VERSION, PixelGuildCompanion,
     PixelGuildVariant, ProcessSessionInspect, ProcessSessionList, ProcessSessionStop,
-    ProviderProtocol, ServerFrame, Thinking, ThinkingApi, ThinkingLevel, VaultSecret, VaultSet,
-    VaultSubmission, VaultUpdate, WebSearchProviderKind, WebSearchTestResult, parse_client_frame,
-    protocol_version_supported,
+    ProviderProtocol, QuestionAnswer, ServerFrame, Thinking, ThinkingApi, ThinkingLevel,
+    VaultSecret, VaultSet, VaultSubmission, VaultUpdate, WebSearchProviderKind,
+    WebSearchTestResult, parse_client_frame, protocol_version_supported,
 };
 use crate::id::Id;
+use crate::record::QuestionFieldAnswer;
 
 #[test]
 fn process_session_requests_reject_unknown_fields() {
@@ -1768,7 +1769,7 @@ fn this_build_speaks_only_the_current_protocol() {
     // The pre-release window is closed: pin both ends so a new command or
     // closed-enum value cannot ship without moving the protocol version
     // and the client's handshake.
-    assert_eq!(PROTOCOL_VERSION, 46);
+    assert_eq!(PROTOCOL_VERSION, 47);
     assert_eq!(MIN_PROTOCOL_VERSION, PROTOCOL_VERSION);
 }
 
@@ -1798,6 +1799,86 @@ fn a_protocol_window_accepts_its_bounds_and_refuses_what_surrounds_them() {
         MIN_PROTOCOL_VERSION,
         PROTOCOL_VERSION
     ));
+}
+
+#[test]
+fn question_decide_round_trips_strict_answers() {
+    let question = Id::new();
+    let old = CommandCall::QuestionDecide {
+        question,
+        decision: QuestionAnswer::Answered {
+            text: "Staging".to_owned(),
+            option: Some(0),
+            options: None,
+            answers: None,
+        },
+    };
+    let text = serde_json::to_string(&old).unwrap();
+    assert!(text.contains("\"name\":\"question_decide\""), "{text}");
+    assert!(!text.contains("\"options\""), "{text}");
+    assert!(!text.contains("\"answers\""), "{text}");
+    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), old);
+    // An older client's command JSON still parses.
+    let legacy: CommandCall = serde_json::from_value(serde_json::json!({
+        "name": "question_decide",
+        "args": {
+            "question": question,
+            "decision": {"kind": "answered", "text": "Staging", "option": 0}
+        }
+    }))
+    .unwrap();
+    assert_eq!(legacy, old);
+
+    let multi = CommandCall::QuestionDecide {
+        question,
+        decision: QuestionAnswer::Answered {
+            text: "Lint, Build".to_owned(),
+            option: None,
+            options: Some(vec![0, 2]),
+            answers: None,
+        },
+    };
+    let value = serde_json::to_value(&multi).unwrap();
+    assert_eq!(
+        value["args"]["decision"]["options"],
+        serde_json::json!([0, 2])
+    );
+    assert_eq!(serde_json::from_value::<CommandCall>(value).unwrap(), multi);
+
+    let form = CommandCall::QuestionDecide {
+        question,
+        decision: QuestionAnswer::Answered {
+            text: "Environment: Production".to_owned(),
+            option: None,
+            options: None,
+            answers: Some(vec![QuestionFieldAnswer {
+                id: "env".to_owned(),
+                option: Some(1),
+                options: None,
+                text: None,
+                boolean: None,
+            }]),
+        },
+    };
+    let value = serde_json::to_value(&form).unwrap();
+    assert_eq!(serde_json::from_value::<CommandCall>(value).unwrap(), form);
+
+    let skipped = CommandCall::QuestionDecide {
+        question,
+        decision: QuestionAnswer::Skipped,
+    };
+    let value = serde_json::to_value(&skipped).unwrap();
+    assert_eq!(
+        serde_json::from_value::<CommandCall>(value).unwrap(),
+        skipped
+    );
+
+    // The strict command refuses an unknown field on the answer.
+    let bad = serde_json::json!({
+        "name": "question_decide",
+        "args": {"question": question, "decision": {"kind": "skipped", "extra": true}}
+    });
+    assert!(serde_json::from_value::<CommandCall>(bad).is_err());
 }
 
 #[test]

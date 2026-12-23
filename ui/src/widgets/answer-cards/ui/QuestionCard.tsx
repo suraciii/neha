@@ -1,8 +1,37 @@
-import { createEffect, createSignal, For, Show, untrack } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  onCleanup,
+  Show,
+  untrack,
+} from "solid-js";
 import type { QuestionDecision, QuestionView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
+import Checkbox from "@/shared/ui/Checkbox";
+import { Field, Input, Textarea } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
+import Radio from "@/shared/ui/Radio";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
+import {
+  booleanNoLabel,
+  booleanYesLabel,
+  initialQuestionState,
+  normalizeIndices,
+  normalizeQuestionDraft,
+  type QuestionDecisionView,
+  type QuestionDraft,
+  type QuestionFieldDraft,
+  type QuestionFieldView,
+  type QuestionMode,
+  questionMode,
+  readQuestionInput,
+  summarizeFormAnswer,
+  summarizeMultiAnswer,
+} from "../model/questionCard";
 import "./ApprovalCard.css";
 
 interface QuestionCardProps {
@@ -24,28 +53,47 @@ interface QuestionCardProps {
   embedded?: boolean;
   // Lets the dock show its draft marker and accessible label without lifting
   // the Card's draft state out of this component.
-  onDraftChange?: (draft: { option: number | null; text: string }) => void;
-  initialOption?: number | null;
-  initialText?: string;
+  onDraftChange?: (draft: QuestionDraft) => void;
+  initialDraft?: Partial<QuestionDraft>;
 }
 
 const optionLetter = (index: number) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[index] ?? String(index + 1);
 
-export default function QuestionCard(props: QuestionCardProps) {
-  const [option, setOption] = createSignal<number | null>(
-    untrack(() =>
-      props.initialOption != null &&
-      props.initialOption >= 0 &&
-      props.initialOption < (props.question.input.options ?? []).length
-        ? props.initialOption
-        : null,
-    ),
+// One document keydown listener per mounted Card lets A–F choose and
+// Cmd/Ctrl+Enter send while the Card is the answerable one. Cards that wait at
+// the same time (a Board request list) only answer letter keys when focus is
+// inside them or when they are the sole answerable Card.
+const activeCards = new Set<symbol>();
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  if (target instanceof HTMLElement && target.isContentEditable) return true;
+  return (
+    target.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])") !==
+    null
   );
-  const [draftOpen, setDraftOpen] = createSignal(false);
-  const [text, setText] = createSignal(untrack(() => props.initialText ?? ""));
-  let textField: HTMLTextAreaElement | undefined;
-  const options = () => props.question.input.options ?? [];
+}
+
+export default function QuestionCard(props: QuestionCardProps) {
+  const input = createMemo(() => readQuestionInput(props.question.input));
+  const mode = createMemo<QuestionMode>(() => questionMode(input()));
+  const options = () => input().options;
+  const fields = () => input().fields;
   const hasOptions = () => options().length > 0;
+  const isForm = () => mode() === "form";
+  const fieldName = createUniqueId();
+
+  const start = untrack(() => normalizeQuestionDraft(props.initialDraft));
+  const initial = untrack(() => initialQuestionState(input(), start));
+  const [option, setOption] = createSignal<number | null>(initial.option);
+  const [picked, setPicked] = createSignal<number[]>(initial.options);
+  const [answers, setAnswers] = createSignal<Record<string, QuestionFieldDraft>>(initial.answers);
+  const [text, setText] = createSignal(start.text);
+  const [draftOpen, setDraftOpen] = createSignal(start.text.trim() !== "");
+  let textField: HTMLTextAreaElement | undefined;
+  let cardEl: HTMLElement | undefined;
+  const token = Symbol("question-card");
+
   const mine = () => !props.readOnly && (props.canAnswer ?? props.question.acting === props.viewer);
   const answered = () =>
     props.question.expired !== true && props.question.decision?.kind === "answered";
@@ -55,16 +103,18 @@ export default function QuestionCard(props: QuestionCardProps) {
   // The Card's head names the Question. A Message that carries no words of its
   // own falls back to the Question's recorded input; with neither, the head
   // renders no empty heading.
-  const heading = () => props.text.trim() || props.question.input.text.trim();
+  const heading = () => props.text.trim() || input().text.trim();
   // Choices are the fast path; a Question with no choices has no other way to
-  // answer, so its field stays in view.
-  const showText = () => !hasOptions() || draftOpen() || props.embedded === true;
+  // answer, so its field stays in view. A short form keeps its note in view
+  // below its fields.
+  const showText = () => !isForm() && (!hasOptions() || draftOpen() || props.embedded === true);
   // A field with words never folds away: Send must not carry text the Card
   // stops showing. The control can fold the empty field the User just opened.
-  const showToggle = () => !props.embedded && hasOptions() && text().trim() === "";
+  const showToggle = () => !isForm() && !props.embedded && hasOptions() && text().trim() === "";
+  const hasChoice = () => (mode() === "multi" ? picked().length > 0 : option() !== null);
   const toggleLabel = () => {
     if (draftOpen()) return t("chat.question.collapse");
-    return option() === null ? t("chat.question.writeAnswer") : t("chat.question.addNote");
+    return hasChoice() ? t("chat.question.addNote") : t("chat.question.writeAnswer");
   };
   const toggleDraft = () => {
     const open = !draftOpen();
@@ -80,22 +130,223 @@ export default function QuestionCard(props: QuestionCardProps) {
     if (decision.option < 0 || decision.option >= options().length) return null;
     return optionLetter(decision.option);
   };
-  const answer = (decision: QuestionDecision) => {
+  const answer = (decision: QuestionDecisionView) => {
     if (!mine() || !waiting() || props.pending) return;
     props.onDecide(props.question, decision);
   };
-  const send = (event: SubmitEvent) => {
-    event.preventDefault();
+
+  const updateAnswer = (id: string, next: QuestionFieldDraft | null) => {
+    setAnswers((current) => {
+      const copy = { ...current };
+      if (next === null) delete copy[id];
+      else copy[id] = next;
+      return copy;
+    });
+  };
+
+  const togglePicked = (index: number, checked?: boolean) => {
+    const count = options().length;
+    if (!Number.isInteger(index) || index < 0 || index >= count) return;
+    setPicked((current) => {
+      const selected = current.includes(index);
+      const next =
+        (checked ?? !selected)
+          ? [...current.filter((value) => value !== index), index]
+          : current.filter((value) => value !== index);
+      return normalizeIndices(next, count);
+    });
+  };
+
+  const setChoice = (field: Extract<QuestionFieldView, { kind: "choice" }>, index: number) => {
+    if (!Number.isInteger(index) || index < 0 || index >= field.options.length) return;
+    updateAnswer(field.id, { option: index });
+  };
+
+  const toggleFieldChoice = (
+    field: Extract<QuestionFieldView, { kind: "multi_choice" }>,
+    index: number,
+    checked: boolean,
+  ) => {
+    if (!Number.isInteger(index) || index < 0 || index >= field.options.length) return;
+    setAnswers((current) => {
+      const selected = normalizeIndices(current[field.id]?.options, field.options.length);
+      const next = normalizeIndices(
+        checked ? [...selected, index] : selected.filter((value) => value !== index),
+        field.options.length,
+      );
+      const copy = { ...current };
+      if (next.length === 0) delete copy[field.id];
+      else copy[field.id] = { options: next };
+      return copy;
+    });
+  };
+
+  const setFieldText = (fieldId: string, value: string) => {
+    updateAnswer(fieldId, value === "" ? null : { text: value });
+  };
+
+  const setBoolean = (fieldId: string, value: boolean) => {
+    updateAnswer(fieldId, { boolean: value });
+  };
+
+  const formSummary = () => summarizeFormAnswer(fields(), answers(), text());
+  const hasAnswer = () => {
+    if (isForm()) return formSummary().text !== "";
+    if (mode() === "multi") return picked().length > 0 || text().trim() !== "";
+    return option() !== null || text().trim() !== "";
+  };
+  const canSubmit = () => mine() && waiting() && !props.pending && hasAnswer();
+
+  const submitAnswer = () => {
+    if (!canSubmit()) return;
+    if (isForm()) {
+      const summary = formSummary();
+      if (summary.text === "") return;
+      answer({
+        kind: "answered",
+        text: summary.text,
+        ...(summary.answers.length > 0 ? { answers: summary.answers } : {}),
+      });
+      return;
+    }
     const typed = text().trim();
-    const picked = option();
-    if (typed === "" && picked === null) return;
-    const chosen = picked === null ? null : options()[picked];
+    if (mode() === "multi") {
+      const chosen = normalizeIndices(picked(), options().length);
+      const summary = summarizeMultiAnswer(options(), chosen, typed);
+      if (summary === "") return;
+      answer({
+        kind: "answered",
+        text: summary,
+        ...(chosen.length > 0 ? { options: chosen } : {}),
+      });
+      return;
+    }
+    const chosenOption = option();
+    if (typed === "" && chosenOption === null) return;
+    const chosen = chosenOption === null ? null : options()[chosenOption];
     answer({
       kind: "answered",
       text: [chosen, typed].filter((part) => part !== null && part !== "").join("\n"),
-      ...(picked === null ? {} : { option: picked }),
+      ...(chosenOption === null ? {} : { option: chosenOption }),
     });
   };
+
+  const send = (event: SubmitEvent) => {
+    event.preventDefault();
+    submitAnswer();
+  };
+
+  function onKeyDown(event: KeyboardEvent) {
+    if (!waiting() || !mine() || props.pending) return;
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat)
+      return;
+    const target = event.target;
+    const inside = cardEl !== undefined && target instanceof Node && cardEl.contains(target);
+    const typing = isTypingTarget(target);
+    const soleActive = activeCards.size === 1;
+    const mod = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey;
+    if (mod && event.key === "Enter") {
+      if ((typing && !inside) || (!inside && !soleActive)) return;
+      if (!hasAnswer()) return;
+      event.preventDefault();
+      submitAnswer();
+      return;
+    }
+    if (typing || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (isForm() || !hasOptions()) return;
+    if (!inside && !soleActive) return;
+    const key = event.key.toLowerCase();
+    if (key.length !== 1 || key < "a" || key > "f") return;
+    const index = key.charCodeAt(0) - 97;
+    if (index >= options().length) return;
+    event.preventDefault();
+    if (mode() === "multi") togglePicked(index);
+    else setOption(index);
+  }
+
+  const renderField = (field: QuestionFieldView) => {
+    switch (field.kind) {
+      case "choice":
+        return (
+          <fieldset class="question__field">
+            <legend class="question__field-label">{field.label}</legend>
+            <div class="question__choices">
+              <For each={field.options}>
+                {(choice, index) => (
+                  <Radio
+                    name={`question-${fieldName}-${field.id}`}
+                    value={String(index())}
+                    checked={answers()[field.id]?.option === index()}
+                    disabled={props.pending}
+                    class="question__choice"
+                    onChange={() => setChoice(field, index())}
+                  >
+                    <span class="question__label">{choice}</span>
+                  </Radio>
+                )}
+              </For>
+            </div>
+          </fieldset>
+        );
+      case "multi_choice":
+        return (
+          <fieldset class="question__field">
+            <legend class="question__field-label">{field.label}</legend>
+            <p class="question__field-hint">{t("chat.question.multiHint")}</p>
+            <div class="question__choices">
+              <For each={field.options}>
+                {(choice, index) => (
+                  <Checkbox
+                    checked={(answers()[field.id]?.options ?? []).includes(index())}
+                    disabled={props.pending}
+                    class="question__choice"
+                    onChange={(checked) => toggleFieldChoice(field, index(), checked)}
+                  >
+                    <span class="question__label">{choice}</span>
+                  </Checkbox>
+                )}
+              </For>
+            </div>
+          </fieldset>
+        );
+      case "text":
+        return (
+          <Field label={field.label}>
+            <Input
+              name={`question-${fieldName}-${field.id}`}
+              value={answers()[field.id]?.text ?? ""}
+              placeholder={field.placeholder ?? undefined}
+              maxlength={4000}
+              disabled={props.pending}
+              onInput={(event) => setFieldText(field.id, event.currentTarget.value)}
+            />
+          </Field>
+        );
+      case "boolean": {
+        const value = () => {
+          const answer = answers()[field.id]?.boolean;
+          return answer === true ? "yes" : answer === false ? "no" : "";
+        };
+        return (
+          <Field label={field.label}>
+            <SegmentedControl<"yes" | "no" | "">
+              items={[
+                { value: "yes", label: booleanYesLabel(field) },
+                { value: "no", label: booleanNoLabel(field) },
+              ]}
+              value={value()}
+              label={field.label}
+              disabled={props.pending}
+              onChange={(next) => {
+                if (next === "yes" || next === "no") setBoolean(field.id, next === "yes");
+              }}
+            />
+          </Field>
+        );
+      }
+    }
+  };
+
   const remaining = () => {
     const deadline = props.question.expires_at;
     if (!deadline || !waiting()) return null;
@@ -104,14 +355,36 @@ export default function QuestionCard(props: QuestionCardProps) {
   };
 
   createEffect(
-    () => ({ option: option(), text: text() }),
+    () => ({
+      option: option(),
+      options: picked(),
+      answers: answers(),
+      text: text(),
+    }),
     (draft) => {
       props.onDraftChange?.(draft);
     },
   );
 
+  createEffect(
+    () => waiting() && mine() && !props.pending,
+    (active) => {
+      if (active) activeCards.add(token);
+      else activeCards.delete(token);
+    },
+  );
+
+  document.addEventListener("keydown", onKeyDown);
+  onCleanup(() => {
+    activeCards.delete(token);
+    document.removeEventListener("keydown", onKeyDown);
+  });
+
   return (
     <article
+      ref={(element) => {
+        cardEl = element;
+      }}
       class={`approval question${props.embedded ? " question--embedded" : ""}`}
       aria-live="polite"
       data-question={props.question.question}
@@ -125,7 +398,7 @@ export default function QuestionCard(props: QuestionCardProps) {
             </Show>
             {/* The supporting text explains how to answer; once the Question is
               answered, skipped, or closed it is no longer an instruction. */}
-            <Show when={waiting() && props.question.input.detail}>
+            <Show when={waiting() && input().detail}>
               {(detail) => <p class="question__detail">{detail()}</p>}
             </Show>
           </div>
@@ -133,7 +406,7 @@ export default function QuestionCard(props: QuestionCardProps) {
       </Show>
       {/* An embedded dock keeps the Card's detail, which the dock heading does
           not repeat, while its own header would duplicate the heading. */}
-      <Show when={props.embedded && waiting() && props.question.input.detail}>
+      <Show when={props.embedded && waiting() && input().detail}>
         {(detail) => <p class="question__detail">{detail()}</p>}
       </Show>
       <Show when={waiting() && props.readOnly}>
@@ -147,7 +420,10 @@ export default function QuestionCard(props: QuestionCardProps) {
         </p>
       </Show>
       <Show when={answered()}>
-        <p class="approval__outcome" role="status">
+        <p
+          class={`approval__outcome${isForm() || mode() === "multi" ? " question__outcome--summary" : ""}`}
+          role="status"
+        >
           <Show when={answerLetter()} fallback={<Icon name="check" size="sm" />}>
             {(letter) => (
               <span class="question__key" aria-hidden="true">
@@ -179,28 +455,73 @@ export default function QuestionCard(props: QuestionCardProps) {
       </Show>
       <Show when={waiting() && mine()}>
         <form class="question__form" onSubmit={send}>
-          <Show when={hasOptions()}>
-            <fieldset class="question__options" disabled={props.pending}>
-              <legend class="sr-only">{t("chat.question.options")}</legend>
-              <For each={options()}>
-                {(choice, index) => (
-                  <button
-                    class="question__option"
-                    type="button"
-                    aria-pressed={option() === index() ? "true" : "false"}
-                    onClick={() => setOption(option() === index() ? null : index())}
-                  >
-                    <span class="question__key" aria-hidden="true">
-                      {optionLetter(index())}
-                    </span>
-                    <span class="question__label">{choice}</span>
-                    <Show when={option() === index()}>
-                      <Icon name="check" size="sm" />
-                    </Show>
-                  </button>
-                )}
-              </For>
-            </fieldset>
+          <Show when={isForm()}>
+            <p class="question__hint">{t("chat.question.partialHint")}</p>
+            <div class="question__fields">
+              <For each={fields()}>{(field) => renderField(field)}</For>
+            </div>
+          </Show>
+          <Show when={!isForm() && hasOptions()}>
+            <Show when={mode() === "multi"}>
+              <p class="question__hint">{t("chat.question.multiHint")}</p>
+            </Show>
+            <Show
+              when={mode() === "multi"}
+              fallback={
+                <fieldset class="question__options" disabled={props.pending}>
+                  <legend class="sr-only">{t("chat.question.options")}</legend>
+                  <For each={options()}>
+                    {(choice, index) => (
+                      <button
+                        class="question__option"
+                        type="button"
+                        aria-pressed={option() === index() ? "true" : "false"}
+                        onClick={() => setOption(option() === index() ? null : index())}
+                      >
+                        <span class="question__key" aria-hidden="true">
+                          {optionLetter(index())}
+                        </span>
+                        <span class="question__label">{choice}</span>
+                        <Show when={option() === index()}>
+                          <Icon name="check" size="sm" />
+                        </Show>
+                      </button>
+                    )}
+                  </For>
+                </fieldset>
+              }
+            >
+              <fieldset class="question__options" disabled={props.pending}>
+                <legend class="sr-only">{t("chat.question.options")}</legend>
+                <For each={options()}>
+                  {(choice, index) => (
+                    <Checkbox
+                      checked={picked().includes(index())}
+                      disabled={props.pending}
+                      class="question__choice"
+                      onChange={(checked) => togglePicked(index(), checked)}
+                    >
+                      <span class="question__label">{choice}</span>
+                    </Checkbox>
+                  )}
+                </For>
+              </fieldset>
+            </Show>
+          </Show>
+          <Show when={isForm()}>
+            <Field label={t("chat.question.note")}>
+              <Textarea
+                ref={(element) => {
+                  textField = element;
+                }}
+                class="question__text"
+                name="question_answer"
+                rows={2}
+                disabled={props.pending}
+                value={text()}
+                onInput={(event) => setText(event.currentTarget.value)}
+              />
+            </Field>
           </Show>
           <Show when={showText()}>
             <label class="field">
@@ -241,11 +562,7 @@ export default function QuestionCard(props: QuestionCardProps) {
             >
               {t("chat.question.skip")}
             </Button>
-            <Button
-              variant="primary"
-              type="submit"
-              disabled={props.pending || (text().trim() === "" && option() === null)}
-            >
+            <Button variant="primary" type="submit" disabled={props.pending || !hasAnswer()}>
               {props.embedded ? t("group.question.submit") : t("chat.question.send")}
             </Button>
           </div>

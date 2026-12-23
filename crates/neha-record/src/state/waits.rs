@@ -1732,6 +1732,8 @@ mod tests {
                 input: QuestionInput {
                     text: "Continue?".to_owned(),
                     options: None,
+                    multi: None,
+                    fields: None,
                     detail: None,
                 },
                 decision: None,
@@ -2058,11 +2060,15 @@ mod tests {
                 input: QuestionInput {
                     text: "Continue?".to_owned(),
                     options: None,
+                    multi: None,
+                    fields: None,
                     detail: None,
                 },
                 decision: Some(QuestionDecision::Answered {
                     text: "Yes".to_owned(),
                     option: None,
+                    options: None,
+                    answers: None,
                 }),
                 answer: None,
                 expired: false,

@@ -198,9 +198,13 @@ After any of these, the run continues and the Bot says what expired. A Deny reje
 
 ## Answer a Question
 
-A Bot can ask a Question while it works. The Bot sends a Message with a Question Card that shows the question, any supporting text, and optional choices.
+A Bot can ask a Question while it works. The Bot sends a Message with a Question Card that shows the question, any supporting text, and optional choices. A Question can offer one choice, several choices, or a short form of 2 to 4 fields.
 
 Select an option to preview your choice. Select it again to clear it. Choose **Add a note** to include more detail, or **Write answer** to reply in your own words without selecting an option. If the Bot offers no choices, the text field is already open.
+
+When a Question accepts several choices, its options are checkboxes: check any you want, and add a note or your own words if you like. **Send** becomes available once at least one choice or some text is filled in; the sent answer keeps a readable summary of what you chose and wrote.
+
+A short-form Question asks 2 to 4 fields in one column. A field can be a single choice, several choices, a short text answer, or a yes-or-no choice with its own two labels. No field is marked required: fill in or choose any one field, or add a note, and **Send** becomes available. Fields you leave empty are left out of the answer and its summary, and **Skip** stays available.
 
 Choose **Send** to post your answer as a Message. The Card keeps the question and your answer in place. Choose **Skip** to continue without sending a Message.
 
@@ -224,7 +228,7 @@ neha question list --chat "$CHAT_ID"
 neha question list --group "$GROUP_ID"
 ```
 
-Each row identifies the Question and its run. It names the Bot and shows the Question text with numbered options. An expiry adds the remaining minutes. Use `neha question show <question-id>` to read the supporting text and the Question's state.
+Each row identifies the Question and its run. It names the Bot and shows the Question text with numbered options; a multiple-choice Question adds `[multi-select]`, and a short-form Question lists its fields with their numbered choices, yes/no labels, or text hint. An expiry adds the remaining minutes. Use `neha question show <question-id>` to read the supporting text, the `multi-select` marker, each field and its options, yes/no labels, or placeholder, and the Question's state.
 
 Answer with text, an option, or both:
 
@@ -232,9 +236,12 @@ Answer with text, an option, or both:
 neha question answer "$QUESTION_ID" "Use staging"
 neha question answer "$QUESTION_ID" --option 1
 neha question answer "$QUESTION_ID" --option 1 "Only this account"
+neha question answer "$QUESTION_ID" "EU and US"
 ```
 
-Option numbers start at one. With both an option and text, the answer carries the option's text followed by your text on a new line, as the browser Card does. Use `neha question skip <question-id>` to continue without an answer Message.
+Option numbers start at one. With both an option and text, the answer carries the option's text followed by your text on a new line, as the browser Card does. `--option` picks one option of a single-choice Question. A multiple-choice Question or a short form answers with text alone: pass your natural-language reply as the argument (or a note, for a multiple-choice Question), and the Space records that text as your answer. Passing `--option` to a multiple-choice Question or a short form is refused with a hint to use text. Use `neha question skip <question-id>` to continue without an answer Message.
+
+WeChat and Telegram show a plain-text version of the same Cards, with the choice or field numbering, the `可多选` / `multi-select` hint, and `/skip`; [Chat channels](channels.md#answer-a-waiting-request) covers how to reply there.
 
 At a terminal, `neha chat send` prints the waiting Question and these commands. Without a terminal, it prints the run and Question ids and exits while the run waits.
 

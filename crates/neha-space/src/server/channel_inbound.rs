@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use neha::id::Id;
 use neha::record::{
-    Author, MAX_MESSAGE_FILES, QuestionDecision, RunStatus, SkillSaveCardReference,
+    Author, MAX_MESSAGE_FILES, QuestionAnswer, QuestionInput, RunStatus, SkillSaveCardReference,
     SkillSaveCardState,
 };
 use neha::surface::{
@@ -114,6 +114,8 @@ enum Pending {
     Question {
         question: Id,
         options: Option<Vec<String>>,
+        /// Only a single-choice Question maps a bare number to an option.
+        single_choice: bool,
     },
     /// A takeover request.
     Takeover { run: Id, request: Id },
@@ -657,11 +659,7 @@ async fn handle_callback(
                 if run.status != RunStatus::Waiting || run.question != Some(view.question) {
                     return None;
                 }
-                view.input
-                    .options
-                    .as_ref()
-                    .and_then(|opts| opts.get(index))
-                    .cloned()
+                single_choice_option(&view.input, index).map(str::to_owned)
             });
             match option_text {
                 Some(text) => match execute(
@@ -672,9 +670,11 @@ async fn handle_callback(
                     b"cb-question-answer",
                     CommandCall::QuestionDecide {
                         question,
-                        decision: QuestionDecision::Answered {
+                        decision: QuestionAnswer::Answered {
                             text: text.clone(),
                             option: Some(index),
+                            options: None,
+                            answers: None,
                         },
                     },
                 )
@@ -710,7 +710,7 @@ async fn handle_callback(
                     b"cb-question-skip",
                     CommandCall::QuestionDecide {
                         question,
-                        decision: QuestionDecision::Skipped,
+                        decision: QuestionAnswer::Skipped,
                     },
                 )
                 .await
@@ -1210,8 +1210,12 @@ async fn answer_tagged_question(
             .map_err(|_| ApiError::internal("state lock"))?;
         tagged_question_match(&state, account.id, tag)
     };
-    let (question, options) = match found {
-        TaggedQuestionMatch::Found { question, options } => (question, options),
+    let (question, options, single_choice) = match found {
+        TaggedQuestionMatch::Found {
+            question,
+            options,
+            single_choice,
+        } => (question, options, single_choice),
         TaggedQuestionMatch::Handled => {
             reply(
                 server,
@@ -1244,7 +1248,8 @@ async fn answer_tagged_question(
     let lower = answer.to_ascii_lowercase();
     let reply_control = if lower == "/skip" || answer == "跳过" {
         ControlText::Skip
-    } else if answer.chars().all(|character| character.is_ascii_digit())
+    } else if single_choice
+        && answer.chars().all(|character| character.is_ascii_digit())
         && let Ok(number) = answer.parse::<u32>()
         && number >= 1
         && options
@@ -1263,6 +1268,7 @@ async fn answer_tagged_question(
         inbound,
         question,
         options.as_deref(),
+        single_choice,
         answer,
         &reply_control,
         locale,
@@ -1275,6 +1281,8 @@ enum TaggedQuestionMatch {
     Found {
         question: Id,
         options: Option<Vec<String>>,
+        /// Whether a numeric answer names one of the numbered options.
+        single_choice: bool,
     },
     Handled,
     Missing,
@@ -1305,14 +1313,22 @@ fn tagged_question_match(state: &State, account: Id, tag: &str) -> TaggedQuestio
         if run.status != RunStatus::Waiting || run.question != Some(question.question) {
             continue;
         }
-        found.push((question.question, question.input.options.clone()));
+        found.push((
+            question.question,
+            question.input.options.clone(),
+            is_single_choice_question(&question.input),
+        ));
     }
     match found.len() {
         0 if known => TaggedQuestionMatch::Handled,
         0 => TaggedQuestionMatch::Missing,
         1 => {
-            let (question, options) = found.pop().expect("one match");
-            TaggedQuestionMatch::Found { question, options }
+            let (question, options, single_choice) = found.pop().expect("one match");
+            TaggedQuestionMatch::Found {
+                question,
+                options,
+                single_choice,
+            }
         }
         _ => TaggedQuestionMatch::Conflict,
     }
@@ -1342,7 +1358,11 @@ async fn settle_pending(
             .await?;
             Ok(true)
         }
-        Pending::Question { question, options } => {
+        Pending::Question {
+            question,
+            options,
+            single_choice,
+        } => {
             answer_question(
                 server,
                 connection,
@@ -1351,6 +1371,7 @@ async fn settle_pending(
                 inbound,
                 question,
                 options.as_deref(),
+                single_choice,
                 text,
                 control,
                 locale,
@@ -1710,6 +1731,7 @@ fn delivered_bare_reply(
                     Pending::Question {
                         question: view.question,
                         options: view.input.options.clone(),
+                        single_choice: is_single_choice_question(&view.input),
                     },
                 ));
             }
@@ -1909,6 +1931,62 @@ fn declines_vault(text: &str) -> bool {
     )
 }
 
+/// Returns whether `input` is a single-choice Question with numbered options:
+/// only that mode maps a bare number or a numbered inline button to an option
+/// index.
+fn is_single_choice_question(input: &QuestionInput) -> bool {
+    input.options.is_some() && input.multi != Some(true) && input.fields.is_none()
+}
+
+/// Returns the option text one numbered Telegram button selects, when the
+/// Question is single-choice; a multiple-choice Question or a light form
+/// answers by plain text instead.
+fn single_choice_option(input: &QuestionInput, index: usize) -> Option<&str> {
+    if !is_single_choice_question(input) {
+        return None;
+    }
+    input.options.as_ref()?.get(index).map(String::as_str)
+}
+
+/// Builds the decision one inbound reply records.
+///
+/// A single-choice Question maps a valid option number to its option; every
+/// other reply (including every reply to a multiple-choice Question or a
+/// light form) is kept as the User's own text.
+fn question_decision(
+    options: Option<&[String]>,
+    single_choice: bool,
+    text: &str,
+    control: &ControlText,
+) -> QuestionAnswer {
+    match control {
+        ControlText::Skip => QuestionAnswer::Skipped,
+        ControlText::Number(number)
+            if single_choice
+                && *number >= 1
+                && options.is_some_and(|options| (*number as usize) <= options.len()) =>
+        {
+            let index = *number as usize - 1;
+            let chosen = options
+                .and_then(|options| options.get(index))
+                .cloned()
+                .unwrap_or_default();
+            QuestionAnswer::Answered {
+                text: chosen,
+                option: Some(index),
+                options: None,
+                answers: None,
+            }
+        }
+        _ => QuestionAnswer::Answered {
+            text: text.to_owned(),
+            option: None,
+            options: None,
+            answers: None,
+        },
+    }
+}
+
 /// Answers or skips the Chat's waiting Question.
 #[allow(clippy::too_many_arguments)]
 async fn answer_question(
@@ -1919,42 +1997,20 @@ async fn answer_question(
     inbound: &ChannelInbound,
     question: Id,
     options: Option<&[String]>,
+    single_choice: bool,
     text: &str,
     control: &ControlText,
     locale: ChannelLocale,
 ) -> Result<(), ApiError> {
-    let (decision, action, confirmation): (QuestionDecision, &[u8], &str) = match control {
-        ControlText::Skip => (
-            QuestionDecision::Skipped,
-            b"question-skip",
-            copy::question_skipped(locale),
-        ),
-        ControlText::Number(number)
-            if *number >= 1
-                && options.is_some_and(|options| (*number as usize) <= options.len()) =>
-        {
-            let index = *number as usize - 1;
-            let text = options
-                .and_then(|options| options.get(index))
-                .cloned()
-                .unwrap_or_default();
-            (
-                QuestionDecision::Answered {
-                    text,
-                    option: Some(index),
-                },
-                b"question-answer",
-                copy::question_choice_submitted(locale),
-            )
+    let decision = question_decision(options, single_choice, text, control);
+    let (action, confirmation): (&[u8], &str) = match &decision {
+        QuestionAnswer::Skipped => (b"question-skip", copy::question_skipped(locale)),
+        QuestionAnswer::Answered {
+            option: Some(_), ..
+        } => (b"question-answer", copy::question_choice_submitted(locale)),
+        QuestionAnswer::Answered { .. } => {
+            (b"question-answer", copy::question_answer_submitted(locale))
         }
-        _ => (
-            QuestionDecision::Answered {
-                text: text.to_owned(),
-                option: None,
-            },
-            b"question-answer",
-            copy::question_answer_submitted(locale),
-        ),
     };
     let call = CommandCall::QuestionDecide { question, decision };
     finish(
@@ -3124,6 +3180,8 @@ mod tests {
                 input: neha::record::QuestionInput {
                     text: "Which region?".to_owned(),
                     options: Some(vec!["EU".to_owned(), "US".to_owned()]),
+                    multi: None,
+                    fields: None,
                     detail: None,
                 },
                 decision: None,
@@ -3157,9 +3215,11 @@ mod tests {
             TaggedQuestionMatch::Found {
                 question: found,
                 options,
+                single_choice,
             } => {
                 assert_eq!(found, question);
                 assert_eq!(options, Some(vec!["EU".to_owned(), "US".to_owned()]));
+                assert!(single_choice);
             }
             _ => panic!("the owner should match the pending Question"),
         }
@@ -3181,6 +3241,114 @@ mod tests {
             tagged_question_match(&state, owner, &tag),
             TaggedQuestionMatch::Handled
         ));
+    }
+
+    #[test]
+    fn multiple_choice_and_form_questions_answer_by_free_text() {
+        use neha::record::{QuestionField, QuestionFieldKind};
+
+        let options = vec!["EU".to_owned(), "US".to_owned()];
+        let single = QuestionInput {
+            text: "Which region?".to_owned(),
+            options: Some(options.clone()),
+            multi: None,
+            fields: None,
+            detail: None,
+        };
+        let multi = QuestionInput {
+            multi: Some(true),
+            ..single.clone()
+        };
+        let form = QuestionInput {
+            text: "Plan the trip".to_owned(),
+            options: None,
+            multi: None,
+            fields: Some(vec![QuestionField {
+                id: "destination".to_owned(),
+                label: "Destination".to_owned(),
+                kind: QuestionFieldKind::Choice {
+                    options: options.clone(),
+                },
+            }]),
+            detail: None,
+        };
+
+        assert!(is_single_choice_question(&single));
+        assert!(!is_single_choice_question(&multi));
+        assert!(!is_single_choice_question(&form));
+        assert_eq!(single_choice_option(&single, 1), Some("US"));
+        assert_eq!(single_choice_option(&single, 2), None);
+        assert_eq!(single_choice_option(&multi, 0), None);
+        assert_eq!(single_choice_option(&form, 0), None);
+
+        // A single-choice number still names its offered option.
+        assert_eq!(
+            question_decision(Some(options.as_slice()), true, "2", &ControlText::Number(2)),
+            QuestionAnswer::Answered {
+                text: "US".to_owned(),
+                option: Some(1),
+                options: None,
+                answers: None,
+            }
+        );
+        // An out-of-range number stays the User's text, never an option.
+        assert_eq!(
+            question_decision(Some(options.as_slice()), true, "7", &ControlText::Number(7)),
+            QuestionAnswer::Answered {
+                text: "7".to_owned(),
+                option: None,
+                options: None,
+                answers: None,
+            }
+        );
+        // A multiple-choice Question keeps one natural-language reply as text.
+        assert_eq!(
+            question_decision(
+                Some(options.as_slice()),
+                false,
+                "1",
+                &ControlText::Number(1)
+            ),
+            QuestionAnswer::Answered {
+                text: "1".to_owned(),
+                option: None,
+                options: None,
+                answers: None,
+            }
+        );
+        assert_eq!(
+            question_decision(
+                Some(options.as_slice()),
+                false,
+                "EU and US",
+                &ControlText::Text
+            ),
+            QuestionAnswer::Answered {
+                text: "EU and US".to_owned(),
+                option: None,
+                options: None,
+                answers: None,
+            }
+        );
+        // A light form answers with the User's own words too.
+        assert_eq!(
+            question_decision(None, false, "杭州，两个人", &ControlText::Text),
+            QuestionAnswer::Answered {
+                text: "杭州，两个人".to_owned(),
+                option: None,
+                options: None,
+                answers: None,
+            }
+        );
+        // Skip stays a skip in every mode.
+        assert_eq!(
+            question_decision(None, false, "/skip", &ControlText::Skip),
+            QuestionAnswer::Skipped
+        );
+        assert_eq!(
+            question_decision(Some(options.as_slice()), true, "/skip", &ControlText::Skip),
+            QuestionAnswer::Skipped
+        );
     }
 
     #[test]
@@ -3249,6 +3417,8 @@ mod tests {
                 input: neha::record::QuestionInput {
                     text: text.to_owned(),
                     options: None,
+                    multi: None,
+                    fields: None,
                     detail: None,
                 },
                 decision: None,

@@ -3302,6 +3302,8 @@ fn question_input_enforces_its_character_and_option_bounds() {
     let valid = QuestionInput {
         text: "Which environment?".to_owned(),
         options: Some(vec!["Staging".to_owned(), "Production".to_owned()]),
+        multi: None,
+        fields: None,
         detail: Some("Pick the one this run should change.".to_owned()),
     };
     assert!(valid.validate().is_ok());
@@ -3309,31 +3311,43 @@ fn question_input_enforces_its_character_and_option_bounds() {
         QuestionInput {
             text: String::new(),
             options: None,
+            multi: None,
+            fields: None,
             detail: None,
         },
         QuestionInput {
             text: "x".repeat(2001),
             options: None,
+            multi: None,
+            fields: None,
             detail: None,
         },
         QuestionInput {
             text: "Pick one".to_owned(),
             options: Some(vec!["only one".to_owned()]),
+            multi: None,
+            fields: None,
             detail: None,
         },
         QuestionInput {
             text: "Pick one".to_owned(),
             options: Some((0..7).map(|_| "option".to_owned()).collect()),
+            multi: None,
+            fields: None,
             detail: None,
         },
         QuestionInput {
             text: "Pick one".to_owned(),
             options: Some(vec!["x".repeat(81), "ok".to_owned()]),
+            multi: None,
+            fields: None,
             detail: None,
         },
         QuestionInput {
             text: "Pick one".to_owned(),
             options: None,
+            multi: None,
+            fields: None,
             detail: Some("x".repeat(4001)),
         },
     ] {
@@ -3342,6 +3356,8 @@ fn question_input_enforces_its_character_and_option_bounds() {
     let boundary = QuestionInput {
         text: "x".repeat(2000),
         options: Some(vec!["x".repeat(80); 6]),
+        multi: None,
+        fields: None,
         detail: Some("x".repeat(4000)),
     };
     assert!(boundary.validate().is_ok());

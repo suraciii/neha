@@ -1,7 +1,7 @@
 //! The acting User's answer to a Question.
 
 use neha::id::Id;
-use neha::record::{Author, EventDraft, EventKind, QuestionDecision};
+use neha::record::{Author, EventDraft, EventKind, QuestionAnswer, QuestionDecision};
 use serde_json::json;
 
 use crate::error::ApiError;
@@ -21,8 +21,9 @@ pub(crate) async fn question_decide(
     command_id: Id,
     fingerprint: String,
     question: Id,
-    decision: QuestionDecision,
+    decision: QuestionAnswer,
 ) -> Result<Outcome, ApiError> {
+    let decision: QuestionDecision = decision.into();
     let _answers = context.locks.approvals().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
@@ -83,23 +84,12 @@ pub(crate) async fn question_decide(
     if !group {
         can_use_bot_or_not_found(context, view.bot, account.id)?;
     }
-    decision
-        .validate()
-        .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
-    if let QuestionDecision::Answered {
-        option: Some(option),
-        ..
-    } = &decision
-        && !view
-            .input
-            .options
-            .as_ref()
-            .is_some_and(|options| options.get(*option).is_some())
-    {
-        return Err(ApiError::invalid_argument(
-            "an option answer names one of the Question's options",
-        ));
-    }
+    view.input
+        .validate_decision(&decision)
+        .map_err(|error| match error {
+            neha::record::EventDataError::Data(message) => ApiError::invalid_argument(message),
+            other => ApiError::invalid_argument(other.to_string()),
+        })?;
     let _gate = context.runs.gate(view.bot).await;
     let (view, run, due) = {
         let state = context

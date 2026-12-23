@@ -318,9 +318,11 @@ async fn attention_list_joins_every_wait_and_keeps_credentials_with_their_acting
         Id::new(),
         CommandCall::QuestionDecide {
             question,
-            decision: neha::record::QuestionDecision::Answered {
+            decision: neha::record::QuestionAnswer::Answered {
                 text: "Staging".to_owned(),
                 option: None,
+                options: None,
+                answers: None,
             },
         },
     )
@@ -356,7 +358,7 @@ async fn attention_list_joins_every_wait_and_keeps_credentials_with_their_acting
         Id::new(),
         CommandCall::QuestionDecide {
             question: group_question,
-            decision: neha::record::QuestionDecision::Skipped,
+            decision: neha::record::QuestionAnswer::Skipped,
         },
     )
     .await;

@@ -1216,9 +1216,11 @@ async fn a_steer_that_races_a_wait_is_read_after_the_resume() {
         Id::new(),
         CommandCall::QuestionDecide {
             question,
-            decision: neha::record::QuestionDecision::Answered {
+            decision: neha::record::QuestionAnswer::Answered {
                 text: "yes".to_owned(),
                 option: None,
+                options: None,
+                answers: None,
             },
         },
     )

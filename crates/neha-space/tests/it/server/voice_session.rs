@@ -1755,6 +1755,69 @@ async fn a_question_is_answered_by_voice() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_multi_select_question_is_answered_by_voice_text_alone() {
+    let (directory, running, _invite) = running().await;
+    let (mut local, upstream) = local_fixture(
+        &running,
+        vec![
+            tool(
+                "ask_user",
+                json!({"text": "Which checks?", "options": ["Alpha", "Beta", "Gamma"], "multi": true}),
+            ),
+            text("Beta noted."),
+        ],
+    )
+    .await;
+    let (mut voice, _) = open_voice(&running, &local.token, local.chat).await;
+
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    let (waiting, _) = voice.until("waiting").await;
+    assert_eq!(waiting["kind"], json!("question"), "{waiting}");
+    assert_eq!(waiting["summary"], json!("Which checks?"));
+    let (state, _) = voice.until("state").await;
+    assert_eq!(state["state"], json!("waiting"));
+    let run = run_of_message(&mut local.socket, local.chat).await;
+
+    // Speaking an option label answers a multi-select Question with the
+    // words alone, never a single option index invalid for it.
+    upstream.set_transcript("beta");
+    voice.say(600).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("beta"));
+    let (state, _) = voice.until("state").await;
+    assert_eq!(state["state"], json!("thinking"));
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(speaking["text"], json!("Beta noted."));
+    voice.until("done").await;
+    let shown = wait_run(&mut local.socket, run).await;
+    assert_eq!(shown["status"], json!("succeeded"), "{shown}");
+    let questions = command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::QuestionList {
+            conversation: local.chat,
+        },
+    )
+    .await;
+    let decided = questions
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|question| question["run"] == json!(run))
+        .expect("the question");
+    assert_eq!(decided["decision"]["kind"], json!("answered"), "{decided}");
+    assert_eq!(decided["decision"]["text"], json!("beta"), "{decided}");
+    assert_eq!(decided["decision"]["option"], Value::Null, "{decided}");
+    assert_eq!(decided["decision"]["options"], Value::Null, "{decided}");
+    assert_eq!(decided["decision"]["answers"], Value::Null, "{decided}");
+
+    voice.close().await;
+    shutdown_local(running, local).await;
+    drop(directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_tool_that_runs_long_is_announced_as_working() {
     let (directory, running, _invite) = running().await;
     let (mut local, _upstream) = local_fixture(

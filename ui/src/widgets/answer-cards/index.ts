@@ -1,3 +1,14 @@
+export {
+  hasQuestionDraft,
+  normalizeQuestionDraft,
+  type QuestionDecisionView,
+  type QuestionDraft,
+  type QuestionFieldAnswerView,
+  type QuestionFieldDraft,
+  type QuestionFieldView,
+  type QuestionInputView,
+  readQuestionInput,
+} from "./model/questionCard";
 export { default as ActionBarCard } from "./ui/ActionBarCard";
 export { default as ApprovalCard } from "./ui/ApprovalCard";
 export { ACTION_CARD_KIND, actionCardReference } from "./ui/actionCardReference";

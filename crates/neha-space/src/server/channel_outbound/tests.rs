@@ -330,6 +330,8 @@ fn waiting_cards_number_every_question_option_and_detail() {
         tag: None,
         text: "Which one?".to_owned(),
         options: vec!["First".to_owned(), "Second".to_owned()],
+        multi: false,
+        fields: Vec::new(),
         detail: Some("The deploy target".to_owned()),
     });
     assert!(question.contains("提问（2 个选项）"));
@@ -344,6 +346,8 @@ fn waiting_cards_number_every_question_option_and_detail() {
         tag: None,
         text: "Say something".to_owned(),
         options: Vec::new(),
+        multi: false,
+        fields: Vec::new(),
         detail: None,
     });
     assert!(open.contains("提问\nSay something"));
@@ -380,6 +384,267 @@ fn waiting_cards_number_every_question_option_and_detail() {
             text: String::new()
         }),
         "请求接管运行：回复 0 暂不。"
+    );
+}
+
+#[test]
+fn waiting_cards_mark_a_multiple_choice_question_in_both_locales() {
+    let card = |tag: Option<&str>, locale: ChannelLocale| {
+        waiting_text_for(
+            &WaitingCard::Question {
+                source: "Launch · ship it".to_owned(),
+                tag: tag.map(str::to_owned),
+                text: "Which regions?".to_owned(),
+                options: vec!["EU".to_owned(), "US".to_owned()],
+                multi: true,
+                fields: Vec::new(),
+                detail: Some("Choose any that fit".to_owned()),
+            },
+            locale,
+        )
+    };
+
+    let zh = card(None, ChannelLocale::Zh);
+    assert!(zh.contains("提问（可多选，2 个选项）"), "{zh}");
+    assert!(zh.contains("Which regions?"), "{zh}");
+    assert!(zh.contains("说明：Choose any that fit"), "{zh}");
+    assert!(zh.contains("1. EU\n2. US\n"), "{zh}");
+    assert!(zh.contains("回复编号或文字，可多选；/skip 跳过。"), "{zh}");
+
+    let en = card(None, ChannelLocale::En);
+    assert!(en.contains("Question (multi-select, 2 options)"), "{en}");
+    assert!(en.contains("Which regions?"), "{en}");
+    assert!(en.contains("Detail: Choose any that fit"), "{en}");
+    assert!(en.contains("1. EU\n2. US\n"), "{en}");
+    assert!(
+        en.contains("you can pick more than one"),
+        "the multi-select hint names it: {en}"
+    );
+    assert!(en.contains("or /skip."), "{en}");
+
+    let tagged = card(Some("#Q1a2b3c4d"), ChannelLocale::Zh);
+    assert!(
+        tagged.contains("[Launch · ship it] 提问 (#Q1a2b3c4d)\n2 个选项，可多选\n"),
+        "{tagged}"
+    );
+    assert!(
+        tagged.contains(
+            "回复编号或文字，可多选（回答内容后带编号 #Q1a2b3c4d）；/skip #Q1a2b3c4d 跳过。"
+        ),
+        "{tagged}"
+    );
+    let tagged_en = card(Some("#Q1a2b3c4d"), ChannelLocale::En);
+    assert!(
+        tagged_en.contains("[Launch · ship it] Question (#Q1a2b3c4d)\n2 options, multi-select\n"),
+        "{tagged_en}"
+    );
+    assert!(
+        tagged_en.contains("Reply <numbers or text> #Q1a2b3c4d (you can pick more than one), or /skip #Q1a2b3c4d to skip."),
+        "{tagged_en}"
+    );
+}
+
+#[test]
+fn waiting_cards_render_a_light_form_field_by_field_in_both_locales() {
+    use neha::record::{QuestionField, QuestionFieldKind};
+
+    let fields = vec![
+        QuestionField {
+            id: "destination".to_owned(),
+            label: "Destination".to_owned(),
+            kind: QuestionFieldKind::Choice {
+                options: vec!["Hangzhou".to_owned(), "Chengdu".to_owned()],
+            },
+        },
+        QuestionField {
+            id: "activities".to_owned(),
+            label: "Activities".to_owned(),
+            kind: QuestionFieldKind::MultiChoice {
+                options: vec!["Hike".to_owned(), "Food".to_owned()],
+            },
+        },
+        QuestionField {
+            id: "budget".to_owned(),
+            label: "Budget".to_owned(),
+            kind: QuestionFieldKind::Text {
+                placeholder: Some("2000 CNY".to_owned()),
+            },
+        },
+        QuestionField {
+            id: "pickup".to_owned(),
+            label: "Airport pickup".to_owned(),
+            kind: QuestionFieldKind::Boolean {
+                yes_label: Some("Need it".to_owned()),
+                no_label: None,
+            },
+        },
+    ];
+    let card = |tag: Option<&str>, locale: ChannelLocale| {
+        waiting_text_for(
+            &WaitingCard::Question {
+                source: "Ada".to_owned(),
+                tag: tag.map(str::to_owned),
+                text: "Plan the trip".to_owned(),
+                options: Vec::new(),
+                multi: false,
+                fields: fields.clone(),
+                detail: Some("This weekend".to_owned()),
+            },
+            locale,
+        )
+    };
+
+    let zh = card(None, ChannelLocale::Zh);
+    assert!(
+        zh.contains("提问（4 项）\nPlan the trip\n说明：This weekend\n"),
+        "{zh}"
+    );
+    assert!(
+        zh.contains("1. Destination（单选）\n   1. Hangzhou\n   2. Chengdu\n"),
+        "{zh}"
+    );
+    assert!(
+        zh.contains("2. Activities（可多选）\n   1. Hike\n   2. Food\n"),
+        "{zh}"
+    );
+    assert!(zh.contains("3. Budget\n   提示：2000 CNY\n"), "{zh}");
+    assert!(zh.contains("4. Airport pickup\n   Need it / 否\n"), "{zh}");
+    assert!(
+        zh.contains("可只回答其中几项，直接用自然语言回复即可；/skip 跳过。"),
+        "{zh}"
+    );
+
+    let en = card(None, ChannelLocale::En);
+    assert!(
+        en.contains("Question (4 items)\nPlan the trip\nDetail: This weekend\n"),
+        "{en}"
+    );
+    assert!(
+        en.contains("1. Destination (choose one)\n   1. Hangzhou\n   2. Chengdu\n"),
+        "{en}"
+    );
+    assert!(
+        en.contains("2. Activities (multi-select)\n   1. Hike\n   2. Food\n"),
+        "{en}"
+    );
+    assert!(en.contains("3. Budget\n   Hint: 2000 CNY\n"), "{en}");
+    assert!(en.contains("4. Airport pickup\n   Need it / No\n"), "{en}");
+    assert!(
+        en.contains("You can answer just the fields you like in plain language, or /skip."),
+        "{en}"
+    );
+
+    let tagged = card(Some("#Q1a2b3c4d"), ChannelLocale::Zh);
+    assert!(
+        tagged.contains("[Ada] 提问 (#Q1a2b3c4d)\n4 项\nPlan the trip\n"),
+        "{tagged}"
+    );
+    assert!(
+        tagged.contains(
+            "可只回答其中几项，直接用自然语言回复即可（回答后带编号 #Q1a2b3c4d）；/skip #Q1a2b3c4d 跳过。"
+        ),
+        "{tagged}"
+    );
+    let tagged_en = card(Some("#Q1a2b3c4d"), ChannelLocale::En);
+    assert!(
+        tagged_en.contains("[Ada] Question (#Q1a2b3c4d)\n4 items\nPlan the trip\n"),
+        "{tagged_en}"
+    );
+    assert!(
+        tagged_en.contains("(include #Q1a2b3c4d), or /skip #Q1a2b3c4d to skip."),
+        "{tagged_en}"
+    );
+
+    // Default labels and an absent hint stay readable.
+    let minimal = vec![
+        QuestionField {
+            id: "pickup".to_owned(),
+            label: "Airport pickup".to_owned(),
+            kind: QuestionFieldKind::Boolean {
+                yes_label: None,
+                no_label: None,
+            },
+        },
+        QuestionField {
+            id: "notes".to_owned(),
+            label: "Notes".to_owned(),
+            kind: QuestionFieldKind::Text { placeholder: None },
+        },
+    ];
+    let zh = waiting_text_for(
+        &WaitingCard::Question {
+            source: "Ada".to_owned(),
+            tag: None,
+            text: "Quick check".to_owned(),
+            options: Vec::new(),
+            multi: false,
+            fields: minimal.clone(),
+            detail: None,
+        },
+        ChannelLocale::Zh,
+    );
+    assert!(zh.contains("1. Airport pickup\n   是 / 否\n"), "{zh}");
+    assert!(zh.contains("2. Notes\n   直接填写文字\n"), "{zh}");
+    let en = waiting_text_for(
+        &WaitingCard::Question {
+            source: "Ada".to_owned(),
+            tag: None,
+            text: "Quick check".to_owned(),
+            options: Vec::new(),
+            multi: false,
+            fields: minimal,
+            detail: None,
+        },
+        ChannelLocale::En,
+    );
+    assert!(en.contains("1. Airport pickup\n   Yes / No\n"), "{en}");
+    assert!(en.contains("2. Notes\n   Write your answer\n"), "{en}");
+}
+
+#[test]
+fn question_inline_rows_keep_buttons_only_for_single_choice_questions() {
+    use neha::record::{QuestionField, QuestionFieldKind};
+
+    let question = Id::new();
+    let options = vec!["EU".to_owned(), "US".to_owned()];
+    let single = question_inline_rows(question, &options, false, &[], ChannelLocale::Zh);
+    assert_eq!(single.len(), 3, "two option rows and one skip row");
+    assert_eq!(
+        single[0][0].callback_data.as_deref(),
+        Some(format!("q:{question}:0").as_str())
+    );
+    assert_eq!(
+        single[1][0].callback_data.as_deref(),
+        Some(format!("q:{question}:1").as_str())
+    );
+    assert_eq!(
+        single[2][0].callback_data.as_deref(),
+        Some(format!("q:{question}:s").as_str())
+    );
+
+    let open = question_inline_rows(question, &[], false, &[], ChannelLocale::En);
+    assert_eq!(open.len(), 1, "an open Question keeps its skip button");
+    assert_eq!(
+        open[0][0].callback_data.as_deref(),
+        Some(format!("q:{question}:s").as_str())
+    );
+
+    let multi = question_inline_rows(question, &options, true, &[], ChannelLocale::Zh);
+    assert!(
+        multi.is_empty(),
+        "a multiple-choice Question answers by text and offers no inline buttons"
+    );
+    let fields = vec![QuestionField {
+        id: "destination".to_owned(),
+        label: "Destination".to_owned(),
+        kind: QuestionFieldKind::Choice {
+            options: options.clone(),
+        },
+    }];
+    let form = question_inline_rows(question, &[], false, &fields, ChannelLocale::En);
+    assert!(
+        form.is_empty(),
+        "a light form answers by text and offers no inline buttons"
     );
 }
 
@@ -739,6 +1004,8 @@ fn a_board_or_group_question_shows_its_deterministic_tag() {
         tag: Some("#Q1a2b3c4d".to_owned()),
         text: "Which region?".to_owned(),
         options: vec!["EU".to_owned(), "US".to_owned()],
+        multi: false,
+        fields: Vec::new(),
         detail: None,
     });
     assert!(text.contains("[Launch · ship it] 提问 (#Q1a2b3c4d)"));
@@ -1032,6 +1299,8 @@ fn permission_fixture() -> PermissionFixture {
             input: QuestionInput {
                 text: "Which region?".to_owned(),
                 options: Some(vec!["EU".to_owned(), "US".to_owned()]),
+                multi: None,
+                fields: None,
                 detail: None,
             },
             decision: None,
@@ -1092,6 +1361,8 @@ fn question_payload(run: Id, chat: Id, bot: Id, acting: Id, question: Id) -> Wai
             question,
             text: "Which region?".to_owned(),
             options: vec!["EU".to_owned(), "US".to_owned()],
+            multi: false,
+            fields: Vec::new(),
             detail: None,
         },
     }
@@ -1145,6 +1416,104 @@ fn a_board_question_reaches_post_members_and_hides_from_readers() {
     assert_eq!(recipients, HashSet::from([fixture.owner, fixture.post]));
     assert!(!recipients.contains(&fixture.read));
     assert!(!recipients.contains(&fixture.outsider));
+}
+
+#[test]
+fn a_ready_question_card_carries_its_multi_flag_and_fields() {
+    use neha::record::{QuestionField, QuestionFieldKind, QuestionInput};
+
+    let mut fixture = permission_fixture();
+    let payload = question_payload(
+        fixture.question_run,
+        fixture.board,
+        fixture.bot,
+        fixture.owner,
+        fixture.question,
+    );
+    let fields = vec![
+        QuestionField {
+            id: "destination".to_owned(),
+            label: "Destination".to_owned(),
+            kind: QuestionFieldKind::Choice {
+                options: vec!["Hangzhou".to_owned(), "Chengdu".to_owned()],
+            },
+        },
+        QuestionField {
+            id: "pickup".to_owned(),
+            label: "Airport pickup".to_owned(),
+            kind: QuestionFieldKind::Boolean {
+                yes_label: None,
+                no_label: None,
+            },
+        },
+    ];
+    fixture
+        .state
+        .questions
+        .get_mut(&fixture.question)
+        .unwrap()
+        .input = QuestionInput {
+        text: "Plan the trip".to_owned(),
+        options: None,
+        multi: None,
+        fields: Some(fields.clone()),
+        detail: Some("This weekend".to_owned()),
+    };
+    let ready = ready_waiting(
+        &fixture.state,
+        &payload,
+        fixture.owner,
+        ContainerKind::Board,
+        Some(fixture.bot),
+        &card_facts_from_state(&fixture.state, &payload.card),
+    )
+    .expect("the owner may answer the form");
+    let PendingCard::Question {
+        multi,
+        fields: carried,
+        detail,
+        ..
+    } = ready.card
+    else {
+        panic!("a Question card");
+    };
+    assert!(!multi);
+    assert_eq!(carried, fields);
+    assert_eq!(detail.as_deref(), Some("This weekend"));
+
+    fixture
+        .state
+        .questions
+        .get_mut(&fixture.question)
+        .unwrap()
+        .input = QuestionInput {
+        text: "Which regions?".to_owned(),
+        options: Some(vec!["EU".to_owned(), "US".to_owned()]),
+        multi: Some(true),
+        fields: None,
+        detail: None,
+    };
+    let ready = ready_waiting(
+        &fixture.state,
+        &payload,
+        fixture.owner,
+        ContainerKind::Board,
+        Some(fixture.bot),
+        &card_facts_from_state(&fixture.state, &payload.card),
+    )
+    .expect("the owner may answer the multiple-choice question");
+    let PendingCard::Question {
+        multi,
+        fields: carried,
+        options,
+        ..
+    } = ready.card
+    else {
+        panic!("a Question card");
+    };
+    assert!(multi);
+    assert!(carried.is_empty());
+    assert_eq!(options, vec!["EU".to_owned(), "US".to_owned()]);
 }
 
 #[test]
@@ -1368,6 +1737,8 @@ fn a_chat_card_reaches_only_its_acting_user() {
             input: neha::record::QuestionInput {
                 text: "Approve?".to_owned(),
                 options: None,
+                multi: None,
+                fields: None,
                 detail: None,
             },
             decision: None,
