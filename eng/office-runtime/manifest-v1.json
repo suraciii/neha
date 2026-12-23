@@ -102,6 +102,10 @@
     {
       "name": "matplotlib",
       "version": "3.11.2"
+    },
+    {
+      "name": "pandas",
+      "version": "2.3.3"
     }
   ]
 }

@@ -1,5 +1,6 @@
 //! File, Run image, Bot file and message, and Page content HTTP endpoints.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use axum::Json;
@@ -17,6 +18,7 @@ use neha::error::ErrorCode;
 use neha::id::Id;
 use neha::record::Author;
 use neha::seq::Seq;
+use neha_computer::{PreviewError, convert_document_preview};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -81,6 +83,11 @@ pub(super) struct UploadQuery {
 #[derive(Deserialize)]
 pub(super) struct DownloadQuery {
     inline: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct PreviewQuery {
+    meta: Option<String>,
 }
 
 /// Turns one request body into the byte stream a File upload consumes.
@@ -229,6 +236,137 @@ pub(super) async fn file_download(
         inline_media_type,
     )
     .await
+}
+
+/// Serves one Office File as a PDF for the browser's isolated reader.
+///
+/// The File read authorization is exactly [`file_download`]'s. `?meta=1`
+/// answers the substituted font list as JSON after the same conversion; the
+/// ordinary response is the converted PDF. The conversion is the bounded
+/// document engine, so a Space without a managed engine or `soffice` answers
+/// unavailable and the reader keeps its download fallback.
+pub(super) async fn file_preview(
+    State(server): State<Arc<SpaceServer>>,
+    Authed { account, .. }: Authed,
+    PathParams(id): PathParams<String>,
+    query: Query<PreviewQuery>,
+) -> Result<Response, ApiError> {
+    let id = id
+        .parse()
+        .map_err(|_| ApiError::not_found("no such File"))?;
+    let file = server
+        .store
+        .reader()
+        .file_by_id(id)
+        .await
+        .map_err(|_| ApiError::internal("the File could not be read"))?
+        .ok_or_else(|| ApiError::not_found("no such File"))?;
+    {
+        let state = server
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if !state.reads_container(file.chat, account.id) {
+            return Err(ApiError::not_found("no such File"));
+        }
+    };
+    let preview_name = office_preview_name(&file.name, &file.media_type).ok_or_else(|| {
+        ApiError::invalid_argument("only Word, PowerPoint, and Excel documents can be previewed")
+    })?;
+    if file.size > MAX_PREVIEW_BYTES {
+        return Err(ApiError::invalid_argument(
+            "this document is too large to preview; download it instead",
+        ));
+    }
+    let bytes = server
+        .blobs
+        .get(&file.sha256)
+        .await
+        .map_err(|_| ApiError::internal("the File could not be read"))?;
+    let preview = convert_document_preview(&preview_name, bytes)
+        .await
+        .map_err(preview_api_error)?;
+    if query
+        .0
+        .meta
+        .as_deref()
+        .is_some_and(|value| matches!(value, "1" | "true"))
+    {
+        return Ok(Json(serde_json::json!({
+            "missingFonts": preview.missing_fonts,
+        }))
+        .into_response());
+    }
+    let stem = Path::new(&file.name)
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .filter(|value| !value.is_empty())
+        .unwrap_or("document");
+    let disposition = file_disposition(&format!("{stem}.pdf"), "inline");
+    let length = preview.bytes.len();
+    let mut response = Response::new(Body::from(preview.bytes));
+    let headers = response.headers_mut();
+    headers.insert(
+        CONTENT_DISPOSITION,
+        HeaderValue::from_str(&disposition)
+            .map_err(|_| ApiError::internal("the preview name could not be encoded"))?,
+    );
+    headers.insert(CONTENT_LENGTH, HeaderValue::from(length));
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static(FILE_CACHE_CONTROL));
+    add_inline_headers(headers, "application/pdf");
+    Ok(response)
+}
+
+/// The largest File the preview endpoint reads before conversion.
+const MAX_PREVIEW_BYTES: u64 = 50 * 1024 * 1024;
+
+/// Returns the name the engine should see, adding a known extension only when
+/// the File itself has none and its media type names an Office format.
+fn office_preview_name(name: &str, media_type: &str) -> Option<String> {
+    let extension = Path::new(name)
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(str::to_ascii_lowercase);
+    if let Some(extension) = extension
+        && matches!(
+            extension.as_str(),
+            "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx"
+        )
+    {
+        return Some(name.to_owned());
+    }
+    let from_media = match normalized_media_type(media_type).as_str() {
+        "application/msword" => "doc",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => "docx",
+        "application/vnd.ms-excel" => "xls",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => "xlsx",
+        "application/vnd.ms-powerpoint" => "ppt",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation" => "pptx",
+        _ => return None,
+    };
+    let stem = Path::new(name)
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .filter(|value| !value.is_empty())
+        .unwrap_or("document");
+    Some(format!("{stem}.{from_media}"))
+}
+
+fn preview_api_error(error: PreviewError) -> ApiError {
+    match error {
+        PreviewError::Invalid(_) => ApiError::invalid_argument(
+            "this document cannot be previewed; download the file instead",
+        ),
+        PreviewError::OutputTooLarge => ApiError::invalid_argument(
+            "this document is too large to preview; download the file instead",
+        ),
+        PreviewError::Busy
+        | PreviewError::Timeout
+        | PreviewError::Unavailable
+        | PreviewError::Failed => ApiError::unavailable(
+            "document preview is unavailable on this Space; download the file instead",
+        ),
+    }
 }
 
 /// Serves the picture one recorded action made.
@@ -2032,5 +2170,49 @@ mod tests {
         let fragment = page_print_html(b"<p>fragment</p>");
         assert!(fragment.starts_with(b"<p>fragment</p>"));
         assert!(fragment.ends_with(b"</script>\n"));
+    }
+
+    #[test]
+    fn office_preview_names_only_supported_documents() {
+        assert_eq!(
+            office_preview_name("report.docx", "application/octet-stream").as_deref(),
+            Some("report.docx")
+        );
+        assert_eq!(
+            office_preview_name("report", "application/msword").as_deref(),
+            Some("report.doc")
+        );
+        assert_eq!(
+            office_preview_name(
+                "budget.bin",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            )
+            .as_deref(),
+            Some("budget.xlsx")
+        );
+        assert_eq!(office_preview_name("report.pdf", "application/pdf"), None);
+        assert_eq!(
+            office_preview_name("report.odt", "application/octet-stream"),
+            None
+        );
+    }
+
+    #[test]
+    fn preview_errors_stay_calm_and_suggest_the_download_fallback() {
+        assert!(
+            preview_api_error(PreviewError::Invalid("bad".to_owned()))
+                .message()
+                .contains("download the file")
+        );
+        assert!(
+            preview_api_error(PreviewError::Unavailable)
+                .message()
+                .contains("download the file")
+        );
+        assert!(
+            preview_api_error(PreviewError::OutputTooLarge)
+                .message()
+                .contains("too large to preview")
+        );
     }
 }

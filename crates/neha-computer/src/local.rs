@@ -44,6 +44,7 @@ mod toolchain_path;
 #[cfg(windows)]
 mod windows_fs;
 
+pub use document_engine::{DocumentPreview, PreviewError, convert_document_preview};
 pub use office_runtime::office_python;
 pub use process_sessions::{
     Chunk as ProcessChunk, Cursors as ProcessCursors, DEFAULT_WATCH_MAX_SECS,

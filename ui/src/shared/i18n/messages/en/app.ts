@@ -1228,6 +1228,9 @@ const app = {
   "chat.file.previous": "Previous image",
   "chat.file.view": "View image {name}",
   "chat.file.viewPdf": "View PDF {name}",
+  "chat.file.viewDocument": "View document {name}",
+  "chat.file.missingFonts":
+    "Some document fonts are not installed on this device and were substituted: {fonts}. Layout may differ slightly from Microsoft Office.",
   "chat.files.group": "Files",
   "chat.files.revealAll": "View all {count} files",
   "chat.files.collapse": "Collapse",

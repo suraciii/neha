@@ -23,6 +23,7 @@ use crate::client::Credential;
 use crate::computer as computer_runtime;
 
 mod mcp;
+mod prepare_office;
 mod service;
 mod ssh;
 
@@ -134,6 +135,20 @@ pub(super) enum ComputerCommand {
         /// Spaces, pass --space to choose which one gets it.
         #[arg(long)]
         workspace: Option<std::path::PathBuf>,
+    },
+    /// Prepare the managed office Python runtime for `neha computer run`.
+    ///
+    /// Uses the `uv` on your PATH to download the pinned Python and document
+    /// packages into ~/.neha/runtime, verifies them, and writes the receipt
+    /// the daemon checks; an already verified runtime is kept. The document
+    /// engine (LibreOffice and Poppler) is not installed here.
+    PrepareOffice {
+        /// Print the result as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Rebuild the environment even when it is already verified.
+        #[arg(long)]
+        force: bool,
     },
     /// List the Spaces this machine serves.
     Pairings {
@@ -527,6 +542,11 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
         }
         ComputerCommand::Run { space, workspace } => {
             computer_runtime::run(space, workspace).await?;
+        }
+        ComputerCommand::PrepareOffice { json, force } => {
+            tokio::task::spawn_blocking(move || prepare_office::run(json, force))
+                .await
+                .context("the office runtime preparation could not finish")??;
         }
         ComputerCommand::Pairings { json, command } => match command {
             Some(PairingsCommand::Apply {

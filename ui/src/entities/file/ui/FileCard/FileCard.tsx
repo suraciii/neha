@@ -7,7 +7,7 @@ import { documentTypeLabel } from "@/shared/lib/chat";
 import { isContextMenuKey, shouldYieldToNativeContextMenu } from "@/shared/lib/interaction";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
-import { isPdfFile, isSafeRasterImage } from "../../model/fileMedia";
+import { fileReaderKind, isSafeRasterImage } from "../../model/fileMedia";
 import {
   contextMenuAnchor,
   desktopFiles,
@@ -16,6 +16,7 @@ import {
   fileKeepsNativeMenu,
   fileMenuActions,
   fileMenuAvailable,
+  previewLabelKey,
   targetKeepsNativeImageMenu,
 } from "../../model/fileMenu";
 import FileLightbox from "../FileLightbox";
@@ -59,10 +60,11 @@ interface FileCardProps {
 }
 
 // A File a Message carries, or a row in a surface's File list. Safe raster
-// images preview through the original lightbox, a PDF opens the isolated
-// reader, and the same actions are reachable from the row's menu. A browser
-// keeps its own download link and its native menu on an image, while the
-// desktop shell offers open and save instead of handing out links.
+// images preview through the original lightbox, a PDF or an Office document
+// opens the isolated reader, and the same actions are reachable from the row's
+// menu. A browser keeps its own download link and its native menu on an
+// image, while the desktop shell offers open and save instead of handing out
+// links.
 export default function FileCard(props: FileCardProps) {
   const name = () => props.file?.name ?? props.placeholderName ?? props.id;
   const visibleName = () =>
@@ -103,7 +105,18 @@ export default function FileCard(props: FileCardProps) {
     props.preview !== false &&
     failedPreviewId() !== props.id &&
     isSafeRasterImage(props.file?.media_type);
-  const canReadPdf = () => props.preview !== false && isPdfFile(props.file?.media_type);
+  // Which reader opens for this File, when a message image has not already
+  // failed to paint inline: the PDF reader for a PDF, the converted-document
+  // reader for an Office document, none for anything else.
+  const readerKind = () =>
+    props.preview === false ? null : fileReaderKind(props.file?.media_type, name());
+  const canRead = () => readerKind() !== null;
+  // The control's accessible name names the reader it opens. Only a readable
+  // File draws the control, so the fallback kind never reaches the reader.
+  const readerLabel = () => {
+    const kind = readerKind();
+    return t(previewLabelKey(kind ?? "pdf"), { name: name() });
+  };
 
   function openLightbox(pointer: boolean, trigger?: HTMLElement) {
     setMenuOpen(false);
@@ -116,13 +129,24 @@ export default function FileCard(props: FileCardProps) {
     setLightboxOpen(true);
   }
 
-  function openPdf(pointer: boolean, trigger?: HTMLElement) {
+  function openReader(pointer: boolean, trigger?: HTMLElement) {
     setMenuOpen(false);
     const control = trigger ?? previewButton;
     control?.focus();
     setPointerReturn(pointer);
     setPdfOpen(true);
   }
+
+  // The one reader dialog the row, the card, and the menu open; an Office
+  // document asks it for the Space's converted PDF.
+  const readerPreview = () => (
+    <PdfPreview
+      id={props.id}
+      name={name()}
+      document={readerKind() === "document"}
+      onClose={() => setPdfOpen(false)}
+    />
+  );
 
   // The shell opens the File, or reveals an executable kind in the file
   // manager instead of running it, saying so in one quiet line. A failure
@@ -172,14 +196,15 @@ export default function FileCard(props: FileCardProps) {
   // the browser's download uses the same route the link names.
   const menuActions = (): FileMenuAction[] => {
     const desktop = desktopFiles();
+    const reader = readerKind();
     return fileMenuActions({
       name: name(),
       desktop,
       busy: busy(),
       preview: canPreview()
         ? { kind: "image", onSelect: () => openLightbox(false, menuAnchor()) }
-        : canReadPdf()
-          ? { kind: "pdf", onSelect: () => openPdf(false, menuAnchor()) }
+        : reader !== null
+          ? { kind: reader, onSelect: () => openReader(false, menuAnchor()) }
           : null,
       open: desktop ? () => void openFile() : null,
       save: desktop ? () => void saveFileAs() : null,
@@ -296,7 +321,7 @@ export default function FileCard(props: FileCardProps) {
     // biome-ignore lint/a11y/noStaticElementInteractions: the row's own buttons hold focus and keyboard access; the container only catches the right-click and menu key as an accelerator.
     <div class="file-card-doc" onContextMenu={cardContextMenu} onKeyDown={cardKeyDown}>
       <Show
-        when={canReadPdf()}
+        when={canRead()}
         fallback={
           <div class="file-card-doc__main">
             <span class="file-card-doc__icon">
@@ -315,14 +340,14 @@ export default function FileCard(props: FileCardProps) {
           class="file-card-doc__main file-card-doc__open"
           type="button"
           ref={previewButton}
-          aria-label={t("chat.file.viewPdf", { name: name() })}
+          aria-label={readerLabel()}
           aria-keyshortcuts={menuAvailable() ? "ContextMenu Shift+F10" : undefined}
           data-pointer-return={pointerReturn() || undefined}
           onBlur={() => {
             if (!pdfOpen()) setPointerReturn(false);
           }}
           onKeyDown={() => setPointerReturn(false)}
-          onClick={(event) => openPdf(event.detail > 0, event.currentTarget)}
+          onClick={(event) => openReader(event.detail > 0, event.currentTarget)}
         >
           <span class="file-card-doc__icon">
             <Icon name="file" size="sm" />
@@ -340,9 +365,7 @@ export default function FileCard(props: FileCardProps) {
         {openSaveActions()}
       </Show>
       {actionNote()}
-      <Show when={pdfOpen()}>
-        <PdfPreview id={props.id} name={name()} onClose={() => setPdfOpen(false)} />
-      </Show>
+      <Show when={pdfOpen()}>{readerPreview()}</Show>
     </div>
   );
 
@@ -358,8 +381,9 @@ export default function FileCard(props: FileCardProps) {
   );
 
   // The Library row: an image keeps its thumbnail, a PDF leads with the name,
-  // and non-previewable files open or download from the row itself. The
-  // download or open/save controls stay their own buttons at the end.
+  // an Office document does the same, and other files open or download from
+  // the row itself. The download or open/save controls stay their own buttons
+  // at the end.
   const rowView = () => (
     // biome-ignore lint/a11y/noStaticElementInteractions: the row's own buttons hold focus and keyboard access; the container only catches the right-click and menu key as an accelerator.
     <div class="file-card-row" onContextMenu={cardContextMenu} onKeyDown={cardKeyDown}>
@@ -367,7 +391,7 @@ export default function FileCard(props: FileCardProps) {
         when={canPreview()}
         fallback={
           <Show
-            when={canReadPdf()}
+            when={canRead()}
             fallback={
               <button
                 class="file-card-row__open file-card-row__open--file"
@@ -396,7 +420,7 @@ export default function FileCard(props: FileCardProps) {
               class="file-card-row__open"
               type="button"
               ref={previewButton}
-              aria-label={t("chat.file.viewPdf", { name: name() })}
+              aria-label={readerLabel()}
               aria-keyshortcuts={menuAvailable() ? "ContextMenu Shift+F10" : undefined}
               data-pointer-return={pointerReturn() || undefined}
               onBlur={() => {
@@ -405,7 +429,7 @@ export default function FileCard(props: FileCardProps) {
               onKeyDown={() => setPointerReturn(false)}
               onClick={(event) => {
                 setMenuOpen(false);
-                openPdf(event.detail > 0, event.currentTarget);
+                openReader(event.detail > 0, event.currentTarget);
               }}
             >
               <span class="file-card-row__icon">
@@ -472,9 +496,7 @@ export default function FileCard(props: FileCardProps) {
       <Show when={lightboxOpen()}>
         <FileLightbox id={props.id} name={name()} onClose={() => setLightboxOpen(false)} />
       </Show>
-      <Show when={pdfOpen()}>
-        <PdfPreview id={props.id} name={name()} onClose={() => setPdfOpen(false)} />
-      </Show>
+      <Show when={pdfOpen()}>{readerPreview()}</Show>
     </div>
   );
 
@@ -490,7 +512,7 @@ export default function FileCard(props: FileCardProps) {
                 when={canPreview()}
                 fallback={
                   <Show
-                    when={canReadPdf()}
+                    when={canRead()}
                     fallback={
                       <Show
                         when={desktopFiles()}
@@ -558,14 +580,14 @@ export default function FileCard(props: FileCardProps) {
                         class="file-card__open"
                         type="button"
                         ref={previewButton}
-                        aria-label={t("chat.file.viewPdf", { name: name() })}
+                        aria-label={readerLabel()}
                         aria-keyshortcuts={menuAvailable() ? "ContextMenu Shift+F10" : undefined}
                         data-pointer-return={pointerReturn() || undefined}
                         onBlur={() => {
                           if (!pdfOpen()) setPointerReturn(false);
                         }}
                         onKeyDown={() => setPointerReturn(false)}
-                        onClick={(event) => openPdf(event.detail > 0, event.currentTarget)}
+                        onClick={(event) => openReader(event.detail > 0, event.currentTarget)}
                       >
                         <span class="file-card__icon">
                           <Icon name="file" size="sm" />
@@ -584,9 +606,7 @@ export default function FileCard(props: FileCardProps) {
                         {openSaveActions()}
                       </Show>
                       {actionNote()}
-                      <Show when={pdfOpen()}>
-                        <PdfPreview id={props.id} name={name()} onClose={() => setPdfOpen(false)} />
-                      </Show>
+                      <Show when={pdfOpen()}>{readerPreview()}</Show>
                     </div>
                   </Show>
                 }

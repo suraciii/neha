@@ -1799,6 +1799,7 @@ impl SpaceServer {
                 post(file_upload).layer(DefaultBodyLimit::max(MAX_FILE_BYTES as usize)),
             )
             .route("/api/files/{id}", get(file_download))
+            .route("/api/files/{id}/preview", get(file_preview))
             .route(
                 "/api/bot-template/files",
                 post(upload_bot_template).layer(DefaultBodyLimit::max(MAX_BOT_TEMPLATE_BYTES)),

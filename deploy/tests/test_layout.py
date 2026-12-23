@@ -411,6 +411,8 @@ class DeploymentLayoutTests(unittest.TestCase):
         self.assertIn("COPY deploy/office-requirements.txt /tmp/office-requirements.txt", worker_stage)
         self.assertIn("--require-hashes -r /tmp/office-requirements.txt", worker_stage)
         self.assertNotIn('"python-pptx==1.0.2"', worker_stage)
+        self.assertIn("python3-pandas", worker_stage)
+        self.assertIn("openpyxl, pandas, pypdf", worker_stage)
         for package in ("lxml", "pillow", "python-pptx", "typing-extensions", "xlsxwriter"):
             self.assertRegex(requirements, rf"(?m)^{package}==\S+ \\")
         self.assertIn("--only-binary :all:", requirements)

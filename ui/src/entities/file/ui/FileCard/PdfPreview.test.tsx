@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
-import { createSignal, flush } from "solid-js";
+import { createSignal, flush, Show } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "@/shared/i18n";
 import { forgetShortcutLayers } from "@/shared/lib/interaction";
@@ -20,6 +20,22 @@ function desktopShell(answers: { open?: unknown; save?: unknown } = {}) {
   Object.defineProperty(window, "nehaDesktop", { configurable: true, value: shell });
   return shell;
 }
+
+// The Space's answers to the meta request, served in call order: each entry
+// is a response, or a thrown error for a network fault.
+function metaAnswers(...answers: Array<Response | Error>) {
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+    const next = answers.shift();
+    if (next === undefined) throw new Error("the test expected no further meta request");
+    if (next instanceof Error) throw next;
+    return next;
+  });
+}
+
+const metaCall = {
+  credentials: "same-origin",
+  headers: { accept: "application/json" },
+};
 
 beforeEach(() => setLocale("en-US"));
 
@@ -173,5 +189,152 @@ describe("PdfPreview", () => {
     releaseNext?.({ ok: true });
     await waitFor(() => expect(next().disabled).toBe(false));
     expect(screen.getByRole("dialog").querySelector('[role="status"]')).toBeNull();
+  });
+
+  it("never asks the Space about a PDF", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch");
+    render(() => <PdfPreview id="f1" name="report.pdf" onClose={() => {}} />);
+    const dialog = await screen.findByRole("dialog");
+    expect(element<HTMLIFrameElement>(dialog, ".pdf-preview__frame").getAttribute("src")).toBe(
+      "/api/files/f1?inline=1",
+    );
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("PdfPreview of an Office document", () => {
+  const MISSING =
+    "Some document fonts are not installed on this device and were substituted: SimSun, KaiTi. Layout may differ slightly from Microsoft Office.";
+
+  it("asks the Space first, then mounts the converted frame, and stays quiet when no font is missing", async () => {
+    const fetch = metaAnswers(Response.json({ missingFonts: [] }));
+    render(() => <PdfPreview id="f1" name="report.docx" document onClose={() => {}} />);
+    const dialog = await screen.findByRole("dialog");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledWith("/api/files/f1/preview?meta=1", metaCall);
+    // The frame waits for the answer rather than painting a blank stage.
+    expect(dialog.querySelector("iframe")).toBeNull();
+
+    const frame = await waitFor(() => element<HTMLIFrameElement>(dialog, ".pdf-preview__frame"));
+    expect(frame.getAttribute("src")).toBe("/api/files/f1/preview");
+    expect(frame.getAttribute("title")).toBe("report.docx");
+    expect(dialog.querySelector(".pdf-preview__fonts")).toBeNull();
+    // The download fallback still hands out the File itself, not the conversion.
+    expect(element<HTMLAnchorElement>(dialog, ".pdf-preview__download").getAttribute("href")).toBe(
+      "/api/files/f1",
+    );
+  });
+
+  it("names the substituted fonts in one quiet line above the document", async () => {
+    metaAnswers(Response.json({ missingFonts: ["SimSun", "KaiTi"] }));
+    render(() => <PdfPreview id="f1" name="report.docx" document onClose={() => {}} />);
+    const dialog = await screen.findByRole("dialog");
+    const fonts = await waitFor(() => element<HTMLElement>(dialog, ".pdf-preview__fonts"));
+    expect(fonts.getAttribute("role")).toBe("status");
+    expect(fonts.textContent).toBe(MISSING);
+    expect(fonts.nextElementSibling).toBe(element<HTMLIFrameElement>(dialog, "iframe"));
+  });
+
+  it("keeps the frame unmounted and offers the fallback when the Space refuses the conversion, then asks again on retry", async () => {
+    const fetch = metaAnswers(
+      new Response("the engine is unavailable", { status: 503 }),
+      Response.json({ missingFonts: [] }),
+    );
+    render(() => <PdfPreview id="f1" name="report.docx" document onClose={() => {}} />);
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(dialog.textContent).toContain("This preview cannot be shown"));
+    expect(dialog.querySelector("iframe")).toBeNull();
+    expect(element<HTMLAnchorElement>(dialog, ".pdf-preview__download").getAttribute("href")).toBe(
+      "/api/files/f1",
+    );
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(element<HTMLIFrameElement>(dialog, ".pdf-preview__frame").getAttribute("src")).toBe(
+        "/api/files/f1/preview",
+      ),
+    );
+    expect(dialog.querySelector(".pdf-preview__failed")).toBeNull();
+  });
+
+  it("treats a network fault on the meta request as a failed preview", async () => {
+    metaAnswers(new TypeError("Failed to fetch"));
+    render(() => <PdfPreview id="f1" name="report.docx" document onClose={() => {}} />);
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(dialog.textContent).toContain("This preview cannot be shown"));
+    expect(dialog.querySelector("iframe")).toBeNull();
+  });
+
+  it("ignores the Space's answer after the preview closed", async () => {
+    let release: ((response: Response) => void) | undefined;
+    vi.spyOn(globalThis, "fetch").mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const [open, setOpen] = createSignal(true);
+    render(() => (
+      <Show when={open()}>
+        <PdfPreview id="f1" name="report.docx" document onClose={() => {}} />
+      </Show>
+    ));
+    await screen.findByRole("dialog");
+
+    flush(() => setOpen(false));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    release?.(Response.json({ missingFonts: ["SimSun"] }));
+    await flush();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it.each([
+    ["a refused conversion", new Response("unavailable", { status: 503 })],
+    ["a font list", Response.json({ missingFonts: ["SimSun"] })],
+  ])("ignores a late meta answer from the previous document: %s", async (_case, late) => {
+    let releaseOld: ((response: Response) => void) | undefined;
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            releaseOld = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(Response.json({ missingFonts: [] }));
+    const [id, setId] = createSignal("f1");
+    render(() => (
+      <PdfPreview
+        id={id()}
+        name={id() === "f1" ? "first.docx" : "next.docx"}
+        document
+        onClose={() => {}}
+      />
+    ));
+    const dialog = await screen.findByRole("dialog");
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    flush(() => setId("f2"));
+    await waitFor(() =>
+      expect(element<HTMLIFrameElement>(dialog, ".pdf-preview__frame").getAttribute("src")).toBe(
+        "/api/files/f2/preview",
+      ),
+    );
+
+    releaseOld?.(late);
+    await flush();
+    expect(
+      dialog.querySelector(".pdf-preview__failed"),
+      "the old refusal is not the next document's",
+    ).toBeNull();
+    expect(
+      dialog.querySelector(".pdf-preview__fonts"),
+      "the old font list is not the next document's",
+    ).toBeNull();
+    expect(element<HTMLIFrameElement>(dialog, ".pdf-preview__frame").getAttribute("src")).toBe(
+      "/api/files/f2/preview",
+    );
   });
 });

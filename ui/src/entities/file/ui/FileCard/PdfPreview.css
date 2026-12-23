@@ -1,21 +1,46 @@
 @layer pages {
-  /* The PDF reader keeps the dialog's shell and lets the document fill the
-     stage, with the download and desktop actions in a stable footer. */
+  /* The document reader keeps the dialog's shell and lets the document fill
+     the stage under at most one quiet note, with the download and desktop
+     actions in a stable footer. */
 
   .pdf-preview__body {
     display: flex;
     flex: 1;
+    flex-direction: column;
     min-height: 0;
     background: var(--ground);
   }
 
   .pdf-preview__frame {
     display: block;
+    flex: 1;
     width: 100%;
-    height: 100%;
     min-height: 0;
     border: 0;
     background: var(--raised);
+  }
+
+  /* The substituted-font note sits between the title and the document: one
+     quiet line, set apart by the same hairline the footer uses. */
+  .pdf-preview__fonts {
+    flex: none;
+    margin: 0;
+    padding: var(--sp-2) var(--sp-5);
+    border-bottom: 1px solid var(--line);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+
+  /* Until the Space answers the Office conversion, the dialog says it is
+     working instead of showing an empty stage. */
+  .pdf-preview__loading {
+    flex: none;
+    margin: 0;
+    padding: var(--sp-5);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    text-align: center;
   }
 
   .pdf-preview__failed {

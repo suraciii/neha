@@ -13,18 +13,22 @@ Font License, Version 1.1. The full license text is in `OFL.txt`.
   (`@ibm/plex-sans-sc@1.1.0`, https://github.com/IBM/plex),
   Copyright © 2017 IBM Corp. with Reserved Font Name "Plex".
   Per SIL Open Font License 1.1 Conditions 2–4, this modified subset does not
-  use the Reserved Font Name "Plex" in its font names or filenames; its family
-  name is **Neha Sans SC** (`NehaSansSC-{Regular,Medium,SemiBold}-{core,common,ext}.woff2`).
+  use the Reserved Font Name "Plex" in its family, full, PostScript, or unique
+  identifier names, nor in its filenames; its family name is **Neha Sans SC**
+  (`NehaSansSC-{Regular,Medium,SemiBold}-{core,common,ext}.woff2`). The license
+  fields retain the upstream copyright and license notices.
   Built from `fonts/complete/woff2/hinted/IBMPlexSansSC-{Regular,Medium,SemiBold}.woff2`
   (TrueType `glyf` outlines with font-level hinting tables).
   Each of the three interface weights (`400` Regular, `500` Medium, `600`
   SemiBold) is subsetted with `fontTools.subset` (`--layout-features=*
   --hinting --flavor=woff2`) into three non-overlapping `unicode-range` tiers
   declared in `ui/src/shared/styles/fonts.css`:
-  - `core` (976 code points): every non-ASCII CJK character in the Chinese UI
-    catalog, generated date/vendor labels, and CJK fullwidth punctuation not
-    already owned by `Inter-latin.woff2`. Precached by the service worker.
-  - `common` (2,911 code points): remaining GB2312 Level-1 Simplified Chinese
+  - `core` (977 code points): every non-ASCII CJK character in the Chinese UI
+    catalog, generated date/vendor labels, document-preview font notices, and
+    CJK fullwidth punctuation not already owned by `Inter-latin.woff2`.
+    Precached by the service worker. `差` (U+5DEE) joined `core` for the Office
+    preview's substituted-font notice.
+  - `common` (2,910 code points): remaining GB2312 Level-1 Simplified Chinese
     characters (3,887 combined with `core`). Loaded on demand.
   - `ext` (2,999 code points): GB2312 Level-2 Simplified Chinese characters
     (6,886 combined across all three tiers). Loaded on demand.

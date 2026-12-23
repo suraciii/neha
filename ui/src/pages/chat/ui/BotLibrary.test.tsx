@@ -583,6 +583,12 @@ describe("the Bot Library's row menus", () => {
   }
 
   const pdfFile = () => fileOf({ id: "lf1", name: "report.pdf", media_type: "application/pdf" });
+  const sheetFile = () =>
+    fileOf({
+      id: "lf2",
+      name: "budget.xlsx",
+      media_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    });
 
   it("offers preview, download, locate, and pin on a browser File row", async () => {
     const pdf = pdfFile();
@@ -651,6 +657,39 @@ describe("the Bot Library's row menus", () => {
         pinned: true,
       }),
     );
+  });
+
+  it("previews an Office document row through the document reader and names its substituted fonts", async () => {
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(Response.json({ missingFonts: ["SimSun"] }));
+    const { view } = renderLibrary(bot, libraryCommands([sheetFile()], []));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-library-file="lf2"]')).toBeTruthy(),
+    );
+    const row = view.container.querySelector<HTMLElement>('[data-library-file="lf2"]');
+    const preview = view.container.querySelector<HTMLButtonElement>(
+      '[data-library-preview="file:lf2"]',
+    );
+    expect(preview?.getAttribute("aria-label")).toBe("View document budget.xlsx");
+
+    await openRowMenu(row!);
+    expect(menuActions()).toEqual(["preview", "download", "pin"]);
+    expect(menuItem("preview").getAttribute("aria-label")).toBe("View document budget.xlsx");
+    flush(() => document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true })));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+
+    fireEvent.click(preview!, { detail: 1 });
+    const dialog = await waitFor(() => screen.getByRole("dialog"));
+    expect(fetch).toHaveBeenCalledWith("/api/files/lf2/preview?meta=1", expect.anything());
+    await waitFor(() =>
+      expect(dialog.querySelector("iframe")?.getAttribute("src")).toBe("/api/files/lf2/preview"),
+    );
+    expect(dialog.querySelector(".pdf-preview__fonts")?.textContent).toBe(
+      "Some document fonts are not installed on this device and were substituted: SimSun. Layout may differ slightly from Microsoft Office.",
+    );
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Close preview" })));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("previews an image row, keeps native menu on the thumbnail, and offers the File menu on the row text", async () => {

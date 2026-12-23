@@ -125,6 +125,7 @@ RUN apt-get update \
         python3-docx \
         python3-matplotlib \
         python3-openpyxl \
+        python3-pandas \
         python3-pypdf \
         python3-pil \
         python3-reportlab \
@@ -229,7 +230,7 @@ RUN uv pip install --system --break-system-packages --no-cache \
         -e 's/^#font.sans-serif:.*/font.sans-serif: WenQuanYi Zen Hei, DejaVu Sans/' \
         -e 's/^#axes.unicode_minus:.*/axes.unicode_minus: False/' /etc/matplotlibrc \
     && sed -i 's#<cachedir prefix="xdg">fontconfig</cachedir>#<cachedir>/tmp/fontconfig</cachedir>#' /etc/fonts/fonts.conf \
-    && MPLBACKEND=Agg MPLCONFIGDIR=/tmp/matplotlib python3 -c 'import docx, matplotlib, openpyxl, pypdf, pptx, reportlab' \
+    && MPLBACKEND=Agg MPLCONFIGDIR=/tmp/matplotlib python3 -c 'import docx, matplotlib, openpyxl, pandas, pypdf, pptx, reportlab' \
     && MPLBACKEND=Agg MPLCONFIGDIR=/tmp/matplotlib python3 -c 'import warnings, matplotlib; warnings.filterwarnings("error", message=".*findfont.*"); matplotlib.use("Agg"); assert matplotlib.rcParams["font.sans-serif"][0] == "WenQuanYi Zen Hei"; assert matplotlib.rcParams["axes.unicode_minus"] is False; from matplotlib import font_manager, pyplot; assert font_manager.findfont(font_manager.FontProperties(family="WenQuanYi Zen Hei"), fallback_to_default=False).endswith("wqy-zenhei.ttc"); fig, ax = pyplot.subplots(figsize=(4, 2)); ax.bar(["一班", "二班"], [85, 92]); ax.set_title("中文成绩图表"); fig.savefig("/tmp/w209-matplotlib-smoke.png")' \
     && test -s /tmp/w209-matplotlib-smoke.png \
     && python3 -c 'from reportlab.pdfbase import pdfmetrics; from reportlab.pdfbase.ttfonts import TTFont; from reportlab.pdfgen import canvas; pdfmetrics.registerFont(TTFont("WenQuanYiZenHei", "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc", subfontIndex=0)); c = canvas.Canvas("/tmp/w209-reportlab-smoke.pdf"); c.setFont("WenQuanYiZenHei", 18); c.drawString(72, 720, "中文 PDF 烟测 成绩统计"); c.save()' \

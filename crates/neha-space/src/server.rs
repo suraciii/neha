@@ -78,7 +78,7 @@ pub use directory::{
 use files::{
     bot_board_read, bot_file_download, bot_file_upload, bot_library, bot_message, bot_page_create,
     bot_page_download, bot_page_save, bot_task_get, bot_task_list, bot_thread_read, file_download,
-    file_upload, page_content, page_download, page_print, run_action_image,
+    file_preview, file_upload, page_content, page_download, page_print, run_action_image,
 };
 #[doc(hidden)]
 pub use guard::add_space_security_headers;
