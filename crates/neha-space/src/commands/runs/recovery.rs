@@ -500,6 +500,8 @@ async fn resume_run_inner(
         super::execution::offer_subagent_tools(&mut offered, run.subagent, run.origin);
         // A resumed step can name a granted Computer or transfer_file; the
         // first turn offered those, and the replay must offer the same set.
+        // This also puts the `computer` argument on the catalog's `document`
+        // group, so the loaded document schemas restored below carry it.
         super::execution::offer_multi_computer_tools(&mut offered, state, run.id, run.bot);
         ensure_resumed_computer_mcp_tools(
             store,
@@ -600,6 +602,9 @@ async fn resume_run_inner(
     )
     .await;
     super::execution::offer_subagent_tools(&mut recovered_offered, run.subagent, run.origin);
+    // The recovered Run keeps the multi-Computer offer its first turn had, so
+    // the document schemas `restore_loaded_tools` rebuilds below take the
+    // `computer` argument exactly as they did when the Run loaded them.
     super::execution::offer_multi_computer_tools(&mut recovered_offered, state, run.id, run.bot);
     ensure_resumed_computer_mcp_tools(
         store,

@@ -28,11 +28,11 @@ ws.print_title_rows = "1:1"
 
 - Store numeric values as numbers with formats (`#,##0`, `0.0%`, `yyyy-mm-dd`), never as formatted strings.
 - Write formulas starting with `=`, e.g. `ws["D2"] = "=SUM(B2:C2)"` and `ws["F2"] = '=IF(E2>=60,"及格","不及格")'`.
-- `openpyxl` saves formulas **without cached results**. If the User needs cached values visible in viewers that do not recalculate, run `soffice` once with an isolated profile (`--convert-to xlsx --outdir <tmp>`) when `soffice` is present; otherwise keep the formulas and note that Excel recalculates them on open.
-- Never overwrite an existing workbook with `pandas.DataFrame.to_excel()` — it silently drops all other sheets, formulas, and formatting. Edit existing workbooks with `openpyxl.load_workbook(path)` and save to a new path unless asked to overwrite. Legacy `.xls` files must be converted to `.xlsx` with `soffice` first.
+- `openpyxl` saves formulas **without cached results**. When cached values must appear in viewers that do not recalculate, run `document_recalculate` (see `SKILL.md` §3); if it reports `unavailable`, keep the formulas and note that Excel recalculates them on open.
+- Never overwrite an existing workbook with `pandas.DataFrame.to_excel()` — it silently drops all other sheets, formulas, and formatting. Edit existing workbooks with `openpyxl.load_workbook(path)` and save to a new path unless asked to overwrite. Convert legacy `.xls` or `.ods` files to `.xlsx` with `document_convert` first (see `SKILL.md` §3).
 
 ## Chinese fonts and validation
 
 Set `Font(name="Microsoft YaHei", size=11)` (or `PingFang SC` / `WenQuanYi Zen Hei`) on headers and body cells, ideally via a `NamedStyle`.
 
-Reopen with `load_workbook(saved, data_only=False)` and assert sheet names, dimensions, headers, expected formula strings, intended fonts, no leftover placeholders, and no `#REF!`, `#NAME?`, `#VALUE!`, or `#DIV/0!`. Use `data_only=True` only after recalculation, because uncached formula results read back as `None`.
+Reopen with `load_workbook(saved, data_only=False)` and assert sheet names, dimensions, headers, expected formula strings, intended fonts, no leftover placeholders, and no `#REF!`, `#NAME?`, `#VALUE!`, or `#DIV/0!`. Use `data_only=True` only after `document_recalculate`, because uncached formula results read back as `None`.

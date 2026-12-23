@@ -41,6 +41,6 @@ Call `set_font` on titles, body runs, table cells, and chart labels.
 
 ## Edit and validate
 
-- Edit an existing `.pptx` with `Presentation(path)` and save to a new path unless asked to replace the original (convert legacy `.ppt` via `soffice` first). Locate shapes by text and update existing runs in place to keep masters, layouts, images, and speaker notes intact.
+- Edit an existing `.pptx` with `Presentation(path)` and save to a new path unless asked to replace the original. Convert legacy `.ppt` or `.odp` files to `.pptx` with `document_convert` first (see `SKILL.md` §3). Locate shapes by text and update existing runs in place to keep masters, layouts, images, and speaker notes intact.
 - Reopen with `Presentation(saved)` and assert slide count, non-empty title per slide, estimated text-frame fit, intended font names, and zero placeholders (`[TITLE]`, `Lorem ipsum`, empty slides).
-- When `soffice`, `pdftoppm`, and a vision-capable Model are all available, render 1–2 dense slides once using the isolated-profile command in `SKILL.md` to catch clipping or overlap.
+- For vision-capable Models, call `document_render` on 1–2 dense slides (see `SKILL.md` §3) to catch clipping, overlap, or `missingFonts` substitutions; allow at most one fix round.

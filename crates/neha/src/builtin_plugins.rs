@@ -239,7 +239,7 @@ static PACKAGES: LazyLock<[BuiltinPackage; 12]> = LazyLock::new(|| {
         ),
         package(
             "coding",
-            "1.4.0",
+            "1.4.1",
             "Drive coding agents (dsh, pi, Claude Code, Codex, Antigravity, OpenCode) to read, change, and verify software, and install or configure them on your Computer.",
             "development",
             &[
@@ -367,7 +367,7 @@ static PACKAGES: LazyLock<[BuiltinPackage; 12]> = LazyLock::new(|| {
         ),
         package(
             "office",
-            "1.2.1",
+            "1.2.2",
             "Create, read, edit, convert, recalculate, or visually inspect Word (.docx/.doc), PowerPoint (.pptx/.ppt), Excel (.xlsx/.xls), and PDF files.",
             "productivity",
             &[

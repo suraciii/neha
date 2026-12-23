@@ -40,7 +40,12 @@
   }
 
   .approval__head-text {
+    flex: 1 1 auto;
     min-width: 0;
+  }
+
+  .approval__settings {
+    flex: none;
   }
 
   .approval__head h2 {
@@ -52,6 +57,27 @@
     /* A server names its own tool, and the name can be long: the heading wraps
      it inside the card instead of widening the page. */
     overflow-wrap: anywhere;
+  }
+
+  /* When a security-boundary, high-risk, or group card keeps the
+   system-authored headline, the Bot's own intent phrase stays underneath as a
+   quiet attributed quote so it can never impersonate Neha's prompt. */
+
+  .approval__quote {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--gap-detail);
+    margin: var(--gap-detail) 0 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .approval__quote .icon {
+    flex: none;
+    margin-top: 2px;
+    color: var(--ink-4);
   }
 
   /* The machine the action would run on, and whether it is Local or Hosted:
@@ -81,58 +107,40 @@
     font-size: var(--text-sm);
   }
 
-  /* The Bot's own phrase for the action, tagged so it reads as the Bot's
-   words beside the system's facts rather than another assertion. */
-
-  .approval__intent {
-    display: flex;
-    align-items: baseline;
-    flex-wrap: wrap;
-    gap: var(--sp-1);
-    min-width: 0;
-    margin: var(--sp-3) 0 0;
-    color: var(--ink);
-    font-size: var(--text-md);
-    line-height: 1.45;
-  }
-
-  .approval__intent-label {
-    display: inline-flex;
-    align-items: center;
-    flex: none;
-    min-height: var(--h-badge);
-    padding: 0 var(--sp-2);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--r-pill);
-    background: var(--sunken);
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    font-weight: 500;
-    line-height: 1.35;
-  }
-
-  .approval__intent-text {
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-
-  /* The action's identity: its tool, the summary, and where it runs. */
+  /* The action's quiet 1-line fact row plus foldable raw detail block. */
 
   .approval__action {
-    margin-top: 12px;
+    margin-top: var(--gap-item);
     min-width: 0;
   }
 
-  .approval__tool {
-    margin: 0;
+  .approval__fact-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .approval__fact {
+    min-width: 0;
     color: var(--ink-3);
     font-size: var(--text-sm);
+    line-height: 1.45;
     overflow-wrap: anywhere;
+  }
+
+  .approval__fact-cwd {
+    color: var(--ink-4);
+  }
+
+  .approval__details--collapsed {
+    display: none;
   }
 
   .approval__summary {
-    margin: 5px 0 0;
-    padding: 10px 12px;
+    margin: var(--gap-cluster) 0 0;
+    padding: var(--sp-2) var(--sp-3);
     border-radius: var(--r-md);
     background: var(--sunken);
     color: var(--ink-2);
@@ -143,33 +151,27 @@
     overflow-wrap: anywhere;
   }
 
-  /* A long summary starts folded; the button below opens it. */
+  /* A long summary can be folded explicitly. */
 
   .approval__summary--folded {
     max-height: 9.5em;
     overflow: hidden;
   }
 
-  /* A low-risk card's real command starts folded behind its reveal control. */
-
-  .approval__summary--collapsed {
-    display: none;
-  }
-
   .approval__expand {
-    margin-top: 4px;
+    margin-top: var(--sp-1);
     font-size: var(--text-sm);
   }
 
   .approval__toggle {
-    margin-top: var(--sp-1);
+    flex: none;
     font-size: var(--text-sm);
   }
 
   /* The directory the action lands in, spelled as the Space recorded it. */
 
   .approval__cwd {
-    margin: 6px 0 0;
+    margin: var(--gap-detail) 0 0;
     color: var(--ink-3);
     font-size: var(--text-sm);
     overflow-wrap: anywhere;
@@ -180,8 +182,8 @@
   .approval__cautions {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
-    margin: 11px 0 0;
+    gap: var(--gap-cluster);
+    margin: var(--gap-item) 0 0;
     padding: 0;
     list-style: none;
   }
@@ -190,7 +192,7 @@
     display: inline-flex;
     align-items: center;
     max-width: 100%;
-    padding: 3px 9px;
+    padding: var(--sp-1) var(--sp-2);
     border-radius: var(--r-pill);
     background: var(--attention-soft);
     color: var(--attention);
@@ -198,6 +200,17 @@
     font-weight: 500;
     line-height: 1.35;
     overflow-wrap: anywhere;
+  }
+
+  .approval__caution--danger {
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+
+  .approval__caution--host {
+    background: var(--sunken);
+    color: var(--ink-2);
+    font-family: var(--font-mono);
   }
 
   /* What an Always allow covers. The scope can be a long directory, so it wraps
@@ -299,11 +312,52 @@
     font-variant-numeric: tabular-nums;
   }
 
-  /* A quiet way from the card to the settings that decide how often it asks.
-     It never answers the card, so a waiting Run keeps waiting. */
+  /* A settled approval collapses to one quiet row with on-demand details. */
 
-  .approval__foot {
-    margin-top: 8px;
+  .approval--settled {
+    padding: var(--sp-3) var(--sp-4);
+  }
+
+  .approval__settled-row {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .approval__settled-summary {
+    display: flex;
+    align-items: center;
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+    gap: var(--gap-detail);
+    min-width: 0;
+  }
+
+  .approval--settled .approval__outcome {
+    margin: 0;
+    padding: 0;
+    border-top: 0;
+    flex: none;
+  }
+
+  .approval__settled-sep {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .approval__settled-title {
+    min-width: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+
+  .approval__settled-details {
+    margin-top: var(--gap-cluster);
+    padding-top: var(--gap-cluster);
+    border-top: 1px solid var(--line-soft);
   }
 
   @media (max-width: 900px) {

@@ -15,6 +15,8 @@ use neha::record::{
 use neha_channel::ChannelKind;
 use neha_record::state::ChatStatus;
 
+use super::{one_line, truncate_chars};
+
 /// The supported output languages for external chat channels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ChannelLocale {
@@ -752,15 +754,10 @@ pub(crate) fn scope_text(locale: ChannelLocale, scope: &ApprovalScope) -> String
     }
 }
 
-pub(crate) fn outgoing_draft_text(
-    locale: ChannelLocale,
-    draft: &OutgoingDraft,
-    one_line_fn: impl Fn(&str) -> String,
-    truncate_fn: impl Fn(&str, usize) -> String,
-) -> String {
+pub(crate) fn outgoing_draft_text(locale: ChannelLocale, draft: &OutgoingDraft) -> String {
     let values = &draft.values;
-    let source = one_line_fn(&draft.source);
-    let to = one_line_fn(&values.to);
+    let source = one_line(&draft.source);
+    let to = one_line(&values.to);
     let mut out = match locale {
         ChannelLocale::Zh => format!("外发草稿（{source}）\n收件人：{to}"),
         ChannelLocale::En => format!("Outgoing draft ({source})\nTo: {to}"),
@@ -768,17 +765,17 @@ pub(crate) fn outgoing_draft_text(
     if let Some(subject) = values
         .subject
         .as_deref()
-        .map(&one_line_fn)
+        .map(one_line)
         .filter(|s| !s.is_empty())
     {
-        let subject = truncate_fn(&subject, 200);
+        let subject = truncate_chars(&subject, 200);
         match locale {
             ChannelLocale::Zh => out.push_str(&format!("\n主题：{subject}")),
             ChannelLocale::En => out.push_str(&format!("\nSubject: {subject}")),
         }
     }
     if !values.body.trim().is_empty() {
-        let body = truncate_fn(&one_line_fn(&values.body), 300);
+        let body = truncate_chars(&one_line(&values.body), 300);
         match locale {
             ChannelLocale::Zh => out.push_str(&format!("\n正文：{body}")),
             ChannelLocale::En => out.push_str(&format!("\nBody: {body}")),

@@ -779,6 +779,9 @@ test("installs the verified engine atomically and takes the fast path afterwards
     assert.equal(official.requests.length, 4);
     assert.equal((await fs.lstat(executable)).isSymbolicLink(), false);
   }
+  await fs.rm(path.join(engineRoot, "prebuilds.json"));
+  await reinstall();
+  assert.equal(official.requests.length, POSIX ? 5 : 4);
   await fs.writeFile(
     path.join(engineRoot, RECEIPT_FILE),
     JSON.stringify({
@@ -787,7 +790,7 @@ test("installs the verified engine atomically and takes the fast path afterwards
     }),
   );
   await reinstall();
-  assert.equal(official.requests.length, POSIX ? 5 : 4);
+  assert.equal(official.requests.length, POSIX ? 6 : 5);
   assert.deepEqual(await stagingDirs(runtimeRoot), []);
   // Explicit directory members are accepted beside the regular files.
   const withDirectories = await writeFixture(base, {

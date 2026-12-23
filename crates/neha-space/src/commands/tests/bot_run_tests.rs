@@ -1578,8 +1578,10 @@ mod approval {
         }
     }
 
-    /// A ProcessEvent wake types terminal input on text a program printed;
-    /// every approval mode keeps its human Review card, never a reviewer.
+    /// A tainted or legacy ProcessEvent wake writing to a terminal keeps a
+    /// one-time Review card (auto-reviewable in a solo container, human-only in
+    /// a shared container); a clean owner-watched solo wake follows the
+    /// machine's execution policy and NeverAsk mode.
     #[tokio::test]
     async fn a_process_event_process_write_keeps_its_human_card_in_every_mode() {
         use neha::record::{ApprovalMode, RunOrigin};
@@ -1610,12 +1612,104 @@ mod approval {
             {
                 ApprovalPlan::Wait(card) => {
                     assert_eq!(card.reason, ApprovalReason::Review, "{mode:?}");
-                    assert!(!card.auto_review, "{mode:?}: no reviewer judges a wake");
+                    assert!(
+                        card.auto_review,
+                        "{mode:?}: solo tainted/legacy wake may use Auto review"
+                    );
                     assert!(!card.review_only, "{mode:?}");
                     assert!(card.lasting_scope.is_none(), "{mode:?}: one-time only");
                 }
-                _ => panic!("{mode:?}: a ProcessEvent write always waits for its User"),
+                _ => panic!("{mode:?}: a legacy ProcessEvent write waits for review"),
             }
+        }
+
+        // In a shared container, a ProcessEvent process_write stays human-only
+        // (auto_review = false).
+        let shared = panel_with("local", false, None).await;
+        shared.allow_first_use();
+        shared.move_to_group(shared.bot.owner, Some(Id::new()), false);
+        {
+            let mut state = shared.space.state.write().expect("the Space state");
+            let run = state
+                .runs
+                .get_mut(&shared.run.id)
+                .expect("the run is projected");
+            run.origin = RunOrigin::ProcessEvent;
+            run.external_taint = Some(false);
+            run.origin_attended = true;
+        }
+        match shared
+            .plan_async(
+                neha_loop::tools::PROCESS_WRITE,
+                json!({"session": "bg-1", "input": "make install\n"}),
+            )
+            .await
+        {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.reason, ApprovalReason::Review);
+                assert!(!card.auto_review, "shared container stays human-only");
+                assert!(card.lasting_scope.is_none());
+            }
+            _ => panic!("shared ProcessEvent write must keep human-only Review card"),
+        }
+
+        // A clean owner-watched solo ProcessEvent wake follows the machine's
+        // execution policy: allowed under Allow/AskFirst(first_use_allowed) and
+        // NeverAsk, Rule under AskEvery, and back to Review once externally tainted.
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            let run = state
+                .runs
+                .get_mut(&panel.run.id)
+                .expect("the run is projected");
+            run.external_taint = Some(false);
+            run.origin_attended = true;
+        }
+        set_mode(&panel, ApprovalMode::Standard);
+        assert!(matches!(
+            panel
+                .plan_async(
+                    neha_loop::tools::PROCESS_WRITE,
+                    json!({"session": "bg-1", "input": "y\n"}),
+                )
+                .await,
+            ApprovalPlan::Allow(_)
+        ));
+        panel.set_policy(LocalExecutionPolicy::AskEvery);
+        match panel
+            .plan_async(
+                neha_loop::tools::PROCESS_WRITE,
+                json!({"session": "bg-1", "input": "y\n"}),
+            )
+            .await
+        {
+            ApprovalPlan::Wait(card) => assert_eq!(card.reason, ApprovalReason::Rule),
+            _ => panic!("AskEvery asks on clean ProcessEvent process_write"),
+        }
+        set_mode(&panel, ApprovalMode::NeverAsk);
+        assert!(matches!(
+            panel
+                .plan_async(
+                    neha_loop::tools::PROCESS_WRITE,
+                    json!({"session": "bg-1", "input": "y\n"}),
+                )
+                .await,
+            ApprovalPlan::Allow(_)
+        ));
+        // Reading external content during the clean wake restores the Review gate.
+        record_action(&panel, neha::tool::WEB_FETCH, None);
+        match panel
+            .plan_async(
+                neha_loop::tools::PROCESS_WRITE,
+                json!({"session": "bg-1", "input": "y\n"}),
+            )
+            .await
+        {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.reason, ApprovalReason::Review);
+                assert!(card.auto_review);
+            }
+            _ => panic!("externally tainted ProcessEvent process_write must gate"),
         }
     }
 
@@ -1696,6 +1790,109 @@ mod approval {
             ),
             _ => panic!("expected a first-use card for a signal"),
         }
+
+        // A clean owner-watched ProcessEvent wake on an un-first-used AskFirst
+        // Local Computer falls through to the normal FirstUseLocal card with
+        // lasting LocalComputer scope rather than a non-lasting trap.
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            let run = state
+                .runs
+                .get_mut(&panel.run.id)
+                .expect("the run is projected");
+            run.external_taint = Some(false);
+            run.origin_attended = true;
+        }
+        match panel
+            .plan_async(
+                neha_loop::tools::PROCESS_WRITE,
+                json!({"session": "bg-1", "input": "y\n"}),
+            )
+            .await
+        {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.reason, neha::record::ApprovalReason::FirstUseLocal);
+                assert_eq!(
+                    card.lasting_scope,
+                    Some(neha::record::ApprovalScope::LocalComputer {
+                        computer: panel.computer,
+                    }),
+                    "clean owner-watched AskFirst ProcessEvent offers lasting LocalComputer scope"
+                );
+            }
+            _ => panic!("expected a lasting first-use card"),
+        }
+
+        // A clean OwnerSchedule ProcessEvent wake reaches the scheduled gate
+        // instead of being intercepted with an unconditional Review card.
+        let schedule_work = Id::new();
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.standing_work.insert(
+                schedule_work,
+                neha_record::state::StandingWorkView {
+                    work: schedule_work,
+                    bot: panel.bot.id,
+                    conversation: panel.bot.chat,
+                    creator: panel.bot.owner,
+                    name: "nightly".to_owned(),
+                    trigger: neha::record::StandingTrigger::Schedule(
+                        neha::record::StandingSchedule {
+                            every_seconds: Some(300),
+                            ..neha::record::StandingSchedule::default()
+                        },
+                    ),
+                    prompt: "check build".to_owned(),
+                    prompt_author: Some(panel.bot.owner),
+                    time_zone: "UTC".to_owned(),
+                    paused: false,
+                    done: false,
+                    next_due: None,
+                    failures: 0,
+                    seq: neha::seq::Seq::ZERO,
+                    trigger_generation: 0,
+                    last_failed_run: None,
+                    fingerprint: None,
+                    can_manage: None,
+                    workday_calendar_known: None,
+                },
+            );
+            let run = state
+                .runs
+                .get_mut(&panel.run.id)
+                .expect("the run is projected");
+            run.origin_attended = false;
+            run.origin_standing_work = Some(schedule_work);
+        }
+        panel.set_policy(neha::record::LocalExecutionPolicy::Allow);
+        set_mode(&panel, neha::record::ApprovalMode::Standard);
+        match panel
+            .plan_async(
+                neha_loop::tools::PROCESS_WRITE,
+                json!({"session": "bg-1", "input": "y\n"}),
+            )
+            .await
+        {
+            ApprovalPlan::Wait(card) => assert_eq!(
+                card.reason,
+                neha::record::ApprovalReason::Rule,
+                "clean OwnerSchedule ProcessEvent reaches the scheduled Rule gate under Standard"
+            ),
+            _ => panic!("expected scheduled Rule card under Standard"),
+        }
+        set_mode(&panel, neha::record::ApprovalMode::NeverAsk);
+        assert!(
+            matches!(
+                panel
+                    .plan_async(
+                        neha_loop::tools::PROCESS_WRITE,
+                        json!({"session": "bg-1", "input": "y\n"}),
+                    )
+                    .await,
+                ApprovalPlan::Allow(_)
+            ),
+            "clean OwnerSchedule ProcessEvent runs silently under NeverAsk + Allow"
+        );
     }
 
     /// Records one approval mode for the panel's acting User.
@@ -2439,15 +2636,44 @@ mod approval {
         assert!(card.auto_review);
         assert_eq!(card.lasting_scope, None);
 
-        // process_write during a ProcessEvent wake stays human-only Review (no
-        // auto-review, no FirstUseLocal loop).
+        // process_write during a legacy/tainted solo ProcessEvent wake proceeds
+        // to auto-reviewable Review (no FirstUseLocal loop).
         let card = wait_card(panel.plan(
             neha_loop::tools::PROCESS_WRITE,
             json!({"session": "bg-1", "input": "y\n"}),
         ));
         assert_eq!(card.reason, ApprovalReason::Review);
-        assert!(!card.auto_review);
+        assert!(card.auto_review);
         assert_eq!(card.lasting_scope, None);
+
+        // A clean owner-watched solo ProcessEvent wake on Allow runs shell,
+        // process_start, and process_write directly without Review or FirstUseLocal.
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            let run = state.runs.get_mut(&panel.run.id).expect("the Run");
+            run.external_taint = Some(false);
+            run.origin_attended = true;
+        }
+        assert!(matches!(
+            panel.plan("shell", json!({"command": "cargo test"})),
+            ApprovalPlan::Allow(_)
+        ));
+        assert!(matches!(
+            panel.plan(
+                "process_start",
+                json!({"command": "codex exec 'fix'", "wait_ms": 0}),
+            ),
+            ApprovalPlan::Allow(_)
+        ));
+        assert!(matches!(
+            panel
+                .plan_async(
+                    neha_loop::tools::PROCESS_WRITE,
+                    json!({"session": "bg-1", "input": "y\n"}),
+                )
+                .await,
+            ApprovalPlan::Allow(_)
+        ));
     }
 
     #[tokio::test]

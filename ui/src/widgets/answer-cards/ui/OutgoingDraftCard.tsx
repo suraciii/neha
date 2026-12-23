@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, Show, untrack } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
 import type { BotPicture, OutgoingDraft, OutgoingDraftValues } from "@/shared/api";
@@ -45,6 +46,7 @@ export interface OutgoingDraftCardProps {
   botPicture?: BotPicture | null;
   subagentTitle?: string | null;
   waitingName?: string;
+  headerAction?: JSX.Element;
   onSend?: (values: OutgoingDraftValues) => void;
   onDecline?: () => void;
   onOpenConversation?: () => void;
@@ -185,6 +187,7 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
               )}
             </Show>
           </div>
+          {props.headerAction}
         </header>
       </Show>
 

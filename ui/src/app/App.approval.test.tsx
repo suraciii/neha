@@ -231,7 +231,7 @@ describe("App with approvals", () => {
     const view = await openChat();
     await waitFor(() => expect(view.container.querySelector(".approval")).toBeTruthy());
 
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Manage approval settings" })));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Approval settings" })));
     await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
     expect(element(view, ".settings__pane").getAttribute("aria-label")).toBe("Approvals");
     expect(space.decisions).toEqual([]);
@@ -276,9 +276,7 @@ describe("App with approvals", () => {
       cautions: ["changes_security", "from_a_later_build"],
     } as Approval);
     await waitFor(() => expect(view.container.querySelectorAll(".approval")).toHaveLength(1));
-    expect(lines(view, ".approval__caution")).toEqual([
-      "This changes sign-in or security settings",
-    ]);
+    expect(lines(view, ".approval__caution")).toEqual(["Changes security settings"]);
 
     requested({
       ...firstUse,
@@ -498,7 +496,7 @@ describe("App with approvals", () => {
 
     await waitFor(() => expect(view.container.querySelectorAll(".approval")).toHaveLength(1));
     expect(lines(view, ".approval__summary")).toEqual(["printf hi > a.txt"]);
-    expect(lines(view, ".approval__caution")).toEqual(["This can't be undone"]);
+    expect(lines(view, ".approval__caution")).toEqual([]);
     expect(element(view, ".chat__attention-long").textContent).toBe("Waiting for your approval");
 
     flush(() => setLocale("zh-CN"));
@@ -662,7 +660,7 @@ describe("App with approvals", () => {
       // One card at a time, and the named one is the card on screen.
       await waitFor(() => expect(view.container.querySelectorAll(".approval")).toHaveLength(1));
       const named = element<HTMLElement>(view, '[data-approval="a2"]');
-      expect(named.querySelector(".approval__summary")?.textContent).toBe("Write file: notes.txt");
+      expect(named.querySelector(".approval__summary")?.textContent).toBe("notes.txt");
       // The page brings the named Card into view, not the earlier one.
       await waitFor(() => expect(scrolled).toContain("a2"));
       expect(scrolled).not.toContain("a1");
@@ -761,7 +759,7 @@ describe("App with approvals", () => {
     // The Space bounds a summary at 4 KiB and says how much it left out; the
     // raw arguments are not the card's text, and the directory it lands in is.
     const bounded = "shell: printf 42 in reports/2026\n… 812 bytes omitted";
-    const shown = "Shell command: printf 42 in reports/2026\n… 812 bytes omitted";
+    const shown = "printf 42 in reports/2026\n… 812 bytes omitted";
     space.approvals.push({
       ...firstUse,
       approval: "a1",
@@ -771,7 +769,7 @@ describe("App with approvals", () => {
     });
     const view = await openChat();
 
-    expect(element(view, ".approval__tool").textContent).toBe("Shell command");
+    expect(element(view, ".approval__fact").textContent).toBe("Run command · reports / 2026");
     expect(lines(view, ".approval__summary")).toEqual([shown]);
     expect(element(view, ".approval__cwd").textContent).toBe("Runs in reports/2026");
     // The card never prints a raw argument in place of the Space's summary.
@@ -781,8 +779,7 @@ describe("App with approvals", () => {
   it("shows the recorded directory on a live request, even when the summary is clipped", async () => {
     const view = await openChat();
     const clipped = "shell: printf 42 in /home/ada/work/reports/2026\n… 4096 bytes omitted";
-    const clippedShown =
-      "Shell command: printf 42 in /home/ada/work/reports/2026\n… 4096 bytes omitted";
+    const clippedShown = "printf 42 in /home/ada/work/reports/2026\n… 4096 bytes omitted";
     // The record itself carries the directory, so a live card shows it before
     // any listing arrives and however the summary was bounded.
     record("neha.approval.requested", {
@@ -888,15 +885,13 @@ describe("App with approvals", () => {
     expect(place(view)).toBe("1 of 3");
     move(view, "next");
     expect(place(view)).toBe("2 of 3");
-    expect(lines(view, ".approval__summary")).toEqual(["Shell command: two"]);
+    expect(lines(view, ".approval__summary")).toEqual(["two"]);
 
     // Answering the middle card leaves the reader on the card that followed
     // it, not back at the first one.
     press(view, "Allow once");
     await waitFor(() =>
-      expect(element(view, '[data-approval="a3"] .approval__summary').textContent).toBe(
-        "Write file: three",
-      ),
+      expect(element(view, '[data-approval="a3"] .approval__summary').textContent).toBe("three"),
     );
     expect(place(view)).toBe("2 of 2");
   });

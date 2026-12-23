@@ -450,27 +450,6 @@ pub(crate) enum BatchCard {
     },
 }
 
-/// Collapses whitespace in one Card or summary line.
-pub(crate) fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// Truncates one collapsed field to `limit` characters.
-pub(crate) fn truncate_chars(text: &str, limit: usize) -> String {
-    text.chars().take(limit).collect()
-}
-
-/// Returns one collapsed field capped at `limit` characters, or `None` when
-/// the field is empty.
-pub(crate) fn short_field(text: &str, limit: usize) -> Option<String> {
-    let collapsed = one_line(text);
-    if collapsed.is_empty() {
-        None
-    } else {
-        Some(truncate_chars(&collapsed, limit))
-    }
-}
-
 #[cfg(test)]
 pub(crate) fn batch_waiting_text(cards: &[BatchCard]) -> String {
     batch_waiting_text_for(cards, ChannelLocale::Zh)
@@ -735,7 +714,7 @@ pub(crate) fn outgoing_draft_text_for(
     draft: &neha::record::OutgoingDraft,
     locale: ChannelLocale,
 ) -> String {
-    copy::outgoing_draft_text(locale, draft, one_line, truncate_chars)
+    copy::outgoing_draft_text(locale, draft)
 }
 
 /// Truncates one approval summary to the length a channel card carries.

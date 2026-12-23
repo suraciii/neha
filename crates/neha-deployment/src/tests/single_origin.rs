@@ -426,6 +426,7 @@ async fn single_origin_routes_pages_and_apis_and_shares_the_host_cookie_without_
             "deployment_mode": "local",
             "direct_invitations": false,
             "public_pages_enabled": false,
+            "document_preview": neha_computer::document_preview_available(),
             "root_origin": fixture.origin,
         })
     );
@@ -2431,6 +2432,7 @@ async fn hosted_single_origin_setup_uses_email_and_the_same_shared_cookie() {
             "deployment_mode": "standalone",
             "direct_invitations": false,
             "public_pages_enabled": false,
+            "document_preview": neha_computer::document_preview_available(),
             "root_origin": fixture.origin,
         })
     );

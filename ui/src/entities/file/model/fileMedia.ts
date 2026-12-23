@@ -2,6 +2,7 @@
 // the client (and keeps the browser's own menu on an image), and the kinds
 // that open the isolated reader: a PDF paints the File's own inline response,
 // while an Office document paints the PDF the Space converts it into.
+import { documentPreviewEnabled } from "@/shared/api";
 
 const SAFE_RASTER_MEDIA_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 
@@ -51,13 +52,16 @@ export function isPreviewableDocument(
   return extension !== undefined && OFFICE_EXTENSIONS.has(extension);
 }
 
-// Which reader a File opens, if any: a PDF keeps its own inline response and
-// an Office document reads the Space's converted PDF. The media type settles a
-// File that is both, so a PDF never detours through the conversion.
+// Which reader a File opens on this Space, if any: a PDF keeps its own inline
+// response and an Office document reads the Space's converted PDF. The media
+// type settles a File that is both, so a PDF never detours through the
+// conversion. A Space without a conversion engine (a Hosted one) offers no
+// document reader: its Office Files keep the download or desktop open that
+// work, instead of a preview that must fail.
 export function fileReaderKind(
   mediaType: string | null | undefined,
   name: string | null | undefined = "",
 ): "pdf" | "document" | null {
   if (isPdfFile(mediaType)) return "pdf";
-  return isPreviewableDocument(mediaType, name) ? "document" : null;
+  return isPreviewableDocument(mediaType, name) && documentPreviewEnabled() ? "document" : null;
 }

@@ -584,8 +584,8 @@ describe("TaskDialog", () => {
     );
     const manage = [
       ...document.querySelectorAll<HTMLButtonElement>(".task-dialog .approval button"),
-    ].find((button) => button.textContent?.trim() === t("approval.manageSettings"));
-    if (!manage) throw new Error("no Manage approval settings button");
+    ].find((button) => button.getAttribute("aria-label") === t("approval.manageSettings"));
+    if (!manage) throw new Error("no Approval settings button");
     flush(() => fireEvent.click(manage));
     expect(fixture.onOpenApprovalsSettings).toHaveBeenCalledTimes(1);
 

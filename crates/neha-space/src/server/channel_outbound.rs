@@ -29,6 +29,7 @@ use neha_channel::{ChannelError, ChannelKind, MediaKind, OutboundMedia};
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::task::JoinHandle;
 
+use super::SpaceServer;
 use crate::assist_llm::{AssistKind, AssistPrompt};
 use crate::channel::batch::{TerminalBatch, WaitingBatch, question_tag, takeover_tag, vault_tag};
 use crate::channel::copy::{self, ChannelLocale};
@@ -37,9 +38,9 @@ use crate::channel::{
     DeliveredCard, DeliveredCardKind, LONG_RUN_US, PROACTIVE_WINDOW_US, TELEGRAM_TYPING_INTERVAL,
     TYPING_INTERVAL, now_micros,
 };
+use crate::channel::{one_line, short_field, truncate_chars};
 use crate::error::ApiError;
 use crate::presence::NoticeKind;
-use crate::server::SpaceServer;
 use neha_blob::blobs::BlobStream;
 use neha_record::state::waits::{ActiveWait, WaitSlots};
 use neha_record::state::{ContainerKind, FileView, MessageView, RunView, State, StateAccess};
@@ -58,7 +59,6 @@ pub use self::outbound::spawn;
 #[cfg(feature = "test-support")]
 pub use self::waiting::{deliver_waiting_for_test, finished_run_for_test};
 
-pub(crate) use self::delivery::short_field;
 pub(crate) use self::keepalive::trigger_typing;
 #[cfg(test)]
 pub(crate) use self::keepalive::typing_ready;
@@ -67,8 +67,8 @@ pub(crate) use self::waiting::{container_source, takeover_wait_pending};
 
 use self::delivery::{
     BatchCard, Delivery, DeliveryInput, DeliveryKind, WaitingCard, batch_waiting_text_for,
-    delivery_decision, lasting_scope_display_for, one_line, outgoing_draft_text_for,
-    truncate_chars, truncate_error_for, truncate_summary, typing_due, waiting_text_for,
+    delivery_decision, lasting_scope_display_for, outgoing_draft_text_for, truncate_error_for,
+    truncate_summary, typing_due, waiting_text_for,
 };
 use self::keepalive::{TypingState, keepalive_tick, typing_tick};
 use self::media::{

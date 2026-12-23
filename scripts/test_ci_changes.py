@@ -255,7 +255,10 @@ def test_pinned_helper_distributions_run_desktop_checks() -> None:
         "eng/dsh-cua/manifest-v0.3.0-rc.3.json",
         "eng/office-runtime/manifest-v1.json",
     ):
-        assert active(classify_paths([path])) == {"docs", "desktop"}, path
+        expected = {"docs", "desktop"}
+        if path.startswith("eng/office-runtime/"):
+            expected.add("rust")
+        assert active(classify_paths([path])) == expected, path
 
 
 def test_ci_infrastructure_and_unknown_paths_fail_closed() -> None:

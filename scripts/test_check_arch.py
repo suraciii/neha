@@ -45,7 +45,7 @@ def clean_repo(root: Path) -> None:
         "crates/neha-space/src/lib.rs",
         "// Tier 1 (base)\nmod store;\n\n"
         "// Tier 2 (subsystems)\nmod billing;\nmod channel;\nmod ssh;\nmod workers;\n\n"
-        "// Tier 3 (app)\nmod commands;\nmod board;\nmod vault;\n",
+        "// Tier 3 (app)\nmod commands;\nmod board;\nmod vault;\nmod server;\nmod space;\n",
     )
     write(root, "crates/neha-space/src/store.rs", "pub fn ok() {}\n")
     write(root, "crates/neha-space/src/billing.rs", "use crate::store;\n")
@@ -400,6 +400,47 @@ def test_board_vault_upward_edges() -> None:
         assert "Tier 2 `workers` must not import `board`" in joined, joined
         assert "Tier 2 `workers` must not depend upward on Tier 3 `commands`" in joined, joined
         assert "`ssh` must not import `vault`" in joined, joined
+
+
+def test_tier3_spine_forbidden_edges_and_allowed_downward_edges() -> None:
+    assert check_arch.NEHA_SPACE_FORBIDDEN_T3_EDGES == frozenset(
+        {
+            ("commands", "server"),
+            ("commands", "space"),
+            ("server", "space"),
+        }
+    )
+
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        # The downward directions of the spine are allowed:
+        # space -> server, space -> commands, and server -> commands.
+        write(
+            root,
+            "crates/neha-space/src/space.rs",
+            "use crate::server;\nuse crate::commands;\n",
+        )
+        write(root, "crates/neha-space/src/server.rs", "use crate::commands;\n")
+        problems = check_arch.run_checks(root)
+        assert problems == [], problems
+
+        # The reverse directions are forbidden, whether written with `crate::`
+        # or `super::` from the root Tier 3 modules.
+        write(root, "crates/neha-space/src/commands.rs", "use super::space;\n")
+        write(
+            root,
+            "crates/neha-space/src/commands/sub.rs",
+            "use crate::server;\n",
+        )
+        write(root, "crates/neha-space/src/server.rs", "use super::space;\n")
+        problems = check_arch.run_checks(root)
+        joined = "\n".join(problems)
+        assert len(problems) == 3, problems
+        assert "Tier 3 `commands` must not import `server`" in joined, joined
+        assert "Tier 3 `commands` must not import `space`" in joined, joined
+        assert "Tier 3 `server` must not import `space`" in joined, joined
+        assert joined.count("forbidden Tier-3 spine edge") == 3, joined
 
 
 def test_ratchet_allows_known_edge_and_rejects_stale_entry() -> None:
@@ -1548,6 +1589,7 @@ def main() -> int:
         test_infra_source_catches_transitive_external_forbidden_dep,
         test_control_plane_isolation_including_super_and_group_imports,
         test_board_vault_upward_edges,
+        test_tier3_spine_forbidden_edges_and_allowed_downward_edges,
         test_invalid_space_tier_headers_are_rejected_without_inheriting,
         test_isolated_tier3_leaves_and_closed_vault_bot_fences,
         test_ratchet_allows_known_edge_and_rejects_stale_entry,

@@ -523,7 +523,7 @@ mod tests {
             crate::home::Home::open_with_ticket_directory(dir.path(), dir.path().join("tickets"))
                 .unwrap();
         let clock = Arc::new(ManualClock::default());
-        let running = crate::server::start_with_clock(home, 0, clock.clone())
+        let running = crate::space::start::start_with_clock(home, 0, clock.clone())
             .await
             .unwrap();
 
@@ -763,7 +763,7 @@ mod tests {
             crate::home::Home::open_with_ticket_directory(dir.path(), dir.path().join("tickets"))
                 .unwrap();
         let clock = Arc::new(ManualClock::default());
-        let running = crate::server::start_with_clock(home, 0, clock.clone())
+        let running = crate::space::start::start_with_clock(home, 0, clock.clone())
             .await
             .unwrap();
 
@@ -894,7 +894,7 @@ mod tests {
             crate::home::Home::open_with_ticket_directory(dir.path(), dir.path().join("tickets"))
                 .unwrap();
         let clock = Arc::new(ManualClock::default());
-        let running = crate::server::start_with_clock(home, 0, clock.clone())
+        let running = crate::space::start::start_with_clock(home, 0, clock.clone())
             .await
             .unwrap();
 

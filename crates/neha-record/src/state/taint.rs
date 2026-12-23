@@ -41,10 +41,11 @@ fn command_for_check(check: Id) -> Id {
 /// Returns whether one built-in tool reads the Run's own Computer.
 ///
 /// A shell, a managed process session, a file read, a skill's script, a
-/// screen, or an application observation carries text the machine produced.
-/// It still counts as the aggregate taint that durable Space writes respect,
-/// but it is never external: reading one's own machine does not make a later
-/// action on that same machine suspicious.
+/// screen, an application observation, or a document render, conversion, or
+/// recalculation carries text or pixels the machine produced from a file the
+/// Run did not write. It still counts as the aggregate taint that durable
+/// Space writes respect, but it is never external: reading one's own machine
+/// does not make a later action on that same machine suspicious.
 #[must_use]
 pub fn own_computer_read(tool: &str) -> bool {
     tool == neha::tool::SHELL
@@ -53,6 +54,9 @@ pub fn own_computer_read(tool: &str) -> bool {
         || tool == neha::tool::PROCESS_STOP
         || tool == neha::tool::READ_FILE
         || tool == neha::tool::RUN_SKILL_SCRIPT
+        // The document tools read a document on the machine: a rendered page
+        // is untrusted text exactly like a file read.
+        || neha::tool::is_document(tool)
         // Screen predicates include the Hosted browser tools; those read the
         // open web and are external wherever they run.
         || (neha::tool::is_screen(tool) && !neha::tool::is_browser(tool))
@@ -729,11 +733,20 @@ fn scan_hot_taint_inner<C: ColdAccess>(
         tainted = true;
     }
     // A process wake reads a terminal snapshot or process output the Bot did
-    // not write. Its whole input is external text, so the Run is tainted
-    // before it calls any tool; a prompt-injection attempt printed by a
-    // program must never turn into an unreviewed write.
+    // not write, so it is always aggregate-tainted (like own-Computer reads).
+    // At the external axis, a clean wake from the user's own Hosted or Local
+    // Computer in a solo container starts external-clean (`Some(false)`), while
+    // legacy records (`None`) and externally tainted wakes (`Some(true)`) fail
+    // closed to external.
     if run.origin == neha::record::RunOrigin::ProcessEvent {
-        tainted = true;
+        match axis {
+            Axis::Tainted => tainted = true,
+            Axis::External => {
+                if run.external_taint != Some(false) {
+                    tainted = true;
+                }
+            }
+        }
     }
     // A Subagent continuation turn reads the private history the earlier turns
     // left: its input, their answers, and their placeholders. A tainted earlier
@@ -873,12 +886,11 @@ fn scan_hot_taint_inner<C: ColdAccess>(
     }
     // An ended Run persists the answer its recorder reached. A record whose
     // end carries no value predates the field and fails closed: a restart must
-    // never launder a Run it cannot prove clean.
-    if let Some(flag) = axis.recorded(run) {
-        return TaintScan::Known(flag);
-    }
+    // never launder a Run it cannot prove clean. An active Run whose recorded
+    // starting flag is `Some(false)` (such as a clean ProcessEvent wake) must
+    // still fall through to check any cold evidence it accumulated while live.
     if run.status.is_terminal() {
-        return TaintScan::Known(true);
+        return TaintScan::Known(axis.recorded(run).unwrap_or(true));
     }
     if cold.flags.is_empty() && cold.turns.is_none() && cold.transfers.is_empty() {
         TaintScan::Known(false)
@@ -1202,6 +1214,38 @@ mod tests {
     }
 
     #[test]
+    fn a_document_tool_read_taints_the_run_but_never_externally() {
+        let home = Id::new();
+        let state = space_state(home, "hosted");
+        for tool in neha::tool::DOCUMENT_NAMES {
+            assert!(
+                super::own_computer_read(tool),
+                "{tool} reads a document on the Run's own Computer"
+            );
+            let action: ActionView = serde_json::from_value(serde_json::json!({
+                "id": Id::new(),
+                "step": 1,
+                "tool": tool,
+                "arguments": {"path": "report.docx"},
+                "computer": home,
+                "status": "succeeded",
+                "output": "rendered 2 pages",
+                "truncated": false,
+                "omitted_bytes": 0,
+            }))
+            .expect("an action view");
+            assert!(
+                Axis::Tainted.action_taints(&state, &action, Some(home)),
+                "a {tool} answer carries document text the Run did not write"
+            );
+            assert!(
+                !Axis::External.action_taints(&state, &action, Some(home)),
+                "a {tool} read on the Home Computer is never external"
+            );
+        }
+    }
+
+    #[test]
     fn historical_external_read_metadata_cannot_be_washed_by_updating_or_deleting_the_skill() {
         let home = Id::new();
         let skill = Id::new();
@@ -1313,5 +1357,242 @@ mod tests {
             (Some(true), Some(true))
         );
         assert_eq!(encode_projection(None, None), None);
+    }
+
+    #[test]
+    fn process_event_taint_keeps_aggregate_taint_while_clean_wakes_start_external_clean() {
+        let owner = Id::new();
+        let bot = Id::new();
+        let home = Id::new();
+        let chat = Id::new();
+        let mut state = space_state(home, "local");
+        let make_wake = |external_taint: Option<bool>| crate::state::RunView {
+            id: Id::new(),
+            chat,
+            bot,
+            acting: owner,
+            command: Id::new(),
+            settles_command: false,
+            allow_silent: true,
+            origin: neha::record::RunOrigin::ProcessEvent,
+            origin_attended: external_taint == Some(false),
+            origin_standing_work: None,
+            standing_work: None,
+            quiet: false,
+            standing_command: None,
+            standing_interval: None,
+            standing_generation: None,
+            standing_scheduled_at: None,
+            standing_manual: false,
+            standing_instruction: None,
+            session_time_zone: None,
+            locale: None,
+            message: Id::new(),
+            thread_id: None,
+            subagent: None,
+            subagent_title: None,
+            subagent_parent: None,
+            input: Some("[background process p1]\nended".to_owned()),
+            result: None,
+            delivered: false,
+            tainted: (external_taint == Some(true)).then_some(true),
+            external_taint,
+            seq: Seq::from_i64(1).unwrap(),
+            started: Some(Seq::from_i64(2).unwrap()),
+            started_at: None,
+            finished_at: None,
+            status: crate::state::RunStatus::Running,
+            budget_deadline: None,
+            reply: None,
+            usage: None,
+            usage_seq: Seq::ZERO,
+            error: None,
+            error_code: None,
+            approval: None,
+            vault_request: None,
+            question: None,
+            cwd: None,
+            cwd_writable: false,
+            cwd_configured: false,
+            once_grant: None,
+            once_read_grant: None,
+            computer: Some(home),
+            access: None,
+            steps: Vec::new(),
+            actions: Vec::new(),
+            plan: Vec::new(),
+            waiting: None,
+        };
+
+        // Clean space-owned wake: aggregate tainted, external clean.
+        let clean = make_wake(Some(false));
+        let clean_id = clean.id;
+        state.runs.insert(clean_id, clean);
+        assert!(super::run_tainted_hot(&state, clean_id));
+        assert!(!super::run_external_tainted_hot(&state, clean_id));
+
+        // A later external read (web_fetch) inside the clean wake flips external taint on.
+        let mut action: ActionView = serde_json::from_value(serde_json::json!({
+            "id": Id::new(),
+            "step": 1,
+            "tool": neha::tool::WEB_FETCH,
+            "arguments": {"url": "https://example.com"},
+            "status": "succeeded",
+            "output": "hello",
+            "truncated": false,
+            "omitted_bytes": 0,
+        }))
+        .expect("an action view");
+        action.finished = true;
+        state.runs.get_mut(&clean_id).unwrap().actions.push(action);
+        assert!(super::run_external_tainted_hot(&state, clean_id));
+
+        // Legacy (`None`) and explicitly tainted (`Some(true)`) wakes fail closed to external.
+        for flag in [None, Some(true)] {
+            let wake = make_wake(flag);
+            let id = wake.id;
+            state.runs.insert(id, wake);
+            assert!(super::run_tainted_hot(&state, id), "{flag:?}");
+            assert!(super::run_external_tainted_hot(&state, id), "{flag:?}");
+        }
+    }
+
+    #[test]
+    fn active_clean_process_event_does_not_short_circuit_cold_taint_checks() {
+        let owner = Id::new();
+        let bot = Id::new();
+        let home = Id::new();
+        let chat = Id::new();
+        let mut state = space_state(home, "local");
+        let make_active_clean_wake = || crate::state::RunView {
+            id: Id::new(),
+            chat,
+            bot,
+            acting: owner,
+            command: Id::new(),
+            settles_command: false,
+            allow_silent: true,
+            origin: neha::record::RunOrigin::ProcessEvent,
+            origin_attended: true,
+            origin_standing_work: None,
+            standing_work: None,
+            quiet: false,
+            standing_command: None,
+            standing_interval: None,
+            standing_generation: None,
+            standing_scheduled_at: None,
+            standing_manual: false,
+            standing_instruction: None,
+            session_time_zone: None,
+            locale: None,
+            message: Id::new(),
+            thread_id: None,
+            subagent: None,
+            subagent_title: None,
+            subagent_parent: None,
+            input: Some("[background process p1]\nended".to_owned()),
+            result: None,
+            delivered: false,
+            tainted: None,
+            external_taint: Some(false),
+            seq: Seq::from_i64(1).unwrap(),
+            started: Some(Seq::from_i64(2).unwrap()),
+            started_at: None,
+            finished_at: None,
+            status: crate::state::RunStatus::Running,
+            budget_deadline: None,
+            reply: None,
+            usage: None,
+            usage_seq: Seq::ZERO,
+            error: None,
+            error_code: None,
+            approval: None,
+            vault_request: None,
+            question: None,
+            cwd: None,
+            cwd_writable: false,
+            cwd_configured: false,
+            once_grant: None,
+            once_read_grant: None,
+            computer: Some(home),
+            access: None,
+            steps: Vec::new(),
+            actions: Vec::new(),
+            plan: Vec::new(),
+            waiting: None,
+        };
+
+        // Case 1: active clean ProcessEvent with a finished `transfer_file`
+        // action whose approval may live in cold SQL must return `Cold`, not
+        // short-circuit to `Known(false)`.
+        let mut transfer_wake = make_active_clean_wake();
+        let transfer_wake_id = transfer_wake.id;
+        let mut transfer: ActionView = serde_json::from_value(serde_json::json!({
+            "id": Id::new(),
+            "step": 1,
+            "tool": "transfer_file",
+            "arguments": {"from_computer": "other", "from_path": "/a", "to_path": "/b"},
+            "status": "succeeded",
+            "output": "copied",
+            "truncated": false,
+            "omitted_bytes": 0,
+        }))
+        .expect("a transfer_file action view");
+        transfer.finished = true;
+        transfer_wake.actions.push(transfer);
+        state.runs.insert(transfer_wake_id, transfer_wake);
+        assert!(
+            matches!(
+                super::scan_hot_taint_axis(
+                    &state,
+                    &state.runs[&transfer_wake_id],
+                    Axis::External
+                ),
+                super::TaintScan::Cold(ref cold) if !cold.transfers.is_empty()
+            ),
+            "active clean ProcessEvent with transfer_file must require cold check"
+        );
+        assert_eq!(
+            super::known_run_external_tainted(&state, &state.runs[&transfer_wake_id]),
+            None
+        );
+        assert!(super::run_external_tainted_hot(&state, transfer_wake_id));
+
+        // Case 2: active clean ProcessEvent that consumed an evicted Subagent
+        // delivery must return `Cold` with that child id and fail closed in Hot.
+        let delivery_wake = make_active_clean_wake();
+        let delivery_wake_id = delivery_wake.id;
+        let evicted_child = Id::new();
+        state.runs.insert(delivery_wake_id, delivery_wake);
+        state.replies.insert(
+            delivery_wake_id,
+            vec![neha::record::RunReply {
+                run: delivery_wake_id,
+                step: 1,
+                consumed_steers: Vec::new(),
+                consumed_deliveries: vec![evicted_child],
+                content: None,
+                calls: Vec::new(),
+                usage: None,
+                decision: None,
+                web_activities: Vec::new(),
+            }],
+        );
+        assert!(
+            matches!(
+                super::scan_hot_taint_axis(
+                    &state,
+                    &state.runs[&delivery_wake_id],
+                    Axis::External
+                ),
+                super::TaintScan::Cold(ref cold) if cold.flags == vec![evicted_child]
+            ),
+            "active clean ProcessEvent with evicted consumed delivery must require cold check"
+        );
+        assert_eq!(
+            super::known_run_external_tainted(&state, &state.runs[&delivery_wake_id]),
+            None
+        );
+        assert!(super::run_external_tainted_hot(&state, delivery_wake_id));
     }
 }

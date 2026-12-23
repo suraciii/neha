@@ -773,6 +773,7 @@ async fn config_reports_the_external_origin_and_deployment_mode() {
             "deployment_mode": "local",
             "direct_invitations": false,
             "public_pages_enabled": false,
+            "document_preview": neha_computer::document_preview_available(),
             "root_origin": fixture.local_origin,
         })
     );
@@ -802,6 +803,7 @@ async fn config_reports_the_external_origin_and_deployment_mode() {
             "deployment_mode": "local",
             "direct_invitations": false,
             "public_pages_enabled": false,
+            "document_preview": neha_computer::document_preview_available(),
             "root_origin": EXTERNAL,
         })
     );

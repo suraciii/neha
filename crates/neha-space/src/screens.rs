@@ -930,7 +930,7 @@ mod departure_tests {
         use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
         let directory = tempfile::tempdir().unwrap();
-        let running = crate::server::start(Home::open(directory.path()).unwrap(), 0)
+        let running = crate::space::start::start(Home::open(directory.path()).unwrap(), 0)
             .await
             .unwrap();
         let server = &running.server;

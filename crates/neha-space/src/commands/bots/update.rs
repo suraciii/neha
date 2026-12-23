@@ -668,11 +668,6 @@ impl BotPlan {
     }
 }
 
-/// Plans the update against the Bot as the projection holds it now.
-///
-/// The caller holds the Bot's admit lock and the State lock, so the Computer
-/// read here is the one the Bot will finally be on; capability, path style,
-/// normalization, and the write all use that one declaration.
 /// The record and connection state one update plan reads.
 struct UpdatePlanEnv<'a> {
     context: &'a CommandContext<'a>,
@@ -681,6 +676,11 @@ struct UpdatePlanEnv<'a> {
     policy: &'a neha_record::billing::StoredQuotaPolicy,
 }
 
+/// Plans the update against the Bot as the projection holds it now.
+///
+/// The caller holds the Bot's admit lock and the State lock, so the Computer
+/// read here is the one the Bot will finally be on; capability, path style,
+/// normalization, and the write all use that one declaration.
 fn plan_update(
     env: UpdatePlanEnv<'_>,
     account: Id,

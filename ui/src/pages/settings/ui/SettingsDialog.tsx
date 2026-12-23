@@ -277,8 +277,6 @@ export interface SettingsDialogActions {
     path_prefix: string | null;
     computer?: string | null;
   }) => Promise<boolean>;
-  /** From SettingsPage's shell-owned Plugins opener. */
-  onOpenPlugins: () => void;
   /** From SettingsPage's shell route close callback. */
   onClose: () => void;
   /** From the route: keeps the account-menu focus wish for a close that walks history itself. */
@@ -1125,7 +1123,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               onRemoveException={props.actions.onRemoveException}
               onToggleException={props.actions.onToggleException}
               onAddRule={props.actions.onAddRule}
-              onOpenPlugins={props.actions.onOpenPlugins}
               onOpenComputer={(computer) => {
                 sections.computers.setSelectedComputer(computer);
                 openSection("computers");

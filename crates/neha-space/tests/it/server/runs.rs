@@ -589,10 +589,13 @@ async fn a_run_keeps_going_past_eight_tool_steps_until_it_answers() {
 async fn a_slow_tool_is_marked_timed_out() {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
-    let running =
-        neha_space::server::start_with_tool_timeout(home, 0, std::time::Duration::from_millis(300))
-            .await
-            .unwrap();
+    let running = neha_space::test_support::server::start_with_tool_timeout(
+        home,
+        0,
+        std::time::Duration::from_millis(300),
+    )
+    .await
+    .unwrap();
     let invite = String::new();
     let (mut socket, _token) = admin(&running, &invite).await;
     let (base, provider_task) = scripted_provider(vec![

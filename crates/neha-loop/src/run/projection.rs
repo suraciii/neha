@@ -133,6 +133,13 @@ fn text_token_units(text: &str) -> u64 {
 }
 
 /// Token-estimation units for one Message.
+///
+/// A picture carries no text, yet the Model reads it as a grid of image
+/// patches that costs about a thousand tokens at the size a screen or a
+/// rendered page arrives. Each picture counts at that conservative figure, so
+/// the estimate sees the weight a few rounds of rendered pages add before the
+/// Provider refuses the request; a pruned result drops its pictures with its
+/// text.
 fn message_token_units(message: &Message) -> u64 {
     #[cfg(test)]
     MESSAGE_UNIT_COUNTS.with(|counts| counts.set(counts.get() + 1));
@@ -145,9 +152,18 @@ fn message_token_units(message: &Message) -> u64 {
             .saturating_add(text_token_units(&call.name))
             .saturating_add(text_token_units(&call.arguments));
     }
+    units = units.saturating_add(
+        u64::try_from(message.pictures.len())
+            .unwrap_or(u64::MAX)
+            .saturating_mul(PICTURE_TOKEN_UNITS),
+    );
 
     units
 }
+
+/// The token-estimation units one picture costs: four units per token, so
+/// a picture reads as about a thousand tokens.
+const PICTURE_TOKEN_UNITS: u64 = 1_000 * 4;
 
 /// Token-estimation units for a slice of Messages.
 fn token_units_of(messages: &[Message]) -> u64 {
@@ -216,7 +232,8 @@ fn tokens_of(units: u64) -> u32 {
 }
 
 /// Estimates the tokens a request costs, weighting wide CJK characters at one
-/// token each and other characters at four characters per token.
+/// token each, other characters at four characters per token, and each
+/// picture a Message carries at about a thousand tokens.
 #[must_use]
 pub fn estimate_tokens(messages: &[Message], tools: &[ToolSpec]) -> u32 {
     tokens_of(token_units_of(messages).saturating_add(tool_token_units(tools)))
@@ -1082,6 +1099,77 @@ mod tests {
         // 0.25 tokens so Chinese/Japanese chats do not hit context_too_large.
         assert_eq!(estimate_tokens(&[Message::user("你好世界")], &[]), 4);
         assert_eq!(estimate_tokens(&[Message::user("hello世界")], &[]), 3);
+    }
+
+    #[test]
+    fn a_picture_costs_about_a_thousand_tokens_and_drops_with_its_pruned_result() {
+        use neha::computer::Picture;
+
+        fn picture() -> Picture {
+            Picture {
+                media_type: "image/jpeg",
+                bytes: Vec::new(),
+                width: 2,
+                height: 2,
+                display_width: 2,
+                display_height: 2,
+            }
+        }
+        // A picture is not text: its units are the fixed visual figure, so a
+        // result's own text (here the call id's six units) adds to it, and
+        // eight rendered pages weigh eight thousand tokens before any text.
+        let one = Message::tool_result_with_pictures("call-a", "", vec![picture()]);
+        assert_eq!(estimate_tokens(&[one], &[]), 1_001);
+        let eight = Message::tool_result_with_pictures("call-a", "", vec![picture(); 8]);
+        assert_eq!(estimate_tokens(&[eight], &[]), 8_001);
+        // Text and pictures add: "hello" and the call id are 11 units.
+        let both = Message::tool_result_with_pictures("call-a", "hello", vec![picture()]);
+        assert_eq!(estimate_tokens(&[both], &[]), 1_002);
+        // A picture on a User turn counts the same way.
+        let user = Message::user("look").with_pictures(vec![picture(); 3]);
+        assert_eq!(estimate_tokens(&[user], &[]), 3_001);
+
+        // Three rounds of eight rendered pages outrun a small window, and
+        // pruning the oldest result drops its pictures with its text: the
+        // projection's estimate is a full recount of what it will send.
+        let tools = probe_tools();
+        let messages = vec![
+            Message::system("system"),
+            Message::user("go"),
+            Message::tool_result_with_pictures("call-a", "rendered 8 pages", vec![picture(); 8]),
+            Message::tool_result("call-b", "B".repeat(10)),
+            Message::tool_result("call-c", "C".repeat(10)),
+            Message::tool_result("call-d", "D".repeat(10)),
+        ];
+        let (window, max_output) = (5_000, 5_000);
+        let projection = project(&messages, &tools, None, window, max_output);
+        assert!(
+            projection.messages[2]
+                .content
+                .as_deref()
+                .is_some_and(|text| text.starts_with("[tool result removed from context")),
+            "eight pictures alone outrun the input budget: {:?}",
+            projection.messages[2].content
+        );
+        assert!(
+            projection.messages[2].pictures.is_empty(),
+            "a pruned result drops its pictures with its text"
+        );
+        assert!(projection.estimate < super::input_budget(window, max_output).unwrap());
+        assert_eq!(
+            projection.estimate,
+            estimate_tokens(&projection.messages, &tools)
+        );
+
+        // With the pictures gone from the raw history the same result fits
+        // untouched, so the figure comes from the pictures alone.
+        let mut bare = messages.clone();
+        bare[2].pictures.clear();
+        assert_eq!(
+            super::prune_for_budget(&bare, &tools, window, max_output),
+            bare,
+            "the same text without pictures stays byte-identical"
+        );
     }
 
     #[test]

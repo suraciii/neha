@@ -160,12 +160,16 @@ pub fn stop_run_drafts_with(
         drafts.push(expired);
     }
     drafts.extend(unfinished_action_drafts(state, run));
-    let tainted = run
-        .tainted
-        .or_else(|| crate::run::auto_review::known_run_tainted(state, run));
-    let external_taint = run
-        .external_taint
-        .or_else(|| crate::run::auto_review::known_run_external_tainted(state, run));
+    let tainted = if run.tainted == Some(true) {
+        Some(true)
+    } else {
+        crate::run::auto_review::known_run_tainted(state, run)
+    };
+    let external_taint = if run.external_taint == Some(true) {
+        Some(true)
+    } else {
+        crate::run::auto_review::known_run_external_tainted(state, run)
+    };
     drafts.push(crate::run::finish_run(
         run.bot,
         run.acting,

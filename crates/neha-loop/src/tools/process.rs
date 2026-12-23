@@ -76,6 +76,10 @@ pub(super) fn process_specs(shell: ShellTarget) -> Vec<ToolSpec> {
             parameters: json!({
                 "type": "object",
                 "properties": {
+                    "label": {
+                        "type": "string",
+                        "description": "Provide this first as a brief plain-language phrase in the user's current language describing the task (before command). Shown live on the user's progress bar, process list, and approval cards; never include a raw command or secret."
+                    },
                     "command": {"type": "string", "description": start_command_description},
                     "cwd": {"type": "string", "description": "Working dir."},
                     "pty": {
@@ -92,7 +96,6 @@ pub(super) fn process_specs(shell: ShellTarget) -> Vec<ToolSpec> {
                         "type": "boolean",
                         "description": "Outlive this Run."
                     },
-                    "label": {"type": "string", "description": "Short intent phrase shown live on the user's progress bar, process list, and approval cards. Write it in the user's current language; never include a raw command or secret."},
                     "notify_on_exit": {
                         "type": "boolean",
                         "description": "Wake on exit. Default true."

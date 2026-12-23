@@ -2636,7 +2636,7 @@ impl DeploymentRuntime {
                 "the Space runtime is closed and could not be reopened".to_owned(),
             ));
         }
-        neha_space::commands::channel_inbound::handle(&runtime.server, inbound)
+        neha_space::server::channel_inbound::handle(&runtime.server, inbound)
             .await
             .map_err(|error| HostingError::Message(error.to_string()))
     }

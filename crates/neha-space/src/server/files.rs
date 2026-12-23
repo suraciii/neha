@@ -11,14 +11,16 @@ use axum::http::header::{
     ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE,
     ETAG, IF_NONE_MATCH, RANGE,
 };
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt as _;
 use neha::error::ErrorCode;
 use neha::id::Id;
 use neha::record::Author;
 use neha::seq::Seq;
-use neha_computer::{PreviewError, convert_document_preview};
+use neha_computer::{
+    PreviewError, convert_document_preview, document_preview_available, document_preview_etag,
+};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -248,6 +250,7 @@ pub(super) async fn file_download(
 pub(super) async fn file_preview(
     State(server): State<Arc<SpaceServer>>,
     Authed { account, .. }: Authed,
+    headers: HeaderMap,
     PathParams(id): PathParams<String>,
     query: Query<PreviewQuery>,
 ) -> Result<Response, ApiError> {
@@ -278,25 +281,53 @@ pub(super) async fn file_preview(
             "this document is too large to preview; download it instead",
         ));
     }
-    let bytes = server
-        .blobs
-        .get(&file.sha256)
-        .await
-        .map_err(|_| ApiError::internal("the File could not be read"))?;
-    let preview = convert_document_preview(&preview_name, bytes)
-        .await
-        .map_err(preview_api_error)?;
-    if query
+    // A Hosted Space without an engine must fail before the blob read: reading
+    // up to 32 MiB, validating a ZIP, and hashing it just to answer 503 wastes
+    // I/O and CPU for every reader.
+    if !document_preview_available() {
+        return Err(ApiError::unavailable(
+            "document preview is unavailable on this Space; download the file instead",
+        ));
+    }
+    let meta = query
         .0
         .meta
         .as_deref()
-        .is_some_and(|value| matches!(value, "1" | "true"))
+        .is_some_and(|value| matches!(value, "1" | "true"));
+    let mut expected_etag: Option<HeaderValue> = None;
+    if !meta
+        && let Some(etag) = document_preview_etag(&preview_name, &file.sha256)
+        && let Ok(value) = HeaderValue::from_str(&format!("\"{etag}\""))
     {
+        if if_none_match(&headers, &value) {
+            return Ok(not_modified_preview(value));
+        }
+        expected_etag = Some(value);
+    }
+    let blobs = Arc::clone(&server.blobs);
+    let sha256 = file.sha256.clone();
+    let preview = convert_document_preview(&preview_name, &file.sha256, move || {
+        let blobs = Arc::clone(&blobs);
+        let sha256 = sha256.clone();
+        async move { blobs.get(&sha256).await.map_err(|_| PreviewError::Failed) }
+    })
+    .await
+    .map_err(preview_api_error)?;
+    if meta {
         return Ok(Json(serde_json::json!({
             "missingFonts": preview.missing_fonts,
         }))
         .into_response());
     }
+    let etag = match expected_etag {
+        Some(value) => value,
+        None => HeaderValue::from_str(&format!("\"{}\"", preview.etag))
+            .map_err(|_| ApiError::internal("the preview validator could not be encoded"))?,
+    };
+    if if_none_match(&headers, &etag) {
+        return Ok(not_modified_preview(etag));
+    }
+    let fonts = missing_fonts_header(&preview.missing_fonts);
     let stem = Path::new(&file.name)
         .file_stem()
         .and_then(|value| value.to_str())
@@ -304,17 +335,60 @@ pub(super) async fn file_preview(
         .unwrap_or("document");
     let disposition = file_disposition(&format!("{stem}.pdf"), "inline");
     let length = preview.bytes.len();
-    let mut response = Response::new(Body::from(preview.bytes));
-    let headers = response.headers_mut();
-    headers.insert(
+    // Share the cached PDF buffer with the response body instead of cloning up
+    // to 100 MiB per request. `Bytes::from_owner` keeps the Arc alive and hands
+    // its slice to hyper without another allocation.
+    let bytes = Bytes::from_owner(SharedPdf(Arc::clone(&preview.bytes)));
+    let mut response = Response::new(Body::from(bytes));
+    let response_headers = response.headers_mut();
+    response_headers.insert(
         CONTENT_DISPOSITION,
         HeaderValue::from_str(&disposition)
             .map_err(|_| ApiError::internal("the preview name could not be encoded"))?,
     );
-    headers.insert(CONTENT_LENGTH, HeaderValue::from(length));
-    headers.insert(CACHE_CONTROL, HeaderValue::from_static(FILE_CACHE_CONTROL));
-    add_inline_headers(headers, "application/pdf");
+    response_headers.insert(CONTENT_LENGTH, HeaderValue::from(length));
+    response_headers.insert(ETAG, etag);
+    response_headers.insert(CACHE_CONTROL, HeaderValue::from_static(FILE_CACHE_CONTROL));
+    if let Some(fonts) = fonts {
+        response_headers.insert(HeaderName::from_static("x-neha-missing-fonts"), fonts);
+    }
+    add_inline_headers(response_headers, "application/pdf");
     Ok(response)
+}
+
+/// A cache-held PDF buffer as a `Bytes` owner, so an HTTP response can share
+/// the Arc without copying it.
+struct SharedPdf(Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for SharedPdf {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+}
+
+fn not_modified_preview(etag: HeaderValue) -> Response {
+    let mut response = StatusCode::NOT_MODIFIED.into_response();
+    let headers = response.headers_mut();
+    headers.insert(ETAG, etag);
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static(FILE_CACHE_CONTROL));
+    response
+}
+
+fn missing_fonts_header(fonts: &[String]) -> Option<HeaderValue> {
+    if fonts.is_empty() {
+        return None;
+    }
+    let json = serde_json::to_string(fonts).ok()?;
+    let mut encoded = String::with_capacity(json.len() + 8);
+    for byte in json.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(encoded, "%{byte:02X}");
+        }
+    }
+    HeaderValue::from_str(&encoded).ok()
 }
 
 /// The largest File the preview endpoint reads before conversion.
@@ -2214,5 +2288,39 @@ mod tests {
                 .message()
                 .contains("too large to preview")
         );
+    }
+    #[test]
+    fn missing_fonts_header_is_percent_encoded_utf8_json() {
+        let header = missing_fonts_header(&["Arial".to_owned(), "宋体".to_owned()]).unwrap();
+        let decoded: Vec<String> =
+            serde_json::from_str(&percent_decode(header.to_str().unwrap())).unwrap();
+        assert_eq!(decoded, vec!["Arial".to_owned(), "宋体".to_owned()]);
+        assert!(missing_fonts_header(&[]).is_none());
+        assert!(header.to_str().unwrap().is_ascii());
+    }
+
+    #[test]
+    fn a_preview_validator_answers_a_304_without_a_body() {
+        let response = not_modified_preview(HeaderValue::from_static("\"preview\""));
+        assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(response.headers()[ETAG], "\"preview\"");
+        assert_eq!(response.headers()[CACHE_CONTROL], FILE_CACHE_CONTROL);
+    }
+
+    fn percent_decode(value: &str) -> String {
+        let bytes = value.as_bytes();
+        let mut decoded = Vec::with_capacity(bytes.len());
+        let mut index = 0;
+        while index < bytes.len() {
+            if bytes[index] == b'%' && index + 3 <= bytes.len() {
+                let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).unwrap();
+                decoded.push(u8::from_str_radix(hex, 16).unwrap());
+                index += 3;
+            } else {
+                decoded.push(bytes[index]);
+                index += 1;
+            }
+        }
+        String::from_utf8(decoded).unwrap()
     }
 }

@@ -1,12 +1,40 @@
 @layer pages {
   /* Approvals is a Settings pane of rows, never cards inside the dialog. Each
-     group is one settings group; exceptions name the two human rule kinds and
-     the Advanced fold holds the deterministic rule form. */
+     group is one clear decision; Auto review's model picker and extra allow
+     rules nest directly under that choice, and Advanced stays collapsed. */
+
+  .approvals-mode-fieldset {
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .approvals-mode-item {
+    min-width: 0;
+  }
+
+  .approvals-auto-nested {
+    margin-inline-start: var(--sp-7);
+    padding: var(--sp-2) 0 var(--sp-3);
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .approvals-auto-nested--inactive {
+    display: grid;
+    gap: var(--gap-cluster);
+  }
+
+  .approvals-auto-saved-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gap-cluster);
+  }
 
   .approvals-model {
-    margin-top: var(--sp-2);
-    padding-top: var(--sp-3);
-    border-top: 1px solid var(--line);
+    min-width: 0;
   }
 
   /* The row reports the Model that really reviews; the picker and its current
@@ -37,25 +65,18 @@
     overflow-wrap: anywhere;
   }
 
-  .approvals-exceptions__group + .approvals-exceptions__group {
-    margin-top: var(--gap-group);
-    padding-top: var(--gap-group);
+  .approvals-auto-allow {
+    margin-top: var(--gap-item);
+    padding-top: var(--gap-item);
     border-top: 1px solid var(--line-soft);
   }
 
-  .approvals-exceptions__title {
-    margin: 0;
-    font-size: var(--text-md);
-    font-weight: 600;
-    line-height: 1.35;
-    overflow-wrap: anywhere;
-  }
-
-  .approvals-exceptions__note {
-    margin: var(--sp-1) 0 0;
-    color: var(--ink-4);
+  .approvals-subhead {
+    margin: 0 0 var(--gap-detail);
+    color: var(--ink-2);
     font-size: var(--text-sm);
-    line-height: 1.5;
+    font-weight: 600;
+    line-height: 1.4;
   }
 
   .approvals-exception {
@@ -79,11 +100,6 @@
     align-items: center;
     gap: var(--sp-2);
     padding-top: var(--sp-2);
-  }
-
-  .approvals-exception--hint {
-    align-items: center;
-    padding-top: var(--sp-1);
   }
 
   .approvals-rule-form {
@@ -115,5 +131,11 @@
   .approvals-computer__state {
     color: var(--ink-4);
     font-weight: 400;
+  }
+
+  .approvals-computer__toggle-label {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    white-space: nowrap;
   }
 }

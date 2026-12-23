@@ -23,14 +23,12 @@ use neha::record::{Author, EventDraft, EventKind, MAX_PAGE_BYTES};
 use neha::template::MAX_BOT_TEMPLATE_BYTES;
 use serde_json::Value;
 use thiserror::Error;
-use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 
 use crate::commands::CommandPlane;
 #[cfg(any(test, feature = "test-support"))]
 use crate::commands::{SIGN_IN_EXPIRED, SIGN_IN_INCOMPLETE, SIGN_IN_TTL, SignInStatus};
 use crate::config::{ConfigError, Storage};
-use crate::diagnostics::storage_kind;
 pub use crate::error::ApiError;
 pub(crate) use crate::error::identity_error;
 use crate::home::{Home, HomeLock};
@@ -49,7 +47,8 @@ pub const DEFAULT_TOOL_TIMEOUT: Duration = neha_computer::local::DEFAULT_TIMEOUT
 pub use crate::identity::PairingAttempts;
 use crate::identity::ticket::{PairLimiter, TicketError};
 use crate::secrets::SecretsError;
-use crate::space::Running;
+#[doc(hidden)]
+pub use crate::transport::direct_peers_notify;
 pub use auth::{Authenticated, DelegatedCredentialSource, Session, SessionClient};
 pub use auth::{BoxFuture, DELEGATED_ISSUER, DelegatedIdentity, DelegatedSignIn, SessionAuthority};
 use bot_templates::{download_bot_template, upload_bot_template};
@@ -68,8 +67,6 @@ use computer_socket::{computer_screen, computer_socket};
 pub(crate) use computer_socket::{
     pause_attach_for_test, pause_claim_for_test, pause_inherit_for_test, pause_restate_for_test,
 };
-#[doc(hidden)]
-pub use direct::direct_peers_notify;
 pub use directory::{SpaceDirectory, SpaceDirectoryError, SpaceTransferLock};
 pub use directory::{
     SpaceDirectoryInvitation, SpaceDirectoryInvitationCreated, SpaceDirectoryInvitationUrl,
@@ -106,9 +103,10 @@ use pairing::{
 };
 #[doc(hidden)]
 pub use proxy::browser_host as local_browser_host;
-use proxy::{browser_host, is_browser_authority, public_url_from_env, refuse_unencrypted_listener};
+use proxy::{browser_host, is_browser_authority};
 #[doc(hidden)]
 pub use proxy::{loopback_host, normalize_public_url};
+pub(crate) use proxy::{public_url_from_env, refuse_unencrypted_listener};
 use push::{push_status, push_subscribe, push_unsubscribe};
 use sessions::logout;
 use sign_in::{mcp_sign_in_bind, mcp_sign_in_callback, oauth_client_metadata};
@@ -120,25 +118,17 @@ use socket::socket;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use socket::{StreamError, Visibility, catch_up};
 use ssh_upgrade::{SshUpgrades, computer_ssh_upgrade, computer_ssh_upgrade_status};
-#[cfg(feature = "test-support")]
-use startup::start_with_options;
 #[doc(hidden)]
 pub use startup::{DelegatedSpaceOptions, SpaceOptions};
-pub use startup::{
-    prepare_start, start, start_with_tool_timeout, start_with_ui, start_with_ui_prepared,
-    start_with_ui_public,
-};
-#[cfg(any(test, feature = "test-support"))]
-pub use startup::{
-    start_with_clock, start_with_external_origin, start_with_options_for_test,
-    start_with_worker_config,
-};
 use viewer::screen;
 
 mod attention;
 mod auth;
 mod bot_templates;
 mod card_sandbox;
+pub(crate) mod channel_api;
+pub mod channel_inbound;
+pub mod channel_outbound;
 mod client;
 mod computer_socket;
 mod delegated;
@@ -371,39 +361,6 @@ impl Drop for AcceptedSocket {
     }
 }
 
-/// Starts a test Space with independently advanceable expiry and presence clocks.
-#[cfg(feature = "test-support")]
-pub async fn start_with_presence_clock(
-    home: Home,
-    port: u16,
-    expiry_clock: Arc<dyn neha_record::clock::Clock>,
-    presence_clock: Box<dyn crate::presence::Clock>,
-) -> Result<Running, ServerError> {
-    let mut options = SpaceOptions::from_env(home)?;
-    options.public_url = None;
-    options.workers = crate::config::WorkerPlan::LocalOnly;
-    options.clock = expiry_clock;
-    options.presence_clock = presence_clock;
-    start_with_options(options, port).await
-}
-
-/// A validated start with its listener already bound.
-///
-/// Prepare it before opening a home: an invalid public origin, proxy list, or
-/// plaintext listener must fail without clearing a home or touching a record.
-/// The prepared listener is the one the start uses, so the address that was
-/// checked is the address that serves.
-pub struct Startup {
-    listener: TcpListener,
-    addr: SocketAddr,
-    public_url: Option<String>,
-    proxy: ProxyConfig,
-    workers: crate::config::WorkerPlan,
-    kek: Option<Arc<dyn neha_crypto::kek::KekProvider>>,
-    containerized: bool,
-    database_plan: crate::config::DatabasePlan,
-}
-
 /// A point-in-time snapshot of a Space's User roles and roster sequence.
 pub type RosterSnapshot = (Vec<(Id, neha::role::Role)>, neha::seq::Seq);
 
@@ -481,6 +438,16 @@ impl SpaceServer {
         &self.computer_updates
     }
 
+    /// Returns where this Space stores its File bytes.
+    pub(crate) fn storage(&self) -> &Storage {
+        &self.storage
+    }
+
+    /// Returns the Run dependencies every command context shares.
+    pub(crate) fn shared_run_deps(&self) -> Arc<neha_bot::run::RunDeps> {
+        Arc::clone(self.run_wake.get_or_init(|| Arc::new(self.run_deps())))
+    }
+
     /// Wakes this Space's Worker manager after a Hosting billing or credit
     /// change so running Hosted Computers re-check admission immediately.
     pub fn notify_compute_policy_changed(&self) {
@@ -520,9 +487,7 @@ impl SpaceServer {
         connection: Id,
     ) -> crate::commands::CommandContext<'_> {
         let mut context = self.plane.context(connection);
-        context.run_wake = Some(Arc::clone(
-            self.run_wake.get_or_init(|| Arc::new(self.run_deps())),
-        ));
+        context.run_wake = Some(self.shared_run_deps());
         context.channels = Some(&self.channels);
         context
     }
@@ -817,10 +782,9 @@ pub enum ServerError {
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod test_support {
-    use std::collections::HashMap;
     use std::net::IpAddr;
     use std::path::PathBuf;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     use axum::http::{HeaderMap, Method, Uri};
     use tokio::sync::Notify;
@@ -828,20 +792,25 @@ pub mod test_support {
     #[cfg(feature = "postgres")]
     use super::ServerError;
     use super::{
-        ApiError, BoxFuture, DelegatedIdentity, HostedComputePricing, PairingAttempts, Running,
-        SpaceServer, StreamError,
+        ApiError, DelegatedIdentity, HostedComputePricing, PairingAttempts, SpaceServer,
+        StreamError,
     };
     use crate::catalog::CatalogStore;
     use crate::computer_link::ComputerLinks;
     use crate::home::{Home, HomeError};
     use crate::identity::Identity;
     use crate::secrets::Secrets;
+    use crate::space::Running;
     use neha_bot::run::RunQueue;
     use neha_record_sql::store::{Store, StoreError, StoreReader};
 
-    pub use super::{start_with_clock, start_with_external_origin, start_with_presence_clock};
-
-    pub use super::directory::UnavailableSpaceDirectory as TestSpaceDirectory;
+    pub use crate::seam::test_support::{TestSessionAuthority, TestSpaceDirectory};
+    #[cfg(feature = "test-support")]
+    pub use crate::space::start::start_with_presence_clock;
+    pub use crate::space::start::{
+        start_with_clock, start_with_external_origin, start_with_options_for_test,
+        start_with_tool_timeout,
+    };
 
     /// Holds one accepted socket open so a stop waits for it, for tests of the
     /// bounded fenced socket wait.
@@ -861,16 +830,6 @@ pub mod test_support {
     pub fn subscribe_test_links() -> tokio::sync::broadcast::Receiver<neha::id::Id> {
         crate::computer_link::test_bus::subscribe()
     }
-
-    #[derive(Clone)]
-    struct TestSession {
-        space_id: String,
-        token: String,
-        identity: DelegatedIdentity,
-    }
-
-    static TEST_SESSIONS: std::sync::LazyLock<Mutex<HashMap<neha::id::Id, TestSession>>> =
-        std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
     /// Registers one live Control Plane Session for a fixture that seeds
     /// push state or a Record directly instead of signing in over HTTP.
@@ -896,193 +855,6 @@ pub mod test_support {
                 credential_source: crate::identity::DelegatedCredentialSource::HostSession,
             },
         );
-    }
-
-    /// An in-memory Control Plane Session authority for integration fixtures.
-    #[derive(Default)]
-    pub struct TestSessionAuthority;
-
-    impl TestSessionAuthority {
-        pub(crate) fn add(
-            space_id: String,
-            token: String,
-            identity: DelegatedIdentity,
-        ) -> neha::id::Id {
-            let id = identity.host_session_id;
-            TEST_SESSIONS
-                .lock()
-                .expect("test Session authority")
-                .insert(
-                    id,
-                    TestSession {
-                        space_id,
-                        token,
-                        identity,
-                    },
-                );
-            id
-        }
-    }
-
-    impl super::SessionAuthority for TestSessionAuthority {
-        fn session_cookie_name(&self, _space_id: &str) -> String {
-            "neha_test_session".to_owned()
-        }
-
-        fn resolve_token<'a>(
-            &'a self,
-            space_id: &'a str,
-            token: &'a str,
-        ) -> BoxFuture<'a, Result<Option<DelegatedIdentity>, String>> {
-            // The map holds only live Sessions; every revocation removes its
-            // entry, so a hit is this test authority's liveness proof.
-            Box::pin(async move {
-                Ok(TEST_SESSIONS
-                    .lock()
-                    .expect("test Session authority")
-                    .values()
-                    .find(|session| session.space_id == space_id && session.token == token)
-                    .map(|session| session.identity.clone()))
-            })
-        }
-
-        fn exchange_handoff<'a>(
-            &'a self,
-            _space_id: &'a str,
-            _code: &'a str,
-        ) -> BoxFuture<'a, Result<Option<super::DelegatedSignIn>, String>> {
-            Box::pin(async { Ok(None) })
-        }
-
-        fn live_sessions<'a>(
-            &'a self,
-            space_id: &'a str,
-            subject: &'a str,
-        ) -> BoxFuture<'a, Result<Vec<neha::id::Id>, String>> {
-            Box::pin(async move {
-                Ok(TEST_SESSIONS
-                    .lock()
-                    .expect("test Session authority")
-                    .iter()
-                    .filter(|(_, session)| {
-                        session.space_id == space_id && session.identity.subject == subject
-                    })
-                    .map(|(id, _)| *id)
-                    .collect())
-            })
-        }
-
-        fn all_live_sessions<'a>(
-            &'a self,
-            space_id: &'a str,
-        ) -> BoxFuture<'a, Result<Vec<neha::id::Id>, String>> {
-            Box::pin(async move {
-                Ok(TEST_SESSIONS
-                    .lock()
-                    .expect("test Session authority")
-                    .iter()
-                    .filter(|(_, session)| session.space_id == space_id)
-                    .map(|(id, _)| *id)
-                    .collect())
-            })
-        }
-
-        fn space_session_active<'a>(
-            &'a self,
-            space_id: &'a str,
-            subject: &'a str,
-            host_session_id: neha::id::Id,
-            _source: crate::identity::DelegatedCredentialSource,
-        ) -> BoxFuture<'a, Result<bool, String>> {
-            Box::pin(async move {
-                Ok(TEST_SESSIONS
-                    .lock()
-                    .expect("test Session authority")
-                    .get(&host_session_id)
-                    .is_some_and(|session| {
-                        session.space_id == space_id && session.identity.subject == subject
-                    }))
-            })
-        }
-
-        fn member_active<'a>(
-            &'a self,
-            _space_id: &'a str,
-            _subject: &'a str,
-        ) -> BoxFuture<'a, Result<bool, String>> {
-            Box::pin(async { Ok(true) })
-        }
-
-        fn requires_delegated_subject(&self) -> bool {
-            false
-        }
-
-        fn touch_session<'a>(
-            &'a self,
-            _session: neha::id::Id,
-        ) -> BoxFuture<'a, Result<(), String>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn root_origin<'a>(
-            &'a self,
-            _space_id: &'a str,
-        ) -> BoxFuture<'a, Result<Option<String>, String>> {
-            Box::pin(async { Ok(None) })
-        }
-
-        fn space_name<'a>(
-            &'a self,
-            _space_id: &'a str,
-        ) -> BoxFuture<'a, Result<Option<String>, String>> {
-            Box::pin(async { Ok(None) })
-        }
-
-        fn revoke_session<'a>(
-            &'a self,
-            session: neha::id::Id,
-        ) -> BoxFuture<'a, Result<(), String>> {
-            Box::pin(async move {
-                TEST_SESSIONS
-                    .lock()
-                    .expect("test Session authority")
-                    .remove(&session);
-                Ok(())
-            })
-        }
-
-        fn revoke_space_session<'a>(
-            &'a self,
-            _space_id: &'a str,
-            host_session_id: neha::id::Id,
-        ) -> BoxFuture<'a, Result<(), String>> {
-            Box::pin(async move { self.revoke_session(host_session_id).await })
-        }
-
-        fn revoke_all<'a>(
-            &'a self,
-            subject: &'a str,
-            caller: neha::id::Id,
-        ) -> BoxFuture<'a, Result<Option<Vec<neha::id::Id>>, String>> {
-            Box::pin(async move {
-                let mut sessions = TEST_SESSIONS.lock().expect("test Session authority");
-                let Some(caller_session) = sessions.get(&caller) else {
-                    return Ok(None);
-                };
-                let space_id = caller_session.space_id.clone();
-                let revoked: Vec<neha::id::Id> = sessions
-                    .iter()
-                    .filter(|(_, session)| {
-                        session.space_id == space_id && session.identity.subject == subject
-                    })
-                    .map(|(id, _)| *id)
-                    .collect();
-                sessions.retain(|_, session| {
-                    session.space_id != space_id || session.identity.subject != subject
-                });
-                Ok(Some(revoked))
-            })
-        }
     }
 
     /// Creates a Control Plane-backed test Account and signs in one client.
@@ -1209,7 +981,13 @@ pub mod test_support {
         account: &crate::identity::Account,
         generation: i64,
     ) -> Result<(), ApiError> {
-        crate::commands::member_leave::remove_account(&running.server, account, generation).await
+        crate::commands::member_leave::remove_account(
+            &running.server.plane,
+            &running.server.shared_run_deps(),
+            account,
+            generation,
+        )
+        .await
     }
 
     /// Computes one Account's departure impact from live State and SQL pages.
@@ -1355,7 +1133,12 @@ pub mod test_support {
     pub async fn spawn_standing_for_test(
         server: Arc<SpaceServer>,
     ) -> Result<tokio::task::JoinHandle<()>, String> {
-        crate::commands::standing_loop::spawn(server).await
+        crate::commands::standing_loop::spawn(
+            Arc::clone(&server.plane),
+            server.run_deps(),
+            server.subscribe_stopping(),
+        )
+        .await
     }
 
     /// Returns the runtime's Record.
@@ -2591,7 +2374,7 @@ pub mod test_support {
     /// Borrows the server one test Space runs, so a test cannot accidentally
     /// hold a cloned `Arc` across `running.shutdown().await` and trigger the
     /// two-second shutdown wait.
-    pub fn server_for_test(running: &super::Running) -> &Arc<super::SpaceServer> {
+    pub fn server_for_test(running: &Running) -> &Arc<super::SpaceServer> {
         &running.server
     }
 
@@ -2601,7 +2384,7 @@ pub mod test_support {
     /// channel target while keeping the connection; a real QR login would need
     /// the external service.
     pub async fn seed_channel_target_for_test(
-        running: &super::Running,
+        running: &Running,
         user: neha::id::Id,
         bot: neha::id::Id,
     ) -> neha::id::Id {
@@ -2642,10 +2425,7 @@ pub mod test_support {
     }
 
     /// Returns whether one seeded channel connection still exists.
-    pub async fn channel_target_exists_for_test(
-        running: &super::Running,
-        id: neha::id::Id,
-    ) -> bool {
+    pub async fn channel_target_exists_for_test(running: &Running, id: neha::id::Id) -> bool {
         running
             .server
             .store

@@ -34,7 +34,9 @@ Load the chosen agent's reference before its first run in the conversation.
 - Start coding-agent runs with `process_start(background: true, cwd: "<repo>", notify_on_exit: true, watch_idle_secs: 180, label: "<tool> · <short task>")`. Pass `cwd` instead of `cd ... &&`, and let output stream directly to stdout/stderr rather than redirecting to log files so live view, silence watches, and exit notices capture it (inside a Subagent, use Run-bound `process_start(background: false)` with `process_read(wait_for_exit: true)`).
 - After starting a background coding agent, reply briefly with what is running and end your turn—the Space wakes you on exit or silence rather than polling, sleeping, or starting a duplicate run while work is in flight.
 - On a silence wake, check the latest output: if it is still compiling or running tests, renew the watch (`process_read` with `watch_idle_secs: 180`) and answer `NO_REPLY`; if it is waiting on a prompt or stuck, intervene with `process_write` or `process_stop`.
+- Do not write exit-and-restart polling scripts or wrapper loops around long-running tasks or external coding-agent sessions; stay attached to one background process with `watch_idle_secs` or inspect it on demand with `process_read`.
 - Keep session and resume flags in the position the reference specifies (before `-p` for `pi`, `claude`, and `agy`; `codex exec resume <thread_id>` leading for `codex`; `-s`/`--session` on `opencode run`) so the Background Processes panel identifies the tool and offers one-click session copy.
+- When checking progress on an existing coding-agent session started outside your run, prefer a configured read-only observer tool or the lightweight read-only path in its reference (or read-only `app_observe` when its window is open) rather than writing ad-hoc scripts to unpack internal logs.
 - Keep raw multi-thousand-line logs out of the main conversation context.
 
 ## 3. Verify and deliver
@@ -45,9 +47,9 @@ Load the chosen agent's reference before its first run in the conversation.
 
 ## References
 
-Load one with `skill(name: "coding", reference: "<file>")` before installing, configuring, or running that tool:
+Load one with `skill(name: "coding", reference: "<file>")` before installing, configuring, running, or observing that tool:
 
-- `dsh.md` — DeepSeek / `dsh web` / workspace sandbox (Node `^24.22.3 || >=26.13.1`); install, headless credentials & provider patch, `--profile headless --json`, `--session-id` resume.
+- `dsh.md` — DeepSeek / `dsh web` / workspace sandbox (Node `^24.22.3 || >=26.13.1`); install, headless credentials & provider patch, `--profile headless --json`, `--session-id` resume, observing `dsh web`/Desktop sessions.
 - `pi.md` — multi-provider env vars, browser OAuth, or bundled-Node installer; install, `pi auth` check/login, `--session-id <id> -p --mode json`, resume, `--export` HTML reports.
 - `claude.md` — Anthropic Claude Code; native installer (no Node), `claude auth`, `-p --output-format json`, `--permission-mode`, `--session-id`/`--resume`.
 - `codex.md` — OpenAI Codex CLI; install, `codex login` (device auth / `--with-api-key`), `codex exec --json -s workspace-write`, `exec review`, `exec resume` limits.

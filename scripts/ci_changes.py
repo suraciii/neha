@@ -294,8 +294,15 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
             domains["platform_runtime"] = True
             continue
 
-        if path.startswith("eng/dsh-cua/") or path.startswith("eng/office-runtime/"):
+        if path.startswith("eng/dsh-cua/"):
             domains["desktop"] = True
+            continue
+
+        if path.startswith("eng/office-runtime/"):
+            # The CLI embeds the manifest and sitecustomize through
+            # include_bytes!/include_str!, so a change here must run Rust too.
+            domains["desktop"] = True
+            domains["rust"] = True
             continue
 
         if path in ARCH_SCRIPTS:

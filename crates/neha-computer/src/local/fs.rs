@@ -280,7 +280,7 @@ impl LocalRuntime {
     /// ancestor before the open: otherwise the open reports NotFound before
     /// the opened-descriptor check can recognize the hidden root, and a
     /// Windows short-name spelling slips past the lexical check.
-    fn refuses_machine_path(&self, path: &Path) -> bool {
+    pub(super) fn refuses_machine_path(&self, path: &Path) -> bool {
         if self.is_hidden(path) || self.is_denied(path) {
             return true;
         }
@@ -320,7 +320,10 @@ impl LocalRuntime {
     /// A managed read is an ordinary descriptor walk. A real-machine read
     /// follows a symlink, as the machine user's tools do, and refuses the
     /// Computer's own configuration by the opened descriptor's real path.
-    fn open_read(&self, path: &Path) -> Result<(std::fs::File, std::fs::Metadata), String> {
+    pub(super) fn open_read(
+        &self,
+        path: &Path,
+    ) -> Result<(std::fs::File, std::fs::Metadata), String> {
         match self.mode {
             Mode::Managed => self.open_managed_read(path),
             Mode::Machine => self.open_machine_read(path),

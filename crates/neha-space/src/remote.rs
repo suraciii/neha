@@ -18,7 +18,8 @@ use neha_computer::{
 };
 
 use crate::computer_link::{
-    Answer, ComputerLink, ComputerLinks, OFFLINE, PictureBytes, RequestAttempt,
+    Answer, ComputerLink, ComputerLinks, MAX_DOCUMENT_PICTURES, OFFLINE, PictureBytes,
+    RequestAttempt,
 };
 use neha_record::wait_window::WaitWindow;
 
@@ -30,6 +31,15 @@ use crate::workers::{RunDemandGuard, WorkerRuntime};
 /// frame crossing the channel so a slow machine is not reported as a timeout
 /// before its own limit fires.
 pub const TIMEOUT_GRACE: Duration = Duration::from_secs(5);
+
+/// How long a real Computer may take to answer one document action.
+///
+/// The document engine budgets sixty seconds for a whole render, conversion,
+/// or recalculation; the ordinary tool limit plus its grace would cut a slow
+/// conversion short before the engine's own deadline fired and report a
+/// timeout for work the Computer is still finishing. A document action waits
+/// at least this long, and longer when the tool's own limit already says so.
+pub const DOCUMENT_ACTION_TIMEOUT: Duration = Duration::from_secs(75);
 
 /// How long one Hosted Worker may take to come online for a tool.
 const WAKE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -925,16 +935,18 @@ impl RemoteRuntime {
         self.ids.fetch_add(1, Ordering::Relaxed)
     }
 
-    /// Records the picture one result carried, when the action may make one
-    /// and it is a JPEG the loop can read.
+    /// Records the pictures one result carried, when the action may make
+    /// them and the action succeeded.
     ///
-    /// Only a screenshot or an image file read makes a picture: a paired
-    /// Computer that answers another action with a JPEG must not make a Model
-    /// read pixels it never asked for. The slot holds at most the last action's
-    /// picture: an action that made none, failed, or timed out leaves none
-    /// behind. A picture this build cannot use is ignored, because the action
-    /// itself still succeeded and its result must not be lost over a broken
-    /// image.
+    /// Only a screenshot, an image file read, or a document render makes
+    /// pictures: a paired Computer that answers another action with JPEGs
+    /// must not make a Model read pixels it never asked for. A batch above
+    /// [`MAX_DOCUMENT_PICTURES`] is dropped whole: the engine never renders
+    /// that many, so the frame is not a render the Space asked for. The slot
+    /// holds at most the last action's pictures: an action that made none,
+    /// failed, or timed out leaves none behind. A picture this build cannot
+    /// use is ignored, because the action itself still succeeded and its
+    /// result must not be lost over a broken image.
     async fn keep_pictures(
         &self,
         may_carry_picture: bool,
@@ -943,7 +955,10 @@ impl RemoteRuntime {
     ) {
         // Validating the JPEG decodes the whole picture, which is CPU-bound;
         // keep it off the Tokio worker while the action's result is recorded.
-        let pictures = if may_carry_picture && status == ActionStatus::Succeeded {
+        let pictures = if may_carry_picture
+            && status == ActionStatus::Succeeded
+            && pictures.len() <= MAX_DOCUMENT_PICTURES
+        {
             tokio::task::spawn_blocking(move || {
                 pictures
                     .into_iter()
@@ -957,6 +972,18 @@ impl RemoteRuntime {
         };
         if let Ok(mut slot) = self.picture.lock() {
             *slot = pictures;
+        }
+    }
+
+    /// How long one action waits for its answer.
+    ///
+    /// A document action waits at least [`DOCUMENT_ACTION_TIMEOUT`]; every
+    /// other action waits the tool's own limit.
+    fn action_timeout(&self, document: bool) -> Duration {
+        if document {
+            self.timeout.max(DOCUMENT_ACTION_TIMEOUT)
+        } else {
+            self.timeout
         }
     }
 }
@@ -976,9 +1003,9 @@ impl RemoteRuntime {
     ) -> impl std::future::Future<Output = ActionResult> + Send {
         async move {
             // The picture a result may carry belongs to this action alone, and
-            // only a screenshot or an image file read makes one. The kind is
-            // read before the action leaves, so nothing the answer says can
-            // change it.
+            // only a screenshot, an image file read, or a document render
+            // makes one. The kind is read before the action leaves, so nothing
+            // the answer says can change it.
             let may_carry_picture = matches!(
                 &action,
                 Action::Screen {
@@ -992,6 +1019,11 @@ impl RemoteRuntime {
                         operation: neha::computer::DocumentOperation::Render { .. }
                     }
             );
+            // The daemon answers a document action with a document result and
+            // every other action with a plain result; the kind is fixed here
+            // for the same reason, so an answer of the other shape is refused.
+            let document = matches!(&action, Action::Document { .. });
+            let timeout = self.action_timeout(document);
             let id = self.next_id();
             let mut access = self.access.clone();
             // Only a shell and a skill script run a command that can read the
@@ -1060,7 +1092,7 @@ impl RemoteRuntime {
                     }
                 }
                 let answer = tokio::time::timeout(
-                    self.timeout,
+                    timeout,
                     link.act_screen_attempt(
                         id,
                         self.bot,
@@ -1091,13 +1123,22 @@ impl RemoteRuntime {
             // The picture belongs to the answer it arrived with, so no later
             // request can be credited with it. A cancelled or timed-out answer
             // carries none: its slot is cleared for the action that failed.
+            // A document result answers a document action only: any other
+            // action that receives one is refused, and its pictures never
+            // reach the Model.
             let (result, pictures) = match answer {
                 Ok(RequestAttempt::Answered(Answer::ActionResult { result, picture })) => {
                     (result, picture.into_iter().collect::<Vec<_>>())
                 }
-                Ok(RequestAttempt::Answered(Answer::DocumentResult { result, pictures })) => {
+                Ok(RequestAttempt::Answered(Answer::DocumentResult { result, pictures }))
+                    if document =>
+                {
                     (result, pictures)
                 }
+                Ok(RequestAttempt::Answered(Answer::DocumentResult { .. })) => (
+                    ActionResult::failed("the Computer answered an action with a document result"),
+                    Vec::new(),
+                ),
                 Ok(RequestAttempt::Answered(Answer::Bytes(_))) => (
                     ActionResult::failed("the Computer answered an action with bytes"),
                     Vec::new(),
@@ -1386,7 +1427,9 @@ impl RemoteRuntime {
         };
         match answer {
             Ok(RequestAttempt::Answered(Answer::ActionResult { result, .. })) => result,
-            Ok(RequestAttempt::Answered(Answer::DocumentResult { result, .. })) => result,
+            Ok(RequestAttempt::Answered(Answer::DocumentResult { .. })) => {
+                ActionResult::failed("the Computer answered a process call with a document result")
+            }
             Ok(RequestAttempt::Answered(Answer::Bytes(_))) => {
                 ActionResult::failed("the Computer answered a process call with bytes")
             }

@@ -16,10 +16,10 @@ use neha_space_api::channel::{
 };
 use serde::Deserialize;
 
+use super::{Authed, SpaceServer};
 use crate::channel::now_micros;
 use crate::channel::service::{ChannelConnection, SyncMode, bot_name, bot_usable};
 use crate::error::ApiError;
-use crate::server::{Authed, SpaceServer};
 
 #[derive(Deserialize)]
 pub(crate) struct ChannelAuthStartBody {

@@ -44,7 +44,10 @@ mod toolchain_path;
 #[cfg(windows)]
 mod windows_fs;
 
-pub use document_engine::{DocumentPreview, PreviewError, convert_document_preview};
+pub use document_engine::{
+    DocumentPreview, MAX_RENDER_IMAGES, PreviewError, convert_document_preview,
+    document_preview_available, document_preview_etag,
+};
 pub use office_runtime::office_python;
 pub use process_sessions::{
     Chunk as ProcessChunk, Cursors as ProcessCursors, DEFAULT_WATCH_MAX_SECS,
@@ -158,6 +161,7 @@ pub struct LocalRuntime {
 }
 
 /// Which kind of machine a runtime drives.
+#[derive(Clone, Copy)]
 enum Mode {
     /// A managed workspace: the root is also everything a read may reach.
     Managed,
@@ -166,6 +170,32 @@ enum Mode {
 }
 
 impl LocalRuntime {
+    /// A read-only copy of the path fence, so a blocking file read can move
+    /// off the async thread without moving the live runtime (its shell slot,
+    /// pictures, and process manager) with it.
+    pub(super) fn read_handle(&self) -> Self {
+        Self {
+            root: self.root.clone(),
+            mode: self.mode,
+            hosted: self.hosted.clone(),
+            container: self.container,
+            system_hidden: self.system_hidden.clone(),
+            denied: self.denied.clone(),
+            timeout: self.timeout,
+            in_flight: std::sync::atomic::AtomicU32::new(0),
+            #[cfg(windows)]
+            in_flight_job: std::sync::Mutex::new(None),
+            shell_lock: tokio::sync::Mutex::new(()),
+            cwd: self.cwd.clone(),
+            cwd_fallback: self.cwd_fallback,
+            env: Arc::new(std::sync::Mutex::new(Vec::new())),
+            secret_files: Arc::new(std::sync::Mutex::new(Vec::new())),
+            cli_dir: self.cli_dir.clone(),
+            picture: std::sync::Mutex::new(Vec::new()),
+            process_manager: None,
+        }
+    }
+
     /// Opens a managed workspace, creating it when absent.
     pub fn new(workspace: impl Into<PathBuf>) -> Result<Self, RuntimeError> {
         Self::managed(workspace.into())

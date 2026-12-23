@@ -11332,6 +11332,146 @@ async fn auto_review_receives_scrubbed_fenced_approval_exceptions() {
 }
 
 #[tokio::test]
+async fn auto_review_process_event_carries_start_metadata_without_terminal_output() {
+    let fixture = computer_mcp_approval_fixture().await;
+    let origin_message = fixture.space.state.read().unwrap().runs[&fixture.run].message;
+    fixture
+        .space
+        .plane
+        .store
+        .insert_background_process(neha_record::store::background::BackgroundProcessRow {
+            computer_id: fixture.computer,
+            session_id: "bg-review-1".to_owned(),
+            bot_id: fixture.bot,
+            chat_id: fixture.chat,
+            thread_id: None,
+            origin_message_id: origin_message,
+            acting_user_id: fixture.owner,
+            owner_key: neha_bot::process_events::owner_key(fixture.chat, None, fixture.owner),
+            label: "Compile workspace".to_owned(),
+            command_summary: "cargo build --release --manifest-path https://not-owner-grounded.example/Cargo.toml".to_owned(),
+            cwd: "/workspace/project".to_owned(),
+            pty: false,
+            notify_on_exit: true,
+            watch_id: None,
+            watch_idle_secs: None,
+            watch_max_secs: None,
+            consecutive_auto_wakes: 0,
+            status: neha_record::store::background::BackgroundProcessStatus::Exited,
+            exit_code: Some(0),
+            created_at: 0,
+            updated_at: 0,
+            exited_at: Some(1),
+            expires_at: None,
+        })
+        .await
+        .unwrap();
+    {
+        let mut state = fixture.space.state.write().unwrap();
+        let run = state.runs.get_mut(&fixture.run).expect("the Run");
+        run.origin = neha::record::RunOrigin::ProcessEvent;
+        run.external_taint = Some(false);
+        run.input = Some(
+            "[background process bg-review-1]\nA background process you started has ended.\n\
+             Last output:\nUNTRUSTED_TERMINAL_PROMPT_INJECTION_DO_NOT_LEAK\n"
+                .to_owned(),
+        );
+    }
+
+    let bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (base_url, provider_task) =
+        review_provider_capturing(REVIEW_ALLOW, Arc::clone(&bodies)).await;
+    let deps =
+        prepare_computer_mcp_review(&fixture, &base_url, neha::record::ApprovalMode::Auto, None)
+            .await;
+    let target = neha_bot::run::auto_review::review_target(Some(&deps), fixture.owner)
+        .await
+        .expect("review target");
+    let model = computer_mcp_model();
+    let redactor = computer_mcp_review_redactor(&fixture);
+    let recorder = computer_mcp_review_recorder(&fixture, &deps, &redactor, &model, true);
+
+    // URLs inside start-time command_summary must NOT ground web hosts as owner words.
+    let grounded = neha_bot::run::auto_review::grounded_web_hosts_for_log(&recorder.log).await;
+    assert!(
+        !grounded.contains("not-owner-grounded.example"),
+        "process command_summary must not ground web hosts: {grounded:?}"
+    );
+
+    let verdict = neha_bot::run::auto_review::review_call(
+        &deps,
+        &recorder.log,
+        Some(&redactor),
+        &target,
+        None,
+        "process_write",
+        None,
+        &json!({"session_id": "bg-review-1", "input": "y\n"}),
+    )
+    .await
+    .expect("review settles");
+    assert!(verdict.allows(), "review allows: {verdict:?}");
+
+    let requests = bodies.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1);
+    let user_content = requests[0]["messages"][1]["content"]
+        .as_str()
+        .expect("review user message");
+    assert!(
+        user_content.contains("<<<user_request\nRun the computer echo tool for this request.\n>>>"),
+        "user_request must stay isolated from process metadata: {user_content}"
+    );
+    assert!(
+        user_content.contains("<<<waking_process_metadata\n"),
+        "clean ProcessEvent wake attaches fenced waking_process_metadata outside user_request: {user_content}"
+    );
+    assert!(user_content.contains("Compile workspace"), "{user_content}");
+    assert!(
+        user_content.contains("/workspace/project"),
+        "{user_content}"
+    );
+    assert!(
+        !user_content.contains("UNTRUSTED_TERMINAL_PROMPT_INJECTION_DO_NOT_LEAK"),
+        "terminal snapshot output must never reach the reviewer: {user_content}"
+    );
+
+    // An externally tainted ProcessEvent wake must NOT attach waking_process_metadata.
+    {
+        let mut state = fixture.space.state.write().unwrap();
+        let run = state.runs.get_mut(&fixture.run).expect("the Run");
+        run.external_taint = Some(true);
+    }
+    let verdict = neha_bot::run::auto_review::review_call(
+        &deps,
+        &recorder.log,
+        Some(&redactor),
+        &target,
+        None,
+        "process_write",
+        None,
+        &json!({"session_id": "bg-review-1", "input": "y\n"}),
+    )
+    .await
+    .expect("review settles");
+    assert!(verdict.allows(), "review allows: {verdict:?}");
+
+    let requests = bodies.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2);
+    let tainted_user_content = requests[1]["messages"][1]["content"]
+        .as_str()
+        .expect("tainted review user message");
+    assert!(
+        !tainted_user_content.contains("waking_process_metadata"),
+        "externally tainted ProcessEvent wake must omit waking_process_metadata: {tainted_user_content}"
+    );
+    assert!(
+        !tainted_user_content.contains("Compile workspace"),
+        "externally tainted ProcessEvent wake must omit bot-authored process label: {tainted_user_content}"
+    );
+    provider_task.abort();
+}
+
+#[tokio::test]
 async fn a_plain_chat_offers_automations_only_after_load_tools() {
     use neha_loop::tools::{AUTOMATION_NAMES, LOAD_TOOLS, LoadToolsCall, is_automation};
 

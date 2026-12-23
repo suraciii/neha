@@ -363,6 +363,14 @@ pub enum RunReadRequest {
     Children(RunChildrenQuery),
     /// The named Runs needed to fill Message summaries.
     Ids(Vec<Id>),
+    /// Every Run anchored to one Message for one `(chat, bot, acting)` scope,
+    /// regardless of origin or status (without loading action rows).
+    AnchorMessage {
+        chat: Id,
+        bot: Id,
+        acting: Id,
+        message: Id,
+    },
 }
 
 #[derive(Debug)]

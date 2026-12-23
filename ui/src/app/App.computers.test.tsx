@@ -1240,7 +1240,13 @@ describe("terminal sign-in", () => {
 
   it("changes a Local Computer's execution policy from the Computer page linked by Approvals", async () => {
     const view = await openSettings("Approvals", "approvals");
-    flush(() => fireEvent.click(button(view, "Open computer settings")));
+    const workstationRow = within(element<HTMLElement>(view, ".settings"))
+      .getByRole("switch", { name: "Run directly on Workstation" })
+      .closest<HTMLElement>(".row");
+    if (!workstationRow) throw new Error("no Workstation row");
+    flush(() =>
+      fireEvent.click(within(workstationRow).getByRole("button", { name: "Computer settings" })),
+    );
     await waitFor(() =>
       expect(view.baseElement.querySelector('.computers-detail[data-computer="p1"]')).toBeTruthy(),
     );

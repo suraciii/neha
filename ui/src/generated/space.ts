@@ -38,4 +38,11 @@ allow_private_endpoints?: boolean,
  * Whether this Deployment serves revocable public Page links on its
  * dedicated public-pages origin. A Local deployment always reads false.
  */
-public_pages_enabled?: boolean, };
+public_pages_enabled?: boolean,
+/**
+ * Whether this Space has an Office-to-PDF preview engine. An older Space
+ * omits the field; the client then keeps offering previews, while a Space
+ * that answers false (for example a Hosted image without LibreOffice)
+ * hides the guaranteed-to-fail Office preview action.
+ */
+document_preview?: boolean, };

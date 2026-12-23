@@ -744,22 +744,26 @@ export default function BotLibrary(props: BotLibraryProps) {
 
   function row(item: LibraryItem) {
     const isPinned = () => pinned(item);
-    const kind = item.kind === "file" ? previewKind(item.file) : null;
-    const previewLabel = () =>
-      kind === null ? "" : t(previewLabelKey(kind), { name: itemName(item) });
+    // An accessor so the JSX below reads it in a tracking scope: the Space's
+    // answer about Office previews is read there, and the row follows it.
+    const kind = () => (item.kind === "file" ? previewKind(item.file) : null);
+    const previewLabel = () => {
+      const current = kind();
+      return current === null ? "" : t(previewLabelKey(current), { name: itemName(item) });
+    };
     return (
       <li class="bot-library__row">
         {item.kind === "page" ? pageRow(item.page) : fileRow(item.file)}
-        {item.kind === "file" && kind !== null ? (
+        {item.kind === "file" && kind() !== null ? (
           <LibraryActionButton
-            class={`bot-library__preview bot-library__preview--${kind}`}
+            class={`bot-library__preview bot-library__preview--${kind()}`}
             data-library-preview={`file:${item.id}`}
-            data-native-image-menu={kind === "image" ? "" : undefined}
+            data-native-image-menu={kind() === "image" ? "" : undefined}
             label={previewLabel()}
             onClick={(event) => openPreview(item.file, event.currentTarget)}
           >
             <Show
-              when={kind === "image" && brokenThumbs()[item.id] !== true}
+              when={kind() === "image" && brokenThumbs()[item.id] !== true}
               fallback={<Icon name="eye" size="sm" />}
             >
               <img

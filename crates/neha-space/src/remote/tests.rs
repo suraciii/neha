@@ -891,6 +891,192 @@ async fn a_shell_action_cannot_carry_a_picture() {
     );
 }
 
+/// Starts one document action and returns its task and request id.
+async fn document_action(
+    runtime: Arc<RemoteRuntime>,
+    outgoing: &mut mpsc::Receiver<HostFrame>,
+    operation: neha::computer::DocumentOperation,
+) -> (tokio::task::JoinHandle<neha_computer::ActionResult>, u64) {
+    let waiting =
+        tokio::spawn(async move { runtime.execute(Action::Document { operation }).await });
+    let HostFrame::Action { id, action, .. } = outgoing.recv().await.unwrap() else {
+        panic!("expected an action frame");
+    };
+    assert!(
+        matches!(action, neha_computer::channel::WireAction::Document { .. }),
+        "the document action crosses the channel as itself: {action:?}"
+    );
+    (waiting, id)
+}
+
+fn render() -> neha::computer::DocumentOperation {
+    neha::computer::DocumentOperation::Render {
+        input: "report.docx".to_owned(),
+        pages: None,
+        sheet: None,
+        range: None,
+        dpi: None,
+    }
+}
+
+fn convert() -> neha::computer::DocumentOperation {
+    neha::computer::DocumentOperation::Convert {
+        input: "report.docx".to_owned(),
+        format: "pdf".to_owned(),
+        output: None,
+        sheet: None,
+    }
+}
+
+#[tokio::test]
+async fn a_document_render_keeps_the_pages_its_result_carried() {
+    let (runtime, link, _bot, mut outgoing) = remote();
+    let runtime = Arc::new(runtime);
+    let (waiting, id) = document_action(Arc::clone(&runtime), &mut outgoing, render()).await;
+    link.deliver(
+        id,
+        Answer::DocumentResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("rendered 2 pages")),
+            pictures: vec![jpeg(), jpeg()],
+        },
+    );
+    assert_eq!(waiting.await.unwrap().status, ActionStatus::Succeeded);
+    assert_eq!(runtime.take_pictures().len(), 2);
+
+    // A conversion answers the same frame shape but makes no picture.
+    let (waiting, id) = document_action(Arc::clone(&runtime), &mut outgoing, convert()).await;
+    link.deliver(
+        id,
+        Answer::DocumentResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("wrote report.pdf")),
+            pictures: vec![jpeg()],
+        },
+    );
+    assert_eq!(waiting.await.unwrap().status, ActionStatus::Succeeded);
+    assert!(
+        runtime.take_pictures().is_empty(),
+        "only a render keeps pictures"
+    );
+}
+
+#[tokio::test]
+async fn a_document_result_for_another_action_is_refused_and_its_pictures_never_reach_the_loop() {
+    let (runtime, link, _bot, mut outgoing) = remote();
+    let runtime = Arc::new(runtime);
+    for (action, name) in [
+        (
+            Action::Shell {
+                command: "true".to_owned(),
+            },
+            "a shell action",
+        ),
+        (
+            Action::Screen {
+                command: neha_computer::screen_driver::ScreenCommand::Screenshot,
+            },
+            "a screenshot",
+        ),
+    ] {
+        let waiting = tokio::spawn({
+            let runtime = Arc::clone(&runtime);
+            async move { runtime.execute(action).await }
+        });
+        let HostFrame::Action { id, .. } = outgoing.recv().await.unwrap() else {
+            panic!("expected an action frame");
+        };
+        link.deliver(
+            id,
+            Answer::DocumentResult {
+                result: neha_computer::ActionResult::succeeded(ToolOutput::full("rendered")),
+                pictures: vec![jpeg()],
+            },
+        );
+        let result = waiting.await.unwrap();
+        assert_eq!(result.status, ActionStatus::Failed, "{name} is refused");
+        assert!(
+            result
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("document result")),
+            "{name} names the wrong answer: {:?}",
+            result.error
+        );
+        assert!(
+            runtime.take_pictures().is_empty(),
+            "{name} never hands the loop a picture it did not ask for"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_document_result_above_the_picture_bound_leaves_no_picture_for_the_loop() {
+    let (runtime, link, _bot, mut outgoing) = remote();
+    let runtime = Arc::new(runtime);
+    let (waiting, id) = document_action(Arc::clone(&runtime), &mut outgoing, render()).await;
+    // The frame decoder refuses this batch before it reaches the runtime;
+    // should one arrive anyway, the loop reads none of its pages.
+    link.deliver(
+        id,
+        Answer::DocumentResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("rendered 9 pages")),
+            pictures: (0..=crate::computer_link::MAX_DOCUMENT_PICTURES)
+                .map(|_| jpeg())
+                .collect(),
+        },
+    );
+    assert_eq!(waiting.await.unwrap().status, ActionStatus::Succeeded);
+    assert!(
+        runtime.take_pictures().is_empty(),
+        "a batch above the bound is dropped whole"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_document_action_waits_at_least_seventy_five_seconds() {
+    // The runtime's tool limit is 50ms; a document action must outlive the
+    // engine's own 60s deadline, and any other action keeps the tool limit.
+    let (runtime, link, _bot, mut outgoing) = remote();
+    let runtime = Arc::new(runtime);
+    let (waiting, id) = document_action(Arc::clone(&runtime), &mut outgoing, render()).await;
+    tokio::time::advance(Duration::from_secs(74)).await;
+    tokio::task::yield_now().await;
+    assert!(
+        !waiting.is_finished(),
+        "a document action is still waiting at 74s"
+    );
+    assert!(
+        outgoing.try_recv().is_err(),
+        "the document action is not cancelled before 75s"
+    );
+    link.deliver(
+        id,
+        Answer::DocumentResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("rendered 2 pages")),
+            pictures: vec![jpeg(), jpeg()],
+        },
+    );
+    assert_eq!(waiting.await.unwrap().status, ActionStatus::Succeeded);
+    assert_eq!(runtime.take_pictures().len(), 2);
+
+    // A silent Computer times the document action out once 75s pass.
+    let (waiting, id) = document_action(Arc::clone(&runtime), &mut outgoing, convert()).await;
+    tokio::time::advance(Duration::from_secs(76)).await;
+    assert_eq!(
+        outgoing.recv().await.unwrap(),
+        HostFrame::Cancel { id },
+        "the document action is cancelled once its limit passes"
+    );
+    assert_eq!(waiting.await.unwrap().status, ActionStatus::TimedOut);
+
+    // Any other action keeps the tool's own limit.
+    let shell = runtime
+        .execute(Action::Shell {
+            command: "true".to_owned(),
+        })
+        .await;
+    assert_eq!(shell.status, ActionStatus::TimedOut);
+}
+
 #[tokio::test]
 async fn a_failed_frame_answers_the_action_with_its_reason() {
     let (runtime, link, _bot, mut outgoing) = remote();
