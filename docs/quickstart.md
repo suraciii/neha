@@ -148,7 +148,9 @@ Images and audio preview or play inline in the browser, and PDFs open in an in-a
 
 ## Search the record
 
-Press `Cmd/Ctrl+K` (or choose **Search** in the sidebar) to search Messages, Files, Pages, Bots, Groups, and Boards you can access. Filter by Bot, attachments, or time range, and navigate results with the arrow keys and Enter.
+Press `Cmd/Ctrl+K` or choose **Search** in the sidebar. Reopen a recent Bot, Group, or Board, or type words from a Message, File name, Page title, or Canvas. You can also search for a Bot, Group, or Board by name.
+
+Use the arrow keys and Enter to open a result or expand a long group. If the same words appear in a Message and its attachment's name, you can find each in its own group. Select **With a File** to see matching Files first, followed by matching Messages with attachments. You can also narrow the search to one Bot, Group, or Board or choose a time range. **Clear filters** keeps your search words.
 
 From the CLI:
 
