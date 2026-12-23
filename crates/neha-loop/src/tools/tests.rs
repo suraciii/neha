@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 
+use serde_json::json;
+
 use neha::computer::Action;
 use neha::computer::{Pointer, ScreenCommand};
 use neha::id::Id;
@@ -362,6 +364,8 @@ fn an_ask_user_call_carries_its_question_input() {
         Call::Question(neha::record::QuestionInput {
             text: "Which environment?".to_owned(),
             options: Some(vec!["Staging".to_owned(), "Production".to_owned()]),
+            multi: None,
+            fields: None,
             detail: Some("Choose one.".to_owned()),
         })
     );
@@ -372,6 +376,285 @@ fn an_ask_user_call_carries_its_question_input() {
     ] {
         assert!(parse(ASK_USER, arguments).is_err(), "{arguments}");
     }
+}
+
+#[test]
+fn the_ask_user_schema_is_compact_and_strict() {
+    let spec = specs()
+        .into_iter()
+        .find(|spec| spec.name == ASK_USER)
+        .expect("ask_user is an offered tool");
+    assert_eq!(spec.parameters["type"], "object");
+    assert_eq!(spec.parameters["additionalProperties"], false);
+    assert_eq!(spec.parameters["required"], json!(["text"]));
+    let properties = spec.parameters["properties"].as_object().unwrap();
+    assert_eq!(
+        properties.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["detail", "fields", "multi", "options", "text"]
+    );
+    assert_eq!(properties["text"]["minLength"], json!(1));
+    assert_eq!(properties["text"]["maxLength"], json!(2000));
+    assert_eq!(properties["options"]["minItems"], json!(2));
+    assert_eq!(properties["options"]["maxItems"], json!(6));
+    assert_eq!(properties["options"]["items"]["maxLength"], json!(80));
+    assert_eq!(properties["multi"]["type"], json!("boolean"));
+    assert_eq!(properties["detail"]["maxLength"], json!(4000));
+
+    let fields = &properties["fields"];
+    assert_eq!(fields["type"], json!("array"));
+    assert_eq!(fields["minItems"], json!(2));
+    assert_eq!(fields["maxItems"], json!(4));
+    let item = &fields["items"];
+    assert_eq!(item["type"], json!("object"));
+    assert_eq!(item["additionalProperties"], false);
+    assert_eq!(item["required"], json!(["id", "label", "kind"]));
+    let item_properties = item["properties"].as_object().unwrap();
+    assert_eq!(
+        item_properties
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        [
+            "id",
+            "kind",
+            "label",
+            "no_label",
+            "options",
+            "placeholder",
+            "yes_label"
+        ]
+    );
+    assert_eq!(item_properties["id"]["minLength"], json!(1));
+    assert_eq!(item_properties["id"]["maxLength"], json!(32));
+    assert_eq!(item_properties["label"]["maxLength"], json!(80));
+    assert_eq!(
+        item_properties["kind"]["enum"],
+        json!(["choice", "multi_choice", "text", "boolean"])
+    );
+    assert_eq!(item_properties["options"]["minItems"], json!(2));
+    assert_eq!(item_properties["options"]["maxItems"], json!(6));
+    assert_eq!(item_properties["placeholder"]["maxLength"], json!(80));
+    assert_eq!(item_properties["yes_label"]["maxLength"], json!(40));
+    assert_eq!(item_properties["no_label"]["maxLength"], json!(40));
+
+    fn assert_compact(schema: &serde_json::Value) {
+        match schema {
+            serde_json::Value::Object(map) => {
+                for banned in ["$ref", "$defs", "oneOf", "anyOf", "exclusiveMinimum"] {
+                    assert!(
+                        !map.contains_key(banned),
+                        "the schema avoids {banned} for provider portability: {schema}"
+                    );
+                }
+                if map.get("type").and_then(serde_json::Value::as_str) == Some("object") {
+                    assert!(
+                        map.get("properties")
+                            .and_then(serde_json::Value::as_object)
+                            .is_some_and(|properties| !properties.is_empty()),
+                        "avoid bare type:object without properties: {schema}"
+                    );
+                }
+                for value in map.values() {
+                    assert_compact(value);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    assert_compact(item);
+                }
+            }
+            _ => {}
+        }
+    }
+    assert_compact(&spec.parameters);
+
+    let encoded = serde_json::to_string(&spec).expect("the schema serializes");
+    // Measured 1,787 bytes at introduction; the 3.5 KiB ceiling leaves room
+    // for a clearer description without letting the tool schema grow into a
+    // second questionnaire.
+    assert!(
+        encoded.len() <= 3_584,
+        "the ask_user schema is {} bytes, over the 3.5 KiB budget",
+        encoded.len()
+    );
+}
+
+#[test]
+fn ask_user_parses_multi_select_and_short_form_fields() {
+    let multi = parse(
+        ASK_USER,
+        r#"{"text":"Which checks?","options":["Lint","Tests"],"multi":true}"#,
+    )
+    .unwrap();
+    let Call::Question(input) = multi else {
+        panic!("ask_user is a Question call");
+    };
+    assert_eq!(
+        input.options.as_deref(),
+        Some(["Lint".to_owned(), "Tests".to_owned()].as_slice())
+    );
+    assert_eq!(input.multi, Some(true));
+    assert_eq!(input.fields, None);
+
+    let arguments = json!({
+        "text": "Which settings?",
+        "fields": [
+            {"id": "env", "label": "Environment", "kind": "choice", "options": ["Staging", "Production"]},
+            {"id": "checks", "label": "Checks", "kind": "multi_choice", "options": ["Lint", "Tests"]},
+            {"id": "note", "label": "Note", "kind": "text", "placeholder": "Anything else?"},
+            {"id": "notify", "label": "Notify", "kind": "boolean", "yes_label": "Notify me", "no_label": "Stay quiet"}
+        ],
+        "detail": "Pick any you care about."
+    });
+    let Call::Question(input) = parse(ASK_USER, &arguments.to_string()).unwrap() else {
+        panic!("ask_user is a Question call");
+    };
+    assert_eq!(input.text, "Which settings?");
+    assert_eq!(input.options, None);
+    assert_eq!(input.multi, None);
+    assert_eq!(input.detail.as_deref(), Some("Pick any you care about."));
+    let fields = input.fields.expect("a short form");
+    assert_eq!(fields.len(), 4);
+    assert_eq!(fields[0].id, "env");
+    assert_eq!(fields[0].label, "Environment");
+    assert_eq!(
+        fields[0].kind,
+        neha::record::QuestionFieldKind::Choice {
+            options: vec!["Staging".to_owned(), "Production".to_owned()]
+        }
+    );
+    assert_eq!(
+        fields[1].kind,
+        neha::record::QuestionFieldKind::MultiChoice {
+            options: vec!["Lint".to_owned(), "Tests".to_owned()]
+        }
+    );
+    assert_eq!(
+        fields[2].kind,
+        neha::record::QuestionFieldKind::Text {
+            placeholder: Some("Anything else?".to_owned())
+        }
+    );
+    assert_eq!(
+        fields[3].kind,
+        neha::record::QuestionFieldKind::Boolean {
+            yes_label: Some("Notify me".to_owned()),
+            no_label: Some("Stay quiet".to_owned())
+        }
+    );
+}
+
+#[test]
+fn ask_user_refuses_abuse_without_echoing_raw_values() {
+    let field = |id: &str| json!({"id": id, "label": "L", "kind": "text"});
+    let one = json!({"text": "Pick", "fields": [field("a")]});
+    let five = json!({
+        "text": "Pick",
+        "fields": [field("a"), field("b"), field("c"), field("d"), field("e")]
+    });
+    let duplicate = json!({"text": "Pick", "fields": [field("a"), field("a")]});
+    let mixed = json!({
+        "text": "Pick",
+        "options": ["A", "B"],
+        "fields": [field("a"), field("b")]
+    });
+    let form_multi = json!({
+        "text": "Pick",
+        "multi": true,
+        "fields": [field("a"), field("b")]
+    });
+    let multi_without_options = json!({"text": "Pick", "multi": true});
+    let long_option = json!({"text": "Pick", "options": ["A", "x".repeat(81)]});
+    let long_placeholder = json!({
+        "text": "Pick",
+        "fields": [
+            {"id": "a", "label": "A", "kind": "text", "placeholder": "x".repeat(81)},
+            field("b")
+        ]
+    });
+    let long_boolean = json!({
+        "text": "Pick",
+        "fields": [
+            {"id": "a", "label": "A", "kind": "boolean", "yes_label": "x".repeat(41)},
+            field("b")
+        ]
+    });
+    let unknown_field_key = json!({
+        "text": "Pick",
+        "fields": [
+            {"id": "a", "label": "A", "kind": "text", "extra": true},
+            field("b")
+        ]
+    });
+    let bad_id = json!({
+        "text": "Pick",
+        "fields": [
+            {"id": "A", "label": "A", "kind": "text"},
+            field("b")
+        ]
+    });
+    let bad_kind = json!({
+        "text": "Pick",
+        "fields": [
+            {"id": "a", "label": "A", "kind": "slider"},
+            field("b")
+        ]
+    });
+    let wrong_mode_key = json!({
+        "text": "Pick",
+        "fields": [
+            {"id": "a", "label": "A", "kind": "choice", "options": ["x", "y"], "placeholder": "p"},
+            field("b")
+        ]
+    });
+    let long_value = "x".repeat(81);
+    for bad in [
+        one,
+        five,
+        duplicate,
+        mixed,
+        form_multi,
+        multi_without_options,
+        long_option,
+        long_placeholder,
+        long_boolean,
+        unknown_field_key,
+        bad_id,
+        bad_kind,
+        wrong_mode_key,
+        json!({"text": "Pick", "fields": "not a list"}),
+        json!({"text": "Pick", "extra": true}),
+        json!({"text": 42}),
+        json!({"text": "Pick", "options": "not a list"}),
+        json!({"text": "Pick", "multi": "yes"}),
+        json!({"text": "Pick", "detail": 9}),
+        json!("not an object"),
+        json!({"text": "x".repeat(2001)}),
+        json!({"text": "Pick", "detail": "x".repeat(4001)}),
+    ] {
+        let raw = bad.to_string();
+        let error = parse(ASK_USER, &raw).expect_err("malformed ask_user is refused");
+        for sentinel in [
+            "secret_marker",
+            "SECRET_MARKER",
+            long_value.as_str(),
+            "slider",
+            "extra",
+            "42",
+        ] {
+            assert!(
+                !error.contains(sentinel),
+                "the refusal does not echo raw input ({sentinel:?}): {error}"
+            );
+        }
+    }
+    let raw = r#"{"text":"Pick","options":["secret_marker"]}"#;
+    let error = parse(ASK_USER, raw).expect_err("one option is refused");
+    assert!(!error.contains("secret_marker"), "{error}");
+    let raw = r#"{"text":"Pick","unknown_key":"secret_marker"}"#;
+    let error = parse(ASK_USER, raw).expect_err("unknown keys are refused");
+    assert!(!error.contains("unknown_key"), "{error}");
+    assert!(!error.contains("secret_marker"), "{error}");
 }
 
 #[test]

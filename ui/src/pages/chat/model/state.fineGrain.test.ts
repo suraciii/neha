@@ -81,6 +81,68 @@ describe("fine-grained Question state", () => {
     expect(q2()?.question).toBe("q2");
     dispose();
   });
+
+  it("replaces a placeholder's input with the request's input and keeps its outcome", () => {
+    const [state, setState] = createStore<ChatState>(emptyChatState());
+    const setChat = setState as unknown as ChatSetter;
+    showQuestion(setChat, {
+      ...question("q1"),
+      call: "",
+      acting: "",
+      input: { text: "Which regions?", options: ["EU", "US"] },
+      seq: "",
+    });
+    decideQuestion(setChat, "q1", { kind: "answered", text: "EU" }, "2");
+    showQuestion(setChat, {
+      ...question("q1"),
+      call: "call-requested",
+      acting: "u1",
+      expires_at: "2026-01-01T00:10:00.000Z",
+      input: { text: "Which regions?", options: ["EU", "US", "Asia"], multi: true },
+      seq: "1",
+    });
+    flush();
+    expect(state.questions.q1?.input).toEqual({
+      text: "Which regions?",
+      options: ["EU", "US", "Asia"],
+      multi: true,
+    });
+    expect(state.questions.q1?.decision).toEqual({ kind: "answered", text: "EU" });
+    expect(state.questions.q1?.seq).toBe("2");
+    expect(state.questions.q1?.call).toBe("call-requested");
+    expect(state.questions.q1?.acting).toBe("u1");
+    expect(state.questions.q1?.expires_at).toBe("2026-01-01T00:10:00.000Z");
+
+    showQuestion(setChat, {
+      ...question("q2"),
+      call: "",
+      acting: "",
+      closed: true,
+      input: { text: "Old single" },
+      seq: "",
+    });
+    flush();
+    const fields = [
+      {
+        id: "env",
+        label: "Environment",
+        kind: "choice" as const,
+        options: ["Staging", "Production"],
+      },
+      { id: "name", label: "Release name", kind: "text" as const },
+    ];
+    showQuestion(setChat, {
+      ...question("q2"),
+      call: "call-2",
+      acting: "u1",
+      input: { text: "Plan the release", fields },
+      seq: "3",
+    });
+    flush();
+    expect(state.questions.q2?.input).toEqual({ text: "Plan the release", fields });
+    expect(state.questions.q2?.closed).toBe(true);
+    expect(state.questions.q2?.seq).toBe("3");
+  });
 });
 
 describe("fine-grained Approval decisions", () => {

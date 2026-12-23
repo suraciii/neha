@@ -5268,11 +5268,15 @@ mod tests {
                 input: neha::record::QuestionInput {
                     text: "Continue?".to_owned(),
                     options: None,
+                    multi: None,
+                    fields: None,
                     detail: None,
                 },
                 decision: Some(neha::record::QuestionDecision::Answered {
                     text: "Yes".to_owned(),
                     option: None,
+                    options: None,
+                    answers: None,
                 }),
                 answer: None,
                 expired: false,

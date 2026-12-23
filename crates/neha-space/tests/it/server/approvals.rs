@@ -1,7 +1,7 @@
 //! First-use approvals and lasting rules through the real service.
 
 use super::*;
-use neha::record::{ApprovalMode, QuestionDecision};
+use neha::record::{ApprovalMode, QuestionAnswer};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_local_run_asks_before_its_first_action() {
@@ -653,9 +653,11 @@ async fn a_denied_action_does_not_end_a_run_that_asks_its_own_question() {
         Id::new(),
         CommandCall::QuestionDecide {
             question,
-            decision: QuestionDecision::Answered {
+            decision: QuestionAnswer::Answered {
                 text: "yes".to_owned(),
                 option: None,
+                options: None,
+                answers: None,
             },
         },
     )

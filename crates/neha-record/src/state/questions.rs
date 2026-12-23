@@ -124,18 +124,10 @@ where
     {
         return Err("a Question is answered by its acting User".to_owned());
     }
-    if let neha::record::QuestionDecision::Answered {
-        option: Some(option),
-        ..
-    } = &data.decision
-        && !question
-            .input
-            .options
-            .as_ref()
-            .is_some_and(|options| options.get(*option).is_some())
-    {
-        return Err("a Question's option answer names one of its options".to_owned());
-    }
+    question
+        .input
+        .validate_decision(&data.decision)
+        .map_err(|error| error.to_string())?;
     let mut answer_app_context = None;
     if let Some(answer_id) = data.message {
         let answer = required(

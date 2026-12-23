@@ -46,7 +46,8 @@ mod data {
         GroupUpdated, MAX_GROUP_CANVAS_BYTES,
     };
     pub use question::{
-        QuestionDecided, QuestionDecision, QuestionExpired, QuestionInput, QuestionRequested,
+        QuestionAnswer, QuestionDecided, QuestionDecision, QuestionExpired, QuestionField,
+        QuestionFieldAnswer, QuestionFieldKind, QuestionInput, QuestionRequested,
     };
     pub use run::{
         ActionFinished, ActionStarted, ActionStatus, MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES,
@@ -83,9 +84,10 @@ pub use data::{
     MAX_STANDING_PROMPT_BYTES, MAX_TAKEOVER_TEXT_BYTES, MIN_STANDING_INTERVAL_SECONDS,
     OUTGOING_DRAFT_FIELDS, OutgoingDraft, OutgoingDraftBinding, OutgoingDraftKind,
     OutgoingDraftSpec, OutgoingDraftValues, PROTECTED_OUTGOING_DRAFT_KEYS, PlanEntry, PlanState,
-    QuestionDecided, QuestionDecision, QuestionExpired, QuestionInput, QuestionRequested,
-    RecordedCall, RunAccess, RunComputerAccess, RunContext, RunFinished, RunOrigin, RunPlanned,
-    RunQueued, RunReply, RunResumeReason, RunResumed, RunStarted, RunStatus, RunSteered, RunStep,
+    QuestionAnswer, QuestionDecided, QuestionDecision, QuestionExpired, QuestionField,
+    QuestionFieldAnswer, QuestionFieldKind, QuestionInput, QuestionRequested, RecordedCall,
+    RunAccess, RunComputerAccess, RunContext, RunFinished, RunOrigin, RunPlanned, RunQueued,
+    RunReply, RunResumeReason, RunResumed, RunStarted, RunStatus, RunSteered, RunStep,
     RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, ShellOutput, SkippedCall,
     StandingDaily, StandingMonthly, StandingOutcome, StandingSchedule, StandingSkipReason,
     StandingTrigger, StandingWatch, StandingWeekday, StandingWeekly, StandingWorkAdded,

@@ -184,6 +184,7 @@ use super::approvals::{
     QuestionCommand, approval_decision_line, approval_row, decision_line, pending_question_for,
     print_question_decision, question_answer, question_row, question_state, remaining_minutes,
     rule_add_line, rule_add_report, rule_rows, validate_rule_arguments, write_approval_details,
+    write_question_details,
 };
 
 use super::standing_work::{
@@ -1067,23 +1068,29 @@ fn a_question_option_is_one_based_and_keeps_the_offered_text() {
     }));
     assert_eq!(
         question_answer(&view, Some(1), None).unwrap(),
-        neha::record::QuestionDecision::Answered {
+        neha::record::QuestionAnswer::Answered {
             text: "Staging".to_owned(),
             option: Some(0),
+            options: None,
+            answers: None,
         }
     );
     assert_eq!(
         question_answer(&view, Some(1), Some("Only this account".to_owned())).unwrap(),
-        neha::record::QuestionDecision::Answered {
+        neha::record::QuestionAnswer::Answered {
             text: "Staging\nOnly this account".to_owned(),
             option: Some(0),
+            options: None,
+            answers: None,
         }
     );
     assert_eq!(
         question_answer(&view, None, Some("  Our own environment  ".to_owned())).unwrap(),
-        neha::record::QuestionDecision::Answered {
+        neha::record::QuestionAnswer::Answered {
             text: "Our own environment".to_owned(),
             option: None,
+            options: None,
+            answers: None,
         }
     );
     for option in [0, 3] {
@@ -1125,6 +1132,8 @@ fn a_question_row_shows_options_and_rounded_expiry() {
     view.decision = Some(neha::record::QuestionDecision::Answered {
         text: "Staging".to_owned(),
         option: None,
+        options: None,
+        answers: None,
     });
     assert_eq!(question_state(&view), "answered");
     view.decision = Some(neha::record::QuestionDecision::Skipped);
@@ -1136,6 +1145,129 @@ fn a_question_row_shows_options_and_rounded_expiry() {
     view.closed = true;
     assert_eq!(question_state(&view), "closed");
     assert!(!pending_question_for(&view, user));
+}
+
+#[test]
+fn multiple_choice_questions_show_their_marker_and_options() {
+    let bot = Id::new();
+    let bots: Vec<BotListEntry> = fixture(json!([
+        {"id": bot, "owner": Id::new(), "name": "Scout", "computer": Id::new(), "chat": Id::new()}
+    ]));
+    let view = question_fixture(json!({
+        "input": {
+            "text": "Which regions?",
+            "options": ["EU", "US", "APAC"],
+            "multi": true,
+        },
+    }));
+    let row = question_row(&view, &bots).unwrap();
+    assert!(row.contains("Which regions?  [multi-select]"), "{row}");
+    assert!(row.contains("  1. EU  2. US  3. APAC"), "{row}");
+
+    let mut out = Vec::new();
+    write_question_details(&mut out, &view, &bots, &[]).unwrap();
+    let details = String::from_utf8(out).unwrap();
+    assert!(details.contains("  multi-select\n"), "{details}");
+    assert!(details.contains("  option 1 EU\n"), "{details}");
+    assert!(details.contains("  option 2 US\n"), "{details}");
+    assert!(details.contains("  option 3 APAC\n"), "{details}");
+
+    // A multiple-choice Question answers with text; --option is refused.
+    assert_eq!(
+        question_answer(&view, None, Some("  EU and APAC  ".to_owned())).unwrap(),
+        neha::record::QuestionAnswer::Answered {
+            text: "EU and APAC".to_owned(),
+            option: None,
+            options: None,
+            answers: None,
+        }
+    );
+    let error = question_answer(&view, Some(1), None).unwrap_err();
+    assert!(error.to_string().contains("TEXT argument"), "{error}");
+}
+
+#[test]
+fn a_light_form_shows_its_fields_and_answers_with_text() {
+    let bot = Id::new();
+    let bots: Vec<BotListEntry> = fixture(json!([
+        {"id": bot, "owner": Id::new(), "name": "Scout", "computer": Id::new(), "chat": Id::new()}
+    ]));
+    let view = question_fixture(json!({
+        "input": {
+            "text": "Plan the trip",
+            "fields": [
+                {"id": "destination", "label": "Destination", "kind": "choice", "options": ["Hangzhou", "Chengdu"]},
+                {"id": "activities", "label": "Activities", "kind": "multi_choice", "options": ["Hike", "Food"]},
+                {"id": "budget", "label": "Budget", "kind": "text", "placeholder": "2000 CNY"},
+                {"id": "pickup", "label": "Airport pickup", "kind": "boolean", "yes_label": "Need it", "no_label": "Not needed"}
+            ],
+        },
+    }));
+    let row = question_row(&view, &bots).unwrap();
+    assert!(row.contains("[4 fields]"), "{row}");
+    assert!(
+        row.contains("1. Destination: 1. Hangzhou, 2. Chengdu"),
+        "{row}"
+    );
+    assert!(
+        row.contains("2. Activities: multi-select 1. Hike, 2. Food"),
+        "{row}"
+    );
+    assert!(row.contains("3. Budget: placeholder 2000 CNY"), "{row}");
+    assert!(
+        row.contains("4. Airport pickup: Need it / Not needed"),
+        "{row}"
+    );
+
+    let mut out = Vec::new();
+    write_question_details(&mut out, &view, &bots, &[]).unwrap();
+    let details = String::from_utf8(out).unwrap();
+    assert!(details.contains("  field 1 Destination\n"), "{details}");
+    assert!(
+        details.contains("    option 1 Hangzhou\n    option 2 Chengdu\n"),
+        "{details}"
+    );
+    assert!(details.contains("  field 2 Activities\n"), "{details}");
+    assert!(
+        details.contains("    multi-select\n    option 1 Hike\n    option 2 Food\n"),
+        "{details}"
+    );
+    assert!(
+        details.contains("  field 3 Budget\n    placeholder 2000 CNY\n"),
+        "{details}"
+    );
+    assert!(
+        details.contains("  field 4 Airport pickup\n    yes Need it\n    no Not needed\n"),
+        "{details}"
+    );
+
+    // A form answers with natural language text; --option is refused.
+    assert_eq!(
+        question_answer(&view, None, Some("  杭州，两个人  ".to_owned())).unwrap(),
+        neha::record::QuestionAnswer::Answered {
+            text: "杭州，两个人".to_owned(),
+            option: None,
+            options: None,
+            answers: None,
+        }
+    );
+    let error = question_answer(&view, Some(1), None).unwrap_err();
+    assert!(error.to_string().contains("TEXT argument"), "{error}");
+
+    // Default boolean labels and an empty text hint stay readable.
+    let minimal = question_fixture(json!({
+        "input": {
+            "text": "Quick check",
+            "fields": [
+                {"id": "pickup", "label": "Airport pickup", "kind": "boolean"},
+                {"id": "notes", "label": "Notes", "kind": "text"}
+            ],
+        },
+    }));
+    let row = question_row(&minimal, &bots).unwrap();
+    assert!(row.contains("[2 fields]"), "{row}");
+    assert!(row.contains("1. Airport pickup: Yes / No"), "{row}");
+    assert!(row.contains("2. Notes: text"), "{row}");
 }
 
 #[test]

@@ -3,7 +3,7 @@ import type { ProcessSessionStatus } from "./ProcessSessionStatus";
 import type { ProcessSessionView } from "./ProcessSessionView";
 import type { ErrorCode } from "./error";
 import type { Role } from "./identity";
-import type { ActionStatus, AppContextEntry, ApprovalMode, Author, BotAccess, ComputerSharing, ComputerUpdatePolicy, Event, GroupBotSubscription, GroupMemberRef, GroupPrincipal, GroupRole, InFlightMode, LocalExecutionPolicy, McpScope, MemoryKind, MemoryScope, NotificationScope, OAuthTokenAuthMethod, OutgoingDraftValues, PageAccess, QuestionDecision, RuleEffect, RunOrigin, RunStatus, ScreenGeometry, SkillLibrary, StandingTrigger, StandingWorkUpdate, VaultBots, VaultKind, VaultSchema, VaultTemplate, WebActivityRecord } from "./record";
+import type { ActionStatus, AppContextEntry, ApprovalMode, Author, BotAccess, ComputerSharing, ComputerUpdatePolicy, Event, GroupBotSubscription, GroupMemberRef, GroupPrincipal, GroupRole, InFlightMode, LocalExecutionPolicy, McpScope, MemoryKind, MemoryScope, NotificationScope, OAuthTokenAuthMethod, OutgoingDraftValues, PageAccess, QuestionFieldAnswer, RuleEffect, RunOrigin, RunStatus, ScreenGeometry, SkillLibrary, StandingTrigger, StandingWorkUpdate, VaultBots, VaultKind, VaultSchema, VaultTemplate, WebActivityRecord } from "./record";
 import type { ComputerMcpServerConfigInput } from "./state";
 import type { ModelPricing, ProviderScope, SpaceQuotaDefaultSet, SpaceQuotaMemberSet, Usage, UsageSummaryRequest } from "./usage";
 
@@ -1162,7 +1162,7 @@ question: string,
 /**
  * The acting User's answer.
  */
-decision: QuestionDecision, } } | { "name": "question_list", "args": {
+decision: QuestionAnswer, } } | { "name": "question_list", "args": {
 /**
  * The Chat or Group.
  */
@@ -3244,6 +3244,31 @@ api_key?: string,
 model?: string | null, };
 
 /**
+ * One acting User's answer as a client sends it.
+ *
+ * The JSON shape matches [`QuestionDecision`] exactly; this strict request
+ * type refuses unknown fields, and [`QuestionInput::validate_decision`]
+ * checks the answer against the Question before it becomes a decision.
+ */
+export type QuestionAnswer = { "kind": "answered",
+/**
+ * The answer text; a clear human summary for every mode.
+ */
+text: string,
+/**
+ * The zero-based option index, when the User picked one option.
+ */
+option?: number | null,
+/**
+ * The zero-based option indices, when a multi-select Question was answered.
+ */
+options?: Array<number> | null,
+/**
+ * The structured answers, when a short-form Question was answered.
+ */
+answers?: Array<QuestionFieldAnswer> | null, } | { "kind": "skipped" };
+
+/**
  * A successful creation can be followed by a separate instructions write.
  */
 export type RunCreatedBot = {
@@ -4727,4 +4752,4 @@ result_count: number,
 error?: string, };
 
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 46;
+export const PROTOCOL_VERSION = 47;

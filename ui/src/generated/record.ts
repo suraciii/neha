@@ -2848,17 +2848,30 @@ message: string | null,
 decision: QuestionDecision, };
 
 /**
- * The acting User's answer to a Question.
+ * The acting User's answer to a Question, as the record and responses keep it.
+ *
+ * This tolerant reader-side type never refuses a field a later build adds:
+ * an older client decodes a newer answer without failing, and an older
+ * record still round-trips. A client's request uses [`QuestionAnswer`], which
+ * refuses unknown fields.
  */
 export type QuestionDecision = { "kind": "answered",
 /**
- * The answer text; an option's text when only an option was picked.
+ * The answer text; a clear human summary for every mode.
  */
 text: string,
 /**
- * The zero-based option index, when the User picked one.
+ * The zero-based option index, when the User picked one option.
  */
-option?: number | null, } | { "kind": "skipped" };
+option?: number | null,
+/**
+ * The zero-based option indices, when a multi-select Question was answered.
+ */
+options?: Array<number> | null,
+/**
+ * The structured answers, when a short-form Question was answered.
+ */
+answers?: Array<QuestionFieldAnswer> | null, } | { "kind": "skipped" };
 
 /**
  * The data of `neha.question.expired`.
@@ -2874,17 +2887,114 @@ question: string,
 run: string, };
 
 /**
+ * One field of a short-form Question.
+ *
+ * The JSON is flat (`id`, `label`, `kind`, and the kind's own keys) while a
+ * strict whitelist refuses any key the kind does not declare.
+ */
+export type QuestionField = {
+/**
+ * The key an answer names, unique within the Question.
+ */
+id: string,
+/**
+ * The short label the User reads.
+ */
+label: string, } & ({ "kind": "choice",
+/**
+ * The choices the User may pick.
+ */
+options: Array<string>, } | { "kind": "multi_choice",
+/**
+ * The choices the User may pick.
+ */
+options: Array<string>, } | { "kind": "text",
+/**
+ * Optional hint shown inside the empty input.
+ */
+placeholder?: string | null, } | { "kind": "boolean",
+/**
+ * The label of the yes choice.
+ */
+yes_label?: string | null,
+/**
+ * The label of the no choice.
+ */
+no_label?: string | null, });
+
+/**
+ * One short-form field's answer.
+ */
+export type QuestionFieldAnswer = {
+/**
+ * The id of the field answered.
+ */
+id: string,
+/**
+ * The zero-based option index, for a `choice` field.
+ */
+option?: number | null,
+/**
+ * The zero-based option indices, for a `multi_choice` field.
+ */
+options?: Array<number> | null,
+/**
+ * The text, for a `text` field.
+ */
+text?: string | null,
+/**
+ * The yes or no value, for a `boolean` field.
+ */
+boolean?: boolean | null, };
+
+/**
+ * What kind of answer one short-form field takes.
+ */
+export type QuestionFieldKind = { "kind": "choice",
+/**
+ * The choices the User may pick.
+ */
+options: Array<string>, } | { "kind": "multi_choice",
+/**
+ * The choices the User may pick.
+ */
+options: Array<string>, } | { "kind": "text",
+/**
+ * Optional hint shown inside the empty input.
+ */
+placeholder?: string | null, } | { "kind": "boolean",
+/**
+ * The label of the yes choice.
+ */
+yes_label?: string | null,
+/**
+ * The label of the no choice.
+ */
+no_label?: string | null, };
+
+/**
  * The content one `ask_user` call asks the acting User.
  */
 export type QuestionInput = {
 /**
- * The Question the User reads.
+ * The Question the User reads; a form's heading when it asks fields.
  */
 text: string,
 /**
  * The choices the User may pick, when the Question offers any.
  */
 options?: Array<string> | null,
+/**
+ * Whether a single-Question answer may pick several of its options.
+ *
+ * `Some(true)` requires `options`; a short form cannot be multi-select
+ * as a whole because its `multi_choice` fields carry that themselves.
+ */
+multi?: boolean | null,
+/**
+ * The 2 to 4 fields of a short form, when the Question asks one.
+ */
+fields?: Array<QuestionField> | null,
 /**
  * Optional detail shown with the Question.
  */

@@ -1,11 +1,11 @@
-import { createSignal, Show } from "solid-js";
+import { createSignal, Show, untrack } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
 import type { BotPicture, QuestionDecision, QuestionView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
-import { QuestionCard } from "@/widgets/answer-cards";
+import { hasQuestionDraft, QuestionCard, type QuestionDraft } from "@/widgets/answer-cards";
 import "./QuestionDock.css";
 
 interface QuestionDockProps {
@@ -18,8 +18,8 @@ interface QuestionDockProps {
   pending: boolean;
   error?: string | null;
   onDecide: (question: QuestionView, decision: QuestionDecision) => void;
-  initialDraft?: { option: number | null; text: string };
-  onDraftChange?: (draft: { option: number | null; text: string }) => void;
+  initialDraft?: Partial<QuestionDraft>;
+  onDraftChange?: (draft: QuestionDraft) => void;
 }
 
 // A pending Group Question lives at the foot of its Thread and replaces the
@@ -28,7 +28,7 @@ interface QuestionDockProps {
 export default function QuestionDock(props: QuestionDockProps) {
   const [folded, setFolded] = createSignal(false);
   const [confirmSkip, setConfirmSkip] = createSignal(false);
-  const [hasDraft, setHasDraft] = createSignal(false);
+  const [hasDraft, setHasDraft] = createSignal(untrack(() => hasQuestionDraft(props.initialDraft)));
   const bodyId = () => `question-dock-body-${props.question.question}`;
 
   const toggleFold = () => {
@@ -81,10 +81,9 @@ export default function QuestionDock(props: QuestionDockProps) {
           actingName={props.authorName}
           pending={props.pending || confirmSkip()}
           embedded
-          initialOption={props.initialDraft?.option ?? null}
-          initialText={props.initialDraft?.text ?? ""}
+          initialDraft={props.initialDraft}
           onDraftChange={(draft) => {
-            setHasDraft(draft.option !== null || draft.text.trim() !== "");
+            setHasDraft(hasQuestionDraft(draft));
             props.onDraftChange?.(draft);
           }}
           onDecide={decide}

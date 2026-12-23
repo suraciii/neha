@@ -1079,6 +1079,8 @@ fn representative_success_prefixes_match_including_cascades() {
             input: QuestionInput {
                 text: "Continue?".to_owned(),
                 options: None,
+                multi: None,
+                fields: None,
                 detail: None,
             },
             decision: None,

@@ -1090,6 +1090,236 @@ fn a_question_answer_message_must_belong_to_the_acting_user() {
     );
 }
 
+/// Requests one Question with `input` and applies one `decision` to it.
+fn decide_question(
+    input: serde_json::Value,
+    decision: serde_json::Value,
+) -> Result<Option<neha::record::QuestionDecision>, String> {
+    let (mut state, owner, bot, chat) = vault_state();
+    let run = Id::new();
+    let question = Id::new();
+    let card = Id::new();
+    let seq = start_run(&mut state, bot, owner, chat, run, 4);
+    state.apply(&acted_event(
+        EventKind::MessageAdded,
+        Author::Bot(bot),
+        owner,
+        serde_json::json!({
+            "message": card,
+            "chat": chat,
+            "text": "Question",
+            "run": run,
+            "card": {"kind": "question", "question": question, "input": input},
+        }),
+        seq,
+    ))?;
+    state.apply(&acted_event(
+        EventKind::QuestionRequested,
+        Author::Bot(bot),
+        owner,
+        serde_json::json!({
+            "question": question,
+            "message": card,
+            "run": run,
+            "chat": chat,
+            "bot": bot,
+            "acting": owner,
+            "step": 1,
+            "index": 0,
+            "call": "question",
+            "input": input,
+        }),
+        seq + 1,
+    ))?;
+    let answer = Id::new();
+    state.apply(&event(
+        EventKind::MessageAdded,
+        Author::User(owner),
+        serde_json::json!({
+            "message": answer,
+            "chat": chat,
+            "text": "Answer",
+            "run": run,
+        }),
+        seq + 2,
+    ))?;
+    state.apply(&acted_event(
+        EventKind::QuestionDecided,
+        Author::User(owner),
+        owner,
+        serde_json::json!({
+            "question": question,
+            "run": run,
+            "user": owner,
+            "message": answer,
+            "decision": decision,
+        }),
+        seq + 3,
+    ))?;
+    Ok(state
+        .question(question)
+        .and_then(|view| view.decision.clone()))
+}
+
+#[test]
+fn a_question_decision_is_validated_against_its_input() {
+    use neha::record::{QuestionDecision, QuestionFieldAnswer};
+
+    let single = serde_json::json!({
+        "text": "Which environment?",
+        "options": ["Staging", "Production"],
+    });
+    assert_eq!(
+        decide_question(
+            single.clone(),
+            serde_json::json!({"kind": "answered", "text": "Staging", "option": 0}),
+        )
+        .unwrap(),
+        Some(QuestionDecision::Answered {
+            text: "Staging".to_owned(),
+            option: Some(0),
+            options: None,
+            answers: None,
+        })
+    );
+    assert!(
+        decide_question(
+            single.clone(),
+            serde_json::json!({"kind": "answered", "text": "Production", "option": 5}),
+        )
+        .is_err()
+    );
+    assert!(
+        decide_question(
+            single,
+            serde_json::json!({"kind": "answered", "text": "Both", "options": [0, 1]}),
+        )
+        .is_err()
+    );
+
+    let multi = serde_json::json!({
+        "text": "Which checks?",
+        "options": ["Lint", "Tests", "Build"],
+        "multi": true,
+    });
+    assert_eq!(
+        decide_question(
+            multi.clone(),
+            serde_json::json!({"kind": "answered", "text": "Lint, Build", "options": [0, 2]}),
+        )
+        .unwrap(),
+        Some(QuestionDecision::Answered {
+            text: "Lint, Build".to_owned(),
+            option: None,
+            options: Some(vec![0, 2]),
+            answers: None,
+        })
+    );
+    // A note alone is a valid answer to a multi-select Question.
+    assert!(
+        decide_question(
+            multi.clone(),
+            serde_json::json!({"kind": "answered", "text": "Only a note"}),
+        )
+        .is_ok()
+    );
+    for bad in [
+        serde_json::json!({"kind": "answered", "text": "Lint", "option": 0}),
+        serde_json::json!({"kind": "answered", "text": "Lint", "options": []}),
+        serde_json::json!({"kind": "answered", "text": "Lint", "options": [0, 0]}),
+        serde_json::json!({"kind": "answered", "text": "Out", "options": [3]}),
+    ] {
+        assert!(decide_question(multi.clone(), bad).is_err());
+    }
+
+    let form = serde_json::json!({
+        "text": "Which settings?",
+        "fields": [
+            {"id": "env", "label": "Environment", "kind": "choice", "options": ["Staging", "Production"]},
+            {"id": "note", "label": "Note", "kind": "text"}
+        ],
+    });
+    // A partial form answer is accepted with only the answered field.
+    assert_eq!(
+        decide_question(
+            form.clone(),
+            serde_json::json!({
+                "kind": "answered",
+                "text": "Environment: Production",
+                "answers": [{"id": "env", "option": 1}],
+            }),
+        )
+        .unwrap(),
+        Some(QuestionDecision::Answered {
+            text: "Environment: Production".to_owned(),
+            option: None,
+            options: None,
+            answers: Some(vec![QuestionFieldAnswer {
+                id: "env".to_owned(),
+                option: Some(1),
+                options: None,
+                text: None,
+                boolean: None,
+            }]),
+        })
+    );
+    // An older client's text-only answer is accepted too.
+    assert!(
+        decide_question(
+            form.clone(),
+            serde_json::json!({"kind": "answered", "text": "Environment: Staging"}),
+        )
+        .is_ok()
+    );
+    for bad in [
+        serde_json::json!({"kind": "answered", "text": "x", "answers": []}),
+        serde_json::json!({
+            "kind": "answered",
+            "text": "x",
+            "answers": [{"id": "env", "option": 0}, {"id": "env", "option": 1}],
+        }),
+        serde_json::json!({
+            "kind": "answered",
+            "text": "x",
+            "answers": [{"id": "missing", "option": 0}],
+        }),
+        serde_json::json!({
+            "kind": "answered",
+            "text": "x",
+            "answers": [{"id": "env", "option": 2}],
+        }),
+        serde_json::json!({
+            "kind": "answered",
+            "text": "x",
+            "answers": [{"id": "env", "option": 0, "text": "extra"}],
+        }),
+        serde_json::json!({
+            "kind": "answered",
+            "text": "x",
+            "answers": [{"id": "note", "text": "  "}],
+        }),
+        serde_json::json!({"kind": "answered", "text": "x", "option": 0}),
+    ] {
+        assert!(decide_question(form.clone(), bad).is_err());
+    }
+
+    // A mixed form and option input is refused when the request is decoded.
+    assert!(
+        decide_question(
+            serde_json::json!({
+                "text": "Mixed",
+                "options": ["A", "B"],
+                "fields": [
+                    {"id": "a", "label": "A", "kind": "text"},
+                    {"id": "b", "label": "B", "kind": "text"}
+                ],
+            }),
+            serde_json::json!({"kind": "skipped"}),
+        )
+        .is_err()
+    );
+}
+
 /// One credential request as the record keeps it.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn vault_requested(

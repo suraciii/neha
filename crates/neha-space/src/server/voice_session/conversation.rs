@@ -863,6 +863,7 @@ impl Conversation {
                             .collect()
                     })
                     .unwrap_or_default();
+                let multi = event.data["input"]["multi"].as_bool().unwrap_or(false);
                 let Some(question) = id_at(&event.data, "question") else {
                     return;
                 };
@@ -875,6 +876,7 @@ impl Conversation {
                         run,
                         question,
                         options,
+                        multi,
                     },
                     summary,
                 )

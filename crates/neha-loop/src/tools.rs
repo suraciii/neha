@@ -14,7 +14,7 @@
 use neha::computer::{
     Action, DEFAULT_TIMEOUT, MAX_COMMAND_BYTES, MAX_WAIT, MAX_WRITE_BYTES, ScreenCommand,
 };
-use neha::record::{ActionCardInput, QuestionInput, ViewCardInput};
+use neha::record::{ActionCardInput, QuestionField, QuestionInput, ViewCardInput};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -639,10 +639,11 @@ pub fn specs_for(shell: ShellTarget) -> Vec<ToolSpec> {
     tools.extend(memory_specs());
     tools.push(ToolSpec {
         name: ASK_USER.to_owned(),
-        description: "Ask the acting User a Question and wait for their answer. Use options \
-                      only when the User should choose from 2 to 6 fixed answers. The answer \
-                      is the User's own text or the selected option's text; a skip or an \
-                      unattended expiry returns \"skipped\" or \"expired\"."
+        description: "Ask the acting User a Question. Ask only when it changes what you do \
+                      next; infer from context or memory when you can. Use options for fixed \
+                      choices, or fields for a 2 to 4 item form of independent preferences, \
+                      never a questionnaire; partial answers allowed. Returns text, \"skipped\", \
+                      or \"expired\"."
             .to_owned(),
         parameters: json!({
             "type": "object",
@@ -651,14 +652,64 @@ pub fn specs_for(shell: ShellTarget) -> Vec<ToolSpec> {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 2000,
-                    "description": "The Question the User reads."
+                    "description": "The Question or form heading the User reads."
                 },
                 "options": {
                     "type": "array",
                     "minItems": 2,
                     "maxItems": 6,
                     "items": {"type": "string", "minLength": 1, "maxLength": 80},
-                    "description": "Optional fixed answers the User may choose."
+                    "description": "Fixed answers for a single question."
+                },
+                "multi": {
+                    "type": "boolean",
+                    "description": "Allow several options; true requires options."
+                },
+                "fields": {
+                    "type": "array",
+                    "minItems": 2,
+                    "maxItems": 4,
+                    "description": "Short form of 2 to 4 fields; exclusive with options and multi.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 32,
+                                "description": "Unique key: lowercase letters, digits, underscores."
+                            },
+                            "label": {"type": "string", "minLength": 1, "maxLength": 80},
+                            "kind": {
+                                "type": "string",
+                                "enum": ["choice", "multi_choice", "text", "boolean"]
+                            },
+                            "options": {
+                                "type": "array",
+                                "minItems": 2,
+                                "maxItems": 6,
+                                "items": {"type": "string", "minLength": 1, "maxLength": 80},
+                                "description": "Choices for choice or multi_choice."
+                            },
+                            "placeholder": {
+                                "type": "string",
+                                "maxLength": 80,
+                                "description": "Hint for text."
+                            },
+                            "yes_label": {
+                                "type": "string",
+                                "maxLength": 40,
+                                "description": "Yes label for boolean."
+                            },
+                            "no_label": {
+                                "type": "string",
+                                "maxLength": 40,
+                                "description": "No label for boolean."
+                            }
+                        },
+                        "required": ["id", "label", "kind"],
+                        "additionalProperties": false
+                    }
                 },
                 "detail": {
                     "type": "string",
@@ -1053,15 +1104,91 @@ const MAX_HANDOFF_TO_BYTES: usize = 200;
 /// The largest instruction a `handoff_to_bot` call carries, in bytes.
 const MAX_HANDOFF_TEXT_BYTES: usize = 8_000;
 
-/// Parses the arguments of an `ask_user` call.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct QuestionArguments {
-    text: String,
-    #[serde(default)]
-    options: Option<Vec<String>>,
-    #[serde(default)]
-    detail: Option<String>,
+/// Parses and validates the arguments of an `ask_user` call.
+///
+/// Every refusal is a fixed message that names only the field or bound, never
+/// a raw argument value, so a malformed call cannot leak text into the record.
+fn parse_question_input(arguments: &str) -> Result<QuestionInput, String> {
+    let value: serde_json::Value = serde_json::from_str(arguments)
+        .map_err(|_| "ask_user arguments must be valid JSON".to_owned())?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| "ask_user arguments must be a JSON object".to_owned())?;
+    if object.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "text" | "options" | "multi" | "fields" | "detail"
+        )
+    }) {
+        return Err("ask_user takes only text, options, multi, fields, and detail".to_owned());
+    }
+    let Some(text) = object.get("text").and_then(serde_json::Value::as_str) else {
+        return Err("ask_user needs text".to_owned());
+    };
+    let options = match object.get("options") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::Array(items)) => {
+            if !(2..=6).contains(&items.len()) {
+                return Err("ask_user options are 2 to 6 choices of 1 to 80 characters".to_owned());
+            }
+            let mut options = Vec::with_capacity(items.len());
+            for item in items {
+                let Some(option) = item.as_str() else {
+                    return Err(
+                        "ask_user options are 2 to 6 choices of 1 to 80 characters".to_owned()
+                    );
+                };
+                options.push(option.to_owned());
+            }
+            Some(options)
+        }
+        Some(_) => {
+            return Err("ask_user options are 2 to 6 choices of 1 to 80 characters".to_owned());
+        }
+    };
+    let multi = match object.get("multi") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::Bool(multi)) => Some(*multi),
+        Some(_) => return Err("ask_user multi is true or false".to_owned()),
+    };
+    let fields = match object.get("fields") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::Array(items)) => {
+            if !(2..=4).contains(&items.len()) {
+                return Err("ask_user fields are 2 to 4 fields".to_owned());
+            }
+            let mut fields = Vec::with_capacity(items.len());
+            for item in items {
+                let field = QuestionField::try_from(item.clone())
+                    .map_err(|error| question_error(&error))?;
+                fields.push(field);
+            }
+            Some(fields)
+        }
+        Some(_) => return Err("ask_user fields are 2 to 4 fields".to_owned()),
+    };
+    let detail = match object.get("detail") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(detail)) => Some(detail.clone()),
+        Some(_) => return Err("ask_user detail is text".to_owned()),
+    };
+    let input = QuestionInput {
+        text: text.to_owned(),
+        options,
+        multi,
+        fields,
+        detail,
+    };
+    input.validate().map_err(|error| question_error(&error))?;
+    Ok(input)
+}
+
+/// Returns the fixed message of a Question validation error.
+fn question_error(error: &neha::record::EventDataError) -> String {
+    match error {
+        neha::record::EventDataError::Data(message) => message.clone(),
+        other => other.to_string(),
+    }
 }
 
 /// The largest script call: a skill name, a script name, and 64 arguments of
@@ -1161,17 +1288,7 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
             }
             Ok(Call::Space(SpaceCall::Takeover { reason }))
         }
-        ASK_USER => {
-            let arguments: QuestionArguments =
-                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
-            let input = QuestionInput {
-                text: arguments.text,
-                options: arguments.options,
-                detail: arguments.detail,
-            };
-            input.validate().map_err(|error| error.to_string())?;
-            Ok(Call::Question(input))
-        }
+        ASK_USER => parse_question_input(arguments).map(Call::Question),
         HANDOFF_TO_BOT => {
             let arguments: HandoffToBotArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;

@@ -30,7 +30,7 @@ use neha::billing::{CallEstimate, ReservationGuard, UsageMeter as _};
 use neha::error::ErrorCode;
 use neha::id::Id;
 use neha::model::{SpeechRole, streaming_transcribe_kind, streaming_tts_kind};
-use neha::record::{Event, EventKind, InFlightMode, QuestionDecision, RunOrigin, RunStatus};
+use neha::record::{Event, EventKind, InFlightMode, RunOrigin, RunStatus};
 use neha::surface::{CommandCall, MessageSend, MessageSendResult};
 use neha::usage::Usage;
 use neha_model_client::speech::default_cosyvoice_voice;
@@ -66,7 +66,7 @@ use self::conversation::Conversation;
 pub(crate) use self::sentence::SentenceSplitter;
 use self::state::{
     AudioEvent, ClientFrame, Head, LoopEvent, ReplyEvent, RunTrack, Speech, Utterance, WaitEntry,
-    WaitSet, Waiting, matching_option, read_chat_state, speak_eligible, waiting_run, wav,
+    WaitSet, Waiting, read_chat_state, speak_eligible, voice_decision, waiting_run, wav,
 };
 use self::stt::SttPlan;
 use self::tts::{Synthesis, TtsFailure, TtsPlan, TtsWire, retire_synthesis, spawn_synthesis};

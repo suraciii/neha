@@ -44,6 +44,10 @@ pub(super) enum PendingCard {
         question: Id,
         text: String,
         options: Vec<String>,
+        /// Whether the Question accepts several option numbers.
+        multi: bool,
+        /// The fields of a light form, empty for a single-option Question.
+        fields: Vec<neha::record::QuestionField>,
         detail: Option<String>,
     },
     Credential {
@@ -963,42 +967,52 @@ async fn telegram_waiting_card(
             question,
             text,
             options,
+            multi,
+            fields,
             detail,
         } => {
-            let tag = question_tag(*question);
-            let mut out = match locale {
-                ChannelLocale::Zh => format!("[{}] 提问 ({tag})\n{}", card.source, text.trim()),
-                ChannelLocale::En => format!("[{}] Question ({tag})\n{}", card.source, text.trim()),
-            };
-            if let Some(detail) = detail.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                match locale {
-                    ChannelLocale::Zh => out.push_str(&format!("\n说明：{detail}")),
-                    ChannelLocale::En => out.push_str(&format!("\nDetail: {detail}")),
-                }
-            }
-            if options.is_empty() {
-                match locale {
-                    ChannelLocale::Zh => {
-                        out.push_str(&format!("\n请直接回复文字，或回复 回答内容 {tag}。"))
-                    }
-                    ChannelLocale::En => {
-                        out.push_str(&format!("\nReply with text, or <answer> {tag}."))
-                    }
-                }
+            if *multi || !fields.is_empty() {
+                // A multiple-choice Question or a light form falls back to
+                // plain text: callbacks only settle a single-choice Question.
+                waiting_text_for(
+                    &WaitingCard::Question {
+                        source: card.source.clone(),
+                        tag: Some(question_tag(*question)),
+                        text: text.clone(),
+                        options: options.clone(),
+                        multi: *multi,
+                        fields: fields.clone(),
+                        detail: detail.clone(),
+                    },
+                    locale,
+                )
             } else {
-                for (index, option) in options.iter().enumerate() {
-                    let label = short_field(option, 40).unwrap_or_else(|| format!("{}", index + 1));
-                    rows.push(vec![InlineButton::callback(
-                        format!("{}. {label}", index + 1),
-                        format!("q:{question}:{index}"),
-                    )]);
+                let tag = question_tag(*question);
+                let mut out = match locale {
+                    ChannelLocale::Zh => format!("[{}] 提问 ({tag})\n{}", card.source, text.trim()),
+                    ChannelLocale::En => {
+                        format!("[{}] Question ({tag})\n{}", card.source, text.trim())
+                    }
+                };
+                if let Some(detail) = detail.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    match locale {
+                        ChannelLocale::Zh => out.push_str(&format!("\n说明：{detail}")),
+                        ChannelLocale::En => out.push_str(&format!("\nDetail: {detail}")),
+                    }
                 }
+                if options.is_empty() {
+                    match locale {
+                        ChannelLocale::Zh => {
+                            out.push_str(&format!("\n请直接回复文字，或回复 回答内容 {tag}。"))
+                        }
+                        ChannelLocale::En => {
+                            out.push_str(&format!("\nReply with text, or <answer> {tag}."))
+                        }
+                    }
+                }
+                rows = question_inline_rows(*question, options, *multi, fields, locale);
+                out
             }
-            rows.push(vec![InlineButton::callback(
-                copy::button_skip(locale),
-                format!("q:{question}:s"),
-            )]);
-            out
         }
         PendingCard::Credential {
             request,
@@ -1082,6 +1096,36 @@ async fn telegram_waiting_card(
     (text, InlineKeyboard { rows })
 }
 
+/// The Inline Keyboard rows one Question offers in Telegram.
+///
+/// Only a single-choice Question or an open text Question gets buttons: a
+/// multiple-choice Question or a light form answers by plain text, so it shows
+/// no inline options (and no Skip button) and keeps only its message.
+pub(super) fn question_inline_rows(
+    question: Id,
+    options: &[String],
+    multi: bool,
+    fields: &[neha::record::QuestionField],
+    locale: ChannelLocale,
+) -> Vec<Vec<InlineButton>> {
+    if multi || !fields.is_empty() {
+        return Vec::new();
+    }
+    let mut rows = Vec::new();
+    for (index, option) in options.iter().enumerate() {
+        let label = short_field(option, 40).unwrap_or_else(|| format!("{}", index + 1));
+        rows.push(vec![InlineButton::callback(
+            format!("{}. {label}", index + 1),
+            format!("q:{question}:{index}"),
+        )]);
+    }
+    rows.push(vec![InlineButton::callback(
+        copy::button_skip(locale),
+        format!("q:{question}:s"),
+    )]);
+    rows
+}
+
 /// Resolves one buffered card against current state and the connection's
 /// effective target Bot.
 pub(super) fn ready_waiting(
@@ -1159,6 +1203,8 @@ pub(super) fn ready_waiting(
                 question: *question,
                 text: view.input.text.clone(),
                 options: view.input.options.clone().unwrap_or_default(),
+                multi: view.input.multi.unwrap_or(false),
+                fields: view.input.fields.clone().unwrap_or_default(),
                 detail: view.input.detail.clone(),
             }
         }
@@ -1365,6 +1411,8 @@ async fn single_waiting_text(
             question,
             text,
             options,
+            multi,
+            fields,
             detail,
         } => {
             if cross_bot {
@@ -1386,6 +1434,8 @@ async fn single_waiting_text(
                         tag,
                         text: text.clone(),
                         options: options.clone(),
+                        multi: *multi,
+                        fields: fields.clone(),
                         detail: detail.clone(),
                     },
                     locale,
@@ -1699,6 +1749,8 @@ async fn waiting_payload(server: &SpaceServer, event: &Event) -> Option<WaitingP
                     question: data.question,
                     text: data.input.text,
                     options: data.input.options.unwrap_or_default(),
+                    multi: data.input.multi.unwrap_or(false),
+                    fields: data.input.fields.unwrap_or_default(),
                     detail: data.input.detail,
                 },
             })

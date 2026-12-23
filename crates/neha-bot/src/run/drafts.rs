@@ -310,6 +310,8 @@ mod tests {
                 input: neha::record::QuestionInput {
                     text: "Which folder?".to_owned(),
                     options: None,
+                    multi: None,
+                    fields: None,
                     detail: None,
                 },
                 decision: None,

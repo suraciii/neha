@@ -8,10 +8,10 @@ use super::{
     MAX_PLAN_TITLE_BYTES, MAX_PLUGIN_SKIPPED_LINE_BYTES, MAX_PLUGIN_SKIPPED_LINES,
     MAX_PLUGIN_SOURCE_IDENTITY_BYTES, MAX_RESUME_INSTRUCTION_BYTES, MAX_TAKEOVER_TEXT_BYTES,
     MemoryAdded, MessageAdded, PAGE_CARD_KIND, PluginInstalled, PluginReported, QUESTION_CARD_KIND,
-    QuestionDecision, QuestionInput, RetiredField, RunAccess, RunResumeReason, RunResumed, RunStep,
-    RunWaitReason, RunWaiting, ScreenGeometry, SkillAdded, SkillFile, SkillLibrary, SkillScript,
-    SkillUpdated, SkippedCall, SpaceReviewModel, TakeoverAnswer, TaskState, VaultRequested,
-    VaultSaved, VaultUpdated,
+    QuestionAnswer, QuestionDecision, QuestionInput, RetiredField, RunAccess, RunResumeReason,
+    RunResumed, RunStep, RunWaitReason, RunWaiting, ScreenGeometry, SkillAdded, SkillFile,
+    SkillLibrary, SkillScript, SkillUpdated, SkippedCall, SpaceReviewModel, TakeoverAnswer,
+    TaskState, VaultRequested, VaultSaved, VaultUpdated,
 };
 use crate::event::EventClass;
 use crate::file::MAX_FILE_BYTES;
@@ -3302,6 +3302,8 @@ fn question_input_enforces_its_character_and_option_bounds() {
     let valid = QuestionInput {
         text: "Which environment?".to_owned(),
         options: Some(vec!["Staging".to_owned(), "Production".to_owned()]),
+        multi: None,
+        fields: None,
         detail: Some("Pick the one this run should change.".to_owned()),
     };
     assert!(valid.validate().is_ok());
@@ -3309,31 +3311,43 @@ fn question_input_enforces_its_character_and_option_bounds() {
         QuestionInput {
             text: String::new(),
             options: None,
+            multi: None,
+            fields: None,
             detail: None,
         },
         QuestionInput {
             text: "x".repeat(2001),
             options: None,
+            multi: None,
+            fields: None,
             detail: None,
         },
         QuestionInput {
             text: "Pick one".to_owned(),
             options: Some(vec!["only one".to_owned()]),
+            multi: None,
+            fields: None,
             detail: None,
         },
         QuestionInput {
             text: "Pick one".to_owned(),
             options: Some((0..7).map(|_| "option".to_owned()).collect()),
+            multi: None,
+            fields: None,
             detail: None,
         },
         QuestionInput {
             text: "Pick one".to_owned(),
             options: Some(vec!["x".repeat(81), "ok".to_owned()]),
+            multi: None,
+            fields: None,
             detail: None,
         },
         QuestionInput {
             text: "Pick one".to_owned(),
             options: None,
+            multi: None,
+            fields: None,
             detail: Some("x".repeat(4001)),
         },
     ] {
@@ -3342,6 +3356,8 @@ fn question_input_enforces_its_character_and_option_bounds() {
     let boundary = QuestionInput {
         text: "x".repeat(2000),
         options: Some(vec!["x".repeat(80); 6]),
+        multi: None,
+        fields: None,
         detail: Some("x".repeat(4000)),
     };
     assert!(boundary.validate().is_ok());
@@ -4133,8 +4149,26 @@ fn derived_event_payloads_reject_an_unknown_field() {
         );
     }
 
+    // A Question's recorded and answered decision is a server-to-client and
+    // record type: a reader ignores fields a later release adds. The command
+    // request stays strict.
+    let decision: QuestionDecision = serde_json::from_value(json!({
+        "kind": "answered",
+        "text": "Yes",
+        "extra": true,
+    }))
+    .expect("a response or record may carry a field this build does not know");
+    assert_eq!(
+        decision,
+        QuestionDecision::Answered {
+            text: "Yes".to_owned(),
+            option: None,
+            options: None,
+            answers: None,
+        }
+    );
     assert!(
-        serde_json::from_value::<QuestionDecision>(json!({
+        serde_json::from_value::<QuestionAnswer>(json!({
             "kind": "answered",
             "text": "Yes",
             "extra": true,

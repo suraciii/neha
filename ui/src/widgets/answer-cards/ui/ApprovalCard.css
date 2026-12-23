@@ -513,6 +513,78 @@
     overflow-wrap: anywhere;
   }
 
+  /* A short form's frozen answer is several lines; the check mark sits beside
+     the first one instead of halfway down the block. */
+  .approval__outcome.question__outcome--summary {
+    align-items: flex-start;
+  }
+
+  .question__outcome--summary > .icon {
+    margin-top: var(--sp-1);
+  }
+
+  .question__hint,
+  .question__field-hint {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  .question__fields {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--gap-item);
+    min-width: 0;
+  }
+
+  .question__field {
+    display: grid;
+    gap: var(--sp-1);
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .question__field-label {
+    padding: 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    letter-spacing: var(--tracking-label);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+
+  .question__choices {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+
+  /* Checkbox and Radio rows keep their own monochrome marks; the row around
+     them is the same quiet choice row the single-select Card uses. */
+  .question__choice {
+    width: 100%;
+    min-height: var(--h-ctl-md);
+    padding: var(--sp-1) var(--sp-2);
+    border-radius: var(--r-md);
+    line-height: 1.5;
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  .question__choice:has(input:checked) {
+    background: var(--ink-hover);
+    font-weight: 600;
+  }
+
+  .question__choice:hover:not(:has(input:checked)):not(:has(input:disabled)) {
+    background: var(--ink-hover-soft);
+  }
+
   /* A credential request renders as a compact single-row Card in the chat
    stream: leading icon tile, title and quiet subtitle, and Open or outcome on
    the right. Clicking Open launches the focused secure form dialog. */

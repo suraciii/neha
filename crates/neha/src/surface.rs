@@ -29,7 +29,7 @@ pub use bots::{
     DICE_MIN_VALUE, GrokbotGaze, GrokbotShape, GummyMaterial, PixelGuildCompanion,
     PixelGuildVariant, StandingWorkCreate,
 };
-pub use commands::CommandCall;
+pub use commands::{CommandCall, QuestionAnswer};
 pub use computers::{
     ComputerCreate, ComputerSshCreate, ComputerSshProbe, ComputerSshUpdate, ComputerUpdate,
     ProcessSessionInspect, ProcessSessionItem, ProcessSessionList, ProcessSessionListResult,
@@ -71,7 +71,7 @@ pub use usage::{
 };
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 46;
+pub const PROTOCOL_VERSION: u16 = 47;
 
 /// The oldest protocol version this build still accepts.
 ///

@@ -2,6 +2,8 @@ import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { QuestionDecision, QuestionView } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
+import type { QuestionDraft } from "@/widgets/answer-cards";
 import QuestionCard from "./QuestionCard";
 
 const question: QuestionView = {
@@ -23,27 +25,93 @@ const question: QuestionView = {
   seq: "s1",
 };
 
-function view(
-  overrides: Partial<QuestionView> = {},
-  options: { viewer?: string; text?: string; pending?: boolean; closed?: boolean } = {},
-) {
+type RawFieldInput =
+  | { id: string; label: string; kind: "choice" | "multi_choice"; options: string[] }
+  | { id: string; label: string; kind: "text"; placeholder?: string }
+  | { id: string; label: string; kind: "boolean"; yes_label?: string; no_label?: string };
+
+type RawQuestionInput = {
+  text: string;
+  options?: string[];
+  multi?: boolean;
+  fields?: RawFieldInput[];
+  detail?: string;
+};
+
+type QuestionOverrides = Omit<Partial<QuestionView>, "input"> & { input?: RawQuestionInput };
+
+interface ViewOptions {
+  viewer?: string;
+  text?: string;
+  pending?: boolean;
+  closed?: boolean;
+  readOnly?: boolean;
+  canAnswer?: boolean;
+  embedded?: boolean;
+  initialDraft?: Partial<QuestionDraft>;
+}
+
+const multiInput: RawQuestionInput = {
+  text: "Which regions?",
+  options: ["EU", "US", "Asia"],
+  multi: true,
+};
+
+const formInput: RawQuestionInput = {
+  text: "Plan the release",
+  fields: [
+    { id: "env", label: "Environment", kind: "choice", options: ["Staging", "Production"] },
+    { id: "checks", label: "Checks", kind: "multi_choice", options: ["Lint", "Tests", "Docs"] },
+    { id: "name", label: "Release name", kind: "text", placeholder: "e.g. Spring" },
+    {
+      id: "notify",
+      label: "Notify the team",
+      kind: "boolean",
+      yes_label: "Tell everyone",
+      no_label: "Keep quiet",
+    },
+  ],
+};
+
+function view(overrides: QuestionOverrides = {}, options: ViewOptions = {}) {
   const decide = vi.fn<(question: QuestionView, decision: QuestionDecision) => void>();
+  const onDraftChange = vi.fn<(draft: QuestionDraft) => void>();
   const screen = render(() => (
     <QuestionCard
-      question={{ ...question, ...overrides }}
+      question={{ ...question, ...overrides } as unknown as QuestionView}
       text={options.text ?? "Which environment?"}
       viewer={options.viewer ?? "u1"}
       actingName="Ada"
       pending={options.pending ?? false}
       closed={options.closed}
+      readOnly={options.readOnly}
+      canAnswer={options.canAnswer}
+      embedded={options.embedded}
+      initialDraft={options.initialDraft}
+      onDraftChange={onDraftChange}
       onDecide={decide}
     />
   ));
-  return { ...screen, decide };
+  return { ...screen, decide, onDraftChange };
 }
 
 function button(screen: ReturnType<typeof view>, name: string) {
   return screen.getByRole<HTMLButtonElement>("button", { name });
+}
+
+function decisionOf(screen: ReturnType<typeof view>, call = 0): Record<string, unknown> {
+  const decision = screen.decide.mock.calls[call]?.[1];
+  if (decision === undefined) throw new Error("no decision recorded");
+  return decision as unknown as Record<string, unknown>;
+}
+
+function lastDraft(screen: ReturnType<typeof view>): QuestionDraft | undefined {
+  const calls = screen.onDraftChange.mock.calls;
+  return calls[calls.length - 1]?.[0];
+}
+
+function pressKey(key: string, init: KeyboardEventInit = {}, target: Element = document.body) {
+  flush(() => fireEvent.keyDown(target, { key, ...init }));
 }
 
 function type(screen: ReturnType<typeof view>, value: string) {
@@ -54,7 +122,10 @@ function type(screen: ReturnType<typeof view>, value: string) {
   );
 }
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  flush(() => setLocale("en-US"));
+});
 
 describe("QuestionCard", () => {
   it("shows the recorded question and lets only the acting User answer", () => {
@@ -207,5 +278,492 @@ describe("QuestionCard", () => {
   it("shows the record's deadline without waiting for a local timer", () => {
     const screen = view({ expires_at: new Date(Date.now() + 120_000).toISOString() });
     expect(screen.container.textContent).toContain("Expires in 2 min");
+  });
+
+  it("freezes a form answer as its multi-line summary without controls", () => {
+    const screen = view(
+      {
+        input: formInput,
+        decision: {
+          kind: "answered",
+          text: "Environment: Production\nRelease name: Spring",
+        },
+      },
+      { text: "Plan the release" },
+    );
+    expect(screen.container.querySelector(".question__answer")?.textContent).toBe(
+      "Environment: Production\nRelease name: Spring",
+    );
+    expect(screen.container.querySelector("form")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.container.textContent).not.toContain("You can answer just some of these.");
+  });
+
+  it("keeps a multi-select answer frozen even when its only text is a note", () => {
+    const screen = view(
+      { input: multiInput, decision: { kind: "answered", text: "Prefer EU" } },
+      { text: "Which regions?" },
+    );
+    expect(screen.container.querySelector(".question__answer")?.textContent).toBe("Prefer EU");
+    expect(screen.container.querySelector("form")).toBeNull();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+});
+
+describe("QuestionCard multi-select", () => {
+  it("checks options, toggles off, and requires a choice or a note before sending", () => {
+    const screen = view({ input: multiInput }, { text: "Which regions?" });
+    const send = button(screen, "Send");
+    expect(send.disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "EU" })).toBeNull();
+    expect(screen.container.textContent).toContain("Choose any that apply.");
+    const eu = screen.getByRole<HTMLInputElement>("checkbox", { name: "EU" });
+    const us = screen.getByRole<HTMLInputElement>("checkbox", { name: "US" });
+    const asia = screen.getByRole<HTMLInputElement>("checkbox", { name: "Asia" });
+    expect(eu.checked).toBe(false);
+    expect(us.checked).toBe(false);
+    expect(asia.checked).toBe(false);
+
+    flush(() => fireEvent.click(eu));
+    flush(() => fireEvent.click(asia));
+    expect(eu.checked).toBe(true);
+    expect(us.checked).toBe(false);
+    expect(asia.checked).toBe(true);
+    expect(send.disabled).toBe(false);
+    expect(lastDraft(screen)).toMatchObject({ option: null, options: [0, 2], text: "" });
+
+    // Unchecking every box disables Send again.
+    flush(() => fireEvent.click(eu));
+    flush(() => fireEvent.click(asia));
+    expect(eu.checked).toBe(false);
+    expect(asia.checked).toBe(false);
+    expect(send.disabled).toBe(true);
+
+    // Choose two and add a note; the decision names both options and the note.
+    flush(() => fireEvent.click(eu));
+    flush(() => fireEvent.click(asia));
+    flush(() => fireEvent.click(button(screen, "Add a note")));
+    type(screen, "Use EU hosts");
+    flush(() => fireEvent.click(send));
+    expect(decisionOf(screen)).toEqual({
+      kind: "answered",
+      text: "EU, Asia\nUse EU hosts",
+      options: [0, 2],
+    });
+    expect(decisionOf(screen)).not.toHaveProperty("option");
+  });
+
+  it("sends a note alone without an options field", () => {
+    const screen = view({ input: multiInput }, { text: "Which regions?" });
+    flush(() => fireEvent.click(button(screen, "Write answer")));
+    type(screen, "Prefer EU");
+    expect(button(screen, "Send").disabled).toBe(false);
+    flush(() => fireEvent.click(button(screen, "Send")));
+    expect(decisionOf(screen)).toEqual({ kind: "answered", text: "Prefer EU" });
+    expect(decisionOf(screen)).not.toHaveProperty("options");
+  });
+
+  it("restores an initial multi draft and shows its note in place", () => {
+    const screen = view(
+      { input: multiInput },
+      { text: "Which regions?", initialDraft: { options: [2, 0, 9], text: "Keep EU" } },
+    );
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "EU" }).checked).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Asia" }).checked).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "US" }).checked).toBe(false);
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Your answer" }).value).toBe(
+      "Keep EU",
+    );
+    expect(screen.queryByRole("button", { name: "Write answer" })).toBeNull();
+    expect(button(screen, "Send").disabled).toBe(false);
+  });
+});
+
+describe("QuestionCard short form", () => {
+  it("renders all four field kinds unselected and keeps an empty form unsent", () => {
+    const screen = view({ input: formInput }, { text: "Plan the release" });
+    expect(screen.container.textContent).toContain("You can answer just some of these.");
+    expect(screen.getByRole<HTMLInputElement>("radio", { name: "Staging" }).checked).toBe(false);
+    expect(screen.getByRole<HTMLInputElement>("radio", { name: "Production" }).checked).toBe(false);
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Lint" }).checked).toBe(false);
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Tests" }).checked).toBe(false);
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Docs" }).checked).toBe(false);
+    const text = screen.getByRole<HTMLInputElement>("textbox", { name: "Release name" });
+    expect(text.value).toBe("");
+    expect(text.getAttribute("placeholder")).toBe("e.g. Spring");
+    expect(screen.getByRole("button", { name: "Tell everyone" }).getAttribute("aria-pressed")).toBe(
+      "false",
+    );
+    expect(screen.getByRole("button", { name: "Keep quiet" }).getAttribute("aria-pressed")).toBe(
+      "false",
+    );
+    for (const control of screen.container.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
+      "input, textarea",
+    )) {
+      expect(control.required).toBe(false);
+    }
+    const send = button(screen, "Send");
+    expect(send.disabled).toBe(true);
+    expect(screen.container.textContent).not.toContain("*");
+
+    // Letters belong to the single-question choices, not to a form.
+    pressKey("b");
+    pressKey("a");
+    expect(screen.getByRole<HTMLInputElement>("radio", { name: "Staging" }).checked).toBe(false);
+    expect(screen.getByRole<HTMLInputElement>("radio", { name: "Production" }).checked).toBe(false);
+
+    // Whitespace alone is not an answer.
+    flush(() =>
+      fireEvent.input(screen.getByRole<HTMLInputElement>("textbox", { name: "Release name" }), {
+        target: { value: "   " },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Note" }), {
+        target: { value: "  " },
+      }),
+    );
+    expect(send.disabled).toBe(true);
+    const form = screen.container.querySelector("form");
+    if (!form) throw new Error("no question form");
+    flush(() => fireEvent.submit(form));
+    expect(screen.decide).not.toHaveBeenCalled();
+    flush(() => fireEvent.click(button(screen, "Skip")));
+    expect(decisionOf(screen)).toEqual({ kind: "skipped" });
+  });
+
+  it("submits only the answered fields when the form is partly filled", () => {
+    const screen = view({ input: formInput }, { text: "Plan the release" });
+    flush(() =>
+      fireEvent.click(screen.getByRole<HTMLInputElement>("radio", { name: "Production" })),
+    );
+    flush(() =>
+      fireEvent.input(screen.getByRole<HTMLInputElement>("textbox", { name: "Release name" }), {
+        target: { value: "Spring" },
+      }),
+    );
+    expect(screen.getByRole<HTMLInputElement>("radio", { name: "Production" }).checked).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Lint" }).checked).toBe(false);
+    expect(screen.getByRole("button", { name: "Tell everyone" }).getAttribute("aria-pressed")).toBe(
+      "false",
+    );
+    flush(() => fireEvent.click(button(screen, "Send")));
+    expect(decisionOf(screen)).toEqual({
+      kind: "answered",
+      text: "Environment: Production\nRelease name: Spring",
+      answers: [
+        { id: "env", option: 1 },
+        { id: "name", text: "Spring" },
+      ],
+    });
+  });
+
+  it("submits every field kind with custom boolean labels and a closing note", () => {
+    const screen = view({ input: formInput }, { text: "Plan the release" });
+    flush(() =>
+      fireEvent.click(screen.getByRole<HTMLInputElement>("radio", { name: "Production" })),
+    );
+    flush(() => fireEvent.click(screen.getByRole<HTMLInputElement>("checkbox", { name: "Lint" })));
+    flush(() => fireEvent.click(screen.getByRole<HTMLInputElement>("checkbox", { name: "Docs" })));
+    flush(() =>
+      fireEvent.input(screen.getByRole<HTMLInputElement>("textbox", { name: "Release name" }), {
+        target: { value: "Spring" },
+      }),
+    );
+    flush(() => fireEvent.click(button(screen, "Tell everyone")));
+    expect(screen.getByRole("button", { name: "Tell everyone" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    expect(screen.getByRole("button", { name: "Keep quiet" }).getAttribute("aria-pressed")).toBe(
+      "false",
+    );
+    flush(() =>
+      fireEvent.input(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Note" }), {
+        target: { value: "Use EU hosts" },
+      }),
+    );
+    expect(lastDraft(screen)).toMatchObject({
+      text: "Use EU hosts",
+      answers: {
+        env: { option: 1 },
+        checks: { options: [0, 2] },
+        name: { text: "Spring" },
+        notify: { boolean: true },
+      },
+    });
+    flush(() => fireEvent.click(button(screen, "Send")));
+    expect(decisionOf(screen)).toEqual({
+      kind: "answered",
+      text: [
+        "Environment: Production",
+        "Checks: Lint, Docs",
+        "Release name: Spring",
+        "Notify the team: Tell everyone",
+        "Note: Use EU hosts",
+      ].join("\n"),
+      answers: [
+        { id: "env", option: 1 },
+        { id: "checks", options: [0, 2] },
+        { id: "name", text: "Spring" },
+        { id: "notify", boolean: true },
+      ],
+    });
+  });
+
+  it("uses localized yes and no labels when a boolean names no custom labels", () => {
+    const screen = view(
+      {
+        input: {
+          text: "Confirm the release",
+          fields: [
+            { id: "proceed", label: "Proceed", kind: "boolean" },
+            { id: "where", label: "Where", kind: "choice", options: ["Staging", "Production"] },
+          ],
+        },
+      },
+      { text: "Confirm the release" },
+    );
+    expect(button(screen, "Yes").getAttribute("aria-pressed")).toBe("false");
+    expect(button(screen, "No").getAttribute("aria-pressed")).toBe("false");
+    flush(() => fireEvent.click(button(screen, "No")));
+    expect(button(screen, "No").getAttribute("aria-pressed")).toBe("true");
+    flush(() => fireEvent.click(button(screen, "Send")));
+    expect(decisionOf(screen)).toEqual({
+      kind: "answered",
+      text: "Proceed: No",
+      answers: [{ id: "proceed", boolean: false }],
+    });
+  });
+
+  it("sends a note on its own without structured answers", () => {
+    const screen = view({ input: formInput }, { text: "Plan the release" });
+    flush(() =>
+      fireEvent.input(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Note" }), {
+        target: { value: "Call first" },
+      }),
+    );
+    expect(button(screen, "Send").disabled).toBe(false);
+    flush(() => fireEvent.click(button(screen, "Send")));
+    const decision = decisionOf(screen);
+    expect(decision).toEqual({ kind: "answered", text: "Note: Call first" });
+    expect(decision).not.toHaveProperty("answers");
+    expect(decision).not.toHaveProperty("option");
+    expect(decision).not.toHaveProperty("options");
+  });
+
+  it("restores an initial form draft and keeps confirmed labels editable", () => {
+    const screen = view(
+      { input: formInput },
+      {
+        text: "Plan the release",
+        initialDraft: {
+          answers: {
+            env: { option: 1 },
+            checks: { options: [1, 5, 1] },
+            name: { text: "Spring" },
+            notify: { boolean: true },
+          },
+          text: "Keep the window",
+        },
+      },
+    );
+    expect(screen.getByRole<HTMLInputElement>("radio", { name: "Production" }).checked).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Lint" }).checked).toBe(false);
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Tests" }).checked).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Docs" }).checked).toBe(false);
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Release name" }).value).toBe(
+      "Spring",
+    );
+    expect(screen.getByRole("button", { name: "Tell everyone" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Note" }).value).toBe(
+      "Keep the window",
+    );
+    flush(() => fireEvent.click(button(screen, "Send")));
+    expect(decisionOf(screen)).toEqual({
+      kind: "answered",
+      text: [
+        "Environment: Production",
+        "Checks: Tests",
+        "Release name: Spring",
+        "Notify the team: Tell everyone",
+        "Note: Keep the window",
+      ].join("\n"),
+      answers: [
+        { id: "env", option: 1 },
+        { id: "checks", options: [1] },
+        { id: "name", text: "Spring" },
+        { id: "notify", boolean: true },
+      ],
+    });
+  });
+
+  it("summarizes Chinese labels with the Chinese list separator", () => {
+    flush(() => setLocale("zh-CN"));
+    const screen = view(
+      {
+        input: {
+          text: "确认发布",
+          fields: [
+            { id: "env", label: "环境", kind: "choice", options: ["预发布", "生产"] },
+            { id: "checks", label: "检查", kind: "multi_choice", options: ["格式", "测试"] },
+            { id: "ok", label: "是否发布", kind: "boolean" },
+          ],
+        },
+      },
+      { text: "确认发布" },
+    );
+    expect(screen.container.textContent).toContain("可以只回答一部分。");
+    expect(screen.getByRole("button", { name: "是" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "否" })).toBeTruthy();
+    flush(() => fireEvent.click(screen.getByRole("radio", { name: "生产" })));
+    flush(() => fireEvent.click(screen.getByRole("checkbox", { name: "格式" })));
+    flush(() => fireEvent.click(screen.getByRole("checkbox", { name: "测试" })));
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "是" })));
+    flush(() =>
+      fireEvent.input(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "补充说明" }), {
+        target: { value: "先通知我" },
+      }),
+    );
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "发送回答" })));
+    expect(decisionOf(screen)).toEqual({
+      kind: "answered",
+      text: "环境: 生产\n检查: 格式、测试\n是否发布: 是\n补充说明: 先通知我",
+      answers: [
+        { id: "env", option: 1 },
+        { id: "checks", options: [0, 1] },
+        { id: "ok", boolean: true },
+      ],
+    });
+  });
+});
+
+describe("QuestionCard keyboard", () => {
+  it("chooses single options with A–F and submits with Cmd/Ctrl+Enter", () => {
+    const screen = view();
+    pressKey("b");
+    expect(button(screen, "Production").getAttribute("aria-pressed")).toBe("true");
+    pressKey("a");
+    expect(button(screen, "Staging").getAttribute("aria-pressed")).toBe("true");
+    expect(button(screen, "Production").getAttribute("aria-pressed")).toBe("false");
+
+    // Modifier combos, out-of-range letters, and IME composition do not pick.
+    pressKey("b", { ctrlKey: true });
+    pressKey("f");
+    pressKey("b", { isComposing: true });
+    pressKey("b", { keyCode: 229 });
+    expect(button(screen, "Production").getAttribute("aria-pressed")).toBe("false");
+
+    pressKey("Enter", { ctrlKey: true });
+    expect(decisionOf(screen)).toEqual({ kind: "answered", text: "Staging", option: 0 });
+  });
+
+  it("toggles multi-select checkboxes with A–F and skips typing targets", () => {
+    const screen = view({ input: multiInput }, { text: "Which regions?" });
+    pressKey("a");
+    pressKey("c");
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "EU" }).checked).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Asia" }).checked).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "US" }).checked).toBe(false);
+    pressKey("a");
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "EU" }).checked).toBe(false);
+    expect(button(screen, "Send").disabled).toBe(false);
+
+    flush(() => fireEvent.click(button(screen, "Add a note")));
+    const note = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Your answer" });
+    flush(() => fireEvent.keyDown(note, { key: "b" }));
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "US" }).checked).toBe(false);
+  });
+
+  it("leaves A–F to typing targets and drops the listener when unmounted", () => {
+    const screen = view();
+    flush(() => fireEvent.click(button(screen, "Write answer")));
+    const note = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Your answer" });
+    flush(() => fireEvent.keyDown(note, { key: "b" }));
+    expect(button(screen, "Staging").getAttribute("aria-pressed")).toBe("false");
+    expect(button(screen, "Production").getAttribute("aria-pressed")).toBe("false");
+
+    const editable = document.createElement("div");
+    editable.setAttribute("contenteditable", "true");
+    document.body.append(editable);
+    flush(() => fireEvent.keyDown(editable, { key: "b" }));
+    editable.remove();
+    expect(button(screen, "Production").getAttribute("aria-pressed")).toBe("false");
+
+    pressKey("b");
+    expect(button(screen, "Production").getAttribute("aria-pressed")).toBe("true");
+    screen.unmount();
+    flush(() => fireEvent.keyDown(document.body, { key: "Enter", metaKey: true }));
+    expect(screen.decide).not.toHaveBeenCalled();
+  });
+
+  it("submits a form with Ctrl/Cmd+Enter from its fields without stealing other inputs", () => {
+    const screen = view({ input: formInput }, { text: "Plan the release" });
+    // Nothing answered yet: the shortcut leaves the form alone.
+    pressKey("Enter", { metaKey: true });
+    expect(screen.decide).not.toHaveBeenCalled();
+
+    flush(() =>
+      fireEvent.click(screen.getByRole<HTMLInputElement>("radio", { name: "Production" })),
+    );
+    const name = screen.getByRole<HTMLInputElement>("textbox", { name: "Release name" });
+    flush(() => fireEvent.input(name, { target: { value: "Spring" } }));
+
+    // IME composition does not submit the form.
+    flush(() => fireEvent.keyDown(name, { key: "Enter", metaKey: true, isComposing: true }));
+    flush(() => fireEvent.keyDown(name, { key: "Enter", metaKey: true, keyCode: 229 }));
+    expect(screen.decide).not.toHaveBeenCalled();
+
+    // Another field outside the Card keeps its own Cmd+Enter.
+    const outside = document.createElement("input");
+    document.body.append(outside);
+    flush(() => fireEvent.keyDown(outside, { key: "Enter", metaKey: true }));
+    expect(screen.decide).not.toHaveBeenCalled();
+    outside.remove();
+
+    flush(() => fireEvent.keyDown(name, { key: "Enter", ctrlKey: true }));
+    expect(screen.decide).toHaveBeenCalledTimes(1);
+    expect(decisionOf(screen)).toEqual({
+      kind: "answered",
+      text: "Environment: Production\nRelease name: Spring",
+      answers: [
+        { id: "env", option: 1 },
+        { id: "name", text: "Spring" },
+      ],
+    });
+  });
+});
+
+describe("QuestionCard embedded", () => {
+  it("keeps the form detail, note, and Answer label in a dock", () => {
+    const screen = view(
+      { input: { ...formInput, detail: "The Group needs these." } },
+      { text: "", embedded: true },
+    );
+    expect(screen.container.querySelector(".approval__head")).toBeNull();
+    expect(screen.container.querySelector("h2")).toBeNull();
+    expect(screen.container.textContent).toContain("The Group needs these.");
+    expect(screen.getByRole("textbox", { name: "Note" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Write answer" })).toBeNull();
+    flush(() => fireEvent.click(screen.getByRole<HTMLInputElement>("radio", { name: "Staging" })));
+    const submit = button(screen, "Answer");
+    expect(submit.disabled).toBe(false);
+    flush(() => fireEvent.click(submit));
+    expect(decisionOf(screen)).toEqual({
+      kind: "answered",
+      text: "Environment: Staging",
+      answers: [{ id: "env", option: 0 }],
+    });
+  });
+
+  it("keeps the multi note in view without a fold toggle in a dock", () => {
+    const screen = view({ input: multiInput }, { text: "", embedded: true });
+    expect(screen.getByRole("textbox", { name: "Your answer" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Write answer" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Collapse" })).toBeNull();
   });
 });

@@ -1670,6 +1670,8 @@ mod tests {
                     input: neha::record::QuestionInput {
                         text: "Proceed?".to_owned(),
                         options: None,
+                        multi: None,
+                        fields: None,
                         detail: None,
                     },
                     decision: None,

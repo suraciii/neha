@@ -127,6 +127,10 @@ pub(crate) enum WaitingCard {
         tag: Option<String>,
         text: String,
         options: Vec<String>,
+        /// Whether the option list accepts several picked numbers.
+        multi: bool,
+        /// The 2 to 4 fields of a light form; empty for a single-question card.
+        fields: Vec<neha::record::QuestionField>,
         detail: Option<String>,
     },
     /// A credential request; the User answers in the Neha client.
@@ -287,89 +291,19 @@ pub(crate) fn waiting_text_for(card: &WaitingCard, locale: ChannelLocale) -> Str
             tag,
             text,
             options,
+            multi,
+            fields,
             detail,
-        } => {
-            let mut out = String::new();
-            if let Some(tag) = tag {
-                match locale {
-                    ChannelLocale::Zh => out.push_str(&format!("[{source}] 提问 ({tag})\n")),
-                    ChannelLocale::En => out.push_str(&format!("[{source}] Question ({tag})\n")),
-                }
-            }
-            if options.is_empty() {
-                if tag.is_none() {
-                    match locale {
-                        ChannelLocale::Zh => out.push_str("提问\n"),
-                        ChannelLocale::En => out.push_str("Question\n"),
-                    }
-                }
-                out.push_str(text.trim());
-                if let Some(detail) = detail
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|text| !text.is_empty())
-                {
-                    match locale {
-                        ChannelLocale::Zh => out.push_str(&format!("\n说明：{detail}")),
-                        ChannelLocale::En => out.push_str(&format!("\nDetail: {detail}")),
-                    }
-                }
-                match (locale, tag) {
-                    (ChannelLocale::Zh, Some(tag)) => {
-                        out.push_str(&format!("\n回复回答内容 {tag}；/skip {tag} 跳过。"))
-                    }
-                    (ChannelLocale::Zh, None) => out.push_str("\n回复文字；/skip 跳过。"),
-                    (ChannelLocale::En, Some(tag)) => {
-                        out.push_str(&format!("\nReply <answer> {tag}, or /skip {tag} to skip."))
-                    }
-                    (ChannelLocale::En, None) => out.push_str("\nReply with text, or /skip."),
-                }
-            } else {
-                if tag.is_none() {
-                    match locale {
-                        ChannelLocale::Zh => {
-                            out.push_str(&format!("提问（{} 个选项）\n", options.len()))
-                        }
-                        ChannelLocale::En => {
-                            out.push_str(&format!("Question ({} options)\n", options.len()))
-                        }
-                    }
-                } else {
-                    match locale {
-                        ChannelLocale::Zh => out.push_str(&format!("{} 个选项\n", options.len())),
-                        ChannelLocale::En => out.push_str(&format!("{} options\n", options.len())),
-                    }
-                }
-                out.push_str(text.trim());
-                if let Some(detail) = detail
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|text| !text.is_empty())
-                {
-                    match locale {
-                        ChannelLocale::Zh => out.push_str(&format!("\n说明：{detail}")),
-                        ChannelLocale::En => out.push_str(&format!("\nDetail: {detail}")),
-                    }
-                }
-                out.push('\n');
-                for (index, option) in options.iter().enumerate() {
-                    out.push_str(&format!("{}. {option}\n", index + 1));
-                }
-                match (locale, tag) {
-                    (ChannelLocale::Zh, Some(tag)) => {
-                        out.push_str(&format!("回复编号或回答内容 {tag}；/skip {tag} 跳过。"))
-                    }
-                    (ChannelLocale::Zh, None) => out.push_str("回复编号或文字；/skip 跳过。"),
-                    (ChannelLocale::En, Some(tag)) => out.push_str(&format!(
-                        "Reply <number or text> {tag}, or /skip {tag} to skip."
-                    )),
-                    (ChannelLocale::En, None) => {
-                        out.push_str("Reply with option number or text, or /skip.")
-                    }
-                }
-            }
-            out
-        }
+        } => question_waiting_text(
+            source,
+            tag.as_deref(),
+            text,
+            options,
+            *multi,
+            fields,
+            detail.as_deref(),
+            locale,
+        ),
         WaitingCard::Credential {
             tag,
             label,
@@ -533,6 +467,221 @@ pub(crate) fn waiting_text_for(card: &WaitingCard, locale: ChannelLocale) -> Str
             out
         }
     }
+}
+
+/// Renders one Question card as plain text for a channel that answers by
+/// message: a single-question card with numbered options, a multiple-choice
+/// card, an open text Question, or a 2 to 4 field light form.
+#[allow(clippy::too_many_arguments)]
+fn question_waiting_text(
+    source: &str,
+    tag: Option<&str>,
+    text: &str,
+    options: &[String],
+    multi: bool,
+    fields: &[neha::record::QuestionField],
+    detail: Option<&str>,
+    locale: ChannelLocale,
+) -> String {
+    let mut out = String::new();
+    if let Some(tag) = tag {
+        match locale {
+            ChannelLocale::Zh => out.push_str(&format!("[{source}] 提问 ({tag})\n")),
+            ChannelLocale::En => out.push_str(&format!("[{source}] Question ({tag})\n")),
+        }
+    }
+    let detail = detail.map(str::trim).filter(|text| !text.is_empty());
+    if !fields.is_empty() {
+        match (locale, tag) {
+            (ChannelLocale::Zh, Some(_)) => {
+                out.push_str(&format!("{} 项\n", fields.len()));
+            }
+            (ChannelLocale::Zh, None) => {
+                out.push_str(&format!("提问（{} 项）\n", fields.len()));
+            }
+            (ChannelLocale::En, Some(_)) => {
+                out.push_str(&format!("{} items\n", fields.len()));
+            }
+            (ChannelLocale::En, None) => {
+                out.push_str(&format!("Question ({} items)\n", fields.len()));
+            }
+        }
+        out.push_str(text.trim());
+        if let Some(detail) = detail {
+            match locale {
+                ChannelLocale::Zh => out.push_str(&format!("\n说明：{detail}")),
+                ChannelLocale::En => out.push_str(&format!("\nDetail: {detail}")),
+            }
+        }
+        out.push('\n');
+        for (field_index, field) in fields.iter().enumerate() {
+            let label = field.label.trim();
+            let kind_note = match (&field.kind, locale) {
+                (neha::record::QuestionFieldKind::Choice { .. }, ChannelLocale::Zh) => "（单选）",
+                (neha::record::QuestionFieldKind::Choice { .. }, ChannelLocale::En) => {
+                    " (choose one)"
+                }
+                (neha::record::QuestionFieldKind::MultiChoice { .. }, ChannelLocale::Zh) => {
+                    "（可多选）"
+                }
+                (neha::record::QuestionFieldKind::MultiChoice { .. }, ChannelLocale::En) => {
+                    " (multi-select)"
+                }
+                _ => "",
+            };
+            out.push_str(&format!("{}. {label}{kind_note}\n", field_index + 1));
+            match &field.kind {
+                neha::record::QuestionFieldKind::Choice { options }
+                | neha::record::QuestionFieldKind::MultiChoice { options } => {
+                    for (option_index, option) in options.iter().enumerate() {
+                        out.push_str(&format!("   {}. {}\n", option_index + 1, option.trim()));
+                    }
+                }
+                neha::record::QuestionFieldKind::Text { placeholder } => {
+                    match (
+                        placeholder
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|hint| !hint.is_empty()),
+                        locale,
+                    ) {
+                        (Some(hint), ChannelLocale::Zh) => {
+                            out.push_str(&format!("   提示：{hint}\n"));
+                        }
+                        (Some(hint), ChannelLocale::En) => {
+                            out.push_str(&format!("   Hint: {hint}\n"));
+                        }
+                        (None, ChannelLocale::Zh) => out.push_str("   直接填写文字\n"),
+                        (None, ChannelLocale::En) => out.push_str("   Write your answer\n"),
+                    }
+                }
+                neha::record::QuestionFieldKind::Boolean {
+                    yes_label,
+                    no_label,
+                } => {
+                    let (default_yes, default_no) = match locale {
+                        ChannelLocale::Zh => ("是", "否"),
+                        ChannelLocale::En => ("Yes", "No"),
+                    };
+                    let yes = yes_label
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|label| !label.is_empty())
+                        .unwrap_or(default_yes);
+                    let no = no_label
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|label| !label.is_empty())
+                        .unwrap_or(default_no);
+                    out.push_str(&format!("   {yes} / {no}\n"));
+                }
+            }
+        }
+        match (locale, tag) {
+            (ChannelLocale::Zh, Some(tag)) => out.push_str(&format!(
+                "可只回答其中几项，直接用自然语言回复即可（回答后带编号 {tag}）；/skip {tag} 跳过。"
+            )),
+            (ChannelLocale::Zh, None) => {
+                out.push_str("可只回答其中几项，直接用自然语言回复即可；/skip 跳过。")
+            }
+            (ChannelLocale::En, Some(tag)) => out.push_str(&format!(
+                "You can answer just the fields you like in plain language (include {tag}), or \
+                 /skip {tag} to skip."
+            )),
+            (ChannelLocale::En, None) => {
+                out.push_str("You can answer just the fields you like in plain language, or /skip.")
+            }
+        }
+        return out;
+    }
+    if options.is_empty() {
+        if tag.is_none() {
+            match locale {
+                ChannelLocale::Zh => out.push_str("提问\n"),
+                ChannelLocale::En => out.push_str("Question\n"),
+            }
+        }
+        out.push_str(text.trim());
+        if let Some(detail) = detail {
+            match locale {
+                ChannelLocale::Zh => out.push_str(&format!("\n说明：{detail}")),
+                ChannelLocale::En => out.push_str(&format!("\nDetail: {detail}")),
+            }
+        }
+        match (locale, tag) {
+            (ChannelLocale::Zh, Some(tag)) => {
+                out.push_str(&format!("\n回复回答内容 {tag}；/skip {tag} 跳过。"))
+            }
+            (ChannelLocale::Zh, None) => out.push_str("\n回复文字；/skip 跳过。"),
+            (ChannelLocale::En, Some(tag)) => {
+                out.push_str(&format!("\nReply <answer> {tag}, or /skip {tag} to skip."))
+            }
+            (ChannelLocale::En, None) => out.push_str("\nReply with text, or /skip."),
+        }
+        return out;
+    }
+    if multi {
+        match (locale, tag) {
+            (ChannelLocale::Zh, Some(_)) => {
+                out.push_str(&format!("{} 个选项，可多选\n", options.len()));
+            }
+            (ChannelLocale::Zh, None) => {
+                out.push_str(&format!("提问（可多选，{} 个选项）\n", options.len()));
+            }
+            (ChannelLocale::En, Some(_)) => {
+                out.push_str(&format!("{} options, multi-select\n", options.len()));
+            }
+            (ChannelLocale::En, None) => {
+                out.push_str(&format!(
+                    "Question (multi-select, {} options)\n",
+                    options.len()
+                ));
+            }
+        }
+    } else if tag.is_none() {
+        match locale {
+            ChannelLocale::Zh => out.push_str(&format!("提问（{} 个选项）\n", options.len())),
+            ChannelLocale::En => out.push_str(&format!("Question ({} options)\n", options.len())),
+        }
+    } else {
+        match locale {
+            ChannelLocale::Zh => out.push_str(&format!("{} 个选项\n", options.len())),
+            ChannelLocale::En => out.push_str(&format!("{} options\n", options.len())),
+        }
+    }
+    out.push_str(text.trim());
+    if let Some(detail) = detail {
+        match locale {
+            ChannelLocale::Zh => out.push_str(&format!("\n说明：{detail}")),
+            ChannelLocale::En => out.push_str(&format!("\nDetail: {detail}")),
+        }
+    }
+    out.push('\n');
+    for (index, option) in options.iter().enumerate() {
+        out.push_str(&format!("{}. {option}\n", index + 1));
+    }
+    match (locale, tag, multi) {
+        (ChannelLocale::Zh, Some(tag), false) => {
+            out.push_str(&format!("回复编号或回答内容 {tag}；/skip {tag} 跳过。"))
+        }
+        (ChannelLocale::Zh, None, false) => out.push_str("回复编号或文字；/skip 跳过。"),
+        (ChannelLocale::Zh, Some(tag), true) => out.push_str(&format!(
+            "回复编号或文字，可多选（回答内容后带编号 {tag}）；/skip {tag} 跳过。"
+        )),
+        (ChannelLocale::Zh, None, true) => out.push_str("回复编号或文字，可多选；/skip 跳过。"),
+        (ChannelLocale::En, Some(tag), false) => out.push_str(&format!(
+            "Reply <number or text> {tag}, or /skip {tag} to skip."
+        )),
+        (ChannelLocale::En, None, false) => {
+            out.push_str("Reply with option number or text, or /skip.")
+        }
+        (ChannelLocale::En, Some(tag), true) => out.push_str(&format!(
+            "Reply <numbers or text> {tag} (you can pick more than one), or /skip {tag} to skip."
+        )),
+        (ChannelLocale::En, None, true) => out
+            .push_str("Reply with option numbers or text (you can pick more than one), or /skip."),
+    }
+    out
 }
 
 /// One card inside a merged four-second batch.

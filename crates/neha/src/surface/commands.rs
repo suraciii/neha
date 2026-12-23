@@ -5,10 +5,11 @@ use ts_rs::TS;
 use crate::computer::ComputerMcpServerConfigInput;
 use crate::id::Id;
 use crate::memory::{MemoryKind, MemoryScope};
+pub use crate::record::QuestionAnswer;
 use crate::record::{
     ApprovalMode, ComputerUpdatePolicy, GroupBotSubscription, GroupMemberRef, GroupPrincipal,
     GroupRole, InFlightMode, LocalExecutionPolicy, OAuthTokenAuthMethod, OutgoingDraftValues,
-    PageAccess, QuestionDecision, RuleEffect,
+    PageAccess, RuleEffect,
 };
 use crate::seq::Seq;
 
@@ -921,7 +922,7 @@ pub enum CommandCall {
         /// The Question.
         question: Id,
         /// The acting User's answer.
-        decision: QuestionDecision,
+        decision: QuestionAnswer,
     },
     /// Lists the Questions of one Conversation the caller can read, with their state.
     QuestionList {
