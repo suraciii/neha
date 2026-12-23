@@ -1351,6 +1351,13 @@ const app = {
   "chat.processes.conversation.refreshFailed": "Could not refresh the latest progress.",
   "chat.processes.conversation.retry": "Retry",
   "chat.processes.conversation.startedTask": "Started this task",
+  "chat.processes.conversation.failure.completion":
+    "The agent ended without reporting a completed turn.",
+  "chat.processes.conversation.failure.denied": "The agent was denied permission for an action.",
+  "chat.processes.conversation.failure.deniedNamed":
+    "The agent was denied permission for: {actions}.",
+  "chat.processes.conversation.failure.terminated": "The process was terminated by {signal}.",
+  "chat.processes.conversation.failure.unknown": "The agent's run failed.",
   "chat.processes.conversation.status.completed": "Completed",
   "chat.processes.conversation.status.failed": "Failed",
   "chat.processes.conversation.status.running": "Running",

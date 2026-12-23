@@ -504,6 +504,44 @@ describe("CodingConversationView", () => {
     );
   });
 
+  it("answers a known failure sentence in the reader's language", async () => {
+    setLocale("zh-CN");
+    const h = setup(() =>
+      snapshot({
+        conversation: conversation({
+          status: "failed",
+          turns: [
+            turn({
+              status: "failed",
+              replies: [],
+              error: "The run ended without a completion event",
+            }),
+          ],
+        }),
+      }),
+    );
+    await waitFor(() =>
+      expect(element(h.view.baseElement, ".coding-conv__turn-error").textContent).toBe(
+        "没有收到完成事件就结束了。",
+      ),
+    );
+    // A reason the view does not know keeps the parser's own wording.
+    cleanup();
+    const unknown = setup(() =>
+      snapshot({
+        conversation: conversation({
+          status: "failed",
+          turns: [turn({ status: "failed", replies: [], error: "The change was refused." })],
+        }),
+      }),
+    );
+    await waitFor(() =>
+      expect(element(unknown.view.baseElement, ".coding-conv__turn-error").textContent).toBe(
+        "The change was refused.",
+      ),
+    );
+  });
+
   it("marks a turn with no prompt as a quiet separator instead of an empty bubble", async () => {
     const h = setup(() =>
       snapshot({

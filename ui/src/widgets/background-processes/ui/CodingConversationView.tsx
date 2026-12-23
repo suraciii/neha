@@ -100,6 +100,31 @@ export function ViewConversationButton(props: { onClick: () => void; class?: str
   );
 }
 
+// The parser names a failure in the Computer's English sentence so the record
+// keeps one authority for it. The sentences a reader sees are fixed, so the
+// view answers those in the reader's language and only falls back to the raw
+// text for a reason it does not know.
+const TERMINATED_BY = /^The process was terminated by (.+)$/;
+const DENIED_NAMED = /^The agent was denied permission for: (.+)$/;
+
+function failureText(error: string): string {
+  if (error === "The run ended without a completion event") {
+    return t("chat.processes.conversation.failure.completion");
+  }
+  if (error === "The agent was denied permission for an action") {
+    return t("chat.processes.conversation.failure.denied");
+  }
+  const terminated = TERMINATED_BY.exec(error);
+  if (terminated !== null) {
+    return t("chat.processes.conversation.failure.terminated", { signal: terminated[1] ?? "" });
+  }
+  const denied = DENIED_NAMED.exec(error);
+  if (denied !== null) {
+    return t("chat.processes.conversation.failure.deniedNamed", { actions: denied[1] ?? "" });
+  }
+  return error;
+}
+
 function failureFor(error: unknown): ConversationFailure {
   const code = error instanceof ProtocolError ? error.code : "";
   if (code === "redaction_unavailable" || code === "forbidden") return "hidden";
@@ -257,7 +282,7 @@ function ConversationTurn(props: {
     liveStatusText(props.turn.status, props.turn.live_status, replies().length > 0);
   const failure = () => {
     const error = props.turn.error?.trim() ?? "";
-    if (error !== "") return error;
+    if (error !== "") return failureText(error);
     if (props.turn.status !== "failed") return null;
     const code = props.turn.exit_code;
     if (code === undefined || code === 0) return null;
