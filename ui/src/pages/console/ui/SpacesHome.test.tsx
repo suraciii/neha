@@ -462,10 +462,10 @@ describe("first Space creation", () => {
   it("lets an Operator configure an optional custom domain when enabled and shows Space card host from url", async () => {
     const customSpace: Space = {
       ...createdSpace,
-      address: "travel",
-      name: "Travel Team",
-      custom_host: "neha-travel.qa.17usoft.com",
-      url: "https://neha-travel.qa.17usoft.com/",
+      address: "team",
+      name: "Core Team",
+      custom_host: "team.corp.example",
+      url: "https://team.corp.example/",
     };
     const postedBodies: unknown[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -475,7 +475,7 @@ describe("first Space creation", () => {
         return answer({ space: customSpace });
       }
       if (url === "/api/host/spaces/space-new/enter" && init?.method === "POST") {
-        return answer({ url: "https://neha-travel.qa.17usoft.com/__auth?code=handoff" });
+        return answer({ url: "https://team.corp.example/__auth?code=handoff" });
       }
       throw new Error(`unexpected request ${init?.method ?? "GET"} ${url}`);
     });
@@ -499,22 +499,22 @@ describe("first Space creation", () => {
     ));
 
     // Existing card renders the custom host from space.url rather than address.domain.
-    expect(view.getByText("neha-travel.qa.17usoft.com")).toBeTruthy();
+    expect(view.getByText("team.corp.example")).toBeTruthy();
 
     flush(() => fireEvent.click(view.getByRole("button", { name: t("console.create.title") })));
     const nameInput = view.getByLabelText<HTMLInputElement>(t("console.create.name"));
     flush(() => fireEvent.input(nameInput, { target: { value: "Ada's Space" } }));
     const domainInput = view.getByLabelText<HTMLInputElement>(t("console.create.custom_domain"));
-    flush(() => fireEvent.input(domainInput, { target: { value: "Neha-Travel.QA.17usoft.com" } }));
+    flush(() => fireEvent.input(domainInput, { target: { value: "Team.Corp.Example" } }));
     flush(() => fireEvent.submit(domainInput.closest("form") as HTMLFormElement));
 
     await waitFor(() =>
-      expect(assign).toHaveBeenCalledWith("https://neha-travel.qa.17usoft.com/__auth?code=handoff"),
+      expect(assign).toHaveBeenCalledWith("https://team.corp.example/__auth?code=handoff"),
     );
     expect(postedBodies).toEqual([
       {
         name: "Ada's Space",
-        custom_host: "neha-travel.qa.17usoft.com",
+        custom_host: "team.corp.example",
       },
     ]);
   });

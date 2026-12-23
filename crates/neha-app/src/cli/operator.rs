@@ -767,7 +767,7 @@ pub(super) enum SpaceDomainCommand {
     Set {
         /// The Space identifier or address.
         space: String,
-        /// The bare custom HTTPS hostname (for example `neha-travel.example.com`).
+        /// The bare custom HTTPS hostname (for example `team.example.com`).
         #[arg(value_name = "HOST")]
         host: String,
         /// Apply without asking for confirmation.

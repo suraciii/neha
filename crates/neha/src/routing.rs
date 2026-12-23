@@ -999,38 +999,39 @@ mod tests {
     fn normalize_custom_space_host_enforces_dns_and_disjoint_namespace_rules() {
         assert_eq!(
             super::normalize_custom_space_host(
-                "  Neha-Travel.QA.17usoft.COM. ",
-                "neha.qa.17usoft.com",
-                Some("pages.qa.17usoft.com"),
+                "  Team.Corp.EXAMPLE. ",
+                "neha.corp.example",
+                Some("pages.corp.example"),
             )
             .unwrap(),
-            "neha-travel.qa.17usoft.com"
+            "team.corp.example"
         );
         assert_eq!(
-            super::normalize_custom_space_host("ai.partner.org", "neha.example.com", None).unwrap(),
-            "ai.partner.org"
+            super::normalize_custom_space_host("ai.partner.example", "neha.example.com", None)
+                .unwrap(),
+            "ai.partner.example"
         );
 
         for invalid in [
             "",
             "   ",
-            "https://neha-travel.qa.17usoft.com",
-            "neha-travel.qa.17usoft.com:8443",
-            "neha-travel.qa.17usoft.com/path",
-            "neha-travel.qa.17usoft.com?a=1",
-            "neha-travel.qa.17usoft.com#frag",
-            "user@neha-travel.qa.17usoft.com",
+            "https://team.corp.example",
+            "team.corp.example:8443",
+            "team.corp.example/path",
+            "team.corp.example?a=1",
+            "team.corp.example#frag",
+            "user@team.corp.example",
             "singlelabel",
             "localhost",
-            "travel.localhost",
+            "team.localhost",
             "127.0.0.1",
             "192.168.1.10",
             "1.2.3.4",
             "[::1]",
-            "neha.qa.17usoft.com",
-            "travel.neha.qa.17usoft.com",
-            "a.b.neha.qa.17usoft.com",
-            "pages.qa.17usoft.com",
+            "neha.corp.example",
+            "team.neha.corp.example",
+            "a.b.neha.corp.example",
+            "pages.corp.example",
             "bad_label.example.com",
             "-leading.example.com",
             "trailing-.example.com",
@@ -1039,8 +1040,8 @@ mod tests {
             assert!(
                 super::normalize_custom_space_host(
                     invalid,
-                    "neha.qa.17usoft.com",
-                    Some("pages.qa.17usoft.com"),
+                    "neha.corp.example",
+                    Some("pages.corp.example"),
                 )
                 .is_err(),
                 "expected invalid custom host to be refused: {invalid:?}"
