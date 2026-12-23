@@ -1136,6 +1136,9 @@ async fn channel_step<T>(
     stopped: &mut watch::Receiver<bool>,
     step: impl std::future::Future<Output = Result<T>>,
 ) -> Result<Option<T>> {
+    if *stopped.borrow_and_update() {
+        return Ok(None);
+    }
     tokio::select! {
         biased;
         _ = stopped.changed() => Ok(None),
@@ -2085,6 +2088,18 @@ fn spawn_reader(
             Ok(())
         };
         let result = loop {
+            // `changed()` only reports a later change; a stop or fatal signal
+            // that arrived before this task's first poll must still end the
+            // reader cleanly instead of blocking until teardown aborts it.
+            if *stopped.borrow() {
+                if writer_failed.load(Ordering::SeqCst) {
+                    break Err(anyhow::anyhow!("the channel writer failed"));
+                }
+                break Err(ChannelStopped.into());
+            }
+            if let Some(reason) = fatal.borrow().clone() {
+                break Err(anyhow::anyhow!(reason));
+            }
             let message = tokio::select! {
                 biased;
                 _ = stopped.changed() => {
@@ -7296,6 +7311,139 @@ for line in sys.stdin:
         assert_eq!(
             super::close_version_rejection(&close(CloseCode::Normal, "going away")),
             None
+        );
+    }
+
+    async fn run_reader_with_initial_signals(
+        workspace: &Path,
+        stop_initial: bool,
+        writer_failed: bool,
+        fatal_initial: Option<String>,
+    ) -> anyhow::Result<()> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a listening socket");
+        let address = listener.local_addr().expect("a bound address");
+        let client_task = tokio::spawn(async move {
+            let (stream, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+                .await
+                .expect("the test client connects");
+            stream
+        });
+        let (server_stream, _) = listener.accept().await.expect("a test connection");
+        let socket = tokio_tungstenite::accept_async(tokio_tungstenite::MaybeTlsStream::Plain(
+            server_stream,
+        ))
+        .await
+        .expect("the test channel upgrades");
+        let _client = client_task.await.expect("the test client joined");
+        let (_sink, stream) = socket.split();
+
+        let config = test_config(workspace.to_path_buf());
+        let (stop, _stop_rx) = tokio::sync::watch::channel(stop_initial);
+        let (_fatal_tx, fatal_rx) = tokio::sync::watch::channel(fatal_initial);
+        let (_geometry_tx, geometry_rx) = tokio::sync::watch::channel(0_u64);
+        let (answers, _answers_rx) = tokio::sync::mpsc::channel(8);
+        let (frames, _frames_rx) = tokio::sync::mpsc::channel(8);
+        let (control_tx, _control_rx) = tokio::sync::mpsc::channel(8);
+        let (flush, _flush_rx) = tokio::sync::mpsc::unbounded_channel();
+        let processes = Arc::new(ProcessManager::with_scope("test-computer-boot"));
+        let shared = Arc::new(super::ChannelShared {
+            config: config.clone(),
+            hidden: Vec::new(),
+            denied: Vec::new(),
+            worker: false,
+            outbound_bytes: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            inbound_bytes: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            cancels: Arc::new(super::CancelTracker::default()),
+            screens: Arc::new(Mutex::new(HashMap::new())),
+            controls: Arc::new(Mutex::new(super::ControlState::new(true))),
+            draining: Arc::new(Mutex::new(Vec::new())),
+            desktops: Arc::new(Desktops::new(
+                config.workspace.clone(),
+                DesktopSettings::default(),
+            )),
+            local_apps: Arc::new(crate::screen_backend::LocalApps::default()),
+            activities: Arc::new(Mutex::new(HashMap::new())),
+            desktop_starts: Arc::new(tokio::sync::Mutex::new(())),
+            runtimes: Runtimes::default(),
+            active_workspace: Arc::new(std::sync::RwLock::new(config.workspace.clone())),
+            workspace_history: Arc::new(Mutex::new(HashSet::new())),
+            workspace_store: None,
+            work: Arc::new(super::super::work::WorkTracker::default()),
+            local_control: false,
+            current: Arc::new(Mutex::new(None)),
+            processes: Arc::clone(&processes),
+            process_tasks: Arc::new(super::super::process::ProcessTasks::default()),
+            mcp: Arc::new(McpHost::from_config(
+                PathBuf::new(),
+                crate::local::mcp::McpConfig::default(),
+            )),
+            stop,
+            flush,
+            writer_failed: Arc::new(AtomicBool::new(writer_failed)),
+            frames: frames.clone(),
+        });
+
+        let reader = super::spawn_reader(
+            shared,
+            answers,
+            stream,
+            frames,
+            fatal_rx,
+            control_tx,
+            geometry_rx,
+        );
+        let outcome = tokio::time::timeout(Duration::from_secs(10), reader)
+            .await
+            .expect("the reader must finish promptly")
+            .expect("the reader task must not panic");
+        assert_eq!(processes.shutdown_and_wait().await, 0);
+        outcome
+    }
+
+    #[tokio::test]
+    async fn a_reader_stopped_or_failed_before_its_first_poll_ends_cleanly() {
+        let workspace = tempfile::tempdir().expect("a temporary directory");
+
+        // A daemon stop that landed before `spawn_reader` first polled must
+        // end cleanly with `ChannelStopped` while the peer socket stays open.
+        let stopped = run_reader_with_initial_signals(workspace.path(), true, false, None)
+            .await
+            .expect_err("a stopped reader ends with ChannelStopped");
+        assert!(
+            stopped.downcast_ref::<super::ChannelStopped>().is_some(),
+            "expected ChannelStopped, got: {stopped:#}"
+        );
+
+        // If the writer failed and triggered that initial stop, the reader
+        // must report the writer failure rather than a normal stop.
+        let writer_failed = run_reader_with_initial_signals(workspace.path(), true, true, None)
+            .await
+            .expect_err("a writer failure ends the reader in error");
+        assert!(
+            writer_failed
+                .downcast_ref::<super::ChannelStopped>()
+                .is_none()
+                && writer_failed
+                    .to_string()
+                    .contains("the channel writer failed"),
+            "expected writer failure, got: {writer_failed:#}"
+        );
+
+        // A fatal control-queue error present before the first poll must also
+        // surface immediately instead of waiting for a later change.
+        let fatal = run_reader_with_initial_signals(
+            workspace.path(),
+            false,
+            false,
+            Some("screen control queue failed".to_owned()),
+        )
+        .await
+        .expect_err("a pre-set fatal signal ends the reader in error");
+        assert!(
+            fatal.to_string().contains("screen control queue failed"),
+            "expected fatal reason, got: {fatal:#}"
         );
     }
 }

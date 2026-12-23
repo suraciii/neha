@@ -446,12 +446,16 @@ pub async fn serve_space_with_work(
             let handshake = Arc::clone(&handshake);
             let mut stopped = stopped.clone();
             async move {
+                if *stopped.borrow_and_update() {
+                    return;
+                }
                 tokio::select! {
+                    biased;
+                    // A daemon that is stopping on request rolls nothing back.
+                    _ = stopped.changed() => {}
                     () = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
                         handshake.expire(&std::env::current_exe().unwrap_or_else(|_| PathBuf::from("neha")));
                     }
-                    // A daemon that is stopping on request rolls nothing back.
-                    _ = stopped.changed() => {}
                 }
             }
         });
