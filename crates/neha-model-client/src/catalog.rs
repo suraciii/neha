@@ -424,7 +424,14 @@ impl CatalogStore {
         .await
         {
             Ok(loaded) => loaded,
-            Err(error) => std::panic::resume_unwind(error.into_panic()),
+            // A panic keeps its usual propagation; a cancelled blocking
+            // worker (runtime shutdown) falls back to the built-in seed
+            // instead of panicking on a non-panic join error.
+            Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+            Err(_) => Loaded {
+                catalog: seed(),
+                cache: None,
+            },
         }
     }
 
@@ -441,6 +448,7 @@ impl CatalogStore {
             return Ok(());
         };
         let path = path.to_path_buf();
+        let report_path = path.clone();
         let envelope = CacheEnvelope {
             version: CACHE_VERSION,
             etag: metadata.etag.clone(),
@@ -451,7 +459,14 @@ impl CatalogStore {
         };
         match tokio::task::spawn_blocking(move || write_cache_file(&path, &envelope)).await {
             Ok(result) => result,
-            Err(error) => std::panic::resume_unwind(error.into_panic()),
+            // A panic keeps its usual propagation; a cancelled blocking
+            // worker (runtime shutdown) reports the cache as unwritten
+            // instead of panicking on a non-panic join error.
+            Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+            Err(_) => Err(CatalogError::Cache {
+                path: report_path,
+                message: "the cache write was cancelled".to_owned(),
+            }),
         }
     }
 }

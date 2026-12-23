@@ -208,6 +208,51 @@ impl SpaceServer {
     }
 
     /// Returns whether the exact credential that admitted a Session is live,
+    /// without marking its Host Session seen and without reusing or filling
+    /// the positive liveness cache.
+    ///
+    /// Low-frequency control boundaries use this to decide whether a Session
+    /// still exists without extending it: an idle screen watch must never
+    /// keep its Session alive through `last_seen`.
+    pub(crate) async fn session_exists_with_source(
+        &self,
+        account: Id,
+        session: &Session,
+    ) -> Result<bool, ApiError> {
+        self.host_session_active_source(account, session).await
+    }
+
+    /// Returns whether the exact credential that admitted a Session is live,
+    /// reusing a bounded 2-second positive cache, and never marks the Host
+    /// Session seen.
+    ///
+    /// Positive entries are evicted immediately on every local or delegated
+    /// revocation and never cache `false` or errors. The periodic viewer
+    /// checks stay uncached through [`Self::session_exists_with_source`];
+    /// only the high-frequency pointer path reuses this cache.
+    pub(crate) async fn session_exists_cached(
+        &self,
+        account: Id,
+        session: &Session,
+    ) -> Result<bool, ApiError> {
+        let source = session
+            .credential_source
+            .unwrap_or(DelegatedCredentialSource::HostSession);
+        if self.session_liveness.is_fresh(account, session.id, source) {
+            return Ok(true);
+        }
+        let epoch = self.session_liveness.epoch();
+        let active = self.host_session_active_source(account, session).await?;
+        if active {
+            self.session_liveness
+                .record_live_if_epoch(epoch, account, session.id, source);
+        } else {
+            self.session_liveness.evict_session(session.id);
+        }
+        Ok(active)
+    }
+
+    /// Returns whether the exact credential that admitted a Session is live,
     /// and marks its Host Session seen.
     #[doc(hidden)]
     pub async fn session_is_live_with_source(

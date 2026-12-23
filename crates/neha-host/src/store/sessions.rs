@@ -33,6 +33,9 @@ const TOUCH_CACHE_LIMIT: usize = 16_384;
 pub(super) struct TouchCache {
     entries: HashMap<Id, Instant>,
     order: VecDeque<Id>,
+    /// Counts order scans, so a test proves a miss never pays one.
+    #[cfg(test)]
+    order_retains: usize,
 }
 
 impl TouchCache {
@@ -64,8 +67,16 @@ impl TouchCache {
         if sessions.is_empty() {
             return;
         }
+        let mut removed = false;
         for session in sessions {
-            self.entries.remove(session);
+            removed |= self.entries.remove(session).is_some();
+        }
+        if !removed {
+            return;
+        }
+        #[cfg(test)]
+        {
+            self.order_retains += 1;
         }
         self.order.retain(|session| !sessions.contains(session));
     }
@@ -1160,5 +1171,28 @@ mod tests {
         assert_eq!(cache.order.len(), TOUCH_CACHE_LIMIT);
         assert!(!cache.is_fresh(first, now + Duration::from_secs(1)));
         assert!(cache.is_fresh(newest, now + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn touch_cache_forget_misses_do_not_scan_the_order() {
+        let mut cache = TouchCache::default();
+        let now = Instant::now();
+        let session = Id::new();
+        cache.record(session, now);
+        cache.forget(&[Id::new()]);
+        assert_eq!(
+            cache.order_retains, 0,
+            "a forget that removed nothing does not scan the order"
+        );
+        assert!(cache.is_fresh(session, now + Duration::from_secs(1)));
+        assert_eq!(cache.order.len(), 1);
+
+        cache.forget(&[session, Id::new()]);
+        assert_eq!(
+            cache.order_retains, 1,
+            "a forget that removed a Session compacts the order once"
+        );
+        assert!(!cache.is_fresh(session, now + Duration::from_secs(1)));
+        assert!(cache.order.is_empty());
     }
 }

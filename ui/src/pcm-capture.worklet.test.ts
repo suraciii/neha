@@ -105,6 +105,14 @@ function feed(processor: Processor, samples: number[]): void {
   processor.process([[new Float32Array(samples)]]);
 }
 
+// Feeds `total` samples the way the audio thread does: one render quantum at
+// a time, so the resampler trims its ring at every 128-sample boundary.
+function feedQuanta(processor: Processor, total: number): void {
+  for (let offset = 0; offset < total; offset += 128) {
+    feed(processor, new Array(Math.min(128, total - offset)).fill(0.25));
+  }
+}
+
 function int16(data: ArrayBuffer): number[] {
   const view = new DataView(data);
   const samples: number[] = [];
@@ -246,6 +254,30 @@ describe("PCM capture worklet", () => {
       expect(samples[0]).toBe(Math.round(0.25 * 0x7fff));
       expect(samples[319]).toBe(Math.round(0.25 * 0x7fff));
     }
+  });
+
+  it("emits exactly 16,000 samples per second at 48 kHz and 44.1 kHz", () => {
+    // 48 kHz delivers 48,000 samples per second; the worklet must emit
+    // exactly 16,000 16 kHz samples (50 frames) with no +0.78% drift. The
+    // extra 640 samples would complete a 51st frame if the trim dropped the
+    // ring's fractional overshoot.
+    const at48 = loadProcessor(48000);
+    feedQuanta(at48.processor, 48000);
+    expect(at48.frames).toHaveLength(50);
+    expect(at48.frames.reduce((count, frame) => count + int16(frame.bytes).length, 0)).toBe(16000);
+    feedQuanta(at48.processor, 640);
+    expect(at48.frames).toHaveLength(50);
+
+    // 44.1 kHz delivers 44,100 samples per second; the non-integer rate ratio
+    // still emits 16,000 samples within one sample, and the extra 820 samples
+    // do not complete a 51st frame.
+    const at44 = loadProcessor(44100);
+    feedQuanta(at44.processor, 44100);
+    expect(at44.frames).toHaveLength(50);
+    const samples44 = at44.frames.reduce((count, frame) => count + int16(frame.bytes).length, 0);
+    expect(Math.abs(samples44 - 16000)).toBeLessThanOrEqual(1);
+    feedQuanta(at44.processor, 820);
+    expect(at44.frames).toHaveLength(50);
   });
 
   it("posts a distinct snapshot for every frame while reusing its buffers", () => {

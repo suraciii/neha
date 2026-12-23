@@ -573,13 +573,32 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   }
   let streamEl: HTMLDivElement | undefined;
   const [streamElement, setStreamElement] = createSignal<HTMLDivElement | undefined>();
-  const [streamEnd, setStreamEnd] = createSignal<HTMLDivElement | undefined>();
-  // The Group foot observer: whether its end mark is in view, and the stream's
-  // foot scroll position (its full scroll range) when it was last in view.
-  let groupFootVisible = false;
+  // The end mark's own ref is kept beside the signal the observer effect
+  // tracks, so the scroll handler and the effect cleanup never read reactive
+  // state outside a tracking scope.
+  let streamEndEl: HTMLDivElement | undefined;
+  const [streamEnd, setStreamEnd] = createSignal<HTMLDivElement | undefined>(undefined, {
+    ownedWrite: true,
+  });
+  // The Group's follow reference: the stream's full scroll range (its foot)
+  // when the reader was last near it, and the last scrollTop seen. A scroll
+  // that does not move the reader above that reference (a content growth, a
+  // scroll anchor, a programmatic catch-up) is never read as the reader
+  // leaving, so an asynchronous growth step cannot cancel following.
   let groupFootScrollTop: number | null = null;
+  let groupLastScrollTop: number | null = null;
   let liveEl: HTMLDivElement | undefined;
   let credentialTrigger: HTMLButtonElement | undefined;
+
+  // The end mark sits at the stream's true bottom edge (see ChatView.css). While
+  // the reader is inside the 24px follow band, pin it to the viewport's bottom
+  // pixel so any content growth leaves the view; beyond the band it returns to
+  // the stream end, clear of the viewport.
+  function pinStreamEnd(gap: number) {
+    if (streamEndEl === undefined) return;
+    const pin = gap > 0 && gap < GROUP_FOOT_TOLERANCE ? gap : 0;
+    streamEndEl.style.setProperty("--chat-stream-end-pin", `${pin}px`);
+  }
 
   // The control the reader last focused inside one of this timeline's
   // Activity cards, kept by its Run. A frozen card moves from the live strip
@@ -1324,40 +1343,49 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     </div>
   );
 
-  // A Group's foot grows when content loads; scroll anchoring may move
-  // scrollTop in response without the reader leaving. Inside the 24px band the
-  // timeline keeps its normal follow rule. Beyond it, content growth and
-  // anchoring can raise the gap while the reader is still within the band of
-  // the foot they were at; keep the timeline's following state for that case
-  // and let the end mark's observer decide.
+  // A Group's foot grows when content loads; scroll anchoring and a queued
+  // programmatic scroll may move scrollTop without the reader leaving. Only a
+  // scroll that really moves above the foot the reader was at pauses
+  // following; a downward or unchanged move while the reader is still near
+  // the foot is content the timeline should follow.
   function onStreamScroll() {
     const stream = streamEl;
-    if (!groupFootVisible || stream === undefined) {
+    if (!groupStream() || stream === undefined) {
       props.timeline.onScroll();
       return;
     }
     const foot = stream.scrollHeight - stream.clientHeight;
-    if (foot - stream.scrollTop < GROUP_FOOT_TOLERANCE) {
-      groupFootScrollTop = foot;
+    const top = stream.scrollTop;
+    const gap = foot - top;
+    const previous = groupLastScrollTop;
+    groupLastScrollTop = top;
+    pinStreamEnd(gap);
+    const reference = groupFootScrollTop;
+    const movedUp = previous !== null && top < previous;
+    const above = reference === null ? null : reference - top;
+    if (gap <= GROUP_FOOT_TOLERANCE) {
+      // Inside the follow band the timeline keeps following. A clamp or a
+      // downward/anchored move names the new foot; a reader who moved up
+      // inside the band keeps the foot they left as the reference.
+      if (gap <= 1 || !movedUp) groupFootScrollTop = foot;
       props.timeline.onScroll();
+      if (movedUp && gap >= GROUP_FOOT_TOLERANCE) {
+        // A full tolerance above the foot is leaving: keep following off even
+        // at the 24px boundary, where the timeline's gap rule alone would
+        // still call it following.
+        props.timeline.pauseFollowFoot();
+      }
       return;
     }
-    if (
-      groupFootScrollTop !== null &&
-      groupFootScrollTop - stream.scrollTop < GROUP_FOOT_TOLERANCE
-    ) {
-      return;
-    }
-    props.timeline.onScroll();
-    if (
-      groupFootScrollTop !== null &&
-      groupFootScrollTop - stream.scrollTop >= GROUP_FOOT_TOLERANCE
-    ) {
-      // A full tolerance above the foot is leaving: keep following off even
-      // at the 24px boundary, where the timeline's gap rule alone would still
-      // call it following.
+    if (movedUp || (above !== null && above >= GROUP_FOOT_TOLERANCE)) {
+      // The reader moved a full band above the foot they were following.
+      props.timeline.onScroll();
       props.timeline.pauseFollowFoot();
+      return;
     }
+    // The reader did not move up: the foot grew below them, or a queued
+    // programmatic scroll is catching up with the new foot. Keep following.
+    props.timeline.onGroupResize();
   }
 
   const Stream = () => (
@@ -1601,27 +1629,29 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             // record and for copying; the bubble explains it in the reader's
             // language. A truncated reply keeps its generated prose as the
             // Message, which reads as prose and is never replaced.
+            // The Run's activity is its own memo: a tool event that changes
+            // another Run leaves this one the same value, so `shownText` does
+            // not recompute (and neither do its failure checks).
+            const runActivity = createMemo(() =>
+              message.run === null ? undefined : activityIndex().get(message.run),
+            );
             const shownText = createMemo(() => {
               if (!isBot() || message.run === null) return message.text;
-              const runActivity = activityIndex().get(message.run);
-              if (runActivity && !runActivity.failed) return message.text;
+              const activity = runActivity();
+              if (activity && !activity.failed) return message.text;
               // A failed Run can keep the prose its Model generated before
               // the failure. Only the failure sentence itself is replaced;
               // kept prose stays the Message it is.
-              if (
-                runActivity?.failed &&
-                runActivity.error !== null &&
-                message.text !== runActivity.error
-              ) {
+              if (activity?.failed && activity.error !== null && message.text !== activity.error) {
                 return message.text;
               }
               const code =
-                runActivity?.failed && runActivity.error !== null
-                  ? failureCodeOf(runActivity.errorCode, runActivity.error)
+                activity?.failed && activity.error !== null
+                  ? failureCodeOf(activity.errorCode, activity.error)
                   : failureCodeOf(undefined, message.text);
               const quota = quotaFailureOf(
-                runActivity?.failed ? runActivity.errorCode : undefined,
-                runActivity?.failed ? runActivity.error : message.text,
+                activity?.failed ? activity.errorCode : undefined,
+                activity?.failed ? activity.error : message.text,
               );
               if (quota !== null) {
                 return t(
@@ -2433,7 +2463,14 @@ export default function MessageTimeline(props: MessageTimelineProps) {
           reply arriving) pushes it out of view, which tells the timeline to
           keep the foot. */}
       <Show when={groupStream()}>
-        <div class="chat__stream-end" aria-hidden="true" ref={(element) => setStreamEnd(element)} />
+        <div
+          class="chat__stream-end"
+          aria-hidden="true"
+          ref={(element) => {
+            streamEndEl = element;
+            setStreamEnd(element);
+          }}
+        />
       </Show>
     </div>
   );
@@ -2466,52 +2503,54 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       if (!groupStream() || typeof IntersectionObserver !== "function") return null;
       const stream = streamElement();
       const end = streamEnd();
-      return stream && end ? { stream, end } : null;
+      return stream && end ? { stream, end, conversation: props.conversationId } : null;
     },
     (target) => {
       if (!target) return;
-      groupFootVisible = false;
       groupFootScrollTop = null;
+      groupLastScrollTop = target.stream.scrollTop;
+      pinStreamEnd(0);
       const observer = new IntersectionObserver(
-        (entries) => {
-          const entry = entries.at(-1);
-          if (!entry) return;
-          if (entry.isIntersecting) {
-            groupFootVisible = true;
-            groupFootScrollTop = target.stream.scrollHeight - target.stream.clientHeight;
+        () => {
+          const stream = target.stream;
+          const foot = stream.scrollHeight - stream.clientHeight;
+          const top = stream.scrollTop;
+          const gap = foot - top;
+          if (gap <= 1) {
+            // The reader is at the foot: the new foot becomes the reference.
+            groupFootScrollTop = foot;
+            groupLastScrollTop = top;
             return;
           }
-          const wasVisible = groupFootVisible;
-          groupFootVisible = false;
+          const reference = groupFootScrollTop;
           // The initial off-screen state is the timeline's own landing to
-          // handle; only leaving the view after being at the foot asks to
-          // follow content growth.
-          if (!wasVisible) {
-            groupFootScrollTop = null;
-            return;
-          }
-          // The mark stays visible through a 24px foot gap. A reader a full
-          // 24px above the foot keeps their place; a shorter move is still
-          // following and onGroupResize() decides with followFoot/gap.
-          if (
-            groupFootScrollTop !== null &&
-            groupFootScrollTop - target.stream.scrollTop >= GROUP_FOOT_TOLERANCE
-          ) {
-            groupFootScrollTop = null;
-            return;
-          }
+          // handle; only a reader known to be near the foot asks to follow.
+          if (reference === null) return;
+          const above = reference - top;
+          // A reader a full band above the foot keeps their place. A shorter
+          // move stays inside the band: if the foot also moved below the
+          // reader, content grew and the timeline follows it.
+          if (above >= GROUP_FOOT_TOLERANCE) return;
+          if (gap <= above + 1) return;
           untrack(() => props.timeline.onGroupResize());
         },
         { root: target.stream, threshold: 0 },
       );
       observer.observe(target.end);
       return () => {
-        groupFootVisible = false;
-        groupFootScrollTop = null;
         observer.disconnect();
+        groupFootScrollTop = null;
+        groupLastScrollTop = null;
+        pinStreamEnd(0);
       };
     },
   );
+  // The observer holds the mark while it is mounted; release the signal on
+  // unmount so no detached element stays referenced.
+  onCleanup(() => {
+    streamEndEl = undefined;
+    setStreamEnd(undefined);
+  });
   return (
     <>
       <Stream />

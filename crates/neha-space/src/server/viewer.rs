@@ -1427,8 +1427,13 @@ impl ViewerSession {
     }
 
     /// Refuses on the viewer's stream when its Session ended, and says so.
+    ///
+    /// The periodic liveness tick and every frame use the uncached check
+    /// without extending `last_seen`: a watching viewer that is idle must not
+    /// keep its Session alive, and the stop belongs to the revocation
+    /// broadcast or the Session's own absolute end.
     async fn refuse_if_ended(&mut self, account: Id) -> bool {
-        if viewer_session_alive(&self.server, account, &self.login).await {
+        if viewer_session_exists(&self.server, account, &self.login).await {
             return false;
         }
         log_viewer_refused(
@@ -1501,7 +1506,8 @@ impl ViewerSession {
 }
 
 /// Reads whether the Session still exists, reusing the bounded positive
-/// liveness cache on the high-frequency pointer path.
+/// liveness cache on the high-frequency pointer path and never marking the
+/// Host Session seen.
 ///
 /// Every revocation evicts the matching entry immediately, and the watch loop
 /// also closes on the revocation broadcast and the periodic uncached check, so
@@ -1512,7 +1518,20 @@ async fn viewer_session_alive(
     login: &crate::identity::Session,
 ) -> bool {
     server
-        .session_is_live_cached(account, login)
+        .session_exists_cached(account, login)
+        .await
+        .unwrap_or(false)
+}
+
+/// Reads whether the Session still exists for the periodic and per-frame
+/// check, reusing no positive cache and never marking the Host Session seen.
+async fn viewer_session_exists(
+    server: &SpaceServer,
+    account: Id,
+    login: &crate::identity::Session,
+) -> bool {
+    server
+        .session_exists_with_source(account, login)
         .await
         .unwrap_or(false)
 }
@@ -2259,5 +2278,240 @@ mod tests {
             assert_eq!(frame["error"], "why the Computer stopped");
             assert_eq!(frame["code"], expected);
         }
+    }
+
+    /// A Session authority that counts authority reads and `last_seen` touches.
+    #[derive(Default)]
+    struct CountingAuthority {
+        active: std::sync::atomic::AtomicBool,
+        reads: std::sync::atomic::AtomicUsize,
+        touches: std::sync::atomic::AtomicUsize,
+    }
+
+    impl CountingAuthority {
+        fn set_active(&self, active: bool) {
+            self.active
+                .store(active, std::sync::atomic::Ordering::Relaxed);
+        }
+
+        fn reads(&self) -> usize {
+            self.reads.load(std::sync::atomic::Ordering::Relaxed)
+        }
+
+        fn touches(&self) -> usize {
+            self.touches.load(std::sync::atomic::Ordering::Relaxed)
+        }
+    }
+
+    impl crate::seam::SessionAuthority for CountingAuthority {
+        fn session_cookie_name(&self, _space_id: &str) -> String {
+            "neha_test_session".to_owned()
+        }
+
+        fn resolve_token<'a>(
+            &'a self,
+            _space_id: &'a str,
+            _token: &'a str,
+        ) -> crate::seam::BoxFuture<'a, Result<Option<crate::seam::DelegatedIdentity>, String>>
+        {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn exchange_handoff<'a>(
+            &'a self,
+            _space_id: &'a str,
+            _code: &'a str,
+        ) -> crate::seam::BoxFuture<'a, Result<Option<crate::seam::DelegatedSignIn>, String>>
+        {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn live_sessions<'a>(
+            &'a self,
+            _space_id: &'a str,
+            _subject: &'a str,
+        ) -> crate::seam::BoxFuture<'a, Result<Vec<Id>, String>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn all_live_sessions<'a>(
+            &'a self,
+            _space_id: &'a str,
+        ) -> crate::seam::BoxFuture<'a, Result<Vec<Id>, String>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn space_session_active<'a>(
+            &'a self,
+            _space_id: &'a str,
+            _subject: &'a str,
+            _host_session_id: Id,
+            _source: crate::seam::DelegatedCredentialSource,
+        ) -> crate::seam::BoxFuture<'a, Result<bool, String>> {
+            self.reads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let active = self.active.load(std::sync::atomic::Ordering::Relaxed);
+            Box::pin(async move { Ok(active) })
+        }
+
+        fn member_active<'a>(
+            &'a self,
+            _space_id: &'a str,
+            _subject: &'a str,
+        ) -> crate::seam::BoxFuture<'a, Result<bool, String>> {
+            Box::pin(async { Ok(true) })
+        }
+
+        fn touch_session<'a>(
+            &'a self,
+            _session: Id,
+        ) -> crate::seam::BoxFuture<'a, Result<(), String>> {
+            self.touches
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Box::pin(async { Ok(()) })
+        }
+
+        fn root_origin<'a>(
+            &'a self,
+            _space_id: &'a str,
+        ) -> crate::seam::BoxFuture<'a, Result<Option<String>, String>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn space_name<'a>(
+            &'a self,
+            _space_id: &'a str,
+        ) -> crate::seam::BoxFuture<'a, Result<Option<String>, String>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn revoke_session<'a>(
+            &'a self,
+            _session: Id,
+        ) -> crate::seam::BoxFuture<'a, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn revoke_space_session<'a>(
+            &'a self,
+            _space_id: &'a str,
+            _host_session_id: Id,
+        ) -> crate::seam::BoxFuture<'a, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn revoke_all<'a>(
+            &'a self,
+            _subject: &'a str,
+            _caller: Id,
+        ) -> crate::seam::BoxFuture<'a, Result<Option<Vec<Id>>, String>> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    #[tokio::test]
+    async fn viewer_liveness_never_touches_last_seen_and_caches_only_the_pointer_path() {
+        let directory = tempfile::tempdir().expect("temporary home");
+        let home = crate::home::Home::open(directory.path()).expect("home");
+        let authority = Arc::new(CountingAuthority::default());
+        authority.set_active(true);
+        let proxy = neha_net::proxy::ProxyConfig::local_for_test();
+        let policy = crate::config::DeploymentPolicy::resolve(
+            crate::config::DeploymentMode::Standalone,
+            false,
+            None,
+            false,
+            false,
+            Some(1),
+        )
+        .expect("single-origin policy");
+        let mut options = crate::server::SpaceOptions::from_env(home).expect("Space options");
+        options.public_url = None;
+        options.workers = crate::config::WorkerPlan::LocalOnly;
+        options.proxy = proxy;
+        options.delegated = Some(crate::server::DelegatedSpaceOptions {
+            authority: Arc::clone(&authority) as Arc<dyn crate::seam::SessionAuthority>,
+            directory: Arc::new(crate::server::test_support::TestSpaceDirectory),
+            space_id: Some(Id::new().to_string()),
+            policy,
+            cluster_node: None,
+            database: None,
+            space_id_override: None,
+            storage: None,
+            shared: None,
+            models: None,
+            deployment_plugins: None,
+            deployment_flags: None,
+            hosted_compute: None,
+        });
+        let opening = crate::OpeningSpace::open(options)
+            .await
+            .expect("open test space");
+        let server = opening.server();
+        let account = server
+            .identity
+            .create_delegated_account(
+                crate::seam::DELEGATED_ISSUER,
+                "viewer-liveness-subject",
+                "Ada",
+                neha::role::Role::Member,
+            )
+            .await
+            .expect("delegated account")
+            .id;
+        let login = crate::identity::Session {
+            id: Id::new(),
+            kind: "browser".to_owned(),
+            name: "test".to_owned(),
+            created_at: 0,
+            last_seen: 0,
+            credential_source: Some(crate::identity::DelegatedCredentialSource::HostSession),
+        };
+
+        // The high-frequency pointer path reuses one positive authority answer
+        // for 60 checks and never extends the Session's `last_seen`.
+        for _ in 0..60 {
+            assert!(viewer_session_alive(server, account, &login).await);
+        }
+        assert_eq!(
+            authority.reads(),
+            1,
+            "60 pointer checks must read the authority once"
+        );
+        assert_eq!(
+            authority.touches(),
+            0,
+            "the pointer path must never touch the Host Session"
+        );
+
+        // The periodic and per-frame check used by `refuse_if_ended` bypasses
+        // the positive cache and still never extends the Session.
+        for _ in 0..3 {
+            assert!(viewer_session_exists(server, account, &login).await);
+        }
+        assert_eq!(
+            authority.reads(),
+            4,
+            "every periodic check reads the authority"
+        );
+        assert_eq!(
+            authority.touches(),
+            0,
+            "the periodic check must never touch the Host Session"
+        );
+
+        // Once the authority ends the Session, the refusal check sees it
+        // immediately instead of reusing the pointer path's positive cache.
+        authority.set_active(false);
+        assert!(
+            !viewer_session_exists(server, account, &login).await,
+            "the refusal check observes a removed Session without the cache"
+        );
+        assert_eq!(
+            authority.touches(),
+            0,
+            "refusing never touches the ended Session"
+        );
+        drop(opening);
     }
 }

@@ -6,8 +6,9 @@ use std::time::Duration;
 use neha::id::Id;
 use neha::record::{
     ApprovalMode, EventKind, NotificationScope, RunOrigin, RunStatus, StandingOutcome,
+    StandingTrigger, StandingWatch,
 };
-use neha::surface::{CommandCall, MessageSend};
+use neha::surface::{CommandCall, MessageSend, StandingWorkCreate};
 use neha_space::HotControlState;
 use neha_space::test_support::expiry::{Clock, ManualClock};
 use neha_space::test_support::server::start_with_clock;
@@ -2947,6 +2948,97 @@ async fn an_ordinary_run_finishing_wakes_a_queued_standing_work_run() {
             state
                 .run_record(long_run)
                 .is_some_and(|run| run.status == RunStatus::Succeeded)
+        })
+        .await;
+    fixture.shutdown().await;
+}
+
+/// A Bot tool call `automation_run` on another Bot's idle Watcher queues its
+/// quiet check Run and wakes the target Bot's pump without waiting for the
+/// next Watcher interval.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_tool_run_wakes_an_idle_watcher_on_another_bot() {
+    let mut fixture = fixture(vec![
+        hold_tool("automation_run", json!({})),
+        text("ran the watcher"),
+    ])
+    .await;
+    // Bot B owns a Watcher whose next interval is a day away, so only the
+    // manual run can start a check during the test.
+    command(
+        &mut fixture.local.socket,
+        Id::new(),
+        CommandCall::StandingWorkCreate(StandingWorkCreate {
+            bot: fixture.local.bot,
+            conversation: Some(fixture.local.chat),
+            name: "long watch".to_owned(),
+            trigger: StandingTrigger::Watch(StandingWatch {
+                command: "printf stable".to_owned(),
+                every_seconds: 86_400,
+            }),
+            prompt: "Report the changed value.".to_owned(),
+            time_zone: None,
+        }),
+    )
+    .await;
+    let work = *fixture
+        .state()
+        .standing_work
+        .keys()
+        .next()
+        .expect("the Watcher is recorded");
+
+    // Bot A runs on the Space Computer and calls the tool for Bot B's Watcher.
+    let (_bot_a, chat_a, _computer_a) = hosted_bot(&mut fixture.local.socket).await;
+    fixture.script.lock().unwrap()[1] = tool("automation_run", json!({"work": work}));
+    fixture.gates[0].open();
+    let queued = command(
+        &mut fixture.local.socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat: chat_a,
+            text: "run the watcher now".to_owned(),
+            file: None,
+            files: Vec::new(),
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+            locale: None,
+        }),
+    )
+    .await;
+    let run_a = run_of(&queued);
+    fixture
+        .wait_for_full("Bot A's automation_run", |state| {
+            state
+                .run_record(run_a)
+                .is_some_and(|run| run.status == RunStatus::Succeeded)
+        })
+        .await;
+    assert!(
+        fixture
+            .full_state()
+            .await
+            .run_record(run_a)
+            .expect("Bot A's run")
+            .actions
+            .iter()
+            .any(|action| action.tool == "automation_run"),
+        "Bot A called automation_run"
+    );
+
+    fixture
+        .wait_for("Bot B's quiet check to start", || {
+            fixture.state().runs.values().any(|run| {
+                run.bot == fixture.local.bot
+                    && run.standing_work == Some(work)
+                    && run.quiet
+                    && matches!(run.status, RunStatus::Running | RunStatus::Waiting)
+            })
         })
         .await;
     fixture.shutdown().await;

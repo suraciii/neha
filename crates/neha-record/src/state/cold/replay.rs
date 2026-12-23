@@ -239,12 +239,16 @@ impl ReplayState {
     ///
     /// A rejected event leaves both halves unchanged: the overlay is dropped
     /// and the cold store falls back to its pre-batch value. Event checkpoints
-    /// stay off because the batch itself is the unit of rejection, so replay
-    /// builds one overlay per page instead of sixty containers per event.
+    /// stay off while the batch runs because the batch itself is the unit of
+    /// rejection, so replay builds one overlay per page instead of sixty
+    /// containers per event. The cold store's original checkpoint setting is
+    /// restored before either exit so a later direct cold event keeps its
+    /// contract.
     pub fn apply_batch(&mut self, events: &[neha::record::Event]) -> Result<(), String> {
         let Some(last) = events.last() else {
             return Ok(());
         };
+        let event_checkpoints = self.cold.event_checkpoints;
         let mut overlay = OverlayState::new(&self.hot).with_event_checkpoints(false);
         // A cheap handle shares the snapshot Arc; dropping it before the
         // successful flush lets the batch mutate the snapshot in place.
@@ -254,6 +258,7 @@ impl ReplayState {
         for event in events {
             if let Err(error) = apply_event(&mut overlay, &mut cold, event) {
                 self.cold = backup;
+                self.cold.event_checkpoints = event_checkpoints;
                 return Err(error);
             }
         }
@@ -263,6 +268,7 @@ impl ReplayState {
         cold.set_watermark(last.seq);
         delta.apply_to(&mut self.hot);
         self.cold = cold;
+        self.cold.event_checkpoints = event_checkpoints;
         Ok(())
     }
 
@@ -667,5 +673,74 @@ impl Projection for ReplayState {
 
     fn apply_batch(&mut self, events: &[neha::record::Event]) -> Result<(), String> {
         Self::apply_batch(self, events)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use neha::id::Id;
+    use neha::record::{Author, Event, EventKind, KIND_VERSION};
+    use neha::seq::Seq;
+    use neha::time::Timestamp;
+
+    use super::*;
+    use crate::state::ColdAccess;
+    use crate::state::overlay::probes;
+
+    fn event(kind: EventKind, data: serde_json::Value, seq: i64) -> Event {
+        Event {
+            seq: Seq::from_i64(seq).unwrap(),
+            kind,
+            version: KIND_VERSION,
+            at: Timestamp::UNIX_EPOCH,
+            author: Author::User(Id::new()),
+            acting: None,
+            command: Some(Id::new()),
+            data,
+        }
+    }
+
+    #[test]
+    fn apply_batch_restores_the_cold_checkpoint_setting() {
+        let mut state = ReplayState::default();
+        let joined = event(
+            EventKind::UserJoined,
+            serde_json::json!({"display_name": "Ada", "is_admin": true}),
+            1,
+        );
+        state
+            .apply_batch(std::slice::from_ref(&joined))
+            .expect("the valid batch applies");
+        assert!(
+            state.cold.event_checkpoints,
+            "a successful batch restores event checkpoints"
+        );
+        probes::reset();
+        state.cold_mut().begin_event(Seq::from_i64(2).unwrap());
+        assert_eq!(
+            probes::checkpoint_calls(),
+            1,
+            "a later direct cold event checkpoints again"
+        );
+        state.cold_mut().rollback_event();
+
+        let malformed = event(
+            EventKind::UserJoined,
+            serde_json::json!({"display_name": "Ada"}),
+            2,
+        );
+        assert!(state.apply_batch(std::slice::from_ref(&malformed)).is_err());
+        assert!(
+            state.cold.event_checkpoints,
+            "a rejected batch restores event checkpoints"
+        );
+        probes::reset();
+        state.cold_mut().begin_event(Seq::from_i64(3).unwrap());
+        assert_eq!(
+            probes::checkpoint_calls(),
+            1,
+            "a rejected batch leaves checkpoints on"
+        );
+        state.cold_mut().rollback_event();
     }
 }

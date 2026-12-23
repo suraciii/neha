@@ -114,9 +114,12 @@ class NehaPcmCaptureProcessor extends AudioWorkletProcessor {
     const consumed = Math.floor(this.position);
     if (consumed <= 0) return;
     if (consumed >= this.inputCount) {
+      // The whole ring is consumed. Keep the read position's overshoot past
+      // the dropped samples relative to the next sample that will arrive, not
+      // relative to the first one the ring held.
+      this.position = Math.max(0, this.position - this.inputCount);
       this.inputStart = 0;
       this.inputCount = 0;
-      this.position = Math.max(0, this.position - consumed);
       return;
     }
     this.inputStart = (this.inputStart + consumed) & INPUT_MASK;

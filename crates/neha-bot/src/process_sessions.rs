@@ -1485,17 +1485,30 @@ impl ProcessSessions {
     /// concurrent read must never have its window cleared after it appended
     /// withheld bytes.
     pub fn reconcile_window(&self, computer: Id, session: &str, stdout: u64, stderr: u64) {
-        let windows = {
+        let existing = {
             let mut map = self
                 .windows
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            let windows = map.entry((computer, session.to_owned())).or_default();
-            Arc::clone(windows)
+            match map.entry((computer, session.to_owned())) {
+                std::collections::hash_map::Entry::Occupied(entry) => Some(Arc::clone(entry.get())),
+                // A reader that acquires the map lock must never observe a
+                // default window for a session whose Computer cursors are
+                // already known: build and reconcile before publishing it.
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    let mut windows = SessionWindows::default();
+                    reconcile_one_window(&mut windows.stdout, stdout);
+                    reconcile_one_window(&mut windows.stderr, stderr);
+                    slot.insert(Arc::new(Mutex::new(windows)));
+                    None
+                }
+            }
         };
-        let mut windows = windows.lock().unwrap_or_else(|error| error.into_inner());
-        reconcile_one_window(&mut windows.stdout, stdout);
-        reconcile_one_window(&mut windows.stderr, stderr);
+        if let Some(windows) = existing {
+            let mut windows = windows.lock().unwrap_or_else(|error| error.into_inner());
+            reconcile_one_window(&mut windows.stdout, stdout);
+            reconcile_one_window(&mut windows.stderr, stderr);
+        }
     }
 
     /// Corrects the background sessions one owner holds on one Computer.
@@ -2235,6 +2248,63 @@ mod tests {
         // The Run still remembers the Computer: the Computer may hold a
         // session this process forgot, so its end still sends the notice.
         assert_eq!(sessions.run_ended(run), vec![computer]);
+    }
+
+    #[test]
+    fn a_newly_reconciled_window_is_published_initialized() {
+        use neha::computer::{Chunk, ProcessReply};
+
+        let sessions = ProcessSessions::default();
+        let computer = Id::new();
+        let session = "reconciled-before-first-read";
+        sessions.reconcile_window(computer, session, 40, 12);
+
+        // The first read of a session the Computer already describes sees the
+        // reconciled boundaries, never the default zero window.
+        assert_eq!(
+            sessions.cursors(computer, session),
+            (40, 12),
+            "the Computer cursors are visible as soon as reconcile returns"
+        );
+        assert_eq!(
+            sessions.model_cursors(computer, session),
+            (40, 12),
+            "the Model cursors follow the Computer boundary"
+        );
+        let scrubber = crate::run::redaction::Scrubbed::empty();
+        let reply = ProcessReply {
+            watch_id: None,
+            session: session.to_owned(),
+            stdout: Chunk {
+                cursor: 40,
+                next_cursor: 43,
+                text: "new".to_owned(),
+                lost_bytes: 0,
+                at_end: false,
+            },
+            stderr: Chunk {
+                cursor: 12,
+                next_cursor: 14,
+                text: "er".to_owned(),
+                lost_bytes: 0,
+                at_end: false,
+            },
+            exited: false,
+            exit_code: None,
+            signal: None,
+            pty: false,
+            screen: None,
+            written: 0,
+            note: None,
+        };
+        let answer = sessions
+            .windowed(computer, (Some(40), Some(12)), reply, &scrubber)
+            .expect("the reconciled window accepts a reply at its Computer cursors");
+        assert_eq!(answer.stdout.text, "new");
+        assert_eq!(answer.stderr.text, "er");
+        assert_eq!(answer.stdout.lost_bytes, 0);
+        assert_eq!(answer.stderr.lost_bytes, 0);
+        assert_eq!(sessions.model_cursors(computer, session), (43, 14));
     }
 
     #[test]

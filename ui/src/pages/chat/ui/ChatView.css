@@ -1037,15 +1037,18 @@
   }
 
   /* A Group's one-pixel end mark: the single IntersectionObserver target that
-     notices a row growing past the stream's foot. It stays visible through the
-     timeline's 24px follow band (at the foot it normally sits padding-bottom
-     above the viewport, so its observed box is moved up to 23px above the
-     bottom) and leaves at a 24px gap. It is not a scroll anchor and leaves the
-     direct-child layout untouched. */
+     notices a row growing past the stream's foot. It sits at the stream's true
+     bottom edge, translated down through the bottom padding; while the reader
+     is inside the timeline's 24px follow band, MessageTimeline pins it to the
+     viewport's bottom pixel (`--chat-stream-end-pin`), so any content growth
+     leaves the view. It is not a scroll anchor and leaves the direct-child
+     layout untouched. */
   .chat__stream-end {
     flex: 0 0 auto;
     height: 1px;
-    transform: translateY(calc(var(--chat-stream-pad-bottom, var(--sp-5)) - 22px));
+    transform: translateY(
+      calc(var(--chat-stream-pad-bottom, var(--sp-5)) - var(--chat-stream-end-pin, 0px))
+    );
     overflow-anchor: none;
     pointer-events: none;
   }
