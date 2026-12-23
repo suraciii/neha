@@ -179,26 +179,17 @@ describe("the command palette", () => {
     expect(onOpen).toHaveBeenCalledWith("message", expect.objectContaining({ id: "m2" }));
   });
 
-  it("keeps the legacy older-results widening and retries it after a failure", async () => {
+  it("reveals older hits even when a legacy widening needed a retry from a folded group", async () => {
     const legacy: SearchResults = {
       groups: [
-        {
-          kind: "message",
-          more: true,
-          results: [{ id: "m1", title: "Budget report", snippet: "budget report" }],
-        },
+        { kind: "message", more: true, results: messageMatches(6) },
+        { kind: "file", more: false, results: fileMatches(1) },
       ],
     };
     const wider: SearchResults = {
       groups: [
-        {
-          kind: "message",
-          more: false,
-          results: [
-            { id: "m1", title: "Budget report", snippet: "budget report" },
-            { id: "m2", title: "Older budget", snippet: "older budget" },
-          ],
-        },
+        { kind: "message", more: false, results: messageMatches(7) },
+        { kind: "file", more: false, results: fileMatches(1) },
       ],
     };
     const onSearch = vi
@@ -210,6 +201,7 @@ describe("the command palette", () => {
     type("budget");
     await vi.runAllTimersAsync();
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    expect(screen.getByRole("option", { name: "More messages" })).toBeTruthy();
     flush(() => fireEvent.click(screen.getByRole("button", { name: "Show older results" })));
     await vi.advanceTimersByTimeAsync(0);
 
@@ -217,7 +209,8 @@ describe("the command palette", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(onSearch).toHaveBeenCalledTimes(3);
     expect(onSearch).toHaveBeenLastCalledWith("budget", expect.objectContaining({ older: true }));
-    expect(rowTexts()).toHaveLength(2);
+    expect(rowTexts()).toHaveLength(8);
+    expect(rowTexts()[6]).toContain("budget note 7");
   });
 
   it("keeps the answered time range fixed while older pages and retries continue it", async () => {
@@ -654,12 +647,12 @@ describe("the command palette", () => {
     const { field, type } = openSearch();
     expect(screen.queryByRole("group", { name: "Narrow the search" })).toBeNull();
     const toggle = screen.getByRole("button", { name: "Narrow the search" });
-    expect(toggle.getAttribute("aria-label")).toBe("Narrow the search");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(toggle.getAttribute("aria-controls")).toBe("search-filters");
+    expect(toggle.getAttribute("aria-controls")).toBeNull();
 
     flush(() => fireEvent.click(toggle));
-    expect(screen.getByRole("group", { name: "Narrow the search" }).id).toBe("search-filters");
+    const filters = screen.getByRole("group", { name: "Narrow the search" });
+    expect(toggle.getAttribute("aria-controls")).toBe(filters.id);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     flush(() => fireEvent.click(toggle));
     expect(screen.queryByRole("group", { name: "Narrow the search" })).toBeNull();
@@ -743,6 +736,13 @@ describe("the command palette", () => {
     expect(screen.queryByRole("dialog", { name: "Scope" })).toBeNull();
     expect(document.querySelector(".search")).not.toBeNull();
     expect(field.value).toBe("budget");
+
+    // Tab leaves the portaled list for the next filter, not the page behind it.
+    flush(() => fireEvent.click(scope));
+    const picker = screen.getByRole("dialog", { name: "Scope" });
+    flush(() => fireEvent.keyDown(within(picker).getByRole("combobox"), { key: "Tab" }));
+    expect(screen.queryByRole("dialog", { name: "Scope" })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "With a File" }));
 
     // All scopes removes the narrowing and asks again with the same words.
     pickScope("All scopes");

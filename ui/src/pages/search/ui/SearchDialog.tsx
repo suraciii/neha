@@ -397,6 +397,19 @@ export default function SearchDialog(props: SearchDialogProps) {
     void requestMatches();
   }
 
+  // The bottom action can be used before the reader expands a preview. Never
+  // tuck the older matches it just fetched behind that same preview.
+  function revealOlderPage(page: SearchResults) {
+    setNextCursor(page.next_cursor ?? null);
+    setExpandedGroups((expanded) => {
+      const next = new Set(expanded);
+      for (const group of page.groups) {
+        if (group.results.length > 0) next.add(group.kind);
+      }
+      return next;
+    });
+  }
+
   // Loads the next page of older matches the answer named and appends it to
   // the shown groups. The words and filters are the ones the answer was asked
   // with, so results from an older query never mix into a newer one.
@@ -440,7 +453,7 @@ export default function SearchDialog(props: SearchDialogProps) {
           ...(found.next_cursor === undefined ? {} : { next_cursor: found.next_cursor }),
         };
       });
-      setNextCursor(found.next_cursor ?? null);
+      revealOlderPage(found);
     } catch (reason) {
       if (current !== generation) return;
       setError(messageFor(reason));
@@ -475,7 +488,7 @@ export default function SearchDialog(props: SearchDialogProps) {
       });
       if (current !== generation) return;
       setAnswer(found);
-      setNextCursor(found.next_cursor ?? null);
+      revealOlderPage(found);
       setAnsweredQuery(words);
       setLegacyOlder(true);
       setLoadingMore(false);
@@ -859,7 +872,7 @@ export default function SearchDialog(props: SearchDialogProps) {
               size="lg"
               class="search__filter-toggle"
               ariaExpanded={filtersVisible()}
-              ariaControls="search-filters"
+              ariaControls={filtersVisible() ? "search-filters" : undefined}
               onClick={toggleFilters}
             />
           </Show>

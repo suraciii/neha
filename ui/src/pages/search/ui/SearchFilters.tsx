@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, createUniqueId, For, Show } fro
 import { BotAvatar } from "@/entities/bot";
 import type { BoardView, Bot, Group } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
-import { createMediaQuery, createNarrowViewport } from "@/shared/lib/interaction";
+import { createMediaQuery, createNarrowViewport, moveFocusFrom } from "@/shared/lib/interaction";
 import { createHistoryDialog } from "@/shared/lib/navigation";
 import { Select } from "@/shared/ui/Field";
 import FilterChip from "@/shared/ui/FilterChip";
@@ -331,6 +331,15 @@ export default function SearchFiltersBar(props: SearchFiltersBarProps) {
         anchor={anchor()}
         open={open()}
         onClose={onPopoverClose}
+        onKeyDown={(event) => {
+          if (event.key !== "Tab" || event.isComposing) return;
+          // The portal is at the end of the document. Continue beside the
+          // trigger rather than tabbing out of the search dialog.
+          event.preventDefault();
+          closeMenu(false);
+          const trigger = anchor();
+          if (trigger) moveFocusFrom(trigger, event.shiftKey);
+        }}
         align="start"
         minWidth={280}
         maxWidth={360}
