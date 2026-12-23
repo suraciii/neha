@@ -52,6 +52,7 @@ fn every_official_package_is_valid_embeddable_package_data() {
             ] {
                 expected_files.insert(format!("skills/coding/references/{reference}"));
             }
+            expected_files.insert("skills/coding/scripts/coding-observe.mjs".to_owned());
         } else if office {
             expected_files.insert("skills/office/SKILL.md".to_owned());
             for reference in ["pptx.md", "docx.md", "xlsx.md", "pdf.md"] {
@@ -207,7 +208,39 @@ fn every_official_package_is_valid_embeddable_package_data() {
                  any source code: delegate code investigation and changes to a coding agent \
                  rather than inspecting code directly."
             );
-            assert!(skill.scripts.is_empty());
+            assert_eq!(skill.scripts.len(), 1, "coding carries one script");
+            let observe = &skill.scripts[0];
+            assert_eq!(observe.name, "coding-observe.mjs");
+            assert!(
+                observe.read_only,
+                "the observer never writes, so it declares readOnly"
+            );
+            assert!(!observe.always_ask, "the observer does not force an ask");
+            assert!(
+                !observe.external_read,
+                "the observer reads sessions on this Computer, not a remote service"
+            );
+            assert!(observe.outgoing_draft.is_none());
+            assert_eq!(
+                observe.content.lines().next(),
+                Some("#!/usr/bin/env node"),
+                "the observer starts with a bare node shebang on every platform"
+            );
+            assert!(
+                !observe.content.contains("require("),
+                "the observer is an ES module with no npm dependency"
+            );
+            for needle in [
+                "zstdDecompressSync",
+                "session_projcache",
+                "unsupported_format",
+                "agent_unavailable",
+            ] {
+                assert!(
+                    observe.content.contains(needle),
+                    "the observer handles {needle}"
+                );
+            }
             assert!(skill.assets.is_empty());
             assert_eq!(
                 skill
@@ -297,6 +330,12 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 ("opencode.md", "which -a opencode"),
                 ("opencode.md", "Windows: install Node.js"),
                 ("opencode.md", "container boundary"),
+                ("dsh.md", "coding-observe.mjs"),
+                ("pi.md", "coding-observe.mjs"),
+                ("agy.md", "coding-observe.mjs"),
+                ("opencode.md", "coding-observe.mjs"),
+                ("codex.md", "coding-observe.mjs"),
+                ("claude.md", "coding-observe.mjs"),
             ] {
                 assert!(
                     reference(name).contains(needle),
@@ -338,6 +377,9 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 "isolated directory or Hosted sandbox",
                 "report the reason",
                 "source edits stay with the coding agent",
+                "coding-observe.mjs",
+                "run_skill_script",
+                "unsupported_format",
             ] {
                 assert!(
                     skill.body.contains(needle),
@@ -1166,6 +1208,109 @@ fn email_mail_read_sh_parses_attachment_json_safely_without_globbing() {
             "download must not run on bad payload: {bad}"
         );
     }
+}
+
+/// Runs the shipped `coding-observe.mjs` over hostile and empty homes.
+///
+/// The observer is distributed to every Computer, so "one JSON object and no
+/// crash" is a contract, not a nicety: a truncated zstd log, a symbolic link
+/// beside a session, a non-UTF-8 log, and unknown arguments must all answer
+/// structured JSON and exit cleanly. A private `HOME`/`DSH_HOME` keeps the run
+/// away from this machine's real sessions.
+#[cfg(unix)]
+#[test]
+fn the_coding_observer_answers_one_json_object_for_hostile_homes() {
+    let Some(node) = node_program() else {
+        eprintln!("node is not installed, so the coding observer test is skipped");
+        return;
+    };
+    let package = find("coding").expect("coding built-in package");
+    let package_files = files(package);
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = temp.path().join("home");
+    let dsh_home = temp.path().join("dsh");
+    let cache = dsh_home.join("storages/session_projcache/sessions");
+    let sessions = dsh_home.join("sessions/--tmp--/session-broken");
+    for directory in [&home, &cache, &sessions] {
+        fs::create_dir_all(directory).unwrap();
+    }
+    // A truncated zstd frame beside a readable projcache record: `status` must
+    // answer from the cache and `reply` must refuse with an unsupported format.
+    fs::write(
+        sessions.join("session.v4.jsonl.zstd"),
+        [0x28u8, 0xb5, 0x2f, 0xfd, 0x00, 0x01, 0x02],
+    )
+    .unwrap();
+    fs::write(
+        cache.join("session-broken.json"),
+        r#"{"version":7,"record":{"identity":{"cwd":"/tmp"},"rows":{}}}"#,
+    )
+    .unwrap();
+    // A symbolic link named like a claude session must never be followed.
+    let claude = home.join(".claude/projects/--tmp--");
+    fs::create_dir_all(&claude).unwrap();
+    let decoy = temp.path().join("decoy.txt");
+    fs::write(&decoy, "SECRET-CONTENT").unwrap();
+    std::os::unix::fs::symlink(&decoy, claude.join("session-link.jsonl")).unwrap();
+    let script = temp.path().join("coding-observe.mjs");
+    fs::write(
+        &script,
+        &package_files["skills/coding/scripts/coding-observe.mjs"],
+    )
+    .unwrap();
+    let run = |arguments: &[&str]| {
+        std::process::Command::new(&node)
+            .arg(&script)
+            .args(arguments)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("DSH_HOME", &dsh_home)
+            .env("CODEX_HOME", home.join(".codex"))
+            .env_remove("PATH")
+            .output()
+            .expect("run the coding observer")
+    };
+    for arguments in [
+        vec!["list", "--agent", "dsh"],
+        vec!["status", "--agent", "dsh", "--id", "session-broken"],
+        vec!["reply", "--agent", "dsh", "--id", "session-broken"],
+        vec!["list", "--agent", "claude"],
+        vec!["reply", "--agent", "claude", "--id", "session-link"],
+        vec!["reply", "--agent", "dsh", "--id", "../../etc/passwd"],
+        vec!["nonsense"],
+        vec!["list", "--bogus"],
+    ] {
+        let output = run(&arguments);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            !stdout.contains("SECRET-CONTENT"),
+            "the observer must not follow a session symlink: {arguments:?}"
+        );
+        let value: Value = serde_json::from_str(stdout.trim()).unwrap_or_else(|error| {
+            panic!(
+                "{arguments:?} must answer one JSON object, not {stdout:?}: {error}; stderr={}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+        });
+        assert!(
+            value["status"].is_string(),
+            "{arguments:?} names its status: {value}"
+        );
+    }
+}
+
+/// The `node` program a coding-agent observer test runs, when this machine has
+/// one.
+#[cfg(unix)]
+fn node_program() -> Option<std::path::PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    for directory in std::env::split_paths(&path) {
+        let candidate = directory.join("node");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
 /// A work directory whose `himalaya` on `PATH` is a stub: `attachment list`

@@ -26,3 +26,8 @@ Install after User confirmation. The native installer bundles its runtime and ne
   `claude --resume <session_id> -p --output-format stream-json --verbose --permission-mode acceptEdits "<follow-up>"`
 - Use `--session-id` together with `--resume` or `--continue` only for an explicit fork, with `--fork-session`.
 - The human handoff command is `claude --resume <session_id>`.
+
+## Observe an existing session (read-only)
+
+- Saved sessions are plain JSONL at `~/.claude/projects/<encoded-cwd>/<session-id>.jsonl` (`subagents/` holds a subagent's own log, not the session). Read that file to follow a session the User started outside your run, and leave credential and environment files untouched.
+- `coding-observe.mjs` reads the project JSONL: `run_skill_script(skill: "coding", script: "coding-observe.mjs", arguments: ["reply", "--agent", "claude", "--id", "<session-id>"])`.

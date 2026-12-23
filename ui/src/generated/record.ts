@@ -3979,11 +3979,17 @@ external_read?: boolean,
  */
 always_ask?: boolean,
 /**
- * Whether every run of this script is read-only, so its Approval card
- * need not call it irreversible.
+ * Whether every run of this script only reads and changes nothing, so it
+ * joins the external-taint read-only exemption and drops the Approval
+ * card's irreversible warning.
  *
- * This is a presentation hint for the Approval card. It never replaces
- * an Approval, a lasting rule, or a forced ask.
+ * The exemption applies only to a script installed from a manifest that
+ * declared `readOnly`, and only when the call's skill, script name, and
+ * `sha256` digest all match that declaration. A declared script runs
+ * without an extra card for external taint alone; the machine's own
+ * `Allow`/`Ask` policy, a first use, a first script run, and an explicit
+ * `Ask` rule still decide, and `alwaysAsk` or an outgoing draft still
+ * forces its card. It never relaxes a shell, write, or MCP tool.
  */
 read_only?: boolean,
 /**

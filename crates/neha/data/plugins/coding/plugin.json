@@ -18,7 +18,10 @@
   "extensions": {
     "ai.neha": {
       "icon": "assets/icon.svg",
-      "engines": { "neha": ">=2026.12.0" }
+      "engines": { "neha": ">=2026.12.0" },
+      "scripts": {
+        "coding/coding-observe.mjs": { "readOnly": true }
+      }
     }
   }
 }

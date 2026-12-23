@@ -160,6 +160,12 @@ pub fn rule_covers_for_target(
 /// installed declaration, an unmarked script, or a conflicting declaration
 /// all fail closed: a manifest cannot vouch for bytes it did not describe,
 /// and a same-named script is never a substitute.
+///
+/// The answer is authoritative in one dimension: a `run_skill_script` call it
+/// proves read-only counts as no external-taint mutation, exactly like a
+/// read-only shell pipeline. It never relaxes the machine's own execution
+/// policy, a first use, a first script run, an explicit `Ask` rule, or the
+/// `alwaysAsk`/outgoing-draft gate, and it never covers another tool.
 #[must_use]
 pub fn skill_script_is_read_only(state: &State, script: &neha_loop::ScriptIdentity) -> bool {
     state
@@ -177,15 +183,51 @@ pub fn skill_script_is_read_only(state: &State, script: &neha_loop::ScriptIdenti
         })
 }
 
+/// Returns whether one call carries a read-only proof, so external taint alone
+/// never makes it a mutation.
+///
+/// Two independent proofs exist and neither covers another tool: a `shell`
+/// command the classifier proves a read-only pipeline, and a
+/// `run_skill_script` call whose installed manifest declares its exact bytes
+/// `readOnly` through [`skill_script_is_read_only`]. This is the taint
+/// dimension only. A declared script still starts a process and may write, so
+/// the machine's own execution policy, a first use, a first script run, an
+/// explicit `Ask` rule, and the `alwaysAsk`/outgoing-draft gate keep judging
+/// the call. Like every other read, a read-only proof in the owner's watched
+/// conversation follows the machine's policy rather than consulting it; an
+/// unattended Run and an automatic schedule already treat a read as no
+/// mutation, and a declared read-only script joins them.
+#[must_use]
+pub fn call_is_read_only(
+    state: &State,
+    script: Option<&ScriptCall>,
+    call: &LoopCall,
+    style: PathStyle,
+) -> bool {
+    match call.tool.as_str() {
+        neha_loop::tools::SHELL => call
+            .arguments
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(|command| is_read_only_shell_command_for(command, style)),
+        neha_loop::tools::RUN_SKILL_SCRIPT => {
+            script.is_some_and(|script| skill_script_is_read_only(state, &script.identity()))
+        }
+        _ => false,
+    }
+}
+
 /// Returns the cautions for one call whose skill-script metadata the caller
 /// resolved.
 ///
 /// A built-in `run_skill_script` call for a script explicitly declared
 /// read-only carries no "cannot be undone" badge. The card, its first-use or
-/// `alwaysAsk`/outgoing-draft gate, and the external-taint chain stay as they
-/// are: only the caution wording drops. Every other call keeps
-/// [`cautions_for_call_for`]'s answer, so a read-only script flag can never
-/// relax a shell, write, or MCP tool.
+/// `alwaysAsk`/outgoing-draft gate, the machine's policy, and the explicit
+/// `Ask` rules stay as they are: only the caution wording drops. The
+/// read-only declaration also excuses the call from the external-taint
+/// mutation check, and that exemption is decided in the Approval plan, not
+/// here. Every other call keeps [`cautions_for_call_for`]'s answer, so a
+/// read-only script flag can never relax a shell, write, or MCP tool.
 #[must_use]
 pub fn cautions_for_call_with_script(
     tool: &str,

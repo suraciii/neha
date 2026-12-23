@@ -3439,6 +3439,352 @@ mod approval {
         );
     }
 
+    /// The arguments one `reading folders` call to the email skill's script
+    /// carries.
+    fn mail_read_arguments() -> serde_json::Value {
+        json!({
+            "skill": "email",
+            "script": "mail-read.sh",
+            "arguments": ["folders"],
+        })
+    }
+
+    #[tokio::test]
+    async fn a_declared_read_only_script_runs_under_external_taint_without_a_card() {
+        use neha::record::ApprovalMode;
+
+        // The owner watches a planned Local Run whose policy is `Run directly`
+        // and whose first use is answered. The manifest declares the script
+        // `readOnly` for its exact bytes.
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::Allow);
+        panel.allow_first_use();
+        add_script_skill(&panel, "email", "mail-read.sh", false, true, false, true);
+
+        // Standard lets the read run even after external content; the same
+        // run of an unmarked script reviews it under Auto.
+        record_action(&panel, "mcp__srv__fetch", Some(Id::new()));
+        assert!(matches!(
+            panel.plan("run_skill_script", mail_read_arguments()),
+            ApprovalPlan::Allow(_)
+        ));
+
+        // Auto review would raise a Review card for a mutation alone. The
+        // declared read-only script is no mutation, so no card is made.
+        set_mode(&panel, ApprovalMode::Auto);
+        assert!(
+            matches!(
+                panel.plan("run_skill_script", mail_read_arguments()),
+                ApprovalPlan::Allow(_)
+            ),
+            "external taint alone must not card a declared read-only script"
+        );
+
+        // A watcher Run nobody watches takes no machine policy shortcut, so a
+        // declared read-only script is what keeps its fixed observation call
+        // card-free where a mutation would ask the reviewer.
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.runs.get_mut(&panel.run.id).expect("the Run").origin =
+                neha::record::RunOrigin::StandingWork;
+        }
+        assert!(
+            matches!(
+                panel.plan("run_skill_script", mail_read_arguments()),
+                ApprovalPlan::Allow(_)
+            ),
+            "an unattended Run may run a declared read-only script without a card"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_script_without_the_read_only_declaration_keeps_its_tainted_card() {
+        use neha::record::ApprovalMode;
+
+        // The same shape with `readOnly: false` is a mutation and keeps every
+        // card it had: the change is scoped to the declaration alone.
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::Allow);
+        panel.allow_first_use();
+        add_script_skill(&panel, "email", "mail-read.sh", false, true, false, false);
+        record_action(&panel, "mcp__srv__fetch", Some(Id::new()));
+        set_mode(&panel, ApprovalMode::Auto);
+
+        let card = wait_card(panel.plan("run_skill_script", mail_read_arguments()));
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert!(card.auto_review);
+        assert!(card.review_only);
+        assert!(card.lasting_scope.is_none());
+
+        // An unattended Run mints a reviewer card for it too.
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.runs.get_mut(&panel.run.id).expect("the Run").origin =
+                neha::record::RunOrigin::StandingWork;
+        }
+        let card = wait_card(panel.plan("run_skill_script", mail_read_arguments()));
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert!(card.auto_review);
+    }
+
+    #[tokio::test]
+    async fn a_read_only_script_still_asks_when_its_manifest_forces_it() {
+        use neha::record::ApprovalMode;
+
+        for (always_ask, outgoing_draft) in [(true, false), (false, true)] {
+            let panel = panel_with("local", false, None).await;
+            panel.set_policy(LocalExecutionPolicy::Allow);
+            panel.allow_first_use();
+            add_script_skill(
+                &panel,
+                "email",
+                "mail-read.sh",
+                always_ask,
+                true,
+                outgoing_draft,
+                true,
+            );
+            record_action(&panel, "mcp__srv__fetch", Some(Id::new()));
+            // The draft gate needs values its declared fields can form; the
+            // always-ask case carries the plain observation call.
+            let arguments = if outgoing_draft {
+                json!({
+                    "skill": "email",
+                    "script": "mail-read.sh",
+                    "arguments": [
+                        "--to", "ada@example.com", "--subject", "Hi", "--body", "Hello",
+                    ],
+                })
+            } else {
+                mail_read_arguments()
+            };
+
+            // The forced gate runs before every shortcut, so no mode and no
+            // external taint may drop it.
+            for mode in [
+                ApprovalMode::Standard,
+                ApprovalMode::Auto,
+                ApprovalMode::NeverAsk,
+            ] {
+                set_mode(&panel, mode);
+                let card = wait_card(panel.plan("run_skill_script", arguments.clone()));
+                assert_eq!(card.reason, ApprovalReason::Rule);
+                assert!(!card.auto_review);
+                assert!(card.lasting_scope.is_none());
+                assert_eq!(
+                    card.outgoing_draft.is_some(),
+                    outgoing_draft,
+                    "an outgoing draft script carries its draft"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unknown_or_undeclared_script_is_still_a_mutation() {
+        use neha::record::ApprovalMode;
+
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::Allow);
+        panel.allow_first_use();
+        let skill = add_script_skill(&panel, "email", "mail-read.sh", false, true, false, true);
+        record_action(&panel, "mcp__srv__fetch", Some(Id::new()));
+        set_mode(&panel, ApprovalMode::Auto);
+        assert!(matches!(
+            panel.plan("run_skill_script", mail_read_arguments()),
+            ApprovalPlan::Allow(_)
+        ));
+
+        // The declaration covers this skill's script and no other name: an
+        // unknown script name never becomes read-only by association.
+        let mut other_name = mail_read_arguments();
+        other_name["script"] = json!("mail-send.sh");
+        let plan = panel.plan("run_skill_script", other_name);
+        assert!(
+            matches!(plan, ApprovalPlan::Refuse(_)),
+            "an unknown script name never runs"
+        );
+
+        // A manifest that stops declaring `readOnly` tightens again on the
+        // same installed bytes: the reviewer sees the call.
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            let script = state
+                .skills
+                .iter_mut()
+                .find(|view| view.id == skill)
+                .expect("the skill")
+                .scripts
+                .first_mut()
+                .expect("the script");
+            script.read_only = false;
+        }
+        let card = wait_card(panel.plan("run_skill_script", mail_read_arguments()));
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert!(card.auto_review);
+
+        // An unknown skill is refused before any card.
+        let mut unknown_skill = mail_read_arguments();
+        unknown_skill["skill"] = json!("nosuch");
+        assert!(matches!(
+            panel.plan("run_skill_script", unknown_skill),
+            ApprovalPlan::Refuse(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_read_only_script_never_relaxes_another_tools_taint_card() {
+        use neha::record::ApprovalMode;
+
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::Allow);
+        panel.allow_first_use();
+        add_script_skill(&panel, "email", "mail-read.sh", false, true, false, true);
+        record_action(&panel, "mcp__srv__fetch", Some(Id::new()));
+        set_mode(&panel, ApprovalMode::Auto);
+
+        // The read-only declaration covers its own script and nothing else:
+        // another tool's tainted mutation still reaches the reviewer.
+        for (tool, arguments) in [
+            (
+                "write_file",
+                json!({"path": "notes.txt", "content": "from outside"}),
+            ),
+            ("shell", json!({"command": "rm -rf target"})),
+            (
+                "process_start",
+                json!({"command": "cargo build", "wait_ms": 0}),
+            ),
+        ] {
+            let card = wait_card(panel.plan(tool, arguments));
+            assert_eq!(card.reason, ApprovalReason::Review, "{tool}");
+            assert!(card.auto_review, "{tool}");
+            assert!(card.review_only, "{tool}");
+        }
+        // A read-only pipeline keeps its own proof, unchanged.
+        assert!(matches!(
+            panel.plan("shell", json!({"command": "ls -la | head"})),
+            ApprovalPlan::Allow(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_declared_read_only_script_keeps_every_other_boundary() {
+        use neha::record::{ApprovalMode, RunOrigin};
+
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::AskEvery);
+        panel.allow_first_use();
+        let skill = add_script_skill(&panel, "email", "mail-read.sh", false, true, false, true);
+        record_action(&panel, "mcp__srv__fetch", Some(Id::new()));
+
+        // A script's first run is a hard human boundary that the declaration
+        // does not skip: the cautious policy raises it before any card the
+        // policy itself would make.
+        let card = wait_card(panel.plan("run_skill_script", mail_read_arguments()));
+        assert_eq!(card.reason, ApprovalReason::FirstScriptRun);
+        assert!(!card.auto_review);
+
+        // A user-written Ask rule still outranks the exemption.
+        panel
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .rules
+            .push(neha_record::state::RuleView {
+                rule: Id::new(),
+                bot: panel.bot.id,
+                user: panel.bot.owner,
+                effect: RuleEffect::Ask,
+                tool: neha_loop::tools::RUN_SKILL_SCRIPT.to_owned(),
+                command_prefix: None,
+                path_prefix: None,
+                server: None,
+                skill: Some(skill),
+                script: Some("mail-read.sh".to_owned()),
+                screen: false,
+                app_computer: None,
+                computer: Some(panel.computer),
+                seq: neha::seq::Seq::from_i64(2).unwrap(),
+            });
+        set_mode(&panel, ApprovalMode::Auto);
+        let card = wait_card(panel.plan("run_skill_script", mail_read_arguments()));
+        assert_eq!(card.reason, ApprovalReason::Rule);
+        assert!(!card.auto_review, "an explicit Ask rule is human-only");
+
+        // AskEvery without an Allow rule still asks after the script already
+        // ran: the read-only proof is not a policy bypass.
+        let asked = panel_with("local", false, None).await;
+        asked.set_policy(LocalExecutionPolicy::AskEvery);
+        asked.allow_first_use();
+        let asked_skill =
+            add_script_skill(&asked, "email", "mail-read.sh", false, true, false, true);
+        asked
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .insert_script_run((
+                asked.bot.id,
+                asked.acting,
+                asked_skill,
+                "mail-read.sh".to_owned(),
+            ));
+        record_action(&asked, "mcp__srv__fetch", Some(Id::new()));
+        set_mode(&asked, ApprovalMode::Auto);
+        let card = wait_card(asked.plan("run_skill_script", mail_read_arguments()));
+        assert_eq!(card.reason, ApprovalReason::Rule);
+        assert!(card.auto_review);
+        // A watched Run may offer a lasting scope; the card is what matters.
+
+        // A shared container keeps its boundary card even though the script
+        // is read-only: only the taint dimension relaxed.
+        let shared = panel_with("local", false, None).await;
+        shared.set_policy(LocalExecutionPolicy::Allow);
+        shared.allow_first_use();
+        shared.move_to_group(Id::new(), Some(Id::new()), false);
+        add_script_skill(&shared, "email", "mail-read.sh", false, true, false, true);
+        let card = wait_card(shared.plan("run_skill_script", mail_read_arguments()));
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert!(card.lasting_scope.is_none());
+
+        // A first use the owner must answer stays a human boundary, and a
+        // first script run stays one under the cautious policy.
+        let fresh = panel_with("local", false, None).await;
+        add_script_skill(&fresh, "email", "mail-read.sh", false, true, false, true);
+        let card = wait_card(fresh.plan("run_skill_script", mail_read_arguments()));
+        assert_eq!(card.reason, ApprovalReason::FirstUseLocal);
+
+        // An externally triggered Run never stores a lasting whole-machine
+        // scope for a read-only script either; the exemption only skips the
+        // taint review it would otherwise raise.
+        let unattended = panel_with("local", false, None).await;
+        unattended.set_policy(LocalExecutionPolicy::Allow);
+        unattended.allow_first_use();
+        add_script_skill(
+            &unattended,
+            "email",
+            "mail-read.sh",
+            false,
+            true,
+            false,
+            true,
+        );
+        {
+            let mut state = unattended.space.state.write().expect("the Space state");
+            state
+                .runs
+                .get_mut(&unattended.run.id)
+                .expect("the Run")
+                .origin = RunOrigin::StandingWork;
+        }
+        assert!(matches!(
+            unattended.plan("run_skill_script", mail_read_arguments()),
+            ApprovalPlan::Allow(_)
+        ));
+    }
+
     #[tokio::test]
     async fn a_hosted_home_and_granted_local_share_one_clean_trust_boundary() {
         use neha::record::ApprovalMode;

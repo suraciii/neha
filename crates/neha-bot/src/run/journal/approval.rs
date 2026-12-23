@@ -952,15 +952,12 @@ fn plan_approval_bound_with_taint(
         // The policy dimension: every execution or write changes the machine,
         // including a shell pipeline the classifier proves read-only (it still
         // starts a process). The taint dimension is narrower: a read-only
-        // pipeline produces no effect an injected instruction could use.
-        let read_only_shell = call.tool == neha_loop::tools::SHELL
-            && call
-                .arguments
-                .get("command")
-                .and_then(Value::as_str)
-                .is_some_and(|command| {
-                    crate::approval::is_read_only_shell_command_for(command, style)
-                });
+        // pipeline, and a skill script its installed manifest declares
+        // `readOnly` for the exact bytes this call would run, produce no
+        // effect an injected instruction could use. One authority answers
+        // both proofs, so no other tool can borrow one.
+        let read_only_call =
+            crate::approval::call_is_read_only(state, script.as_ref(), call, style);
         // An application action changes the desktop, so it follows the same
         // per-machine policy and external-taint boundary as a shell command.
         // `app_windows` and `app_observe` are reads like `read_file`.
@@ -974,8 +971,11 @@ fn plan_approval_bound_with_taint(
                 | neha::tool::DOCUMENT_CONVERT
                 | neha::tool::DOCUMENT_RECALCULATE
         ) || (app_tool && !neha::tool::is_app_read(&call.tool));
-        let tainted_mutation =
-            changes_machine && (call.tool != neha_loop::tools::SHELL || !read_only_shell);
+        // A read-only proof relaxes only this dimension. `changes_machine`
+        // stays true, so the machine's own `Allow`/`Ask` policy still judges
+        // the call, and the `alwaysAsk`/outgoing-draft gate above already
+        // asked before any shortcut.
+        let tainted_mutation = changes_machine && !read_only_call;
         let local_dispatched = || Dispatched {
             script: identity.clone(),
             mcp: None,
@@ -1124,13 +1124,13 @@ fn plan_approval_bound_with_taint(
             return Ok(ApprovalPlan::Allow(local_dispatched()));
         }
         // (b2) The owner's own scheduled Run follows three explicit modes:
-        // Auto review hands every mutation (and never a read-only command) to
-        // the reviewer against the schedule prompt; Minimal prompts runs
-        // routines silently after the hard red lines above; Standard reuses
-        // the owner's Allow rules and otherwise asks with a narrowed rule
-        // card that "Always allow" can keep. It never raises a FirstUseLocal,
-        // FirstScriptRun, or Review card, and never offers whole-machine
-        // lasting trust.
+        // Auto review hands every mutation (and never a read-only command or
+        // declared-read-only script) to the reviewer against the schedule
+        // prompt; Minimal prompts runs routines silently after the hard red
+        // lines above; Standard reuses the owner's Allow rules and otherwise
+        // asks with a narrowed rule card that "Always allow" can keep. It
+        // never raises a FirstUseLocal, FirstScriptRun, or Review card, and
+        // never offers whole-machine lasting trust.
         if scheduled {
             if approval_mode == neha::record::ApprovalMode::Auto {
                 if !tainted_mutation {
@@ -1208,8 +1208,9 @@ fn plan_approval_bound_with_taint(
         // solo conversation. Its stored Allow rules still decide; otherwise
         // the mutation asks, and a configured reviewer may judge it.
         if !watched {
-            // A read-only pipeline is not a mutation: a Watcher's fixed `cat`
-            // check keeps running without a card.
+            // A read-only pipeline or a declared-read-only script is not a
+            // mutation: a Watcher's fixed `cat` check and a packaged
+            // observation script keep running without a card.
             if !tainted_mutation {
                 return Ok(ApprovalPlan::Allow(local_dispatched()));
             }
