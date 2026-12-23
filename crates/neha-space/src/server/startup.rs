@@ -6,26 +6,37 @@
 use std::collections::HashMap;
 use std::net::ToSocketAddrs;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 use std::time::Instant;
 
 use axum::body::Body;
-use axum::extract::{ConnectInfo, Path as AxumPath, State};
-use axum::http::Request;
+use axum::extract::{ConnectInfo, OriginalUri, Path as AxumPath, State};
+use axum::http::header::HeaderValue;
+use axum::http::header::{CONTENT_DISPOSITION, CONTENT_LENGTH, ETAG, IF_NONE_MATCH, RETRY_AFTER};
+use axum::http::{Method, Request, Uri};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
+use bytes::Bytes;
+use neha::error::ErrorCode;
 use neha::id::Id;
 use serde_json::json;
 use subtle::ConstantTimeEq as _;
+use tokio::sync::OwnedSemaphorePermit;
 
 use crate::catalog::{CatalogCache, CatalogStore};
 use crate::commands;
 use crate::commands::plane::CommandPlane;
 use crate::computer::HostedBackend;
 use crate::computer_link::ComputerLinks;
+use crate::computer_updates::{
+    ArtifactOutcome, DesktopFile, DesktopOutcome, ReadStream, TicketError, UpdateError,
+    ticket_from_request,
+};
 use crate::config::{
     Config, DatabasePlan, DeploymentMode, DeploymentPlan, DeploymentPolicy, SecurityPolicy,
     Storage, WorkerPlan,
@@ -1095,6 +1106,16 @@ impl SpaceServer {
         // deployment's outbound policy decides which addresses it may dial.
         let ssh =
             neha_ssh::SshPool::new(secrets.clone(), neha_ssh::SshEgress::of(&policy.security));
+        // The update distributor reads its sources from the environment and
+        // refuses a malformed key or upstream here rather than at the first
+        // download.
+        let computer_updates = crate::computer_updates::ComputerUpdates::open(
+            crate::computer_updates::ComputerUpdatesConfig::from_env(policy.security.clone())?,
+            home.root(),
+            Arc::clone(&secrets),
+            store.record(),
+            env!("NEHA_TARGET_TRIPLE"),
+        )?;
         let server = Self {
             _home_lock: home_lock,
             ownership,
@@ -1165,6 +1186,7 @@ impl SpaceServer {
                 browser_host,
                 public_url,
                 external_origin: external_origin.clone(),
+                computer_updates: Some(Arc::clone(&computer_updates)),
             }),
             run_wake: std::sync::OnceLock::new(),
             run_deps: std::sync::OnceLock::new(),
@@ -1209,6 +1231,7 @@ impl SpaceServer {
             page_previews: Arc::new(crate::page_preview::PagePreviews::new()),
             provisioning: tokio::sync::Mutex::new(()),
             export_gate: Arc::new(tokio::sync::Semaphore::new(1)),
+            computer_updates,
         };
         server
             .plane
@@ -1687,6 +1710,7 @@ impl SpaceServer {
         // so the Space can release its home lock instead of waiting out a
         // remote command's timeout.
         self.ssh_upgrades.abort_all();
+        self.computer_updates.close();
         self.runs.stop();
         self.fanout.clear();
         self.session_liveness.clear();
@@ -1757,6 +1781,18 @@ impl SpaceServer {
             .route(
                 "/api/computers/{computer}/ssh-upgrade/{job}",
                 get(computer_ssh_upgrade_status),
+            )
+            .route(
+                crate::computer_updates::MANIFEST_PATH,
+                get(computer_update_manifest),
+            )
+            .route(
+                "/api/computer/update/artifact/{target}/{kind}",
+                get(computer_update_artifact),
+            )
+            .route(
+                "/api/computer/update/desktop/{filename}",
+                get(computer_update_desktop),
             )
             .route(
                 "/api/chats/{chat}/files",
@@ -1920,6 +1956,324 @@ impl SpaceServer {
         let router = router.layer(middleware::from_fn(lock_order_root));
         router.with_state(Arc::clone(self))
     }
+}
+
+/// How long a caller waits before it polls an update that is still being
+/// prepared.
+const UPDATE_RETRY_AFTER: &str = "3";
+
+/// Counts one update request against its source address and authenticates
+/// it.
+///
+/// A Computer Bearer token follows the channel handshake's checks — the
+/// token resolves to a recorded Computer whose owner is still a Member — and
+/// never needs a Cookie; a Hosted Worker's token is refused because the
+/// Supervisor alone replaces its container. A Session cookie follows the
+/// browser Origin rules the guard already applied and must belong to a
+/// Member who owns at least one Local Computer.
+async fn admit_update_request(
+    server: &Arc<SpaceServer>,
+    peer: SocketAddr,
+    method: &Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+) -> Result<(), ApiError> {
+    let source = server.proxy.client_ip(peer.ip(), method, uri, headers);
+    if !server.computer_updates.allows(source) {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            ErrorCode::RateLimited,
+            "too many update requests; wait a minute",
+        ));
+    }
+    let unauthorized = || {
+        ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            ErrorCode::Unauthorized,
+            "a Computer token or a Space Session is required",
+        )
+    };
+    if let Some(token) = bearer(headers) {
+        if let Some(computer) = server
+            .identity
+            .authenticate_computer(token)
+            .await
+            .map_err(identity_error)?
+        {
+            let recorded = {
+                let state = server
+                    .state
+                    .read()
+                    .map_err(|_| ApiError::internal("the Space state is locked"))?;
+                state
+                    .computers
+                    .get(&computer)
+                    .map(|view| (view.owner, view.kind.clone()))
+            };
+            let Some((owner, kind)) = recorded else {
+                return Err(unauthorized());
+            };
+            if kind != "local" {
+                return Err(ApiError::forbidden("only Local Computers download updates"));
+            }
+            if !server.delegated_member_active(owner).await? {
+                return Err(unauthorized());
+            }
+            return Ok(());
+        }
+        // A Bearer that is no Computer token may still be a Session token.
+        if let Some(authenticated) = server.authenticate_token(token).await? {
+            return require_local_computer_owner(server, authenticated.account.id).await;
+        }
+        return Err(unauthorized());
+    }
+    let account = browser_session(server, headers)
+        .await
+        .ok_or_else(unauthorized)?;
+    require_local_computer_owner(server, account.id).await
+}
+
+async fn require_local_computer_owner(
+    server: &Arc<SpaceServer>,
+    account: Id,
+) -> Result<(), ApiError> {
+    let owns_local = {
+        let state = server
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("the Space state is locked"))?;
+        state
+            .computers
+            .values()
+            .any(|computer| computer.owner == account && computer.kind == "local")
+    };
+    if owns_local {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden(
+            "update downloads need a Local Computer",
+        ))
+    }
+}
+
+/// Serves `GET /api/computer/update/manifest`.
+async fn computer_update_manifest(
+    State(server): State<Arc<SpaceServer>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(error) = admit_update_request(&server, peer, &method, &uri, &headers).await {
+        return error.into_response();
+    }
+    match server.computer_updates.manifest_response().await {
+        Ok(envelope) => Json(envelope).into_response(),
+        Err(UpdateError::Preparing) => update_pending(),
+        Err(error) => update_refusal(error).into_response(),
+    }
+}
+
+/// Serves `GET /api/computer/update/artifact/{target}/{kind}`.
+///
+/// A cached artifact streams its verified bytes with `200`; a missing one
+/// starts the single background fill and answers `202` with `Retry-After`,
+/// never a synchronous download and never an unverified byte.
+async fn computer_update_artifact(
+    State(server): State<Arc<SpaceServer>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    AxumPath((target, kind)): AxumPath<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(error) = admit_update_request(&server, peer, &method, &uri, &headers).await {
+        return error.into_response();
+    }
+    match server.computer_updates.artifact(&target, &kind).await {
+        Ok(ArtifactOutcome::Ready(stored)) => {
+            serve_cached_artifact(&server.computer_updates, stored, &headers).await
+        }
+        Ok(ArtifactOutcome::Pending) | Err(UpdateError::Preparing) => update_pending(),
+        Err(error) => update_refusal(error).into_response(),
+    }
+}
+
+/// Serves `GET /api/computer/update/desktop/{filename}`.
+///
+/// The `electron-updater` feed authenticates with the short-lived ticket the
+/// Space issued for one Desktop update, carried as `Authorization: Bearer`.
+/// Electron never holds a Computer token, so no other credential is looked
+/// at here.
+async fn computer_update_desktop(
+    State(server): State<Arc<SpaceServer>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    AxumPath(filename): AxumPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    let source = server.proxy.client_ip(peer.ip(), &method, &uri, &headers);
+    if !server.computer_updates.allows(source) {
+        return ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            ErrorCode::RateLimited,
+            "too many update requests; wait a minute",
+        )
+        .into_response();
+    }
+    let refused = |message: &'static str| {
+        tracing::warn!(
+            target: "neha::security",
+            event = "security.reject",
+            reason = "update_ticket",
+            "a Desktop update feed request carried no valid ticket"
+        );
+        ApiError::new(StatusCode::UNAUTHORIZED, ErrorCode::Unauthorized, message)
+    };
+    let Some(ticket) = ticket_from_request(&headers, uri.query()) else {
+        return refused("an update ticket is required").into_response();
+    };
+    let verified = match server.computer_updates.verify_desktop_ticket(&ticket).await {
+        Ok(verified) => verified,
+        Err(TicketError::Expired) => return refused("the update ticket expired").into_response(),
+        Err(TicketError::Invalid) => {
+            return refused("the update ticket is not valid").into_response();
+        }
+    };
+    match server
+        .computer_updates
+        .desktop_file(&filename, &verified)
+        .await
+    {
+        Ok(DesktopOutcome::Ready(DesktopFile::Document(bytes))) => feed_document_response(bytes),
+        Ok(DesktopOutcome::Ready(DesktopFile::Artifact(stored))) => {
+            serve_cached_artifact(&server.computer_updates, stored, &headers).await
+        }
+        Ok(DesktopOutcome::Pending) | Err(UpdateError::Preparing) => update_pending(),
+        Err(error) => update_refusal(error).into_response(),
+    }
+}
+
+/// The `202` a caller polls until the artifact is cached.
+fn update_pending() -> Response {
+    let mut response = StatusCode::ACCEPTED.into_response();
+    response
+        .headers_mut()
+        .insert(RETRY_AFTER, HeaderValue::from_static(UPDATE_RETRY_AFTER));
+    response
+}
+
+/// Maps a distributor refusal to the answer a client sees; the cause stays
+/// in the server log.
+fn update_refusal(error: UpdateError) -> ApiError {
+    match error {
+        UpdateError::NoSource => ApiError::not_found("this Space distributes no Computer update"),
+        UpdateError::NoArtifact { .. } => ApiError::not_found(error.to_string()),
+        UpdateError::Preparing => {
+            ApiError::unavailable("the update package is still being prepared")
+        }
+        UpdateError::Source(_) | UpdateError::Upstream(_) => {
+            ApiError::unavailable("the update source is unavailable; try again later")
+        }
+    }
+}
+
+/// The media type one downloaded update file carries.
+fn update_content_type(filename: &str) -> &'static str {
+    match filename
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("gz") => "application/gzip",
+        Some("yml") | Some("yaml") => "text/yaml; charset=utf-8",
+        Some("exe") => "application/vnd.microsoft.portable-executable",
+        Some("dmg") => "application/x-apple-diskimage",
+        Some("zip") => "application/zip",
+        _ => "application/octet-stream",
+    }
+}
+
+/// An artifact body that returns its stream slot when the response ends.
+struct PermittedStream {
+    inner: ReadStream<tokio::fs::File>,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl futures_util::Stream for PermittedStream {
+    type Item = std::io::Result<Bytes>;
+
+    fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        Pin::new(&mut self.inner).poll_next(context)
+    }
+}
+
+/// Streams a cached artifact from local disk with its length and digest.
+async fn serve_cached_artifact(
+    updates: &Arc<crate::computer_updates::ComputerUpdates>,
+    stored: crate::computer_updates::CachedArtifact,
+    request_headers: &HeaderMap,
+) -> Response {
+    let etag = HeaderValue::from_str(&format!("\"{}\"", stored.sha256))
+        .unwrap_or_else(|_| HeaderValue::from_static("\"\""));
+    let unchanged = request_headers
+        .get(IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(',')
+                .any(|candidate| candidate.trim() == etag.to_str().unwrap_or(""))
+        });
+    if unchanged {
+        let mut response = StatusCode::NOT_MODIFIED.into_response();
+        response.headers_mut().insert(ETAG, etag);
+        return response;
+    }
+    let Some(permit) = updates.stream_slot() else {
+        return ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            ErrorCode::RateLimited,
+            "too many concurrent update downloads; retry shortly",
+        )
+        .into_response();
+    };
+    let Ok(file) = tokio::fs::File::open(&stored.path).await else {
+        return ApiError::unavailable("the artifact is no longer cached; try again")
+            .into_response();
+    };
+    let mut response = Body::from_stream(PermittedStream {
+        inner: ReadStream::new(file),
+        _permit: permit,
+    })
+    .into_response();
+    *response.status_mut() = StatusCode::OK;
+    let headers = response.headers_mut();
+    headers.insert(CONTENT_LENGTH, HeaderValue::from(stored.size));
+    headers.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static(update_content_type(&stored.filename)),
+    );
+    headers.insert(ETAG, etag);
+    if let Ok(disposition) =
+        HeaderValue::from_str(&format!("attachment; filename=\"{}\"", stored.filename))
+    {
+        headers.insert(CONTENT_DISPOSITION, disposition);
+    }
+    response
+}
+
+/// Serves a feed document held in memory.
+fn feed_document_response(bytes: Arc<[u8]>) -> Response {
+    let length = bytes.len() as u64;
+    let mut response = Body::from(Bytes::from_owner(bytes)).into_response();
+    let headers = response.headers_mut();
+    headers.insert(CONTENT_LENGTH, HeaderValue::from(length));
+    headers.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("text/yaml; charset=utf-8"),
+    );
+    response
 }
 
 /// Serves internal control requests only on a Cluster deployment, behind the

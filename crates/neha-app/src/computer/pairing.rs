@@ -648,6 +648,7 @@ pub async fn pair(
         computer: paired.computer,
         token: paired.credential,
         workspace,
+        trust_space_builds: false,
         direct: None,
         bridge: None,
     };
@@ -862,6 +863,7 @@ async fn pair_with_code(
         computer,
         token,
         workspace,
+        trust_space_builds: false,
         direct: None,
         bridge: None,
     };
@@ -999,6 +1001,7 @@ async fn pair_with_direct_code(
         computer: computer.to_string(),
         token: pending.credential.clone(),
         workspace,
+        trust_space_builds: false,
         direct: Some(saved_direct_target(&direct)),
         bridge: None,
     };
@@ -1115,6 +1118,7 @@ async fn pair_with_token(
         computer: paired.computer,
         token: paired.credential,
         workspace,
+        trust_space_builds: false,
         direct: None,
         bridge: None,
     };
@@ -1445,7 +1449,15 @@ fn save_pairing_into(saved: &mut Pairings, config: &Config, config_directory: &P
     let mut table: Vec<PathBuf> = other_workspaces(saved, &config.space_key);
     table.push(config.workspace.clone());
     refuse_workspaces(config_directory, &table)?;
-    saved.upsert(config.clone());
+    let mut config = config.clone();
+    if let Some(previous) = saved
+        .spaces()
+        .iter()
+        .find(|previous| previous.space_key == config.space_key)
+    {
+        config.trust_space_builds |= previous.trust_space_builds;
+    }
+    saved.upsert(config);
 
     Ok(())
 }
@@ -1570,6 +1582,7 @@ fn apply_pairing_update_at(
                 computer: computer.to_string(),
                 token,
                 workspace,
+                trust_space_builds: false,
                 direct: None,
                 bridge: None,
             })?;
@@ -3176,6 +3189,7 @@ mod pairings_tests {
             computer: "01890a5d-ac96-774b-bcce-b302099a8057".to_owned(),
             token: "machine-token".to_owned(),
             workspace: PathBuf::from(workspace),
+            trust_space_builds: false,
             direct: None,
             bridge: None,
         }
@@ -3631,6 +3645,16 @@ mod pairings_tests {
             .to_string();
         assert!(error.contains("more than one Space"), "{error}");
         assert_eq!(saved.spaces().len(), 2, "the refused record was not added");
+    }
+
+    #[test]
+    fn replacing_a_pairing_keeps_its_local_space_build_trust() {
+        let mut trusted = config("https://neha.example.com", "/workspaces/neha");
+        trusted.trust_space_builds = true;
+        let mut saved = Pairings::single(trusted);
+        let replacement = config("https://neha.example.com", "/workspaces/neha");
+        save_pairing_into(&mut saved, &replacement, Path::new("/config")).unwrap();
+        assert!(saved.spaces()[0].trust_space_builds);
     }
 
     #[test]
@@ -4770,6 +4794,7 @@ mod direct_pairing_tests {
             computer: COMPUTER.to_owned(),
             token: "machine-token".to_owned(),
             workspace: PathBuf::from("/workspaces/direct"),
+            trust_space_builds: false,
             direct: Some(saved_direct_target(&target)),
             bridge: None,
         };
@@ -4836,6 +4861,7 @@ mod direct_pairing_tests {
             workspace: PathBuf::from("/workspaces/direct"),
             direct: Some(saved_direct_target(&target)),
             bridge: None,
+            trust_space_builds: false,
         };
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("computer.json");

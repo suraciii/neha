@@ -510,6 +510,14 @@ pub struct ComputerView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub execution_policy: Option<neha::record::LocalExecutionPolicy>,
+    /// Whether the Space may update this Local Computer without asking.
+    ///
+    /// The projection records the owner's explicit choice. A record written
+    /// before the choice existed, a non-Local Computer, and a reader who is
+    /// not the owner read `None`, which the owner's client shows as `Ask`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub update_policy: Option<neha::record::ComputerUpdatePolicy>,
     /// The path language this Computer's folders and actions use.
     #[serde(default)]
     pub path_style: neha::folder::PathStyle,
@@ -571,6 +579,16 @@ pub struct ComputerView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub missing_capabilities: Option<Vec<neha::computer::ComputerFeature>>,
+    /// The latest stage of the update this Local Computer is applying or
+    /// last applied, when its owner may see it.
+    ///
+    /// The record never holds this: commands overlay what the live channel
+    /// or maintenance connection last reported. A Computer that never
+    /// reported one, a non-Local Computer, and a reader who is not the
+    /// owner read `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub update_progress: Option<neha::computer::ComputerUpdateProgress>,
 }
 
 /// The live state of a Chat, projected from its runs.

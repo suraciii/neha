@@ -115,6 +115,7 @@ function createComputer({ ctx, electron, lib }) {
     fs,
     localComputerActionPhase,
     localComputerConnectFailure,
+    localComputerDesktopUpdate,
     localComputerStatus,
     logs,
     machineName,
@@ -125,6 +126,7 @@ function createComputer({ ctx, electron, lib }) {
     process,
     randomSecret,
     readPairings,
+    redactLocalComputerLogLine,
     readline,
     refreshPairing,
     removePairing,
@@ -1275,6 +1277,30 @@ function createComputer({ ctx, electron, lib }) {
    * daemon and its own `computer.connected` status, and the last failure stays
    * readable after the event so a page that opens later can explain it.
    */
+  /**
+   * Hands a Space-triggered update to the shell's updater and reports how it
+   * ended. The request is logged by id only: its ticket is a download credential.
+   * @param {NonNullable<ReturnType<typeof localComputerDesktopUpdate>>} request
+   */
+  function forwardDesktopUpdate(request) {
+    const updater = ctx.desktopUpdater;
+    if (typeof updater?.applySpaceUpdate !== "function") {
+      ctx.log("the Space asked for a Desktop update but the updater is unavailable");
+      return;
+    }
+    // The request is logged by id only: its ticket is a download credential.
+    ctx.log(`the Space asked the Desktop shell to install update ${request.request_id}`);
+    Promise.resolve()
+      .then(() => updater.applySpaceUpdate(request))
+      .then((result) => {
+        if (!result?.ok)
+          ctx.log("the Space-triggered update did not finish:", result?.message ?? "");
+      })
+      .catch((/** @type {unknown} */ error) =>
+        ctx.log("the Space-triggered update failed:", errorMessage(error)),
+      );
+  }
+
   function localComputerStatusForPage() {
     const controller = ctx.computerController(selection.LOCAL_KEY);
     let paired = false;
@@ -1363,6 +1389,7 @@ function createComputer({ ctx, electron, lib }) {
       env: {
         ...ctx.computerEnv(),
         NEHA_DESKTOP_PID: String(process.pid),
+        NEHA_DESKTOP_MANAGED: "1",
         NEHA_DESKTOP_SPACE_URL: spaceUrl,
         NEHA_DESKTOP_STOP_ON_EOF: "1",
         NEHA_LOG_FORMAT: "json",
@@ -1421,13 +1448,34 @@ function createComputer({ ctx, electron, lib }) {
     child.stdin.on("error", (/** @type {unknown} */ error) =>
       ctx.log("the Local Computer stop pipe failed:", errorMessage(error)),
     );
-    child.stdout.on("data", (/** @type {Buffer | string} */ chunk) =>
-      process.stdout.write(`[computer] ${chunk}`),
-    );
-    readline.createInterface({ input: child.stderr }).on("line", (/** @type {string} */ line) => {
-      process.stderr.write(`[computer:err] ${line}\n`);
-      ctx.desktopLog.scope("computer").error(line);
+    // The daemon uses stdout as a private control pipe for Desktop update
+    // handoffs. Intercept those lines before forwarding ordinary output; the
+    // ticket must never reach the terminal or the Desktop log.
+    readline.createInterface({ input: child.stdout }).on("line", (/** @type {string} */ line) => {
       if (controller.daemon !== child) return;
+      if (typeof localComputerDesktopUpdate === "function") {
+        const request = localComputerDesktopUpdate(line);
+        if (request) {
+          forwardDesktopUpdate(request);
+          return;
+        }
+      }
+      process.stdout.write(`[computer] ${redactLocalComputerLogLine(line)}\n`);
+    });
+    readline.createInterface({ input: child.stderr }).on("line", (/** @type {string} */ line) => {
+      const safeLine = redactLocalComputerLogLine(line);
+      process.stderr.write(`[computer:err] ${safeLine}\n`);
+      ctx.desktopLog.scope("computer").error(safeLine);
+      if (controller.daemon !== child) return;
+      // A Desktop-managed daemon hands an update the Space asked for to this
+      // shell on stdout, never on the stderr log channel. Older records are
+      // logged redacted above and are not executed from stderr.
+      if (typeof localComputerDesktopUpdate === "function") {
+        const request = localComputerDesktopUpdate(line);
+        if (request) {
+          return;
+        }
+      }
       const failure = localComputerConnectFailure(line);
       if (failure === CREDENTIAL_REJECTED) {
         noteCredentialRejected(controller);

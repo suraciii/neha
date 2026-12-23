@@ -251,6 +251,7 @@ impl TestSpace {
             browser_host: "neha-test.localhost".to_owned(),
             public_url: Some("http://neha-test.localhost:8080".to_owned()),
             external_origin: None,
+            computer_updates: None,
         });
         plane
             .standing

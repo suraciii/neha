@@ -215,6 +215,14 @@ _Avoid_: attached device, remote node, linked computer, secondary computer, pair
 A shared Computer provided by a machine a User controls. It runs Neha's Computer process and connects out to a Space; the machine may be the one running the Space or another machine the User controls. One machine may serve several Spaces, holding a separate Local Computer in each.
 _Avoid_: real Computer, user Computer, local machine
 
+**Computer update policy**:
+A Local Computer owner's standing choice to start each update themselves (`Ask`) or let the Space update an idle Computer (`Auto`). It belongs to the machine's owner and applies only while a verified update source can serve that Computer.
+_Avoid_: update mode, automatic updates (as the policy)
+
+**Trusted Space build**:
+A Local Computer owner's explicit decision to accept the paired Space's own unsigned build, pinned by its digest. It trusts no other unsigned source.
+_Avoid_: self_binary, development build
+
 **Hosted Computer**:
 A Computer provided by the Space's deployment, kept apart from the Record and from other Computers by a fence. A User owns the Hosted Computers they create or receive; a new one is exclusive by default and may be made shared. When the deployment supplies a Supervisor, it runs in a Worker with a Screen, start/stop lifecycle, and quotas; otherwise, where the host offers an in-process sandbox, it runs in the Space process without a Screen.
 _Avoid_: desktop (as a Computer), managed Computer, sandbox Computer, cloud Computer, virtual machine, remote desktop

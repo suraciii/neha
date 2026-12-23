@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 67;
+pub const SCHEMA_VERSION: i64 = 68;
 
 /// Space schema version that introduced `cluster_nodes.compute_pool` and pool isolation.
 ///
@@ -58,12 +58,22 @@ pub const BOT_TEMPLATE_LINKS_SCHEMA_VERSION: i64 = 65;
 /// keeps working during a mixed-version rollout.
 pub const WEB_SEARCH_SCHEMA_VERSION: i64 = 66;
 
+/// Space schema version that added the `computers.update_policy` column.
+///
+/// A Local Computer's update policy is its owner's standing choice of whether
+/// the Space may update it without asking. The column is nullable and a
+/// missing value reads as `Ask`, so an N-1 writer that never names it stays
+/// compatible. Offline migration supplies the default for a source that
+/// predates the column.
+pub const COMPUTER_UPDATE_POLICY_SCHEMA_VERSION: i64 = 68;
+
 const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(EVENT_RETENTION_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(DIGEST_WATERMARKS_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(P2P_PEERS_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(BOT_TEMPLATE_LINKS_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(WEB_SEARCH_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(COMPUTER_UPDATE_POLICY_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].

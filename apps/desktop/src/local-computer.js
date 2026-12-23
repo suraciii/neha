@@ -934,6 +934,87 @@ function isLocalComputerAction(line) {
   return localComputerActionPhase(line) !== null;
 }
 
+/** The daemon's event for an update the Desktop shell must install itself. */
+const DESKTOP_UPDATE_EVENT = "computer.update.desktop";
+
+/**
+ * The update request a daemon stderr line hands to the Desktop shell, or null.
+ *
+ * A Desktop-managed daemon never replaces its bundled Computer itself. When
+ * the Space asks it to update, it writes one `computer.update.desktop` record
+ * on its own target and the shell downloads the app update instead. The record
+ * names the request, the Space that asked (so the shell can address the
+ * proxy feed), and the short-lived ticket the Space issued for that download.
+ * That ticket is the only credential here and is limited to this request's
+ * short-lived feed downloads from that Space; the Computer's own token never
+ * travels on stderr.
+ *
+ * The shape is checked field by field: a record without a usable request id,
+ * target version, or same-origin manifest path is not an answer to trust, and
+ * the ticket is read only as a non-empty string.
+ * @param {string} line
+ * @returns {{ request_id: string, target_version: string, manifest_path: string, expected_sha256: string | null, space_url: string | null, desktop_feed_ticket: string | null } | null}
+ */
+function localComputerDesktopUpdate(line) {
+  let record;
+  try {
+    record = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  if (
+    record?.service !== "neha-computer" ||
+    record.target !== ACTION_TARGET ||
+    record.event !== DESKTOP_UPDATE_EVENT
+  ) {
+    return null;
+  }
+  const { request_id, target_version, manifest_path } = record;
+  if (typeof request_id !== "string" || request_id === "") return null;
+  if (typeof target_version !== "string" || target_version === "") return null;
+  // The manifest path is the Space's own relative path; an absolute URL or a
+  // protocol-relative path would send the shell somewhere else.
+  if (
+    typeof manifest_path !== "string" ||
+    !manifest_path.startsWith("/") ||
+    manifest_path.startsWith("//") ||
+    manifest_path.includes("://")
+  ) {
+    return null;
+  }
+  /** @param {unknown} value */
+  const text = (value) => (typeof value === "string" && value !== "" ? value : null);
+  return {
+    request_id,
+    target_version,
+    manifest_path,
+    expected_sha256: text(record.expected_sha256),
+    space_url: text(record.space_url),
+    desktop_feed_ticket: text(record.desktop_feed_ticket),
+  };
+}
+
+/** Removes a Desktop feed ticket before any daemon output reaches a log.
+ * The ticket itself travels only on the daemon's private stdout control pipe;
+ * this is defense in depth for older or malformed stderr records.
+ * @param {string} line
+ * @returns {string}
+ */
+function redactLocalComputerLogLine(line) {
+  try {
+    const record = JSON.parse(line);
+    if (
+      isPlainObject(record) &&
+      Object.hasOwn(record, "desktop_feed_ticket") &&
+      typeof record.desktop_feed_ticket === "string"
+    ) {
+      record.desktop_feed_ticket = "[redacted]";
+      return JSON.stringify(record);
+    }
+  } catch {}
+  return line;
+}
+
 /** Close the owned daemon's stdin so it releases held input and joins viewers.
  * A repeat click or a stalled shutdown kills only this daemon's tree.
  * @param {DaemonChild | null | undefined} child
@@ -993,6 +1074,7 @@ function stopComputerDaemon(
 module.exports = {
   ACTION_TARGET,
   CREDENTIAL_REJECTED,
+  DESKTOP_UPDATE_EVENT,
   STATUS_TARGET,
   applyPairing,
   detectedMachineName,
@@ -1000,6 +1082,7 @@ module.exports = {
   isLocalComputerAction,
   localComputerActionPhase,
   localComputerConnectFailure,
+  localComputerDesktopUpdate,
   localComputerId,
   localComputerStatus,
   NEEDS_UPDATE_STATUS,
@@ -1012,6 +1095,7 @@ module.exports = {
   pollRemotePairing,
   randomSecret,
   readPairings,
+  redactLocalComputerLogLine,
   refreshPairing,
   removePairing,
   shortDigest,

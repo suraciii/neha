@@ -1128,6 +1128,27 @@ impl ProcessManager {
         sessions
     }
 
+    /// Whether a Run still owns work here: a Run-bound session is live or a
+    /// Run-bound start is in flight.
+    ///
+    /// Background sessions outlive their Run and do not count. A self-update
+    /// waits for this to clear instead of ending the Run's processes.
+    #[must_use]
+    pub fn run_bound_active(&self) -> bool {
+        let registry = self
+            .registry
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        registry
+            .starting
+            .values()
+            .any(|start| !start.is_background())
+            || registry
+                .sessions
+                .values()
+                .any(|session| !session.is_background() && !session.exited())
+    }
+
     /// Describes every background session for a reconnecting channel.
     ///
     /// The cursors are the boundary this Computer last answered on, so a Space

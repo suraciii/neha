@@ -331,6 +331,7 @@ test("cold start keeps every paired Space online and switching stops none", asyn
     "a configured script runs under this Node",
   );
   assert.equal(bySpace.get(ACME).options.env.NEHA_COMPUTER_HOME, path.join(main.home, "computer"));
+  assert.equal(bySpace.get(ACME).options.env.NEHA_DESKTOP_MANAGED, "1");
   assert.equal(bySpace.get(ACME).options.env.NEHA_DESKTOP_SPACE_URL, ACME);
   assert.equal(bySpace.get(STUDIO).options.env.NEHA_DESKTOP_SPACE_URL, STUDIO);
   assert.equal(
@@ -347,6 +348,43 @@ test("cold start keeps every paired Space online and switching stops none", asyn
     menuSubmenu(main).filter((item) => /Stop|Start|Connect/.test(item.label ?? "")),
     [],
   );
+
+  const updates = [];
+  main.context.__updater = {
+    getState: () => ({ status: "idle", currentVersion: "0.0.0", progress: 0 }),
+    subscribe: () => () => {},
+    applySpaceUpdate: async (request) => {
+      updates.push(request);
+      return { ok: true };
+    },
+  };
+  vm.runInContext("desktopUpdater = __updater", main.context);
+  const handoff = {
+    service: "neha-computer",
+    target: "neha::computer",
+    event: "computer.update.desktop",
+    request_id: "update-1",
+    target_version: "2027.1.1",
+    manifest_path: "/api/computer/update/manifest",
+    expected_sha256: "ab".repeat(32),
+    space_url: ACME,
+    desktop_feed_ticket: "stdout-only-ticket",
+  };
+  bySpace.get(ACME).child.stdout.write(`${JSON.stringify(handoff)}\n`);
+  await until(() => updates.length === 1, "stdout hands the update to the shell");
+  assert.equal(updates[0].desktop_feed_ticket, "stdout-only-ticket");
+  assert.equal(main.stdoutWrites.join("").includes("stdout-only-ticket"), false);
+  assert.equal(main.logLines.join("\n").includes("stdout-only-ticket"), false);
+
+  // The same record on stderr is only a redacted log line, never a second
+  // handoff and never a ticket in the log file.
+  bySpace.get(ACME).child.stderr.write(`${JSON.stringify(handoff)}\n`);
+  await until(
+    () => main.logLines.some((line) => line.includes("[redacted]")),
+    "stderr redacts the ticket before logging",
+  );
+  assert.equal(updates.length, 1);
+  assert.equal(main.logLines.join("\n").includes("stdout-only-ticket"), false);
 
   // Switching to another Space, or to the Local Space, stops no daemon.
   vm.runInContext(

@@ -125,6 +125,23 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
     // the gate capability for that exact origin.
     let bridges = start_direct_bridges(&mut configs).await?;
 
+    // Every daemon holds one lock per Space for as long as it serves it, so
+    // `neha update` can tell whether replacing the executable is safe. A lock
+    // another daemon already holds is reported, not refused: the lock informs
+    // the update command, it does not arbitrate between daemons.
+    let _daemon_locks: Vec<daemon::DaemonLock> = configs
+        .iter()
+        .filter_map(|config| {
+            daemon::DaemonLock::acquire(&pairing_directory, &config.space_key).or_else(|| {
+                println!(
+                    "Another daemon already serves {}; both keep running.",
+                    config.display_space_url()
+                );
+                None
+            })
+        })
+        .collect();
+
     for config in &configs {
         println!(
             "Computer {} is running for {}.",
@@ -143,7 +160,9 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
     let mut shutdown = signals::Stop::install().context("cannot listen for a stop signal")?;
     let mut tasks = tokio::task::JoinSet::new();
     let total = configs.len();
+    let work = Arc::new(daemon::WorkTracker::default());
     for config in configs {
+        let work = Arc::clone(&work);
         let hidden = hidden.clone();
         let denied = denied.clone();
         let stopped = stop_tx.subscribe();
@@ -154,7 +173,7 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
         let refresh = (!explicit_workspace).then(|| pairing_directory.clone());
         if total == 1 {
             tasks.spawn(async move {
-                daemon::serve_space(
+                daemon::serve_space_with_work(
                     config,
                     false,
                     hidden,
@@ -162,12 +181,13 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
                     stopped,
                     Some(machine),
                     Some(store),
+                    work,
                 )
                 .await
             });
         } else {
             tasks.spawn(serve_space_with_restarts(
-                config, hidden, denied, stopped, machine, store, refresh,
+                config, hidden, denied, stopped, machine, store, refresh, work,
             ));
         }
     }
@@ -301,6 +321,7 @@ fn permanent_space_failure(error: &anyhow::Error) -> bool {
 
 /// Serves one Space in a multi-Space daemon, restarting it after a recoverable
 /// exit or panic.
+#[allow(clippy::too_many_arguments)]
 async fn serve_space_with_restarts(
     config: Config,
     hidden: Vec<PathBuf>,
@@ -309,6 +330,7 @@ async fn serve_space_with_restarts(
     machine: MachineControls,
     store: daemon::WorkspaceStore,
     pairing_directory: Option<PathBuf>,
+    work: Arc<daemon::WorkTracker>,
 ) -> Result<()> {
     let attempt_stopped = stopped.clone();
     serve_with_restarts(stopped, move || {
@@ -339,8 +361,9 @@ async fn serve_space_with_restarts(
         let stopped = attempt_stopped.clone();
         let machine = machine.clone();
         let store = Arc::clone(&store);
+        let work = Arc::clone(&work);
         async move {
-            daemon::serve_space(
+            daemon::serve_space_with_work(
                 config,
                 false,
                 hidden,
@@ -348,6 +371,7 @@ async fn serve_space_with_restarts(
                 stopped,
                 Some(machine),
                 Some(store),
+                work,
             )
             .await
         }
@@ -681,6 +705,13 @@ fn selected_pairings(pairings: &Pairings, requested: Option<&str>) -> Result<Vec
     }
 
     Ok(selected)
+}
+
+/// Returns the pairings `neha update` authenticates with: the one `space`
+/// names, or every pairing, each checked by the table's one reader.
+pub(crate) fn update_pairings(space: Option<&str>) -> Result<Vec<Config>> {
+    let saved = Pairings::load_optional()?.unwrap_or_default();
+    selected_pairings(&saved, space)
 }
 
 /// Validates the saved pairing and Workspace a Linux service install will use.
@@ -1485,6 +1516,7 @@ mod tests {
             computer: computer.to_owned(),
             token: "machine-token".to_owned(),
             workspace: workspace.to_path_buf(),
+            trust_space_builds: false,
             direct: None,
             bridge: None,
         }

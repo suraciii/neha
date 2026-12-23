@@ -86,6 +86,9 @@ pub(crate) fn viewed_computer_for(
         view.update_target_build_id = None;
         view.update_capability = None;
         view.missing_capabilities = None;
+        // The update policy and the live progress are the owner's alone too.
+        view.update_policy = None;
+        view.update_progress = None;
         view.update_status = view.update_status.filter(|status| {
             matches!(
                 status,
@@ -121,6 +124,12 @@ pub(crate) fn viewed_computer(
     computer.update_target_build_id = None;
     computer.update_capability = None;
     computer.missing_capabilities = None;
+    computer.update_progress = None;
+    // A non-Local Computer never has an update policy, whatever a damaged
+    // row says.
+    if computer.kind != "local" {
+        computer.update_policy = None;
+    }
     // An SSH Computer is reached by this process rather than through a
     // channel, so the pool holds whether its last attempt worked. There is no
     // screen, viewer, app control, or worker phase to overlay.
@@ -231,6 +240,7 @@ pub(crate) fn viewed_computer(
             computer.update_target_version = info.target_version;
             computer.update_target_build_id = info.target_build_id;
             computer.update_capability = info.capability;
+            computer.update_progress = info.progress;
             computer.missing_capabilities =
                 (!info.missing_capabilities.is_empty()).then_some(info.missing_capabilities);
         }

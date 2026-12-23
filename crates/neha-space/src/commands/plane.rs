@@ -231,6 +231,12 @@ pub struct CommandPlane {
     /// The external HTTPS origin a Local Space also serves, when its operator
     /// configured a trusted TLS proxy in front of it.
     pub(crate) external_origin: Option<String>,
+    /// The Space's Computer update distributor, when this Space can serve
+    /// releases to its Local Computers.
+    ///
+    /// `None` in a Space without a distribution source (and in fixtures), so
+    /// every remote update refuses with a clear reason instead of guessing.
+    pub(crate) computer_updates: Option<Arc<crate::computer_updates::ComputerUpdates>>,
 }
 
 impl CommandPlane {

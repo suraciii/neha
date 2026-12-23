@@ -17,8 +17,8 @@ use neha::vault::{
 };
 use neha_loop::tools::{
     SpaceManagementApproval, SpaceManagementCall, SpaceManagementRisk,
-    space_management_always_asks, space_management_lasting_scope, space_management_risk,
-    space_management_rule_may_cover,
+    space_management_always_asks, space_management_lasting_policy, space_management_lasting_scope,
+    space_management_risk, space_management_rule_may_cover,
 };
 use neha_loop::{Decision, RecordedCall as LoopCall};
 use serde_json::json;
@@ -370,6 +370,7 @@ fn management_target_computer(state: &State, acting: Id, call: &SpaceManagementC
         },
         SpaceManagementCall::GrantComputer(arguments)
         | SpaceManagementCall::UngrantComputer(arguments) => Some(arguments.computer),
+        SpaceManagementCall::UpdateComputer(arguments) => Some(arguments.computer),
         SpaceManagementCall::MoveBot(arguments) => Some(arguments.computer),
         _ => None,
     }
@@ -385,6 +386,7 @@ fn named_computers_owned(state: &State, acting: Id, call: &SpaceManagementCall) 
         },
         SpaceManagementCall::GrantComputer(arguments)
         | SpaceManagementCall::UngrantComputer(arguments) => Some(arguments.computer),
+        SpaceManagementCall::UpdateComputer(arguments) => Some(arguments.computer),
         SpaceManagementCall::MoveBot(arguments) => Some(arguments.computer),
         _ => None,
     };
@@ -555,6 +557,8 @@ pub fn management_approval(
         all_named_bots_owned: named_bots_owned(state, acting, call),
         all_named_computers_owned: named_computers_owned(state, acting, call),
         target_executes_without_asking,
+        target_updates_automatically: target
+            .is_some_and(|computer| target_updates_automatically(state, computer)),
         new_bot_initial_instructions: new_bot_initial_instructions(
             state,
             acting,
@@ -660,6 +664,14 @@ fn capability_change_requires_confirmation(
     }
 }
 
+/// Returns whether a Local Computer is set to update automatically, the
+/// owner's standing consent for the Space to update it unasked.
+fn target_updates_automatically(state: &State, computer: Id) -> bool {
+    state.computers.get(&computer).is_some_and(|view| {
+        view.kind == "local" && view.update_policy == Some(neha::record::ComputerUpdatePolicy::Auto)
+    })
+}
+
 /// What one Space management approval gate decided.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ManagementGate {
@@ -739,8 +751,13 @@ pub fn management_gate(review: &ManagementReview<'_>) -> ManagementGate {
     if runs || never_ask || (attended && !always_asks && decided_allow && !external_taint) {
         return ManagementGate::Allow;
     }
-    let tainted_card = external_taint && !always_asks;
-    let lasting_scope = if always_asks || !attended || tainted_card {
+    // A boundary card offers no lasting rule. A Computer update is a boundary
+    // no rule covers, yet its card in the owner's watched, clean private Chat
+    // still offers the one standing answer it exists to collect: the owner's
+    // "update this Computer automatically", which sets a policy instead of a
+    // rule. A shared container answers once.
+    let lasting_policy = space_management_lasting_policy(management) && private_chat;
+    let lasting_scope = if !attended || external_taint || (always_asks && !lasting_policy) {
         None
     } else {
         space_management_lasting_scope(management)
@@ -1324,6 +1341,10 @@ pub fn space_management_summary(
                 if max_uses == 1 { "" } else { "s" }
             )
         }
+        Management::UpdateComputer(arguments) => format!(
+            "Update Neha on Computer {:?} to this Space's version",
+            crate::run::naming::visible_computer_name(state, acting, arguments.computer)
+        ),
         _ => format!("Manage Space with {}", call.name()),
     };
     clip_summary(&sanitize_text(&text))

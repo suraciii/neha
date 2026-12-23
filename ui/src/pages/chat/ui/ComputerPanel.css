@@ -307,8 +307,9 @@
      It sits below the row head, never inside the row's screen button. */
   .computer__update {
     display: flex;
-    justify-content: flex-start;
-    margin-top: calc(-1 * var(--gap-cluster));
+    flex-direction: column;
+    gap: var(--gap-item);
+    min-width: 0;
   }
 
   .computer__status-dot {

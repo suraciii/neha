@@ -16,6 +16,7 @@ import type {
   ComputerSshCreate,
   ComputerSshProbe,
   ComputerSshUpdate,
+  ComputerUpdatePolicy,
   CreatedSpaceInvitation,
   DepartureImpact,
   InFlightMode,
@@ -1299,6 +1300,44 @@ export function createSettings(deps: SettingsDeps) {
     );
   }
 
+  // A Local Computer's update policy is its owner's alone: whether the Space
+  // asks before updating it or updates it when idle. The Space refuses anyone
+  // else, and a record written before the choice existed reads as ask.
+  async function setComputerUpdatePolicy(
+    computer: Computer,
+    policy: ComputerUpdatePolicy,
+  ): Promise<boolean> {
+    return await writeComputerChange(() =>
+      commands.command("computer_set_update_policy", { computer: computer.id, policy }),
+    );
+  }
+
+  // Starts one of the caller's Local Computers updating to the Space's version.
+  // The command answers once the update is on its way, not when it finishes;
+  // the returned view says the Computer is updating and the page follows it. A
+  // refusal is the dialog's banner, so the page keeps its controls.
+  async function applyComputerUpdate(computer: string): Promise<Computer | null> {
+    const fail = beginWrite();
+    try {
+      const updated = await commands.command("computer_apply_update", { computer });
+      deps.onComputerUpdated?.(updated);
+      patch({ managing: false });
+      return updated;
+    } catch (reason) {
+      fail(reason);
+      return null;
+    }
+  }
+
+  // Reads one Computer for a page following its update, so each stage reaches
+  // the shared list without waiting for the next record event.
+  async function readComputer(computer: string): Promise<Computer | null> {
+    const computers = await commands.command("computer_list");
+    const found = computers.find((known) => known.id === computer) ?? null;
+    if (found !== null) deps.onComputerUpdated?.(found);
+    return found;
+  }
+
   // Requests the native permission guide or settings pane on the owner's
   // online Local Computer. The Computer's readable answer travels back to the
   // permission section; a refusal throws so the section can show its reason.
@@ -1785,6 +1824,9 @@ export function createSettings(deps: SettingsDeps) {
     shareComputer,
     resetComputer,
     setComputerExecutionPolicy,
+    setComputerUpdatePolicy,
+    applyComputerUpdate,
+    readComputer,
     setComputerWorkspace,
     getComputerMcpConfig,
     setComputerMcpConfig,

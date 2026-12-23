@@ -40,9 +40,8 @@ fn is_package_manager_path(exe: &Path) -> bool {
 /// Returns whether the daemon may write into the directory holding its
 /// executable.
 ///
-/// This reads the directory's permission bits; tests inject the answer so a
-/// read-only directory is covered without changing the test runner's own
-/// filesystem.
+/// This performs the same create/delete operation an update needs. Permission
+/// bits alone miss ACLs, read-only mounts, and the effective user's rights.
 fn directory_writable(directory: &Path) -> bool {
     let Ok(metadata) = std::fs::metadata(directory) else {
         return false;
@@ -50,15 +49,21 @@ fn directory_writable(directory: &Path) -> bool {
     if !metadata.is_dir() {
         return false;
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        metadata.permissions().mode() & 0o222 != 0
+    let probe = directory.join(format!(
+        ".neha-update-probe-{}-{}",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    let result = options.open(&probe).and_then(|file| {
+        drop(file);
+        std::fs::remove_file(&probe)
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_file(&probe);
     }
-    #[cfg(not(unix))]
-    {
-        !metadata.permissions().readonly()
-    }
+    result.is_ok()
 }
 
 /// Returns how this daemon can be updated, given all inputs explicitly.
@@ -216,13 +221,25 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn an_unwritable_directory_is_not_writable() {
+    fn writability_probe_matches_real_file_creation_and_leaves_nothing() {
         use std::os::unix::fs::PermissionsExt as _;
 
         let directory = tempfile::tempdir().unwrap();
         assert!(super::directory_writable(directory.path()));
         std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
-        assert!(!super::directory_writable(directory.path()));
+        let probe = directory
+            .path()
+            .join(format!("probe-{}", rand::random::<u64>()));
+        let direct = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)
+            .is_ok();
+        if direct {
+            std::fs::remove_file(&probe).unwrap();
+        }
+        assert_eq!(super::directory_writable(directory.path()), direct);
         std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
     }
 }

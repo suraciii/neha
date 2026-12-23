@@ -5,7 +5,12 @@
 import { createSignal, For, Show } from "solid-js";
 import type { Computer } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { missingCapabilityExplanation } from "@/shared/lib/computers";
+import {
+  canEditComputerUpdatePolicy,
+  createComputerUpdateFollow,
+  followedComputerUpdateView,
+  missingCapabilityExplanation,
+} from "@/shared/lib/computers";
 import { computeDrainingReason, formatHourlyRate } from "@/shared/lib/usage";
 import ActionMenu from "@/shared/ui/ActionMenu";
 import Badge from "@/shared/ui/Badge";
@@ -15,6 +20,7 @@ import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import SubpageFormFoot from "@/shared/ui/SubpageFormFoot";
+import { ComputerUpdateControls, ComputerUpdatePolicyControl } from "@/widgets/computer-update";
 import ComputerBotsSection from "./ComputerBotsSection";
 import ComputerInfoSection from "./ComputerInfoSection";
 import ComputerPermissionSection from "./ComputerPermissionSection";
@@ -113,6 +119,29 @@ export default function ComputerDetailView(props: {
       setScreenGeometryDraft,
     },
   };
+
+  // The page is keyed by Computer id, so one follow serves this machine and
+  // ends with the page. Every read lands in the shared list, so each block of
+  // the page follows the update with it; a refusal to start one is the
+  // dialog's banner, which the model owns, so the controls add nothing.
+  const updateFollow = createComputerUpdateFollow({
+    apply: (computer) => sectionProps.onApplyComputerUpdate(computer),
+    read: (computer) => sectionProps.onReadComputer(computer),
+    setPolicy: async (computer, policy) => {
+      const target = sectionProps.computers.find((known) => known.id === computer);
+      if (target === undefined) return null;
+      sectionProps.onNote(null);
+      if (!(await sectionProps.onSetComputerUpdatePolicy(target, policy))) return null;
+      sectionProps.onNote("settings.computers.updatePolicy.saved");
+      return sectionProps.computers.find((known) => known.id === computer) ?? target;
+    },
+  });
+  const shownComputer = () =>
+    followedComputerUpdateView(
+      computer(),
+      updateFollow.liveOf(computer().id),
+      updateFollow.result(),
+    );
 
   const {
     computeSupported,
@@ -493,7 +522,7 @@ export default function ComputerDetailView(props: {
   const canOpenWorkspace = (target: Computer) =>
     isThisComputer(target) && typeof bridge()?.openLocalWorkspace === "function";
 
-  const updateStatus = () => computer().update_status;
+  const updateStatus = () => shownComputer().update_status;
   const updateBlocked = () =>
     updateStatus() === "update_required" || updateStatus() === "space_outdated";
   // Another paired Local Computer may run the desktop app or the CLI on any
@@ -509,7 +538,7 @@ export default function ComputerDetailView(props: {
     !isThisComputer(computer()) &&
     !localSpaceOwn(computer()) &&
     !updateBlocked();
-  const missingCapabilities = () => computer().missing_capabilities ?? [];
+  const missingCapabilities = () => shownComputer().missing_capabilities ?? [];
   // Why an update state stops this Computer, in the reader's language.
   const updateReason = (): string | null => {
     const status = updateStatus();
@@ -533,7 +562,7 @@ export default function ComputerDetailView(props: {
     } else if (status === "updating") {
       parts.push(t("computer.update.guidance.updating"));
     }
-    const capability = computer().update_capability;
+    const capability = shownComputer().update_capability;
     if (capability?.kind === "desktop_app") {
       parts.push(
         t(
@@ -542,42 +571,77 @@ export default function ComputerDetailView(props: {
             : "computer.update.section.desktopElsewhere",
         ),
       );
-    } else if (capability?.kind === "manual_only") {
-      parts.push(t("computer.update.section.manualGuidance"));
     }
     return parts.length > 0 ? parts.join(" ") : null;
   };
+  // The owner's update policy is a setting of the machine, so it stays on the
+  // page before any update waits; the update itself shows while one does.
+  const policyEditable = () =>
+    canEditComputerUpdatePolicy(shownComputer(), sectionProps.account.id);
+  // The Space clears a Desktop update's in-flight state after its reporting
+  // budget, but keeps the last Installing progress. The normal Computer state
+  // is authoritative again; this is a Desktop handoff, not a completed install.
+  const desktopHandedOff = () =>
+    shownComputer().update_capability?.kind === "desktop_app" &&
+    shownComputer().update_progress?.stage === "installing" &&
+    shownComputer().update_status !== "updating";
   function renderUpdateSection() {
     return (
-      <Show when={updateReason()}>
-        {(reason) => (
-          <section class="computer-policy computer-update" aria-labelledby="computer-update-title">
-            <h3 class="computer-bots__title" id="computer-update-title">
-              {t("computer.update.section.title")}
-            </h3>
-            <Show
-              when={updateBlocked() || updateStatus() === "updating"}
-              fallback={<p class="computer-policy__hint">{reason()}</p>}
-            >
-              <Banner tone={updateStatus() === "updating" ? "info" : "warning"}>{reason()}</Banner>
-            </Show>
-            <Show when={missingCapabilities().length > 0}>
-              <p class="computer-policy__hint">
-                {t("computer.update.section.availableMissingIntro")}
-              </p>
-              <ul class="computer-update__missing">
-                <For each={missingCapabilities()}>
-                  {(feature) => (
-                    <li data-missing-feature={feature}>{missingCapabilityExplanation(feature)}</li>
-                  )}
-                </For>
-              </ul>
-            </Show>
-            <Show when={updateGuidance()}>
-              {(guidance) => <p class="computer-policy__hint">{guidance()}</p>}
-            </Show>
-          </section>
-        )}
+      <Show when={updateReason() !== null || policyEditable() || desktopHandedOff()}>
+        <section class="computer-policy computer-update" aria-labelledby="computer-update-title">
+          <h3 class="computer-bots__title" id="computer-update-title">
+            {t("computer.update.section.title")}
+          </h3>
+          <Show when={updateReason()}>
+            {(reason) => (
+              <>
+                <Show
+                  when={updateBlocked() || updateStatus() === "updating"}
+                  fallback={<p class="computer-policy__hint">{reason()}</p>}
+                >
+                  <Banner tone={updateStatus() === "updating" ? "info" : "warning"}>
+                    {reason()}
+                  </Banner>
+                </Show>
+                <Show when={missingCapabilities().length > 0}>
+                  <p class="computer-policy__hint">
+                    {t("computer.update.section.availableMissingIntro")}
+                  </p>
+                  <ul class="computer-update__missing">
+                    <For each={missingCapabilities()}>
+                      {(feature) => (
+                        <li data-missing-feature={feature}>
+                          {missingCapabilityExplanation(feature)}
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                </Show>
+                <Show when={updateGuidance()}>
+                  {(guidance) => <p class="computer-policy__hint">{guidance()}</p>}
+                </Show>
+              </>
+            )}
+          </Show>
+          <Show when={desktopHandedOff()}>
+            <Banner tone="info">{t("computer.update.outcome.handedOff")}</Banner>
+          </Show>
+          {/* The owner's one-click update sits beside the explanation, and
+              keeps its result on screen once the machine is current again. */}
+          <Show when={!desktopHandedOff()}>
+            <ComputerUpdateControls
+              computer={shownComputer}
+              accountId={sectionProps.account.id}
+              follow={updateFollow}
+            />
+          </Show>
+          <ComputerUpdatePolicyControl
+            computer={shownComputer}
+            accountId={sectionProps.account.id}
+            follow={updateFollow}
+            disabled={sectionProps.busy}
+          />
+        </section>
       </Show>
     );
   }

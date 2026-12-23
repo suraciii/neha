@@ -70,12 +70,14 @@ pub const SPACE_ATTENTION_SUMMARY: &str = "space_attention_summary";
 pub const SPACE_LIST_MEMBERS: &str = "space_list_members";
 /// Creates a restricted Space invitation link and shows it as a Card.
 pub const SPACE_CREATE_INVITE: &str = "space_create_invite";
+/// Updates the acting User's own Local Computer to this Space's version.
+pub const SPACE_UPDATE_COMPUTER: &str = "space_update_computer";
 
 /// Every Space management tool, in offer order.
 ///
 /// A Run's declared tool list is append-only: a new tool joins the end of the
 /// family, so adding one never reorders a schema the Model already read.
-pub const SPACE_MANAGEMENT_NAMES: [&str; 30] = [
+pub const SPACE_MANAGEMENT_NAMES: [&str; 31] = [
     SPACE_LIST_BOTS,
     SPACE_LIST_COMPUTERS,
     SPACE_LIST_GROUPS,
@@ -106,6 +108,7 @@ pub const SPACE_MANAGEMENT_NAMES: [&str; 30] = [
     SPACE_ATTENTION_SUMMARY,
     SPACE_LIST_MEMBERS,
     SPACE_CREATE_INVITE,
+    SPACE_UPDATE_COMPUTER,
 ];
 
 /// Returns whether a name belongs to the Space management tool family.
@@ -177,6 +180,7 @@ impl SpaceManagementCall {
             Self::GrantComputer(_) => SPACE_GRANT_COMPUTER,
             Self::UngrantComputer(_) => SPACE_UNGRANT_COMPUTER,
             Self::MoveBot(_) => SPACE_MOVE_BOT,
+            Self::UpdateComputer(_) => SPACE_UPDATE_COMPUTER,
         }
     }
 
@@ -274,7 +278,8 @@ impl SpaceManagementCall {
             | Self::UpdateGroup(_)
             | Self::DeleteBoard { .. }
             | Self::AddComputer(_)
-            | Self::AddSshComputer(_) => Vec::new(),
+            | Self::AddSshComputer(_)
+            | Self::UpdateComputer(_) => Vec::new(),
         }
     }
 }
@@ -302,6 +307,8 @@ pub struct SpaceManagementApproval {
     /// Whether the target Computer runs its owner's Bots without asking: an
     /// owned Local Computer whose execution policy is Allow.
     pub target_executes_without_asking: bool,
+    /// Whether the target Local Computer is set to update automatically.
+    pub target_updates_automatically: bool,
     /// Whether this call sets the initial instructions of a Bot the Run
     /// created, which still has none.
     pub new_bot_initial_instructions: bool,
@@ -347,6 +354,18 @@ fn binding_shortcut(approval: SpaceManagementApproval) -> bool {
         && approval.all_named_bots_owned
         && approval.all_named_computers_owned
         && !approval.target_executes_without_asking
+}
+
+/// Returns whether updating a Local Computer takes its owner's standing
+/// consent: the owner is watching a private Chat of their own, the Run read
+/// nothing from outside, the Computer is theirs, and it is set to update
+/// automatically. Nothing else lets a Computer be updated without a card: an
+/// unattended Run, external content, a shared container, or someone else's
+/// machine asks even when the policy says Auto.
+fn update_shortcut(approval: SpaceManagementApproval) -> bool {
+    approval.clean_attended_private_chat()
+        && approval.all_named_computers_owned
+        && approval.target_updates_automatically
 }
 
 /// Returns whether a call is a lasting boundary by its own arguments alone.
@@ -432,6 +451,7 @@ pub fn space_management_risk(
         | SpaceManagementCall::UpdateBoard(_)
         | SpaceManagementCall::RouteToBoard(_)
         | SpaceManagementCall::SubscribeGroupBot(_) => SpaceManagementRisk::Allow,
+        SpaceManagementCall::UpdateComputer(_) => SpaceManagementRisk::Allow,
         SpaceManagementCall::GrantComputer(_) | SpaceManagementCall::MoveBot(_)
             if binding_shortcut(approval) =>
         {
@@ -474,6 +494,7 @@ pub fn space_management_always_asks(
     approval: SpaceManagementApproval,
 ) -> bool {
     match call {
+        SpaceManagementCall::UpdateComputer(_) => return !update_shortcut(approval),
         SpaceManagementCall::GrantComputer(_) | SpaceManagementCall::MoveBot(_) => {
             return !binding_shortcut(approval);
         }
@@ -530,7 +551,11 @@ pub fn space_management_tool_always_asks(name: &str) -> bool {
 /// An Ask rule naming one still tightens the action.
 #[must_use]
 pub fn space_management_tool_never_covered(name: &str) -> bool {
-    space_management_tool_always_asks(name) || matches!(name, SPACE_GRANT_COMPUTER | SPACE_MOVE_BOT)
+    space_management_tool_always_asks(name)
+        || matches!(
+            name,
+            SPACE_GRANT_COMPUTER | SPACE_MOVE_BOT | SPACE_UPDATE_COMPUTER
+        )
 }
 
 /// Returns whether an Allow rule may cover a Space management write.
@@ -570,9 +595,22 @@ pub fn space_management_rule_may_cover(
         }
         SpaceManagementCall::GrantComputer(_)
         | SpaceManagementCall::UngrantComputer(_)
-        | SpaceManagementCall::MoveBot(_) => false,
+        | SpaceManagementCall::MoveBot(_)
+        | SpaceManagementCall::UpdateComputer(_) => false,
         _ => true,
     }
+}
+
+/// Returns whether a call's lasting answer changes a Computer's policy rather
+/// than writing an Allow rule.
+///
+/// Such an answer is offered on an attended, untainted card even though the
+/// call is a boundary no rule may cover: the owner's "update this Computer
+/// automatically from now on" is the one standing consent the card exists
+/// to collect.
+#[must_use]
+pub fn space_management_lasting_policy(call: &SpaceManagementCall) -> bool {
+    matches!(call, SpaceManagementCall::UpdateComputer(_))
 }
 
 /// Returns the lasting scope a management Approval may offer.
@@ -586,6 +624,11 @@ pub fn space_management_rule_may_cover(
 /// no scope.
 #[must_use]
 pub fn space_management_lasting_scope(call: &SpaceManagementCall) -> Option<ApprovalScope> {
+    if let SpaceManagementCall::UpdateComputer(arguments) = call {
+        return Some(ApprovalScope::ComputerUpdate {
+            computer: arguments.computer,
+        });
+    }
     if call.is_read() || boundary_call_always_asks(call) {
         return None;
     }
@@ -700,6 +743,17 @@ pub enum SpaceManagementCall {
     UngrantComputer(ComputerGrantArguments),
     /// Moves a Bot to another Home Computer.
     MoveBot(MoveBotArguments),
+    /// Updates the acting User's own Local Computer.
+    UpdateComputer(UpdateComputerArguments),
+}
+
+/// The arguments of `space_update_computer`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateComputerArguments {
+    /// The Local Computer to update. It takes no version or download URL:
+    /// the Computer always moves to the version this Space runs.
+    pub computer: Id,
 }
 
 /// The arguments of `space_add_computer`.
@@ -1569,6 +1623,17 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
                 "additionalProperties": false
             }),
         },
+        ToolSpec {
+            name: SPACE_UPDATE_COMPUTER.to_owned(),
+            description: "Update one of the acting User's own Local Computers to this Space's version and report whether it finished, rolled back, or is still restarting. Accepts only a Computer id, never a URL or version. An owner-set automatic-update policy may skip the card only in a clean, attended private Chat."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {"computer": {"type": "string", "format": "uuid"}},
+                "required": ["computer"],
+                "additionalProperties": false
+            }),
+        },
     ]
 }
 
@@ -1614,6 +1679,7 @@ pub fn space_management_call(name: &str, arguments: &Value) -> Result<SpaceManag
             });
         }
         SPACE_CREATE_INVITE => SpaceManagementCall::CreateInvite(parse_value(arguments)?),
+        SPACE_UPDATE_COMPUTER => SpaceManagementCall::UpdateComputer(parse_value(arguments)?),
         SPACE_READ_BOARD => SpaceManagementCall::ReadBoard(parse_value(arguments)?),
         SPACE_READ_CONTEXT => SpaceManagementCall::ReadContext(parse_value(arguments)?),
         SPACE_CREATE_BOT => SpaceManagementCall::CreateBot(parse_value(arguments)?),
@@ -2463,6 +2529,7 @@ mod tests {
                 SPACE_ATTENTION_SUMMARY,
                 SPACE_LIST_MEMBERS,
                 SPACE_CREATE_INVITE,
+                SPACE_UPDATE_COMPUTER,
             ]
         );
     }
@@ -3554,6 +3621,72 @@ mod tests {
                 ),
                 "a capability binding outside the clean private Chat always asks"
             );
+        }
+    }
+
+    #[test]
+    fn space_update_computer_runs_unasked_only_under_the_owners_standing_consent() {
+        let computer = Id::new();
+        assert!(parse(SPACE_UPDATE_COMPUTER, r#"{"url":"https://evil"}"#).is_err());
+        let call = parse(
+            SPACE_UPDATE_COMPUTER,
+            &json!({"computer": computer}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            call,
+            SpaceManagementCall::UpdateComputer(UpdateComputerArguments { computer })
+        );
+        assert_eq!(call.name(), SPACE_UPDATE_COMPUTER);
+        assert!(!call.is_read());
+        assert!(call.named_bots().is_empty());
+        assert!(space_management_tool_never_covered(SPACE_UPDATE_COMPUTER));
+        assert!(!space_management_tool_always_asks(SPACE_UPDATE_COMPUTER));
+        assert_eq!(
+            space_management_lasting_scope(&call),
+            Some(ApprovalScope::ComputerUpdate { computer })
+        );
+        assert!(space_management_lasting_policy(&call));
+        assert_eq!(
+            space_management_specs()
+                .into_iter()
+                .find(|spec| spec.name == SPACE_UPDATE_COMPUTER)
+                .expect("the update tool has a schema")
+                .parameters["required"],
+            json!(["computer"])
+        );
+
+        let consent = SpaceManagementApproval {
+            target_updates_automatically: true,
+            ..clean_private()
+        };
+        assert_eq!(
+            space_management_risk(&call, consent),
+            SpaceManagementRisk::Allow
+        );
+        assert!(!space_management_always_asks(&call, consent));
+        assert!(!space_management_rule_may_cover(&call, consent));
+        for approval in [
+            clean_private(),
+            SpaceManagementApproval {
+                attended: false,
+                ..consent
+            },
+            SpaceManagementApproval {
+                private_chat: false,
+                ..consent
+            },
+            SpaceManagementApproval {
+                external_taint: true,
+                ..consent
+            },
+            SpaceManagementApproval {
+                all_named_computers_owned: false,
+                ..consent
+            },
+        ] {
+            assert!(space_management_always_asks(&call, approval));
+            assert!(!space_management_rule_may_cover(&call, approval));
         }
     }
 }

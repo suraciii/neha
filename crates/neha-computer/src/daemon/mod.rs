@@ -30,11 +30,16 @@ pub mod channel;
 mod config;
 pub mod diag;
 pub mod egress;
+mod lock;
 mod process;
 pub mod screen;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod update;
+pub mod update_engine;
+mod update_pending;
+mod update_task;
+pub mod work;
 
 pub use channel::{
     connect_websocket, http_status, refused_by_proxy, refused_credential, unconfirmed_trees,
@@ -46,8 +51,16 @@ pub use config::{
     normalized_worker_url, resolve_localhost_subdomain, same_origin, space_key_for, space_key_of,
     standard_config_directory, usable_workspace,
 };
+pub use lock::{DaemonLock, any_daemon_is_serving, daemon_is_serving};
 pub use screen::{MachineControl, MachineControls};
 pub use update::{detect_update_capability, detect_update_capability_for};
+pub use update_engine::{
+    CheckReport, IDLE_TIMEOUT, Limits, MAX_ARTIFACT_BYTES, PRERUN_TIMEOUT, Progress, ProgressSink,
+    SpaceSource, TRUST_SPACE_BUILDS_ENV, TrustPolicy, UPDATE_PUBKEY_ENV, UpdateEngine, UpdateError,
+    UpdateRequest, is_same_origin_relative,
+};
+pub use update_pending::HANDSHAKE_WINDOW;
+pub use work::WorkTracker;
 
 /// What a Local Computer daemon needs from the machine's pairing table.
 ///
@@ -290,6 +303,26 @@ pub fn machine_controls(lock_path: PathBuf) -> MachineControls {
     Arc::new(Mutex::new(MachineControl::with_lock_file(lock_path)))
 }
 
+/// Reads the pending self-update record for one Space's daemon.
+///
+/// A Computer home that cannot be named leaves nothing to settle: the daemon
+/// still serves, and an update that is asked for names the reason.
+fn update_handshake(config: &Config) -> Result<channel::UpdateHandshake> {
+    let Some(computer_home) = config_directory().ok() else {
+        tracing::warn!(
+            target: "neha::computer",
+            event = "computer.update.skipped",
+            "the Computer home is not usable; a pending update cannot be confirmed or rolled back"
+        );
+        return Ok(channel::UpdateHandshake::none());
+    };
+    channel::UpdateHandshake::load(
+        computer_home,
+        &config.space_key,
+        &std::env::current_exe().context("cannot locate the running executable")?,
+    )
+}
+
 /// Runs this container as one Hosted Computer's worker.
 ///
 /// The container is the sandbox. The worker takes its identity, token, Space
@@ -350,9 +383,35 @@ pub async fn serve_space(
     worker: bool,
     hidden: Vec<PathBuf>,
     denied: Vec<PathBuf>,
+    stopped: tokio::sync::watch::Receiver<bool>,
+    machine: Option<MachineControls>,
+    workspace_store: Option<WorkspaceStore>,
+) -> Result<()> {
+    serve_space_with_work(
+        config,
+        worker,
+        hidden,
+        denied,
+        stopped,
+        machine,
+        workspace_store,
+        Arc::new(work::WorkTracker::default()),
+    )
+    .await
+}
+
+/// Serves one Space with the work tracker shared by every channel in this
+/// daemon process. Executable replacement interrupts all of them.
+#[allow(clippy::too_many_arguments)]
+pub async fn serve_space_with_work(
+    config: Config,
+    worker: bool,
+    hidden: Vec<PathBuf>,
+    denied: Vec<PathBuf>,
     mut stopped: tokio::sync::watch::Receiver<bool>,
     machine: Option<MachineControls>,
     workspace_store: Option<WorkspaceStore>,
+    work: Arc<work::WorkTracker>,
 ) -> Result<()> {
     // Refuse a saved Space URL this build cannot serve before opening
     // anything: a Local Computer keeps the origin it paired with (loopback or
@@ -374,6 +433,29 @@ pub async fn serve_space(
         "{}-{boot_id}",
         config.computer
     )));
+    // A self-update this executable owes a report for is settled by the first
+    // greeting the Space acknowledges; a new executable that is not
+    // acknowledged inside its window is replaced by the previous one.
+    let handshake: Arc<channel::UpdateHandshake> = if worker {
+        Arc::new(channel::UpdateHandshake::none())
+    } else {
+        Arc::new(update_handshake(&config)?)
+    };
+    if let Some(deadline) = handshake.deadline() {
+        tokio::spawn({
+            let handshake = Arc::clone(&handshake);
+            let mut stopped = stopped.clone();
+            async move {
+                tokio::select! {
+                    () = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
+                        handshake.expire(&std::env::current_exe().unwrap_or_else(|_| PathBuf::from("neha")));
+                    }
+                    // A daemon that is stopping on request rolls nothing back.
+                    _ = stopped.changed() => {}
+                }
+            }
+        });
+    }
     let mut retry = reconnect_min();
     let mut consecutive_failures = 0_u32;
     let mut proxy_refusals = 0_u32;
@@ -404,6 +486,8 @@ pub async fn serve_space(
             Arc::clone(&active_workspace),
             Arc::clone(&workspace_history),
             workspace_store.clone(),
+            &handshake,
+            work.clone(),
         ));
         let (served, stop_asked) = tokio::select! {
             () = stop_requested(&mut stopped) => {
@@ -818,6 +902,7 @@ mod tests {
             computer: "01890a5d-ac96-774b-bcce-b302099a8057".to_owned(),
             token: "machine-token".to_owned(),
             workspace,
+            trust_space_builds: false,
             direct: None,
             bridge: None,
         }
@@ -1305,5 +1390,313 @@ mod tests {
             .expect("the daemon task ends");
         assert_normal_stop(outcome);
         mock.abort();
+    }
+
+    /// An `ApplyUpdate` frame with every optional field absent.
+    fn apply_update(request_id: &str, manifest_path: &str) -> HostFrame {
+        HostFrame::ApplyUpdate {
+            request_id: request_id.to_owned(),
+            target_version: "2027.1.1".to_owned(),
+            target_build_id: None,
+            manifest_path: manifest_path.to_owned(),
+            expected_sha256: None,
+            desktop_feed_ticket: None,
+        }
+    }
+
+    /// Reads frames until the update `request_id` reaches a terminal stage,
+    /// remembering whether a heartbeat was answered along the way.
+    async fn update_outcome(
+        socket: &mut TestStream,
+        request_id: &str,
+    ) -> (crate::UpdateStage, String, bool) {
+        let mut pong = false;
+        loop {
+            let text = next_text(socket).await;
+            match serde_json::from_str::<DeviceFrame>(&text).expect("a device frame") {
+                DeviceFrame::UpdateProgress {
+                    request_id: id,
+                    stage,
+                    message,
+                    ..
+                } if id == request_id => {
+                    if stage.is_terminal() {
+                        let message = message.unwrap_or_default();
+                        assert!(
+                            !message.contains("machine-token"),
+                            "a report never carries the token: {message}"
+                        );
+                        return (stage, message, pong);
+                    }
+                }
+                DeviceFrame::Pong => pong = true,
+                DeviceFrame::ProcessSync { .. } | DeviceFrame::Permissions { .. } => {}
+                other => panic!("unexpected frame while the update runs: {other:?}"),
+            }
+        }
+    }
+
+    /// A full channel serves an update beside its action queue: the request
+    /// is acknowledged with `Queued`, refused honestly by a development
+    /// build, and heartbeats keep flowing the whole time.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_full_channel_serves_an_update_beside_its_heartbeats() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let config = space_config(address, directory.path().to_path_buf());
+        let (stop, stopped) = watch::channel(false);
+        let (done_tx, done_rx) = oneshot::channel();
+        let mock = tokio::spawn(async move {
+            let mut socket = upgrade(&listener).await;
+            greet(&mut socket).await;
+            let _sync = next_text(&mut socket).await;
+            send_host(&mut socket, &HostFrame::Ping).await;
+            send_host(
+                &mut socket,
+                &apply_update("update-1", "/api/computer/update/manifest"),
+            )
+            .await;
+            let (stage, message, pong) = update_outcome(&mut socket, "update-1").await;
+            assert!(pong, "the heartbeat was answered while the update ran");
+            assert_eq!(stage, crate::UpdateStage::Failed);
+            assert!(
+                message.contains("cannot update itself"),
+                "a development build says why: {message}"
+            );
+            // A request whose manifest path leaves the origin is refused
+            // before anything is requested, and the channel keeps serving.
+            send_host(
+                &mut socket,
+                &apply_update("update-2", "https://evil.example/manifest.json"),
+            )
+            .await;
+            let (stage, message, _) = update_outcome(&mut socket, "update-2").await;
+            assert_eq!(stage, crate::UpdateStage::Failed);
+            assert!(message.contains("same-origin"), "{message}");
+            let _ = done_tx.send(());
+            let _socket = socket;
+            std::future::pending::<()>().await;
+        });
+        let daemon = tokio::spawn(async move {
+            super::serve_space(config, false, Vec::new(), Vec::new(), stopped, None, None).await
+        });
+
+        tokio::time::timeout(Duration::from_secs(10), done_rx)
+            .await
+            .expect("the full channel answers an update request")
+            .expect("the mock Space keeps serving");
+        stop.send_replace(true);
+        let outcome = tokio::time::timeout(Duration::from_secs(5), daemon)
+            .await
+            .expect("the daemon stops")
+            .expect("the daemon task ends");
+        assert_normal_stop(outcome);
+        mock.abort();
+    }
+
+    /// The `update_only` maintenance channel answers an update request and
+    /// its heartbeats at the same time, then reconnects when it ends.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_maintenance_channel_serves_an_update_and_keeps_its_heartbeat() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let config = space_config(address, directory.path().to_path_buf());
+        let (stop, stopped) = watch::channel(false);
+        let (connected_tx, connected_rx) = oneshot::channel();
+        let mock = tokio::spawn(async move {
+            let mut first = upgrade(&listener).await;
+            let _hello = next_text(&mut first).await;
+            send_host(&mut first, &update_only_welcome()).await;
+            send_host(&mut first, &HostFrame::Ping).await;
+            send_host(
+                &mut first,
+                &apply_update("update-1", "https://evil.example/manifest.json"),
+            )
+            .await;
+            let (stage, message, pong) = update_outcome(&mut first, "update-1").await;
+            assert!(
+                pong,
+                "the maintenance channel answered its heartbeat beside the update"
+            );
+            assert_eq!(stage, crate::UpdateStage::Failed);
+            assert!(message.contains("same-origin"), "{message}");
+            // Ending the maintenance channel is retried at the wide pace.
+            drop(first);
+            let _second = accept_and_serve(&listener).await;
+            let _ = connected_tx.send(());
+            std::future::pending::<()>().await;
+        });
+        let daemon = tokio::spawn(async move {
+            super::serve_space(config, false, Vec::new(), Vec::new(), stopped, None, None).await
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), connected_rx)
+            .await
+            .expect("the daemon reconnects after the maintenance channel closes")
+            .expect("the mock Space keeps serving");
+        stop.send_replace(true);
+        let outcome = tokio::time::timeout(Duration::from_secs(5), daemon)
+            .await
+            .expect("the daemon stops")
+            .expect("the daemon task ends");
+        assert_normal_stop(outcome);
+        mock.abort();
+    }
+
+    /// A staged update is settled on the connection that first acknowledges
+    /// the greeting of the executable that starts next: the new one reports
+    /// `Succeeded`, the restored previous one `RolledBack`, and both clear
+    /// the record and the backup afterwards.
+    #[cfg(unix)]
+    async fn handshake_settles_with(rolled_back: bool, expected: crate::UpdateStage) {
+        let mut env = crate::test_env::EnvGuard::lock_async().await;
+        let home = tempfile::tempdir().unwrap();
+        env.set("NEHA_COMPUTER_HOME", &home.path().to_string_lossy());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let config = space_config(address, directory.path().to_path_buf());
+        let space_key = config.space_key.clone();
+        let backup = home.path().join("neha.prev");
+        std::fs::write(&backup, b"previous executable").unwrap();
+        super::update_pending::PendingUpdate {
+            request_id: "update-7".to_owned(),
+            space_key: space_key.clone(),
+            from_version: "2026.12.1".to_owned(),
+            to_version: "2027.1.1".to_owned(),
+            target_build_id: None,
+            backup_path: backup.clone(),
+            started_at: None,
+            rolled_back,
+            from_sha256: None,
+            to_sha256: None,
+        }
+        .write(home.path())
+        .unwrap();
+        let (stop, stopped) = watch::channel(false);
+        let (done_tx, done_rx) = oneshot::channel();
+        let mock = tokio::spawn(async move {
+            let mut socket = upgrade(&listener).await;
+            let _hello = next_text(&mut socket).await;
+            send_host(&mut socket, &legacy_welcome()).await;
+            // The report is the first frame after the acknowledgement, before
+            // the session announcement.
+            let text = next_text(&mut socket).await;
+            match serde_json::from_str::<DeviceFrame>(&text).expect("a device frame") {
+                DeviceFrame::UpdateProgress {
+                    request_id,
+                    stage,
+                    message,
+                    ..
+                } => {
+                    assert_eq!(request_id, "update-7");
+                    assert_eq!(stage, expected);
+                    assert!(message.is_none());
+                }
+                other => panic!("the update report comes first, got {other:?}"),
+            }
+            let _ = done_tx.send(());
+            // Keep the channel alive while the test stops the daemon: the
+            // crate's unit-test silent-read window is only one second, and a
+            // loaded machine must not turn that into a half-open failure.
+            let mut socket = socket;
+            loop {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                send_host(&mut socket, &HostFrame::Ping).await;
+                let _ = next_text(&mut socket).await;
+            }
+        });
+        let daemon = tokio::spawn(async move {
+            super::serve_space(config, false, Vec::new(), Vec::new(), stopped, None, None).await
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), done_rx)
+            .await
+            .expect("the daemon settles the pending update with its greeting")
+            .expect("the mock Space keeps serving");
+        stop.send_replace(true);
+        let outcome = tokio::time::timeout(Duration::from_secs(5), daemon)
+            .await
+            .expect("the daemon stops")
+            .expect("the daemon task ends");
+        assert_normal_stop(outcome);
+        mock.abort();
+        assert_eq!(
+            super::update_pending::PendingUpdate::read(home.path()).unwrap(),
+            None,
+            "the record is cleared once reported"
+        );
+        assert!(!backup.exists(), "the backup goes with the record");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_executable_reports_success_after_its_greeting() {
+        handshake_settles_with(false, crate::UpdateStage::Succeeded).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_restored_executable_reports_the_rollback_after_its_greeting() {
+        handshake_settles_with(true, crate::UpdateStage::RolledBack).await;
+    }
+
+    /// A record another Space asked for is left alone by this Space's daemon,
+    /// and a window that already ran out is rolled back before serving; a
+    /// rollback that cannot restore the backup changes nothing on disk and
+    /// becomes the failure the next greeting reports instead of a loop.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_handshake_reads_the_record_for_its_own_space_only() {
+        let mut env = crate::test_env::EnvGuard::lock_async().await;
+        let home = tempfile::tempdir().unwrap();
+        env.set("NEHA_COMPUTER_HOME", &home.path().to_string_lossy());
+        let record = super::update_pending::PendingUpdate {
+            request_id: "update-8".to_owned(),
+            space_key: "http://127.0.0.1:7337".to_owned(),
+            from_version: "2026.12.1".to_owned(),
+            to_version: "2027.1.1".to_owned(),
+            target_build_id: None,
+            backup_path: home.path().join("missing.prev"),
+            started_at: Some(1_000),
+            rolled_back: false,
+            from_sha256: None,
+            to_sha256: None,
+        };
+        record.write(home.path()).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let other = super::channel::UpdateHandshake::load(
+            home.path().to_path_buf(),
+            "http://127.0.0.1:7338",
+            &exe,
+        )
+        .unwrap();
+        assert!(
+            other.deadline().is_none(),
+            "another Space's record is not this daemon's to settle"
+        );
+
+        // The window of this Space's record ran out long ago and the backup
+        // is gone: the daemon keeps running and reports the failure.
+        let own = super::channel::UpdateHandshake::load(
+            home.path().to_path_buf(),
+            "http://127.0.0.1:7337",
+            &exe,
+        )
+        .unwrap();
+        assert!(
+            own.deadline().is_none(),
+            "a failed rollback has no window left to wait for"
+        );
+        let stored = super::update_pending::PendingUpdate::read(home.path())
+            .unwrap()
+            .unwrap();
+        assert!(
+            !stored.rolled_back,
+            "a restore that failed is not a rollback: the record is unchanged"
+        );
+        assert_eq!(stored, record, "nothing on disk changed");
     }
 }

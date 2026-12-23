@@ -533,7 +533,7 @@ server: string, } } | { "screen": Record<symbol, never> } | { "local_computer": 
 /**
  * The Local Computer.
  */
-computer: string, } } | { "app_control": { computer: string, } } | { "grant": {
+computer: string, } } | { "app_control": { computer: string, } } | { "computer_update": { computer: string, } } | { "grant": {
 /**
  * The folder, as the Space recorded it.
  */
@@ -1270,6 +1270,17 @@ name: string, };
 export type ComputerSharing = "shared" | "exclusive";
 
 /**
+ * Whether the Space may update a Local Computer without asking its owner.
+ *
+ * The policy is the owner's standing choice for their own machine. `Ask`
+ * shows an approval card before every update; `Auto` lets the Space update
+ * the machine while it is idle. A record written before the choice existed
+ * carries none and reads as `Ask`, so an upgrade never widens what the Space
+ * may do to a machine.
+ */
+export type ComputerUpdatePolicy = "ask" | "auto";
+
+/**
  * The data of `neha.computer.updated`.
  */
 export type ComputerUpdated = {
@@ -1296,7 +1307,12 @@ workspace?: string | null,
  * The Hosted Computer's desktop resolution after the change; absent
  * leaves it unchanged.
  */
-screen_geometry?: ScreenGeometry | null, };
+screen_geometry?: ScreenGeometry | null,
+/**
+ * The Local Computer's update policy after the change; absent leaves it
+ * unchanged. Only a Local Computer may set one.
+ */
+update_policy?: ComputerUpdatePolicy | null, };
 
 /**
  * The data of `neha.credential.expired`.

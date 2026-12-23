@@ -433,12 +433,19 @@ async fn load_hot_runtime_entities(
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
 
+    let has_update_policy = computers_have_update_policy_column(exec).await?;
     let mut computers_q = exec.sql();
     computers_q
         .push(
             "SELECT computer_id, owner_id, kind, workspace, name, sharing, is_space, \
-             ssh_json, execution_policy, screen_geometry FROM computers",
+             ssh_json, execution_policy, screen_geometry",
         )
+        .push(if has_update_policy {
+            ", update_policy"
+        } else {
+            ""
+        })
+        .push(" FROM computers")
         .where_space_only()
         .push(" ORDER BY computer_id ASC");
     let computers = exec
@@ -457,6 +464,11 @@ async fn load_hot_runtime_entities(
                 ssh_json: row.get_opt_str("ssh_json")?,
                 execution_policy: row.get_opt_str("execution_policy")?,
                 screen_geometry: row.get_opt_str("screen_geometry")?,
+                update_policy: if has_update_policy {
+                    row.get_opt_str("update_policy")?
+                } else {
+                    None
+                },
             })
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
@@ -1292,6 +1304,30 @@ async fn bots_have_starter_prompts_column(exec: &mut DbExec<'_>) -> Result<bool,
         q.push(
             "SELECT EXISTS (SELECT 1 FROM pragma_table_info('bots') \
              WHERE name = 'starter_prompts_json')",
+        );
+    }
+    Ok(exec.fetch_bool(q).await?)
+}
+
+/// Whether `computers` carries the schema 66 `update_policy` column.
+///
+/// The offline migrator reads schema 64/65 sources with this build. A missing
+/// column means every Computer keeps the nullable `Ask` default until a new
+/// policy event is projected; it must not force a rebuild or refuse the source.
+async fn computers_have_update_policy_column(exec: &mut DbExec<'_>) -> Result<bool, StoreError> {
+    let mut q = exec.sql();
+    if exec.dialect().is_postgres() {
+        q.push(
+            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a \
+             JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = current_schema() AND c.relname = 'computers' \
+             AND a.attname = 'update_policy' AND NOT a.attisdropped)",
+        );
+    } else {
+        q.push(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('computers') \
+             WHERE name = 'update_policy')",
         );
     }
     Ok(exec.fetch_bool(q).await?)

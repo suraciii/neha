@@ -88,6 +88,9 @@ where
     if data.screen_geometry.is_some() && computer.kind != "hosted" {
         return Err("only a Hosted Computer has a screen resolution".to_owned());
     }
+    if data.update_policy.is_some() && !local {
+        return Err("only a Local Computer has an update policy".to_owned());
+    }
     if computer.space && data.sharing == ComputerSharing::Exclusive {
         return Err("the Space Computer stays shared".to_owned());
     }
@@ -129,13 +132,17 @@ where
         // tier, so setting the standard tier is not a change and moves no
         // generation.
         let current = computer.screen_geometry.unwrap_or_default();
-        match data.screen_geometry {
+        let geometry_changed = match data.screen_geometry {
             Some(geometry) if geometry != current => {
                 computer.screen_geometry = Some(geometry);
                 true
             }
             _ => false,
+        };
+        if let Some(policy) = data.update_policy {
+            computer.update_policy = Some(policy);
         }
+        geometry_changed
     };
     if geometry_changed {
         // The Bot desktops changed size under every Bot on this Computer, so

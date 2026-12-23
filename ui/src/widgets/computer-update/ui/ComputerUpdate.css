@@ -1,0 +1,62 @@
+/* A Local Computer's update where its owner reads the machine: the stage line
+   while it updates, the one-click action, a manual update's reason and
+   command, and the owner's standing update policy. It sits inside the section
+   that names the machine, so it draws no card of its own. */
+
+@layer pages {
+  .computer-update-controls,
+  .computer-update-policy {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--gap-item);
+    min-width: 0;
+    width: 100%;
+  }
+
+  .computer-update-controls__result {
+    width: 100%;
+  }
+
+  .computer-update-controls__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gap-item);
+  }
+
+  .computer-update-controls__progress {
+    display: grid;
+    gap: var(--gap-item);
+    width: 100%;
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .computer-update-controls__meter {
+    width: 100%;
+  }
+
+  .computer-update-controls__manual {
+    display: grid;
+    gap: var(--gap-item);
+    min-width: 0;
+    width: 100%;
+  }
+
+  .computer-update-controls__reason,
+  .computer-update-controls__hint,
+  .computer-update-policy__hint {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    text-wrap: balance;
+  }
+
+  .computer-update-policy__control {
+    width: 100%;
+  }
+}

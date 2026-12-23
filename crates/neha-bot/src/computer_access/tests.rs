@@ -143,6 +143,7 @@ fn computer(state: &mut State, owner: Id, name: &str) -> Id {
             supports_full_access: true,
             supports_cwd: true,
             execution_policy: None,
+            update_policy: None,
             path_style: neha::folder::PathStyle::Posix,
             sandboxed: None,
             home_bots: Vec::new(),
@@ -154,6 +155,7 @@ fn computer(state: &mut State, owner: Id, name: &str) -> Id {
             update_target_build_id: None,
             update_capability: None,
             missing_capabilities: None,
+            update_progress: None,
         },
     );
     state.computer_order.push(id);

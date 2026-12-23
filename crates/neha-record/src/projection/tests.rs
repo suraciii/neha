@@ -51,6 +51,7 @@ fn sample_rows() -> Vec<(Box<dyn ProjectionRow>, Value)> {
             ssh_json: None,
             execution_policy: Some("execution_policy-32".to_owned()),
             screen_geometry: None,
+            update_policy: None,
         }),
         sample(ComputerGrantRow {
             computer_id: "computer_id-34".to_owned(),

@@ -624,6 +624,8 @@ export interface ShellLib {
   findPairing: typeof import("./local-computer").findPairing;
   localComputerId: typeof import("./local-computer").localComputerId;
   localComputerStatus: typeof import("./local-computer").localComputerStatus;
+  localComputerDesktopUpdate: typeof import("./local-computer").localComputerDesktopUpdate;
+  redactLocalComputerLogLine: typeof import("./local-computer").redactLocalComputerLogLine;
   isLocalComputerAction: typeof import("./local-computer").isLocalComputerAction;
   localComputerActionPhase: typeof import("./local-computer").localComputerActionPhase;
   localComputerConnectFailure: typeof import("./local-computer").localComputerConnectFailure;

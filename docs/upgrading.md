@@ -58,8 +58,9 @@ A Local Computer stores its pairing file (`computer.json`), local MCP configurat
 ## Compatibility rules
 
 - **Forward-only data upgrades**: a newer release upgrades databases automatically; an older release refuses to open data written by a newer release.
-- **Keep components on the same release**: upgrade the Space binary and its bundled browser client (`./ui`) together, then upgrade paired Local Computer daemons and Worker images to the same release.
+- **Keep components on compatible releases**: upgrade the Space binary and its bundled browser client together. Paired Local Computers inside the supported compatibility window keep working with the features they support; update a daemon outside that window before relying on it. Worker images must match the Space and Supervisor.
 - **Desktop and Android apps update independently**: updating the desktop or Android app does not alter a Space's data, and upgrading a Space does not require reinstalling the shell immediately.
+- **Local Computer update policy**: the database upgrade adds this per-Computer setting. Existing Computers continue to ask before updates, and their owner can choose automatic updates.
 - **Beta previews**: read the release notes in [GitHub Releases](https://github.com/suraciii/neha/releases) or [CHANGELOG.md](../CHANGELOG.md) before upgrading a Beta deployment in case a preview release carries special migration notes.
 
 ## Replace the build
@@ -98,8 +99,38 @@ The endpoint returns `ok`. Sign in, open a recent Chat, check a File and a Vault
 
 After the Space is running on the new release:
 
-1. **Local Computers**: install the matching `neha` binary on each paired machine and restart `neha computer run` (or its user service). Saved pairings remain valid across normal upgrades.
-2. **Hosted Workers**: pull the matching `neha-worker` image and remove stale stopped Worker containers so the Supervisor creates fresh Workers on the new image ([Clean up orphan workers](container.md#clean-up-orphan-workers)).
+### Local Computer
+
+A Local Computer's daemon is not part of the Space's home. Its saved pairing stays through an update; re-pair only if the ticket expired or the Space was restored from a snapshot.
+
+Keep one Neha daemon process for each Computer home. Without `--space`, that process serves every paired Space; separate homes are needed only when you intend independent daemons.
+
+The engine refuses a new update while `update-pending.json` exists. A pending confirmation or rollback from one Space therefore blocks updates from every Space sharing that Computer home.
+
+When an update is available, open the Computer in **Settings → Personal Computers** or in the Chat's Computer panel and choose **Update**. The page shows the reported stage and keeps the result after the Computer reconnects. The owner can keep **Ask me first** or choose **Update automatically**.
+
+Automatic updates use a 60-second eligibility delay. The Space marks an update failed after 60 minutes without a new progress report; a temporary disconnect does not settle it. The Space does not retry the same failed Computer, target version, and target build automatically, while a new build can try again.
+
+Active work wins across every Space the daemon serves: an update closes a process-wide work gate, waits for all in-flight actions, file reads and writes, Screen sessions, MCP requests, managed process requests, and permission probes, and refuses new work while it waits, downloads, or installs. Existing work is never interrupted; the gate reopens if the update fails.
+
+A Computer that cannot replace itself explains why. Neha does not take over a package manager, a development build, an unsupported platform, or a legacy daemon. A read-only executable directory shows `neha update`; first make Neha's directory writable and stop its daemon. The CLI also refuses while the directory remains read-only.
+
+The CLI uses the same update engine:
+
+```bash
+neha update --space https://neha.example.com --check
+neha update --space https://neha.example.com
+```
+
+The full syntax is `neha update [--space <url|stable-key>] [--check] [--trust-space-builds]`. With one pairing, `--space` is optional; with several, it selects one. `--check` reads the release and changes nothing. An update refuses while any Neha daemon on this machine is running because the CLI cannot see its active Runs; it also refuses when it cannot verify that the daemon locks are clear. Stop every daemon (or its service), run the update, then start the daemon again.
+
+Official and operator releases require a valid signature and matching SHA-256 digest. Official releases always use Neha's built-in key. A Computer installing operator-signed releases needs the same `NEHA_COMPUTER_UPDATE_PUBKEY` in its daemon environment as the Space. If the Space distributes its own build, trust it only when you intend to: pass `--trust-space-builds` for that command, set `NEHA_COMPUTER_TRUST_SPACE_BUILDS=1` for the daemon, or set `trust_space_builds: true` on that Space's entry in `computer.json`. These local opt-ins do not disable signature checks for official or operator releases. The engine checks the new executable before replacement, keeps the previous one, and restores it if the new daemon cannot complete its first handshake within 30 seconds.
+
+A Desktop-managed Computer names the Neha Desktop app instead. The Space refuses the request when its verified release has no usable Desktop artifact. A Space request reaches the shell through the daemon with a short-lived feed ticket and the expected package SHA-256; the Computer credential never reaches Electron. The shell sends the ticket only in the `Authorization` header and never logs it. It hashes the download before marking it ready and again before installation. If a request reaches the shell without both bindings, it uses the ordinary official update feed instead. The shell stops Local Computers and backs up local Space databases before installation. Restarting into the downloaded app remains the User's choice. After 60 minutes without a new progress report, the Space marks the request `handed_off`, clears its in-flight tracking, restores the Computer's normal update status, and retains the last Installing progress with a note to check the Desktop app. It neither marks the update Failed nor records an Auto failure cooldown. Use the Desktop app for the final result.
+
+### Hosted Worker
+
+1. Pull the matching `neha-worker` image and remove stale stopped Worker containers so the Supervisor creates fresh Workers on the new image ([Clean up orphan workers](container.md#clean-up-orphan-workers)).
 
 ## Roll back with a snapshot
 
@@ -133,5 +164,5 @@ To move from Beta previews back to Stable releases:
 - It does not create a backup automatically before migrating.
 - It does not downgrade databases or binaries.
 - It does not back up external S3 buckets or external PostgreSQL instances.
-- It does not automatically update remote Local Computer daemons or existing Worker containers.
+- Replacing the Space does not by itself update a Local Computer daemon or a Worker image. Use the Computer's update control or `neha update` for the daemon, and the matching Worker image for Hosted Computers.
 - It does not overwrite your `.env`, systemd unit, reverse proxy config, or TLS certificates.

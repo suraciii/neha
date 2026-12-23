@@ -102,6 +102,7 @@ fn new_hosted(
         supports_full_access: false,
         supports_cwd: false,
         execution_policy: None,
+        update_policy: None,
         path_style: Default::default(),
         // A Hosted Computer always runs in the Space's own sandbox.
         sandboxed: Some(true),
@@ -114,6 +115,7 @@ fn new_hosted(
         update_target_build_id: None,
         update_capability: None,
         missing_capabilities: None,
+        update_progress: None,
     })
 }
 
@@ -405,6 +407,7 @@ fn default_local_computer(context: &CommandContext<'_>, account: &Account) -> Op
         // policy is AskFirst until the owner's first lasting answer records
         // one, and a listing says the same.
         execution_policy: Some(neha::record::LocalExecutionPolicy::AskFirst),
+        update_policy: None,
         path_style: Default::default(),
         sandboxed: None,
         home_bots: Vec::new(),
@@ -416,6 +419,7 @@ fn default_local_computer(context: &CommandContext<'_>, account: &Account) -> Op
         update_target_build_id: None,
         update_capability: None,
         missing_capabilities: None,
+        update_progress: None,
     })
 }
 

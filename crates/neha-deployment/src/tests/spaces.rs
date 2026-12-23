@@ -715,6 +715,7 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
                 supports_full_access: true,
                 supports_cwd: true,
                 execution_policy: None,
+                update_policy: None,
                 path_style: Default::default(),
                 sandboxed: None,
                 granted_bots: Vec::new(),
@@ -727,6 +728,7 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
                 update_target_build_id: None,
                 update_capability: None,
                 missing_capabilities: None,
+                update_progress: None,
             },
         );
     // A strictly lazy Space provisions a Worker only for demand. The Wake is
@@ -2852,6 +2854,7 @@ async fn a_standalone_drain_stops_hosted_workers_and_a_handoff_leaves_them() {
                     supports_full_access: true,
                     supports_cwd: true,
                     execution_policy: None,
+                    update_policy: None,
                     path_style: Default::default(),
                     sandboxed: None,
                     ssh: None,
@@ -2862,6 +2865,7 @@ async fn a_standalone_drain_stops_hosted_workers_and_a_handoff_leaves_them() {
                     update_target_build_id: None,
                     update_capability: None,
                     missing_capabilities: None,
+                    update_progress: None,
                 },
             );
         computer

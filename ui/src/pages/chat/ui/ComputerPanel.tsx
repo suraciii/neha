@@ -12,12 +12,17 @@ import {
 } from "@/shared/api";
 import { permissionKind, permissionState, t } from "@/shared/i18n";
 import {
+  canEditComputerUpdatePolicy,
   computerDisplayName,
   computerUpdateAvailableHint,
+  computerUpdateHandedOff,
   computerUpdateIdentityOf,
+  computerUpdateProgressText,
   computerUpdateReason,
   computerUpdateStatusLabel,
+  createComputerUpdateFollow,
   createProcessList,
+  followedComputerUpdateView,
   type HostedWorkerState,
   hostedWorkerState,
   hostedWorkerStateLabel,
@@ -45,6 +50,7 @@ import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { LoadingState } from "@/shared/ui/Spinner";
 import { BackgroundProcessPeek } from "@/widgets/background-processes";
+import { ComputerUpdateControls, ComputerUpdatePolicyControl } from "@/widgets/computer-update";
 import {
   computerKind,
   computerSharing,
@@ -210,6 +216,34 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   // the whole panel and only runs while the Computer reports a start.
   const [now, setNow] = createSignal(Date.now());
   let generation = 0;
+  // An update its owner starts here: the Space answers at once and the
+  // Computer reports stages, so the machine is read again until the update
+  // ends. The reads are the same `computer_list` the page reads; the newest
+  // view of each machine stays here so the panel shows a stage the page's own
+  // read has not reached yet. Switching to another Bot leaves them behind.
+  const updateFollow = createComputerUpdateFollow({
+    apply: (computer) => props.commands.command("computer_apply_update", { computer }),
+    read: async (computer) => {
+      const computers = await props.commands.command("computer_list");
+      return computers.find((known) => known.id === computer) ?? null;
+    },
+    setPolicy: async (computer, policy) => {
+      try {
+        return await props.commands.command("computer_set_update_policy", {
+          computer,
+          policy,
+        });
+      } catch {
+        return null;
+      }
+    },
+  });
+  createEffect(
+    () => `${props.computer?.id ?? ""}\u0000${(props.bot?.granted_computers ?? []).join("\u0000")}`,
+    (identity, previous) => {
+      if (previous !== undefined && identity !== previous) updateFollow.reset();
+    },
+  );
   createEffect(
     () =>
       [
@@ -394,8 +428,9 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     }
     const ssh = sshStateWithReason(props.computer);
     if (ssh !== null) return ssh;
-    if (props.computer?.kind === "local") {
-      const updateWord = localUpdateWord(props.computer);
+    const shownHome = props.computer === null ? null : shownOf(props.computer);
+    if (shownHome?.kind === "local") {
+      const updateWord = localUpdateWord(shownHome);
       if (updateWord !== null) return updateWord;
     }
     return props.computer?.online === true ? t("chat.online") : t("chat.offline");
@@ -581,6 +616,14 @@ export default function ComputerPanel(props: ComputerPanelProps) {
 
   // A Local Computer's update state is the truthful word for a blocked or
   // updating machine; an available update keeps the ordinary green Online.
+  //
+  // The machine as the panel shows it: the page's own view, or the newer one
+  // the update follow read for it. A view the page reads as updating while the
+  // follow's does not means another update started elsewhere, so the page wins.
+  function shownOf(computer: Computer): Computer {
+    const read = updateFollow.liveOf(computer.id);
+    return followedComputerUpdateView(computer, read, updateFollow.result());
+  }
   function localUpdateWord(computer: Computer): string | null {
     if (computer.kind !== "local") return null;
     if (
@@ -605,7 +648,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     if (computer.kind !== "local") return null;
     const status = computer.update_status;
     if (status === "update_required" || status === "space_outdated" || status === "updating") {
-      return computerUpdateReason(status);
+      return computerUpdateProgressText(computer.update_progress) ?? computerUpdateReason(status);
     }
     if (computer.online !== true) return t("computer.update.reason.offline");
     return null;
@@ -620,6 +663,38 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     ignoreComputerUpdate(computerUpdateIdentityOf(computer));
     setIgnoredUpdates((value) => value + 1);
   }
+  // Whether the update block belongs under one machine row: its owner reads
+  // an update waiting for it, one in flight, or how the last one ended.
+  // Another reader sees the row's own state word and nothing more.
+  const updateBlockFor = (computer: Computer): boolean => {
+    if (computer.kind !== "local" || computer.owner !== props.accountId) return false;
+    // An update this panel started keeps its result on screen after the
+    // machine is current again, so the ending is read and not lost.
+    const result = updateFollow.result();
+    const refusal = updateFollow.startFailed();
+    if (
+      (result !== null && result.computer === computer.id) ||
+      (refusal !== null && refusal.computer === computer.id) ||
+      updateFollow.starting() === computer.id
+    ) {
+      return true;
+    }
+    if (
+      computer.update_status === "update_available" ||
+      computer.update_status === "update_required" ||
+      computer.update_status === "updating"
+    ) {
+      return true;
+    }
+    const stage = computer.update_progress?.stage;
+    return stage === "failed" || stage === "rolled_back" || computerUpdateHandedOff(computer);
+  };
+  // The owner's standing choice shows when an update waits for the machine:
+  // the moment the choice between asking and updating on its own means
+  // something. Settings keeps it for every machine that can update itself.
+  const updatePolicyFor = (computer: Computer): boolean =>
+    canEditComputerUpdatePolicy(computer, props.accountId) &&
+    (computer.update_status === "update_available" || computer.update_status === "update_required");
 
   // The compact status row for a Computer that offers no screen to this client.
   const compactText = (): string => {
@@ -627,11 +702,12 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     if (computer === null) return t("chat.loading");
     if (computer.kind === "ssh") return t("computer.panel.sshNoScreen");
     if (computer.kind === "local") {
-      const reason = localUnavailableReason(computer);
+      const shown = shownOf(computer);
+      const reason = localUnavailableReason(shown);
       if (reason !== null) return reason;
-      const hint = updateHint(computer);
+      const hint = updateHint(shown);
       if (hint !== null) return hint;
-      if (computer.screen !== true) return t("computer.panel.localNoScreen");
+      if (shown.screen !== true) return t("computer.panel.localNoScreen");
       return localHere() ? t("computer.panel.localScreenHere") : t("computer.panel.localScreen");
     }
     if (computer.kind === "hosted") {
@@ -655,21 +731,22 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     target.home ? displayName() : computerDisplayName(target.computer, props.computers ?? []);
   const targetState = (target: PanelTarget): string => {
     if (target.home) return computerState();
-    const updateWord = localUpdateWord(target.computer);
+    const shown = shownOf(target.computer);
+    const updateWord = localUpdateWord(shown);
     return (
       sshStateWithReason(target.computer) ??
       updateWord ??
-      (target.computer.online === true ? t("chat.online") : t("chat.offline"))
+      (shown.online === true ? t("chat.online") : t("chat.offline"))
     );
   };
   const targetDot = (target: PanelTarget): string => {
-    if (computerFailed(target) || localUpdateWarning(target.computer)) {
+    if (computerFailed(target) || localUpdateWarning(shownOf(target.computer))) {
       return "computer__status-dot computer__status-dot--danger";
     }
     return `computer__status-dot${online(target) ? " computer__status-dot--online" : ""}`;
   };
   const targetStateClass = (target: PanelTarget): string => {
-    if (computerFailed(target) || localUpdateWarning(target.computer)) {
+    if (computerFailed(target) || localUpdateWarning(shownOf(target.computer))) {
       return "state-text state-text--danger";
     }
     return online(target) ? "state-text state-text--online" : "state-text";
@@ -679,11 +756,12 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   const targetReason = (target: PanelTarget): string => {
     if (target.home) return compactText();
     if (target.computer.kind === "ssh") return t("computer.panel.sshNoScreen");
-    const reason = localUnavailableReason(target.computer);
+    const shown = shownOf(target.computer);
+    const reason = localUnavailableReason(shown);
     if (reason !== null) return reason;
-    const hint = updateHint(target.computer);
+    const hint = updateHint(shown);
     if (hint !== null) return hint;
-    return target.computer.screen === true
+    return shown.screen === true
       ? t("chat.target.screenUnavailable")
       : t("computer.panel.localNoScreen");
   };
@@ -929,22 +1007,36 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                         {headContent()}
                       </button>
                     </Show>
-                    <Show
-                      when={
-                        target().computer.update_status === "update_available" &&
-                        updateHint(target().computer) !== null
-                      }
-                    >
+                    {/* The owner's update controls: a one-click update with its
+                        live stages, the reason a machine can only be updated by
+                        hand, how the last update ended, and the quiet way to
+                        hide one available-update hint. */}
+                    <Show when={updateBlockFor(shownOf(target().computer))}>
                       <div class="computer__update">
-                        <Button
-                          variant="quiet"
-                          size="sm"
-                          class="computer__update-ignore"
-                          onClick={() => hideUpdate(target().computer)}
+                        <ComputerUpdateControls
+                          computer={() => shownOf(target().computer)}
+                          accountId={props.accountId}
+                          follow={updateFollow}
                         >
-                          {t("computer.update.ignore")}
-                        </Button>
+                          <Show when={updateHint(shownOf(target().computer)) !== null}>
+                            <Button
+                              variant="quiet"
+                              size="sm"
+                              class="computer__update-ignore"
+                              onClick={() => hideUpdate(shownOf(target().computer))}
+                            >
+                              {t("computer.update.ignore")}
+                            </Button>
+                          </Show>
+                        </ComputerUpdateControls>
                       </div>
+                      <Show when={updatePolicyFor(shownOf(target().computer))}>
+                        <ComputerUpdatePolicyControl
+                          computer={() => shownOf(target().computer)}
+                          accountId={props.accountId}
+                          follow={updateFollow}
+                        />
+                      </Show>
                     </Show>
                     <Show when={home}>
                       {/* A draining Computer is winding down after its usage ran

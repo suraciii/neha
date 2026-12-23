@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
+const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -73,7 +74,10 @@ function fakeUpdater(remoteVersion, options = {}) {
         emitter.emit("error", options.checkError);
         throw options.checkError;
       }
-      const info = { version: remoteVersion };
+      const info = {
+        version: remoteVersion,
+        ...(options.downloadedFile ? { downloadedFile: options.downloadedFile } : {}),
+      };
       emitter.emit("update-available", info);
       return { updateInfo: info };
     },
@@ -85,9 +89,12 @@ function fakeUpdater(remoteVersion, options = {}) {
         throw options.downloadError;
       }
       if (options.emitDownloaded !== false) {
-        emitter.emit("update-downloaded", { version: remoteVersion });
+        emitter.emit("update-downloaded", {
+          version: remoteVersion,
+          ...(options.downloadedFile ? { downloadedFile: options.downloadedFile } : {}),
+        });
       }
-      return null;
+      return options.downloadedFile ? [options.downloadedFile] : null;
     },
     quitAndInstall(...args) {
       calls.push(["quitAndInstall", ...args]);
@@ -1339,6 +1346,160 @@ test("a cleanup exception and a backup failure both leave the app quit-safe", as
   assert.equal(recovered[0].message, "disk full");
   assert.equal(
     second.fake.calls.some((call) => Array.isArray(call) && call[0] === "quitAndInstall"),
+    false,
+  );
+});
+
+test("a Space-triggered update reads the Space's proxy feed with its ticket and restores the official feed", async (t) => {
+  const h = harness(t);
+  const installer = path.join(h.root, "Neha-Setup-0.2.1.exe");
+  fs.writeFileSync(installer, "verified desktop installer");
+  const digest = createHash("sha256").update(fs.readFileSync(installer)).digest("hex");
+  const fake = fakeUpdater("0.2.1", { downloadedFile: installer });
+  /** @type {any[]} */
+  const feeds = [];
+  fake.api.setFeedURL = (options) => feeds.push(options);
+  fake.api.requestHeaders = null;
+  const { updater } = h.make("0.2.1", { fake });
+  const result = await updater.applySpaceUpdate({
+    request_id: "update-1",
+    target_version: "2027.1.1",
+    manifest_path: "/api/computer/update/manifest",
+    expected_sha256: digest,
+    space_url: "https://space.example/",
+    desktop_feed_ticket: "ticket-1",
+  });
+  assert.equal(result.ok, true);
+  assert.equal(updater.getState().status, STATUS.READY);
+  assert.deepEqual(fake.calls, ["check", "download"]);
+  assert.equal(feeds.length, 2);
+  assert.equal(feeds[0].provider, "generic");
+  assert.equal(feeds[0].url, "https://space.example/api/computer/update/desktop");
+  assert.equal(feeds[0].requestHeaders.authorization, "Bearer ticket-1");
+  assert.equal(feeds[1].provider, "github", "the packaged app's own feed goes back");
+  assert.equal(fake.api.requestHeaders, null);
+  assert.equal(
+    h.logs.join("\n").includes("ticket-1"),
+    false,
+    "the ticket never reaches a log line",
+  );
+
+  // A request without a usable origin or ticket changes nothing.
+  for (const request of [
+    null,
+    { space_url: "http://space.example", desktop_feed_ticket: "t" },
+    { space_url: "https://space.example/path", desktop_feed_ticket: "t" },
+    { space_url: "https://user:pw@space.example", desktop_feed_ticket: "t" },
+    { space_url: "file:///tmp", desktop_feed_ticket: "t" },
+  ]) {
+    const refused = await updater.applySpaceUpdate(request);
+    assert.equal(refused.ok, false, JSON.stringify(request));
+  }
+  assert.equal(feeds.length, 2);
+  assert.equal(updater.getState().status, STATUS.READY);
+
+  // A missing binding never switches electron-updater to the Space feed. It
+  // performs the ordinary official check instead.
+  const fallback = await updater.applySpaceUpdate({
+    request_id: "update-2",
+    target_version: "2027.1.1",
+    manifest_path: "/api/computer/update/manifest",
+    space_url: "https://space.example",
+    desktop_feed_ticket: null,
+    expected_sha256: null,
+  });
+  assert.equal(fallback.ok, true);
+  assert.equal(feeds.length, 3);
+  assert.equal(feeds[2].provider, "github");
+  assert.equal(updater.getState().status, STATUS.READY);
+
+  const unboundTicket = await updater.applySpaceUpdate({
+    request_id: "update-3",
+    target_version: "2027.1.1",
+    manifest_path: "/api/computer/update/manifest",
+    space_url: "https://space.example",
+    desktop_feed_ticket: "unbound-ticket",
+    expected_sha256: null,
+  });
+  assert.equal(unboundTicket.ok, true);
+  assert.equal(feeds.at(-1).provider, "github");
+  assert.equal(h.logs.join("\n").includes("unbound-ticket"), false);
+
+  // A loopback Space over http is allowed, as the pairing rules allow it.
+  const loopback = harness(t);
+  const loopbackInstaller = path.join(loopback.root, "Neha-Setup-0.2.1.exe");
+  fs.writeFileSync(loopbackInstaller, "loopback desktop installer");
+  const loopbackDigest = createHash("sha256")
+    .update(fs.readFileSync(loopbackInstaller))
+    .digest("hex");
+  const loopbackFake = fakeUpdater("0.2.1", { downloadedFile: loopbackInstaller });
+  /** @type {any[]} */
+  const loopbackFeeds = [];
+  loopbackFake.api.setFeedURL = (options) => loopbackFeeds.push(options);
+  const local = await loopback.make("0.2.1", { fake: loopbackFake }).updater.applySpaceUpdate({
+    space_url: "http://127.0.0.1:7337",
+    desktop_feed_ticket: "t",
+    expected_sha256: loopbackDigest,
+  });
+  assert.equal(local.ok, true);
+  assert.equal(loopbackFeeds[0].url, "http://127.0.0.1:7337/api/computer/update/desktop");
+});
+
+test("a Space package with the wrong digest never becomes Ready or reaches quitAndInstall", async (t) => {
+  const h = harness(t);
+  const installer = path.join(h.root, "Neha-Setup-0.2.1.exe");
+  fs.writeFileSync(installer, "installer bytes");
+  const fake = fakeUpdater("0.2.1", { downloadedFile: installer });
+  fake.api.setFeedURL = () => {};
+  const { updater } = h.make("0.2.1", { fake });
+  const answer = await updater.applySpaceUpdate({
+    request_id: "update-1",
+    target_version: "2027.1.1",
+    manifest_path: "/api/computer/update/manifest",
+    space_url: "https://space.example",
+    desktop_feed_ticket: "ticket-1",
+    expected_sha256: "00".repeat(32),
+  });
+  assert.equal(answer.ok, false);
+  assert.equal(answer.reason, "verification-failed");
+  assert.equal(updater.getState().status, STATUS.ERROR);
+  assert.equal(updater.getState().availableVersion, null);
+  assert.equal((await updater.install({ confirmed: true })).ok, false);
+  assert.equal(
+    fake.calls.some((call) => Array.isArray(call) && call[0] === "quitAndInstall"),
+    false,
+  );
+  assert.equal(h.logs.join("\n").includes("ticket-1"), false);
+});
+
+test("a staged Space package is rehashed immediately before installation", async (t) => {
+  const h = harness(t);
+  const installer = path.join(h.root, "Neha-Setup-0.2.1.exe");
+  fs.writeFileSync(installer, "installer bytes");
+  const digest = createHash("sha256").update(fs.readFileSync(installer)).digest("hex");
+  const fake = fakeUpdater("0.2.1", { downloadedFile: installer });
+  fake.api.setFeedURL = () => {};
+  const { updater } = h.make("0.2.1", { fake });
+  assert.equal(
+    (
+      await updater.applySpaceUpdate({
+        request_id: "update-1",
+        target_version: "2027.1.1",
+        manifest_path: "/api/computer/update/manifest",
+        space_url: "https://space.example",
+        desktop_feed_ticket: "ticket-1",
+        expected_sha256: digest,
+      })
+    ).ok,
+    true,
+  );
+  fs.writeFileSync(installer, "tampered after download");
+  const answer = await updater.install({ confirmed: true });
+  assert.equal(answer.ok, false);
+  assert.equal(answer.reason, "verification-failed");
+  assert.equal(updater.getState().status, STATUS.ERROR);
+  assert.equal(
+    fake.calls.some((call) => Array.isArray(call) && call[0] === "quitAndInstall"),
     false,
   );
 });

@@ -1,9 +1,9 @@
 use super::{
-    BASELINE_V65_STATEMENTS, REQUIRED_AUXILIARY_COLUMNS, REQUIRED_AUXILIARY_INDEXES,
+    BASELINE_V66_STATEMENTS, REQUIRED_AUXILIARY_COLUMNS, REQUIRED_AUXILIARY_INDEXES,
     REQUIRED_AUXILIARY_TABLES, RETIRED_V39_TABLES, SCHEMA_VERSION, SchemaError, V37_TABLES,
     V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES, V44_TABLES, V45_TABLES, V50_TABLES,
     V51_TABLES, V52_TABLES, V56_TABLES, V58_TABLES, V59_TABLES, V60_TABLES, V61_TABLES, V63_TABLES,
-    V64_TABLES, V65_TABLES, VERSION_SIXTY_SEVEN_STATEMENTS, VERSION_SIXTY_SIX_STATEMENTS,
+    V64_TABLES, V65_TABLES, VERSION_SIXTY_EIGHT_STATEMENTS, VERSION_SIXTY_SEVEN_STATEMENTS,
     build_schema_version, migrate, parse_schema_build_label, schema_build_label,
     verify_current_reader,
 };
@@ -57,7 +57,7 @@ async fn index_exists(connection: &mut SqliteConnection, name: &str) -> bool {
 }
 
 #[tokio::test]
-async fn a_fresh_database_creates_the_schema_sixty_five_baseline_and_additive_objects() {
+async fn a_fresh_database_creates_the_schema_sixty_six_baseline_and_additive_objects() {
     let mut connection = connection().await;
 
     migrate(&mut connection).await.unwrap();
@@ -115,6 +115,7 @@ async fn a_fresh_database_creates_the_schema_sixty_five_baseline_and_additive_ob
     assert_bot_template_link_shape(&mut connection).await;
     assert_bots_starter_prompts_shape(&mut connection).await;
     assert_web_search_shapes(&mut connection).await;
+    assert_computer_update_policy_shape(&mut connection).await;
     for retired in RETIRED_V39_TABLES.into_iter().chain([
         "space_entities",
         "proj_message_cursors",
@@ -183,6 +184,38 @@ async fn assert_web_search_shapes(connection: &mut SqliteConnection) {
             "{table}.{column} shape"
         );
     }
+}
+
+async fn computer_columns(connection: &mut SqliteConnection) -> Vec<String> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(
+        "SELECT name FROM pragma_table_info('computers')".to_owned(),
+    ))
+    .fetch_all(&mut *connection)
+    .await
+    .unwrap()
+}
+
+/// Schema 68 adds the column last, nullable, with no default: old rows read as
+/// `Ask` without rewriting them.
+async fn assert_computer_update_policy_shape(connection: &mut SqliteConnection) {
+    let columns = computer_columns(connection).await;
+    let position = columns
+        .iter()
+        .position(|name| name == "update_policy")
+        .expect("computers.update_policy exists");
+    assert_eq!(position, columns.len() - 1, "the column is added last");
+    let shape: (i64, Option<String>) = sqlx::query_as(
+        "SELECT \"notnull\", dflt_value FROM pragma_table_info('computers') WHERE name = \
+         'update_policy'",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        shape,
+        (0, None),
+        "update_policy is nullable with no default"
+    );
 }
 
 async fn assert_digest_watermark_shape(connection: &mut SqliteConnection) {
@@ -299,7 +332,7 @@ async fn assert_bots_starter_prompts_shape(connection: &mut SqliteConnection) {
 }
 
 #[tokio::test]
-async fn upgrades_a_schema_sixty_six_database_to_sixty_seven_and_adds_lookup_indexes() {
+async fn upgrades_a_schema_sixty_six_database_through_sixty_seven_and_sixty_eight() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
     for index in [
@@ -316,6 +349,10 @@ async fn upgrades_a_schema_sixty_six_database_to_sixty_seven_and_adds_lookup_ind
             .await
             .unwrap();
     }
+    sqlx::query("ALTER TABLE computers DROP COLUMN update_policy")
+        .execute(&mut connection)
+        .await
+        .unwrap();
     sqlx::query("PRAGMA user_version = 66")
         .execute(&mut connection)
         .await
@@ -351,6 +388,14 @@ async fn upgrades_a_schema_sixty_six_database_to_sixty_seven_and_adds_lookup_ind
     .execute(&mut connection)
     .await
     .unwrap();
+    sqlx::query(
+        "INSERT INTO computers \
+         (computer_id, owner_id, kind, workspace, name, sharing, is_space) \
+         VALUES ('computer-kept', 'kept', 'local', '', 'Laptop', 'shared', 1)",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
 
     migrate(&mut connection).await.unwrap();
 
@@ -363,6 +408,7 @@ async fn upgrades_a_schema_sixty_six_database_to_sixty_seven_and_adds_lookup_ind
     assert_bot_template_link_shape(&mut connection).await;
     assert_bots_starter_prompts_shape(&mut connection).await;
     assert_web_search_shapes(&mut connection).await;
+    assert_computer_update_policy_shape(&mut connection).await;
     for index in [
         "approvals_bot",
         "compactions_bot",
@@ -398,37 +444,23 @@ async fn upgrades_a_schema_sixty_six_database_to_sixty_seven_and_adds_lookup_ind
             .await
             .unwrap();
     assert_eq!(links, 1, "upgrade preserves existing template links");
+    let policy: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT update_policy FROM computers WHERE computer_id = 'computer-kept'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(policy, None, "an old Computer keeps the Ask default");
 }
 
 #[tokio::test]
-async fn upgrades_a_schema_sixty_five_database_through_sixty_six_and_sixty_seven() {
+async fn upgrades_a_schema_sixty_seven_database_to_sixty_eight_and_adds_update_policy() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
-    for statement in [
-        "ALTER TABLE space_settings DROP COLUMN web_search_json",
-        "ALTER TABLE user_preferences DROP COLUMN web_search_json",
-        "ALTER TABLE runs DROP COLUMN usage_web_search_requests",
-        "ALTER TABLE usage_records DROP COLUMN web_search_requests",
-    ] {
-        sqlx::query(statement)
-            .execute(&mut connection)
-            .await
-            .unwrap();
-    }
-    for index in [
-        "approvals_bot",
-        "compactions_bot",
-        "library_pins_item",
-        "library_pins_scope",
-        "background_processes_owner_key",
-        "p2p_peers_owner",
-        "usage_records_bot_created",
-    ] {
-        sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX {index}")))
-            .execute(&mut connection)
-            .await
-            .unwrap();
-    }
+    sqlx::query("ALTER TABLE computers DROP COLUMN update_policy")
+        .execute(&mut connection)
+        .await
+        .unwrap();
     sqlx::query(
         "INSERT INTO space_settings \
          (singleton, standing_work_paused, user_order_json, computer_order_json, \
@@ -453,11 +485,11 @@ async fn upgrades_a_schema_sixty_five_database_through_sixty_six_and_sixty_seven
     .execute(&mut connection)
     .await
     .unwrap();
-    sqlx::query("PRAGMA user_version = 65")
+    sqlx::query("PRAGMA user_version = 67")
         .execute(&mut connection)
         .await
         .unwrap();
-    sqlx::query("UPDATE meta SET value = '65' WHERE key = 'min_reader_version'")
+    sqlx::query("UPDATE meta SET value = '67' WHERE key = 'min_reader_version'")
         .execute(&mut connection)
         .await
         .unwrap();
@@ -480,6 +512,7 @@ async fn upgrades_a_schema_sixty_five_database_through_sixty_six_and_sixty_seven
         assert!(index_exists(&mut connection, index).await, "{index}");
     }
     assert_web_search_shapes(&mut connection).await;
+    assert_computer_update_policy_shape(&mut connection).await;
     let space_web_search: Option<String> = sqlx::query_scalar(
         "SELECT web_search_json FROM space_settings WHERE singleton = 'default'",
     )
@@ -512,7 +545,7 @@ async fn upgrades_a_schema_sixty_five_database_through_sixty_six_and_sixty_seven
 
 #[tokio::test]
 async fn refuses_a_schema_older_than_the_supported_baseline() {
-    assert_eq!(OLDEST_SUPPORTED, 65);
+    assert_eq!(OLDEST_SUPPORTED, 66);
     for version in [1_i64, 42, OLDEST_SUPPORTED - 1] {
         let mut connection = connection().await;
         sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -633,6 +666,10 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
             "ALTER TABLE usage_records DROP COLUMN web_search_requests",
         ),
         (
+            "computers.update_policy",
+            "ALTER TABLE computers DROP COLUMN update_policy",
+        ),
+        (
             "page_public_links_token",
             "DROP INDEX page_public_links_token",
         ),
@@ -719,8 +756,8 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
         "a refused migrate must not record the current reader gate"
     );
 
-    // An upgrade that would advance a schema 65 database with a missing
-    // baseline table is rolled back instead of committing schema 66/67 over
+    // An upgrade that would advance a schema 66 database with a missing
+    // baseline table is rolled back instead of committing schema 67/68 over
     // damage.
     let mut opened = connection().await;
     migrate(&mut opened).await.unwrap();
@@ -728,14 +765,6 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
         .execute(&mut opened)
         .await
         .unwrap();
-    for statement in [
-        "ALTER TABLE space_settings DROP COLUMN web_search_json",
-        "ALTER TABLE user_preferences DROP COLUMN web_search_json",
-        "ALTER TABLE runs DROP COLUMN usage_web_search_requests",
-        "ALTER TABLE usage_records DROP COLUMN web_search_requests",
-    ] {
-        sqlx::query(statement).execute(&mut opened).await.unwrap();
-    }
     for index in [
         "approvals_bot",
         "compactions_bot",
@@ -750,18 +779,22 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
             .await
             .unwrap();
     }
-    sqlx::query("PRAGMA user_version = 65")
+    sqlx::query("ALTER TABLE computers DROP COLUMN update_policy")
         .execute(&mut opened)
         .await
         .unwrap();
-    sqlx::query("UPDATE meta SET value = '65' WHERE key = 'min_reader_version'")
+    sqlx::query("PRAGMA user_version = 66")
+        .execute(&mut opened)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '66' WHERE key = 'min_reader_version'")
         .execute(&mut opened)
         .await
         .unwrap();
     let error = migrate(&mut opened).await.unwrap_err();
     assert!(error.to_string().contains("user_locales"), "{error}");
-    assert_eq!(user_version(&mut opened).await, 65);
-    assert_eq!(min_reader_version(&mut opened).await, 65);
+    assert_eq!(user_version(&mut opened).await, 66);
+    assert_eq!(min_reader_version(&mut opened).await, 66);
     assert!(
         table_exists(&mut opened, "p2p_peers").await,
         "the rolled-back upgrade keeps the schema 64 baseline table"
@@ -786,14 +819,21 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
             .await
             .unwrap();
     assert!(
-        !settings_columns
+        settings_columns
             .iter()
             .any(|name| name == "web_search_json"),
-        "the rolled-back upgrade must not keep the additive schema 66 column"
+        "the rolled-back upgrade keeps the schema 66 baseline column"
     );
     assert!(
         !index_exists(&mut opened, "approvals_bot").await,
         "the rolled-back upgrade must not keep the additive schema 67 index"
+    );
+    assert!(
+        !computer_columns(&mut opened)
+            .await
+            .iter()
+            .any(|name| name == "update_policy"),
+        "the rolled-back upgrade must not keep the additive schema 68 column"
     );
 
     // Projection tables are not part of the auxiliary catalog: a missing
@@ -821,8 +861,8 @@ async fn required_auxiliary_catalog_matches_the_fresh_schema_and_old_repairs() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
 
-    // Every static index in the folded schema 65 baseline and the additive
-    // schema 66/67 steps must be in the required catalog (and no stale entry
+    // Every static index in the folded schema 66 baseline and the additive
+    // schema 67/68 steps must be in the required catalog (and no stale entry
     // may remain), so adding an index to the baseline DDL without extending the
     // catalog fails this test.
     let actual_indexes: Vec<(String, String)> = sqlx::query_as(
@@ -833,11 +873,11 @@ async fn required_auxiliary_catalog_matches_the_fresh_schema_and_old_repairs() {
     .fetch_all(&mut connection)
     .await
     .unwrap();
-    let baseline_statements = BASELINE_V65_STATEMENTS
+    let baseline_statements = BASELINE_V66_STATEMENTS
         .iter()
         .copied()
-        .chain(VERSION_SIXTY_SIX_STATEMENTS.iter().copied())
-        .chain(VERSION_SIXTY_SEVEN_STATEMENTS.iter().copied());
+        .chain(VERSION_SIXTY_SEVEN_STATEMENTS.iter().copied())
+        .chain(VERSION_SIXTY_EIGHT_STATEMENTS.iter().copied());
     let mut baseline_indexes = BTreeSet::new();
     for statement in baseline_statements {
         let lower = statement.to_ascii_lowercase();
@@ -866,7 +906,7 @@ async fn required_auxiliary_catalog_matches_the_fresh_schema_and_old_repairs() {
     );
     assert_eq!(
         actual_names, required_names,
-        "the required catalog must cover every baseline and schema 66/67 static index"
+        "the required catalog must cover every baseline and schema 67/68 static index"
     );
     for (name, table) in &actual_indexes {
         let required_table = REQUIRED_AUXILIARY_INDEXES

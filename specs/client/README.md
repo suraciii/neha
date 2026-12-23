@@ -25,6 +25,7 @@ Neha serves one web client over HTTP and WebSocket from Control Plane and Space 
 - **Content-free push notifications**: Web Push is opt-in and sends content-free notices that open the destination without exposing work content on lock screens.
 - **On-demand waiting sheet**: Waiting requests and unseen finished Tasks across Chats, Groups, and Boards stay out of permanent navigation. A compact roster entry appears while items wait or a Local Computer needs an update; the sheet answers requests in place and opens each update's Computer detail.
 - **Background surfaces stay minimal and read-only**: Background process lists show status, copyable working directory and session/resume info, and stop—never a second terminal or command surface. Detailed terminal output belongs in the CLI, while read visibility and stop authority belong to [Computer](../computer/README.md).
+- **Computer maintenance stays in context**: One-click updates, live progress, and the owner's update policy live in the existing Computer panel and detail. A machine that cannot update itself names its Desktop or manual path; Neha adds no separate update console.
 
 ## User stories
 

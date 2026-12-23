@@ -91,6 +91,8 @@ pub(crate) async fn approval_decide(
     // caller who cannot see the card, or a card already answered, learns
     // nothing about it.
     refuse_scoped_management_lasting(context, &view, lasting)?;
+    let update_computer = update_card_computer(&view);
+    refuse_update_card_from_non_owner(context, &view, update_computer, account.id)?;
     if lasting && view.reason == ApprovalReason::Review {
         return Err(ApiError::invalid_argument(
             "an Auto review card only allows this one time",
@@ -241,6 +243,7 @@ pub(crate) async fn approval_decide(
                 | ApprovalReason::CrossComputerPivot
         )
         && screen_rules.is_none()
+        && update_computer.is_none()
     {
         Some(Id::new())
     } else {
@@ -287,6 +290,38 @@ pub(crate) async fn approval_decide(
         result["scope"] = json!(ApprovalScope::LocalComputer {
             computer: first_use_computer
         });
+    }
+    if let Some(computer) = update_computer
+        && lasting
+    {
+        // "Update this Computer automatically from now on" is the machine's
+        // update policy, not a rule: the owner's answer records it in the
+        // same transaction as the decision, so a Settings reader and a
+        // replayed Space agree on what the owner chose.
+        let sharing = {
+            let state = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            state
+                .computers
+                .get(&computer)
+                .map(|computer| computer.sharing)
+                .ok_or_else(|| ApiError::internal("the Computer is gone"))?
+        };
+        result["scope"] = json!(ApprovalScope::ComputerUpdate { computer });
+        drafts.push(
+            EventDraft::new(
+                EventKind::ComputerUpdated,
+                Author::User(account.id),
+                json!({
+                    "computer": computer,
+                    "sharing": sharing,
+                    "update_policy": neha::record::ComputerUpdatePolicy::Auto,
+                }),
+            )
+            .at_version(3),
+        );
     }
     if allow
         && lasting
@@ -451,6 +486,61 @@ fn refuse_scoped_management_lasting(
     if !state.attended_for_management(run) {
         return Err(ApiError::invalid_argument(
             "a Run no User started cannot make a lasting management answer",
+        ));
+    }
+    Ok(())
+}
+
+/// The Local Computer a Computer update card names, when the card is one.
+///
+/// A card whose arguments no longer decode as an update names nothing: every
+/// path that reads this then refuses rather than guessing a machine.
+fn update_card_computer(view: &ApprovalView) -> Option<Id> {
+    if view.reason != ApprovalReason::SpaceManagement
+        || view.tool != neha_loop::tools::SPACE_UPDATE_COMPUTER
+    {
+        return None;
+    }
+    match neha_loop::tools::space_management_call(&view.tool, &view.arguments) {
+        Ok(neha_loop::tools::SpaceManagementCall::UpdateComputer(arguments)) => {
+            Some(arguments.computer)
+        }
+        _ => None,
+    }
+}
+
+/// Refuses a Computer update card answered by anyone but the machine's owner.
+///
+/// The Space management path lets a Bot's owner answer in a Group, but nobody
+/// updates someone else's machine however they reached the card; the record
+/// answers the owner alone, and an undecodable card is refused outright.
+fn refuse_update_card_from_non_owner(
+    context: &CommandContext<'_>,
+    view: &ApprovalView,
+    computer: Option<Id>,
+    account: Id,
+) -> Result<(), ApiError> {
+    if view.tool != neha_loop::tools::SPACE_UPDATE_COMPUTER
+        || view.reason != ApprovalReason::SpaceManagement
+    {
+        return Ok(());
+    }
+    let Some(computer) = computer else {
+        return Err(ApiError::invalid_argument(
+            "this Computer update card names no Computer",
+        ));
+    };
+    let state = context
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    let owned = state
+        .computers
+        .get(&computer)
+        .is_some_and(|machine| machine.kind == "local" && machine.owner == account);
+    if !owned {
+        return Err(ApiError::forbidden(
+            "only the Computer's owner answers its update approval",
         ));
     }
     Ok(())

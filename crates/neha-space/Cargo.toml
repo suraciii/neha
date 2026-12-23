@@ -36,6 +36,7 @@ axum = { workspace = true, features = ["http1", "json", "tokio", "ws"] }
 base64.workspace = true
 bytes.workspace = true
 flate2.workspace = true
+hmac.workspace = true
 futures-util.workspace = true
 image.workspace = true
 neha = { path = "../neha", features = ["cluster"] }
@@ -44,6 +45,7 @@ neha-bot = { path = "../neha-bot" }
 neha-computer = { path = "../neha-computer" }
 neha-channel = { path = "../neha-channel" }
 neha-crypto = { path = "../neha-crypto" }
+ed25519-dalek.workspace = true
 neha-loop = { path = "../neha-loop" }
 neha-mcp = { path = "../neha-mcp" }
 neha-model-client = { path = "../neha-model-client" }

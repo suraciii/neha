@@ -4963,6 +4963,8 @@ export type CommandResultMap = {
   computer_list: Array<ComputerView>;
   computer_create: ComputerView;
   computer_update: ComputerView;
+  computer_set_update_policy: ComputerView;
+  computer_apply_update: ComputerView;
   computer_execution_policy_set: ComputerView;
   computer_permission_request: ComputerPermissionRequestResult;
   computer_mcp_config_get: ComputerMcpConfigResult;

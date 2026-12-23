@@ -228,6 +228,16 @@ fn every_command_variant_has_a_declared_result() {
                 result_type("computer_update").expect("the map answers computer_update");
                 "computer_update"
             }
+            CommandCall::ComputerSetUpdatePolicy { .. } => {
+                result_type("computer_set_update_policy")
+                    .expect("the map answers computer_set_update_policy");
+                "computer_set_update_policy"
+            }
+            CommandCall::ComputerApplyUpdate { .. } => {
+                result_type("computer_apply_update")
+                    .expect("the map answers computer_apply_update");
+                "computer_apply_update"
+            }
             CommandCall::ComputerExecutionPolicySet { .. } => {
                 result_type("computer_execution_policy_set")
                     .expect("the map answers computer_execution_policy_set");

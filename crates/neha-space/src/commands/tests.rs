@@ -18,6 +18,7 @@ mod canvas;
 mod computer_grants;
 mod computer_pairing;
 mod computer_policy;
+mod computer_update_policy;
 mod computer_working_dir;
 mod file_quota;
 mod landing;

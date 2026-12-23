@@ -420,12 +420,14 @@ mod space_management_boundaries {
     use std::collections::HashSet;
 
     use neha::id::Id;
-    use neha::record::{ActionStatus, ApprovalMode, LocalExecutionPolicy, RuleEffect};
+    use neha::record::{
+        ActionStatus, ApprovalMode, ComputerUpdatePolicy, LocalExecutionPolicy, RuleEffect,
+    };
     use neha::role::Role;
     use neha_loop::RecordedCall as LoopCall;
     use neha_loop::tools::{
         SPACE_CREATE_BOT, SPACE_CREATE_INVITE, SPACE_DELETE_BOT, SPACE_GRANT_COMPUTER,
-        SPACE_MOVE_BOT, SPACE_UPDATE_BOT, space_management_call,
+        SPACE_MOVE_BOT, SPACE_UPDATE_BOT, SPACE_UPDATE_COMPUTER, space_management_call,
     };
     use neha_record::state::{
         ActionView, BotView, ChatView, ComputerView, GroupView, PluginView, RuleView, RunView,
@@ -1674,6 +1676,120 @@ mod space_management_boundaries {
             "fresh summary names the create call: {}",
             fresh.summary
         );
+    }
+
+    #[test]
+    fn update_computer_runs_unasked_only_under_the_owners_standing_consent() {
+        let created = HashSet::new();
+        let mut fixture = new_fixture(true);
+        fixture.add_rule(RuleEffect::Allow, SPACE_UPDATE_COMPUTER);
+        let arguments = json!({"computer": fixture.computer});
+
+        // No update policy, or Ask: the owner's watched private Chat still
+        // gets a card, and the card offers to make the machine automatic.
+        for policy in [None, Some(ComputerUpdatePolicy::Ask)] {
+            fixture
+                .state
+                .computers
+                .get_mut(&fixture.computer)
+                .unwrap()
+                .update_policy = policy;
+            let ManagementGate::Ask(card) =
+                fixture.gate(SPACE_UPDATE_COMPUTER, arguments.clone(), &created)
+            else {
+                panic!("an Ask policy shows a card");
+            };
+            assert_eq!(
+                card.lasting_scope,
+                Some(neha::record::ApprovalScope::ComputerUpdate {
+                    computer: fixture.computer
+                })
+            );
+            assert!(card.rule.is_none(), "an Allow rule cannot cover an update");
+            assert!(
+                !card.reviewable,
+                "Auto review never judges a Computer update"
+            );
+        }
+        let summary = space_management_summary(
+            &fixture.state,
+            fixture.acting,
+            &space_management_call(SPACE_UPDATE_COMPUTER, &arguments).unwrap(),
+            None,
+        );
+        assert!(
+            summary.contains("Update Neha on Computer \"pluto\""),
+            "{summary}"
+        );
+
+        // The standing consent: the owner's watched, clean private Chat and a
+        // machine set to update automatically run without a card.
+        fixture
+            .state
+            .computers
+            .get_mut(&fixture.computer)
+            .unwrap()
+            .update_policy = Some(ComputerUpdatePolicy::Auto);
+        assert!(matches!(
+            fixture.gate(SPACE_UPDATE_COMPUTER, arguments.clone(), &created),
+            ManagementGate::Allow
+        ));
+
+        // Everything else asks, and never offers to make it lasting: an
+        // unattended Run, external content, a shared container, or another
+        // User's machine, even though the policy says Auto.
+        fixture.state.attended_runs.clear();
+        let ManagementGate::Ask(card) =
+            fixture.gate(SPACE_UPDATE_COMPUTER, arguments.clone(), &created)
+        else {
+            panic!("an unattended Run asks");
+        };
+        assert!(
+            card.lasting_scope.is_none(),
+            "unattended answers are one-time"
+        );
+        fixture.state.attended_runs.insert(fixture.run.id);
+        let ManagementGate::Ask(card) =
+            fixture.gate_tainted(SPACE_UPDATE_COMPUTER, arguments.clone(), &created, true)
+        else {
+            panic!("a tainted Run asks");
+        };
+        assert!(card.lasting_scope.is_none(), "tainted answers are one-time");
+        let mut group = new_fixture(false);
+        group
+            .state
+            .computers
+            .get_mut(&group.computer)
+            .unwrap()
+            .update_policy = Some(ComputerUpdatePolicy::Auto);
+        let ManagementGate::Ask(card) = group.gate(
+            SPACE_UPDATE_COMPUTER,
+            json!({"computer": group.computer}),
+            &created,
+        ) else {
+            panic!("a Group asks");
+        };
+        assert!(
+            card.lasting_scope.is_none(),
+            "a shared container answers once"
+        );
+        let mut other = new_fixture(true);
+        other
+            .state
+            .computers
+            .get_mut(&other.computer)
+            .unwrap()
+            .update_policy = Some(ComputerUpdatePolicy::Auto);
+        other
+            .state
+            .computers
+            .get_mut(&other.computer)
+            .unwrap()
+            .owner = Id::new();
+        assert!(matches!(
+            other.gate(SPACE_UPDATE_COMPUTER, arguments, &created),
+            ManagementGate::Ask(_)
+        ));
     }
 
     #[test]

@@ -182,6 +182,30 @@ turning password sign-in off.
 - **Notifications.** The Space reaches each browser's push service over outbound HTTPS, directly or through a configured outbound proxy. A phone must install the browser client from the public origin; on iOS and iPadOS, Web Push works only from the Space's Home Screen app. See [Notifications](notifications.md).
 - **Logs.** The Space writes JSON diagnostics to stderr; read them from the service manager, for example `journalctl -u neha -o cat | jq .`. [Diagnostics](diagnostics.md) covers `NEHA_LOG`, the fields, and the report a failed start leaves.
 
+### Computer update sources
+
+The Space gives Local Computers a same-origin update path. By default it fetches the official release for the Space's version from GitHub Releases, verifies the signed manifest and archive digest, and caches the verified bytes on Pod-local disk. An Operator can prefer a releases directory or a mirror, or explicitly allow the Space's own executable.
+
+| Variable | Value | What it controls |
+| --- | --- | --- |
+| `NEHA_COMPUTER_RELEASES_DIR` | Directory path | Preferred local source containing `manifest.json`, `manifest.json.sig`, and the release archives. |
+| `NEHA_COMPUTER_UPDATE_PUBKEY` | Ed25519 public key in base64url or hex | Key for operator manifests. Set it on the Space and each Computer installing those releases; official upstream always uses the built-in key. |
+| `NEHA_COMPUTER_UPDATE_UPSTREAM` | Release base URL | Mirror of official signed releases. The default is `https://github.com/suraciii/neha/releases/download/v{version}` with the Space's version substituted. |
+| `NEHA_COMPUTER_ALLOW_SELF_BINARY` | Exactly `1` | Allows the Space's own executable as a last source, only for Computers with the same target triple as the Space. |
+| `NEHA_COMPUTER_UPDATE_CACHE_DIR` | Directory path | Verified artifact cache. The default is `$NEHA_HOME/computer-updates/artifacts`. |
+
+The sources are tried in this order: operator releases directory, official upstream, then the allowed Space build. Upstream URLs must use HTTPS, including loopback addresses. Plain HTTP exists only in test fixtures and cannot be enabled through production configuration. Every redirect follows the Deployment's outbound policy, and client credentials are never forwarded.
+
+Computers installing operator-signed releases need the same `NEHA_COMPUTER_UPDATE_PUBKEY` in their daemon environment. Without it, the Computer verifies operator manifests with Neha's official key and refuses an operator signature. A configured key that is invalid refuses the update instead of falling back.
+
+The cache has a 1 GiB LRU limit and shares one background fill per artifact. A cold official or self-binary manifest, or an uncached artifact, answers `202 Accepted` with an empty body and `Retry-After: 3`; the Computer polls until verified bytes are ready. Control requests for manifests, signatures, and Desktop feed documents have a 12-second total timeout and return a structured `503` when it expires. Artifact bodies download in the background with a 15-minute budget. While a fill is running or its failure cooldown is active, the artifact route keeps returning `202` and the client polls; those waits do not become `503` responses. The Space never serves an archive before its digest matches the verified release manifest.
+
+The client allows 10 minutes for manifest warmup and 20 minutes for artifact warmup, then up to 10 minutes waiting for idle and 15 minutes for the body. The Space's 60-minute no-progress budget covers this roughly 55-minute path plus the restart handshake.
+
+The Space's own build has no official or operator signature. It is refused unless the Computer's owner explicitly trusts it with `neha update --trust-space-builds`, `NEHA_COMPUTER_TRUST_SPACE_BUILDS=1`, or `trust_space_builds: true` on that Space's `computer.json` entry. The update must also pin the archive's SHA-256 digest. Enabling `NEHA_COMPUTER_ALLOW_SELF_BINARY=1` on the Space does not grant that trust remotely.
+
+Computer update requests authenticate with the Computer's bearer token or an owner's Space Session. The Space refuses a Desktop update when the verified release has no usable feed and installer. Desktop downloads use a short-lived HMAC ticket derived from the Space's secret and bound to the expected package SHA-256; Electron never receives the Computer bearer token. The shell sends the ticket only in the `Authorization` header and never logs it. The ticket is a 15-minute capability bound to the update request and an exact filename-to-SHA-256-and-size allowlist. It can be replayed within that window and is not consumed by one download. A Space-feed package is offered for installation only after its SHA-256 passes. If a request reaches the Desktop shell without both bindings, it uses its ordinary official update feed.
+
 ## Work limits
 
 `$NEHA_HOME/spaces/<space_id>/config.toml` configures one Space's work limits in its `[limits]` section. All keys are optional, and an absent file or section uses the defaults.

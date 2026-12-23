@@ -1516,10 +1516,10 @@ pub struct ProcessInfo {
 /// online with only the capabilities that version lacks refused. Version 28
 /// adds the maintenance handshake (`HostFrame::Welcome` metadata and
 /// `HostFrame::HelloRejected`), the permanent `update_only` maintenance
-/// channel, and update capability and status reporting. The remote update
-/// frames (`HostFrame::ApplyUpdate` and `DeviceFrame::UpdateProgress`) ship
-/// with the update engine in a later release; a Space must not send them to a
-/// Computer that was built without that engine.
+/// channel, and update capability and status reporting. Version 29 adds the
+/// remote update frames (`HostFrame::ApplyUpdate` and
+/// `DeviceFrame::UpdateProgress`) and the update engine; a Space must never
+/// send those frames to a Computer that speaks an older version.
 ///
 /// Earlier versions, in order: 6 screen actions; 7 viewer control;
 /// 8 the held screen lease; 9 the screen control generation; 10 the target
@@ -1543,7 +1543,7 @@ pub struct ProcessInfo {
 /// 27 owner-editable Computer MCP configuration (`HostFrame::McpConfigGet`/
 /// `McpConfigSet`, `DeviceFrame::McpConfig`, `McpInventoryUpdated`) and
 /// `HostFrame::RemoveEmptyBotDir`.
-pub const CHANNEL_VERSION: u32 = 28;
+pub const CHANNEL_VERSION: u32 = 29;
 
 /// The oldest Computer channel version this Space accepts on a working channel.
 ///
@@ -1560,7 +1560,7 @@ pub const MIN_CHANNEL_VERSION: u32 = 27;
 /// without being allowed to carry work it may not understand. Computers older
 /// than this baseline never understood `update_only` and are closed with a
 /// readable upgrade message.
-pub const MAINTENANCE_PROTOCOL_MIN_VERSION: u32 = 28;
+pub const MAINTENANCE_PROTOCOL_MIN_VERSION: u32 = 29;
 
 /// The channel version that introduced Computer MCP tools.
 pub const COMPUTER_MCP_CHANNEL_VERSION: u32 = 23;
@@ -1568,13 +1568,8 @@ pub const COMPUTER_MCP_CHANNEL_VERSION: u32 = 23;
 pub const WORKSPACE_MANAGEMENT_CHANNEL_VERSION: u32 = 25;
 /// The channel version that introduced `WireAction::AppendFile`.
 pub const APPEND_FILE_CHANNEL_VERSION: u32 = 26;
-/// The channel version at which the remote update protocol is reserved.
-///
-/// The update engine and its `ApplyUpdate`/`UpdateProgress` frames ship in a
-/// later release. Until then only the absence of this capability is reported
-/// for older Computers; a new frame is sent only to a daemon that declares
-/// the update engine.
-pub const REMOTE_UPDATE_CHANNEL_VERSION: u32 = 28;
+/// The channel version that introduced the remote update protocol.
+pub const REMOTE_UPDATE_CHANNEL_VERSION: u32 = 29;
 
 /// How a Local Computer's Neha compares with the connected Space's version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -1591,6 +1586,61 @@ pub enum ComputerUpdateStatus {
     SpaceOutdated,
     /// An update is currently being applied to the Computer.
     Updating,
+}
+
+/// One stage of an update being applied to a Local Computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateStage {
+    /// The Space accepted the update and queued it for the Computer.
+    Queued,
+    /// The Computer is waiting for its active Runs to finish.
+    WaitingForIdle,
+    /// The Computer is downloading the release artifact.
+    Downloading,
+    /// The Computer is checking the manifest signature and artifact digests.
+    Verifying,
+    /// The Computer is extracting and replacing its executable.
+    Installing,
+    /// The Computer is restarting into the new executable.
+    Restarting,
+    /// The new executable connected and reported success.
+    Succeeded,
+    /// The new executable failed its handshake and the old one was restored.
+    RolledBack,
+    /// The update failed and the Computer stayed on its previous executable.
+    Failed,
+}
+
+impl UpdateStage {
+    /// Whether this stage ends the update request.
+    ///
+    /// A terminal stage is the last progress frame a Computer sends for one
+    /// request: `Succeeded` means the new executable completed its handshake,
+    /// `RolledBack` means it did not and the previous executable was restored,
+    /// and `Failed` means nothing was replaced. Every other stage is followed
+    /// by another frame.
+    #[must_use]
+    pub const fn is_terminal(self) -> bool {
+        matches!(self, Self::Succeeded | Self::RolledBack | Self::Failed)
+    }
+}
+
+/// The latest update stage and optional detail a Computer reported.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+pub struct ComputerUpdateProgress {
+    /// The stage the Computer reported.
+    pub stage: UpdateStage,
+    /// How far a transfer or install has progressed, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub progress_pct: Option<u8>,
+    /// A short human-readable detail, such as an update failure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub message: Option<String>,
 }
 
 /// Why a Local Computer cannot update itself through the Space.
@@ -3117,6 +3167,11 @@ mod tests {
             Vec::new()
         );
         assert_eq!(
+            super::missing_features_for_version(28),
+            vec![super::ComputerFeature::RemoteUpdate],
+            "a v28 Computer keeps every working feature and only lacks remote updates"
+        );
+        assert_eq!(
             super::missing_features_for_version(27),
             vec![super::ComputerFeature::RemoteUpdate],
             "a v27 Computer keeps every working feature and only lacks remote updates"
@@ -3131,8 +3186,93 @@ mod tests {
             ]
         );
         assert_eq!(super::MIN_CHANNEL_VERSION, 27);
-        assert_eq!(super::CHANNEL_VERSION, 28);
-        assert_eq!(super::MAINTENANCE_PROTOCOL_MIN_VERSION, 28);
+        assert_eq!(super::CHANNEL_VERSION, 29);
+        assert_eq!(super::MAINTENANCE_PROTOCOL_MIN_VERSION, 29);
+        assert_eq!(super::REMOTE_UPDATE_CHANNEL_VERSION, 29);
+        const {
+            assert!(
+                super::MAINTENANCE_PROTOCOL_MIN_VERSION >= super::REMOTE_UPDATE_CHANNEL_VERSION,
+                "a maintenance channel must speak the update frames it exists to carry"
+            );
+        }
+    }
+
+    /// The update progress wire shapes are permanent: a Space and a Computer
+    /// on any version in the window must keep reading them, and the generated
+    /// TypeScript mirrors them.
+    #[test]
+    fn update_stage_and_progress_keep_their_pinned_wire_shapes() {
+        let stages = [
+            ("queued", super::UpdateStage::Queued),
+            ("waiting_for_idle", super::UpdateStage::WaitingForIdle),
+            ("downloading", super::UpdateStage::Downloading),
+            ("verifying", super::UpdateStage::Verifying),
+            ("installing", super::UpdateStage::Installing),
+            ("restarting", super::UpdateStage::Restarting),
+            ("succeeded", super::UpdateStage::Succeeded),
+            ("rolled_back", super::UpdateStage::RolledBack),
+            ("failed", super::UpdateStage::Failed),
+        ];
+        for (spelling, stage) in stages {
+            assert_eq!(
+                serde_json::to_value(stage).unwrap(),
+                serde_json::json!(spelling)
+            );
+            assert_eq!(
+                serde_json::from_value::<super::UpdateStage>(serde_json::json!(spelling)).unwrap(),
+                stage
+            );
+            assert_eq!(
+                stage.is_terminal(),
+                matches!(
+                    stage,
+                    super::UpdateStage::Succeeded
+                        | super::UpdateStage::RolledBack
+                        | super::UpdateStage::Failed
+                ),
+                "{spelling}"
+            );
+        }
+        let bare = super::ComputerUpdateProgress {
+            stage: super::UpdateStage::Downloading,
+            progress_pct: None,
+            message: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&bare).unwrap(),
+            serde_json::json!({ "stage": "downloading" })
+        );
+        assert_eq!(
+            serde_json::from_value::<super::ComputerUpdateProgress>(
+                serde_json::json!({ "stage": "failed" })
+            )
+            .unwrap(),
+            super::ComputerUpdateProgress {
+                stage: super::UpdateStage::Failed,
+                progress_pct: None,
+                message: None,
+            },
+            "the optional fields default when an older reader omitted them"
+        );
+        let full = super::ComputerUpdateProgress {
+            stage: super::UpdateStage::Failed,
+            progress_pct: Some(100),
+            message: Some("the artifact digest does not match".to_owned()),
+        };
+        assert_eq!(
+            serde_json::to_value(&full).unwrap(),
+            serde_json::json!({
+                "stage": "failed",
+                "progress_pct": 100,
+                "message": "the artifact digest does not match",
+            })
+        );
+        assert!(
+            serde_json::from_value::<super::ComputerUpdateProgress>(
+                serde_json::json!({ "stage": "teleporting" })
+            )
+            .is_err()
+        );
     }
 
     #[test]

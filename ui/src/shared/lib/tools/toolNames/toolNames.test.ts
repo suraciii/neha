@@ -118,6 +118,7 @@ describe("built-in tool names", () => {
               space_grant_computer: "Grant Computer access",
               space_ungrant_computer: "Revoke Computer access",
               space_move_bot: "Move Bot",
+              space_update_computer: "Update Computer",
               space_attention_summary: "Summarize waiting work",
             }
           : {
@@ -129,6 +130,7 @@ describe("built-in tool names", () => {
               space_grant_computer: "授予电脑访问权限",
               space_ungrant_computer: "撤销电脑访问权限",
               space_move_bot: "移动 Bot",
+              space_update_computer: "更新电脑",
               space_attention_summary: "查看待办进展",
             };
       for (const [tool, name] of Object.entries(expected)) {

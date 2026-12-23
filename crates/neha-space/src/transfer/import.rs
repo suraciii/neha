@@ -2136,7 +2136,7 @@ fn build_computer_row(
             ),
             "sharing" => Cell::Text("shared".to_owned()),
             "is_space" => Cell::Int(1),
-            "ssh_json" | "execution_policy" | "screen_geometry" => Cell::Null,
+            "ssh_json" | "execution_policy" | "screen_geometry" | "update_policy" => Cell::Null,
             other => {
                 return Err(database_error(format!(
                     "target table computers column {other} has no import value"
@@ -2909,7 +2909,7 @@ mod tests {
     #[test]
     fn marker_versions_match_the_export_contract() {
         assert_eq!(neha_record::projection::HOT_STATE_MANIFEST_VERSION, "32");
-        assert_eq!(neha_record_sql::schema::SCHEMA_VERSION, 67);
+        assert_eq!(neha_record_sql::schema::SCHEMA_VERSION, 68);
     }
 
     #[test]

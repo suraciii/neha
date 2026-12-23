@@ -66,11 +66,34 @@ Each Space's ticket sits at `$XDG_CONFIG_HOME/neha/spaces/<space-key>/local-comp
 
 The Computer belongs to the User the ticket names: the Space Owner for a startup ticket, or the signed-in User who asked for one.
 
-Update a Space before the machines paired to it: keep the Space and its paired Local Computer daemons on the same release so the daemon reconnects cleanly.
+Update a Space before the machines paired to it. Paired daemons inside the supported compatibility window keep working with the features they support; a daemon outside that window must update before it can connect.
 
 Run `neha computer pair` again if the ticket expired or was used, and restart the Space first if it wrote the old one. Pass `--yes` to skip the confirmation, `--space <url>` to name the Space address, and `--ticket-file <path>` to name another ticket file. A local ticket names this machine's Space, and the fallback calls only the Space that saved the CLI session. Pairing this machine with the same Space again resumes its recorded default Local Computer, so the Bots already on it keep their Home; any other paired machine keeps its own entry.
 
-### Run a Linux server as a Local Computer service
+## Update a Local Computer
+
+Open **Settings → Personal Computers**, choose the Local Computer, and use **Update** when an update is available. The Chat's Computer panel offers the same action. The page reports each stage and says whether the update succeeded, failed, or rolled back. The owner chooses **Ask me first** or **Update automatically**; automatic updates wait until no Bot Run is active.
+
+Automatic updates use a 60-second eligibility delay. The Space marks an update failed after 60 minutes without a new progress report; a temporary disconnect does not settle it. The Space does not retry the same failed Computer, target version, and target build automatically, while a new build can try again.
+
+Active work wins across every Space the daemon serves: an update closes a process-wide work gate, waits for all in-flight actions, file reads and writes, Screen sessions, MCP requests, managed process requests, and permission probes, and refuses new work while it waits, downloads, or installs. Existing work is never interrupted; the gate reopens if the update fails.
+
+A Computer that cannot replace itself explains why. Neha does not take over a package manager, a development build, an unsupported platform, or a daemon too old to receive the request. A read-only executable directory shows a copyable `neha update` command; first make Neha's directory writable and stop that Computer's daemon. The CLI also refuses while the directory remains read-only.
+
+The command-line equivalent is:
+
+```bash
+neha update --space https://neha.example.com --check
+neha update --space https://neha.example.com
+```
+
+`--space` is optional with one pairing and required with several. `--check` changes nothing. The update command refuses while any Neha daemon on this machine is running because it cannot see active Runs; it also refuses when it cannot verify that the daemon locks are clear. Stop every daemon, update, and start the daemon again. The new daemon confirms the update on its first handshake, or restores the previous executable if that fails. [Upgrade a Space](upgrading.md#local-computer) covers replacement, rollback, and the one-daemon-per-Computer-home recommendation.
+
+Official and operator releases always require a valid signature. Official releases use Neha's built-in key; operator releases need the same `NEHA_COMPUTER_UPDATE_PUBKEY` on the Space and Computer. A Space that distributes its own build needs explicit trust on that Computer: pass `--trust-space-builds` to `neha update`, set `NEHA_COMPUTER_TRUST_SPACE_BUILDS=1` for its daemon, or set `trust_space_builds: true` on that Space's entry in `computer.json`. This trust applies only to the paired Space's digest-pinned build.
+
+A Desktop-managed Computer updates through the Neha Desktop app on that machine. The Space refuses the request when its verified release has no usable Desktop artifact. It can ask the shell to check and download through a short-lived feed ticket bound to the expected package SHA-256, but the Computer credential never reaches the app. The shell sends the ticket only in the `Authorization` header and never logs it. The ticket is a 15-minute capability bound to the update request and an exact filename-to-SHA-256-and-size allowlist; it can be replayed within that window and is not consumed by one download. A Space-feed package becomes ready only after its SHA-256 passes. If a request reaches the shell without both bindings, the shell uses the ordinary official feed. It stops Local Computers and backs up local Space databases before installation; the User still chooses when to restart into the downloaded app. After 60 minutes without a new progress report, the Space marks the request `handed_off`, clears its in-flight tracking, restores the Computer's normal update status, and retains the last Installing progress with a note to check the Desktop app. This is not a failed update and does not enter Auto cooldown; a Bot update call reports `desktop_handoff`. Use the Desktop app for the final result.
+
+## Run a Linux server as a Local Computer service
 
 A headless Linux server joins a Space as a Local Computer when the Space can
 reach it outbound but the server has no desktop session. The same machine may

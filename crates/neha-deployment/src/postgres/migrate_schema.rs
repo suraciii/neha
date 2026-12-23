@@ -12,6 +12,7 @@ use neha_record_sql::postgres::schema::{
     expand_space_in_tx, finalize_event_delete_guard, preserve_finalized_event_delete_guard,
     quote_pg_identifier, release_schema_session_lock, space_tables_present, table_exists,
     v63_schema_present, v64_schema_present, v65_schema_present, v66_schema_present,
+    v67_schema_present, v68_schema_present,
 };
 use neha_record_sql::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use sqlx::Connection as _;
@@ -416,6 +417,8 @@ async fn verify_contract_objects_present(
         || !v64_schema_present(connection).await?
         || !v65_schema_present(connection).await?
         || !v66_schema_present(connection).await?
+        || !v67_schema_present(connection).await?
+        || !v68_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
         || !host_v15_schema_present(connection).await?
         || !host_v16_schema_present(connection).await?
@@ -423,7 +426,7 @@ async fn verify_contract_objects_present(
         || !host_v18_schema_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires Space rollout objects (schema 63/64/65/66 objects and valid clean indexes) and Host schema 15/16/17/18 objects; run migrate-schema --expand first"
+            "contract requires Space rollout objects (schema 63/64/65/66/67/68 objects and valid clean indexes) and Host schema 15/16/17/18 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -965,6 +968,18 @@ mod tests {
             .execute(&mut *transaction)
             .await
             .unwrap();
+        for statement in [
+            "ALTER TABLE space_settings DROP COLUMN web_search_json",
+            "ALTER TABLE user_preferences DROP COLUMN web_search_json",
+            "ALTER TABLE runs DROP COLUMN usage_web_search_requests",
+            "ALTER TABLE usage_records DROP COLUMN web_search_requests",
+            "ALTER TABLE computers DROP COLUMN update_policy",
+        ] {
+            sqlx::query(statement)
+                .execute(&mut *transaction)
+                .await
+                .unwrap();
+        }
         sqlx::query(
             "UPDATE neha_schema \
              SET version = $1, min_reader_version = $1, event_guard_finalized = false",
@@ -1116,6 +1131,14 @@ mod tests {
         assert!(
             super::v66_schema_present(&mut transaction).await.unwrap(),
             "expand must add all schema 66 web-search columns"
+        );
+        assert!(
+            super::v67_schema_present(&mut transaction).await.unwrap(),
+            "expand must add the schema 67 lookup indexes"
+        );
+        assert!(
+            super::v68_schema_present(&mut transaction).await.unwrap(),
+            "expand must add the schema 68 computers.update_policy column"
         );
         assert!(
             super::column_exists(&mut transaction, "bots", "starter_prompts_json")
@@ -1914,16 +1937,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_v64_expand_installs_v65_v66_and_advances_until_contract() {
+    async fn postgres_v66_expand_installs_v67_v68_and_advances_until_contract() {
         let Some(url) = test_database_url() else {
-            eprintln!("skipping PostgreSQL v64 rollout test: NEHA_TEST_DATABASE_URL is not set");
+            eprintln!("skipping PostgreSQL v66 rollout test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        const CHILD_ENV: &str = "NEHA_TEST_V64_ROLLOUT_CHILD";
+        const CHILD_ENV: &str = "NEHA_TEST_V66_ROLLOUT_CHILD";
         if std::env::var_os(CHILD_ENV).is_none() {
             let output = Command::new(std::env::current_exe().unwrap())
                 .args([
-                    "postgres_v64_expand_installs_v65_v66_and_advances_until_contract",
+                    "postgres_v66_expand_installs_v67_v68_and_advances_until_contract",
                     "--nocapture",
                 ])
                 .env(CHILD_ENV, "1")
@@ -1933,7 +1956,7 @@ mod tests {
                 .unwrap();
             assert!(
                 output.status.success(),
-                "v64 rollout child failed:\n{}\n{}",
+                "v66 rollout child failed:\n{}\n{}",
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
@@ -1944,16 +1967,23 @@ mod tests {
         let admin = test_admin_pool(&url, &schema).await.unwrap();
         let mut conn = admin.acquire().await.unwrap();
 
-        // Rewind to an authentic N-2 (64/64) baseline predating schema 65/66.
-        for statement in [
-            "DROP TABLE IF EXISTS bot_template_links",
-            "ALTER TABLE bots DROP COLUMN starter_prompts_json",
-            "ALTER TABLE space_settings DROP COLUMN web_search_json",
-            "ALTER TABLE user_preferences DROP COLUMN web_search_json",
-            "ALTER TABLE runs DROP COLUMN usage_web_search_requests",
-            "ALTER TABLE usage_records DROP COLUMN web_search_requests",
-        ] {
+        // Rewind to an authentic N-2 (66/66) baseline predating schema 67/68.
+        for statement in ["ALTER TABLE computers DROP COLUMN update_policy"] {
             sqlx::query(statement).execute(&mut *conn).await.unwrap();
+        }
+        for index in [
+            "approvals_bot",
+            "compactions_bot",
+            "library_pins_item",
+            "library_pins_scope",
+            "background_processes_owner_key",
+            "p2p_peers_owner",
+            "usage_records_bot_created",
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX {index}")))
+                .execute(&mut *conn)
+                .await
+                .unwrap();
         }
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
             .bind(OLDEST_SUPPORTED_SPACE_VERSION)
@@ -1962,22 +1992,22 @@ mod tests {
             .unwrap();
         assert!(
             super::space_tables_present(&mut conn).await.unwrap(),
-            "the schema 64 baseline keeps every baseline table"
+            "the schema 66 baseline keeps every baseline table"
         );
         assert!(
             super::baseline_space_catalog_present(&mut conn)
                 .await
                 .unwrap(),
-            "the schema 64 baseline keeps every baseline catalog object"
+            "the schema 66 baseline keeps every baseline catalog object"
         );
         assert!(super::v63_schema_present(&mut conn).await.unwrap());
         assert!(super::v64_schema_present(&mut conn).await.unwrap());
-        assert!(!super::v65_schema_present(&mut conn).await.unwrap());
-        assert!(!super::v66_schema_present(&mut conn).await.unwrap());
-        assert!(super::clean_space_indexes_valid(&mut conn).await.unwrap());
+        assert!(super::v65_schema_present(&mut conn).await.unwrap());
+        assert!(super::v66_schema_present(&mut conn).await.unwrap());
+        assert!(!super::v67_schema_present(&mut conn).await.unwrap());
 
         // 1. Expand keeps the N-2 physical baseline and installs the additive
-        //    schema 65 objects and schema 66 columns.
+        //    schema 67 indexes and schema 68 update policy.
         let expanded = super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
             .await
             .unwrap();
@@ -1990,9 +2020,11 @@ mod tests {
         assert!(super::v64_schema_present(&mut conn).await.unwrap());
         assert!(super::v65_schema_present(&mut conn).await.unwrap());
         assert!(super::v66_schema_present(&mut conn).await.unwrap());
+        assert!(super::v67_schema_present(&mut conn).await.unwrap());
+        assert!(super::v68_schema_present(&mut conn).await.unwrap());
         assert!(super::clean_space_indexes_valid(&mut conn).await.unwrap());
 
-        // The expanded 64/64 record keeps the strict draining-only purge guard.
+        // The expanded 66/66 record keeps the strict draining-only purge guard.
         let resume_space = neha::id::Id::new();
         sqlx::query(
             "INSERT INTO events \
@@ -2021,12 +2053,12 @@ mod tests {
                 .unwrap_err();
             assert!(
                 err.to_string().contains("not draining"),
-                "expanded 64/64 keeps the finalized guard: {err}"
+                "expanded 66/66 keeps the finalized guard: {err}"
             );
             tx.rollback().await.unwrap();
         }
 
-        // 2. Contract advances the physical baseline to 65/65 and drops every
+        // 2. Contract advances the physical baseline to 66/66 and drops every
         //    retired Space table.
         let contracted =
             super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
@@ -2043,7 +2075,7 @@ mod tests {
             assert!(dropped, "contract must drop {table}");
         }
 
-        // Re-running expand on the contracted 65/65 record keeps the strict
+        // Re-running expand on the contracted 66/66 record keeps the strict
         // guard and changes nothing.
         super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
             .await
@@ -2079,7 +2111,7 @@ mod tests {
                 .unwrap_err();
             assert!(
                 err.to_string().contains("not draining"),
-                "contracted 65/65 must reject neha.migration_resume: {err}"
+                "contracted 66/66 must reject neha.migration_resume: {err}"
             );
             tx.rollback().await.unwrap();
         }
@@ -2573,7 +2605,7 @@ mod tests {
             }
         }
 
-        // Rollout objects stay expandable: missing schema 65/66 objects refuse
+        // Rollout objects stay expandable: missing schema 65/66/67/68 objects refuse
         // contract with the expand guidance, and expand installs them again.
         for statement in [
             "DROP TABLE IF EXISTS bot_template_links",
@@ -2582,6 +2614,7 @@ mod tests {
             "ALTER TABLE user_preferences DROP COLUMN web_search_json",
             "ALTER TABLE runs DROP COLUMN usage_web_search_requests",
             "ALTER TABLE usage_records DROP COLUMN web_search_requests",
+            "ALTER TABLE computers DROP COLUMN update_policy",
         ] {
             sqlx::query(statement).execute(&mut *conn).await.unwrap();
         }
@@ -2593,7 +2626,7 @@ mod tests {
             matches!(&contract_error, PostgresError::Config(_))
                 && contract_error
                     .to_string()
-                    .contains("schema 63/64/65/66 objects")
+                    .contains("schema 63/64/65/66/67/68 objects")
                 && contract_error
                     .to_string()
                     .contains("migrate-schema --expand"),
@@ -2606,6 +2639,8 @@ mod tests {
         assert!(super::v64_schema_present(&mut conn).await.unwrap());
         assert!(super::v65_schema_present(&mut conn).await.unwrap());
         assert!(super::v66_schema_present(&mut conn).await.unwrap());
+        assert!(super::v67_schema_present(&mut conn).await.unwrap());
+        assert!(super::v68_schema_present(&mut conn).await.unwrap());
         assert!(super::clean_space_indexes_valid(&mut conn).await.unwrap());
         drop(conn);
         admin.close().await;

@@ -915,6 +915,13 @@ pub enum ApprovalScope {
     },
     /// All app-control tools on the named Local Computer.
     AppControl { computer: Id },
+    /// Automatic updates of the named Local Computer.
+    ///
+    /// The machine owner's "update this computer automatically from now on"
+    /// answer to a Computer update card. It records the Computer's update
+    /// policy in the same transaction as the decision, never a lasting Rule,
+    /// so a record written before it existed still replays.
+    ComputerUpdate { computer: Id },
     /// The folder a grant answer writes in.
     Grant {
         /// The folder, as the Space recorded it.

@@ -77,6 +77,8 @@ fn main() {
         neha::computer::ComputerUpdateCapability,
         neha::computer::ComputerFeature,
         neha::computer::ComputerUpdateNotice,
+        neha::computer::UpdateStage,
+        neha::computer::ComputerUpdateProgress,
         neha::computer::ComputerMcpServerConfig,
         neha::computer::ComputerMcpServerConfigInput,
         neha::record::SshAuthKind,
