@@ -522,7 +522,7 @@ test("reads daemon update records as plain update state", () => {
         reason: "space_outdated",
       }),
     ),
-    "Space outdated",
+    "Space needs update",
   );
   assert.equal(
     localComputerStatus(record({ target: "neha::computer", event: "computer.update_available" })),
@@ -530,7 +530,7 @@ test("reads daemon update records as plain update state", () => {
   );
   for (const [reason, status] of [
     ["version_mismatch", "Needs update"],
-    ["space_outdated", "Space outdated"],
+    ["space_outdated", "Space needs update"],
   ]) {
     assert.equal(
       localComputerStatus(

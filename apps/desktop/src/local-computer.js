@@ -730,7 +730,7 @@ const CREDENTIAL_REJECTED = "credential";
 // work until it or its Space updates. They replace the connection word in the
 // menu and tray, and the shell never exposes their protocol details.
 const NEEDS_UPDATE_STATUS = "Needs update";
-const SPACE_OUTDATED_STATUS = "Space outdated";
+const SPACE_OUTDATED_STATUS = "Space needs update";
 const UPDATE_AVAILABLE_STATUS = "Update available";
 
 /** The ancestry of live Unix processes. A driver or shell can start a new

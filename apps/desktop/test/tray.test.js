@@ -449,8 +449,8 @@ test("a Local Computer update state offers the shell's existing update check", (
     );
   }
 
-  tray.update({ status: "Space outdated" });
-  assert.equal(native.menu[2].label, "Local Computer: Space outdated");
+  tray.update({ status: "Space needs update" });
+  assert.equal(native.menu[2].label, "Local Computer: Space needs update");
   const spaceCheck = native.menu.find((item) => item.label === "Check for Updates…");
   assert.ok(spaceCheck);
   spaceCheck.click();
@@ -464,7 +464,7 @@ test("a Local Computer update state offers the shell's existing update check", (
   tray.update({ locale: "zh-CN", status: "Needs update" });
   assert.equal(native.menu[2].label, "本地电脑：需要更新");
   assert.ok(native.menu.find((item) => item.label === "检查更新…"));
-  tray.update({ status: "Space outdated" });
+  tray.update({ status: "Space needs update" });
   assert.equal(native.menu[2].label, "本地电脑：需要更新 Space");
   tray.update({ status: "Update available" });
   assert.equal(native.menu[2].label, "本地电脑：有可用更新");

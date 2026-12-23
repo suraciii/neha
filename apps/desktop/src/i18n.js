@@ -244,7 +244,7 @@ function formatComputerStatus(status, locale) {
   if (status === "Being watched remotely") return "正在被远程查看";
   if (status === "Controlled remotely") return "正在被远程控制";
   if (status === "Needs update") return "需要更新";
-  if (status === "Space outdated") return "需要更新 Space";
+  if (status === "Space needs update") return "需要更新 Space";
   if (status === "Update available") return "有可用更新";
 
   const multi = /^Online \((\d+) Spaces\)$/.exec(status);

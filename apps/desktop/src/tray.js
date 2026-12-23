@@ -86,7 +86,7 @@ function createTray({
     // offers is the shell's existing update check, never a silent install.
     const updateStatus =
       currentStatus === "Needs update" ||
-      currentStatus === "Space outdated" ||
+      currentStatus === "Space needs update" ||
       currentStatus === "Update available";
     const updateItems =
       updateStatus && typeof checkForUpdate === "function"

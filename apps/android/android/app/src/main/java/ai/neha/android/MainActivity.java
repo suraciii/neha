@@ -128,6 +128,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     private CustomTabsAuth customTabsAuth;
     private AlertDialog deepLinkDialog;
     private AlertDialog directPairDialog;
+    private AlertDialog errorDialog;
     private DirectSession directSession;
     private DirectDownload directDownload;
     private FrameLayout authLayer;
@@ -280,6 +281,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         denyAllMediaPermissions();
         dismissDeepLinkDialog();
         dismissDirectPairDialog();
+        dismissErrorDialog();
         if (directSession != null) {
             directSession.close();
             directSession = null;
@@ -539,7 +541,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
      */
     private void openDirectSpace(String peerPageUrl) {
         if (!directSession.available()) {
-            Toast.makeText(this, R.string.direct_pair_unavailable, Toast.LENGTH_LONG).show();
+            showErrorNotice(R.string.direct_pair_unavailable);
             showChooser();
             return;
         }
@@ -743,16 +745,12 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         if (store.savedOrigin(parsed.origin()) == null) {
             try {
                 if (!store.add(parsed.origin())) {
-                    Toast.makeText(
-                        this,
-                        getString(R.string.error_space_limit, SpaceList.MAX_SPACES),
-                        Toast.LENGTH_LONG
-                    ).show();
+                    showErrorNotice(getString(R.string.error_space_limit, SpaceList.MAX_SPACES));
                     showChooser();
                     return;
                 }
             } catch (IllegalArgumentException conflict) {
-                Toast.makeText(this, R.string.error_hostname_conflict, Toast.LENGTH_LONG).show();
+                showErrorNotice(R.string.error_hostname_conflict);
                 showChooser();
                 return;
             }
@@ -852,15 +850,11 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             return;
         }
         if (list.hasHostnameConflict(link.origin())) {
-            Toast.makeText(this, R.string.error_hostname_conflict, Toast.LENGTH_LONG).show();
+            showErrorNotice(R.string.error_hostname_conflict);
             return;
         }
         if (list.origins().size() >= SpaceList.MAX_SPACES) {
-            Toast.makeText(
-                this,
-                getString(R.string.error_space_limit, SpaceList.MAX_SPACES),
-                Toast.LENGTH_LONG
-            ).show();
+            showErrorNotice(getString(R.string.error_space_limit, SpaceList.MAX_SPACES));
             return;
         }
         dismissDeepLinkDialog();
@@ -874,15 +868,13 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
                 SpaceStore confirmStore = new SpaceStore(this);
                 try {
                     if (!confirmStore.add(link.origin())) {
-                        Toast.makeText(
-                            this,
-                            getString(R.string.error_space_limit, SpaceList.MAX_SPACES),
-                            Toast.LENGTH_LONG
-                        ).show();
+                        showErrorNotice(
+                            getString(R.string.error_space_limit, SpaceList.MAX_SPACES)
+                        );
                         return;
                     }
                 } catch (IllegalArgumentException conflict) {
-                    Toast.makeText(this, R.string.error_hostname_conflict, Toast.LENGTH_LONG).show();
+                    showErrorNotice(R.string.error_hostname_conflict);
                     return;
                 }
                 openSpace(link.url());
@@ -974,11 +966,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
                 String finalUrl = redeemedUrl;
                 List<String> finalCookies = hostCookies;
                 if (finalUrl == null) {
-                    runOnUiThread(() -> {
-                        if (!isFinishing() && !isDestroyed()) {
-                            Toast.makeText(this, R.string.deeplink_join_failed, Toast.LENGTH_LONG).show();
-                        }
-                    });
+                    showErrorNotice(R.string.deeplink_join_failed);
                     return;
                 }
                 String targetOrigin = SpaceAddress.originOf(finalUrl);
@@ -994,15 +982,13 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
                     SpaceStore store = new SpaceStore(this);
                     try {
                         if (!store.saveSpaceWithBootstrap(targetOrigin, bootstrap)) {
-                            Toast.makeText(
-                                this,
-                                getString(R.string.error_space_limit, SpaceList.MAX_SPACES),
-                                Toast.LENGTH_LONG
-                            ).show();
+                            showErrorNotice(
+                                getString(R.string.error_space_limit, SpaceList.MAX_SPACES)
+                            );
                             return;
                         }
                     } catch (IllegalArgumentException conflict) {
-                        Toast.makeText(this, R.string.error_hostname_conflict, Toast.LENGTH_LONG).show();
+                        showErrorNotice(R.string.error_hostname_conflict);
                         return;
                     }
 
@@ -1035,13 +1021,19 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     void confirmDirectPair(String code, String webOrigin, DirectSession.PairCallback callback) {
         dismissDirectPairDialog();
         if (!directSession.available()) {
-            Toast.makeText(this, R.string.direct_pair_unavailable, Toast.LENGTH_LONG).show();
-            if (callback != null) callback.refused(R.string.direct_pair_unavailable);
+            if (callback != null) {
+                callback.refused(R.string.direct_pair_unavailable);
+            } else {
+                showErrorNotice(R.string.direct_pair_unavailable);
+            }
             return;
         }
         if (ConnectCode.isComputerPair(code)) {
-            Toast.makeText(this, R.string.direct_pair_computer_code, Toast.LENGTH_LONG).show();
-            if (callback != null) callback.refused(R.string.direct_pair_computer_code);
+            if (callback != null) {
+                callback.refused(R.string.direct_pair_computer_code);
+            } else {
+                showErrorNotice(R.string.direct_pair_computer_code);
+            }
             return;
         }
         String message = webOrigin == null
@@ -1082,10 +1074,11 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
 
                 @Override
                 public void refused(int messageRes) {
-                    if (!isFinishing() && !isDestroyed()) {
-                        Toast.makeText(MainActivity.this, messageRes, Toast.LENGTH_LONG).show();
+                    if (callback != null) {
+                        callback.refused(messageRes);
+                    } else {
+                        showErrorNotice(messageRes);
                     }
-                    if (callback != null) callback.refused(messageRes);
                 }
             }
         );
@@ -1100,23 +1093,19 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         SpaceStore store = new SpaceStore(this);
         try {
             if (!store.add(peerOrigin)) {
-                Toast.makeText(
-                    this,
-                    getString(R.string.error_space_limit, SpaceList.MAX_SPACES),
-                    Toast.LENGTH_LONG
-                ).show();
+                showErrorNotice(getString(R.string.error_space_limit, SpaceList.MAX_SPACES));
                 store.forgetDirectRecord(peerOrigin);
                 return false;
             }
         } catch (IllegalArgumentException conflict) {
-            Toast.makeText(this, R.string.error_hostname_conflict, Toast.LENGTH_LONG).show();
+            showErrorNotice(R.string.error_hostname_conflict);
             store.forgetDirectRecord(peerOrigin);
             return false;
         }
         if (!store.setDirect(peerOrigin, displayName)) {
             store.forget(peerOrigin);
             store.forgetDirectRecord(peerOrigin);
-            Toast.makeText(this, R.string.direct_pair_failed, Toast.LENGTH_LONG).show();
+            showErrorNotice(R.string.direct_pair_failed);
             return false;
         }
         return true;
@@ -1129,6 +1118,47 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             dialog.setOnCancelListener(null);
             dialog.dismiss();
         }
+    }
+
+    /**
+     * Surfaces a native shell failure as a persistent, user-dismissed dialog
+     * rather than an auto-dismissing toast so recovery instructions stay
+     * readable.
+     */
+    void showErrorNotice(int messageRes) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            showErrorDialogOnUi(getString(messageRes));
+        });
+    }
+
+    void showErrorNotice(CharSequence message) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            showErrorDialogOnUi(message);
+        });
+    }
+
+    private void showErrorDialogOnUi(CharSequence message) {
+        dismissErrorDialog();
+        AlertDialog dialog = new AlertDialog.Builder(
+            this,
+            androidx.appcompat.R.style.Theme_AppCompat_DayNight_Dialog
+        )
+            .setMessage(message)
+            .setPositiveButton(R.string.action_close, null)
+            .create();
+        dialog.setOnDismissListener(ignored -> {
+            if (errorDialog == dialog) errorDialog = null;
+        });
+        errorDialog = dialog;
+        dialog.show();
+    }
+
+    private void dismissErrorDialog() {
+        AlertDialog dialog = errorDialog;
+        errorDialog = null;
+        if (dialog != null) dialog.dismiss();
     }
 
     /** Returns the active Space's validated deployment root origin, or null. */
@@ -1698,7 +1728,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         pendingCaptureUri = null;
         deleteCaptureFile(captureFile);
         if (callback != null) callback.onReceiveValue(null);
-        Toast.makeText(this, messageRes, Toast.LENGTH_SHORT).show();
+        showErrorNotice(messageRes);
     }
 
     private void cancelPendingFileChooser() {
@@ -2109,7 +2139,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         if (url == null) return;
         String scheme = schemeOf(url);
         if (!scheme.equals("data") && !scheme.equals("http") && !scheme.equals("https")) {
-            Toast.makeText(this, R.string.download_unsupported, Toast.LENGTH_SHORT).show();
+            showErrorNotice(R.string.download_unsupported);
             return;
         }
         if (
@@ -2171,7 +2201,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         pendingDownloadContentDisposition = null;
         pendingDownloadMimeType = null;
         if (!granted) {
-            Toast.makeText(this, R.string.download_storage_permission, Toast.LENGTH_SHORT).show();
+            showErrorNotice(R.string.download_storage_permission);
             return;
         }
         if (url == null) return;
@@ -2192,7 +2222,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         BridgeInfo bridge = directSession.bridgeFor(url);
         String cookie = directSession.cookieHeaderFor(url);
         if (bridge == null || cookie == null) {
-            Toast.makeText(this, R.string.download_unsupported, Toast.LENGTH_SHORT).show();
+            showErrorNotice(R.string.download_unsupported);
             return;
         }
         directDownload.start(
@@ -2219,9 +2249,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
 
                 @Override
                 public void onFailed() {
-                    if (!isFinishing() && !isDestroyed()) {
-                        Toast.makeText(MainActivity.this, R.string.download_failed, Toast.LENGTH_SHORT).show();
-                    }
+                    showErrorNotice(R.string.download_failed);
                 }
             }
         );
@@ -2248,7 +2276,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             manager.enqueue(request);
             Toast.makeText(this, getString(R.string.download_started, name), Toast.LENGTH_SHORT).show();
         } catch (RuntimeException refused) {
-            Toast.makeText(this, R.string.download_unsupported, Toast.LENGTH_SHORT).show();
+            showErrorNotice(R.string.download_unsupported);
         }
     }
 
@@ -2263,7 +2291,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
                 try {
                     image = DataImageDownload.decode(url);
                 } catch (IllegalArgumentException refused) {
-                    showDownloadToast(R.string.download_unsupported);
+                    showErrorNotice(R.string.download_unsupported);
                     return;
                 }
                 String named = DownloadName.fromContentDisposition(contentDisposition);
@@ -2271,7 +2299,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
                 try {
                     saveImageToGallery(image, fileName);
                 } catch (IOException | RuntimeException failed) {
-                    showDownloadToast(R.string.image_save_failed);
+                    showErrorNotice(R.string.image_save_failed);
                     return;
                 }
                 runOnUiThread(
@@ -2287,15 +2315,6 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             },
             "neha-image-download"
         ).start();
-    }
-
-    private void showDownloadToast(int messageRes) {
-        runOnUiThread(
-            () -> {
-                if (isFinishing() || isDestroyed()) return;
-                Toast.makeText(this, messageRes, Toast.LENGTH_SHORT).show();
-            }
-        );
     }
 
     private void saveImageToGallery(DataImageDownload.Image image, String fileName) throws IOException {

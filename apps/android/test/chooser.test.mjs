@@ -431,7 +431,9 @@ test("a denied camera permission keeps manual entry and shows the native note", 
 
 test("a refused scanned address stays editable and shows the native message", async () => {
   const chooser = openChooser(undefined, {
-    connectError: new Error("A remote Space must use https; only a loopback Space may use http."),
+    connectError: new Error(
+      "Remote Spaces require an encrypted https:// address; only a local address on this device may use http://.",
+    ),
   });
   await settle();
 
@@ -446,7 +448,7 @@ test("a refused scanned address stays editable and shows the native message", as
   assert.equal(chooser.element("submit").textContent, "Continue");
   assert.equal(chooser.element("scan").disabled, false);
   assert.equal(chooser.element("error").hidden, false);
-  assert.match(chooser.element("error").textContent, /must use https/);
+  assert.match(chooser.element("error").textContent, /https:\/\//);
 });
 
 test("a pending scan locks the form and consumes Back", async () => {
