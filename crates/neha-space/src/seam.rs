@@ -84,6 +84,13 @@ pub trait SessionAuthority: Send + Sync {
     fn session_cookie_name(&self, space_id: &str) -> String;
 
     /// Returns the Account a Session token names for this Space.
+    ///
+    /// The answer is the authoritative liveness proof for request
+    /// authentication: an implementation returns `Some` only when the
+    /// credential, its root Host Session, the Account, the Space, and the
+    /// Membership are all live. A revoked credential, a departed Member, a
+    /// disabled Space, or an unresolved token returns `None` (fail closed).
+    /// Answers are never cached across calls.
     fn resolve_token<'a>(
         &'a self,
         space_id: &'a str,

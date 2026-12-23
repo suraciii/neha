@@ -597,7 +597,7 @@ impl DeploymentRuntime {
                 return StatusCode::NOT_FOUND.into_response();
             }
         }
-        let runtime = match self.space(address).await {
+        let runtime = match self.space_for(&default).await {
             Ok(runtime) => runtime,
             Err(status) => {
                 if status == StatusCode::MISDIRECTED_REQUEST {
@@ -644,7 +644,7 @@ impl DeploymentRuntime {
         if !self.public_pages_host_matches(space.id, host).await {
             return StatusCode::NOT_FOUND.into_response();
         }
-        let runtime = match self.space(&space.address).await {
+        let runtime = match self.space_for(&space).await {
             Ok(runtime) => runtime,
             Err(status) => {
                 if status == StatusCode::MISDIRECTED_REQUEST {

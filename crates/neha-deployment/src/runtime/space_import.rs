@@ -603,7 +603,7 @@ async fn activate_imported_space(
         return Err(ImportError::from(error));
     }
     {
-        let mut spaces = hosting.spaces.lock().await;
+        let mut spaces = hosting.spaces.write().await;
         if hosting.stopped_opening().is_some() {
             drop(spaces);
             hosting.abort_stopped_hosted(space.id, &runtime).await;

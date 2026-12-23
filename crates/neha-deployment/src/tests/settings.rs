@@ -86,7 +86,7 @@ async fn open_runtime(fixture: &Fixture, space_id: Id) -> Arc<crate::runtime::Sp
         ._running
         .hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&space_id)
         .cloned()
@@ -1730,7 +1730,7 @@ mod remote_refresh_tests {
             .running
             .hosting
             .spaces
-            .lock()
+            .read()
             .await
             .get(&space_key)
             .cloned()
@@ -1793,7 +1793,7 @@ mod remote_refresh_tests {
                 .running
                 .hosting
                 .spaces
-                .lock()
+                .read()
                 .await
                 .contains_key(&space_key)
         );

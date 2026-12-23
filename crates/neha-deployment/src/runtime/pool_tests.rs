@@ -387,7 +387,7 @@ async fn create_space_with_the_default_pool_list_assigns_the_default_pool() {
             .compute_pool,
         "default"
     );
-    assert!(hosting.spaces.lock().await.contains_key(&space.id));
+    assert!(hosting.spaces.read().await.contains_key(&space.id));
 }
 
 #[tokio::test]
@@ -437,8 +437,8 @@ async fn reconcile_opens_only_creating_spaces_in_this_compute_pool() {
         "creating",
         "a pool-b creating Space is left for the pool-b Pods"
     );
-    assert!(hosting.spaces.lock().await.contains_key(&pool_a));
-    assert!(!hosting.spaces.lock().await.contains_key(&pool_b));
+    assert!(hosting.spaces.read().await.contains_key(&pool_a));
+    assert!(!hosting.spaces.read().await.contains_key(&pool_b));
 }
 
 #[tokio::test]
@@ -793,7 +793,7 @@ async fn a_wrong_pool_space_gets_a_bare_421_on_every_space_entry() {
     }
 
     // Nothing was opened, claimed, or sent to this pool's Supervisor.
-    assert!(hosting.spaces.lock().await.is_empty());
+    assert!(hosting.spaces.read().await.is_empty());
     assert!(hosting.opening.lock().await.is_empty());
     assert_eq!(
         hosting.open_runtime("foreign-pool").await.err(),
@@ -844,7 +844,7 @@ async fn a_wrong_pool_single_origin_space_gets_a_bare_421() {
             .get(neha::cluster::OWNER_ADDR_HEADER)
             .is_none()
     );
-    assert!(hosting.spaces.lock().await.is_empty());
+    assert!(hosting.spaces.read().await.is_empty());
     assert!(supervisor.calls().is_empty());
 }
 
@@ -864,7 +864,7 @@ async fn a_same_pool_space_opens_and_wakes_normally() {
     let path = format!("/internal/spaces/{space}/wake");
     let response = send(&hosting, "neha.example.com", Method::POST, &path, true, "").await;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
-    assert!(hosting.spaces.lock().await.contains_key(&space));
+    assert!(hosting.spaces.read().await.contains_key(&space));
     assert!(
         hosting.open_runtime("same-pool").await.is_ok(),
         "the same-pool Space stays owned by this Pod"
@@ -1789,7 +1789,7 @@ async fn role_all_unfreezes_another_pools_space_through_the_gateway() {
         "another pool's Space must not touch this Pod's Supervisor"
     );
     assert!(
-        fixture.hosting.spaces.lock().await.is_empty(),
+        fixture.hosting.spaces.read().await.is_empty(),
         "another pool's Space must not open a local runtime"
     );
 }
@@ -2350,7 +2350,7 @@ async fn a_slow_cold_wake_does_not_block_cluster_round_or_get_cancelled() {
     release.notify_one();
     hosting.wait_for_background_wakes_for_test().await;
     assert!(
-        hosting.spaces.lock().await.contains_key(&space),
+        hosting.spaces.read().await.contains_key(&space),
         "the slow wake still activates its Space"
     );
 }
@@ -2476,7 +2476,7 @@ async fn a_fenced_rejoin_cancels_a_paused_wake_and_retries_next_scan() {
     hosting.cluster_round(true, &mut rejoin).await.unwrap();
     hosting.wait_for_background_wakes_for_test().await;
     assert!(
-        hosting.spaces.lock().await.contains_key(&space),
+        hosting.spaces.read().await.contains_key(&space),
         "the next scan retries the still-pending due wake"
     );
 }
@@ -2542,7 +2542,7 @@ async fn wake_activations_are_bounded_and_remaining_due_spaces_retry() {
     }
     hosting.wait_for_background_wakes_for_test().await;
     for space in &started {
-        assert!(hosting.spaces.lock().await.contains_key(space));
+        assert!(hosting.spaces.read().await.contains_key(space));
         clear_due_wakeup(&fixture.pool, *space).await;
     }
     hosting.cluster_round(true, &mut rejoin).await.unwrap();
@@ -2562,7 +2562,7 @@ async fn wake_activations_are_bounded_and_remaining_due_spaces_retry() {
         }
     }
     hosting.wait_for_background_wakes_for_test().await;
-    let open = hosting.spaces.lock().await;
+    let open = hosting.spaces.read().await;
     for space in &spaces {
         assert!(
             open.contains_key(space),
@@ -2651,7 +2651,7 @@ async fn wake_budget_rotates_past_cancelled_due_spaces() {
         }
     }
     hosting.wait_for_background_wakes_for_test().await;
-    let open = hosting.spaces.lock().await;
+    let open = hosting.spaces.read().await;
     for space in &remaining {
         assert!(
             open.contains_key(space),
@@ -2816,7 +2816,7 @@ async fn a_wrong_pool_space_never_claims_a_lease_or_reaches_the_supervisor() {
             .get(neha::cluster::OWNER_ADDR_HEADER)
             .is_none()
     );
-    assert!(fixture.hosting.spaces.lock().await.is_empty());
+    assert!(fixture.hosting.spaces.read().await.is_empty());
     for action in ["wake", "freeze"] {
         let path = format!("/internal/spaces/{space}/{action}");
         let response = send(
@@ -2918,7 +2918,7 @@ async fn a_space_pod_with_only_its_own_pool_wakes_and_takes_channel_inbound_loca
             .wake_space(space)
             .await
             .expect("wake goes local without a configured Gateway URL");
-        assert!(hosting.spaces.lock().await.contains_key(&space));
+        assert!(hosting.spaces.read().await.contains_key(&space));
     }
     let inbound: neha_space::channel::ChannelInbound = serde_json::from_value(serde_json::json!({
         "connection": Id::new(),
@@ -2935,7 +2935,7 @@ async fn a_space_pod_with_only_its_own_pool_wakes_and_takes_channel_inbound_loca
         .route_channel_inbound(space, inbound)
         .await
         .expect("channel inbound is delivered locally for the process's own pool");
-    assert!(hosting.spaces.lock().await.contains_key(&space));
+    assert!(hosting.spaces.read().await.contains_key(&space));
 }
 
 #[tokio::test]

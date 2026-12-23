@@ -22,11 +22,11 @@ use crate::picture::{MAX_EDGE, MAX_PICTURE_BYTES, MEDIA_TYPE};
 /// original display shape as well as the bounded RFB frame shape.
 const EXTENDED_FRAME_REQUEST: u8 = 2;
 
-pub(super) fn visible_picture(picture: Picture) -> io::Result<Picture> {
-    if crate::picture::is_black(&picture) {
+pub(super) fn visible_picture(frame: crate::picture::CapturedPicture) -> io::Result<Picture> {
+    if frame.black {
         return Err(io::Error::other("the screen is locked or unavailable"));
     }
-    Ok(picture)
+    Ok(frame.picture)
 }
 
 impl LocalScreen {
@@ -388,7 +388,7 @@ mod tests {
 
     #[test]
     fn black_pixels_fail_closed_before_a_picture_can_be_sent() {
-        let frame = |value| crate::picture::encode_picture(&[value; 3], 1, 1).unwrap();
+        let frame = |value| crate::picture::encode_captured(vec![value; 3], 1, 1).unwrap();
         assert!(visible_picture(frame(0)).is_err());
         assert!(visible_picture(frame(127)).is_ok());
     }

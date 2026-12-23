@@ -370,6 +370,26 @@ pub(crate) struct VaultReasoningRedactor<'a> {
     bot: Id,
     acting: Id,
     run: Id,
+    /// The last compiled reasoning scrubber and the Vault redaction epoch it
+    /// was built at.
+    scrubber: Mutex<Option<CachedVaultScrubber>>,
+    /// How many times the cached set was rebuilt, for tests that prove an
+    /// unchanged Vault epoch reuses it.
+    #[cfg(test)]
+    rebuilds: std::sync::atomic::AtomicUsize,
+}
+
+/// The compiled Vault reasoning scrubber one redaction epoch produced.
+struct CachedVaultScrubber {
+    /// The Vault redaction epoch this set was built at.
+    epoch: u64,
+    /// The compiled set. It keeps only the compiled Aho-Corasick automatons,
+    /// with no extra plaintext value list and no streaming pattern-tail
+    /// copies: the values it was built from are dropped and cleared before it
+    /// is stored. The automatons still carry secret-derived material; they
+    /// live as long as this Run's redactor holds this epoch and are released
+    /// when the epoch changes or the Run ends.
+    secrets: Arc<neha::redact::SecretSet>,
 }
 
 impl<'a> VaultReasoningRedactor<'a> {
@@ -396,6 +416,9 @@ impl<'a> VaultReasoningRedactor<'a> {
             bot,
             acting,
             run,
+            scrubber: Mutex::new(None),
+            #[cfg(test)]
+            rebuilds: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -404,6 +427,86 @@ impl<'a> VaultReasoningRedactor<'a> {
     pub(crate) fn with_plane(mut self, plane: &'a crate::commands::plane::CommandPlane) -> Self {
         self.plane = Some(plane);
         self
+    }
+
+    /// Returns the compiled reasoning scrubber for the current Vault epoch.
+    ///
+    /// The set covers this Run's token and every Vault value the acting User's
+    /// Computer may hold. It is cached by the state's `vault_redaction_epoch`:
+    /// a Vault save, update, request, grant, use, removal, or Run end moves
+    /// that epoch, so the next scrub re-reads the record and the sealed store
+    /// instead of trusting a stale set. `None` means the Space cannot name
+    /// every value, and the caller must withhold its output.
+    async fn reasoning_secrets(&self) -> Option<Arc<neha::redact::SecretSet>> {
+        let epoch = self.state.read().ok()?.vault_redaction_epoch();
+        {
+            let cached = self
+                .scrubber
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(cached) = cached.as_ref()
+                && cached.epoch == epoch
+            {
+                return Some(Arc::clone(&cached.secrets));
+            }
+        }
+        let selection = selected_vault_values(
+            self.state,
+            self.store,
+            self.secrets,
+            &self.system_env,
+            self.acting,
+            self.bot,
+            self.run,
+        )
+        .await
+        .ok()?;
+        let values = redaction_values(
+            self.state,
+            self.store,
+            bot_secrets(self.secrets),
+            self.acting,
+            self.computer,
+            &selection,
+        )
+        .await?;
+        // The cached set keeps only the compiled automatons, never the extra
+        // plaintext value list or streaming tail copies: `build` clears the
+        // values it was built from. The automatons still carry secret-derived
+        // material and live as long as this Run's redactor holds this epoch,
+        // being released when the epoch changes or the Run ends.
+        let secrets = Arc::new(neha::redact::run(self.secret.as_deref(), &values));
+        #[cfg(test)]
+        self.rebuilds
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let mut cached = self
+            .scrubber
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        // A concurrent rebuild for an older epoch never replaces a newer one.
+        if cached.as_ref().is_none_or(|cached| cached.epoch <= epoch) {
+            *cached = Some(CachedVaultScrubber {
+                epoch,
+                secrets: Arc::clone(&secrets),
+            });
+        }
+        Some(secrets)
+    }
+
+    /// Returns how many times the cached scrubber was rebuilt, for tests.
+    #[cfg(test)]
+    fn cache_rebuilds(&self) -> usize {
+        self.rebuilds.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Returns the cached scrubber, for tests that check what it holds.
+    #[cfg(test)]
+    fn cached_secrets(&self) -> Option<Arc<neha::redact::SecretSet>> {
+        self.scrubber
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .map(|cached| Arc::clone(&cached.secrets))
     }
 }
 
@@ -423,32 +526,7 @@ impl ReasoningRedactor for VaultReasoningRedactor<'_> {
             if capture.text.is_none() {
                 return Ok(reasoning_row(capture));
             }
-            let selection = selected_vault_values(
-                self.state,
-                self.store,
-                self.secrets,
-                &self.system_env,
-                self.acting,
-                self.bot,
-                self.run,
-            )
-            .await;
-            let Ok(selection) = selection else {
-                return Ok(reasoning_row(ReasoningCapture {
-                    text: None,
-                    redacted: capture.redacted,
-                }));
-            };
-            let Some(values) = redaction_values(
-                self.state,
-                self.store,
-                bot_secrets(self.secrets),
-                self.acting,
-                self.computer,
-                &selection,
-            )
-            .await
-            else {
+            let Some(secrets) = self.reasoning_secrets().await else {
                 // The reply still commits; only its reasoning is hidden when
                 // the Space cannot name every value it must erase.
                 return Ok(reasoning_row(ReasoningCapture {
@@ -456,7 +534,7 @@ impl ReasoningRedactor for VaultReasoningRedactor<'_> {
                     redacted: capture.redacted,
                 }));
             };
-            let scrubbed = Scrubbed::from_secret_values(self.secret.as_deref(), &values);
+            let scrubbed = Scrubbed::from_shared(secrets);
             Ok(reasoning_row_with(capture, &scrubbed))
         })
     }
@@ -468,27 +546,7 @@ impl ReasoningRedactor for VaultReasoningRedactor<'_> {
         Box::pin(async move {
             // Reviewing is never worth a partial scrub: when the Space cannot
             // name every value the Computer holds, the caller asks the User.
-            let selection = selected_vault_values(
-                self.state,
-                self.store,
-                self.secrets,
-                &self.system_env,
-                self.acting,
-                self.bot,
-                self.run,
-            )
-            .await
-            .ok()?;
-            let values = redaction_values(
-                self.state,
-                self.store,
-                bot_secrets(self.secrets),
-                self.acting,
-                self.computer,
-                &selection,
-            )
-            .await?;
-            let scrubbed = Scrubbed::from_secret_values(self.secret.as_deref(), &values);
+            let scrubbed = Scrubbed::from_shared(self.reasoning_secrets().await?);
 
             Some(texts.into_iter().map(|text| scrubbed.text(&text)).collect())
         })
@@ -503,27 +561,7 @@ impl ReasoningRedactor for VaultReasoningRedactor<'_> {
             // Free-text display summaries fail closed: a Space that cannot
             // name every value this Run must erase drops the summary so the
             // caller falls back to its deterministic rule summary.
-            let selection = selected_vault_values(
-                self.state,
-                self.store,
-                self.secrets,
-                &self.system_env,
-                self.acting,
-                self.bot,
-                self.run,
-            )
-            .await
-            .ok()?;
-            let values = redaction_values(
-                self.state,
-                self.store,
-                bot_secrets(self.secrets),
-                self.acting,
-                self.computer,
-                &selection,
-            )
-            .await?;
-            let scrubbed = Scrubbed::from_secret_values(self.secret.as_deref(), &values);
+            let scrubbed = Scrubbed::from_shared(self.reasoning_secrets().await?);
             sanitize_summary(text, &scrubbed, limit)
         })
     }
@@ -828,5 +866,482 @@ impl RedactingRuntime<'_> {
             .collect();
 
         log.append(drafts).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use neha::id::Id;
+    use neha::record::{Author, EventDraft, EventKind, VaultSaved};
+    use neha::vault::{VaultBots, VaultKind};
+    use neha_bot::run::ReasoningRedactor as _;
+    use neha_loop::model::ReasoningCapture;
+    use serde_json::json;
+
+    use super::VaultReasoningRedactor;
+    use crate::commands::fixtures::TestSpace;
+
+    /// One Space with an owner, a Local Computer, a Bot, a Chat, and a started
+    /// Run, plus the ids those events created.
+    async fn protocol_space() -> (TestSpace, Id, Id, Id, Id, Id) {
+        let space = TestSpace::open().await;
+        space.plane.runs.stop();
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let run = Id::new();
+        let command = Id::new();
+        space
+            .record(
+                command,
+                "vault-redaction-epoch",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "local",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": command,
+                            "message": Id::new(),
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": Id::new(),
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        (space, owner, computer, bot, chat, run)
+    }
+
+    /// Saves one single-value Vault entry and its sealed bytes.
+    #[allow(clippy::too_many_arguments)]
+    async fn save_entry(
+        space: &TestSpace,
+        owner: Id,
+        entry: Id,
+        name: &str,
+        value: &str,
+        bots: VaultBots,
+        request: Option<Id>,
+        ephemeral_run: Option<Id>,
+    ) {
+        let sealed = Id::new();
+        let ciphertext = space
+            .plane
+            .secrets
+            .seal_vault_value(entry, owner, sealed, value)
+            .unwrap();
+        let saved = VaultSaved {
+            entry,
+            owner,
+            kind: VaultKind::Secret,
+            name: name.to_owned(),
+            label: name.to_owned(),
+            hint: "Use it for the site.".to_owned(),
+            bots,
+            request,
+            replaced: None,
+            sealed: Some(sealed),
+            template: None,
+            schema: None,
+            values: None,
+            ephemeral_run,
+        };
+        // A one-off entry is a version-2 Vault event; a persistent save keeps
+        // the original version.
+        let version = if saved.ephemeral_run.is_some() { 2 } else { 1 };
+        space
+            .record_with_vault(
+                Id::new(),
+                "vault-redaction-save",
+                vec![
+                    EventDraft::new(
+                        EventKind::VaultSaved,
+                        Author::User(owner),
+                        serde_json::to_value(saved).unwrap(),
+                    )
+                    .at_version(version)
+                    .acting(owner),
+                ],
+                json!({}),
+                vec![neha_record_sql::store::VaultValueWrite::Upsert {
+                    entry,
+                    owner,
+                    sealed,
+                    ciphertext,
+                }],
+            )
+            .await;
+    }
+
+    /// Replaces one entry's sealed value and metadata.
+    async fn rotate_entry(
+        space: &TestSpace,
+        owner: Id,
+        entry: Id,
+        name: &str,
+        value: &str,
+        bots: VaultBots,
+    ) {
+        let sealed = Id::new();
+        let ciphertext = space
+            .plane
+            .secrets
+            .seal_vault_value(entry, owner, sealed, value)
+            .unwrap();
+        space
+            .record_with_vault(
+                Id::new(),
+                "vault-redaction-rotate",
+                vec![
+                    EventDraft::new(
+                        EventKind::VaultUpdated,
+                        Author::User(owner),
+                        json!({
+                            "entry": entry,
+                            "owner": owner,
+                            "label": name,
+                            "hint": "Use it for the site.",
+                            "bots": bots,
+                            "value_replaced": true,
+                            "sealed": sealed,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+                vec![neha_record_sql::store::VaultValueWrite::Upsert {
+                    entry,
+                    owner,
+                    sealed,
+                    ciphertext,
+                }],
+            )
+            .await;
+    }
+
+    /// Records one event as the test's owner.
+    async fn record_one(
+        space: &TestSpace,
+        fingerprint: &str,
+        kind: EventKind,
+        author: Author,
+        acting: Id,
+        data: serde_json::Value,
+    ) {
+        space
+            .record(
+                Id::new(),
+                fingerprint,
+                vec![EventDraft::new(kind, author, data).acting(acting)],
+                json!({}),
+            )
+            .await;
+    }
+
+    #[tokio::test]
+    async fn vault_reasoning_scrubber_cache_follows_the_redaction_epoch() {
+        let (space, owner, computer, bot, chat, run) = protocol_space().await;
+        let other_bot = Id::new();
+        let one = Id::new();
+        let two = Id::new();
+        let gated = Id::new();
+        // Non-vendor spellings: the vendor secret-token fallback would scrub
+        // an `sk-...` token even without a Vault entry, which would hide the
+        // cache-hit and invalidation assertions below.
+        let secret_one = "cache-epoch-one-111";
+        let rotated_one = "cache-epoch-one-rotated-999";
+        let secret_two = "cache-epoch-two-222";
+        let secret_gate = "cache-epoch-gate-333";
+
+        save_entry(
+            &space,
+            owner,
+            one,
+            "one-key",
+            secret_one,
+            VaultBots::Chosen(vec![bot]),
+            None,
+            None,
+        )
+        .await;
+        let redactor = VaultReasoningRedactor::new(
+            None,
+            Vec::new(),
+            &space.plane.state,
+            space.plane.store.as_ref(),
+            Some(&space.plane.secrets),
+            computer,
+            bot,
+            owner,
+            run,
+        );
+
+        // The first scrub compiles the set; an unchanged Vault epoch reuses it
+        // for every remaining scrub of the same step.
+        let first = redactor
+            .review_texts(vec![format!("first {secret_one}")])
+            .await
+            .unwrap();
+        assert_eq!(first, vec!["first [redacted]".to_owned()]);
+        assert_eq!(redactor.cache_rebuilds(), 1);
+        let cached = redactor.cached_secrets().expect("the scrubber was cached");
+        assert!(
+            !cached.is_streaming(),
+            "the cached set keeps no streaming pattern tails"
+        );
+        let second = redactor
+            .review_texts(vec![format!("second {secret_one}")])
+            .await
+            .unwrap();
+        assert_eq!(second, vec!["second [redacted]".to_owned()]);
+        let row = redactor
+            .row(ReasoningCapture {
+                text: Some(format!("thought {secret_one}")),
+                redacted: false,
+            })
+            .await
+            .unwrap();
+        assert!(!row.text.unwrap_or_default().contains(secret_one));
+        assert_eq!(
+            redactor.scrub_summary("plain summary", 80).await.as_deref(),
+            Some("plain summary")
+        );
+        assert_eq!(
+            redactor.cache_rebuilds(),
+            1,
+            "the same epoch never rebuilds the set"
+        );
+        assert!(Arc::ptr_eq(
+            &cached,
+            &redactor
+                .cached_secrets()
+                .expect("the scrubber stays cached")
+        ));
+
+        // A one-off credential saved for this Run takes effect at the next
+        // scrub. A one-off entry answers a recorded request, so record the
+        // Bot's request first.
+        let two_request = Id::new();
+        space
+            .record(
+                Id::new(),
+                "vault-redaction-request",
+                vec![
+                    EventDraft::new(
+                        EventKind::VaultRequested,
+                        Author::Bot(bot),
+                        json!({
+                            "request": two_request,
+                            "run": run,
+                            "chat": chat,
+                            "bot": bot,
+                            "acting": owner,
+                            "step": 1,
+                            "index": 0,
+                            "call": "call-2",
+                            "kind": "secret",
+                            "name": "two-key",
+                            "label": "two-key",
+                            "purpose": "Use it for the site.",
+                            "replace": null,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        save_entry(
+            &space,
+            owner,
+            two,
+            "two-key",
+            secret_two,
+            VaultBots::All,
+            Some(two_request),
+            Some(run),
+        )
+        .await;
+        let one_off = redactor
+            .review_texts(vec![format!("one-off {secret_two}")])
+            .await
+            .unwrap();
+        assert_eq!(one_off, vec!["one-off [redacted]".to_owned()]);
+        assert_eq!(redactor.cache_rebuilds(), 2);
+
+        // A rotation replaces the old value on the next scrub.
+        rotate_entry(
+            &space,
+            owner,
+            one,
+            "one-key",
+            rotated_one,
+            VaultBots::Chosen(vec![bot]),
+        )
+        .await;
+        let rotated = redactor
+            .review_texts(vec![format!("new {rotated_one} old {secret_one}")])
+            .await
+            .unwrap();
+        assert_eq!(rotated, vec![format!("new [redacted] old {secret_one}")]);
+        assert_eq!(redactor.cache_rebuilds(), 3);
+
+        // An entry no Bot may use is not scrubbed until the User grants it.
+        save_entry(
+            &space,
+            owner,
+            gated,
+            "gated-key",
+            secret_gate,
+            VaultBots::Chosen(vec![other_bot]),
+            None,
+            None,
+        )
+        .await;
+        let before_grant = redactor
+            .review_texts(vec![format!("gate {secret_gate}")])
+            .await
+            .unwrap();
+        assert_eq!(before_grant, vec![format!("gate {secret_gate}")]);
+        assert_eq!(redactor.cache_rebuilds(), 4);
+
+        // A request and one-off grant admit the entry to this Run; the grant
+        // leaves the entry's bots untouched, so only the epoch can invalidate
+        // the cached set.
+        let request = Id::new();
+        space
+            .record(
+                Id::new(),
+                "vault-redaction-grant",
+                vec![
+                    EventDraft::new(
+                        EventKind::VaultRequested,
+                        Author::Bot(bot),
+                        json!({
+                            "request": request,
+                            "run": run,
+                            "chat": chat,
+                            "bot": bot,
+                            "acting": owner,
+                            "step": 1,
+                            "index": 0,
+                            "call": "call-1",
+                            "kind": "secret",
+                            "name": "gated-key",
+                            "label": "gated-key",
+                            "purpose": "Use it for the site.",
+                            "replace": null,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::VaultRequestGranted,
+                        Author::User(owner),
+                        json!({
+                            "request": request,
+                            "run": run,
+                            "entry": gated,
+                            "bot": bot,
+                            "persistent": false,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        let granted = redactor
+            .review_texts(vec![format!("grant {secret_gate}")])
+            .await
+            .unwrap();
+        assert_eq!(granted, vec!["grant [redacted]".to_owned()]);
+        assert_eq!(redactor.cache_rebuilds(), 5);
+
+        // Removing the entry withdraws its match on the next scrub.
+        record_one(
+            &space,
+            "vault-redaction-remove",
+            EventKind::VaultRemoved,
+            Author::User(owner),
+            owner,
+            json!({"entry": gated}),
+        )
+        .await;
+        let removed = redactor
+            .review_texts(vec![format!("gate {secret_gate}")])
+            .await
+            .unwrap();
+        assert_eq!(removed, vec![format!("gate {secret_gate}")]);
+        assert_eq!(redactor.cache_rebuilds(), 6);
+
+        // The Run end drops the one-off credential and its grant.
+        record_one(
+            &space,
+            "vault-redaction-finish",
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            owner,
+            json!({"run": run, "status": "succeeded"}),
+        )
+        .await;
+        let finished = redactor
+            .review_texts(vec![format!("after {secret_two}")])
+            .await
+            .unwrap();
+        assert_eq!(
+            finished,
+            vec![format!("after {secret_two}")],
+            "a one-off credential ends with its Run"
+        );
+        assert_eq!(redactor.cache_rebuilds(), 7);
     }
 }

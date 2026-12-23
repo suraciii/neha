@@ -1679,7 +1679,7 @@ async fn a_space_invitation_creates_an_account_that_lands_in_its_space() {
         ._running
         .hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&space)
         .cloned()

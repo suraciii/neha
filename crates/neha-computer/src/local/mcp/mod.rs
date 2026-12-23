@@ -889,7 +889,7 @@ impl McpHost {
             match outcome {
                 Ok(result) => {
                     guard.armed = false;
-                    match parse_call_result(&slot.config, &result) {
+                    match parse_call_result(&slot.config, &result).await {
                         Ok(parsed) => {
                             // A successful call proves the server healthy
                             // again after an earlier kept timeout.

@@ -238,14 +238,17 @@ async fn type_text_in_background(
     text: zeroize::Zeroizing<String>,
     cancel: InjectCancel,
 ) -> Result<usize, String> {
-    tokio::task::spawn_blocking(move || match ScreenDriver::open(&display) {
-        Ok(driver) => {
-            let input = input
-                .as_ref()
-                .map(|(input, browser)| (input.as_ref(), *browser));
-            type_text_with_input(&driver, input, text.as_str(), &cancel)
-        }
-        Err(_) => Err("the screen did not open".to_owned()),
+    tokio::task::spawn_blocking(move || {
+        crate::screen_driver::with_shared_driver(
+            &display,
+            |_| "the screen did not open".to_owned(),
+            |driver| {
+                let input = input
+                    .as_ref()
+                    .map(|(input, browser)| (input.as_ref(), *browser));
+                type_text_with_input(driver, input, text.as_str(), &cancel)
+            },
+        )
     })
     .await
     .map_err(|error| format!("the text input task did not finish: {error}"))?
@@ -309,7 +312,6 @@ impl Desktops {
         }
         let display_number = self.display(bot).await.map_err(|e| e.to_string())?;
         let display = format!(":{display_number}");
-        let driver = || ScreenDriver::open(&display).map_err(|_| "the screen did not open");
         let text = match command {
             ScreenCommand::Screenshot => {
                 return picture_when_ready(&display, Duration::from_secs(20))
@@ -347,15 +349,27 @@ impl Desktops {
                 )?;
                 return Ok(ScreenOutput::Text("done".into()));
             }
-            ScreenCommand::Key { keys } => driver()?.key_chord(keys).map(|()| "done".into()),
+            ScreenCommand::Key { keys } => run_driver(display.clone(), {
+                let keys = keys.clone();
+                move |driver| driver.key_chord(&keys)
+            })
+            .await
+            .map(|()| "done".into()),
             ScreenCommand::Pointer { pointer } => {
-                driver()?.pointer(*pointer).map(|()| "done".into())
+                let pointer = *pointer;
+                run_driver(display.clone(), move |driver| driver.pointer(pointer))
+                    .await
+                    .map(|()| "done".into())
             }
-            ScreenCommand::CursorPosition => driver()?
-                .pointer_position()
-                .map(|(x, y)| format!("{x},{y}")),
+            ScreenCommand::CursorPosition => {
+                run_driver(display.clone(), |driver| driver.pointer_position())
+                    .await
+                    .map(|(x, y)| format!("{x},{y}"))
+            }
             ScreenCommand::Wait { ms } => {
-                let _driver = driver()?;
+                // Opening the display before waiting preserves the refusal of a
+                // wait on a missing screen.
+                run_driver(display.clone(), |_| Ok(())).await?;
                 tokio::time::sleep(Duration::from_millis(
                     (*ms).min(MAX_WAIT.as_millis() as u64),
                 ))
@@ -380,6 +394,33 @@ impl Desktops {
     }
 }
 
+/// Runs one synchronous display operation off the Tokio worker on the reused
+/// connection for `display`.
+#[cfg(target_os = "linux")]
+async fn run_driver<T: Send + 'static>(
+    display: String,
+    work: impl FnOnce(&ScreenDriver) -> Result<T, crate::screen_driver::DriverError> + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(move || {
+        crate::screen_driver::with_shared_driver(
+            &display,
+            |_| "the screen did not open".to_owned(),
+            |driver| work(driver).map_err(|error| error.to_string()),
+        )
+    })
+    .await
+    .map_err(|error| format!("the screen input task did not finish: {error}"))?
+}
+
+/// A machine without an X server opens no display.
+#[cfg(not(target_os = "linux"))]
+async fn run_driver<T: Send + 'static>(
+    _display: String,
+    _work: impl FnOnce(&ScreenDriver) -> Result<T, crate::screen_driver::DriverError> + Send + 'static,
+) -> Result<T, String> {
+    Err("the screen did not open".to_owned())
+}
+
 impl ScreenBackend for Desktops {
     type Stream = crate::DesktopStream;
 
@@ -399,37 +440,42 @@ impl ScreenBackend for Desktops {
         let address = self
             .address(bot)
             .ok_or_else(|| InjectError::Protected("the desktop is not running".to_owned()))?;
-        let driver = ScreenDriver::open(&format!(":{}", address.display))
-            .map_err(|error| InjectError::Protected(error.to_string()))?;
-        #[cfg(target_os = "linux")]
-        let input = self.text_input_method(bot);
-        // A failed release must not prevent the remaining held keys going up.
-        let mut result = Ok(());
-        for event in events {
-            #[cfg(target_os = "linux")]
-            let applied = match event {
-                ControlEvent::Text { text } => type_text_with_input(
-                    &driver,
-                    input
-                        .as_ref()
-                        .map(|(input, browser)| (input.as_ref(), *browser)),
-                    text,
-                    &InjectCancel::new(),
-                )
-                .map(|_| ()),
-                _ => driver
-                    .inject(event.clone())
-                    .map_err(|error| error.to_string()),
-            };
-            #[cfg(not(target_os = "linux"))]
-            let applied = driver
-                .inject(event.clone())
-                .map_err(|error| error.to_string());
-            if let Err(error) = applied {
-                result = Err(InjectError::Protected(error));
-            }
-        }
-        result
+        let display = format!(":{}", address.display);
+        crate::screen_driver::with_shared_driver(
+            &display,
+            |error| InjectError::Protected(error.to_string()),
+            |driver| {
+                #[cfg(target_os = "linux")]
+                let input = self.text_input_method(bot);
+                // A failed release must not prevent the remaining held keys going up.
+                let mut result = Ok(());
+                for event in events {
+                    #[cfg(target_os = "linux")]
+                    let applied = match event {
+                        ControlEvent::Text { text } => type_text_with_input(
+                            driver,
+                            input
+                                .as_ref()
+                                .map(|(input, browser)| (input.as_ref(), *browser)),
+                            text,
+                            &InjectCancel::new(),
+                        )
+                        .map(|_| ()),
+                        _ => driver
+                            .inject(event.clone())
+                            .map_err(|error| error.to_string()),
+                    };
+                    #[cfg(not(target_os = "linux"))]
+                    let applied = driver
+                        .inject(event.clone())
+                        .map_err(|error| error.to_string());
+                    if let Err(error) = applied {
+                        result = Err(InjectError::Protected(error));
+                    }
+                }
+                result
+            },
+        )
     }
 
     async fn watch(&self, bot: &str) -> Result<Self::Stream, String> {
@@ -456,29 +502,34 @@ impl Desktops {
         let address = self
             .address(bot)
             .ok_or_else(|| InjectError::Protected("the desktop is not running".to_owned()))?;
-        let driver = ScreenDriver::open(&format!(":{}", address.display))
-            .map_err(|error| InjectError::Protected(error.to_string()))?;
-        #[cfg(target_os = "linux")]
-        if let ControlEvent::Text { text } = event {
-            let input = self.text_input_method(bot);
-            let typed = type_text_with_input(
-                &driver,
-                input
-                    .as_ref()
-                    .map(|(input, browser)| (input.as_ref(), *browser)),
-                text,
-                cancel,
-            )
-            .map_err(InjectError::Protected)?;
-            return Ok(if typed == 0 && cancel.is_cancelled() {
-                InjectOutcome::Cancelled
-            } else {
-                InjectOutcome::Applied
-            });
-        }
-        driver
-            .inject_cancellable(event, cancel)
-            .map_err(|error| InjectError::Protected(error.to_string()))
+        let display = format!(":{}", address.display);
+        crate::screen_driver::with_shared_driver(
+            &display,
+            |error| InjectError::Protected(error.to_string()),
+            |driver| {
+                #[cfg(target_os = "linux")]
+                if let ControlEvent::Text { text } = event {
+                    let input = self.text_input_method(bot);
+                    let typed = type_text_with_input(
+                        driver,
+                        input
+                            .as_ref()
+                            .map(|(input, browser)| (input.as_ref(), *browser)),
+                        text,
+                        cancel,
+                    )
+                    .map_err(InjectError::Protected)?;
+                    return Ok(if typed == 0 && cancel.is_cancelled() {
+                        InjectOutcome::Cancelled
+                    } else {
+                        InjectOutcome::Applied
+                    });
+                }
+                driver
+                    .inject_cancellable(event, cancel)
+                    .map_err(|error| InjectError::Protected(error.to_string()))
+            },
+        )
     }
 
     /// Exposes the Hosted cancellable injection path to integration tests.
@@ -891,16 +942,6 @@ impl LocalScreen {
         }
     }
 
-    #[cfg(target_os = "linux")]
-    fn driver(&self) -> Result<ScreenDriver, String> {
-        ScreenDriver::open(
-            self.display
-                .as_deref()
-                .ok_or("this Computer has no screen")?,
-        )
-        .map_err(|e| e.to_string())
-    }
-
     /// Checks the current desktop in the disposable `probe-screen` process.
     pub fn probe(&self) -> std::io::Result<()> {
         #[cfg(target_os = "linux")]
@@ -908,20 +949,34 @@ impl LocalScreen {
             return wayland::probe().map_err(std::io::Error::other);
         }
         #[cfg(target_os = "linux")]
-        return self.driver().map(drop).map_err(std::io::Error::other);
+        {
+            let display = self
+                .display
+                .as_deref()
+                .ok_or_else(|| std::io::Error::other("this Computer has no screen"))?;
+            crate::screen_driver::with_shared_driver(display, std::io::Error::other, |_driver| {
+                Ok(())
+            })
+        }
         #[cfg(not(target_os = "linux"))]
         self.watch_picture().map(drop)
     }
 
-    fn raw_picture(&self) -> std::io::Result<Picture> {
+    fn raw_picture(&self) -> std::io::Result<crate::picture::CapturedPicture> {
         #[cfg(target_os = "linux")]
         let picture = if self.wayland {
             wayland::capture().map_err(std::io::Error::other)?
         } else {
-            self.driver()
-                .map_err(std::io::Error::other)?
-                .picture()
-                .map_err(std::io::Error::other)?
+            let display = self
+                .display
+                .as_deref()
+                .ok_or_else(|| std::io::Error::other("this Computer has no screen"))?;
+            let (rgb, width, height) = crate::screen_driver::with_shared_driver(
+                display,
+                std::io::Error::other,
+                |driver| driver.raw_rgb().map_err(std::io::Error::other),
+            )?;
+            crate::picture::encode_captured(rgb, width, height).map_err(std::io::Error::other)?
         };
         #[cfg(windows)]
         let picture = windows::capture()?;
@@ -1072,14 +1127,30 @@ impl ScreenBackend for LocalScreen {
     async fn perform(&self, _: &str, command: &ScreenCommand) -> Result<ScreenOutput, String> {
         if matches!(command, ScreenCommand::Screenshot) {
             // A Local Linux screenshot reads the display directly on X11 and
-            // through the portal on Wayland, before any first paint.
+            // through the portal on Wayland, before any first paint. Capturing
+            // and encoding pixels is blocking I/O and CPU, so it runs off the
+            // Tokio worker.
+            let display = self.display.clone();
             #[cfg(target_os = "linux")]
-            let picture = self.raw_picture();
-            #[cfg(not(target_os = "linux"))]
-            let picture = self.watch_picture();
-            picture
-                .map(ScreenOutput::Picture)
-                .map_err(|e| e.to_string())
+            let wayland = self.wayland;
+            let picture = tokio::task::spawn_blocking(move || {
+                #[cfg(target_os = "linux")]
+                {
+                    let screen = LocalScreen { display, wayland };
+                    screen
+                        .raw_picture()
+                        .map(|frame| frame.picture)
+                        .map_err(|error| error.to_string())
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let screen = LocalScreen { display };
+                    screen.watch_picture().map_err(|error| error.to_string())
+                }
+            })
+            .await
+            .map_err(|error| format!("the screen capture task did not finish: {error}"))??;
+            Ok(ScreenOutput::Picture(picture))
         } else {
             Err("Local desktop actions require a verified application target".into())
         }

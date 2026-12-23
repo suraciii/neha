@@ -422,7 +422,21 @@ impl SshRuntime {
         if let Err(error) = file.close().await {
             evict_on_sftp_io_failure(lease, &error);
         }
-        match render_file(&bytes, tail.as_deref(), length, path, self.encoder) {
+        // Decoding an image and encoding its bounded JPEG are CPU-bound; keep
+        // them off the Tokio worker for the action's duration.
+        let encoder = self.encoder;
+        let shown = path.to_owned();
+        let rendered = tokio::task::spawn_blocking(move || {
+            render_file(&bytes, tail.as_deref(), length, &shown, encoder)
+        })
+        .await;
+        let rendered = match rendered {
+            Ok(rendered) => rendered,
+            Err(error) => {
+                return ActionResult::failed(format!("the file could not be rendered: {error}"));
+            }
+        };
+        match rendered {
             Ok(FileContent::Picture { picture, text }) => {
                 self.keep_picture(picture);
                 ActionResult::succeeded(ToolOutput::full(text))

@@ -1442,6 +1442,7 @@ define_state_access! {
     scalar default_thinking : Option<neha::surface::ThinkingLevel> { set set_default_thinking; };
     scalar review_model : Option<Id> { set set_review_model; };
     scalar welcome_bot_setting : Option<bool> { set set_welcome_bot_setting; };
+    scalar vault_redaction_epoch : u64 { set set_vault_redaction_epoch; };
     scalar standing_work_paused : bool { set set_standing_work_paused; };
     scalar allow_personal_providers_setting : Option<bool> { set set_allow_personal_providers_setting; };
     scalar space_web_search : Option<neha::surface::StoredWebSearchConfig> { set set_space_web_search; };

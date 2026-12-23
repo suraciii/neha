@@ -262,6 +262,8 @@ pub struct SpaceServer {
     /// the socket so a second connection to the same Chat is refused.
     voice_session_locks: Mutex<WeakLocks<(Id, Id)>>,
     ui: Option<PathBuf>,
+    /// Cached build identity of the served entry point, refreshed by mtime.
+    client_release_cache: tokio::sync::Mutex<client::ClientReleaseCache>,
     session_cookie: String,
     /// The one external HTTPS origin a Local Space also serves, when its
     /// operator configured a trusted TLS proxy in front of it.
@@ -920,6 +922,8 @@ pub mod test_support {
             space_id: &'a str,
             token: &'a str,
         ) -> BoxFuture<'a, Result<Option<DelegatedIdentity>, String>> {
+            // The map holds only live Sessions; every revocation removes its
+            // entry, so a hit is this test authority's liveness proof.
             Box::pin(async move {
                 Ok(TEST_SESSIONS
                     .lock()

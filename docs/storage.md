@@ -17,6 +17,10 @@ To state the default in the file, set `backend = "local"`:
 backend = "local"
 ```
 
+### SQLite tuning
+
+Every SQLite connection in a Space keeps a 16 MiB page cache (`PRAGMA cache_size = -16384`) and builds temporary sorts and grouping in memory (`PRAGMA temp_store = MEMORY`). Neha sets both on the writer and every reader; no configuration is required. This spends a bounded amount of RAM per open Space to avoid re-reading history pages and spilling small temporary tables to disk.
+
 ## Use an S3-compatible bucket
 
 Add a `[storage]` table to `host/config.toml` (`$NEHA_HOME/host/config.toml`). The Deployment reads the file at start, so restart it after a change. A Cluster Deployment can also keep the table in its root `config.toml`.
@@ -332,6 +336,19 @@ The first start creates the full PostgreSQL baseline schema. It does not replay 
 
 Use a dedicated runtime role with only `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on the Neha schema. Run schema creation and upgrades as a separate owner role through `NEHA_PG_INIT_DATABASE_URL`; set `NEHA_PG_RUNTIME_ROLE` to the runtime role name so initialization grants the required privileges. The service refuses a superuser, a role with `BYPASSRLS`, or a role that owns Neha tables. It also refuses a Host or Space baseline newer than this build before it serves or runs maintenance. Neha forces row-level security on every Space table, and every query also carries an explicit `space_id` predicate. An insert whose explicit `space_id` differs from the transaction scope is rejected.
 
+### PostgreSQL extensions and indexes
+
+Fresh Space schemas and `neha migrate-schema --expand` install the `pg_trgm` and `btree_gin` extensions and the three trigram GIN search indexes on Message text, File names, and Conversation-scoped File names when the schema owner may create extensions. If the managed PostgreSQL service forbids `CREATE EXTENSION` for that role, install both extensions once as a database superuser before expanding:
+
+```sql
+CREATE EXTENSION IF NOT EXISTS pg_trgm SCHEMA public;
+CREATE EXTENSION IF NOT EXISTS btree_gin SCHEMA public;
+```
+
+Then rerun `neha migrate-schema --expand`. When the extensions are unavailable or cannot be created, Neha logs one warning and skips the three trigram indexes; search returns the same results without the index acceleration, and the next expand installs them once the extensions exist.
+
+The current Space schema adds tenant-scoped lookup indexes for pinned Library items, background processes, Bot-scoped approvals and compactions, paired direct-access peers, and per-Bot usage history; Local SQLite Spaces add the matching indexes through the in-place schema migration. For PostgreSQL rolling upgrades this migration is index-only and forward-compatible: readers from the previous release ignore the extra indexes and keep serving, while the new build refuses to start until `neha migrate-schema --expand` has installed them. A Local SQLite Space upgrades in place when the new build opens it; an older local build refuses the upgraded file as too new.
+
 The DBA must also pre-create the `neha_migrate_reader` role before the first schema initialization. Use `deploy/k8s/catalog-reader.sql` as the SQL source. The role is `LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE`; it owns no Neha table and receives only schema `USAGE` and `SELECT` on the Space catalog tables. Neha adds a permissive `SELECT` policy for this role on those tables. Direct runtime queries still see zero rows without a Space scope. `migrate-db` connects through `NEHA_PG_CATALOG_DATABASE_URL` to enumerate target Space ids, including ids absent from the source.
 
 ### Gateway routing role
@@ -348,7 +365,7 @@ Point the Gateway's `NEHA_DATABASE_URL` at this role. Keep the Space and Host ru
 
 One process shares one business pool per database URL. `NEHA_PG_MAX_CONNECTIONS` sets the business pool size, must be at least 2, and defaults to 10. Each Space has a separate concurrency semaphore whose default permit count is `(max / 2).max(1)` for the configured business pool size `max` — at least 1 and at most `max - 1` — leaving business headroom for other Spaces and bookkeeping. `NEHA_PG_SPACE_MAX_CONCURRENCY` may override that count explicitly; the override is parsed leniently (a trimmed positive integer; missing, zero, or invalid values keep the default) and clamped to `1..=max.saturating_sub(1).max(1)`. Lease heartbeats and Hosting maintenance locks use a separate two-connection control pool, so business and Hosting queries cannot consume their connections. A Space takes a PostgreSQL lease before it reads the record; a second writer is refused until the lease is released or its 15-second heartbeat expires. Heartbeats run every 3 seconds.
 
-The pool disables named prepared statements by default for PgBouncer transaction pooling. `NEHA_PG_STATEMENT_CACHE` can raise the cache for a direct PostgreSQL connection. Runtime pools use transaction-scoped advisory locks (`pg_advisory_xact_lock`) to stay compatible with PgBouncer transaction pooling; `neha migrate-schema` runs on a direct owner connection and acquires session-scoped advisory lock `734_220_002` to serialize mixed transactional DDL and `CREATE INDEX CONCURRENTLY`.
+The pool disables named prepared statements by default for PgBouncer transaction pooling: `NEHA_PG_STATEMENT_CACHE` defaults to `0` and should stay there behind a transaction-pooling PgBouncer. On a direct PostgreSQL connection only, you may set it explicitly (for example `NEHA_PG_STATEMENT_CACHE=128`) to enable the client-side statement cache. Runtime pools use transaction-scoped advisory locks (`pg_advisory_xact_lock`) to stay compatible with PgBouncer transaction pooling; `neha migrate-schema` runs on a direct owner connection and acquires session-scoped advisory lock `734_220_002` to serialize mixed transactional DDL and `CREATE INDEX CONCURRENTLY`.
 
 ### Run the PostgreSQL tests
 

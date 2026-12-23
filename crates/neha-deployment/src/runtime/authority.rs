@@ -39,13 +39,50 @@ impl SessionAuthority for DeploymentRuntime {
             let Ok(space) = space_id.parse::<Id>() else {
                 return Ok(None);
             };
+            let token_hash = store::hash_token(token);
+            // A Space subdomain credential is resolved by one JOIN that proves
+            // the Space credential, its root Host Session, the Account, the
+            // active Space, and the live Membership together. SingleOrigin
+            // never accepts a derived Space credential, so only Subdomain
+            // tries this first; a native bearer token misses it and falls
+            // through to the Host Session path below.
+            if !self.cp.single_origin()
+                && let Some(resolved) = self
+                    .cp
+                    .store
+                    .resolve_space_session_full(space, &token_hash)
+                    .await
+                    .map_err(|error| error.to_string())?
+            {
+                if self.placement.is_cluster() {
+                    self.ensure_cluster_identity(
+                        space,
+                        resolved.account.id,
+                        &resolved.account.display_name,
+                    )
+                    .await
+                    .map_err(|error| error.to_string())?;
+                }
+                return Ok(Some(DelegatedIdentity {
+                    host_account_id: resolved.account.id,
+                    subject: self.cp.subject(space, resolved.account.id),
+                    display_name: resolved.account.display_name,
+                    host_session_id: resolved.session.id,
+                    kind: resolved.session.kind,
+                    name: resolved.session.name,
+                    created_at: resolved.session.created_at,
+                    last_seen: resolved.session.last_seen,
+                    credential_source:
+                        neha_space::identity::DelegatedCredentialSource::SpaceSession,
+                }));
+            }
             // Native clients keep one Host Session and send it to both planes.
             // Browsers on Space subdomains still use the one-use /__auth
             // handoff below, so their Origin and cookie isolation is unchanged.
             if let Some((account, session)) = self
                 .cp
                 .store
-                .authenticate(&store::hash_token(token))
+                .authenticate(&token_hash)
                 .await
                 .map_err(|error| error.to_string())?
             {
@@ -87,82 +124,7 @@ impl SessionAuthority for DeploymentRuntime {
                     credential_source: neha_space::identity::DelegatedCredentialSource::HostSession,
                 }));
             }
-            if self.cp.single_origin() {
-                return Ok(None);
-            }
-            let Some(session) = self
-                .cp
-                .store
-                .resolve_space_session(space, token)
-                .await
-                .map_err(|error| error.to_string())?
-            else {
-                return Ok(None);
-            };
-            if !self
-                .cp
-                .store
-                .session_active(session.host_session_id)
-                .await
-                .map_err(|error| error.to_string())?
-            {
-                return Ok(None);
-            }
-            let Some(space) = self
-                .cp
-                .store
-                .space(space)
-                .await
-                .map_err(|error| error.to_string())?
-            else {
-                return Ok(None);
-            };
-            if space.status != "active"
-                || self
-                    .cp
-                    .store
-                    .space_membership(space.id, session.account_id)
-                    .await
-                    .map_err(|error| error.to_string())?
-                    .is_none()
-            {
-                return Ok(None);
-            }
-            let Some(account) = self
-                .cp
-                .store
-                .account(session.account_id)
-                .await
-                .map_err(|error| error.to_string())?
-            else {
-                return Ok(None);
-            };
-            if self.placement.is_cluster() {
-                self.ensure_cluster_identity(space.id, account.id, &account.display_name)
-                    .await
-                    .map_err(|error| error.to_string())?;
-            }
-            let host_session = self
-                .cp
-                .store
-                .sessions_for(account.id)
-                .await
-                .map_err(|error| error.to_string())?
-                .into_iter()
-                .find(|host_session| host_session.id == session.host_session_id)
-                .ok_or_else(|| "the host Session is no longer live".to_owned())?;
-
-            Ok(Some(DelegatedIdentity {
-                host_account_id: account.id,
-                subject: self.cp.subject(space.id, account.id),
-                display_name: account.display_name,
-                host_session_id: host_session.id,
-                kind: host_session.kind,
-                name: host_session.name,
-                created_at: host_session.created_at,
-                last_seen: host_session.last_seen,
-                credential_source: neha_space::identity::DelegatedCredentialSource::SpaceSession,
-            }))
+            Ok(None)
         })
     }
 
@@ -749,5 +711,295 @@ impl SpaceControl for RuntimeSeam {
                 runtime.notify_compute_policy_changed(space_ids).await;
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use neha::id::Id;
+    use neha_host::store::{HostAccount, HostSession, HostSpace, HostStore, hash_token};
+    use neha_space::config::{DeploymentMode, DeploymentPolicy, Storage};
+    use tempfile::tempdir;
+
+    use super::*;
+
+    const DOMAIN: &str = "neha.example.com";
+
+    fn subdomain_config(root: &Path) -> Config {
+        Config {
+            root: root.to_path_buf(),
+            storage: Storage::Local,
+            domain: DOMAIN.to_owned(),
+            origin: format!("https://{DOMAIN}"),
+            external_origin: None,
+            ui: None,
+            multi_space: true,
+            worker_config: None,
+            mailer: None,
+        }
+    }
+
+    struct Fixture {
+        _directory: tempfile::TempDir,
+        hosting: Arc<DeploymentRuntime>,
+        space: HostSpace,
+        member: HostAccount,
+        session: HostSession,
+        host_token: String,
+        space_token: String,
+    }
+
+    async fn subdomain_fixture() -> Fixture {
+        let directory = tempdir().expect("a temp directory");
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("a Host store");
+        let policy = DeploymentPolicy::resolve(
+            DeploymentMode::Standalone,
+            true,
+            Some(DOMAIN),
+            false,
+            false,
+            None,
+        )
+        .expect("a Subdomain policy");
+        let hosting = DeploymentRuntime::for_test_with_policy(
+            subdomain_config(directory.path()),
+            store,
+            policy,
+        );
+        let owner = hosting
+            .cp
+            .store
+            .create_account("owner@example.com", "Owner", "unused", true, 2)
+            .await
+            .expect("the Owner Account");
+        let member = hosting
+            .cp
+            .store
+            .create_account("member@example.com", "Member", "unused", false, 2)
+            .await
+            .expect("the Member Account");
+        let space = hosting
+            .cp
+            .store
+            .insert_space(Id::new(), "delegated-auth", "Delegated Auth", owner.id)
+            .await
+            .expect("the Space row");
+        hosting
+            .cp
+            .store
+            .activate_space(space.id)
+            .await
+            .expect("an active Space");
+        hosting
+            .cp
+            .store
+            .add_space_member(space.id, member.id)
+            .await
+            .expect("the Membership");
+        let host_token = "native-bearer-token".to_owned();
+        let session = hosting
+            .cp
+            .store
+            .create_session(member.id, "browser", "Web", &hash_token(&host_token))
+            .await
+            .expect("the Host Session");
+        let space_token = hosting
+            .cp
+            .store
+            .issue_space_session(space.id, member.id, session.id)
+            .await
+            .expect("the Space credential");
+        Fixture {
+            _directory: directory,
+            hosting,
+            space,
+            member,
+            session,
+            host_token,
+            space_token,
+        }
+    }
+
+    /// A browser cookie on a Space subdomain resolves in one HostStore read;
+    /// a native bearer token misses that query and falls back to the Host
+    /// Session path. Neither result is cached across calls.
+    #[tokio::test]
+    async fn delegated_token_resolution_uses_one_query_and_falls_back_for_native_tokens() {
+        let fixture = subdomain_fixture().await;
+        let space_id = fixture.space.id.to_string();
+
+        fixture.hosting.cp.store.reset_read_count_for_test();
+        let browser = fixture
+            .hosting
+            .resolve_token(&space_id, &fixture.space_token)
+            .await
+            .expect("browser resolution")
+            .expect("a live Space credential");
+        assert_eq!(
+            browser.credential_source,
+            neha_space::identity::DelegatedCredentialSource::SpaceSession
+        );
+        assert_eq!(browser.host_account_id, fixture.member.id);
+        assert_eq!(browser.host_session_id, fixture.session.id);
+        assert_eq!(
+            fixture.hosting.cp.store.read_count_for_test(),
+            1,
+            "the browser cookie path must resolve with one JOIN query"
+        );
+
+        fixture.hosting.cp.store.reset_read_count_for_test();
+        let native = fixture
+            .hosting
+            .resolve_token(&space_id, &fixture.host_token)
+            .await
+            .expect("native resolution")
+            .expect("a live Host Session");
+        assert_eq!(
+            native.credential_source,
+            neha_space::identity::DelegatedCredentialSource::HostSession
+        );
+        assert_eq!(native.host_account_id, fixture.member.id);
+        assert_eq!(
+            fixture.hosting.cp.store.read_count_for_test(),
+            4,
+            "a native bearer token misses the Space query, then authenticates, reads its Space, and checks Membership"
+        );
+    }
+
+    /// Revocation, Membership departure, a disabled Space, and a disabled
+    /// Account each fail closed immediately; authorization is never cached.
+    #[tokio::test]
+    async fn delegated_token_resolution_fails_closed_on_every_revocation() {
+        let fixture = subdomain_fixture().await;
+        let space_id = fixture.space.id.to_string();
+        let store = &fixture.hosting.cp.store;
+
+        // A token issued for another Space is not accepted here.
+        let other_space = Id::new();
+        store
+            .insert_space(other_space, "other-space", "Other", fixture.member.id)
+            .await
+            .expect("another Space row");
+        store
+            .activate_space(other_space)
+            .await
+            .expect("the other Space active");
+        let other_token = store
+            .issue_space_session(other_space, fixture.member.id, fixture.session.id)
+            .await
+            .expect("a credential for another Space");
+        assert!(
+            fixture
+                .hosting
+                .resolve_token(&space_id, &other_token)
+                .await
+                .expect("cross-Space resolution")
+                .is_none(),
+            "a Space credential only resolves for its own Space"
+        );
+
+        // Revoking the Space credential takes effect on the next call.
+        store
+            .revoke_space_session(fixture.space.id, fixture.session.id)
+            .await
+            .expect("revoke the Space credential");
+        assert!(
+            fixture
+                .hosting
+                .resolve_token(&space_id, &fixture.space_token)
+                .await
+                .expect("revoked resolution")
+                .is_none()
+        );
+
+        // A disabled Space refuses a still-live credential until restored.
+        store
+            .set_space_status(fixture.space.id, "disabled")
+            .await
+            .expect("disable the Space");
+        let live_token = store
+            .issue_space_session(fixture.space.id, fixture.member.id, fixture.session.id)
+            .await
+            .expect("a live credential");
+        assert!(
+            fixture
+                .hosting
+                .resolve_token(&space_id, &live_token)
+                .await
+                .expect("disabled Space resolution")
+                .is_none()
+        );
+        store
+            .set_space_status(fixture.space.id, "active")
+            .await
+            .expect("restore the Space");
+        assert!(
+            fixture
+                .hosting
+                .resolve_token(&space_id, &live_token)
+                .await
+                .expect("restored Space resolution")
+                .is_some()
+        );
+
+        // A disabled Account fails closed while its credential, root Session,
+        // and Membership are all still live.
+        assert!(
+            store
+                .set_account_status(fixture.member.id, "disabled")
+                .await
+                .expect("disable the Account")
+        );
+        assert!(
+            fixture
+                .hosting
+                .resolve_token(&space_id, &live_token)
+                .await
+                .expect("disabled Account resolution")
+                .is_none()
+        );
+        assert!(
+            store
+                .set_account_status(fixture.member.id, "active")
+                .await
+                .expect("restore the Account")
+        );
+        assert!(
+            fixture
+                .hosting
+                .resolve_token(&space_id, &live_token)
+                .await
+                .expect("restored Account resolution")
+                .is_some()
+        );
+
+        // Removing the Membership ends the credential's admission.
+        store
+            .remove_space_member(fixture.space.id, fixture.member.id)
+            .await
+            .expect("remove the Member");
+        assert!(
+            fixture
+                .hosting
+                .resolve_token(&space_id, &live_token)
+                .await
+                .expect("departed Member resolution")
+                .is_none()
+        );
+
+        // A departed Member's still-live root Host Session is refused by the
+        // HostSession path as well, because the Space check reads Membership.
+        assert!(
+            fixture
+                .hosting
+                .resolve_token(&space_id, &fixture.host_token)
+                .await
+                .expect("departed Member bearer resolution")
+                .is_none()
+        );
     }
 }

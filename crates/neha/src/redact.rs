@@ -140,7 +140,31 @@ impl SecretSetBuilder {
     }
 
     /// Compiles the collected secrets into an immutable [`SecretSet`].
+    ///
+    /// The default set holds only the Aho-Corasick automatons: it matches,
+    /// scrubs, and detects secrets, but carries no streaming prefix/suffix
+    /// index and no plaintext tail buffers. The high-confidence vendor
+    /// secret-token fallback applies in every build mode, including an empty
+    /// set. A caller that answers a managed session's output while it is still
+    /// being written asks for [`Self::build_streaming`] instead.
     pub fn build(self) -> SecretSet {
+        self.build_inner(false)
+    }
+
+    /// Compiles the collected secrets with the streaming prefix/suffix index.
+    ///
+    /// Only the managed-session window (`ProcessSessions::windowed`) reads a
+    /// session's output through [`SecretSet::partial_suffix_len`],
+    /// [`SecretSet::leading_partial_len`], and
+    /// [`SecretSet::needs_more_post_gap`], so only that scope needs the extra
+    /// index and its zeroizing pattern-tail copies. Everything else builds
+    /// with [`Self::build`] and never allocates them.
+    pub fn build_streaming(self) -> SecretSet {
+        self.build_inner(true)
+    }
+
+    /// Compiles the collected secrets, optionally with the streaming index.
+    fn build_inner(self, streaming: bool) -> SecretSet {
         if self.secrets.is_empty() && self.plain_only.is_empty() {
             return SecretSet::empty();
         }
@@ -219,6 +243,10 @@ impl SecretSetBuilder {
             LongMatcher::Dedicated(ac) => ac.is_match(REDACTED.as_bytes()),
         };
 
+        let streaming = streaming.then(|| StreamingIndex {
+            prefixes: PatternPrefixes::new(&text_patterns),
+            suffixes: PatternSuffixes::new(&text_patterns),
+        });
         SecretSet {
             text_ac,
             percent_ac,
@@ -226,10 +254,24 @@ impl SecretSetBuilder {
             matches_redacted,
             long_matches_redacted,
             has_long_space,
-            prefixes: PatternPrefixes::new(&text_patterns),
-            suffixes: PatternSuffixes::new(&text_patterns),
+            streaming,
         }
     }
+}
+
+/// The proper-prefix and proper-suffix indexes a streaming set carries.
+///
+/// They are compiled only by [`SecretSetBuilder::build_streaming`], for the
+/// managed-session streaming path. A set built by [`SecretSetBuilder::build`]
+/// carries none: it holds no zeroizing plaintext pattern tails and spends no
+/// time hashing every proper prefix and suffix of every pattern.
+struct StreamingIndex {
+    /// The proper prefixes of every pattern, for a tail that may still grow
+    /// into a match.
+    prefixes: PatternPrefixes,
+    /// The proper suffixes of every pattern, for a leading prefix immediately
+    /// after evicted output that may complete a dropped secret.
+    suffixes: PatternSuffixes,
 }
 
 /// How percent-decoded checks match secrets of at least [`MIN_SCRUB_BYTES`].
@@ -437,7 +479,10 @@ fn scan_suffix(hashes: &HashSet<u64>, bytes: &[u8]) -> usize {
 /// One `SecretSet` is compiled per scope and reused across every text, JSON,
 /// and byte check in that scope. An empty set skips Aho-Corasick matching
 /// while still applying the high-confidence vendor secret-token fallback on
-/// text, JSON, and streaming suffix checks.
+/// text, JSON, and streaming suffix checks. A set built by
+/// [`SecretSetBuilder::build`] holds only the automatons; a set built by
+/// [`SecretSetBuilder::build_streaming`] additionally carries the streaming
+/// prefix/suffix index.
 pub struct SecretSet {
     /// Matches every plain secret, every encoded form of long secrets, and
     /// every plain-only entry in a single pass.
@@ -455,12 +500,9 @@ pub struct SecretSet {
     /// Whether any long entry (`>= MIN_SCRUB_BYTES`) contains an ASCII space,
     /// enabling the `+`-as-space pass during percent-decoded checks.
     has_long_space: bool,
-    /// The proper prefixes of every pattern, for a tail that may still grow
-    /// into a match.
-    prefixes: PatternPrefixes,
-    /// The proper suffixes of every pattern, for a leading prefix immediately
-    /// after evicted output that may complete a dropped secret.
-    suffixes: PatternSuffixes,
+    /// The streaming indexes, present only on a set built with
+    /// [`SecretSetBuilder::build_streaming`].
+    streaming: Option<StreamingIndex>,
 }
 
 impl Default for SecretSet {
@@ -482,8 +524,7 @@ impl SecretSet {
             matches_redacted: false,
             long_matches_redacted: false,
             has_long_space: false,
-            prefixes: PatternPrefixes::default(),
-            suffixes: PatternSuffixes::default(),
+            streaming: None,
         }
     }
 
@@ -502,6 +543,11 @@ impl SecretSet {
     /// Returns whether this set holds no secrets.
     pub fn is_empty(&self) -> bool {
         self.text_ac.is_none()
+    }
+
+    /// Returns whether this set carries the streaming prefix/suffix index.
+    pub fn is_streaming(&self) -> bool {
+        self.streaming.is_some()
     }
 
     /// Replaces every matched secret form and high-confidence vendor secret
@@ -770,10 +816,20 @@ impl SecretSet {
     /// this set matches as well as any partial or still-growing high-confidence
     /// vendor secret token, and a case-insensitive comparison can only make the
     /// answer longer, never shorter.
+    ///
+    /// A non-empty set built without [`SecretSetBuilder::build_streaming`]
+    /// cannot know which tail could still grow into a pattern, so it withholds
+    /// the whole text: a caller then answers nothing until the output closes,
+    /// never a partial secret. The high-confidence vendor secret-token
+    /// fallback applies at every build mode, including an empty or
+    /// non-streaming set.
     pub fn partial_suffix_len(&self, text: &str) -> usize {
-        self.prefixes
-            .suffix_len(text)
-            .max(secret_token_partial_suffix_len(text))
+        let patterns = match &self.streaming {
+            Some(streaming) => streaming.prefixes.suffix_len(text),
+            None if self.is_empty() => 0,
+            None => text.len(),
+        };
+        patterns.max(secret_token_partial_suffix_len(text))
     }
 
     /// Returns the longest prefix of `text` that is a non-empty proper suffix
@@ -782,8 +838,16 @@ impl SecretSet {
     /// When earlier output was dropped (`lost_bytes > 0`), stripping this
     /// leading prefix ensures the trailing `L - 1` bytes of a cut secret are
     /// never emitted in plaintext.
+    ///
+    /// A non-empty set built without [`SecretSetBuilder::build_streaming`]
+    /// cannot know which leading bytes could complete a dropped secret, so it
+    /// strips the whole text rather than risk answering a partial secret.
     pub fn leading_partial_len(&self, text: &str) -> usize {
-        self.suffixes.prefix_len(text)
+        match &self.streaming {
+            Some(streaming) => streaming.suffixes.prefix_len(text),
+            None if self.is_empty() => 0,
+            None => text.len(),
+        }
     }
 
     /// Returns whether a streaming window immediately after an eviction gap
@@ -793,13 +857,20 @@ impl SecretSet {
     /// Returns `false` immediately when no secrets are configured or when `text`
     /// cannot be extended into a proper suffix (or into a full match straddling
     /// one), so ordinary short output after a gap answers without stalling.
+    ///
+    /// A non-empty set built without [`SecretSetBuilder::build_streaming`]
+    /// cannot resolve the question, so it reports that more bytes are needed
+    /// and holds the output instead of answering a partial secret.
     pub fn needs_more_post_gap(&self, text: &str) -> bool {
-        if self.suffixes.longest == 0 {
+        let Some(streaming) = &self.streaming else {
+            return !self.is_empty();
+        };
+        if streaming.suffixes.longest == 0 {
             return false;
         }
         let mut rest = text;
         loop {
-            if rest.is_empty() || self.suffixes.is_proper_prefix_of_any(rest) {
+            if rest.is_empty() || streaming.suffixes.is_proper_prefix_of_any(rest) {
                 return true;
             }
             let leading = self.leading_partial_len(rest);
@@ -1281,6 +1352,61 @@ pub fn run(token: Option<&str>, values: &[impl AsRef<str>]) -> SecretSet {
     let mut builder = SecretSet::builder();
     add_run(&mut builder, token, values);
     builder.build()
+}
+
+/// Returns whether `text` could carry `secret` in any form a [`SecretSet`]
+/// built from `secret` matches, or a high-confidence vendor secret token the
+/// set's fallback scanner matches, without compiling an automaton.
+///
+/// This is a conservative probe for an occasional log-only value (a provider
+/// host, a short classification string): a `false` answer guarantees that a
+/// set compiled from `secret` would neither rewrite `text` nor report a
+/// residual secret, including the vendor secret-token fallback that applies
+/// even when the set is empty or `secret` is empty, so a hot path that only
+/// needs to scrub when a secret is present can skip compiling the set. A
+/// `true` answer only says the set may match; the caller still compiles it and
+/// applies the authoritative rules.
+pub fn might_contain_secret(secret: &str, text: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    // The vendor fallback redacts high-confidence tokens in `text` regardless
+    // of the set's registered secrets.
+    if has_api_key(text) {
+        return true;
+    }
+    if secret.is_empty() {
+        return false;
+    }
+    // Multiline secrets register each body line as its own pattern; let the
+    // authoritative set decide rather than duplicate that rule here.
+    if secret.contains(['\n', '\r']) {
+        return true;
+    }
+    if text.contains(secret) {
+        return true;
+    }
+    // Only secrets of at least `MIN_SCRUB_BYTES` register encoded forms; a
+    // shorter secret matches its plain spelling alone.
+    if secret.len() < MIN_SCRUB_BYTES {
+        return false;
+    }
+    if encoded_forms(secret)
+        .into_iter()
+        .chain(percent_forms(secret))
+        .chain(json_escaped_forms(secret))
+        .any(|form| text.contains(form.as_str()))
+    {
+        return true;
+    }
+    // A percent escape can normalize or decode into the secret, and the form
+    // encoding of a spaced secret can turn `+` into a space.
+    if text.contains('%') || (text.contains('+') && secret.contains(' ')) {
+        return true;
+    }
+    // A bare base64 token can decode into the secret. An ordinary host name
+    // carries a dot or a colon, which no base64 payload admits.
+    !text.contains('.') && !text.contains(':')
 }
 
 /// Adds non-secret connection metadata for plain-only matching.
@@ -2008,11 +2134,18 @@ mod tests {
 
     use super::{REDACTED, SecretSet, percent_encoded};
 
+    /// Compiles a secret set with the streaming prefix/suffix index.
+    fn streaming_set(secret: &str) -> SecretSet {
+        let mut builder = SecretSet::builder();
+        builder.add_secret(secret);
+        builder.build_streaming()
+    }
+
     #[test]
     fn a_tail_is_measured_against_every_matched_form() {
         use super::distinct_forms;
 
-        let set = SecretSet::single("supersecretvalue");
+        let set = streaming_set("supersecretvalue");
         assert_eq!(set.partial_suffix_len("value is "), 0);
         assert_eq!(
             set.partial_suffix_len("value is super"),
@@ -2033,7 +2166,7 @@ mod tests {
         // Every encoded form is recognised by its own prefix, and a lowercase
         // percent form is recognised through the same case folding.
         let value = "abcdefghijklmnop";
-        let set = SecretSet::single(value);
+        let set = streaming_set(value);
         let forms = distinct_forms(&[value.to_owned()]);
         assert!(forms.len() > 1, "the value has encoded forms");
         for form in &forms {
@@ -2057,7 +2190,7 @@ mod tests {
     fn a_leading_partial_is_measured_against_every_matched_form() {
         use super::distinct_forms;
 
-        let set = SecretSet::single("supersecretvalue");
+        let set = streaming_set("supersecretvalue");
         assert_eq!(set.leading_partial_len("xxxx"), 0);
         assert_eq!(
             set.leading_partial_len("upersecretvalue rest"),
@@ -2076,7 +2209,7 @@ mod tests {
         );
 
         let value = "sk/live+secret=1";
-        let set = SecretSet::single(value);
+        let set = streaming_set(value);
         let forms = distinct_forms(&[value.to_owned()]);
         assert!(forms.len() > 1, "the value has encoded forms");
         for form in &forms {
@@ -2092,6 +2225,59 @@ mod tests {
             set.leading_partial_len(&format!("{lower_suffix} trailing")) >= lower_suffix.len(),
             "a lowercase percent-encoded suffix is recognised too"
         );
+    }
+
+    #[test]
+    fn default_build_skips_the_streaming_index_and_withholds_conservatively() {
+        let secret = "sk-live+secret=1";
+        let mut builder = SecretSet::builder();
+        builder.add_secret(secret);
+        let default = builder.build();
+        let mut builder = SecretSet::builder();
+        builder.add_secret(secret);
+        let streaming = builder.build_streaming();
+
+        assert!(!default.is_streaming());
+        assert!(streaming.is_streaming());
+        for text in [
+            format!("call {secret} now"),
+            "call sk-live+sec".to_owned(),
+            "plain text".to_owned(),
+            String::new(),
+        ] {
+            assert_eq!(
+                default.scrub_text(&text),
+                streaming.scrub_text(&text),
+                "build modes agree on scrubbing {text:?}"
+            );
+            assert_eq!(
+                default.contains_in_text(&text),
+                streaming.contains_in_text(&text),
+                "build modes agree on detection in {text:?}"
+            );
+            assert_eq!(
+                default.match_spans(&text),
+                streaming.match_spans(&text),
+                "build modes agree on spans in {text:?}"
+            );
+        }
+
+        // A non-empty set without the streaming index cannot name which tail
+        // or leading prefix could grow into a pattern, so it withholds the
+        // whole text rather than risk answering a partial secret.
+        assert_eq!(default.partial_suffix_len("plain text"), "plain text".len());
+        assert_eq!(
+            default.leading_partial_len("plain text"),
+            "plain text".len()
+        );
+        assert!(default.needs_more_post_gap("plain text"));
+
+        // An empty set has nothing to withhold in either build mode.
+        let empty = SecretSet::empty();
+        assert!(!empty.is_streaming());
+        assert_eq!(empty.partial_suffix_len("plain"), 0);
+        assert_eq!(empty.leading_partial_len("plain"), 0);
+        assert!(!empty.needs_more_post_gap("plain"));
     }
 
     #[test]
@@ -2478,10 +2664,34 @@ mod tests {
         owners(&builder.plain_only);
         assert_eq!(builder.secrets[0].as_str(), "simple-secret-value");
 
-        let set = builder.build();
+        // The default build keeps no streaming index and no zeroizing pattern
+        // tails; only the streaming build carries them.
+        let default_set = builder.build();
+        assert!(!default_set.is_streaming());
+        assert!(default_set.streaming.is_none());
+
+        let mut builder = SecretSetBuilder::new();
+        builder.add_secret("simple-secret-value");
+        builder.add_secret("line-one-secret\nline-two-secret");
+        builder.add_plain_only("https://internal.example:8443/mcp");
+        let set = builder.build_streaming();
+        assert!(set.is_streaming());
         fn clearing_tails(_: &[Zeroizing<Vec<u8>>]) {}
-        clearing_tails(&set.suffixes.tails);
-        assert!(!set.suffixes.tails.is_empty());
+        clearing_tails(
+            &set.streaming
+                .as_ref()
+                .expect("a streaming set carries its index")
+                .suffixes
+                .tails,
+        );
+        assert!(
+            !set.streaming
+                .as_ref()
+                .expect("a streaming set carries its index")
+                .suffixes
+                .tails
+                .is_empty()
+        );
         let scrubbed =
             set.scrub_text("simple-secret-value line-two-secret https://internal.example:8443/mcp");
         assert!(!scrubbed.contains("simple-secret-value"), "{scrubbed}");
@@ -2792,7 +3002,9 @@ mod proptests {
             suffix in "[a-z0-9 ]{0,12}",
             chunk_sizes in prop::collection::vec(1_usize..=7, 1..=32),
         ) {
-            let set = SecretSet::single(&secret);
+            let mut builder = SecretSet::builder();
+            builder.add_secret(&secret);
+            let set = builder.build_streaming();
             // Non-prefix sentinel text must not be over-withheld.
             prop_assert_eq!(set.partial_suffix_len("!!!"), 0);
             let stream = format!("{prefix}{secret}{suffix}");
@@ -2840,6 +3052,41 @@ mod proptests {
             }
             prop_assert!(!emitted.contains(&secret), "secret leaked across chunks: {:?}", emitted);
             prop_assert!(!set.contains_unredacted_in_text(&emitted));
+        }
+
+        #[test]
+        fn default_and_streaming_builds_agree_on_scrubbing_and_detection(
+            secret in "[A-Za-z0-9_/+=-]{8,24}"
+                .prop_filter("avoid literal marker substring", |s| !REDACTED.contains(s.as_str())),
+            hay in ".*",
+        ) {
+            let mut builder = SecretSet::builder();
+            builder.add_secret(&secret);
+            let default = builder.build();
+            let mut builder = SecretSet::builder();
+            builder.add_secret(&secret);
+            let streaming = builder.build_streaming();
+            prop_assert_eq!(default.scrub_text(&hay), streaming.scrub_text(&hay));
+            prop_assert_eq!(default.contains_in_text(&hay), streaming.contains_in_text(&hay));
+            prop_assert_eq!(
+                default.contains_unredacted_in_text(&hay),
+                streaming.contains_unredacted_in_text(&hay)
+            );
+            prop_assert_eq!(default.match_spans(&hay), streaming.match_spans(&hay));
+        }
+
+        #[test]
+        fn the_cheap_secret_probe_never_misses_a_compiled_single_match(
+            secret in "[A-Za-z0-9_/+=.-]{4,24}",
+            hay in ".*",
+        ) {
+            let set = SecretSet::single(&secret);
+            let scrubbed = set.scrub_text(&hay);
+            let residual = set.contains_unredacted_in_text(&scrubbed);
+            if !super::might_contain_secret(&secret, &hay) {
+                prop_assert_eq!(&scrubbed, &hay, "a probe false positive asked for the set");
+                prop_assert!(!residual, "a probe false negative left a secret: {scrubbed:?}");
+            }
         }
 
         #[test]

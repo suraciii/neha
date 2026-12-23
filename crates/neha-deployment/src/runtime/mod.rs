@@ -110,7 +110,9 @@ pub struct DeploymentRuntime {
     /// Set when a critical background task exits unexpectedly or a fenced
     /// unload wedges; `/healthz` then fails so the supervisor restarts the Pod.
     pub(crate) internal_fatal: std::sync::atomic::AtomicBool,
-    pub(crate) spaces: tokio::sync::Mutex<HashMap<Id, Arc<SpaceRuntime>>>,
+    /// The open Space runtimes by id. Request paths hold the shared read lock;
+    /// publication, eviction, and stop take the exclusive write lock.
+    pub(crate) spaces: tokio::sync::RwLock<HashMap<Id, Arc<SpaceRuntime>>>,
     /// Per-Space wake activations the cluster task spawned instead of blocking
     /// fencing and maintenance behind a slow cold open.
     pub(crate) background_wakes: tokio::sync::Mutex<HashMap<Id, (String, JoinHandle<()>)>>,
@@ -129,6 +131,9 @@ pub struct DeploymentRuntime {
     pub(crate) publish_gates: PublishGates,
     pub(crate) member_cleanups: MemberCleanupLocks,
     pub(crate) member_cleanup_tasks: tokio::sync::Mutex<HashSet<Id>>,
+    /// Bounded per-Space throttle for the request-time pending Member cleanup
+    /// check, so every request does not read the Record for it.
+    pub(in crate::runtime) member_cleanup_checks: std::sync::Mutex<membership::MemberCleanupChecks>,
     /// Spaces whose portable archive import is currently executing in this process.
     pub(crate) in_flight_imports: std::sync::Mutex<HashSet<Id>>,
     pub(crate) restores: RestoreLocks,
@@ -1240,7 +1245,7 @@ impl DeploymentRuntime {
     /// Returns the single Local Space's server, when this process is serving
     /// exactly one Space. Direct pairing is only available to such a Space.
     pub(crate) async fn local_space_server(&self) -> Option<Arc<SpaceServer>> {
-        let spaces = self.spaces.lock().await;
+        let spaces = self.spaces.read().await;
         if spaces.len() != 1 {
             return None;
         }
@@ -1388,7 +1393,7 @@ impl RunningHosting {
     pub async fn space_server_for_test(&self, space_id: Id) -> Option<Arc<SpaceServer>> {
         self.hosting
             .spaces
-            .lock()
+            .read()
             .await
             .get(&space_id)
             .map(|runtime| Arc::clone(&runtime.server))
@@ -1551,7 +1556,7 @@ impl RunningHosting {
             let mut spaces = self
                 .hosting
                 .spaces
-                .lock()
+                .read()
                 .await
                 .keys()
                 .copied()
@@ -1915,7 +1920,7 @@ impl DeploymentRuntime {
             internal_fatal: std::sync::atomic::AtomicBool::new(false),
             desktop_local_auth: std::sync::atomic::AtomicBool::new(false),
             default_local_space_name: None,
-            spaces: tokio::sync::Mutex::new(HashMap::new()),
+            spaces: tokio::sync::RwLock::new(HashMap::new()),
             background_wakes: tokio::sync::Mutex::new(HashMap::new()),
             #[cfg(feature = "postgres")]
             wake_cursor: std::sync::Mutex::new(None),
@@ -1926,6 +1931,7 @@ impl DeploymentRuntime {
             publish_gates: tokio::sync::Mutex::new(HashMap::new()),
             member_cleanups: tokio::sync::Mutex::new(HashMap::new()),
             member_cleanup_tasks: tokio::sync::Mutex::new(HashSet::new()),
+            member_cleanup_checks: std::sync::Mutex::new(membership::MemberCleanupChecks::default()),
             in_flight_imports: std::sync::Mutex::new(HashSet::new()),
             restores: tokio::sync::Mutex::new(HashMap::new()),
             control_retries: tokio::sync::Mutex::new(std::collections::VecDeque::new()),
@@ -2415,7 +2421,7 @@ impl DeploymentRuntime {
             internal_fatal: std::sync::atomic::AtomicBool::new(false),
             desktop_local_auth: std::sync::atomic::AtomicBool::new(desktop_local_auth_from_env()),
             default_local_space_name,
-            spaces: tokio::sync::Mutex::new(HashMap::new()),
+            spaces: tokio::sync::RwLock::new(HashMap::new()),
             background_wakes: tokio::sync::Mutex::new(HashMap::new()),
             #[cfg(feature = "postgres")]
             wake_cursor: std::sync::Mutex::new(None),
@@ -2426,6 +2432,7 @@ impl DeploymentRuntime {
             publish_gates: tokio::sync::Mutex::new(HashMap::new()),
             member_cleanups: tokio::sync::Mutex::new(HashMap::new()),
             member_cleanup_tasks: tokio::sync::Mutex::new(HashSet::new()),
+            member_cleanup_checks: std::sync::Mutex::new(membership::MemberCleanupChecks::default()),
             in_flight_imports: std::sync::Mutex::new(HashSet::new()),
             restores: tokio::sync::Mutex::new(HashMap::new()),
             control_retries: tokio::sync::Mutex::new(std::collections::VecDeque::new()),
@@ -2863,7 +2870,7 @@ impl DeploymentRuntime {
             internal_fatal: std::sync::atomic::AtomicBool::new(false),
             desktop_local_auth: std::sync::atomic::AtomicBool::new(false),
             default_local_space_name: None,
-            spaces: tokio::sync::Mutex::new(HashMap::new()),
+            spaces: tokio::sync::RwLock::new(HashMap::new()),
             background_wakes: tokio::sync::Mutex::new(HashMap::new()),
             #[cfg(feature = "postgres")]
             wake_cursor: std::sync::Mutex::new(None),
@@ -2874,6 +2881,7 @@ impl DeploymentRuntime {
             publish_gates: tokio::sync::Mutex::new(HashMap::new()),
             member_cleanups: tokio::sync::Mutex::new(HashMap::new()),
             member_cleanup_tasks: tokio::sync::Mutex::new(HashSet::new()),
+            member_cleanup_checks: std::sync::Mutex::new(membership::MemberCleanupChecks::default()),
             in_flight_imports: std::sync::Mutex::new(HashSet::new()),
             restores: tokio::sync::Mutex::new(HashMap::new()),
             control_retries: tokio::sync::Mutex::new(std::collections::VecDeque::new()),

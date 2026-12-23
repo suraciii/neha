@@ -8,13 +8,13 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
-use x11rb::connection::{Connection as _, RequestConnection as _};
+use x11rb::connection::RequestConnection as _;
 use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, Window};
 use x11rb::protocol::xtest::{ConnectionExt as _, X11_EXTENSION_NAME};
 
 use crate::channel::ControlEvent;
 use crate::screen_backend::{InjectCancel, InjectError, InjectOutcome};
-use crate::screen_driver::{DriverError, ScreenDriver, text_keysym_of};
+use crate::screen_driver::{DriverError, text_keysym_of};
 
 type ButtonTarget = (Window, u32);
 
@@ -26,33 +26,33 @@ static BUTTON_TARGETS: LazyLock<Mutex<HashMap<(String, u8), ButtonTarget>>> =
 
 /// Whether this display can be inspected and driven with XTest.
 pub(super) fn control_available(display: &str) -> bool {
-    let Ok(driver) = ScreenDriver::open(display) else {
-        return false;
-    };
-    let (width, height) = driver.size();
-    if width == 0
-        || height == 0
-        || super::frame_point(0, 0, u32::from(width), u32::from(height)).is_err()
-    {
-        return false;
-    }
-    let Ok((connection, screen)) = x11rb::connect(Some(display)) else {
-        return false;
-    };
-    let Some(root) = connection.setup().roots.get(screen).map(|root| root.root) else {
-        return false;
-    };
-    let xtest = connection
-        .extension_information(X11_EXTENSION_NAME)
-        .ok()
-        .flatten()
-        .is_some()
-        && connection
-            .xtest_get_version(2, 2)
-            .ok()
-            .and_then(|cookie| cookie.reply().ok())
-            .is_some();
-    xtest && has_verifiable_window(&connection, root)
+    crate::screen_driver::with_shared_driver(
+        display,
+        |_| false,
+        |driver| {
+            let (width, height) = driver.size();
+            if width == 0
+                || height == 0
+                || super::frame_point(0, 0, u32::from(width), u32::from(height)).is_err()
+            {
+                return Ok(false);
+            }
+            let connection = driver.connection();
+            let root = driver.root();
+            let xtest = connection
+                .extension_information(X11_EXTENSION_NAME)
+                .ok()
+                .flatten()
+                .is_some()
+                && connection
+                    .xtest_get_version(2, 2)
+                    .ok()
+                    .and_then(|cookie| cookie.reply().ok())
+                    .is_some();
+            Ok(xtest && has_verifiable_window(connection, root))
+        },
+    )
+    .unwrap_or(false)
 }
 
 /// Verifies the event's receiving application, then injects it with XTest.
@@ -78,146 +78,144 @@ pub(super) fn inject(
             "only pointer buttons 1 through 3 are supported; use Wheel for scrolling",
         ));
     }
-    let driver = ScreenDriver::open(display).map_err(protected)?;
-    match &event {
-        ControlEvent::Key { keysym, .. } if !driver.supports_key_sym(*keysym) => {
-            return Err(unsupported(
-                "the display's keyboard map does not support this keysym",
-            ));
-        }
-        // Local control never rewrites the shared keyboard map, so every
-        // character must be typeable without borrowing a spare keycode.
-        ControlEvent::Text { text }
-            if text_keysyms(text)
-                .iter()
-                .any(|keysym| !driver.supports_key_sym(*keysym)) =>
-        {
-            return Err(unsupported(
-                "the display's keyboard map does not support this text",
-            ));
-        }
-        _ => {}
-    }
-    let (connection, screen) = x11rb::connect(Some(display)).map_err(protected)?;
-    let root = connection
-        .setup()
-        .roots
-        .get(screen)
-        .map(|root| root.root)
-        .ok_or_else(|| protected("the display has no screen"))?;
-    let event = map_event(event, driver.size())?;
-    if let ControlEvent::Button {
-        button,
-        pressed: false,
-    } = &event
-    {
-        let original = held_button(display, *button)
-            .ok_or_else(|| unsupported("no verified press is held for this button"))?;
-        if !button_is_down(&connection, root, *button)? {
-            // The machine already released the physical button. There is no
-            // synthetic up to deliver, and a destroyed recipient must not keep
-            // the desktop blocked forever.
-            clear_button(display, *button, original);
-            return Ok(InjectOutcome::Applied);
-        }
-    }
-    let held = held_target(display)?;
-    let pointer_held = held.is_some()
-        && matches!(
-            &event,
-            ControlEvent::Pointer { .. } | ControlEvent::Button { .. } | ControlEvent::Wheel { .. }
-        );
-    let owner = if pointer_held {
-        held.expect("a held pointer event has a saved target")
-    } else {
-        target_owner(&connection, root, &event)?
-    };
-    super::local::verify_input_pid(owner.1).map_err(protected)?;
-    let pointed = if pointer_held {
-        let pointed = target_owner(&connection, root, &event)?;
-        super::local::verify_input_pid(pointed.1).map_err(protected)?;
-        Some(pointed)
-    } else {
-        None
-    };
-    let pressed_target = match &event {
-        ControlEvent::Button {
-            button,
-            pressed: true,
-        } => {
-            if held_button(display, *button).is_some() {
-                return Err(unsupported("this pointer button is already held"));
+    crate::screen_driver::with_shared_driver(display, protected_driver, move |driver| {
+        match &event {
+            ControlEvent::Key { keysym, .. } if !driver.supports_key_sym(*keysym) => {
+                return Err(unsupported(
+                    "the display's keyboard map does not support this keysym",
+                ));
             }
-            None
+            // Local control never rewrites the shared keyboard map, so every
+            // character must be typeable without borrowing a spare keycode.
+            ControlEvent::Text { text }
+                if text_keysyms(text)
+                    .iter()
+                    .any(|keysym| !driver.supports_key_sym(*keysym)) =>
+            {
+                return Err(unsupported(
+                    "the display's keyboard map does not support this text",
+                ));
+            }
+            _ => {}
         }
-        ControlEvent::Button {
+        let connection = driver.connection();
+        let root = driver.root();
+        let event = map_event(event, driver.size())?;
+        if let ControlEvent::Button {
             button,
             pressed: false,
-        } => {
+        } = &event
+        {
             let original = held_button(display, *button)
                 .ok_or_else(|| unsupported("no verified press is held for this button"))?;
-            if original != owner {
-                return Err(protected(
-                    "the button target changed since its verified press",
-                ));
+            if !button_is_down(connection, root, *button)? {
+                // The machine already released the physical button. There is no
+                // synthetic up to deliver, and a destroyed recipient must not keep
+                // the desktop blocked forever.
+                clear_button(display, *button, original);
+                return Ok(InjectOutcome::Applied);
             }
-            Some(original)
         }
-        _ => None,
-    };
-    // Process discovery is slower than an X round trip. The driver rechecks the
-    // route on its own connection under a server grab, so no other client can
-    // change focus or install a grab between that check and XTest injection.
-    let result = driver
-        .inject_with_route(&event, cancel, |connection| {
-            let current = if pointer_held {
-                window_owner(connection, root, owner.0, None)
-            } else {
-                target_owner(connection, root, &event)
-            }
-            .map_err(|error| DriverError::Refused(error.into_message()))?;
-            if current != owner {
-                return Err(DriverError::Refused(
-                    "the input target changed while it was being verified".into(),
-                ));
-            }
-            if let Some(pointed) = pointed {
-                let current_pointed = target_owner(connection, root, &event)
-                    .map_err(|error| DriverError::Refused(error.into_message()))?;
-                if current_pointed != pointed {
-                    return Err(DriverError::Refused(
-                        "the pointer target changed while it was being verified".into(),
-                    ));
-                }
-            }
-            if pointer_held {
-                Ok(())
-            } else {
-                probe_input_grab(connection, root, &event)
-                    .map_err(|error| DriverError::Refused(error.into_message()))
-            }
-        })
-        .map_err(protected);
-    if matches!(result, Ok(InjectOutcome::Applied)) {
-        match &event {
+        let held = held_target(display)?;
+        let pointer_held = held.is_some()
+            && matches!(
+                &event,
+                ControlEvent::Pointer { .. }
+                    | ControlEvent::Button { .. }
+                    | ControlEvent::Wheel { .. }
+            );
+        let owner = if pointer_held {
+            held.expect("a held pointer event has a saved target")
+        } else {
+            target_owner(connection, root, &event)?
+        };
+        super::local::verify_input_pid(owner.1).map_err(protected)?;
+        let pointed = if pointer_held {
+            let pointed = target_owner(connection, root, &event)?;
+            super::local::verify_input_pid(pointed.1).map_err(protected)?;
+            Some(pointed)
+        } else {
+            None
+        };
+        let pressed_target = match &event {
             ControlEvent::Button {
                 button,
                 pressed: true,
             } => {
-                button_targets().insert((display.to_owned(), *button), owner);
+                if held_button(display, *button).is_some() {
+                    return Err(unsupported("this pointer button is already held"));
+                }
+                None
             }
             ControlEvent::Button {
                 button,
                 pressed: false,
             } => {
-                if let Some(original) = pressed_target {
-                    clear_button(display, *button, original);
+                let original = held_button(display, *button)
+                    .ok_or_else(|| unsupported("no verified press is held for this button"))?;
+                if original != owner {
+                    return Err(protected(
+                        "the button target changed since its verified press",
+                    ));
                 }
+                Some(original)
             }
-            _ => {}
+            _ => None,
+        };
+        // Process discovery is slower than an X round trip. The driver rechecks the
+        // route on the same connection under a server grab, so no other client can
+        // change focus or install a grab between that check and XTest injection.
+        let result = driver
+            .inject_with_route(&event, cancel, |connection| {
+                let current = if pointer_held {
+                    window_owner(connection, root, owner.0, None)
+                } else {
+                    target_owner(connection, root, &event)
+                }
+                .map_err(|error| DriverError::Refused(error.into_message()))?;
+                if current != owner {
+                    return Err(DriverError::Refused(
+                        "the input target changed while it was being verified".into(),
+                    ));
+                }
+                if let Some(pointed) = pointed {
+                    let current_pointed = target_owner(connection, root, &event)
+                        .map_err(|error| DriverError::Refused(error.into_message()))?;
+                    if current_pointed != pointed {
+                        return Err(DriverError::Refused(
+                            "the pointer target changed while it was being verified".into(),
+                        ));
+                    }
+                }
+                if pointer_held {
+                    Ok(())
+                } else {
+                    probe_input_grab(connection, root, &event)
+                        .map_err(|error| DriverError::Refused(error.into_message()))
+                }
+            })
+            .map_err(protected);
+        if matches!(result, Ok(InjectOutcome::Applied)) {
+            match &event {
+                ControlEvent::Button {
+                    button,
+                    pressed: true,
+                } => {
+                    button_targets().insert((display.to_owned(), *button), owner);
+                }
+                ControlEvent::Button {
+                    button,
+                    pressed: false,
+                } => {
+                    if let Some(original) = pressed_target {
+                        clear_button(display, *button, original);
+                    }
+                }
+                _ => {}
+            }
         }
-    }
-    result
+        result
+    })
 }
 
 fn button_targets() -> MutexGuard<'static, HashMap<(String, u8), ButtonTarget>> {
@@ -748,6 +746,11 @@ fn unsupported(error: impl std::fmt::Display) -> InjectError {
 /// The target or route can no longer be verified; control must end.
 fn protected(error: impl std::fmt::Display) -> InjectError {
     InjectError::Protected(error.to_string())
+}
+
+/// Maps a display failure into the protected refuser for reused connections.
+fn protected_driver(error: DriverError) -> InjectError {
+    protected(error)
 }
 
 #[cfg(test)]

@@ -211,6 +211,138 @@ async fn sqlite_append_applies_once_and_a_retry_does_not_publish_twice() {
     assert!(events.try_recv().is_err());
 }
 
+fn chat_setup(owner: Id, computer: Id, bot: Id, chat: Id, message: Id) -> Vec<EventDraft> {
+    vec![
+        joined(owner, "Ada"),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({"computer": computer, "owner": owner, "kind": "local", "workspace": "/tmp"}),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({"bot": bot, "owner": owner, "name": "Scout", "computer": computer, "chat": chat}),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat": chat, "owner": owner, "bot": bot}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message": message, "chat": chat, "text": "ready"}),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn a_prebuilt_plan_never_rejects_an_idempotent_run_replay() {
+    let (_directory, _record, projected) = sqlite_store().await;
+    let (owner, computer, bot, chat, message, run) = (
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+    );
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "plan:chat-setup".to_owned(),
+            chat_setup(owner, computer, bot, chat, message),
+        ))
+        .await
+        .unwrap();
+    let command = Id::new();
+    let request = AppendRequest::new(
+        command,
+        "plan:run-start".to_owned(),
+        vec![
+            EventDraft::new(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                json!({"run": run, "chat": chat, "bot": bot, "command": run, "message": message}),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                json!({"run": run, "chat": chat, "bot": bot, "command": run, "message": message}),
+            )
+            .acting(owner),
+        ],
+    );
+    let first = projected.append(request.clone()).await.unwrap();
+    assert!(!first.existing);
+    let before_state = serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap();
+    let before_seq = projected.seq();
+
+    // Re-applying RunQueued to the live State would now fail planning because
+    // the Run already exists. The prebuilt plan must still be deferred past the
+    // backend's idempotency check so the retry returns the stored receipt.
+    let replay = projected.append(request).await.unwrap();
+    assert!(replay.existing);
+    assert!(replay.events.is_empty());
+    assert_eq!(replay.last_seq, first.last_seq);
+    assert_eq!(replay.result, first.result);
+    assert_eq!(projected.seq(), before_seq);
+    assert_eq!(
+        serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap(),
+        before_state
+    );
+}
+
+#[tokio::test]
+async fn a_prebuilt_plan_rejects_a_record_cursor_moved_behind_its_back() {
+    let (directory, record, projected) = sqlite_store().await;
+    let first = Id::new();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "plan:cursor-first".to_owned(),
+            vec![joined(first, "Ada")],
+        ))
+        .await
+        .unwrap();
+    let url = format!("sqlite://{}", sqlite_db_path(directory.path()).display());
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '2' WHERE key = 'last_seq'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    let before_state = serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap();
+
+    let error = projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "plan:cursor-second".to_owned(),
+            vec![joined(Id::new(), "Grace")],
+        ))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, StoreError::ProjectionRejected(_)));
+    assert!(
+        error
+            .to_string()
+            .contains("the record cursor is 2 but the projection is at 1"),
+        "{error}"
+    );
+    assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(2).unwrap());
+    assert_eq!(projected.seq(), Seq::from_i64(1).unwrap());
+    assert_eq!(
+        serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap(),
+        before_state
+    );
+}
+
 #[tokio::test]
 async fn sqlite_append_writes_entities_atomically_and_retries_are_noops() {
     let (directory, record, projected) = sqlite_store().await;

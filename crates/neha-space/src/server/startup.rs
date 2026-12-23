@@ -1197,6 +1197,9 @@ impl SpaceServer {
             speech_locks: Mutex::new(std::collections::HashMap::new()),
             voice_session_locks: Mutex::new(std::collections::HashMap::new()),
             ui,
+            client_release_cache: tokio::sync::Mutex::new(
+                super::client::ClientReleaseCache::default(),
+            ),
             session_cookie,
             external_origin,
             browser_authority: Mutex::new(None),

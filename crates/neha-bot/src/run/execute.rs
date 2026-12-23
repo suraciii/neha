@@ -1106,7 +1106,7 @@ pub async fn recorded_pictures(
             continue;
         }
         if let Ok(bytes) = blobs.get(digest).await
-            && let Some(picture) = recorded_picture(digest, bytes, computer)
+            && let Some(picture) = recorded_picture(digest, bytes, computer).await
         {
             pictures.insert(digest.to_owned(), picture);
         }
@@ -1121,7 +1121,7 @@ pub async fn recorded_pictures(
 /// A record entry is a digest, never the bytes: a Blob store that answered with
 /// different bytes, or with bytes that no longer decode, must not reach the
 /// Model as a picture. The action's result is still replayed without it.
-fn recorded_picture(
+async fn recorded_picture(
     digest: &str,
     bytes: Vec<u8>,
     computer: &dyn BotComputerPort,
@@ -1130,7 +1130,7 @@ fn recorded_picture(
         return None;
     }
 
-    computer.picture_from_jpeg(bytes)
+    computer.picture_from_jpeg_off_thread(bytes).await
 }
 
 /// Loads the pictures a replay may forward to a run's Model.
@@ -1773,6 +1773,7 @@ pub async fn execute_run<R: RunActionRuntime>(
         cache_key: cache_key.clone(),
         budget: Some(&budget),
         abort: Some(&abort),
+        abort_watch: Some(cancel.watch()),
         meter: step_meter,
     };
     let space_model = PortedModel {

@@ -10,8 +10,9 @@ use neha_sql::db::{DbExec, DbRow, batch_chunks};
 
 use super::rows::{account_from_row, parse_revocation_credentials};
 use super::{
-    Handoff, HostAccount, HostError, HostSession, HostStore, SESSION_AGE_TTL_SECS,
-    SESSION_IDLE_TTL_SECS, SessionRevocation, SpaceSession, hash_token, random_token,
+    Handoff, HostAccount, HostError, HostSession, HostStore, ResolvedSpaceSession,
+    SESSION_AGE_TTL_SECS, SESSION_IDLE_TTL_SECS, SessionRevocation, SpaceSession, hash_token,
+    random_token,
 };
 
 /// How long one remembered Session touch suppresses the next `last_seen`
@@ -1034,6 +1035,67 @@ impl HostStore {
                 .parse()
                 .map_err(|_| HostError::Invalid("bad session id".to_owned()))?,
         }))
+    }
+
+    /// Resolves one live Space credential with its Host Session and Account.
+    ///
+    /// One JOIN answers everything the delegated Space authentication needs:
+    /// the Space session, its root Host Session, the Account, the active and
+    /// undeleted Space, and the live Membership. A revoked credential, an
+    /// expired root Session, a disabled Account, a disabled or deleted Space,
+    /// or a departed Member all return `None`; the caller fails closed.
+    pub async fn resolve_space_session_full(
+        &self,
+        space: Id,
+        token_hash: &[u8; 32],
+    ) -> Result<Option<ResolvedSpaceSession>, HostError> {
+        let (idle, aged) = liveness_cutoffs(Timestamp::now().as_microseconds());
+        let row = {
+            let mut read = self.begin_read().await?;
+            let mut exec = read.exec();
+            let mut q = exec.sql();
+            q.push(
+                "SELECT a.id, a.email, a.username, a.display_name, a.password_hash, a.is_operator, \
+                        a.space_quota, a.status, a.email_verified, a.created_at, \
+                        s.id AS session_id, s.created_at AS session_created_at, \
+                        s.last_seen AS session_last_seen, s.kind AS session_kind, \
+                        s.name AS session_name, s.passkey_id AS session_passkey_id \
+                 FROM space_sessions ss \
+                 JOIN host_sessions s ON s.id = ss.host_session_id \
+                                    AND s.account_id = ss.account_id \
+                 JOIN host_accounts a ON a.id = ss.account_id \
+                 JOIN host_spaces sp ON sp.id = ss.space_id \
+                 JOIN space_members m ON m.space_id = ss.space_id \
+                                     AND m.account_id = ss.account_id \
+                 WHERE ss.token_hash = ",
+            )
+            .bind(token_hash)
+            .push(" AND ss.space_id = ")
+            .bind(space)
+            .push(
+                " AND m.left_at IS NULL AND sp.status = 'active' AND sp.deleted_at IS NULL \
+                   AND s.last_seen > ",
+            )
+            .bind(idle)
+            .push(" AND s.created_at > ")
+            .bind(aged)
+            .push(" AND a.status = 'active'");
+            exec.fetch_optional(q).await?
+        };
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let account = account_from_row(&row)?;
+        let session = HostSession {
+            id: row.get_id("session_id")?,
+            account_id: account.id,
+            kind: row.get_str("session_kind")?,
+            name: row.get_str("session_name")?,
+            passkey_id: row.get_opt_bytes("session_passkey_id")?,
+            created_at: row.get_i64("session_created_at")?,
+            last_seen: row.get_i64("session_last_seen")?,
+        };
+        Ok(Some(ResolvedSpaceSession { account, session }))
     }
 
     /// Ends every credential for one host session in one Space, leaving the

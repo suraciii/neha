@@ -93,8 +93,18 @@ pub struct PostgresStore {
     /// the next planned commit to write so a freshly acquired lease never drops
     /// its initial persistence.
     last_persisted_wakeup: std::sync::Mutex<Option<Option<Timestamp>>>,
+    /// Cached archive ledger rows that can contribute a wakeup deadline.
+    ///
+    /// The archive ledger is only mutated through this store and every such
+    /// write invalidates the cache, so a steady-state append with archiving
+    /// disabled (the default) pays no archive SQL at all. A row left in an
+    /// in-flight `archiving`/`restoring` state still contributes its resume
+    /// deadline.
+    archive_wakeup_rows: std::sync::Mutex<Option<Vec<archive::ArchiveWakeupRow>>>,
     #[cfg(test)]
     wakeup_write_count: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    archive_wakeup_reads: std::sync::atomic::AtomicU64,
     #[cfg(any(test, feature = "test-support"))]
     refused_appends: std::sync::Mutex<Vec<String>>,
     #[cfg(any(test, feature = "test-support"))]
@@ -332,8 +342,11 @@ impl PostgresStore {
                 workspace_archive_enabled: AtomicBool::new(true),
                 wakeup_context: std::sync::Mutex::new(None),
                 last_persisted_wakeup: std::sync::Mutex::new(None),
+                archive_wakeup_rows: std::sync::Mutex::new(None),
                 #[cfg(test)]
                 wakeup_write_count: std::sync::atomic::AtomicU64::new(0),
+                #[cfg(test)]
+                archive_wakeup_reads: std::sync::atomic::AtomicU64::new(0),
                 #[cfg(any(test, feature = "test-support"))]
                 refused_appends: std::sync::Mutex::new(Vec::new()),
                 #[cfg(any(test, feature = "test-support"))]
@@ -373,6 +386,33 @@ impl PostgresStore {
     #[cfg(test)]
     pub fn wakeup_write_count(&self) -> u64 {
         self.wakeup_write_count.load(Ordering::Relaxed)
+    }
+
+    /// Returns how many archive-ledger wakeup reads this store performed.
+    #[cfg(test)]
+    pub fn archive_wakeup_reads(&self) -> u64 {
+        self.archive_wakeup_reads.load(Ordering::Relaxed)
+    }
+
+    fn cached_archive_wakeup_rows(&self) -> Option<Vec<archive::ArchiveWakeupRow>> {
+        self.archive_wakeup_rows
+            .lock()
+            .expect("archive wakeup cache lock")
+            .clone()
+    }
+
+    fn remember_archive_wakeup_rows(&self, rows: Vec<archive::ArchiveWakeupRow>) {
+        *self
+            .archive_wakeup_rows
+            .lock()
+            .expect("archive wakeup cache lock") = Some(rows);
+    }
+
+    fn invalidate_archive_wakeup_rows(&self) {
+        *self
+            .archive_wakeup_rows
+            .lock()
+            .expect("archive wakeup cache lock") = None;
     }
 
     /// Stores one sealed auxiliary secret, replacing its previous value.
@@ -686,7 +726,17 @@ impl PostgresStore {
         now: Timestamp,
     ) -> Result<Option<Timestamp>, SqlError> {
         let policy = self.archive_policy();
-        let archive_due = archive::earliest_archive_due(exec, policy, now).await?;
+        let archive_due = match self.cached_archive_wakeup_rows() {
+            Some(rows) => archive::earliest_archive_due_from_rows(&rows, policy, now),
+            None => {
+                let rows = archive::archive_wakeup_rows(exec).await?;
+                #[cfg(test)]
+                self.archive_wakeup_reads.fetch_add(1, Ordering::Relaxed);
+                let due = archive::earliest_archive_due_from_rows(&rows, policy, now);
+                self.remember_archive_wakeup_rows(rows);
+                due
+            }
+        };
         Ok(match (base, archive_due) {
             (Some(base), Some(archive)) => Some(base.min(archive)),
             (Some(base), None) => Some(base),
@@ -720,21 +770,34 @@ impl PostgresStore {
         context: Option<&WakeupContext>,
         now: Timestamp,
     ) -> Result<Option<Option<Timestamp>>, SqlError> {
-        let Some(context) = context else {
-            return Ok(None);
-        };
-        let Some(base) = (context.base)(now) else {
-            return Ok(None);
-        };
-        let effective = self.effective_wakeup(&mut tx.exec(), base, now).await?;
-        let persisted = {
-            let mut exec = tx.exec();
-            persisted_wakeup_in_tx(&mut exec).await?
-        };
-        if persisted != effective {
-            cluster::write_next_wakeup(tx.conn_mut(), self.space_id, effective).await?;
+        // Every archive ledger mutation calls this hook. Invalidate before the
+        // calculation below so it observes the rows this transaction changed
+        // and leaves the cache primed with the committed shape.
+        self.invalidate_archive_wakeup_rows();
+        let refreshed: Result<Option<Option<Timestamp>>, SqlError> = async {
+            let Some(context) = context else {
+                return Ok(None);
+            };
+            let Some(base) = (context.base)(now) else {
+                return Ok(None);
+            };
+            let effective = self.effective_wakeup(&mut tx.exec(), base, now).await?;
+            let persisted = {
+                let mut exec = tx.exec();
+                persisted_wakeup_in_tx(&mut exec).await?
+            };
+            if persisted != effective {
+                cluster::write_next_wakeup(tx.conn_mut(), self.space_id, effective).await?;
+            }
+            Ok(Some(effective))
         }
-        Ok(Some(effective))
+        .await;
+        if refreshed.is_err() {
+            // The mutation transaction will roll back; never leave its
+            // uncommitted row shape in the wakeup cache.
+            self.invalidate_archive_wakeup_rows();
+        }
+        refreshed
     }
 
     /// Commits one archive ledger transaction and keeps the wakeup cache in
@@ -745,6 +808,7 @@ impl PostgresStore {
         wrote_wakeup: Option<Option<Timestamp>>,
     ) -> Result<(), SqlError> {
         if let Err(error) = tx.commit().await {
+            self.invalidate_archive_wakeup_rows();
             *self
                 .last_persisted_wakeup
                 .lock()
@@ -1178,6 +1242,19 @@ impl RecordBackend for PostgresStore {
                 // the default deployment keeps its projection-only wakeup and the
                 // first planned append still performs the initial write.
                 if !self.archive_policy().is_active() {
+                    // Even with archiving off, an in-flight archiving/restoring
+                    // row still contributes its resume deadline. Read the
+                    // ledger once here so hot appends can skip the archive
+                    // query until a ledger write invalidates the cache.
+                    if self.wakeup_context().is_some() {
+                        let _write = self.write_lock.lock().await;
+                        let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+                        let rows = archive::archive_wakeup_rows(&mut tx.exec()).await?;
+                        #[cfg(test)]
+                        self.archive_wakeup_reads.fetch_add(1, Ordering::Relaxed);
+                        tx.commit().await?;
+                        self.remember_archive_wakeup_rows(rows);
+                    }
                     return Ok(());
                 }
                 let context = self.wakeup_context();
@@ -7167,6 +7244,187 @@ mod runtime_read_tests {
         assert_eq!(pg.wakeup_write_count(), after_run_start + 1);
 
         projected.checkpoint().await.unwrap();
+        drop(projected);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn archive_wakeup_rows_are_cached_and_invalidated_by_ledger_writes() {
+        use std::sync::Arc;
+
+        use neha::record::{Author, EventDraft, EventKind};
+        use neha::time::Timestamp;
+
+        use super::PostgresStore;
+        use crate::store::archive::{
+            ARCHIVE_RESUME_MICROS, WorkspaceArchiveRow, WorkspaceArchiveState,
+        };
+        use crate::store::{AppendRequest, ProjectedStore, RecordBackend};
+
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL archive wakeup cache test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
+        let space = Id::new();
+        let pg = Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap());
+        let projected = ProjectedStore::open(pg.clone()).await.unwrap();
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let now = Timestamp::now().as_microseconds();
+        let day = 86_400_000_000_i64;
+
+        // Opening primed the empty archive cache with one read. Hot appends
+        // with the default disabled policy must not query the archive ledger.
+        let after_open = pg.archive_wakeup_reads();
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "archive-cache:setup".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({"computer": computer, "owner": owner, "kind": "hosted", "workspace": "/tmp"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({"bot": bot, "owner": owner, "name": "Scout", "computer": computer, "chat": chat}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(pg.archive_wakeup_reads(), after_open);
+
+        // A ledger write invalidates the cache and re-primes it once. The
+        // active row contributes nothing while archiving is disabled.
+        pg.upsert_workspace_archive(WorkspaceArchiveRow {
+            computer_id: computer,
+            state: WorkspaceArchiveState::Active,
+            last_awake_at: now,
+            unassigned_since: None,
+            archive_generation: 0,
+            object_key: None,
+            sha256: None,
+            bytes: None,
+            updated_at: now,
+        })
+        .await
+        .unwrap();
+        let after_active = pg.archive_wakeup_reads();
+        assert!(
+            after_active > after_open,
+            "the ledger write must refresh the cache"
+        );
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "archive-cache:message-1".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": Id::new(), "chat": chat, "text": "quiet"}),
+                )],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            pg.archive_wakeup_reads(),
+            after_active,
+            "a hot append reuses the cached archive rows"
+        );
+
+        // Enabling archiving uses the cached row without another ledger read
+        // and publishes its idle deadline.
+        pg.set_workspace_archive_idle_days(7);
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "archive-cache:message-2".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": Id::new(), "chat": chat, "text": "still quiet"}),
+                )],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(pg.archive_wakeup_reads(), after_active);
+        assert_eq!(
+            crate::postgres::cluster::next_wakeup(&pool, space)
+                .await
+                .unwrap(),
+            Some(Timestamp::from_microseconds(now + 7 * day).unwrap())
+        );
+
+        // Turning archiving off still keeps an in-flight transfer's resume
+        // deadline alive, even though the active row contributes nothing.
+        pg.set_workspace_archive_idle_days(0);
+        let in_flight = Id::new();
+        pg.upsert_workspace_archive(WorkspaceArchiveRow {
+            computer_id: in_flight,
+            state: WorkspaceArchiveState::Archiving,
+            last_awake_at: now,
+            unassigned_since: None,
+            archive_generation: 1,
+            object_key: Some("archives/in-flight.tar.gz".to_owned()),
+            sha256: None,
+            bytes: None,
+            updated_at: now,
+        })
+        .await
+        .unwrap();
+        let after_in_flight = pg.archive_wakeup_reads();
+        assert!(after_in_flight > after_active);
+        let resumed = crate::postgres::cluster::next_wakeup(&pool, space)
+            .await
+            .unwrap()
+            .expect("an in-flight transfer keeps a resume deadline");
+        assert!(
+            resumed.as_microseconds() >= now + ARCHIVE_RESUME_MICROS,
+            "the resume deadline is at least now + {ARCHIVE_RESUME_MICROS}us"
+        );
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "archive-cache:message-3".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": Id::new(), "chat": chat, "text": "still awake"}),
+                )],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            pg.archive_wakeup_reads(),
+            after_in_flight,
+            "in-flight rows are served from the cache too"
+        );
+        assert!(
+            crate::postgres::cluster::next_wakeup(&pool, space)
+                .await
+                .unwrap()
+                .is_some(),
+            "the resume deadline survives the hot append"
+        );
+
         drop(projected);
         pool.close().await;
     }

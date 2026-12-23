@@ -607,6 +607,18 @@ pub enum CredentialRefusal {
 }
 
 impl State {
+    /// Returns the Vault redaction epoch: one more for every event that can
+    /// change what a Vault scrubber must match.
+    ///
+    /// Redaction caches compare this value and rebuild their compiled
+    /// [`SecretSet`](neha::redact::SecretSet) only when it moves, so a Vault
+    /// grant, value rotation, removal, or one-off credential takes effect on
+    /// the next scrub.
+    #[must_use]
+    pub fn vault_redaction_epoch(&self) -> u64 {
+        self.vault_redaction_epoch
+    }
+
     /// Returns the Vault entries one User holds, in record order.
     #[must_use]
     pub fn vault_entries_of(&self, owner: Id) -> Vec<&VaultView> {

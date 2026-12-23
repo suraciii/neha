@@ -567,9 +567,17 @@ fn full_view(state: &dyn AudienceState, account: Id, event: &Event) -> Visibilit
     )
 }
 
+/// The event one viewer receives, whichever projection kind produced it.
+fn viewer_event(account: Id, event: &Event, view: &Visibility) -> Option<Event> {
+    match project_for_viewer(account, event, view)? {
+        ProjectedEvent::Unmodified => Some(event.clone()),
+        ProjectedEvent::Custom(event) => Some(event),
+    }
+}
+
 fn full_projection(state: &dyn AudienceState, account: Id, event: Event) -> Option<Event> {
     let view = full_view(state, account, &event);
-    project_for_viewer(account, event, &view)
+    viewer_event(account, &event, &view)
 }
 
 fn candidates(viewer: Id, audience: &Audience) -> bool {
@@ -899,9 +907,9 @@ fn live_catch_up_and_full_state_agree_for_every_kind() {
                             Visibility::for_events(context, account, std::slice::from_ref(&event))
                         })
                         .collect::<Vec<_>>();
-                    let expected = project_for_viewer(account, event.clone(), &views[0]);
+                    let expected = viewer_event(account, &event, &views[0]);
                     for (index, view) in views.iter().enumerate().skip(1) {
-                        let actual = project_for_viewer(account, event.clone(), view);
+                        let actual = viewer_event(account, &event, view);
                         assert_eq!(
                             actual, expected,
                             "context {index} differs for {kind:?}, account {account}"
@@ -1083,7 +1091,7 @@ fn cold_eviction_reconstructs_run_and_approval_audiences() {
             );
             for (index, context) in contexts.iter().enumerate().skip(1) {
                 let view = Visibility::for_events(context, viewer, std::slice::from_ref(&event));
-                let actual = project_for_viewer(viewer, event.clone(), &view);
+                let actual = viewer_event(viewer, &event, &view);
                 assert_eq!(
                     actual, expected,
                     "evicted context {index} lost {event:?} for {viewer}"
@@ -1193,7 +1201,7 @@ fn provider_edits_reach_members_and_personal_edits_stay_with_their_owner() {
     );
     let view = empty_view();
     let delivered =
-        project_for_viewer(member, space, &view).expect("every member reads a Space Provider edit");
+        viewer_event(member, &space, &view).expect("every member reads a Space Provider edit");
     assert_eq!(delivered.data["name"], json!("Atlas"));
     assert_eq!(delivered.data["enabled"], json!(false));
 
@@ -1204,11 +1212,11 @@ fn provider_edits_reach_members_and_personal_edits_stay_with_their_owner() {
         json!({"provider": provider, "owner": admin, "enabled": false}),
     );
     assert!(
-        project_for_viewer(member, personal.clone(), &view).is_none(),
+        viewer_event(member, &personal, &view).is_none(),
         "another member never learns a Personal Provider edit"
     );
     assert!(
-        project_for_viewer(admin, personal, &view).is_some(),
+        viewer_event(admin, &personal, &view).is_some(),
         "the owner reads their Personal Provider edit"
     );
 }
@@ -1339,13 +1347,13 @@ fn a_group_approval_is_redacted_for_members_and_complete_for_the_actor() {
 
     let mut read_only = full_view(&fixture.state, fixture.admin, &requested);
     read_only.posting_groups.clear();
-    let read_only = project_for_viewer(fixture.admin, requested.clone(), &read_only)
+    let read_only = viewer_event(fixture.admin, &requested, &read_only)
         .expect("a Read-only Group reader still sees the Approval");
     assert_eq!(read_only.data["can_answer"], json!(false));
 
-    let changelog = project_for_viewer(
+    let changelog = viewer_event(
         fixture.member,
-        requested.clone(),
+        &requested,
         &full_view(&fixture.state, fixture.member, &requested),
     )
     .expect("the Acting User reads the complete Approval");
@@ -1399,10 +1407,10 @@ fn a_live_and_catch_up_approval_close_when_the_bot_leaves_the_group() {
     };
 
     // A Post member sees the answer while the Bot holds the Group grant.
-    let shown = project_for_viewer(fixture.admin, requested.clone(), &live(&fixture.state))
+    let shown = viewer_event(fixture.admin, &requested, &live(&fixture.state))
         .expect("a Group member reads the Approval");
     assert_eq!(shown.data["can_answer"], json!(true));
-    let shown = project_for_viewer(fixture.admin, requested.clone(), &catch_up(&fixture.state))
+    let shown = viewer_event(fixture.admin, &requested, &catch_up(&fixture.state))
         .expect("catch-up reads the same Approval");
     assert_eq!(shown.data["can_answer"], json!(true));
 
@@ -1416,7 +1424,7 @@ fn a_live_and_catch_up_approval_close_when_the_bot_leaves_the_group() {
         .members
         .retain(|member| !matches!(member.member, neha::record::GroupMemberRef::Bot { .. }));
     for view in [live(&revoked), catch_up(&revoked)] {
-        let shown = project_for_viewer(fixture.admin, requested.clone(), &view)
+        let shown = viewer_event(fixture.admin, &requested, &view)
             .expect("a Group reader still reads the bounded Approval");
         assert_eq!(shown.data["can_answer"], json!(false));
     }
@@ -2027,7 +2035,7 @@ fn a_chat_message_cannot_expose_a_run_the_reader_cannot_read() {
         "the Chat is readable, but the Run's stream is not"
     );
     assert!(
-        project_for_viewer(account, message.clone(), &view).is_none(),
+        viewer_event(account, &message, &view).is_none(),
         "a catch-up page cannot leak the Run through the Chat"
     );
     let mut readable = view.clone();
@@ -2248,8 +2256,7 @@ fn a_paused_entry_reaches_its_owner() {
             }),
         )
     };
-    let delivered =
-        project_for_viewer(viewer, saved, &view).expect("the owner keeps the paused entry");
+    let delivered = viewer_event(viewer, &saved, &view).expect("the owner keeps the paused entry");
     assert_eq!(delivered.data["bots"]["chosen"], json!([]));
 
     // Revoking the last Bot is the same state through an update.
@@ -2268,7 +2275,7 @@ fn a_paused_entry_reaches_its_owner() {
             }),
         )
     };
-    assert!(project_for_viewer(viewer, updated, &view).is_some());
+    assert!(viewer_event(viewer, &updated, &view).is_some());
 }
 
 #[test]
@@ -2706,7 +2713,7 @@ fn a_local_run_context_stays_private_after_hot_loss_and_a_bot_move() {
     own.acting = Some(fixture.owner);
     for context in &contexts {
         let view = Visibility::for_events(context, fixture.member, std::slice::from_ref(&shared));
-        let shown = project_for_viewer(fixture.member, shared.clone(), &view)
+        let shown = viewer_event(fixture.member, &shared, &view)
             .expect("the acting User reads its RunContext after eviction");
         assert!(
             shown.data.get("working_dir").is_none(),
@@ -2714,7 +2721,7 @@ fn a_local_run_context_stays_private_after_hot_loss_and_a_bot_move() {
         );
 
         let view = Visibility::for_events(context, fixture.owner, std::slice::from_ref(&own));
-        let shown = project_for_viewer(fixture.owner, own.clone(), &view)
+        let shown = viewer_event(fixture.owner, &own, &view)
             .expect("the owner reads its own RunContext after eviction");
         assert_eq!(
             shown.data["working_dir"],
@@ -2722,4 +2729,173 @@ fn a_local_run_context_stays_private_after_hot_loss_and_a_bot_move() {
             "the owner keeps the directory of its own Run"
         );
     }
+}
+
+#[test]
+fn only_untouched_events_are_unmodified_and_cropped_events_are_custom() {
+    let fixture = fixture();
+
+    // A Space-wide fact every member sees byte for byte.
+    let space = event(
+        EventKind::SpaceUpdated,
+        Author::User(fixture.owner),
+        json!({"welcome_bot": false, "standing_work_paused": false}),
+    );
+    let view = full_view(&fixture.state, fixture.member, &space);
+    assert_eq!(
+        project_for_viewer(fixture.member, &space, &view),
+        Some(ProjectedEvent::Unmodified),
+        "an untouched event must stay Unmodified so its live frame can be shared"
+    );
+
+    // Restricted Run events become the Group aggregate for a reader who
+    // cannot read the Run's own stream; the Run's acting User keeps the
+    // broadcast event untouched.
+    let mut run = event(
+        EventKind::RunStarted,
+        Author::Bot(fixture.bot),
+        json!({"run": fixture.group_run, "chat": fixture.group}),
+    );
+    run.acting = Some(fixture.member);
+    let admin_view = full_view(&fixture.state, fixture.admin, &run);
+    let projected = project_for_viewer(fixture.admin, &run, &admin_view)
+        .expect("the Group reader receives the aggregate");
+    assert!(
+        matches!(
+            projected,
+            ProjectedEvent::Custom(ref event) if event.kind == EventKind::GroupStateChanged
+        ),
+        "a cropped Run event must be Custom, got {projected:?}"
+    );
+    let member_view = full_view(&fixture.state, fixture.member, &run);
+    assert_eq!(
+        project_for_viewer(fixture.member, &run, &member_view),
+        Some(ProjectedEvent::Unmodified),
+        "the Run's own reader still receives the broadcast event untouched"
+    );
+
+    // A shared Bot update is stripped for everyone but the owner.
+    let bot_update = event(
+        EventKind::BotUpdated,
+        Author::User(fixture.owner),
+        json!({"bot": fixture.bot, "description": "New", "network": "private"}),
+    );
+    let member_view = full_view(&fixture.state, fixture.member, &bot_update);
+    let projected = project_for_viewer(fixture.member, &bot_update, &member_view)
+        .expect("a shared Bot User reads the update");
+    assert!(
+        matches!(
+            projected,
+            ProjectedEvent::Custom(ref event) if event.data.get("network").is_none()
+        ),
+        "a shared Bot update must be cropped as Custom"
+    );
+    let owner_view = full_view(&fixture.state, fixture.owner, &bot_update);
+    assert_eq!(
+        project_for_viewer(fixture.owner, &bot_update, &owner_view),
+        Some(ProjectedEvent::Unmodified),
+        "the Bot's owner receives the full broadcast event"
+    );
+
+    // A RunContext's Local Computer path is hidden from a non-owner.
+    let mut run_context = event(
+        EventKind::RunContext,
+        Author::Bot(fixture.bot),
+        json!({
+            "run": fixture.group_run,
+            "working_dir": "/home/ada/private",
+            "cwd": "/home/ada/private",
+        }),
+    );
+    run_context.acting = Some(fixture.member);
+    let member_view = full_view(&fixture.state, fixture.member, &run_context);
+    let projected = project_for_viewer(fixture.member, &run_context, &member_view)
+        .expect("the acting User still reads the RunContext");
+    assert!(
+        matches!(
+            projected,
+            ProjectedEvent::Custom(ref event)
+                if event.data.get("working_dir").is_none()
+                    && event.data.get("cwd").is_none()
+        ),
+        "a RunContext with a hidden host path must be Custom"
+    );
+
+    // A Group Approval is rebuilt for a member who is not the Acting User.
+    let mut approval_event = event(
+        EventKind::ApprovalRequested,
+        Author::Bot(fixture.bot),
+        json!({
+            "approval": fixture.approval,
+            "run": fixture.group_run,
+            "bot": fixture.bot,
+            "computer": Id::new(),
+            "action": Id::new(),
+            "tool": "shell",
+            "arguments": {"command": "printf private"},
+            "summary": "shell: printf private",
+            "reason": "rule",
+            "cautions": [],
+            "acting": fixture.member,
+        }),
+    );
+    approval_event.acting = Some(fixture.member);
+    let admin_view = full_view(&fixture.state, fixture.admin, &approval_event);
+    let projected = project_for_viewer(fixture.admin, &approval_event, &admin_view)
+        .expect("a Group reader receives the bounded Approval");
+    assert!(
+        matches!(
+            projected,
+            ProjectedEvent::Custom(ref event) if event.data["can_answer"] == json!(true)
+        ),
+        "a Group Approval must be Custom"
+    );
+
+    // A deleted Board drops the audience it carried for every viewer.
+    let board_deleted = event(
+        EventKind::BoardDeleted,
+        Author::User(fixture.owner),
+        json!({
+            "board": fixture.board,
+            "owner": fixture.owner,
+            "groups": [fixture.group.to_string()],
+            "members": [fixture.member.to_string()],
+            "was_public": true,
+        }),
+    );
+    let owner_view = full_view(&fixture.state, fixture.owner, &board_deleted);
+    let projected = project_for_viewer(fixture.owner, &board_deleted, &owner_view)
+        .expect("the Board owner reads the deletion");
+    assert!(
+        matches!(
+            projected,
+            ProjectedEvent::Custom(ref event)
+                if event.data.get("owner").is_none()
+                    && event.data.get("groups").is_none()
+                    && event.data.get("members").is_none()
+                    && event.data.get("was_public").is_none()
+        ),
+        "a BoardDeleted event must be Custom and drop its audience"
+    );
+
+    // A deleted Bot's Group list is filtered per viewer.
+    let bot_deleted = event(
+        EventKind::BotDeleted,
+        Author::User(fixture.owner),
+        json!({
+            "bot": fixture.bot,
+            "groups": [fixture.group.to_string(), Id::new().to_string()],
+        }),
+    );
+    let member_view = full_view(&fixture.state, fixture.member, &bot_deleted);
+    let projected = project_for_viewer(fixture.member, &bot_deleted, &member_view)
+        .expect("every member reads a Bot deletion");
+    assert!(
+        matches!(
+            projected,
+            ProjectedEvent::Custom(ref event)
+                if event.data["groups"] == json!([fixture.group.to_string()])
+        ),
+        "a BotDeleted event must be Custom and filter its Group list"
+    );
 }

@@ -35,38 +35,84 @@ pub(crate) fn computer_mcp_action_result(
     outcome: neha::computer::McpToolResult,
     scrubber: &Scrubbed,
 ) -> (ActionResult, Option<neha_computer::Picture>) {
+    computer_mcp_action_result_with(outcome, scrubber, |wire| decode_mcp_picture(&wire))
+}
+
+/// Converts one Computer MCP result, decoding its inline picture off the
+/// Tokio worker.
+///
+/// The wire picture is a base64 JPEG; decoding it validates the whole JPEG and
+/// re-encodes nothing, so the decode runs on the blocking pool. The result's
+/// text and secrets are scrubbed exactly as in [`computer_mcp_action_result`].
+pub(crate) async fn computer_mcp_action_result_off_thread(
+    outcome: neha::computer::McpToolResult,
+    scrubber: &Scrubbed,
+) -> (ActionResult, Option<neha_computer::Picture>) {
+    let wires: Vec<neha::computer::WirePicture> = outcome
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            neha::computer::McpContentBlock::Image { picture } => Some(picture.clone()),
+            _ => None,
+        })
+        .collect();
+    let mut decoded: Vec<Option<neha_computer::Picture>> = if wires.is_empty() {
+        Vec::new()
+    } else {
+        let count = wires.len();
+        tokio::task::spawn_blocking(move || {
+            wires
+                .into_iter()
+                .map(|wire| decode_mcp_picture(&wire))
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_else(|_| (0..count).map(|_| None).collect())
+    };
+    let mut decoded = decoded.drain(..);
+    computer_mcp_action_result_with(outcome, scrubber, move |_| decoded.next().flatten())
+}
+
+/// Decodes one wire picture into the bounded JPEG picture the loop reads.
+fn decode_mcp_picture(wire: &neha::computer::WirePicture) -> Option<neha_computer::Picture> {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(&wire.bytes)
+        .ok()
+        .and_then(|bytes| {
+            neha_computer::picture::from_encoded(
+                &wire.media_type,
+                bytes,
+                wire.width,
+                wire.height,
+                wire.display_width,
+                wire.display_height,
+            )
+        })
+}
+
+/// Builds the scrubbed action result, taking each inline picture from `decode`.
+fn computer_mcp_action_result_with(
+    outcome: neha::computer::McpToolResult,
+    scrubber: &Scrubbed,
+    mut decode: impl FnMut(neha::computer::WirePicture) -> Option<neha_computer::Picture>,
+) -> (ActionResult, Option<neha_computer::Picture>) {
     let mut parts: Vec<String> = Vec::new();
     let mut picture: Option<neha_computer::Picture> = None;
     for block in outcome.content {
         match block {
             neha::computer::McpContentBlock::Text { text } => parts.push(text),
-            neha::computer::McpContentBlock::Image { picture: wire } => {
-                let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
-                    .decode(&wire.bytes)
-                    .ok()
-                    .and_then(|bytes| {
-                        neha_computer::picture::from_encoded(
-                            &wire.media_type,
-                            bytes,
-                            wire.width,
-                            wire.height,
-                            wire.display_width,
-                            wire.display_height,
-                        )
-                    });
-                match decoded {
-                    Some(decoded) if picture.is_none() => {
-                        picture = Some(decoded);
-                        parts.push("[image attached]".to_owned());
-                    }
-                    Some(_) => parts.push(
-                        "[an additional image was omitted: one picture per tool result]".to_owned(),
-                    ),
-                    None => {
-                        parts.push("[an image from the MCP server could not be decoded]".to_owned())
-                    }
+            neha::computer::McpContentBlock::Image { picture: wire } => match decode(wire) {
+                Some(decoded) if picture.is_none() => {
+                    picture = Some(decoded);
+                    parts.push("[image attached]".to_owned());
                 }
-            }
+                Some(_) => parts.push(
+                    "[an additional image was omitted: one picture per tool result]".to_owned(),
+                ),
+                None => {
+                    parts.push("[an image from the MCP server could not be decoded]".to_owned())
+                }
+            },
         }
     }
     let mut text = parts.join("\n");
@@ -174,7 +220,15 @@ impl RedactingRuntime<'_> {
             Ok(outcome) => outcome,
             Err(reason) => return computer_mcp_failure(&reason, &scrubber),
         };
-        let (result, picture) = computer_mcp_action_result(outcome, &scrubber);
+        let carries_picture = outcome
+            .content
+            .iter()
+            .any(|block| matches!(block, neha::computer::McpContentBlock::Image { .. }));
+        let (result, picture) = if carries_picture {
+            computer_mcp_action_result_off_thread(outcome, &scrubber).await
+        } else {
+            computer_mcp_action_result(outcome, &scrubber)
+        };
         if let Some(picture) = picture
             && let Ok(mut slot) = self.mcp_picture.lock()
         {
@@ -209,5 +263,95 @@ impl RedactingRuntime<'_> {
         )
         .await?;
         Some(self.scrubbed(&values))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use base64::Engine as _;
+    use neha::computer::{McpContentBlock, McpToolResult, WirePicture};
+    use neha_bot::run::redaction::Scrubbed;
+
+    use super::computer_mcp_action_result_off_thread;
+
+    #[tokio::test]
+    async fn an_inline_picture_decodes_off_thread_and_keeps_its_block_order() {
+        let picture =
+            neha_computer::picture::encode_picture(&[200_u8; 4 * 4 * 3], 4, 4).expect("a JPEG");
+        let wire = WirePicture {
+            media_type: picture.media_type.to_owned(),
+            bytes: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&picture.bytes),
+            width: picture.width,
+            height: picture.height,
+            display_width: picture.display_width,
+            display_height: picture.display_height,
+        };
+        let scrubber = Scrubbed::new(None, &[]);
+        let outcome = McpToolResult {
+            content: vec![
+                McpContentBlock::Text {
+                    text: "before".to_owned(),
+                },
+                McpContentBlock::Image {
+                    picture: wire.clone(),
+                },
+                McpContentBlock::Image { picture: wire },
+            ],
+            is_error: false,
+        };
+        let (result, picture) = computer_mcp_action_result_off_thread(outcome, &scrubber).await;
+        assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+        assert!(
+            result.output.text.contains("before"),
+            "{}",
+            result.output.text
+        );
+        assert!(
+            result.output.text.contains("[image attached]"),
+            "{}",
+            result.output.text
+        );
+        assert!(
+            result
+                .output
+                .text
+                .contains("an additional image was omitted"),
+            "{}",
+            result.output.text
+        );
+        assert!(picture.is_some(), "the first picture reaches the loop");
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_inline_picture_is_ignored_without_losing_the_text() {
+        let scrubber = Scrubbed::new(None, &[]);
+        let outcome = McpToolResult {
+            content: vec![
+                McpContentBlock::Text {
+                    text: "still here".to_owned(),
+                },
+                McpContentBlock::Image {
+                    picture: WirePicture {
+                        media_type: "image/jpeg".to_owned(),
+                        bytes: base64::engine::general_purpose::URL_SAFE_NO_PAD
+                            .encode([0xff, 0xd8, 0xff, 0xd9]),
+                        width: 2,
+                        height: 2,
+                        display_width: 2,
+                        display_height: 2,
+                    },
+                },
+            ],
+            is_error: false,
+        };
+        let (result, picture) = computer_mcp_action_result_off_thread(outcome, &scrubber).await;
+        assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+        assert!(result.output.text.contains("still here"));
+        assert!(
+            result.output.text.contains("could not be decoded"),
+            "{}",
+            result.output.text
+        );
+        assert!(picture.is_none());
     }
 }

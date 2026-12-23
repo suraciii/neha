@@ -173,7 +173,7 @@ impl DeploymentRuntime {
 
         let open_seqs: HashMap<Id, Seq> = self
             .spaces
-            .try_lock()
+            .try_read()
             .ok()
             .map(|spaces| {
                 spaces
@@ -446,13 +446,13 @@ impl DeploymentRuntime {
     /// from its durable Record otherwise, returning whether a directory sync
     /// write was executed.
     ///
-    /// Uses `try_lock` on `self.spaces` so management actions (such as delete
+    /// Uses `try_read` on `self.spaces` so management actions (such as delete
     /// during a concurrent open) never stall waiting for `self.spaces` when
     /// the offline backend can read the durable Record directly.
     pub(crate) async fn sync_space_checked(&self, space: &HostSpace) -> Result<bool, HostingError> {
         let runtime = self
             .spaces
-            .try_lock()
+            .try_read()
             .ok()
             .and_then(|spaces| spaces.get(&space.id).cloned());
         match runtime {
@@ -475,7 +475,7 @@ impl DeploymentRuntime {
         }
         let open_runtimes: HashMap<Id, Arc<SpaceRuntime>> = self
             .spaces
-            .try_lock()
+            .try_read()
             .ok()
             .map(|guard| {
                 spaces
@@ -572,7 +572,7 @@ impl DeploymentRuntime {
             .space(space_id)
             .await?
             .ok_or(HostingError::NotFound("no such Space"))?;
-        let runtime = self.spaces.lock().await.get(&space_id).cloned();
+        let runtime = self.spaces.read().await.get(&space_id).cloned();
         match runtime {
             Some(runtime) => {
                 let _ = self

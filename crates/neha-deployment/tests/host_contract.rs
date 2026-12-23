@@ -1405,6 +1405,7 @@ async fn security_passkey_authenticator_and_device_login_contract<F: ContractFix
     let fixture = F::open().await;
     let host = &fixture.host;
     security_tests::passkey_contract(host).await;
+    security_tests::space_session_full_contract(host).await;
     security_tests::authenticator_contract(host).await;
     security_tests::device_login_contract(host).await;
 

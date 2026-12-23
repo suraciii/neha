@@ -93,7 +93,7 @@ fn check_desktop() -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn capture() -> io::Result<crate::Picture> {
+pub(super) fn capture() -> io::Result<crate::picture::CapturedPicture> {
     // All handles below are local to this thread and dropped in reverse order.
     // The top-down, 32-bit DIB guarantees four bytes per pixel without padding.
     unsafe {
@@ -156,10 +156,10 @@ pub(super) fn capture() -> io::Result<crate::Picture> {
             .and_then(|px| px.checked_mul(4))
             .filter(|&n| n <= isize::MAX as usize)
             .ok_or_else(unavailable)?;
-        let rgb: Vec<u8> = std::slice::from_raw_parts(bits.cast::<u8>(), size)
-            .chunks_exact(4)
-            .flat_map(|p| [p[2], p[1], p[0]])
-            .collect();
-        crate::picture::encode_picture(&rgb, width as u32, height as u32).map_err(io::Error::other)
+        let mut rgb = Vec::with_capacity(size / 4 * 3);
+        for pixel in std::slice::from_raw_parts(bits.cast::<u8>(), size).chunks_exact(4) {
+            rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
+        }
+        crate::picture::encode_captured(rgb, width as u32, height as u32).map_err(io::Error::other)
     }
 }

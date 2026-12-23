@@ -130,6 +130,239 @@ pub async fn passkey_contract(store: &HostStore) {
     );
 }
 
+/// Exercises the single-query Space credential resolution against the
+/// step-by-step reads it replaces, on every Host backend.
+pub async fn space_session_full_contract(store: &HostStore) {
+    let owner = store
+        .create_local_account(&unique_username("full-owner"), "Owner", "hash", false, 2)
+        .await
+        .expect("the Owner Account");
+    let member = store
+        .create_local_account(&unique_username("full-member"), "Member", "hash", false, 2)
+        .await
+        .expect("the Member Account");
+    let token = unique_token();
+    let session = store
+        .create_session(member.id, "browser", "Web", &token)
+        .await
+        .expect("the Host Session");
+    let space_id = Id::new();
+    let address = unique_address("full");
+    store
+        .insert_space(space_id, &address, "Full Space", owner.id)
+        .await
+        .expect("the Space");
+    store
+        .activate_space(space_id)
+        .await
+        .expect("an active Space");
+    assert!(
+        store
+            .add_space_member(space_id, member.id)
+            .await
+            .expect("the Membership")
+    );
+    let space_token = store
+        .issue_space_session(space_id, member.id, session.id)
+        .await
+        .expect("the Space credential");
+    let token_hash = super::hash_token(&space_token);
+
+    // The one JOIN must agree with every read it replaces.
+    let full = store
+        .resolve_space_session_full(space_id, &token_hash)
+        .await
+        .expect("full resolution")
+        .expect("a live Space credential");
+    let stepwise = store
+        .resolve_space_session(space_id, &space_token)
+        .await
+        .expect("Space session read")
+        .expect("the Space session row");
+    assert_eq!(stepwise.space_id, space_id);
+    assert_eq!(stepwise.account_id, member.id);
+    assert_eq!(stepwise.host_session_id, session.id);
+    assert!(
+        store
+            .session_active(stepwise.host_session_id)
+            .await
+            .expect("the root Session is live")
+    );
+    let live_space = store
+        .space(space_id)
+        .await
+        .expect("the Space row")
+        .expect("the active Space");
+    assert_eq!(live_space.status, "active");
+    assert!(live_space.deleted_at.is_none());
+    assert!(
+        store
+            .space_membership(space_id, stepwise.account_id)
+            .await
+            .expect("the Membership")
+            .is_some()
+    );
+    let live_account = store
+        .account(stepwise.account_id)
+        .await
+        .expect("the Account row")
+        .expect("the Account");
+    assert_eq!(live_account.status, "active");
+    let live_session = store
+        .sessions_for(stepwise.account_id)
+        .await
+        .expect("the Account's Sessions")
+        .into_iter()
+        .find(|candidate| candidate.id == stepwise.host_session_id)
+        .expect("the root Session among the live Sessions");
+    assert_eq!(full.account.id, live_account.id);
+    assert_eq!(full.account.display_name, live_account.display_name);
+    assert_eq!(full.account.status, live_account.status);
+    assert_eq!(full.session.id, live_session.id);
+    assert_eq!(full.session.account_id, member.id);
+    assert_eq!(full.session.kind, live_session.kind);
+    assert_eq!(full.session.name, live_session.name);
+    assert_eq!(full.session.created_at, live_session.created_at);
+    assert_eq!(full.session.last_seen, live_session.last_seen);
+    assert_eq!(
+        store
+            .space_session_account(space_id, stepwise.host_session_id)
+            .await
+            .expect("the per-request Space check"),
+        Some(member.id)
+    );
+
+    // Every failing liveness dimension fails closed.
+    assert!(
+        store
+            .resolve_space_session_full(Id::new(), &token_hash)
+            .await
+            .expect("another Space")
+            .is_none(),
+        "a Space credential only resolves inside its own Space"
+    );
+    assert!(
+        store
+            .resolve_space_session_full(space_id, &unique_token())
+            .await
+            .expect("an unknown token")
+            .is_none(),
+        "an unknown token resolves nothing"
+    );
+    let root_token_text = String::from_utf8_lossy(&token).into_owned();
+    assert!(
+        store
+            .resolve_space_session_full(space_id, &super::hash_token(&root_token_text))
+            .await
+            .expect("a root Session token")
+            .is_none(),
+        "a root Session token is not a Space credential"
+    );
+
+    // A disabled Space stops admitting its credentials, and restoring it
+    // admits the still-live credential again.
+    assert!(
+        store
+            .set_space_status(space_id, "disabled")
+            .await
+            .expect("disable")
+    );
+    assert!(
+        store
+            .resolve_space_session_full(space_id, &token_hash)
+            .await
+            .expect("disabled Space")
+            .is_none()
+    );
+    assert!(
+        store
+            .set_space_status(space_id, "active")
+            .await
+            .expect("enable")
+    );
+    assert!(
+        store
+            .resolve_space_session_full(space_id, &token_hash)
+            .await
+            .expect("restored Space")
+            .is_some()
+    );
+
+    // Revoking the derived credential ends it immediately.
+    store
+        .revoke_space_session(space_id, session.id)
+        .await
+        .expect("revoke the Space credential");
+    assert!(
+        store
+            .resolve_space_session_full(space_id, &token_hash)
+            .await
+            .expect("revoked credential")
+            .is_none()
+    );
+
+    // A still-live Space credential fails closed after the Membership leaves
+    // and after its root Session is revoked.
+    let member_token = store
+        .issue_space_session(space_id, member.id, session.id)
+        .await
+        .expect("a fresh Space credential");
+    let member_hash = super::hash_token(&member_token);
+    assert!(
+        store
+            .resolve_space_session_full(space_id, &member_hash)
+            .await
+            .expect("fresh credential")
+            .is_some()
+    );
+    store
+        .leave_space(space_id, member.id)
+        .await
+        .expect("the Member leaves");
+    assert!(
+        store
+            .resolve_space_session_full(space_id, &member_hash)
+            .await
+            .expect("departed Member")
+            .is_none(),
+        "a departed Member's Space credential must not resolve"
+    );
+    store
+        .complete_space_member_cleanup(space_id, member.id)
+        .await
+        .expect("the Member cleanup completes");
+    assert!(
+        store
+            .add_space_member(space_id, member.id)
+            .await
+            .expect("the Member returns")
+    );
+    let returned_token = store
+        .issue_space_session(space_id, member.id, session.id)
+        .await
+        .expect("a returned Space credential");
+    let returned_hash = super::hash_token(&returned_token);
+    assert!(
+        store
+            .resolve_space_session_full(space_id, &returned_hash)
+            .await
+            .expect("returned credential")
+            .is_some()
+    );
+    let _ = store
+        .revoke_session(session.id)
+        .await
+        .expect("revoke the root Session");
+    assert!(
+        store
+            .resolve_space_session_full(space_id, &returned_hash)
+            .await
+            .expect("revoked root Session")
+            .is_none(),
+        "a Space credential whose root Session ended must not resolve"
+    );
+}
+
 /// Exercises sealed Authenticator storage and monotonic step consumption.
 pub async fn authenticator_contract(store: &HostStore) {
     let account = store

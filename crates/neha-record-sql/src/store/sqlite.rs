@@ -299,6 +299,12 @@ impl SqliteStore {
             .journal_mode(SqliteJournalMode::Wal)
             .synchronous(SQLITE_SYNCHRONOUS)
             .busy_timeout(Duration::from_secs(5))
+            // The default 2 MiB page cache is far too small for projection
+            // reads over a Space's history; 16 MiB per connection keeps the
+            // hot pages resident, and in-memory temp tables avoid spilling
+            // small sorts/grouping to disk.
+            .pragma("cache_size", "-16384")
+            .pragma("temp_store", "MEMORY")
     }
 
     async fn open_writer(db_path: &Path) -> Result<SqliteConnection, StoreError> {
@@ -2085,6 +2091,50 @@ mod search_tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(plan.contains("messages_fts"), "{plan}");
+
+        // The Conversation history search keeps the FTS arm and the File-name
+        // arm in a UNION so SQLite drives the left arm from messages_fts and
+        // only probes file_scopes for the right arm instead of scanning the
+        // whole Conversation with an OR.
+        let rows = sqlx::query(
+            "EXPLAIN QUERY PLAN SELECT m.* FROM messages_fts f \
+             CROSS JOIN messages m ON m.rowid = f.rowid \
+             WHERE f.chat_id = ? AND f.messages_fts MATCH ? \
+               AND instr(m.text_folded, ?) > 0 AND m.chat_id = ? AND m.seq <= ? \
+             UNION SELECT m.* FROM messages m WHERE m.chat_id = ? \
+               AND EXISTS (SELECT 1 FROM file_scopes f \
+                 WHERE f.chat_id = m.chat_id \
+                   AND (f.file_id = m.file_id OR EXISTS \
+                     (SELECT 1 FROM json_each(m.files_json) AS attachment \
+                      WHERE attachment.value = f.file_id)) \
+                   AND instr(f.name_folded, ?) > 0) \
+               AND m.seq <= ? \
+             ORDER BY seq DESC LIMIT ?",
+        )
+        .bind(Id::new().to_string())
+        .bind("\"abc\"")
+        .bind("abc")
+        .bind(Id::new().to_string())
+        .bind(21_i64)
+        .bind(Id::new().to_string())
+        .bind("abc")
+        .bind(21_i64)
+        .bind(21_i64)
+        .fetch_all(&mut *connection)
+        .await
+        .unwrap();
+        let plan = rows
+            .iter()
+            .map(|row| row.get::<String, _>("detail"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(plan.contains("VIRTUAL TABLE INDEX 0:M3"), "{plan}");
+        assert!(
+            plan.contains("SEARCH m USING INTEGER PRIMARY KEY"),
+            "the FTS arm must look Messages up by rowid: {plan}"
+        );
+        assert!(!plan.contains("LIST SUBQUERY"), "{plan}");
+        assert!(plan.contains("file_scopes"), "{plan}");
 
         let rows = sqlx::query(
             "EXPLAIN QUERY PLAN SELECT message_id FROM messages \
@@ -4760,6 +4810,18 @@ mod sqlite_template_tests {
             .await
             .unwrap();
         assert_eq!(store.space_scope(), scope);
+        let mut reader = store.reader.acquire().await.unwrap();
+        let cache_size: i64 = sqlx::query_scalar("PRAGMA cache_size")
+            .fetch_one(&mut *reader)
+            .await
+            .unwrap();
+        let temp_store: i64 = sqlx::query_scalar("PRAGMA temp_store")
+            .fetch_one(&mut *reader)
+            .await
+            .unwrap();
+        assert_eq!(cache_size, -16384, "a 16 MiB SQLite page cache");
+        assert_eq!(temp_store, 2, "temporary tables stay in memory");
+        drop(reader);
         pool.close().await;
     }
 }

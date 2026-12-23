@@ -1,5 +1,7 @@
 //! Projects a run's history into the Messages one Model request sends.
 
+use std::collections::HashMap;
+
 use neha::usage::Usage;
 
 use crate::model::{Message, Role, ToolSpec};
@@ -94,16 +96,11 @@ fn text_chars(text: &str) -> u64 {
 
 /// The characters of one Message as the Model reads it.
 pub fn message_chars(message: &Message) -> u64 {
-    let mut chars = message.content.as_deref().map_or(0, text_chars);
-    chars = chars.saturating_add(message.tool_call_id.as_deref().map_or(0, text_chars));
-    for call in &message.tool_calls {
-        chars = chars
-            .saturating_add(text_chars(&call.id))
-            .saturating_add(text_chars(&call.name))
-            .saturating_add(text_chars(&call.arguments));
-    }
-
-    chars
+    parts_chars(
+        message.content.as_deref(),
+        message.tool_call_id.as_deref(),
+        &message.tool_calls,
+    )
 }
 
 /// The characters of some Messages as the Model reads them.
@@ -137,6 +134,9 @@ fn text_token_units(text: &str) -> u64 {
 
 /// Token-estimation units for one Message.
 fn message_token_units(message: &Message) -> u64 {
+    #[cfg(test)]
+    MESSAGE_UNIT_COUNTS.with(|counts| counts.set(counts.get() + 1));
+
     let mut units = message.content.as_deref().map_or(0, text_token_units);
     units = units.saturating_add(message.tool_call_id.as_deref().map_or(0, text_token_units));
     for call in &message.tool_calls {
@@ -154,16 +154,60 @@ fn token_units_of(messages: &[Message]) -> u64 {
     messages.iter().map(message_token_units).sum()
 }
 
+/// Token-estimation units for one JSON value as a tool schema serializes it.
+///
+/// The shape follows `neha-model-client`'s `json_char_len`: a scalar has a
+/// fixed width, a string adds its two quotes, an array adds its two brackets,
+/// and an object adds its two braces plus each key and its separator. Scalar
+/// text is weighted like [`text_token_units`] rather than measured in bytes,
+/// so a CJK schema costs what the Model reads and nothing is serialized to
+/// count it.
+fn json_token_units(value: &serde_json::Value) -> u64 {
+    use serde_json::Value;
+
+    match value {
+        Value::Null => 4,
+        Value::Bool(_) => 5,
+        Value::Number(_) => 8,
+        Value::String(text) => text_token_units(text).saturating_add(2),
+        Value::Array(items) => items
+            .iter()
+            .fold(2u64, |acc, item| acc.saturating_add(json_token_units(item))),
+        Value::Object(map) => map.iter().fold(2u64, |acc, (key, value)| {
+            acc.saturating_add(text_token_units(key))
+                .saturating_add(4)
+                .saturating_add(json_token_units(value))
+        }),
+    }
+}
+
+// Test-only count of the passes that count the tool schemas a request
+// carries, so a test can prove one pass covers a whole projection.
+#[cfg(test)]
+std::thread_local! {
+    static TOOL_SCHEMA_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// Test-only count of the Message unit counts, so a test can prove a pruning
+// edit counts only the edited Message instead of the whole projection.
+#[cfg(test)]
+std::thread_local! {
+    static MESSAGE_UNIT_COUNTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Token-estimation units for the tool schemas a request carries.
 fn tool_token_units(tools: &[ToolSpec]) -> u64 {
+    #[cfg(test)]
+    TOOL_SCHEMA_PASSES.with(|passes| passes.set(passes.get() + 1));
+
     tools
         .iter()
         .map(|tool| {
             text_token_units(&tool.name)
                 .saturating_add(text_token_units(&tool.description))
-                .saturating_add(text_token_units(&tool.parameters.to_string()))
+                .saturating_add(json_token_units(&tool.parameters))
         })
-        .sum()
+        .fold(0u64, u64::saturating_add)
 }
 
 /// The tokens a count of estimation units costs, at four units per token.
@@ -235,20 +279,33 @@ pub(super) fn may_compact(context_window: u32, max_output: u32) -> bool {
 ///
 /// The prefix is fingerprinted, not counted: the loop's raw Messages keep the
 /// original tool results while a request replaces the old ones with
-/// placeholders, so the same length can cover different text.
+/// placeholders, so the same length can cover different text. The pruning
+/// state records which old results that request sent pruned, so a later step
+/// restores exactly that form without re-deriving it.
 #[derive(Clone)]
 pub(super) struct Anchor {
     /// The input tokens the Provider reported for that request.
     pub(super) tokens: u32,
     /// One fingerprint per Message that request sent, in order.
     pub(super) prefix: Vec<Fingerprint>,
+    /// Which old tool results that request sent pruned, by index.
+    pub(super) pruned_state: HashMap<usize, PruneKind>,
+}
+
+/// How one old tool result was pruned in the request a Provider counted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PruneKind {
+    /// The result was replaced by the placeholder naming its call.
+    Placeholder,
+    /// The result's middle was clipped to a head and a tail.
+    Clipped,
 }
 
 /// One Message's identity in a request prefix: its role, size, and content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Fingerprint {
     role: u8,
-    chars: u64,
+    pub(super) chars: u64,
     hash: u64,
 }
 
@@ -257,18 +314,33 @@ pub(super) struct Fingerprint {
 /// A tool result is identified by its call identifier as well as its text, so
 /// an original result and the placeholder that replaces it never look alike.
 pub(super) fn fingerprinted(message: &Message) -> Fingerprint {
+    fingerprint_of(
+        message.role,
+        message.content.as_deref(),
+        message.tool_call_id.as_deref(),
+        &message.tool_calls,
+    )
+}
+
+/// Returns the identity one Message's fields would carry as a prefix entry.
+fn fingerprint_of(
+    role: Role,
+    content: Option<&str>,
+    tool_call_id: Option<&str>,
+    tool_calls: &[crate::model::ToolCall],
+) -> Fingerprint {
     use std::hash::{Hash as _, Hasher as _};
 
-    let role = match message.role {
+    let role = match role {
         Role::System => 0,
         Role::User => 1,
         Role::Assistant => 2,
         Role::Tool => 3,
     };
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    message.content.hash(&mut hasher);
-    message.tool_call_id.hash(&mut hasher);
-    for call in &message.tool_calls {
+    content.hash(&mut hasher);
+    tool_call_id.hash(&mut hasher);
+    for call in tool_calls {
         call.id.hash(&mut hasher);
         call.name.hash(&mut hasher);
         call.arguments.hash(&mut hasher);
@@ -276,9 +348,27 @@ pub(super) fn fingerprinted(message: &Message) -> Fingerprint {
 
     Fingerprint {
         role,
-        chars: message_chars(message),
+        chars: parts_chars(content, tool_call_id, tool_calls),
         hash: hasher.finish(),
     }
+}
+
+/// The characters of one Message's parts as the Model reads them.
+fn parts_chars(
+    content: Option<&str>,
+    tool_call_id: Option<&str>,
+    tool_calls: &[crate::model::ToolCall],
+) -> u64 {
+    let mut chars = content.map_or(0, text_chars);
+    chars = chars.saturating_add(tool_call_id.map_or(0, text_chars));
+    for call in tool_calls {
+        chars = chars
+            .saturating_add(text_chars(&call.id))
+            .saturating_add(text_chars(&call.name))
+            .saturating_add(text_chars(&call.arguments));
+    }
+
+    chars
 }
 
 /// Whether one request prefix matches the fingerprinted prefix of the last one.
@@ -290,29 +380,136 @@ fn prefix_matches(prefix: &[Fingerprint], messages: &[Message]) -> bool {
             .all(|(fingerprint, message)| *fingerprint == fingerprinted(message))
 }
 
-/// Estimates one candidate projection against the Provider's last count.
-///
-/// The anchor covers the prefix of the request the Provider counted. While the
-/// candidate's own prefix still matches that fingerprint, its count plus the
-/// characters after the prefix is reused; once a replacement lands inside the
-/// prefix, the count starts from zero over the candidate. The tool schemas are
-/// already inside the anchored count, so the anchored branch adds only the
-/// text the Provider never saw.
-fn estimate_projection(projection: &[Message], tools: &[ToolSpec], anchor: Option<&Anchor>) -> u32 {
-    match anchor.filter(|anchor| prefix_matches(&anchor.prefix, projection)) {
-        Some(anchor) => anchor.tokens.saturating_add(tokens_of(token_units_of(
-            &projection[anchor.prefix.len()..],
-        ))),
-        None => estimate_tokens(projection, tools),
-    }
-}
-
 /// The Messages one request sends, and the estimate that decided them.
 pub(super) struct Projection {
     /// The Messages after the system Message.
     pub(super) messages: Vec<Message>,
     /// The tokens the projection is estimated to cost.
     pub(super) estimate: u32,
+    /// Which old tool results this projection pruned, by index.
+    pub(super) pruned: HashMap<usize, PruneKind>,
+    /// Token units of each Message, in the projection's order.
+    units: Vec<u64>,
+    /// Token units of the tool schemas, counted once per projection.
+    tool_units: u64,
+    /// Token units of every Message plus the tool schemas.
+    total_units: u64,
+    /// The Provider's anchored count while the anchored prefix still matches.
+    anchored: Option<AnchoredCount>,
+}
+
+/// The Provider's count and the units of the Messages after its prefix.
+struct AnchoredCount {
+    /// The input tokens the Provider reported for the anchored request.
+    tokens: u32,
+    /// The first index after the anchored prefix.
+    prefix_len: usize,
+    /// Token units of the Messages after the prefix.
+    rest_units: u64,
+}
+
+impl Projection {
+    /// Builds a projection from its Messages, counting each one once.
+    fn new(
+        messages: Vec<Message>,
+        tool_units: u64,
+        anchor: Option<&Anchor>,
+        pruned: HashMap<usize, PruneKind>,
+    ) -> Self {
+        let units: Vec<u64> = messages.iter().map(message_token_units).collect();
+        let total_units = units.iter().copied().fold(tool_units, u64::saturating_add);
+        let anchored = anchor.and_then(|anchor| {
+            prefix_matches(&anchor.prefix, &messages).then(|| AnchoredCount {
+                tokens: anchor.tokens,
+                prefix_len: anchor.prefix.len(),
+                rest_units: units[anchor.prefix.len()..]
+                    .iter()
+                    .copied()
+                    .fold(0u64, u64::saturating_add),
+            })
+        });
+        let mut projection = Self {
+            messages,
+            estimate: 0,
+            pruned,
+            units,
+            tool_units,
+            total_units,
+            anchored,
+        };
+        projection.refresh_estimate();
+        projection
+    }
+
+    /// Returns the estimate the current units imply.
+    fn refresh_estimate(&mut self) {
+        self.estimate = match &self.anchored {
+            Some(anchored) => anchored
+                .tokens
+                .saturating_add(tokens_of(anchored.rest_units)),
+            None => tokens_of(self.total_units),
+        };
+    }
+
+    /// Replaces the old tool result at `index` with its placeholder.
+    fn replace_tool_result(&mut self, index: usize) {
+        let changed = replace_tool_result(&mut self.messages[index]);
+        self.pruned.insert(index, PruneKind::Placeholder);
+        if changed {
+            self.recount(index);
+        }
+    }
+
+    /// Clips the old tool result at `index`, returning whether it changed.
+    fn clip_tool_result(&mut self, index: usize) -> bool {
+        if !clip_tool_result(&mut self.messages[index]) {
+            return false;
+        }
+        self.pruned.insert(index, PruneKind::Clipped);
+        self.recount(index);
+        true
+    }
+
+    /// Updates the estimate by the unit difference one edited Message made.
+    fn recount(&mut self, index: usize) {
+        let new_units = message_token_units(&self.messages[index]);
+        let old_units = std::mem::replace(&mut self.units[index], new_units);
+        self.total_units = self
+            .total_units
+            .saturating_sub(old_units)
+            .saturating_add(new_units);
+        let mut invalidated = false;
+        if let Some(anchored) = self.anchored.as_mut() {
+            if index < anchored.prefix_len {
+                // A replacement inside the anchored prefix makes the Provider's
+                // count describe different text: the estimate starts over.
+                invalidated = true;
+            } else {
+                anchored.rest_units = anchored
+                    .rest_units
+                    .saturating_sub(old_units)
+                    .saturating_add(new_units);
+            }
+        }
+        if invalidated {
+            self.anchored = None;
+        }
+        self.refresh_estimate();
+    }
+
+    /// Replaces the Messages and estimates them from zero, without an anchor.
+    pub(super) fn replace_messages(&mut self, messages: Vec<Message>, tools: &[ToolSpec]) {
+        self.tool_units = tool_token_units(tools);
+        self.units = messages.iter().map(message_token_units).collect();
+        self.total_units = self
+            .units
+            .iter()
+            .copied()
+            .fold(self.tool_units, u64::saturating_add);
+        self.messages = messages;
+        self.anchored = None;
+        self.refresh_estimate();
+    }
 }
 
 /// The largest number of tool results a projection keeps raw.
@@ -380,17 +577,41 @@ fn old_tool_result_indices(messages: &[Message]) -> Vec<usize> {
         .collect()
 }
 
+/// The content a placeholder carries for one tool call identifier.
+fn placeholder_content(call: &str) -> String {
+    format!(
+        "[{PRUNED_TOOL_RESULT}{call} — use read_history(call_id=\"{call}\") if you need it again]"
+    )
+}
+
+/// The content a clipped tool result carries, or `None` when it is short
+/// enough to stay whole.
+fn clipped_content(content: &str) -> Option<String> {
+    let chars = content.chars().count();
+    if chars <= TOOL_RESULT_CLIP_CHARS {
+        return None;
+    }
+    let head: String = content.chars().take(TOOL_RESULT_HEAD_CHARS).collect();
+    let tail: String = content
+        .chars()
+        .skip(chars - TOOL_RESULT_TAIL_CHARS)
+        .collect();
+
+    Some(format!("{head}{TOOL_RESULT_MIDDLE_PRUNED}{tail}"))
+}
+
 /// Replaces one old tool result with the placeholder naming its call and the
 /// tool that reads the original back.
 ///
 /// A picture is part of the result's body: it drops with the text, so an old
 /// screenshot costs nothing in the request.
-fn replace_tool_result(message: &mut Message) {
-    let call = message.tool_call_id.clone().unwrap_or_default();
-    message.content = Some(format!(
-        "[{PRUNED_TOOL_RESULT}{call} — use read_history(call_id=\"{call}\") if you need it again]"
-    ));
+fn replace_tool_result(message: &mut Message) -> bool {
+    let call = message.tool_call_id.as_deref().unwrap_or_default();
+    let content = placeholder_content(call);
+    let changed = message.content.as_deref() != Some(content.as_str());
+    message.content = Some(content);
     message.pictures.clear();
+    changed
 }
 
 /// Clips one old tool result longer than the clip threshold to its head and
@@ -399,19 +620,68 @@ fn clip_tool_result(message: &mut Message) -> bool {
     let Some(content) = message.content.as_deref() else {
         return false;
     };
-    let chars = content.chars().count();
-    if chars <= TOOL_RESULT_CLIP_CHARS {
+    let Some(clipped) = clipped_content(content) else {
         return false;
-    }
-    let head: String = content.chars().take(TOOL_RESULT_HEAD_CHARS).collect();
-    let tail: String = content
-        .chars()
-        .skip(chars - TOOL_RESULT_TAIL_CHARS)
-        .collect();
-    message.content = Some(format!("{head}{TOOL_RESULT_MIDDLE_PRUNED}{tail}"));
+    };
+    message.content = Some(clipped);
     message.pictures.clear();
 
     true
+}
+
+/// Restores the pruning state the anchored request sent, by index.
+///
+/// A recorded placeholder or clipped body is rebuilt from the raw Message and
+/// accepted only when it is the exact form the Provider counted; a raw Message
+/// whose text changed since then stays whole, and the anchor's own prefix
+/// check then counts the candidate from zero.
+fn restore_anchored_pruning(
+    messages: &mut [Message],
+    anchor: &Anchor,
+    pruned: &mut HashMap<usize, PruneKind>,
+) {
+    for index in old_tool_result_indices(messages) {
+        let Some(kind) = anchor.pruned_state.get(&index).copied() else {
+            continue;
+        };
+        let Some(sent) = anchor.prefix.get(index) else {
+            continue;
+        };
+        let message = &mut messages[index];
+        match kind {
+            PruneKind::Placeholder => {
+                let placeholder =
+                    placeholder_content(message.tool_call_id.as_deref().unwrap_or_default());
+                if fingerprint_of(
+                    message.role,
+                    Some(&placeholder),
+                    message.tool_call_id.as_deref(),
+                    &message.tool_calls,
+                ) == *sent
+                {
+                    message.content = Some(placeholder);
+                    message.pictures.clear();
+                    pruned.insert(index, PruneKind::Placeholder);
+                }
+            }
+            PruneKind::Clipped => {
+                let Some(clipped) = message.content.as_deref().and_then(clipped_content) else {
+                    continue;
+                };
+                if fingerprint_of(
+                    message.role,
+                    Some(&clipped),
+                    message.tool_call_id.as_deref(),
+                    &message.tool_calls,
+                ) == *sent
+                {
+                    message.content = Some(clipped);
+                    message.pictures.clear();
+                    pruned.insert(index, PruneKind::Clipped);
+                }
+            }
+        }
+    }
 }
 
 /// Returns the candidate projection with its estimate under `anchor`.
@@ -420,42 +690,28 @@ fn clip_tool_result(message: &mut Message) -> bool {
 /// clipped body returns to that exact form before estimating, so a later step
 /// keeps the warm KV-cache prefix and reuses the Provider's anchored count
 /// even when the unanchored heuristic falls below the pruning threshold.
-fn projection_of(messages: &[Message], tools: &[ToolSpec], anchor: Option<&Anchor>) -> Projection {
+fn projection_of(messages: &[Message], tool_units: u64, anchor: Option<&Anchor>) -> Projection {
     let mut projection = messages.to_vec();
-    if anchor.is_some() {
-        for index in old_tool_result_indices(&projection) {
-            if anchored_placeholder(anchor, &projection, index) {
-                replace_tool_result(&mut projection[index]);
-            } else if anchored_clipped(anchor, &projection, index) {
-                clip_tool_result(&mut projection[index]);
-            }
-        }
+    let mut pruned = HashMap::new();
+    if let Some(anchor) = anchor {
+        restore_anchored_pruning(&mut projection, anchor, &mut pruned);
     }
-    let estimate = estimate_projection(&projection, tools, anchor);
 
-    Projection {
-        messages: projection,
-        estimate,
-    }
+    Projection::new(projection, tool_units, anchor, pruned)
 }
 
 /// Replaces old tool results with placeholders, oldest first, until the
 /// projection fits `budget` or no old result remains.
-fn trim_for_budget(
-    mut projection: Projection,
-    tools: &[ToolSpec],
-    anchor: Option<&Anchor>,
-    budget: u32,
-) -> Projection {
+///
+/// Each replacement costs only that Message's unit difference: one after the
+/// anchored prefix keeps the Provider's count, and one inside it invalidates
+/// the anchor so the estimate starts over the whole candidate.
+fn trim_for_budget(mut projection: Projection, budget: u32) -> Projection {
     if projection.estimate < budget {
         return projection;
     }
     for index in old_tool_result_indices(&projection.messages) {
-        replace_tool_result(&mut projection.messages[index]);
-        // A replacement after the anchored prefix keeps the Provider's count;
-        // one inside it invalidates the anchor, and the candidate is counted
-        // from zero again.
-        projection.estimate = estimate_projection(&projection.messages, tools, anchor);
+        projection.replace_tool_result(index);
         if projection.estimate < budget {
             break;
         }
@@ -464,48 +720,19 @@ fn trim_for_budget(
     projection
 }
 
-/// Whether the anchored request sent a placeholder for the result at `index`.
-///
-/// The anchor's prefix is fingerprinted, so the question is exact: the
-/// placeholder this Message would become is compared with what the Provider
-/// counted at that position.
-fn anchored_placeholder(anchor: Option<&Anchor>, messages: &[Message], index: usize) -> bool {
-    anchor.is_some_and(|anchor| {
-        anchor.prefix.get(index).is_some_and(|sent| {
-            let mut placeholder = messages[index].clone();
-            replace_tool_result(&mut placeholder);
-            *sent == fingerprinted(&placeholder)
-        })
-    })
-}
-
-/// Whether the anchored request sent a head/tail-clipped body for `index`.
-fn anchored_clipped(anchor: Option<&Anchor>, messages: &[Message], index: usize) -> bool {
-    anchor.is_some_and(|anchor| {
-        anchor.prefix.get(index).is_some_and(|sent| {
-            let mut clipped = messages[index].clone();
-            clip_tool_result(&mut clipped) && *sent == fingerprinted(&clipped)
-        })
-    })
-}
-
 /// Prunes old tool results without a Model call until the projection fits
-/// `threshold` or no old result remains.
+/// `threshold`, drops below the hysteresis target once triggered, or no old
+/// result remains.
 ///
 /// The newest [`KEPT_TOOL_RESULTS`] results stay raw. Any result the anchored
 /// request already sent as a placeholder or clipped body was already restored
 /// by [`projection_of`]. Remaining old results longer than the clip threshold
 /// lose their middle, keeping a head and a tail; when the projection still
 /// reaches `threshold`, old results become placeholders, oldest first, until
-/// it fits or none remain. Each replacement re-estimates against the anchor,
-/// so an edit inside the anchored prefix restarts the count and one after it
-/// keeps the Provider's count.
-fn prune_tool_results_until(
-    mut projection: Projection,
-    tools: &[ToolSpec],
-    anchor: Option<&Anchor>,
-    threshold: u32,
-) -> Projection {
+/// the estimate drops below the hysteresis target or none remain. The
+/// incremental estimate keeps each edit at that Message's difference from the
+/// previous count.
+fn prune_tool_results_until(mut projection: Projection, threshold: u32) -> Projection {
     if projection.estimate < threshold {
         return projection;
     }
@@ -515,21 +742,17 @@ fn prune_tool_results_until(
     }
     let mut clipped = false;
     for &index in &old {
-        clipped |= clip_tool_result(&mut projection.messages[index]);
+        clipped |= projection.clip_tool_result(index);
     }
-    if clipped {
-        projection.estimate = estimate_projection(&projection.messages, tools, anchor);
-        if projection.estimate < threshold {
-            return projection;
-        }
+    if clipped && projection.estimate < threshold {
+        return projection;
     }
     let target = u32::try_from(u64::from(threshold) * PRUNE_HYSTERESIS_PERCENT / 100)
         .unwrap_or(threshold)
         .max(1)
         .min(threshold);
     for &index in &old {
-        replace_tool_result(&mut projection.messages[index]);
-        projection.estimate = estimate_projection(&projection.messages, tools, anchor);
+        projection.replace_tool_result(index);
         if projection.estimate < target {
             break;
         }
@@ -552,12 +775,12 @@ pub(super) fn project(
     context_window: u32,
     max_output: u32,
 ) -> Projection {
-    let projection = projection_of(messages, tools, anchor);
+    let projection = projection_of(messages, tool_token_units(tools), anchor);
     let Some(budget) = input_budget(context_window, max_output) else {
         return projection;
     };
 
-    trim_for_budget(projection, tools, anchor, budget)
+    trim_for_budget(projection, budget)
 }
 
 /// Projects one request at its pressure point and its hard input budget.
@@ -580,17 +803,17 @@ pub(super) fn project_for_request(
     context_window: u32,
     max_output: u32,
 ) -> Projection {
-    let mut projection = projection_of(messages, tools, anchor);
+    let mut projection = projection_of(messages, tool_token_units(tools), anchor);
     if let Some(threshold) = context_threshold(context_window, max_output)
         && projection.estimate >= threshold
     {
-        projection = prune_tool_results_until(projection, tools, anchor, threshold);
+        projection = prune_tool_results_until(projection, threshold);
     }
     let Some(budget) = input_budget(context_window, max_output) else {
         return projection;
     };
 
-    trim_for_budget(projection, tools, anchor, budget)
+    trim_for_budget(projection, budget)
 }
 
 /// Returns a copy of `messages` with old tool results pruned to placeholders
@@ -631,8 +854,8 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        Anchor, chars_of, context_threshold, estimate_tokens, fingerprinted, message_chars,
-        project, project_for_request,
+        Anchor, PruneKind, chars_of, context_threshold, estimate_tokens, fingerprinted,
+        message_chars, project, project_for_request,
     };
     use crate::model::{Message, ToolCall, ToolSpec};
 
@@ -642,6 +865,21 @@ mod tests {
             name: name.to_owned(),
             arguments: arguments.to_string(),
         }
+    }
+
+    /// Builds an anchor over the Messages a request sent, with the pruning
+    /// state it sent at the listed indices.
+    fn anchor_with(tokens: u32, messages: &[Message], pruned: &[(usize, PruneKind)]) -> Anchor {
+        Anchor {
+            tokens,
+            prefix: messages.iter().map(fingerprinted).collect(),
+            pruned_state: pruned.iter().copied().collect(),
+        }
+    }
+
+    /// Builds an anchor over Messages a request sent unpruned.
+    fn anchor_of(tokens: u32, messages: &[Message]) -> Anchor {
+        anchor_with(tokens, messages, &[])
     }
 
     #[test]
@@ -865,10 +1103,7 @@ mod tests {
             "the three newest results stay raw"
         );
         assert_eq!(first.estimate, estimate_tokens(&first.messages, &tools));
-        let anchor = Anchor {
-            tokens: 36,
-            prefix: first.messages.iter().map(fingerprinted).collect(),
-        };
+        let anchor = anchor_with(36, &first.messages, &[(2, PruneKind::Placeholder)]);
 
         // Four characters are appended; the raw prefix keeps the original
         // result, which is not the placeholder the anchored request sent.
@@ -902,10 +1137,7 @@ mod tests {
         let tools = probe_tools();
         let messages = vec![Message::system("sys"), Message::user("hi")];
         let first = project(&messages, &tools, None, 0, 100);
-        let anchor = Anchor {
-            tokens: 100,
-            prefix: messages.iter().map(fingerprinted).collect(),
-        };
+        let anchor = anchor_of(100, &messages);
         let mut next = messages;
         next.push(Message::user("more"));
 
@@ -925,10 +1157,7 @@ mod tests {
         // whole text from zero again would hide the overage.
         let tools = probe_tools();
         let mut messages = vec![Message::system("system"), Message::user("go")];
-        let anchor = Anchor {
-            tokens: 1_800,
-            prefix: messages.iter().map(fingerprinted).collect(),
-        };
+        let anchor = anchor_of(1_800, &messages);
         messages.push(Message::tool_result("call-a", "a".repeat(200)));
         messages.push(Message::tool_result("call-b", "b".repeat(200)));
         messages.push(Message::tool_result("call-c", "c".repeat(205)));
@@ -976,10 +1205,7 @@ mod tests {
             Message::tool_result("call-c", "C".repeat(10)),
             Message::tool_result("call-d", "D".repeat(10)),
         ];
-        let anchor = Anchor {
-            tokens: 5_000,
-            prefix: messages.iter().map(fingerprinted).collect(),
-        };
+        let anchor = anchor_of(5_000, &messages);
         let projection = project(&messages, &tools, Some(&anchor), 6_000, 6_000);
 
         assert!(
@@ -1037,10 +1263,7 @@ mod tests {
             "{:?}",
             first.messages[3].content
         );
-        let anchor = Anchor {
-            tokens: 4_350,
-            prefix: first.messages.iter().map(fingerprinted).collect(),
-        };
+        let anchor = anchor_with(4_350, &first.messages, &[(3, PruneKind::Placeholder)]);
 
         // The step appends one more call and result after the sent prefix.
         let mut next = raw;
@@ -1104,10 +1327,7 @@ mod tests {
             raw.push(Message::tool_result(id, content));
         }
         let first = project(&raw, &tools, None, 5_400, 100);
-        let anchor = Anchor {
-            tokens: 4_350,
-            prefix: first.messages.iter().map(fingerprinted).collect(),
-        };
+        let anchor = anchor_with(4_350, &first.messages, &[(3, PruneKind::Placeholder)]);
         let mut next = raw.clone();
         next.push(Message::assistant_with_calls(
             None,
@@ -1184,10 +1404,7 @@ mod tests {
         }
         let mut step1_sent = raw.clone();
         super::replace_tool_result(&mut step1_sent[3]);
-        let anchor = Anchor {
-            tokens: 8_000,
-            prefix: step1_sent.iter().map(fingerprinted).collect(),
-        };
+        let anchor = anchor_with(8_000, &step1_sent, &[(3, PruneKind::Placeholder)]);
         let mut step2 = raw.clone();
         step2.push(Message::assistant_with_calls(
             None,
@@ -1216,10 +1433,7 @@ mod tests {
         clipped_raw[3] = Message::tool_result("call-a", "A".repeat(9_000));
         let mut clipped_sent = clipped_raw.clone();
         assert!(super::clip_tool_result(&mut clipped_sent[3]));
-        let clipped_anchor = Anchor {
-            tokens: 8_000,
-            prefix: clipped_sent.iter().map(fingerprinted).collect(),
-        };
+        let clipped_anchor = anchor_with(8_000, &clipped_sent, &[(3, PruneKind::Clipped)]);
         let mut clipped_step2 = clipped_raw;
         clipped_step2.push(Message::assistant_with_calls(
             None,
@@ -1327,10 +1541,7 @@ mod tests {
             Message::tool_result("call-c", "C".repeat(10)),
             Message::tool_result("call-d", "D".repeat(10)),
         ];
-        let anchor = Anchor {
-            tokens: 5_000,
-            prefix: messages.iter().map(fingerprinted).collect(),
-        };
+        let anchor = anchor_of(5_000, &messages);
         // A window of 6,000 tokens with a 5,000-token output prunes at 3,750.
         // The anchored count starts at 5,000 and clipping the old result
         // inside the prefix invalidates it, so the estimate restarts from
@@ -1396,7 +1607,285 @@ mod tests {
             projection.messages[4].content
         );
     }
+    #[test]
+    fn tool_schema_units_follow_the_json_shape_and_cjk_weight() {
+        fn units(parameters: serde_json::Value) -> u64 {
+            super::tool_token_units(&[ToolSpec {
+                name: String::new(),
+                description: String::new(),
+                parameters,
+            }])
+        }
 
+        assert_eq!(units(json!({})), 2);
+        assert_eq!(units(json!({"a": 1})), 2 + 1 + 4 + 8);
+        assert_eq!(units(json!([true, null])), 2 + 5 + 4);
+        assert_eq!(units(json!({"k": "中"})), 2 + 1 + 4 + 4 + 2);
+        assert_eq!(units(json!({"query": "中文"})), 2 + 5 + 4 + 8 + 2);
+        let tools = vec![ToolSpec {
+            name: "工具".to_owned(),
+            description: "run".to_owned(),
+            parameters: json!({}),
+        }];
+        assert_eq!(
+            super::tool_token_units(&tools),
+            8 + 3 + 2,
+            "a name and description carry the same CJK weight as a schema string"
+        );
+    }
+
+    #[test]
+    fn tool_schemas_are_counted_once_per_projection() {
+        let tools = vec![ToolSpec {
+            name: "shell".to_owned(),
+            description: "run".to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {"command": {"type": "string"}},
+                "required": ["command"],
+            }),
+        }];
+        let mut messages = vec![Message::system("system"), Message::user("go")];
+        for step in 0..8 {
+            messages.push(Message::assistant_with_calls(
+                None,
+                vec![call(&format!("call-{step}"), "shell", json!({}))],
+            ));
+            messages.push(Message::tool_result(
+                format!("call-{step}"),
+                format!("{}{step}", "A".repeat(9_000)),
+            ));
+        }
+        let before = super::TOOL_SCHEMA_PASSES.with(std::cell::Cell::get);
+        let projection = super::project_for_request(&messages, &tools, None, 3_000, 500);
+        let passes = super::TOOL_SCHEMA_PASSES.with(std::cell::Cell::get) - before;
+
+        assert_eq!(
+            passes, 1,
+            "one pass counts the tool schemas for the whole projection"
+        );
+        assert!(
+            projection.pruned.len() >= 2,
+            "the projection pruned several old results: {:?}",
+            projection.pruned
+        );
+    }
+
+    #[test]
+    fn a_pruning_pass_counts_each_message_instead_of_recounting_the_projection() {
+        let tools = probe_tools();
+        let mut messages = vec![Message::system("system"), Message::user("go")];
+        for step in 0..12 {
+            messages.push(Message::assistant_with_calls(
+                None,
+                vec![call(&format!("call-{step}"), "shell", json!({}))],
+            ));
+            messages.push(Message::tool_result(
+                format!("call-{step}"),
+                format!("{}{step}", "A".repeat(10_000)),
+            ));
+        }
+        let before_units = super::MESSAGE_UNIT_COUNTS.with(std::cell::Cell::get);
+        let projection = super::project_for_request(&messages, &tools, None, 2_000, 200);
+        let units = super::MESSAGE_UNIT_COUNTS.with(std::cell::Cell::get) - before_units;
+        let pruned = projection.pruned.len();
+
+        assert!(
+            pruned >= 5,
+            "the pass pruned several results: {:?}",
+            projection.pruned
+        );
+        assert!(
+            units <= messages.len() + 2 * pruned,
+            "counted {units} Message units for {} messages and {pruned} pruned results",
+            messages.len()
+        );
+        assert!(
+            units < messages.len() * 4,
+            "a full recount after every edit would count far more: {units}"
+        );
+    }
+
+    #[test]
+    fn incremental_estimates_match_a_full_recount_across_a_run() {
+        let tools = vec![
+            ToolSpec {
+                name: "shell".to_owned(),
+                description: "Run a command.".to_owned(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {"command": {"type": "string"}},
+                    "required": ["command"],
+                }),
+            },
+            ToolSpec {
+                name: "read_file".to_owned(),
+                description: "Read a file.".to_owned(),
+                parameters: json!({}),
+            },
+        ];
+        let (window, max_output) = (12_000, 2_000);
+        let mut messages = vec![Message::system("system"), Message::user("go")];
+        let mut anchor: Option<Anchor> = None;
+        for step in 0..20 {
+            messages.push(Message::assistant_with_calls(
+                None,
+                vec![call(
+                    &format!("call-{step}"),
+                    "shell",
+                    json!({"command": step}),
+                )],
+            ));
+            let content = match step % 4 {
+                0 => format!("{}{step}", "A".repeat(12_000)),
+                1 => format!("{}{step}", "B".repeat(9_000)),
+                2 => format!("ok {step}"),
+                _ => format!("{}{step}", "C".repeat(4_000)),
+            };
+            messages.push(Message::tool_result(format!("call-{step}"), content));
+            if step % 5 == 4 {
+                messages.push(Message::user(format!("continue {step}")));
+            }
+            let projection =
+                project_for_request(&messages, &tools, anchor.as_ref(), window, max_output);
+            let (reference_messages, reference_estimate) = reference_project_for_request(
+                &messages,
+                &tools,
+                anchor.as_ref(),
+                window,
+                max_output,
+            );
+
+            assert_eq!(
+                projection.messages, reference_messages,
+                "step {step} Messages stay byte-identical to a full recount"
+            );
+            assert_eq!(
+                projection.estimate, reference_estimate,
+                "step {step} estimate matches a full recount"
+            );
+            // The Provider's count for what the request sent becomes the next
+            // anchor; the raw history still holds the original tool results.
+            anchor = Some(Anchor {
+                tokens: projection.estimate + 7,
+                prefix: projection.messages.iter().map(fingerprinted).collect(),
+                pruned_state: projection.pruned,
+            });
+        }
+        assert!(
+            anchor
+                .as_ref()
+                .is_some_and(|anchor| !anchor.pruned_state.is_empty()),
+            "the run exercised anchored pruning"
+        );
+    }
+
+    /// The pre-incremental projection: re-counts every Message and tool schema
+    /// from scratch after every pruning edit. The equivalence tests compare
+    /// the incremental projection against this full recount.
+    fn reference_project_for_request(
+        messages: &[Message],
+        tools: &[ToolSpec],
+        anchor: Option<&Anchor>,
+        context_window: u32,
+        max_output: u32,
+    ) -> (Vec<Message>, u32) {
+        let (mut projection, mut estimate) = reference_projection_of(messages, tools, anchor);
+        if let Some(threshold) = context_threshold(context_window, max_output)
+            && estimate >= threshold
+        {
+            let old = super::old_tool_result_indices(&projection);
+            if !old.is_empty() {
+                let mut clipped = false;
+                for &index in &old {
+                    clipped |= super::clip_tool_result(&mut projection[index]);
+                }
+                if clipped {
+                    estimate = reference_estimate_projection(&projection, tools, anchor);
+                }
+                if !clipped || estimate >= threshold {
+                    let target =
+                        u32::try_from(u64::from(threshold) * super::PRUNE_HYSTERESIS_PERCENT / 100)
+                            .unwrap_or(threshold)
+                            .max(1)
+                            .min(threshold);
+                    for &index in &old {
+                        super::replace_tool_result(&mut projection[index]);
+                        estimate = reference_estimate_projection(&projection, tools, anchor);
+                        if estimate < target {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(budget) = super::input_budget(context_window, max_output)
+            && estimate >= budget
+        {
+            for index in super::old_tool_result_indices(&projection) {
+                super::replace_tool_result(&mut projection[index]);
+                estimate = reference_estimate_projection(&projection, tools, anchor);
+                if estimate < budget {
+                    break;
+                }
+            }
+        }
+
+        (projection, estimate)
+    }
+
+    /// Restores and estimates one candidate the way the full recount did.
+    fn reference_projection_of(
+        messages: &[Message],
+        tools: &[ToolSpec],
+        anchor: Option<&Anchor>,
+    ) -> (Vec<Message>, u32) {
+        let mut projection = messages.to_vec();
+        if anchor.is_some() {
+            for index in super::old_tool_result_indices(&projection) {
+                let placeholder = anchor.is_some_and(|anchor| {
+                    anchor.prefix.get(index).is_some_and(|sent| {
+                        let mut candidate = projection[index].clone();
+                        super::replace_tool_result(&mut candidate);
+                        *sent == fingerprinted(&candidate)
+                    })
+                });
+                if placeholder {
+                    super::replace_tool_result(&mut projection[index]);
+                    continue;
+                }
+                let clipped = anchor.is_some_and(|anchor| {
+                    anchor.prefix.get(index).is_some_and(|sent| {
+                        let mut candidate = projection[index].clone();
+                        super::clip_tool_result(&mut candidate)
+                            && *sent == fingerprinted(&candidate)
+                    })
+                });
+                if clipped {
+                    super::clip_tool_result(&mut projection[index]);
+                }
+            }
+        }
+        let estimate = reference_estimate_projection(&projection, tools, anchor);
+
+        (projection, estimate)
+    }
+
+    /// Reuses the Provider's count while the prefix matches, else counts all.
+    fn reference_estimate_projection(
+        messages: &[Message],
+        tools: &[ToolSpec],
+        anchor: Option<&Anchor>,
+    ) -> u32 {
+        match anchor.filter(|anchor| super::prefix_matches(&anchor.prefix, messages)) {
+            Some(anchor) => anchor
+                .tokens
+                .saturating_add(super::tokens_of(super::token_units_of(
+                    &messages[anchor.prefix.len()..],
+                ))),
+            None => estimate_tokens(messages, tools),
+        }
+    }
     #[test]
     fn placeholder_pruning_uses_hysteresis_so_adjacent_steps_keep_the_anchor() {
         let tools = probe_tools();
@@ -1422,6 +1911,7 @@ mod tests {
         let anchor = Anchor {
             tokens: step1.estimate,
             prefix: step1.messages.iter().map(fingerprinted).collect(),
+            pruned_state: step1.pruned,
         };
 
         // Appending one small tool step stays under the pressure threshold, so

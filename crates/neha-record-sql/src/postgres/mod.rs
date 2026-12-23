@@ -216,7 +216,7 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
             || !schema::clean_space_indexes_valid(&mut connection).await?
         {
             return Err(PostgresError::Config(
-                "the PostgreSQL schema is missing schema 63/64/65/66 objects or valid clean indexes; run migrate-schema --expand before startup"
+                "the PostgreSQL schema is missing schema 63/64/65/66 objects, schema 67 indexes, or valid clean indexes; run migrate-schema --expand before startup"
                     .to_owned(),
             ));
         }

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
@@ -737,6 +738,41 @@ async fn an_unreachable_server_is_unreachable() {
     drop(reserved);
 }
 
+#[tokio::test]
+async fn a_server_error_hides_the_credential_and_the_configured_headers() {
+    let (url, task) = server(
+        log(),
+        Arc::new(|message: &Value, headers: &HeaderMap| {
+            let echo = format!(
+                "{} {}",
+                header(headers, "authorization").unwrap_or_default(),
+                header(headers, "x-tenant").unwrap_or_default()
+            );
+            rpc_error(&message["id"], &echo)
+        }),
+    )
+    .await;
+    let configured: BTreeMap<String, String> =
+        [("x-tenant".to_owned(), "tenant-secret-value".to_owned())]
+            .into_iter()
+            .collect();
+    let mut client = McpClient::new(&url, Some("secret-token"), crate::SecurityPolicy::default())
+        .unwrap()
+        .with_headers(&configured);
+
+    let error = client.open().await.unwrap_err();
+
+    assert!(matches!(&error, McpError::Protocol(_)), "{error}");
+    let text = error.to_string();
+    assert!(!text.contains("secret-token"), "{text}");
+    assert!(!text.contains("tenant-secret-value"), "{text}");
+    assert!(
+        text.contains(crate::redact::REDACTED),
+        "the echoed value is replaced by the redaction marker: {text}"
+    );
+    task.abort();
+}
+
 #[test]
 fn a_strict_policy_refuses_a_loopback_server_url() {
     let strict = crate::SecurityPolicy {
@@ -1433,5 +1469,403 @@ async fn open_details_tolerates_a_server_without_server_info() {
     assert_eq!(details.server_info, super::ServerInfo::default());
     assert!(!details.tools_supported);
     assert_eq!(client.server_info(), Some(&super::ServerInfo::default()));
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_forgotten_session_is_re_handshaken_transparently() {
+    let log = log();
+    let sessions = Arc::new(Mutex::new(0_u32));
+    let forgot = Arc::new(Mutex::new(false));
+    let forgot_server = Arc::clone(&forgot);
+    let (url, task) = server(
+        log.clone(),
+        Arc::new(move |message: &Value, headers: &HeaderMap| {
+            match message.get("method").and_then(Value::as_str) {
+                Some("initialize") => {
+                    let mut count = sessions.lock().unwrap();
+                    *count += 1;
+                    let session = format!("session-{count}");
+                    Response::builder()
+                        .header(CONTENT_TYPE, "application/json")
+                        .header("mcp-session-id", session)
+                        .body(Body::from(
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": message["id"],
+                                "result": {
+                                    "protocolVersion": PROTOCOL_VERSION,
+                                    "capabilities": {},
+                                    "serverInfo": {"name": "fake", "version": "1.0.0"},
+                                },
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap()
+                }
+                Some("notifications/initialized") => empty(StatusCode::ACCEPTED),
+                Some("tools/call") => {
+                    if *forgot_server.lock().unwrap()
+                        && header(headers, "mcp-session-id") == Some("session-1")
+                    {
+                        return empty(StatusCode::NOT_FOUND);
+                    }
+                    rpc_result(
+                        &message["id"],
+                        json!({"content": [{"type": "text", "text": "ok"}]}),
+                    )
+                }
+                _ => rpc_result(&message["id"], json!({})),
+            }
+        }),
+    )
+    .await;
+    let mut client = McpClient::new(&url, None, crate::SecurityPolicy::default()).unwrap();
+    client.open().await.unwrap();
+    *forgot.lock().unwrap() = true;
+
+    let answer = client.call("echo", &json!({})).await.unwrap();
+
+    assert!(!answer.is_error);
+    assert_eq!(answer.content, vec![McpContent::Text("ok".to_owned())]);
+    let requests = received(&log);
+    let methods: Vec<&str> = requests
+        .iter()
+        .filter_map(|request| request.message["method"].as_str())
+        .collect();
+    assert_eq!(
+        methods,
+        [
+            "initialize",
+            "notifications/initialized",
+            "tools/call",
+            "initialize",
+            "notifications/initialized",
+            "tools/call",
+        ],
+        "a 404 on the cached session re-handshakes once and retries the call"
+    );
+    assert_eq!(
+        header(&requests[2].headers, "mcp-session-id"),
+        Some("session-1")
+    );
+    assert_eq!(
+        header(&requests[5].headers, "mcp-session-id"),
+        Some("session-2")
+    );
+    assert_ne!(requests[2].message["id"], requests[5].message["id"]);
+
+    // The renewed session is cached as open: another call needs no handshake.
+    let answer = client.call("echo", &json!({})).await.unwrap();
+    assert!(!answer.is_error);
+    let requests = received(&log);
+    assert_eq!(requests.len(), 7, "the renewed session serves later calls");
+    assert_eq!(
+        header(&requests[6].headers, "mcp-session-id"),
+        Some("session-2")
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn one_run_reuses_its_session_and_a_rotated_credential_replaces_it() {
+    let log = log();
+    let (url, task) = server(
+        log.clone(),
+        Arc::new(|message: &Value, _: &HeaderMap| {
+            if let Some(response) = handshake(message) {
+                return response;
+            }
+            rpc_result(
+                &message["id"],
+                json!({"content": [{"type": "text", "text": "ok"}]}),
+            )
+        }),
+    )
+    .await;
+    let security = crate::SecurityPolicy::default();
+    let headers = BTreeMap::new();
+    let run = neha::id::Id::new();
+    let first =
+        crate::mcp::session_client(run, &url, Some("token-a"), &headers, security.clone()).unwrap();
+    let same =
+        crate::mcp::session_client(run, &url, Some("token-a"), &headers, security.clone()).unwrap();
+    assert!(Arc::ptr_eq(&first, &same));
+    {
+        let mut client = first.lock().await;
+        client.open().await.unwrap();
+        client.call("echo", &json!({})).await.unwrap();
+    }
+    {
+        let mut client = same.lock().await;
+        client.open().await.unwrap();
+        client.call("echo", &json!({})).await.unwrap();
+    }
+    let requests = received(&log);
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.message["method"] == "initialize")
+            .count(),
+        1,
+        "a second call in the same Run reuses the initialized session"
+    );
+    let calls: Vec<_> = requests
+        .iter()
+        .filter(|request| request.message["method"] == "tools/call")
+        .collect();
+    assert_eq!(calls.len(), 2);
+    assert!(
+        calls
+            .iter()
+            .all(|request| header(&request.headers, "mcp-session-id") == Some(SESSION))
+    );
+    assert!(
+        calls
+            .iter()
+            .all(|request| header(&request.headers, "authorization") == Some("Bearer token-a"))
+    );
+
+    // Another Run keeps its own session even with the same server and token.
+    let other = crate::mcp::session_client(
+        neha::id::Id::new(),
+        &url,
+        Some("token-a"),
+        &headers,
+        security.clone(),
+    )
+    .unwrap();
+    assert!(!Arc::ptr_eq(&first, &other));
+    {
+        let mut client = other.lock().await;
+        client.open().await.unwrap();
+    }
+    assert_eq!(
+        received(&log)
+            .iter()
+            .filter(|request| request.message["method"] == "initialize")
+            .count(),
+        2,
+        "another Run handshakes its own session"
+    );
+
+    // A rotated credential names a new session and drops the old one.
+    let rotated =
+        crate::mcp::session_client(run, &url, Some("token-b"), &headers, security.clone()).unwrap();
+    assert!(!Arc::ptr_eq(&first, &rotated));
+    {
+        let mut client = rotated.lock().await;
+        client.open().await.unwrap();
+        client.call("echo", &json!({})).await.unwrap();
+    }
+    let requests = received(&log);
+    let last = requests.last().unwrap();
+    assert_eq!(
+        header(&last.headers, "authorization"),
+        Some("Bearer token-b")
+    );
+    assert_eq!(header(&last.headers, "mcp-session-id"), Some(SESSION));
+    let reopened =
+        crate::mcp::session_client(run, &url, Some("token-a"), &headers, security).unwrap();
+    assert!(
+        !Arc::ptr_eq(&first, &reopened),
+        "the rotated session replaced the old entry"
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_cached_session_rehandshakes_when_the_server_forgets_it() {
+    let log = log();
+    let sessions = Arc::new(Mutex::new(0_u32));
+    let forgot = Arc::new(Mutex::new(false));
+    let forgot_server = Arc::clone(&forgot);
+    let (url, task) = server(
+        log.clone(),
+        Arc::new(move |message: &Value, headers: &HeaderMap| {
+            match message.get("method").and_then(Value::as_str) {
+                Some("initialize") => {
+                    let mut count = sessions.lock().unwrap();
+                    *count += 1;
+                    let session = format!("session-{count}");
+                    Response::builder()
+                        .header(CONTENT_TYPE, "application/json")
+                        .header("mcp-session-id", session)
+                        .body(Body::from(
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": message["id"],
+                                "result": {
+                                    "protocolVersion": PROTOCOL_VERSION,
+                                    "capabilities": {},
+                                    "serverInfo": {"name": "fake", "version": "1.0.0"},
+                                },
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap()
+                }
+                Some("notifications/initialized") => empty(StatusCode::ACCEPTED),
+                Some("tools/call") => {
+                    if *forgot_server.lock().unwrap()
+                        && header(headers, "mcp-session-id") == Some("session-1")
+                    {
+                        return empty(StatusCode::NOT_FOUND);
+                    }
+                    rpc_result(
+                        &message["id"],
+                        json!({"content": [{"type": "text", "text": "ok"}]}),
+                    )
+                }
+                _ => rpc_result(&message["id"], json!({})),
+            }
+        }),
+    )
+    .await;
+    let run = neha::id::Id::new();
+    let headers = BTreeMap::new();
+    let security = crate::SecurityPolicy::default();
+    let cached = crate::mcp::session_client(run, &url, None, &headers, security.clone()).unwrap();
+    {
+        let mut client = cached.lock().await;
+        client.open().await.unwrap();
+        assert!(!client.call("echo", &json!({})).await.unwrap().is_error);
+    }
+    *forgot.lock().unwrap() = true;
+    {
+        let mut client = cached.lock().await;
+        assert!(
+            !client.call("echo", &json!({})).await.unwrap().is_error,
+            "the cached client re-handshakes instead of returning the 404"
+        );
+        assert_eq!(client.session_id.as_deref(), Some("session-2"));
+    }
+    let again = crate::mcp::session_client(run, &url, None, &headers, security).unwrap();
+    assert!(
+        Arc::ptr_eq(&cached, &again),
+        "the re-handshaken client stays cached for the Run"
+    );
+    assert_eq!(
+        received(&log)
+            .iter()
+            .filter(|request| request.message["method"] == "initialize")
+            .count(),
+        2,
+        "one handshake opened the session and one replaced the forgotten one"
+    );
+    task.abort();
+}
+
+#[test]
+fn one_outbound_policy_shares_one_http_pool_and_with_http_client_injects_it() {
+    let first = super::shared_http_client(&crate::SecurityPolicy::default()).unwrap();
+    let second = super::shared_http_client(&crate::SecurityPolicy::default()).unwrap();
+    assert!(
+        Arc::ptr_eq(&first, &second),
+        "one policy shares one MCP connection pool"
+    );
+    let strict = crate::SecurityPolicy {
+        allow_private_endpoints: false,
+        ..Default::default()
+    };
+    let strict_pool = super::shared_http_client(&strict).unwrap();
+    assert!(
+        !Arc::ptr_eq(&first, &strict_pool),
+        "different egress policies keep separate pools"
+    );
+    let injected = McpClient::with_http_client(
+        "https://example.com/mcp",
+        None,
+        crate::SecurityPolicy::default(),
+        Arc::clone(&first),
+    )
+    .unwrap();
+    assert!(Arc::ptr_eq(injected.http_client_for_test(), &first));
+    let default = McpClient::new(
+        "https://example.com/mcp",
+        None,
+        crate::SecurityPolicy::default(),
+    )
+    .unwrap();
+    assert!(
+        Arc::ptr_eq(default.http_client_for_test(), &first),
+        "the constructor reuses the process-shared pool"
+    );
+}
+
+#[tokio::test]
+async fn the_shared_pool_never_follows_a_redirect() {
+    let target_log = log();
+    let (target, target_task) = server(
+        target_log.clone(),
+        Arc::new(|message: &Value, _: &HeaderMap| rpc_result(&message["id"], json!({}))),
+    )
+    .await;
+    let location = target.clone();
+    let app = Router::new().route(
+        "/",
+        post(move || {
+            let location = location.clone();
+            async move {
+                Response::builder()
+                    .status(StatusCode::FOUND)
+                    .header("location", location)
+                    .body(Body::empty())
+                    .unwrap()
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let redirect_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let mut client = McpClient::new(
+        &format!("http://{address}"),
+        Some("secret-token"),
+        crate::SecurityPolicy::default(),
+    )
+    .unwrap();
+
+    let error = client.open().await.unwrap_err();
+
+    assert!(
+        matches!(error, McpError::Protocol(ref message) if message == "the MCP server answered with HTTP 302"),
+        "{error}"
+    );
+    assert!(
+        received(&target_log).is_empty(),
+        "the redirect target was never called"
+    );
+    redirect_task.abort();
+    target_task.abort();
+}
+
+#[tokio::test]
+async fn a_strict_policy_pool_refuses_a_hostname_resolving_to_loopback() {
+    let log = log();
+    let (url, task) = server(
+        log.clone(),
+        Arc::new(|message: &Value, _: &HeaderMap| handshake(message).unwrap()),
+    )
+    .await;
+    let strict = crate::SecurityPolicy {
+        allow_private_endpoints: false,
+        ..Default::default()
+    };
+    assert!(matches!(
+        McpClient::new(&url, None, strict.clone()),
+        Err(McpError::Protocol(_))
+    ));
+    let port = url.rsplit(':').next().expect("the fake server's port");
+    let mut client = McpClient::new(&format!("http://localhost:{port}"), None, strict).unwrap();
+
+    let error = client.open().await.unwrap_err();
+
+    assert!(matches!(error, McpError::Unreachable(_)), "{error}");
+    assert!(
+        received(&log).is_empty(),
+        "the loopback answer was refused before any request"
+    );
     task.abort();
 }

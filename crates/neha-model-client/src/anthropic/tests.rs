@@ -2652,3 +2652,34 @@ async fn a_sink_hears_the_text_deltas_and_nothing_else() {
     );
     task.abort();
 }
+
+#[tokio::test]
+async fn anthropic_typed_stream_ignores_unknown_events_and_dispatches_by_sse_name() {
+    // A payload without a JSON `type` still dispatches by its SSE event name,
+    // an unknown event with unexpected field shapes is ignored, and a null
+    // delta carries no content.
+    let body = concat!(
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":2}}}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "event: ping\ndata: {\"type\":\"ping\",\"index\":\"not-a-number\",\"delta\":{\"unexpected\":true}}\n\n",
+        "event: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi\"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":null}\n\n",
+        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\n",
+        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+    );
+    let app = sse_reply(
+        Router::new(),
+        ProviderProtocol::AnthropicMessages,
+        body.to_owned(),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let reply = client.chat(anthropic_request(&base)).await.unwrap();
+
+    assert_eq!(reply.text, "Hi");
+    assert_eq!(reply.usage.uncached_input, 2);
+    assert_eq!(reply.usage.output, 1);
+    task.abort();
+}

@@ -299,8 +299,82 @@ async fn a_closed_space_runtime_is_evicted_and_reopened() {
     );
     assert!(!reopened.is_closed());
     assert!(!reopened.is_closed_or_lost_ownership());
-    let cached = hosting.spaces.lock().await.get(&space.id).cloned();
+    let cached = hosting.spaces.read().await.get(&space.id).cloned();
     assert!(cached.is_some_and(|current| Arc::ptr_eq(&current, &reopened)));
+    drop(directory);
+}
+
+/// The serving path reuses the Space row it already read and throttles the
+/// pending-cleanup read, while the first request after a Space leaves service
+/// checks again.
+#[cfg(any(test, feature = "test-support"))]
+#[tokio::test]
+async fn space_for_reuses_its_row_and_throttles_the_pending_cleanup_check() {
+    let (directory, hosting, space) = deployment_with_space("space-for-throttle").await;
+    // `deployment_with_space` returns the row as inserted (`creating`); the
+    // request paths always pass the row they just read after activation.
+    let space = hosting
+        .cp
+        .store
+        .space(space.id)
+        .await
+        .expect("the Space row")
+        .expect("the active Space");
+    let runtime = hosting
+        .open_runtime("space-for-throttle")
+        .await
+        .expect("the Space opens");
+
+    // A cached open reads only the Space row, never a second time.
+    hosting.cp.store.reset_read_count_for_test();
+    let cached = hosting
+        .open_runtime("space-for-throttle")
+        .await
+        .expect("the cached Space");
+    assert!(Arc::ptr_eq(&cached, &runtime));
+    assert_eq!(
+        hosting.cp.store.read_count_for_test(),
+        1,
+        "a cached open reads the Space row once"
+    );
+
+    // The first request reads the pending-cleanup table once; the next
+    // request inside the five-second window reads nothing.
+    hosting.cp.store.reset_read_count_for_test();
+    let first = hosting.space_for(&space).await.expect("the Space serves");
+    assert!(Arc::ptr_eq(&first, &runtime));
+    assert_eq!(
+        hosting.cp.store.read_count_for_test(),
+        1,
+        "the first space_for reads the pending-cleanup table once"
+    );
+    hosting.cp.store.reset_read_count_for_test();
+    let second = hosting.space_for(&space).await.expect("the Space serves");
+    assert!(Arc::ptr_eq(&second, &runtime));
+    assert_eq!(
+        hosting.cp.store.read_count_for_test(),
+        0,
+        "the pending-cleanup check is throttled inside the window"
+    );
+    assert!(!hosting.member_cleanup_check_due(space.id));
+
+    // `space(address)` reads the row once and reuses it for the open.
+    hosting.cp.store.reset_read_count_for_test();
+    let by_address = hosting
+        .space("space-for-throttle")
+        .await
+        .expect("the Space serves by address");
+    assert!(Arc::ptr_eq(&by_address, &runtime));
+    assert_eq!(
+        hosting.cp.store.read_count_for_test(),
+        1,
+        "space(address) reads the Space row once, not twice"
+    );
+
+    // A Space that leaves service forgets the throttle so the next open
+    // checks for a cleanup that committed while it was closed.
+    hosting.stop_space_runtime(space.id).await;
+    assert!(hosting.member_cleanup_check_due(space.id));
     drop(directory);
 }
 
@@ -314,7 +388,7 @@ async fn cluster_round_reclaims_an_initialized_orphaned_open() {
         .expect("the Space opens");
     // Simulate a client cancelled after the open initialized but before the
     // runtime was published into the serving map.
-    let removed = hosting.spaces.lock().await.remove(&space.id);
+    let removed = hosting.spaces.write().await.remove(&space.id);
     assert!(removed.is_some());
     assert!(hosting.opening.lock().await.contains_key(&space.id));
 
@@ -338,7 +412,7 @@ async fn orphan_reclamation_never_aborts_a_runtime_that_published() {
         .expect("the Space opens");
     // Leave the initialized runtime only in its opening cell: a client that
     // went away before publication produced this state.
-    assert!(hosting.spaces.lock().await.remove(&space.id).is_some());
+    assert!(hosting.spaces.write().await.remove(&space.id).is_some());
     let (reached, release) = crate::runtime::pause_reclaim_orphan_for_test(space.id);
     let reclaim_hosting = Arc::clone(&hosting);
     let reclaim = tokio::spawn(async move { reclaim_hosting.reclaim_orphaned_opening().await });
@@ -361,12 +435,12 @@ async fn orphan_reclamation_never_aborts_a_runtime_that_published() {
         !runtime.is_closed(),
         "reclamation must not abort a runtime that reached the serving map"
     );
-    let cached = hosting.spaces.lock().await.get(&space.id).cloned();
+    let cached = hosting.spaces.read().await.get(&space.id).cloned();
     assert!(cached.is_some_and(|current| Arc::ptr_eq(&current, &runtime)));
     // A later sweep sees the runtime as published and keeps it open.
     hosting.maintenance_round().await.unwrap();
     assert!(!runtime.is_closed());
-    assert!(hosting.spaces.lock().await.contains_key(&space.id));
+    assert!(hosting.spaces.read().await.contains_key(&space.id));
     drop(directory);
 }
 
@@ -419,7 +493,7 @@ async fn reclamation_waits_for_an_in_flight_open_to_publish() {
     assert!(
         hosting
             .spaces
-            .lock()
+            .read()
             .await
             .get(&space.id)
             .is_some_and(|runtime| Arc::ptr_eq(runtime, &opened)),
@@ -467,7 +541,7 @@ async fn concurrent_cold_opens_share_one_opening_cell() {
     assert!(
         hosting
             .spaces
-            .lock()
+            .read()
             .await
             .get(&space.id)
             .is_some_and(|runtime| Arc::ptr_eq(runtime, &second)),
@@ -510,7 +584,7 @@ async fn maintenance_round_reclaims_an_initialized_orphaned_open() {
         .open_runtime("local-orphan-open")
         .await
         .expect("the Space opens");
-    assert!(hosting.spaces.lock().await.remove(&space.id).is_some());
+    assert!(hosting.spaces.write().await.remove(&space.id).is_some());
     assert!(hosting.opening.lock().await.contains_key(&space.id));
     hosting.maintenance_round().await.unwrap();
     assert!(!hosting.opening.lock().await.contains_key(&space.id));
@@ -567,7 +641,7 @@ async fn a_drain_that_begins_during_an_open_aborts_the_late_runtime() {
         .expect("the open finishes")
         .expect("the open task");
     assert_eq!(result.err(), Some(StatusCode::MISDIRECTED_REQUEST));
-    assert!(!hosting.spaces.lock().await.contains_key(&space.id));
+    assert!(!hosting.spaces.read().await.contains_key(&space.id));
     assert!(
         open_steps_for_test(space.id).is_empty(),
         "recovery and the Run pump wake must not start on an aborted open"
@@ -603,7 +677,7 @@ async fn an_open_admitted_before_shutdown_stops_at_the_opening_lock() {
         .expect("the request task");
     assert_eq!(result.err(), Some(StatusCode::MISDIRECTED_REQUEST));
     assert!(hosting.opening.lock().await.is_empty());
-    assert!(hosting.spaces.lock().await.is_empty());
+    assert!(hosting.spaces.read().await.is_empty());
     assert!(open_steps_for_test(space.id).is_empty());
     drop(directory);
 }
@@ -629,7 +703,7 @@ async fn a_drain_that_begins_before_recovery_aborts_the_open_without_starting_wo
         .expect("the open finishes")
         .expect("the open task");
     assert_eq!(result.err(), Some(StatusCode::MISDIRECTED_REQUEST));
-    assert!(!hosting.spaces.lock().await.contains_key(&space.id));
+    assert!(!hosting.spaces.read().await.contains_key(&space.id));
     assert!(
         open_steps_for_test(space.id).is_empty(),
         "recovery and the Run pump wake must not start after the drain"
@@ -658,7 +732,7 @@ async fn a_shutdown_during_platform_startup_refuses_the_open_before_the_wake() {
         .expect("the open finishes")
         .expect("the open task");
     assert_eq!(result.err(), Some(StatusCode::MISDIRECTED_REQUEST));
-    assert!(!hosting.spaces.lock().await.contains_key(&space.id));
+    assert!(!hosting.spaces.read().await.contains_key(&space.id));
     assert!(hosting.opening.lock().await.is_empty());
     let steps = open_steps_for_test(space.id);
     assert!(
@@ -699,7 +773,7 @@ async fn a_stop_during_the_expiry_startup_scan_enqueues_nothing() {
         neha_space::test_support::expiry::startup_enqueues_for_test(space.id).is_empty(),
         "a stopping open enqueues no Bot"
     );
-    assert!(!hosting.spaces.lock().await.contains_key(&space.id));
+    assert!(!hosting.spaces.read().await.contains_key(&space.id));
     assert!(hosting.opening.lock().await.is_empty());
     drop(directory);
 }
@@ -731,7 +805,7 @@ async fn a_stop_during_the_automation_startup_scan_wakes_nothing() {
         neha_space::test_support::automation::startup_wakes_for_test(space.id).is_empty(),
         "a stopping open wakes no Standing Work"
     );
-    assert!(!hosting.spaces.lock().await.contains_key(&space.id));
+    assert!(!hosting.spaces.read().await.contains_key(&space.id));
     assert!(hosting.opening.lock().await.is_empty());
     drop(directory);
 }
@@ -768,7 +842,7 @@ async fn a_stop_interleaved_with_the_expiry_watcher_enqueues_nothing() {
         neha_space::test_support::expiry::watcher_enqueues_for_test(space.id).is_empty(),
         "a stopping open's watcher enqueues no Bot"
     );
-    assert!(!hosting.spaces.lock().await.contains_key(&space.id));
+    assert!(!hosting.spaces.read().await.contains_key(&space.id));
     assert!(hosting.opening.lock().await.is_empty());
     drop(directory);
 }
@@ -807,7 +881,7 @@ async fn a_stop_refuses_a_late_default_space_activation() {
     assert_eq!(space.status, "creating");
     hosting.cp.begin_shutdown();
     assert!(hosting.ensure_default_space(&owner).await.is_err());
-    assert!(hosting.spaces.lock().await.is_empty());
+    assert!(hosting.spaces.read().await.is_empty());
     assert!(hosting.opening.lock().await.is_empty());
     assert!(open_steps_for_test(space.id).is_empty());
     drop(directory);
@@ -1000,7 +1074,7 @@ async fn a_handoff_checkpoints_removes_closes_and_wakes_in_that_order() {
         drain_steps_for_test(space.id),
         ["checkpoint", "removed", "closed", "wake"]
     );
-    assert!(!hosting.spaces.lock().await.contains_key(&space.id));
+    assert!(!hosting.spaces.read().await.contains_key(&space.id));
     // A WS handler decides 1012 from exactly these two facts.
     assert!(neha_space::server::test_support::pod_draining_for_test(
         &runtime.server
@@ -1076,7 +1150,7 @@ async fn a_failed_drain_checkpoint_still_closes_and_wakes_the_next_owner() {
         ["checkpoint", "removed", "closed", "wake"],
         "the failure path still removes, closes, and wakes"
     );
-    assert!(!hosting.spaces.lock().await.contains_key(&space.id));
+    assert!(!hosting.spaces.read().await.contains_key(&space.id));
     assert!(neha_space::server::test_support::is_closed_for_test(
         &runtime.server
     ));
@@ -1236,7 +1310,7 @@ async fn concurrent_open_runtime_and_unload_runtime_during_drain_never_double_te
         .expect("drain_space finishes")
         .expect("drain_space task");
     assert_eq!(open_result.err(), Some(StatusCode::MISDIRECTED_REQUEST));
-    assert!(hosting.spaces.lock().await.is_empty());
+    assert!(hosting.spaces.read().await.is_empty());
     assert!(hosting.opening.lock().await.is_empty());
     drop(directory);
 }
@@ -1504,7 +1578,7 @@ async fn drain_and_passivation_release_the_lease_and_remove_the_runtime() {
         });
         hosting
             .spaces
-            .lock()
+            .write()
             .await
             .insert(space, Arc::new(SpaceRuntime::from_server_for_test(server)));
         if passivate {
@@ -1517,7 +1591,7 @@ async fn drain_and_passivation_release_the_lease_and_remove_the_runtime() {
                 .drain_space(space, Some(SpaceDrain::handoff(Duration::from_millis(50))))
                 .await;
         }
-        assert!(!hosting.spaces.lock().await.contains_key(&space));
+        assert!(!hosting.spaces.read().await.contains_key(&space));
         let lease = neha_record_sql::postgres::cluster::lease_for_test(&pool, space)
             .await
             .unwrap()
@@ -1686,10 +1760,10 @@ async fn fatal_projection_unloads_only_the_failed_space_and_releases_its_lease()
     failed_runtime.spawn_background_for_test(std::future::pending());
     hosting
         .spaces
-        .lock()
+        .write()
         .await
         .insert(failed, Arc::clone(&failed_runtime));
-    hosting.spaces.lock().await.insert(
+    hosting.spaces.write().await.insert(
         healthy,
         Arc::new(SpaceRuntime::from_server_for_test(Arc::clone(
             &healthy_server,
@@ -1724,8 +1798,8 @@ async fn fatal_projection_unloads_only_the_failed_space_and_releases_its_lease()
         .await
         .unwrap();
 
-    assert!(!hosting.spaces.lock().await.contains_key(&failed));
-    assert!(hosting.spaces.lock().await.contains_key(&healthy));
+    assert!(!hosting.spaces.read().await.contains_key(&failed));
+    assert!(hosting.spaces.read().await.contains_key(&healthy));
     let failed_lease = neha_record_sql::postgres::cluster::lease_for_test(&pool, failed)
         .await
         .unwrap()
@@ -1765,7 +1839,7 @@ async fn lost_lease_unload_preserves_the_new_owners_lease_and_fencing_token() {
             neha_space::server::test_support::cluster_node_for_test(&old_server).unwrap(),
         );
     });
-    hosting.spaces.lock().await.insert(
+    hosting.spaces.write().await.insert(
         space,
         Arc::new(SpaceRuntime::from_server_for_test(Arc::clone(&old_server))),
     );
@@ -1817,7 +1891,7 @@ async fn lost_lease_unload_preserves_the_new_owners_lease_and_fencing_token() {
         .await
         .unwrap();
 
-    assert!(!hosting.spaces.lock().await.contains_key(&space));
+    assert!(!hosting.spaces.read().await.contains_key(&space));
     assert_eq!(
         neha_record_sql::postgres::cluster::lease_for_test(&pool, space)
             .await
@@ -1956,7 +2030,7 @@ async fn start_with_plan_threads_resolved_plan_through_space_open_and_offline_ch
     let runtime = running
         .hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&space.id)
         .cloned()
@@ -2149,7 +2223,7 @@ async fn a_fenced_pod_unloads_its_space_and_rejoins_under_a_new_pod_id() {
     hosting.cluster_round(false, &mut rejoin).await.unwrap();
 
     assert!(runtime.is_closed(), "the fenced Pod closes its Space");
-    assert!(hosting.spaces.lock().await.is_empty());
+    assert!(hosting.spaces.read().await.is_empty());
     assert!(node.is_fenced(), "the old identity stays fenced forever");
     let next = hosting
         .placement
@@ -2259,7 +2333,7 @@ async fn a_slow_open_from_a_fenced_identity_is_never_published_after_rejoin() {
         Some(StatusCode::SERVICE_UNAVAILABLE),
         "a runtime owned by the fenced identity must not be published"
     );
-    assert!(hosting.spaces.lock().await.is_empty());
+    assert!(hosting.spaces.read().await.is_empty());
     assert!(hosting.opening.lock().await.is_empty());
     drop(hosting);
     drop(node);
@@ -2331,7 +2405,7 @@ async fn a_slow_open_stops_after_its_captured_identity_is_fenced_and_rejoined() 
         open_steps_for_test(space.id).is_empty(),
         "the captured fence stops the open before recovery or the Run pump wake"
     );
-    assert!(hosting.spaces.lock().await.is_empty());
+    assert!(hosting.spaces.read().await.is_empty());
     drop(hosting);
     drop(node);
     neha_record_sql::postgres::drop_test_schema(&url, &schema)
@@ -2434,7 +2508,7 @@ async fn a_fenced_pod_unloads_many_spaces_with_slow_sockets_concurrently_and_rej
         let runtime = Arc::new(SpaceRuntime::from_server_for_test(server));
         hosting
             .spaces
-            .lock()
+            .write()
             .await
             .insert(space, Arc::clone(&runtime));
         spaces.push((space, runtime));
@@ -2459,7 +2533,7 @@ async fn a_fenced_pod_unloads_many_spaces_with_slow_sockets_concurrently_and_rej
         elapsed < crate::runtime::lifecycle::FENCED_UNLOAD_TIMEOUT,
         "the fenced unload finishes within its budget: {elapsed:?}"
     );
-    assert!(hosting.spaces.lock().await.is_empty());
+    assert!(hosting.spaces.read().await.is_empty());
     for (space, runtime) in &spaces {
         assert!(runtime.is_closed(), "Space {space} is closed");
     }
@@ -2686,7 +2760,9 @@ async fn a_fenced_unload_budget_starts_before_waiting_for_the_spaces_lock() {
             SpacePlacement::cluster_with_node_for_test(Role::All, Arc::clone(&node));
     });
     node.expire_watchdog_for_test();
-    let guard = hosting.spaces.lock().await;
+    // Hold the exclusive side so the fenced unload's serving-map read waits,
+    // exactly like the old mutex did.
+    let guard = hosting.spaces.write().await;
     tokio::time::pause();
     let hosting_task = Arc::clone(&hosting);
     let task = tokio::spawn(async move {

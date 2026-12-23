@@ -382,6 +382,19 @@ pub trait BotComputerPort: Send + Sync {
     ) -> BoxFuture<'a, Result<SshCreatePlan, crate::error::BotError>>;
     /// Decodes one stored JPEG into a Picture the Model can read.
     fn picture_from_jpeg(&self, bytes: Vec<u8>) -> Option<Picture>;
+
+    /// Decodes one stored JPEG into a Picture without blocking the caller's
+    /// async worker when the implementation can move the decode off it.
+    ///
+    /// The default runs the synchronous decode in place; a host that owns a
+    /// blocking pool overrides it. Validation and the returned picture are
+    /// identical either way.
+    fn picture_from_jpeg_off_thread<'a>(
+        &'a self,
+        bytes: Vec<u8>,
+    ) -> BoxFuture<'a, Option<Picture>> {
+        Box::pin(async move { self.picture_from_jpeg(bytes) })
+    }
 }
 
 /// The delivery, metrics, event, and membership services a Bot calls on its
@@ -529,6 +542,12 @@ pub struct PrivateModelCall<'a> {
     pub budget: Option<&'a (dyn Fn() -> Result<(), String> + Send + Sync + 'a)>,
     /// The in-flight abort checked while a Provider attempt streams.
     pub abort: Option<&'a (dyn Fn() -> Result<(), String> + Send + Sync + 'a)>,
+    /// The cancellation channel behind `abort`, when the call has one.
+    ///
+    /// The Model client wakes an in-flight attempt as soon as this channel
+    /// changes instead of waiting for its guard poll; `abort` stays
+    /// authoritative for the outcome.
+    pub abort_watch: Option<tokio::sync::watch::Receiver<bool>>,
     /// The usage meter that gates and bills the call.
     pub meter: Option<Arc<dyn UsageMeter>>,
 }

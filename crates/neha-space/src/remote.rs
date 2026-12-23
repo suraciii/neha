@@ -934,15 +934,23 @@ impl RemoteRuntime {
     /// behind. A picture this build cannot use is ignored, because the action
     /// itself still succeeded and its result must not be lost over a broken
     /// image.
-    fn keep_picture(
+    async fn keep_picture(
         &self,
         may_carry_picture: bool,
         status: ActionStatus,
         picture: Option<PictureBytes>,
     ) {
-        let picture = picture
-            .filter(|_| may_carry_picture && status == ActionStatus::Succeeded)
-            .and_then(PictureBytes::into_picture);
+        // Validating the JPEG decodes the whole picture, which is CPU-bound;
+        // keep it off the Tokio worker while the action's result is recorded.
+        let picture = match picture {
+            Some(picture) if may_carry_picture && status == ActionStatus::Succeeded => {
+                tokio::task::spawn_blocking(move || picture.into_picture())
+                    .await
+                    .ok()
+                    .flatten()
+            }
+            _ => None,
+        };
         if let Ok(mut slot) = self.picture.lock() {
             *slot = picture;
         }
@@ -1127,8 +1135,9 @@ impl RemoteRuntime {
                     None,
                 ),
             };
-            self.keep_picture(may_carry_picture, result.status, picture);
             zeroize_action_secret(&mut action);
+            self.keep_picture(may_carry_picture, result.status, picture)
+                .await;
             result
         }
     }

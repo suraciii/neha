@@ -1475,42 +1475,93 @@ async fn refresh_thread_status(
     thread: Id,
 ) -> Result<(), StoreError> {
     // SubagentDelivery has no subagent identity and stays visible.
-    let mut select = exec.sql();
-    select
-        .push("SELECT status FROM runs")
-        .indexed_by("runs_chat_thread_seq")
-        .push(" WHERE ")
+    // One bounded UPDATE answers the same question as the old full-history
+    // read: any waiting Run wins, otherwise any queued/running Run, otherwise
+    // the newest Run's failed state, otherwise idle. Each probe is an EXISTS or
+    // a LIMIT 1 lookup over the partial `runs_chat_thread_seq` index instead of
+    // materializing every Run of the Thread inside the write transaction.
+    let mut update = exec.sql();
+    push_thread_status_update(&mut update, chat, thread);
+    exec.execute(update).await?;
+    Ok(())
+}
+
+fn push_thread_status_update(update: &mut Sql<'_>, chat: Id, thread: Id) {
+    update
+        .push(
+            "UPDATE threads SET last_run_status = (SELECT CASE \
+            WHEN EXISTS (SELECT 1 FROM runs WHERE ",
+        )
         .where_space()
         .push("chat_id = ")
         .bind(chat)
         .push(" AND thread_id = ")
         .bind(thread)
-        .push(" AND subagent IS NULL ORDER BY seq DESC");
-    let rows = exec.fetch_all(select).await?;
-    let statuses = rows
-        .iter()
-        .map(|row| row.get_str("status"))
-        .collect::<Result<Vec<_>, _>>()?;
-    let status = if statuses.iter().any(|status| status == "waiting") {
-        "waiting"
-    } else if statuses
-        .iter()
-        .any(|status| matches!(status.as_str(), "queued" | "running"))
-    {
-        "working"
-    } else if statuses.first().is_some_and(|status| status == "failed") {
-        "failed"
-    } else {
-        "idle"
-    };
-    let mut update = exec.sql();
-    update
-        .push("UPDATE threads SET last_run_status = ")
-        .bind(status)
-        .push(" WHERE ")
+        .push(
+            " AND subagent IS NULL AND status = 'waiting') THEN 'waiting' \
+            WHEN EXISTS (SELECT 1 FROM runs WHERE ",
+        )
+        .where_space()
+        .push("chat_id = ")
+        .bind(chat)
+        .push(" AND thread_id = ")
+        .bind(thread)
+        .push(
+            " AND subagent IS NULL AND status IN ('queued', 'running')) THEN 'working' \
+            WHEN (SELECT status FROM runs WHERE ",
+        )
+        .where_space()
+        .push("chat_id = ")
+        .bind(chat)
+        .push(" AND thread_id = ")
+        .bind(thread)
+        .push(
+            " AND subagent IS NULL ORDER BY seq DESC LIMIT 1) = 'failed' THEN 'failed' \
+            ELSE 'idle' END) WHERE ",
+        )
         .where_space()
         .push("thread_id = ")
         .bind(thread);
-    exec.execute(update).await?;
-    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::push_thread_status_update;
+    use crate::db::{Dialect, Sql};
+    use neha::id::Id;
+    use sqlx::{Connection as _, Row as _, SqliteConnection};
+
+    #[tokio::test]
+    async fn thread_status_update_uses_the_partial_runs_index() {
+        let mut connection = SqliteConnection::connect_with(
+            &sqlx::sqlite::SqliteConnectOptions::new().in_memory(true),
+        )
+        .await
+        .unwrap();
+        crate::schema::migrate(&mut connection).await.unwrap();
+        let chat = Id::new();
+        let thread = Id::new();
+        let mut query = Sql::new(Dialect::Sqlite);
+        push_thread_status_update(&mut query, chat, thread);
+        let sql = format!("EXPLAIN QUERY PLAN {}", query.as_str());
+        let mut explain = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
+        for _ in 0..3 {
+            explain = explain.bind(chat.to_string()).bind(thread.to_string());
+        }
+        explain = explain.bind(thread.to_string());
+        let plan = explain
+            .fetch_all(&mut connection)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get::<String, _>("detail"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(
+            plan.matches("runs_chat_thread_seq").count(),
+            3,
+            "each waiting/working/latest probe must use the partial Run index: {plan}"
+        );
+        assert!(!plan.contains("SCAN runs"), "{plan}");
+    }
 }

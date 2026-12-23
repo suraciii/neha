@@ -3,8 +3,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(any(target_os = "linux", target_os = "macos"))))]
 use sysinfo::Pid;
+#[cfg(any(windows, not(any(target_os = "linux", target_os = "macos"))))]
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 use tempfile::TempDir;
 use tokio::sync::Mutex;
@@ -17,6 +18,8 @@ const SELF: &str = "refused: target belongs to Neha or its ownership cannot be v
 
 #[cfg(any(windows, test))]
 mod process_tree;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod unix_process;
 
 #[derive(Deserialize, Serialize, Clone)]
 struct Window {
@@ -937,6 +940,7 @@ fn permissions(report: &Value) -> Vec<PlatformPermission> {
         .collect()
 }
 pub(super) struct Processes {
+    #[cfg(any(windows, not(any(target_os = "linux", target_os = "macos"))))]
     system: System,
     #[cfg(windows)]
     snapshot_start: u64,
@@ -945,13 +949,18 @@ pub(super) struct Processes {
 pub(super) fn processes() -> Processes {
     #[cfg(windows)]
     let snapshot_start = process_tree::snapshot_start();
-    let mut system = System::new();
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::nothing().without_tasks(),
-    );
+    #[cfg(any(windows, not(any(target_os = "linux", target_os = "macos"))))]
+    let system = {
+        let mut system = System::new();
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing().without_tasks(),
+        );
+        system
+    };
     Processes {
+        #[cfg(any(windows, not(any(target_os = "linux", target_os = "macos"))))]
         system,
         #[cfg(windows)]
         snapshot_start,
@@ -979,13 +988,20 @@ pub(super) fn pid_is_targetable_in(pid: u32, processes: &Processes) -> bool {
 }
 
 fn pid_is_targetable(pid: u32, processes: &Processes) -> bool {
-    let desktop = std::env::var("NEHA_DESKTOP_PID")
-        .ok()
-        .and_then(|s| s.parse::<u32>().ok());
+    let _ = processes;
+    let desktop = desktop_pid();
     #[cfg(windows)]
     return process_tree::targetable(pid, desktop, processes);
-    #[cfg(not(windows))]
-    unix_pid_is_targetable(pid, desktop, &processes.system)
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    return unix_process::targetable(pid, desktop, unix_process::lookup);
+    #[cfg(all(not(windows), not(any(target_os = "linux", target_os = "macos"))))]
+    return unix_pid_is_targetable(pid, desktop, &processes.system);
+}
+
+fn desktop_pid() -> Option<u32> {
+    std::env::var("NEHA_DESKTOP_PID")
+        .ok()
+        .and_then(|s| s.parse::<u32>().ok())
 }
 
 fn protected_name(name: &str) -> bool {
@@ -998,7 +1014,7 @@ fn protected_name(name: &str) -> bool {
         || name.starts_with("dsh computer use")
 }
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(any(target_os = "linux", target_os = "macos"))))]
 fn unix_pid_is_targetable(mut pid: u32, desktop: Option<u32>, system: &System) -> bool {
     let mut seen = HashSet::new();
     while seen.insert(pid) {
@@ -1156,6 +1172,62 @@ mod protected_input {
         drop(child.stdin.take());
         child.wait().unwrap();
         assert!(result.is_err());
+    }
+
+    /// The snapshot walk this module used before the direct parent-chain check.
+    ///
+    /// Kept only as the reference the direct Linux lookup must agree with.
+    #[cfg(target_os = "linux")]
+    fn snapshot_targetable(mut pid: u32, desktop: Option<u32>, system: &sysinfo::System) -> bool {
+        let mut seen = std::collections::HashSet::new();
+        while seen.insert(pid) {
+            if pid == 0 || pid == std::process::id() || Some(pid) == desktop {
+                return false;
+            }
+            let Some(process) = system.process(sysinfo::Pid::from_u32(pid)) else {
+                return false;
+            };
+            let name = process.name().to_string_lossy().to_ascii_lowercase();
+            if super::protected_name(&name) {
+                return false;
+            }
+            match process.parent().map(sysinfo::Pid::as_u32) {
+                _ if pid == 1 => return true,
+                Some(parent) if parent != 0 => pid = parent,
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn direct_proc_ancestry_agrees_with_the_process_table() {
+        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("a child process");
+        let mut system = System::new();
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing().without_tasks(),
+        );
+        let desktop = super::desktop_pid();
+        let processes = super::processes();
+        for pid in [0, 1, std::process::id(), child.id()] {
+            let direct = verify_input_pid(pid).is_ok();
+            assert_eq!(
+                direct,
+                snapshot_targetable(pid, desktop, &system),
+                "the /proc parent-chain check agrees with the process-table snapshot for pid {pid}"
+            );
+            assert_eq!(direct, super::pid_is_targetable_in(pid, &processes));
+        }
+        child.kill().expect("the child is killed");
+        child.wait().expect("the child is reaped");
     }
 }
 

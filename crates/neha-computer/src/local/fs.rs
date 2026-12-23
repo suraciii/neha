@@ -488,7 +488,7 @@ impl LocalRuntime {
         format!("the path escapes the workspace: {input}")
     }
 
-    pub(super) fn read_file(&self, path: &str) -> ActionResult {
+    pub(super) async fn read_file(&self, path: &str) -> ActionResult {
         let path = match self.resolve_read(path) {
             Ok(path) => path,
             Err(error) => return ActionResult::failed(error),
@@ -518,7 +518,18 @@ impl LocalRuntime {
             }
         };
         let shown = self.relative(&path);
-        match render_file(&bytes, tail.as_deref(), length, &shown) {
+        // Image decoding and JPEG re-encoding are CPU-bound; render off the
+        // Tokio worker so a large image cannot stall other work on the runtime.
+        let rendered = tokio::task::spawn_blocking({
+            let shown = shown.clone();
+            move || render_file(&bytes, tail.as_deref(), length, &shown)
+        })
+        .await;
+        let rendered = match rendered {
+            Ok(rendered) => rendered,
+            Err(error) => return ActionResult::failed(format!("cannot render {shown}: {error}")),
+        };
+        match rendered {
             Ok(FileContent::Picture { picture, text }) => {
                 self.keep_picture(picture);
                 ActionResult::succeeded(ToolOutput::full(text))

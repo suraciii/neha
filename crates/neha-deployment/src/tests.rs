@@ -1866,7 +1866,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             ._running
             .hosting
             .spaces
-            .lock()
+            .read()
             .await
             .get(&space_key)
             .cloned()
@@ -2664,7 +2664,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
         ._running
         .hosting
         .spaces
-        .lock()
+        .write()
         .await
         .remove(&space_key);
     drop(
@@ -2683,7 +2683,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             ._running
             .hosting
             .spaces
-            .lock()
+            .read()
             .await
             .get(&space_key)
             .cloned()
@@ -2771,7 +2771,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             ._running
             .hosting
             .spaces
-            .lock()
+            .read()
             .await
             .get(&space_key)
             .cloned()
@@ -2809,7 +2809,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
         ._running
         .hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&space_key)
         .cloned()
@@ -2975,7 +2975,7 @@ async fn a_stop_refuses_a_late_space_creation() {
             .await
             .is_err()
     );
-    assert!(hosting.spaces.lock().await.is_empty());
+    assert!(hosting.spaces.read().await.is_empty());
     assert!(hosting.opening.lock().await.is_empty());
 }
 
@@ -3008,7 +3008,7 @@ async fn a_draining_space_closes_with_1012_without_sending_unavailable_to_a_comm
         ._running
         .hosting
         .spaces
-        .lock()
+        .read()
         .await
         .get(&space.id)
         .cloned()

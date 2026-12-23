@@ -22,6 +22,41 @@ use super::{
 const HANDOFF_SETTINGS_QUERY: &str = "to=settings";
 /// The Space page a settings handoff lands on.
 const SETTINGS_PATH: &str = "/settings/general";
+/// How long the request path reuses one pending-cleanup check per Space.
+const MEMBER_CLEANUP_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+/// The largest number of Spaces the pending-cleanup throttle remembers.
+const MEMBER_CLEANUP_CHECK_LIMIT: usize = 4096;
+
+/// Bounded per-Space throttle for the request-time pending Member cleanup read.
+///
+/// The first request after startup (or after a Space leaves service) always
+/// checks the Record; later requests within the interval skip the query while
+/// a background cleanup task or the maintenance retry owns the work.
+#[derive(Default)]
+pub(crate) struct MemberCleanupChecks {
+    entries: std::collections::HashMap<Id, std::time::Instant>,
+}
+
+impl MemberCleanupChecks {
+    fn due(&mut self, space_id: Id, now: std::time::Instant) -> bool {
+        if self.entries.get(&space_id).is_some_and(|last| {
+            now.saturating_duration_since(*last) < MEMBER_CLEANUP_CHECK_INTERVAL
+        }) {
+            return false;
+        }
+        if self.entries.len() >= MEMBER_CLEANUP_CHECK_LIMIT {
+            self.entries.retain(|_, last| {
+                now.saturating_duration_since(*last) < MEMBER_CLEANUP_CHECK_INTERVAL
+            });
+        }
+        self.entries.insert(space_id, now);
+        true
+    }
+
+    fn forget(&mut self, space_id: Id) {
+        self.entries.remove(&space_id);
+    }
+}
 
 /// The invitation facts one acceptance carries into the Space entry path.
 ///
@@ -254,7 +289,7 @@ impl Hosting {
                 });
         }
         let runtime = self
-            .open_runtime(&space.address)
+            .open_runtime_for(&space)
             .await
             .map_err(|_| HostingError::Unavailable("the Space is unavailable".to_owned()))?;
         let Some(local) = runtime
@@ -370,7 +405,7 @@ impl Hosting {
         // the only Owner.
         let leave = if space.status == "active" && !self.placement.is_cluster() {
             let runtime = self
-                .open_runtime(&space.address)
+                .open_runtime_for(&space)
                 .await
                 .map_err(|_| HostingError::DirectoryUnavailable)?;
             let server = Arc::clone(&runtime.server);
@@ -537,7 +572,7 @@ impl Hosting {
         if leave.space.status == "disabled" {
             return Err(departure_cleanup_pending(self_leave));
         }
-        let runtime = match self.open_runtime(&leave.space.address).await {
+        let runtime = match self.open_runtime_for(&leave.space).await {
             Ok(runtime) => runtime,
             Err(error) => {
                 let event = if self_leave {
@@ -706,7 +741,7 @@ impl Hosting {
                 }
                 continue;
             }
-            let runtime = match self.open_runtime(&space.address).await {
+            let runtime = match self.open_runtime_for(&space).await {
                 Ok(runtime) => runtime,
                 Err(error) => {
                     tracing::warn!(
@@ -996,7 +1031,7 @@ impl Hosting {
         // Refresh cached role for this Space only when its runtime is open
         // locally or we are on Cluster where cold provisioning already wrote
         // the Owner to the Record.
-        let local_runtime = self.spaces.lock().await.get(&space.id).cloned();
+        let local_runtime = self.spaces.read().await.get(&space.id).cloned();
         if let Some(runtime) = local_runtime {
             self.sync_directory(&space, &runtime.server).await?;
         } else if self.placement.is_cluster() {
@@ -1010,7 +1045,7 @@ impl Hosting {
         let display_name = local_name.unwrap_or(account.display_name.as_str());
         let landing = invitation_landing(invitation);
         if self.placement.is_cluster() {
-            let local_runtime = self.spaces.lock().await.get(&space.id).cloned();
+            let local_runtime = self.spaces.read().await.get(&space.id).cloned();
             if role != "owner" {
                 if let Some(runtime) = local_runtime {
                     self.ensure_cluster_identity(space.id, account.id, display_name)
@@ -1069,7 +1104,7 @@ impl Hosting {
                 }
             }
         } else {
-            let runtime = self.space(&space.address).await.map_err(|status| {
+            let runtime = self.space_for(&space).await.map_err(|status| {
                 if status == StatusCode::NOT_FOUND {
                     HostingError::NotFound("no such Space")
                 } else {
@@ -1195,7 +1230,7 @@ impl Hosting {
             .ok_or(HostingError::NotFound("no such Member"))?;
         let runtime = self
             .spaces
-            .lock()
+            .read()
             .await
             .get(&space_id)
             .cloned()
@@ -1241,6 +1276,25 @@ impl Hosting {
             }
             hosting.member_cleanup_tasks.lock().await.remove(&space_id);
         });
+    }
+
+    /// Returns whether this request should run the pending Member cleanup
+    /// check. The first request after startup or after the Space leaves
+    /// service always checks; later requests within the interval skip it.
+    pub(super) fn member_cleanup_check_due(&self, space_id: Id) -> bool {
+        self.member_cleanup_checks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .due(space_id, std::time::Instant::now())
+    }
+
+    /// Forgets one Space's throttle entry when its runtime leaves service, so
+    /// the next open checks for a cleanup that committed while it was closed.
+    pub(super) fn forget_member_cleanup_check(&self, space_id: Id) {
+        self.member_cleanup_checks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .forget(space_id);
     }
 }
 

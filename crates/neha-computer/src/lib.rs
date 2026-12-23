@@ -77,7 +77,10 @@ pub use output::{
     FileContent, HEAD_BYTES, MAX_READ_BYTES, ShellExit, ShellOutcome, ShellStream, TAIL_BYTES,
     read_shell_stream, render_file, render_shell, shell_result, truncate,
 };
-pub use picture::{MAX_EDGE, MAX_PICTURE_BYTES, Picture, PictureError, encode_picture, fit};
+pub use picture::{
+    MAX_EDGE, MAX_PICTURE_BYTES, Picture, PictureError, encode_picture, encode_picture_owned, fit,
+    is_rgb_black, is_rgb_blank,
+};
 pub use screen::{DesktopSettings, DesktopStream, Desktops, ScreenAddress, ScreenError};
 pub use screen_driver::{DriverError, HeldInput, Pointer, ScreenDriver};
 

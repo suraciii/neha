@@ -1,16 +1,17 @@
 //! Per-connection realtime event fanout.
 //!
-//! The record remains the authority for recovery. Live delivery only queues an
-//! `Arc<Event>` for connections whose account may be interested; the subscription
-//! consumer still applies the authoritative visibility rules (the one kind
-//! table in [`neha_record::audience`]) before anything reaches the socket.
+//! The record remains the authority for recovery. Live delivery only queues a
+//! shared [`BroadcastEvent`] for connections whose account may be interested;
+//! the subscription consumer still applies the authoritative visibility rules
+//! (the one kind table in [`neha_record::audience`]) before anything reaches
+//! the socket.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use neha::id::Id;
-use neha::record::Event;
+use neha::record::{Event, EventKind};
 use neha::seq::Seq;
 use tokio::sync::{Notify, broadcast, mpsc, mpsc::error::TrySendError};
 
@@ -70,9 +71,169 @@ pub(crate) struct SubscriptionQueue {
 /// publish gaps.
 #[derive(Debug)]
 pub(crate) struct LiveEvent {
-    pub(crate) event: Arc<Event>,
+    pub(crate) event: Arc<BroadcastEvent>,
     pub(crate) routing: Option<Arc<crate::commit::CommitRoutingMeta>>,
     pub(crate) contiguous_from: Seq,
+}
+
+/// One published event shared by every live connection that receives it.
+///
+/// The serialized frame is cached lazily and may be reused only by a viewer
+/// whose [`neha_record::audience::ProjectedEvent`] is `Unmodified`: the bytes
+/// then carry no viewer-specific redaction. A viewer-specific projection is
+/// serialized separately and never reads or writes this cache.
+#[derive(Debug)]
+pub(crate) struct BroadcastEvent {
+    pub(crate) event: Event,
+    pub(crate) encoded: OnceLock<Arc<str>>,
+}
+
+impl std::ops::Deref for BroadcastEvent {
+    type Target = Event;
+
+    fn deref(&self) -> &Event {
+        &self.event
+    }
+}
+
+/// The latest Page ACL facts resolved for live fanout, updated when a Page
+/// event is published and filled by the SQL fallback on a miss.
+///
+/// The subscriber never runs one SQL read per connection for a queued Page
+/// content event: a published Page event stores its resulting ACL (or its
+/// absence) once for every subscriber, and a cascade whose pages changed but
+/// are not all named by the event invalidates the affected entries so the
+/// first later subscriber re-reads SQL once. An entry is never shared between
+/// viewers as an event frame; it is only the Page routing fact every viewer's
+/// own projection consults.
+#[derive(Default)]
+pub(crate) struct PageRoutingCache {
+    state: std::sync::RwLock<PageRoutingState>,
+}
+
+#[derive(Default)]
+struct PageRoutingState {
+    generation: u64,
+    routes: HashMap<Id, Option<neha_record::commit::PageRoutingMeta>>,
+}
+
+/// The largest number of Page ACL facts the live routing cache remembers.
+const PAGE_ROUTE_CACHE_LIMIT: usize = 4096;
+
+impl PageRoutingState {
+    fn store(&mut self, page: Id, route: Option<neha_record::commit::PageRoutingMeta>) {
+        if self.routes.len() >= PAGE_ROUTE_CACHE_LIMIT && !self.routes.contains_key(&page) {
+            // Drop known-deleted entries first; a full cache clears entirely,
+            // which can only cost the next subscriber one SQL fallback.
+            self.routes.retain(|_, route| route.is_some());
+            if self.routes.len() >= PAGE_ROUTE_CACHE_LIMIT {
+                self.routes.clear();
+            }
+        }
+        self.routes.insert(page, route);
+    }
+}
+
+impl PageRoutingCache {
+    /// Applies one published commit's Page routing facts before any subscriber
+    /// can dequeue it.
+    pub(crate) fn observe(
+        &self,
+        events: &[Event],
+        routing: Option<&crate::commit::CommitRoutingMeta>,
+    ) {
+        let mut state = self
+            .state
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.generation = state.generation.wrapping_add(1);
+        // A cascade rewrites Page ACLs for Pages the event does not name; the
+        // old ACL in routing meta is not the new one, so invalidate those
+        // entries and let the next subscriber read SQL once.
+        let cascade = events
+            .iter()
+            .any(|event| matches!(event.kind, EventKind::BotDeleted | EventKind::UserRemoved));
+        let deleted = |page: Id| {
+            events
+                .iter()
+                .any(|event| event.kind == EventKind::PageDeleted && page_of(event) == Some(page))
+        };
+        match routing {
+            Some(meta) => {
+                for page in meta.pages.keys().copied() {
+                    if cascade {
+                        state.routes.remove(&page);
+                    } else if deleted(page) {
+                        state.store(page, None);
+                    } else {
+                        state.store(page, meta.pages.get(&page).cloned());
+                    }
+                }
+            }
+            None => {
+                // No routing facts: drop any stale entry the event names so
+                // the consumer re-reads the authoritative Page ACL.
+                for event in events {
+                    if let Some(page) = page_of(event) {
+                        state.routes.remove(&page);
+                    }
+                }
+            }
+        }
+        // A Page event whose routing fact was unavailable still invalidates
+        // any previously cached ACL for that Page.
+        for event in events {
+            if let Some(page) = page_of(event)
+                && routing.is_none_or(|meta| !meta.pages.contains_key(&page))
+            {
+                if deleted(page) {
+                    state.store(page, None);
+                } else if !cascade {
+                    state.routes.remove(&page);
+                }
+            }
+        }
+    }
+
+    /// Returns the cached Page routing fact and the generation it was read at.
+    ///
+    /// `Some(Some(route))` is a known ACL, `Some(None)` is a known deleted
+    /// Page, and `None` is a miss the caller resolves once against SQL.
+    pub(crate) fn get(
+        &self,
+        page: Id,
+    ) -> (u64, Option<Option<neha_record::commit::PageRoutingMeta>>) {
+        let state = self
+            .state
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (state.generation, state.routes.get(&page).cloned())
+    }
+
+    /// Records a SQL fallback result unless a newer publish superseded it.
+    pub(crate) fn insert_if_generation(
+        &self,
+        generation: u64,
+        page: Id,
+        route: Option<neha_record::commit::PageRoutingMeta>,
+    ) {
+        let mut state = self
+            .state
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.generation == generation {
+            state.store(page, route);
+        }
+    }
+}
+
+/// The Page identifier an event names in its data, when it names one.
+fn page_of(event: &Event) -> Option<Id> {
+    event
+        .data
+        .get("page")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|page| page.parse::<Id>().ok())
 }
 
 impl SubscriptionQueue {
@@ -200,6 +361,7 @@ impl Registry {
 #[derive(Default)]
 pub struct FanoutRouter {
     registry: Mutex<Registry>,
+    page_routing: PageRoutingCache,
 }
 
 impl FanoutRouter {
@@ -212,7 +374,13 @@ impl FanoutRouter {
                 contiguous_end: Some(last_seq),
                 ..Registry::default()
             }),
+            page_routing: PageRoutingCache::default(),
         }
+    }
+
+    /// Returns the shared Page routing cache live dequeue consults.
+    pub(crate) fn page_routing(&self) -> &PageRoutingCache {
+        &self.page_routing
     }
 
     /// Registers a connection after its Hello, before its first Subscribe.
@@ -366,7 +534,7 @@ impl FanoutRouter {
                 }
             }
         }
-        let mut shared_event: Option<Arc<Event>> = None;
+        let mut shared_event: Option<Arc<BroadcastEvent>> = None;
         let mut closed = Vec::new();
         let mut deliver = |id: ConnectionId, connection: &Connection| {
             if !connection.active.load(Ordering::Acquire) {
@@ -383,7 +551,12 @@ impl FanoutRouter {
                 connection.notify.notify_one();
                 return;
             }
-            let shared = Arc::clone(shared_event.get_or_insert_with(|| Arc::new(event.clone())));
+            let shared = Arc::clone(shared_event.get_or_insert_with(|| {
+                Arc::new(BroadcastEvent {
+                    event: event.clone(),
+                    encoded: OnceLock::new(),
+                })
+            }));
             let item = LiveEvent {
                 event: shared,
                 routing: routing.cloned(),
@@ -447,6 +620,12 @@ pub(crate) fn publish_with_routing(
     events: &[Event],
     routing: Option<&Arc<crate::commit::CommitRoutingMeta>>,
 ) {
+    // Apply the commit's Page routing before any subscriber can dequeue one of
+    // these events, so each viewer's own projection consults one shared fact
+    // instead of every connection reading the Page ACL from SQL.
+    router
+        .page_routing()
+        .observe(events, routing.map(Arc::as_ref));
     for event in events {
         let _ = internal.send(event.clone());
         router.enqueue_with_routing(state, event, routing);
@@ -988,6 +1167,71 @@ mod tests {
         assert!(
             queue_b.take_gap(),
             "a fresh Space seeded at Seq::ZERO must flag a missing seq 1 even for non-candidates"
+        );
+    }
+
+    #[test]
+    fn page_routing_cache_tracks_published_page_events_and_invalidates_cascades() {
+        let router = FanoutRouter::default();
+        let cache = router.page_routing();
+        let page = Id::new();
+        let owner = Id::new();
+        let member = Id::new();
+        let meta = |access: neha::record::PageAccess| crate::commit::CommitRoutingMeta {
+            pages: HashMap::from([(
+                page,
+                neha_record::commit::PageRoutingMeta {
+                    owner,
+                    access,
+                    source_chat: Id::new(),
+                    read_only: false,
+                },
+            )]),
+            ..Default::default()
+        };
+        let mut saved = event(1, EventKind::PageSaved, owner);
+        saved.data = serde_json::json!({"page": page});
+        let people = meta(neha::record::PageAccess::People {
+            users: vec![member],
+        });
+        cache.observe(std::slice::from_ref(&saved), Some(&people));
+        assert_eq!(
+            cache.get(page).1,
+            Some(Some(people.pages[&page].clone())),
+            "a published Page event stores its resulting ACL once"
+        );
+
+        let mut changed = saved.clone();
+        changed.seq = neha::seq::Seq::from_i64(2).unwrap();
+        changed.kind = EventKind::PageAccessChanged;
+        let owner_only = meta(neha::record::PageAccess::OwnerOnly);
+        cache.observe(std::slice::from_ref(&changed), Some(&owner_only));
+        assert_eq!(
+            cache.get(page).1,
+            Some(Some(owner_only.pages[&page].clone())),
+            "a revocation replaces the shared ACL before any subscriber dequeues"
+        );
+
+        let mut deleted = saved.clone();
+        deleted.seq = neha::seq::Seq::from_i64(3).unwrap();
+        deleted.kind = EventKind::PageDeleted;
+        cache.observe(std::slice::from_ref(&deleted), Some(&owner_only));
+        assert_eq!(
+            cache.get(page).1,
+            Some(None),
+            "a deleted Page is cached as absent"
+        );
+
+        cache.observe(std::slice::from_ref(&saved), Some(&people));
+        assert!(cache.get(page).1.is_some());
+        let mut cascade = saved.clone();
+        cascade.kind = EventKind::BotDeleted;
+        cascade.data = serde_json::json!({"bot": Id::new()});
+        cache.observe(std::slice::from_ref(&cascade), Some(&people));
+        assert_eq!(
+            cache.get(page).1,
+            None,
+            "a cascade invalidates the Page so the next subscriber re-reads SQL once"
         );
     }
 }

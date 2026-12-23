@@ -2327,6 +2327,9 @@ async fn postgres_startup_opens_after_expand_and_refuses_without_the_additive_ob
         crate::postgres::schema::expand_space_in_tx(&mut connection)
             .await
             .unwrap();
+        crate::postgres::schema::ensure_concurrent_space_indexes(&mut connection)
+            .await
+            .unwrap();
         drop(connection);
     }
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(

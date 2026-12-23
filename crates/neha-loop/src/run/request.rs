@@ -11,7 +11,7 @@ use crate::model::{
 
 use super::calls::{model_calls, step_calls};
 use super::projection::{
-    Anchor, chars_of, context_threshold, estimate_tokens, fingerprinted, may_compact,
+    Anchor, Fingerprint, chars_of, context_threshold, fingerprinted, may_compact,
     project_for_request, prompt_tokens, retain_tokens, wire_max_output, with_system,
 };
 use super::resume::PreparedStep;
@@ -138,6 +138,10 @@ where
     // original text; only the copy sent to the Model is trimmed.
     let mut projection =
         project_for_request(messages, tools, anchor.as_ref(), context_window, max_output);
+    // Whether the projection `project_for_request` built still derives from
+    // the anchored prefix. A compaction drops the anchor, so a retry that
+    // rebuilds the sent Messages counts them from zero like the loop did.
+    let mut rebuild_with_anchor = true;
     if !*compacted
         && context_threshold(context_window, max_output)
             .is_some_and(|threshold| projection.estimate >= threshold)
@@ -154,6 +158,7 @@ where
         *compacted = true;
         *messages = with_system(messages, compaction);
         projection = project_for_request(messages, tools, None, context_window, max_output);
+        rebuild_with_anchor = false;
     }
     // A one-shot sentence a resumed Run owes this request rides the projection
     // only: it is not a Message of the history, and the next request does not
@@ -198,9 +203,17 @@ where
         // native ceiling instead of truncating at a guessed fallback.
         let wire_output = max_output_stated
             .then(|| wire_max_output(context_window, max_output, projection.estimate));
+        // The request owns the projection's Messages. Fingerprint the prefix
+        // the Provider will count before handing them over, so the anchor
+        // still names exactly what was sent without cloning the history.
+        let sent_prefix: Vec<Fingerprint> = projection.messages.iter().map(fingerprinted).collect();
+        let sent_chars = sent_prefix
+            .iter()
+            .fold(0u64, |chars, entry| chars.saturating_add(entry.chars));
+        let sent_messages = std::mem::take(&mut projection.messages);
         match model
             .complete(ModelRequest {
-                messages: projection.messages.clone(),
+                messages: sent_messages,
                 tools: tools.to_vec(),
                 max_output: wire_output,
                 thinking,
@@ -211,7 +224,7 @@ where
             })
             .await
         {
-            Ok(reply) => break reply,
+            Ok(reply) => break (reply, sent_prefix),
             Err(failure) => {
                 // A drain that landed during the failed attempt (or stopped
                 // its retry) leaves the Run Running for its new owner: the
@@ -255,8 +268,9 @@ where
                     if let Some(hint) = failure_hint.as_deref() {
                         candidate.messages = with_user_hint(candidate.messages, hint);
                     }
-                    if chars_of(&candidate.messages) < chars_of(&projection.messages) {
+                    if chars_of(&candidate.messages) < sent_chars {
                         truncation_base = None;
+                        rebuild_with_anchor = false;
                         projection = candidate;
                         continue;
                     }
@@ -276,23 +290,44 @@ where
                     *truncation_retries += 1;
                     *usage += failure.usage;
                     let base = truncation_base
-                        .get_or_insert_with(|| projection.messages.clone())
+                        .get_or_insert_with(|| {
+                            let anchor = if rebuild_with_anchor {
+                                anchor.as_ref()
+                            } else {
+                                None
+                            };
+                            let mut rebuilt = project_for_request(
+                                messages,
+                                tools,
+                                anchor,
+                                context_window,
+                                max_output,
+                            );
+                            if let Some(note) = note.as_deref() {
+                                rebuilt.messages.push(Message::user(note));
+                            }
+                            if let Some(hint) = failure_hint.as_deref() {
+                                rebuilt.messages = with_user_hint(rebuilt.messages, hint);
+                            }
+                            rebuilt.messages
+                        })
                         .clone();
                     let hint = truncation_retry_hint(wire_output, tools);
-                    projection.messages = with_user_hint(base, &hint);
-                    projection.estimate = estimate_tokens(&projection.messages, tools);
+                    projection.replace_messages(with_user_hint(base, &hint), tools);
                     continue;
                 }
                 return Ok(RequestStep::Finished(failure_outcome(&failure, *usage)));
             }
         }
     };
+    let (reply, sent_prefix) = reply;
     // The anchor names the exact Messages the request sent: a projection that
     // replaced old results with placeholders is fingerprinted as sent, so a
     // later request with the original text is not mistaken for the same prefix.
     *anchor = Some(Anchor {
         tokens: prompt_tokens(reply.usage),
-        prefix: projection.messages.iter().map(fingerprinted).collect(),
+        prefix: sent_prefix,
+        pruned_state: projection.pruned,
     });
     *usage += reply.usage;
     if reply.tool_calls.is_empty() {

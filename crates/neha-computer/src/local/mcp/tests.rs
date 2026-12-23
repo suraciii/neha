@@ -111,8 +111,8 @@ fn url_credentials_redacts_the_decoded_userinfo_before_its_password() {
     );
 }
 
-#[test]
-fn redaction_reads_inherited_proxy_environment_once_per_result_and_never_builds_toolchain_path() {
+#[tokio::test]
+async fn redaction_reads_proxy_environment_once_per_result_without_an_augmented_path() {
     let mut config = config_with("python3", &["server.py"]);
     config
         .env
@@ -123,7 +123,7 @@ fn redaction_reads_inherited_proxy_environment_once_per_result_and_never_builds_
     let result = json!({"content": blocks, "isError": false});
     let path_before = AUGMENTED_PATH_CALLS.with(std::cell::Cell::get);
     let proxy_before = INHERITED_PROXY_READS.with(std::cell::Cell::get);
-    let parsed = parse_call_result(&config, &result).unwrap();
+    let parsed = parse_call_result(&config, &result).await.unwrap();
     let path_after = AUGMENTED_PATH_CALLS.with(std::cell::Cell::get);
     let proxy_after = INHERITED_PROXY_READS.with(std::cell::Cell::get);
     assert_eq!(

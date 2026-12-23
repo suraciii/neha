@@ -523,7 +523,7 @@ impl DeploymentRuntime {
                     return Err(error.into());
                 }
                 {
-                    let mut spaces = self.spaces.lock().await;
+                    let mut spaces = self.spaces.write().await;
                     // A stop that began during the activation write must not
                     // publish this runtime. The row is already active, so the
                     // next owner opens the Space on demand.
@@ -1121,6 +1121,9 @@ impl DeploymentRuntime {
                 if !self.cp.store.set_space_status(id, "active").await? {
                     return Err(HostingError::NotFound("no such Space"));
                 }
+                // The row is active now; the record opened below must see it
+                // that way instead of the disabled snapshot read above.
+                space.status = "active".to_owned();
                 if self.placement.is_stateless_host()
                     || (self.placement.is_cluster() && space.compute_pool != self.compute_pool)
                 {
@@ -1138,10 +1141,9 @@ impl DeploymentRuntime {
                                 .to_owned(),
                         ));
                     }
-                    space.status = "active".to_owned();
                     return Ok(space);
                 }
-                let runtime = match self.open_runtime(&space.address).await {
+                let runtime = match self.open_runtime_for(&space).await {
                     Ok(runtime) => runtime,
                     Err(error) => {
                         if error == StatusCode::NOT_FOUND {
@@ -1159,7 +1161,6 @@ impl DeploymentRuntime {
                         "the Space's pending Member cleanup could not finish: {error}"
                     )));
                 }
-                space.status = "active".to_owned();
             }
         }
         Ok(space)
@@ -1229,7 +1230,7 @@ impl DeploymentRuntime {
                         runtime.abort().await;
                         return Err(error.into());
                     }
-                    self.spaces.lock().await.insert(space.id, runtime);
+                    self.spaces.write().await.insert(space.id, runtime);
                 }
                 Err(error) => {
                     tracing::warn!(
@@ -1299,7 +1300,7 @@ impl DeploymentRuntime {
                     return Err(error.into());
                 }
                 {
-                    let mut spaces = self.spaces.lock().await;
+                    let mut spaces = self.spaces.write().await;
                     if self.stopped_opening().is_some() {
                         drop(spaces);
                         self.abort_stopped_hosted(space.id, &runtime).await;
@@ -1346,7 +1347,7 @@ impl DeploymentRuntime {
         })?;
         let space = self.ensure_default_space(&owner).await?;
         if self.cp.proxy.deployment() == neha_space::config::DeploymentMode::Local {
-            self.open_runtime(&space.address).await.map_err(|status| {
+            self.open_runtime_for(&space).await.map_err(|status| {
                 HostingError::Unavailable(format!("the default Space returned {status}"))
             })?;
         }

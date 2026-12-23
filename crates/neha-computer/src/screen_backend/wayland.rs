@@ -8,7 +8,7 @@
 //!
 //! Capture is a bounded snapshot loop, not a PipeWire stream: every frame is
 //! one `Screenshot` request whose PNG or JPEG file is decoded and re-encoded as
-//! a [`Picture`]. This build does not link the PipeWire client libraries, so a
+//! a [`crate::Picture`]. This build does not link the PipeWire client libraries, so a
 //! ScreenCast stream's buffers are never consumed; the ScreenCast session
 //! contributes only the stream id and logical size that absolute portal
 //! pointer coordinates are relative to.
@@ -74,7 +74,6 @@ use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, S
 use ashpd::desktop::screenshot::{ScreenshotOptions, ScreenshotProxy};
 use ashpd::desktop::{PersistMode, Session};
 
-use crate::Picture;
 use crate::channel::ControlEvent;
 use crate::screen_backend::{
     CaptureShape, InjectCancel, InjectError, InjectOutcome, wayland_capture_shape,
@@ -178,7 +177,7 @@ fn selected(
 }
 
 /// Captures one portal screenshot as a bounded picture.
-pub(crate) fn capture() -> Result<Picture, String> {
+pub(crate) fn capture() -> Result<crate::picture::CapturedPicture, String> {
     bridge()?.capture()
 }
 
@@ -373,7 +372,7 @@ struct PortalStatus {
 
 enum Command {
     Capture {
-        reply: Sender<Result<Picture, String>>,
+        reply: Sender<Result<crate::picture::CapturedPicture, String>>,
     },
     Probe {
         reply: Sender<Result<PortalStatus, String>>,
@@ -499,7 +498,7 @@ impl Bridge {
         wait(&response, PROBE_WAIT, "the desktop portal probe timed out")
     }
 
-    fn capture(&self) -> Result<Picture, String> {
+    fn capture(&self) -> Result<crate::picture::CapturedPicture, String> {
         let (reply, response) = mpsc::channel();
         self.send(Command::Capture { reply })?;
         wait(
@@ -867,7 +866,7 @@ impl Portal {
         Ok(status)
     }
 
-    async fn capture_screenshot(&self) -> Result<Picture, String> {
+    async fn capture_screenshot(&self) -> Result<crate::picture::CapturedPicture, String> {
         let mut screenshot = self.screenshot.lock().await;
         if screenshot.is_none() {
             *screenshot = Some(ScreenshotProxy::new().await.map_err(portal)?);
@@ -877,20 +876,35 @@ impl Portal {
             .expect("a screenshot proxy exists")
             .screenshot(None, ScreenshotOptions::default().set_interactive(false))
             .await;
-        let result = request
+        let path = request
             .map_err(portal)
             .and_then(|request| request.response().map_err(portal))
-            .and_then(|response| {
-                let path = file_path(response.uri().as_str())?;
-                let bytes = read_screenshot(&path)?;
-                // The portal allocates one file for every request, and a
-                // capture loop would otherwise leave one screenshot per frame
-                // behind. The bytes are already read.
-                let _ = std::fs::remove_file(&path);
-                decode_screenshot(&bytes)
-            });
+            .and_then(|response| file_path(response.uri().as_str()));
+        let result = match path {
+            Ok(path) => {
+                // Reading the screenshot file and decoding its pixels are
+                // blocking work; keep them off the portal's runtime thread.
+                match tokio::task::spawn_blocking(move || {
+                    let bytes = read_screenshot(&path)?;
+                    // The portal allocates one file for every request, and a
+                    // capture loop would otherwise leave one screenshot per frame
+                    // behind. The bytes are already read.
+                    let _ = std::fs::remove_file(&path);
+                    decode_screenshot(&bytes)
+                })
+                .await
+                {
+                    Ok(result) => result,
+                    Err(error) => Err(format!(
+                        "the desktop portal's screenshot task did not finish: {error}"
+                    )),
+                }
+            }
+            Err(error) => Err(error),
+        };
         match result {
-            Ok(picture) => {
+            Ok(frame) => {
+                let picture = &frame.picture;
                 let shape = CaptureShape {
                     display: (picture.display_width, picture.display_height),
                     frame: (picture.width, picture.height),
@@ -905,7 +919,7 @@ impl Portal {
                 {
                     return Err(error);
                 }
-                Ok(picture)
+                Ok(frame)
             }
             Err(error) => {
                 // The proxy may name a portal that went away; the next frame
@@ -1748,7 +1762,7 @@ fn read_screenshot(path: &Path) -> Result<Vec<u8>, String> {
         .map_err(|error| format!("the desktop portal's screenshot file could not be read: {error}"))
 }
 
-fn decode_screenshot(bytes: &[u8]) -> Result<Picture, String> {
+fn decode_screenshot(bytes: &[u8]) -> Result<crate::picture::CapturedPicture, String> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|error| {
@@ -1764,7 +1778,7 @@ fn decode_screenshot(bytes: &[u8]) -> Result<Picture, String> {
     })?;
     let (width, height) = (decoded.width(), decoded.height());
     let rgb = decoded.to_rgb8();
-    crate::picture::encode_picture(rgb.as_raw(), width, height)
+    crate::picture::encode_captured(rgb.into_raw(), width, height)
         .map_err(|error| format!("the desktop portal's screenshot could not be encoded: {error}"))
 }
 
@@ -2038,7 +2052,8 @@ mod tests {
                 image::ExtendedColorType::Rgb8,
             )
             .unwrap();
-        let picture = decode_screenshot(&png).unwrap();
+        let frame = decode_screenshot(&png).unwrap();
+        let picture = frame.picture;
         assert_eq!((picture.width, picture.height), (2, 2));
         assert_eq!((picture.display_width, picture.display_height), (2, 2));
         assert_eq!(picture.media_type, crate::picture::MEDIA_TYPE);
