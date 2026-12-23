@@ -39,11 +39,11 @@ screen lists every Space saved on this device and marks the active one. Tap a
 Space to open it or choose **Add a Space** to connect another. Back from the
 list leaves the app.
 
-A Hosted deployment's root address—the domain without a Space's subdomain, such
-as `https://neha.example.com`—is the Account's entry point rather than a Space.
-Pasting it opens that deployment's Console inside the app and saves nothing:
-sign in, then choose **Open** beside a Space in Your Spaces, and the app opens
-that Space instead of handing it to the browser.
+In a multi-Space Subdomain deployment, the root address—the domain without a
+Space's subdomain, such as `https://neha.example.com`—is the Account's entry
+point rather than a Space. Pasting it opens that deployment's Console inside the
+app and saves nothing: sign in, then choose **Open** beside a Space in Your
+Spaces, and the app opens that Space instead of handing it to the browser.
 
 Open the menu beside a Space, choose **Remove this Space** and confirm **Remove**.
 This forgets the Space locally and signs this device out when a hosted Space
@@ -117,10 +117,10 @@ Hosted Spaces, an installed UnifiedPush distributor is required.
 - Deep links (`neha://join`, `neha://open`, `neha://auth-done`) and plain-text
   `https://` Space or invitation links shared from other apps open in Neha,
   confirming unknown origins or join codes in a native dialog before saving or
-  redeeming. A Subdomain Hosted deployment's root—the domain without a Space's
-  subdomain—needs no confirmation because it saves nothing: it opens that
-  deployment's Console or the root page it names, such as device approval or a
-  password reset.
+  redeeming. A multi-Space Subdomain deployment's root—the domain without a
+  Space's subdomain—needs no confirmation because it saves nothing: it opens
+  that deployment's Console or the root page it names, such as device approval
+  or a password reset.
 - A File in a Chat downloads to Android's Downloads folder. Files from a direct
   Space stream through its temporary local connection with the gate cookie and
   never go through the system DownloadManager; ordinary HTTPS downloads keep
