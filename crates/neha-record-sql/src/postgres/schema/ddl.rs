@@ -642,8 +642,18 @@ pub(crate) const V67_SCHEMA: &[&str] = &[
 pub(crate) const V68_SCHEMA: &[&str] =
     &["ALTER TABLE computers ADD COLUMN IF NOT EXISTS update_policy TEXT"];
 
+/// The additive schema 69 usage-total projection tables, installed inside
+/// `--expand` without taking a blocking `SHARE` lock on `runs` for the index
+/// (Phase 3 `ensure_concurrent_space_indexes` builds `runs_started_at`
+/// concurrently on online upgrades).
+pub(crate) const V69_TABLE_SCHEMA: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS bot_usage_totals (space_id UUID NOT NULL, bot_id TEXT NOT NULL, since_started_at BIGINT NOT NULL, uncached_input_hi BIGINT NOT NULL DEFAULT 0, uncached_input_lo BIGINT NOT NULL DEFAULT 0, cache_read_hi BIGINT NOT NULL DEFAULT 0, cache_read_lo BIGINT NOT NULL DEFAULT 0, cache_write_hi BIGINT NOT NULL DEFAULT 0, cache_write_lo BIGINT NOT NULL DEFAULT 0, output_hi BIGINT NOT NULL DEFAULT 0, output_lo BIGINT NOT NULL DEFAULT 0, reasoning_hi BIGINT NOT NULL DEFAULT 0, reasoning_lo BIGINT NOT NULL DEFAULT 0, web_search_requests_hi BIGINT NOT NULL DEFAULT 0, web_search_requests_lo BIGINT NOT NULL DEFAULT 0, PRIMARY KEY(space_id, bot_id))",
+    "CREATE TABLE IF NOT EXISTS bot_usage_cost_totals (space_id UUID NOT NULL, acting_user_id TEXT NOT NULL, bot_id TEXT NOT NULL, total_cost_hi BIGINT NOT NULL DEFAULT 0, total_cost_lo BIGINT NOT NULL DEFAULT 0, cache_savings_hi BIGINT NOT NULL DEFAULT 0, cache_savings_lo BIGINT NOT NULL DEFAULT 0, PRIMARY KEY(space_id, acting_user_id, bot_id))",
+];
+
 /// The additive schema 69 usage-total projection tables and the
-/// `runs.started_at` index, also used by `--expand` and convergence.
+/// `runs.started_at` index, used by fresh baseline installs and offline
+/// convergence.
 ///
 /// `bot_usage_totals` keeps one exact all-time usage row per Bot with every
 /// counter split into a `(hi, lo)` pair at radix `1_000_000_000`;
@@ -651,8 +661,8 @@ pub(crate) const V68_SCHEMA: &[&str] =
 /// Forced RLS, the runtime grants, and the cold-Space purge follow from
 /// [`SPACE_TABLES`].
 pub(crate) const V69_SCHEMA: &[&str] = &[
-    "CREATE TABLE IF NOT EXISTS bot_usage_totals (space_id UUID NOT NULL, bot_id TEXT NOT NULL, since_started_at BIGINT NOT NULL, uncached_input_hi BIGINT NOT NULL DEFAULT 0, uncached_input_lo BIGINT NOT NULL DEFAULT 0, cache_read_hi BIGINT NOT NULL DEFAULT 0, cache_read_lo BIGINT NOT NULL DEFAULT 0, cache_write_hi BIGINT NOT NULL DEFAULT 0, cache_write_lo BIGINT NOT NULL DEFAULT 0, output_hi BIGINT NOT NULL DEFAULT 0, output_lo BIGINT NOT NULL DEFAULT 0, reasoning_hi BIGINT NOT NULL DEFAULT 0, reasoning_lo BIGINT NOT NULL DEFAULT 0, web_search_requests_hi BIGINT NOT NULL DEFAULT 0, web_search_requests_lo BIGINT NOT NULL DEFAULT 0, PRIMARY KEY(space_id, bot_id))",
-    "CREATE TABLE IF NOT EXISTS bot_usage_cost_totals (space_id UUID NOT NULL, acting_user_id TEXT NOT NULL, bot_id TEXT NOT NULL, total_cost_hi BIGINT NOT NULL DEFAULT 0, total_cost_lo BIGINT NOT NULL DEFAULT 0, cache_savings_hi BIGINT NOT NULL DEFAULT 0, cache_savings_lo BIGINT NOT NULL DEFAULT 0, PRIMARY KEY(space_id, acting_user_id, bot_id))",
+    V69_TABLE_SCHEMA[0],
+    V69_TABLE_SCHEMA[1],
     "CREATE INDEX IF NOT EXISTS runs_started_at ON runs(space_id, started_at)",
 ];
 

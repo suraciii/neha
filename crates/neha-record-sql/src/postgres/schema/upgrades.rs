@@ -14,7 +14,7 @@ use super::catalog::{
 };
 use super::ddl::{
     BASELINE_SPACE_DDL, FRESH_BASELINE_SQL, OLDEST_SUPPORTED_SPACE_VERSION, V63_SCHEMA, V64_SCHEMA,
-    V65_SCHEMA, V66_SCHEMA, V68_SCHEMA, V69_SCHEMA, V70_SCHEMA,
+    V65_SCHEMA, V66_SCHEMA, V68_SCHEMA, V69_SCHEMA, V69_TABLE_SCHEMA, V70_SCHEMA,
 };
 use super::indexes::{
     BASELINE_SPACE_INDEXES, CLEAN_TABLE_TRGM_INDEXES, V62_ACTIVE_BOT_CHAT_INDEX,
@@ -170,7 +170,7 @@ pub async fn expand_space_in_tx(connection: &mut PgConnection) -> Result<(), Sch
     ensure_v65_schema(connection).await?;
     ensure_v66_schema(connection).await?;
     ensure_v68_schema(connection).await?;
-    ensure_v69_schema(connection).await?;
+    ensure_v69_tables_in_tx(connection).await?;
     ensure_v70_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
@@ -579,6 +579,25 @@ pub(crate) async fn ensure_v68_schema(connection: &mut PgConnection) -> Result<(
 /// and accessible to the active role.
 pub async fn v68_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
     Ok(existing_column_count(connection, "computers", &["update_policy"]).await? == 1)
+}
+
+/// Creates only the additive schema 69 `bot_usage_totals` and
+/// `bot_usage_cost_totals` projection tables inside `--expand`, leaving
+/// `runs_started_at` for Phase 3 `ensure_concurrent_space_indexes` so an online
+/// expand never holds a blocking `SHARE` lock on `runs`.
+pub(crate) async fn ensure_v69_tables_in_tx(
+    connection: &mut PgConnection,
+) -> Result<(), SchemaError> {
+    if !table_exists(connection, "runs").await? {
+        return Ok(());
+    }
+    for statement in V69_TABLE_SCHEMA {
+        sqlx::query(*statement)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    Ok(())
 }
 
 /// Creates the additive schema 69 `bot_usage_totals` and

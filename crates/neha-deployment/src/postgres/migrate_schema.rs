@@ -371,11 +371,18 @@ async fn apply(
                     reconcile_workspace_dir_reservations(connection).await?;
                     // Schema 69 advances `min_reader_version` to 69 below, so
                     // every exact usage/cost total must be rebuilt in this same
-                    // transaction first. Live Schema-69 Pods still write
-                    // `runs`/`usage_records`; hold the live writer's lock order
-                    // (source SHARE, totals EXCLUSIVE) so no +delta write can
-                    // interleave and no concurrent upsert can raise 23505.
-                    backfill_usage_totals(connection).await?;
+                    // transaction first when contracting from `< 69`. Live
+                    // Schema-69 Pods still write `runs`/`usage_records`; hold
+                    // the live writer's lock order (source SHARE, totals
+                    // EXCLUSIVE) so no +delta write can interleave and no
+                    // concurrent upsert can raise 23505. Once `space_min >= 69`,
+                    // totals are already live and exact, so skip the cluster-
+                    // wide table lock and full-history scan.
+                    if space_min.is_none_or(|version| {
+                        version < neha::schema::BOT_USAGE_TOTALS_SCHEMA_VERSION
+                    }) {
+                        backfill_usage_totals(connection).await?;
+                    }
                     drop_retired_space_tables(connection).await?;
                     write_versions(connection, SCHEMA_VERSION, HOST_SCHEMA_VERSION).await?;
                     let updated_spaces = align_space_meta(connection, SCHEMA_VERSION).await?;
@@ -428,7 +435,14 @@ async fn workspace_dir_table_lagging(
 
 /// Reconciles every lagging Space's schema 70 `bot_workspace_dir_reservations`
 /// rows from its canonical `bots`/`computers` tables and the legacy
-/// `meta.used_bot_workspace_dirs*` markers.
+/// `meta.used_bot_workspace_dirs*` markers while `neha_schema.min_reader_version < 70`.
+///
+/// Once `min_reader_version >= 70` (fresh Schema 70 DBs and post-`--contract`
+/// clusters), live writers stop advancing `meta.workspace_dir_table_seq` and the
+/// retired legacy `meta.used_bot_workspace_dirs*` keys, so this helper is a
+/// strict no-op: otherwise a repeated `--expand` or Host-only `--contract`
+/// would rebuild the table from stale/empty legacy `meta` and wipe post-contract
+/// deleted-Bot tombstones and moved-Bot reservations.
 ///
 /// A lagging Space takes `space_cursors ... FOR UPDATE` and is rechecked
 /// before the rewrite, matching the live writer's lock order and racing safely
@@ -436,6 +450,12 @@ async fn workspace_dir_table_lagging(
 async fn reconcile_workspace_dir_reservations(
     connection: &mut PgConnection,
 ) -> Result<(), PostgresError> {
+    let (_, space_min) = read_version(connection, "neha_schema").await?;
+    if space_min.is_some_and(|version| {
+        version >= neha::schema::BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION
+    }) {
+        return Ok(());
+    }
     let spaces: Vec<String> = sqlx::query_scalar("SELECT id FROM host_spaces ORDER BY id")
         .fetch_all(&mut *connection)
         .await?;
@@ -3095,6 +3115,357 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(display_name, "Canonical Owner");
+            tx.commit().await.unwrap();
+        }
+
+        drop(conn);
+        admin.close().await;
+        runtime.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn post_contract_expand_and_host_contract_preserve_workspace_dirs_and_skip_v69_backfill()
+    {
+        use neha::id::Id;
+        use serde_json::json;
+
+        let Some(url) = test_database_url() else {
+            return;
+        };
+        const CHILD_ENV: &str = "NEHA_TEST_W10_FOLLOWUP_ROLLOUT_CHILD";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "post_contract_expand_and_host_contract_preserve_workspace_dirs_and_skip_v69_backfill",
+                    "--nocapture",
+                ])
+                .env(CHILD_ENV, "1")
+                .env("NEHA_TEST_DATABASE_URL", &url)
+                .env("NEHA_PG_RUNTIME_ROLE", "neha_runtime")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "w10 followup rollout child failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let (runtime, schema) = test_pool(&url).await.unwrap();
+        let admin = test_admin_pool(&url, &schema).await.unwrap();
+        let mut conn = admin.acquire().await.unwrap();
+
+        // 1. Online expand_space_in_tx must not create `runs_started_at`
+        //    synchronously inside the expand transaction; Phase 3 concurrent
+        //    index repair builds it without taking a blocking SHARE lock.
+        sqlx::query("DROP INDEX runs_started_at")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        {
+            let mut tx = conn.begin().await.unwrap();
+            neha_record_sql::postgres::schema::expand_space_in_tx(&mut tx)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+        let present_before_phase3: bool =
+            sqlx::query_scalar("SELECT to_regclass('runs_started_at') IS NOT NULL")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+        assert!(
+            !present_before_phase3,
+            "expand_space_in_tx must leave runs_started_at for Phase 3 CONCURRENTLY"
+        );
+        neha_record_sql::postgres::schema::ensure_concurrent_space_indexes(&mut conn)
+            .await
+            .unwrap();
+        assert!(
+            super::v69_schema_present(&mut conn).await.unwrap(),
+            "Phase 3 concurrent index repair must create runs_started_at"
+        );
+
+        // 2. While `min_reader_version == 69`, `--contract` reconciles an idle
+        //    Space written by an N-1 Pod (lagging `workspace_dir_table_seq`)
+        //    and flips `min_reader_version` to 70.
+        sqlx::query("UPDATE neha_schema SET version = 69, min_reader_version = 69")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        let space = Id::new();
+        let computer = Id::new();
+        let target_computer = Id::new();
+        let live_bot = Id::new();
+        let deleted_bot = Id::new();
+        let n1_deleted_bot = Id::new();
+        sqlx::query(
+            "INSERT INTO host_spaces \
+             (id, address, name, owner_account_id, status, created_at) \
+             VALUES ($1, 'w10-followup', 'W10 Followup', 'owner', 'active', 0)",
+        )
+        .bind(space.to_string())
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&admin, space)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO space_cursors (space_id, last_seq) VALUES ($1, 12)")
+                .bind(*space.as_uuid())
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+            for (comp, name) in [(computer, "One"), (target_computer, "Two")] {
+                sqlx::query(
+                    "INSERT INTO computers \
+                     (space_id, computer_id, owner_id, kind, name, sharing, is_space) \
+                     VALUES ($1, $2, 'owner', 'local', $3, 'shared', 0)",
+                )
+                .bind(*space.as_uuid())
+                .bind(comp.to_string())
+                .bind(name)
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+            }
+            let chat = Id::new();
+            sqlx::query(
+                "INSERT INTO bots \
+                 (space_id, bot_id, owner_id, access_json, manage_bots, name, \
+                  workspace_dir, computer_id, chat_id, created, full_access, \
+                  grants_json, read_grants_json, computer_access_json, \
+                  skills_json, mcps_json, response_mode) \
+                 VALUES ($1, $2, 'owner', '\"private\"', 0, 'Alpha', \
+                         'Alpha', $3, $4, 0, 0, '[]', '[]', '[]', '[]', '[]', 'always')",
+            )
+            .bind(*space.as_uuid())
+            .bind(live_bot.to_string())
+            .bind(computer.to_string())
+            .bind(chat.to_string())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            for (key, value) in [
+                ("projection_seq", "12".to_owned()),
+                ("workspace_dir_table_seq", "5".to_owned()),
+                ("used_bot_workspace_dirs_complete_seq", "12".to_owned()),
+                (
+                    "used_bot_workspace_dirs",
+                    r#"["alpha","n1-idle-deleted"]"#.to_owned(),
+                ),
+                (
+                    "used_bot_workspace_dirs_by_computer",
+                    json!({
+                        computer.to_string(): ["alpha", "n1-idle-deleted"],
+                    })
+                    .to_string(),
+                ),
+                (
+                    "used_bot_workspace_dir_owners_by_computer",
+                    json!({
+                        computer.to_string(): {
+                            "alpha": live_bot.to_string(),
+                            "n1-idle-deleted": n1_deleted_bot.to_string(),
+                        },
+                    })
+                    .to_string(),
+                ),
+            ] {
+                sqlx::query("INSERT INTO meta (space_id, key, value) VALUES ($1, $2, $3)")
+                    .bind(*space.as_uuid())
+                    .bind(key)
+                    .bind(value)
+                    .execute(tx.conn_mut())
+                    .await
+                    .unwrap();
+            }
+            // Seed a sentinel row in `bot_usage_totals` to prove that
+            // contracting from 69 -> 70 (space_min == 69 >= 69) skips
+            // `backfill_usage_totals`.
+            sqlx::query(
+                "INSERT INTO bot_usage_totals \
+                 (space_id, bot_id, since_started_at, uncached_input_hi, uncached_input_lo) \
+                 VALUES ($1, $2, 100, 0, 777)",
+            )
+            .bind(*space.as_uuid())
+            .bind(live_bot.to_string())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
+
+        super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
+            .await
+            .unwrap();
+        {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_read(&admin, space)
+                .await
+                .unwrap();
+            let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+                "SELECT computer_id, folder_name, owner_bot_id \
+                 FROM bot_workspace_dir_reservations \
+                 WHERE space_id = $1 ORDER BY computer_id, folder_name",
+            )
+            .bind(*space.as_uuid())
+            .fetch_all(tx.conn_mut())
+            .await
+            .unwrap();
+            assert_eq!(
+                rows,
+                vec![
+                    (
+                        computer.to_string(),
+                        "alpha".to_owned(),
+                        Some(live_bot.to_string())
+                    ),
+                    (
+                        computer.to_string(),
+                        "n1-idle-deleted".to_owned(),
+                        Some(n1_deleted_bot.to_string()),
+                    ),
+                ],
+                "contract from 69 -> 70 must reconcile idle N-1 Space reservations"
+            );
+            let sentinel: i64 = sqlx::query_scalar(
+                "SELECT uncached_input_lo FROM bot_usage_totals \
+                 WHERE space_id = $1 AND bot_id = $2",
+            )
+            .bind(*space.as_uuid())
+            .bind(live_bot.to_string())
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+            assert_eq!(
+                sentinel, 777,
+                "contract with space_min >= 69 must not run backfill_usage_totals"
+            );
+            tx.commit().await.unwrap();
+        }
+
+        // 3. Post-contract (min_reader_version == 70): live writers advance
+        //    `projection_seq` and write new tombstones/moved reservations into
+        //    `bot_workspace_dir_reservations` without updating retired
+        //    `workspace_dir_table_seq` or legacy `meta.used_bot_workspace_dirs*`.
+        //    A repeated `--expand` AND a Host-only `--contract` must preserve
+        //    every post-contract reservation and tombstone untouched.
+        {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&admin, space)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE space_cursors SET last_seq = 25 WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+            sqlx::query(
+                "UPDATE meta SET value = '25' WHERE space_id = $1 AND key = 'projection_seq'",
+            )
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            sqlx::query(
+                "DELETE FROM meta WHERE space_id = $1 AND key IN \
+                 ('workspace_dir_table_seq', 'used_bot_workspace_dirs', \
+                  'used_bot_workspace_dirs_by_computer', \
+                  'used_bot_workspace_dir_owners_by_computer', \
+                  'used_bot_workspace_dirs_complete_seq')",
+            )
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO bot_workspace_dir_reservations \
+                 (space_id, computer_id, folder_name, owner_bot_id) VALUES \
+                 ($1, $2, 'deleted-after-contract', $3), \
+                 ($1, $4, 'moved-from', $5)",
+            )
+            .bind(*space.as_uuid())
+            .bind(computer.to_string())
+            .bind(deleted_bot.to_string())
+            .bind(target_computer.to_string())
+            .bind(live_bot.to_string())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
+
+        let mut expected_post_contract = vec![
+            (
+                computer.to_string(),
+                "alpha".to_owned(),
+                Some(live_bot.to_string()),
+            ),
+            (
+                computer.to_string(),
+                "deleted-after-contract".to_owned(),
+                Some(deleted_bot.to_string()),
+            ),
+            (
+                computer.to_string(),
+                "n1-idle-deleted".to_owned(),
+                Some(n1_deleted_bot.to_string()),
+            ),
+            (
+                target_computer.to_string(),
+                "moved-from".to_owned(),
+                Some(live_bot.to_string()),
+            ),
+        ];
+        expected_post_contract.sort();
+
+        // Repeated `--expand` post-contract.
+        super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
+            .await
+            .unwrap();
+        // Host-only `--contract` while Space is already at 70/70.
+        sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
+            .bind(HOST_SCHEMA_VERSION - 1)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
+            .await
+            .unwrap();
+
+        {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_read(&admin, space)
+                .await
+                .unwrap();
+            let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+                "SELECT computer_id, folder_name, owner_bot_id \
+                 FROM bot_workspace_dir_reservations \
+                 WHERE space_id = $1 ORDER BY computer_id, folder_name",
+            )
+            .bind(*space.as_uuid())
+            .fetch_all(tx.conn_mut())
+            .await
+            .unwrap();
+            assert_eq!(
+                rows, expected_post_contract,
+                "post-contract expand and Host-only contract must never wipe schema 70 reservations"
+            );
+            let sentinel: i64 = sqlx::query_scalar(
+                "SELECT uncached_input_lo FROM bot_usage_totals \
+                 WHERE space_id = $1 AND bot_id = $2",
+            )
+            .bind(*space.as_uuid())
+            .bind(live_bot.to_string())
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+            assert_eq!(
+                sentinel, 777,
+                "Host-only contract with space_min == 70 must not overwrite usage totals"
+            );
             tx.commit().await.unwrap();
         }
 

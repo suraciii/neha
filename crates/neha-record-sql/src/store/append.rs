@@ -12,8 +12,6 @@ use neha::time::Timestamp;
 
 use crate::db::DbExec;
 
-use crate::projection::ProjectionMutation;
-
 use super::sql_error::SqlError as StoreError;
 use super::{
     AppendPlanner, AppendRequest, AppendResult, PlannedAppend, SecretWrite, VaultValueWrite,
@@ -237,13 +235,9 @@ pub async fn append_in_tx(
         // reservations also rewrites the retired legacy folder maps from the
         // table in this same transaction so an N -> N-1 lease takeover sees
         // every new reservation; after `--contract` nothing legacy is written.
-        let workspace_dirs_changed = plan.projection_mutations().iter().any(|mutation| {
-            matches!(
-                mutation,
-                ProjectionMutation::BotWorkspaceDirReservationUpsert { .. }
-                    | ProjectionMutation::BotWorkspaceDirComputerDelete { .. }
-            )
-        });
+        let workspace_dirs_changed = crate::projection::writer::mutates_workspace_dir_reservations(
+            plan.projection_mutations(),
+        );
         if workspace_dirs_changed
             && crate::projection::writer::workspace_dir_bridge_active(exec).await?
         {

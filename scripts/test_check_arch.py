@@ -426,21 +426,27 @@ def test_tier3_spine_forbidden_edges_and_allowed_downward_edges() -> None:
         assert problems == [], problems
 
         # The reverse directions are forbidden, whether written with `crate::`
-        # or `super::` from the root Tier 3 modules.
+        # or `super::` chains reaching the crate root from nested submodules.
         write(root, "crates/neha-space/src/commands.rs", "use super::space;\n")
         write(
             root,
             "crates/neha-space/src/commands/sub.rs",
-            "use crate::server;\n",
+            "use super::other_cmd;\nuse super::super::server;\n",
+        )
+        write(
+            root,
+            "crates/neha-space/src/commands/nested/leaf.rs",
+            "use super::super::super::space;\n",
         )
         write(root, "crates/neha-space/src/server.rs", "use super::space;\n")
         problems = check_arch.run_checks(root)
         joined = "\n".join(problems)
-        assert len(problems) == 3, problems
+        assert len(problems) == 4, problems
         assert "Tier 3 `commands` must not import `server`" in joined, joined
         assert "Tier 3 `commands` must not import `space`" in joined, joined
         assert "Tier 3 `server` must not import `space`" in joined, joined
-        assert joined.count("forbidden Tier-3 spine edge") == 3, joined
+        assert "other_cmd" not in joined, joined
+        assert joined.count("forbidden Tier-3 spine edge") == 4, joined
 
 
 def test_ratchet_allows_known_edge_and_rejects_stale_entry() -> None:
