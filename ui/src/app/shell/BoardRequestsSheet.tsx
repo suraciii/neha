@@ -618,13 +618,22 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
     }
   }
 
-  // The inline answer control leads a row: the row's top "Open task" link is
-  // the detail path, not the first action a keyboard reader came for.
+  // The inline answer control leads a row: the row's top "Open task" link,
+  // card settings shortcut, and detail toggles are secondary paths, not the
+  // first action a keyboard reader came for.
   function preferredFocusable(item: HTMLElement | null): HTMLElement | null {
     if (item === null) return null;
     const candidates = [...item.querySelectorAll<HTMLElement>(FOCUSABLE)];
     return (
-      candidates.find((candidate) => candidate.dataset.openTask !== "true") ?? candidates[0] ?? item
+      candidates.find(
+        (candidate) =>
+          candidate.dataset.openTask !== "true" &&
+          !candidate.classList.contains("approval__settings") &&
+          !candidate.classList.contains("approval__toggle") &&
+          !candidate.classList.contains("approval__expand"),
+      ) ??
+      candidates[0] ??
+      item
     );
   }
 

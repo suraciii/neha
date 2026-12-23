@@ -55,6 +55,7 @@ pub fn screen_specs() -> Vec<ToolSpec> {
             parameters: json!({
                 "type": "object",
                 "properties": {
+                    "summary": summary_schema(),
                     "actions": {
                         "type": "array",
                         "minItems": 1,
@@ -119,8 +120,7 @@ pub fn screen_specs() -> Vec<ToolSpec> {
                     "observe": {
                         "type": "boolean",
                         "description": "Capture and return a fresh screenshot after the last action (default true)."
-                    },
-                    "summary": summary_schema()
+                    }
                 },
                 "required": ["actions"],
                 "additionalProperties": false

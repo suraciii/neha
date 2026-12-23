@@ -202,7 +202,6 @@ function defaults(): Props {
       onRefreshRules: async () => {},
       onRemoveRules: async () => true,
       onAddRule: async () => true,
-      onOpenPlugins: () => {},
       onClose: () => {},
       requestAccountFocus: () => {},
       onCreate: async () => true,
@@ -546,8 +545,7 @@ describe("SettingsDialog section boundaries", () => {
     expect(onRefreshPolicies).not.toHaveBeenCalled();
   });
 
-  it("keeps the review model picker inline in Approvals and wires the Plugins entry", () => {
-    const onOpenPlugins = vi.fn();
+  it("keeps the review model picker inline in Approvals and omits the redundant Plugins entry", () => {
     const view = renderDialog("approvals", {
       state: {
         approvalMode: "auto",
@@ -576,12 +574,9 @@ describe("SettingsDialog section boundaries", () => {
           } as unknown as Provider,
         ],
       },
-      actions: { onOpenPlugins },
     });
     expect(view.baseElement.querySelector('select[name="space_review_model"]')).toBeTruthy();
-    expect(view.baseElement.textContent).toContain("Plugins & tools");
-    fireEvent.click(button(view.baseElement, "Open plugins"));
-    expect(onOpenPlugins).toHaveBeenCalledOnce();
+    expect(view.baseElement.textContent).not.toContain("Plugins & tools");
 
     view.open("models");
     expect(view.baseElement.querySelector('select[name="space_review_model"]')).toBeNull();

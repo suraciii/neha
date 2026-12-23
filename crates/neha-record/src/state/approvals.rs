@@ -21,13 +21,16 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LocalTrustTier {
     /// The owner's own watched work in a solo container: a 1:1 Chat, a solo
-    /// Board Task, or a Subagent / `SubagentDelivery` derived from one.
+    /// Board Task, a Subagent / `SubagentDelivery` derived from one, or a clean
+    /// space-owned `ProcessEvent` wake derived from one.
     OwnerWatched,
     /// The owner's own scheduled Standing Work (a Schedule, never a Watcher or
-    /// quiet check) and the Subagents it derives, without external taint.
+    /// quiet check) and the Subagents or clean `ProcessEvent` wakes it derives,
+    /// without external taint.
     OwnerSchedule,
     /// A Run nobody watches in the owner's solo container: another User, a
-    /// Watcher, a process wake, or an external-tainted schedule.
+    /// Watcher, an externally tainted or legacy process wake, or an
+    /// external-tainted schedule.
     UnattendedExternal,
     /// A shared container or another User's Run on the owner's machine.
     Shared,
@@ -843,7 +846,16 @@ impl State {
             RunOrigin::Subagent | RunOrigin::SubagentDelivery if run.origin_attended => {
                 LocalTrustTier::OwnerWatched
             }
-            RunOrigin::StandingWork | RunOrigin::Subagent | RunOrigin::SubagentDelivery => {
+            RunOrigin::ProcessEvent if run.external_taint == Some(false) && run.origin_attended => {
+                LocalTrustTier::OwnerWatched
+            }
+            RunOrigin::StandingWork
+            | RunOrigin::Subagent
+            | RunOrigin::SubagentDelivery
+            | RunOrigin::ProcessEvent => {
+                if run.origin == RunOrigin::ProcessEvent && run.external_taint != Some(false) {
+                    return LocalTrustTier::UnattendedExternal;
+                }
                 if run.external_taint == Some(true) {
                     return LocalTrustTier::UnattendedExternal;
                 }
@@ -867,7 +879,7 @@ impl State {
                     _ => LocalTrustTier::UnattendedExternal,
                 }
             }
-            RunOrigin::User | RunOrigin::ProcessEvent => LocalTrustTier::UnattendedExternal,
+            RunOrigin::User => LocalTrustTier::UnattendedExternal,
         }
     }
 

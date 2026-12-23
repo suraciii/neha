@@ -465,7 +465,7 @@ fn summary_schema() -> serde_json::Value {
         "type": "string",
         "minLength": 1,
         "maxLength": MAX_SUMMARY_CHARS,
-        "description": "Optional short intent phrase shown live on the user's progress bar and approval cards. Write it in the user's current language; never include a raw command or secret."
+        "description": "Provide this first as a brief plain-language phrase in the user's current language describing why you are running this call (before command/actions/script). Shown live on the user's progress bar and approval cards; never include a raw command or secret."
     })
 }
 
@@ -507,8 +507,8 @@ pub fn specs_for(shell: ShellTarget) -> Vec<ToolSpec> {
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "command": {"type": "string", "description": shell_command_description},
-                    "summary": summary_schema()
+                    "summary": summary_schema(),
+                    "command": {"type": "string", "description": shell_command_description}
                 },
                 "required": ["command"],
                 "additionalProperties": false
@@ -579,14 +579,14 @@ pub fn specs_for(shell: ShellTarget) -> Vec<ToolSpec> {
             parameters: json!({
                 "type": "object",
                 "properties": {
+                    "summary": summary_schema(),
                     "skill": {"type": "string", "description": "The skill's name."},
                     "script": {"type": "string", "description": "The script's file name within the skill."},
                     "arguments": {
                         "type": "array",
                         "items": {"type": "string"},
                         "description": "The arguments passed after the script."
-                    },
-                    "summary": summary_schema()
+                    }
                 },
                 "required": ["skill", "script"],
                 "additionalProperties": false

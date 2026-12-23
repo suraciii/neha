@@ -2626,3 +2626,250 @@ fn approval_review_unavailable_projects_and_old_records_default_false() {
             .review_unavailable
     );
 }
+
+#[test]
+fn process_event_local_trust_tier_and_origin_lineage_matrix() {
+    use crate::state::LocalTrustTier;
+    use neha::record::StandingTrigger;
+
+    let (mut state, owner, bot, chat) = replay_bot_state(1);
+    a_user(&mut state, owner, 4);
+    let computer = state.hot.bots[&bot].computer;
+    state.hot.computers.get_mut(&computer).unwrap().kind = "local".to_owned();
+    let other = Id::new();
+    a_user(&mut state, other, 10);
+    let user_msg = Id::new();
+    state
+        .apply(&event(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            serde_json::json!({
+                "message": user_msg,
+                "chat": chat,
+                "text": "run the build",
+                "mentions": [],
+                "all_bots": false,
+            }),
+            11,
+        ))
+        .unwrap();
+    let tier = |state: &ReplayState, run: Id| state.hot.local_trust_tier(&state.hot.runs[&run]);
+
+    // 1. Clean owner-watched solo ProcessEvent wake -> OwnerWatched.
+    let clean_wake = Id::new();
+    let mut data = run_data(chat, bot, clean_wake);
+    data["message"] = serde_json::json!(user_msg);
+    data["origin"] = serde_json::json!("process_event");
+    data["external_taint"] = serde_json::json!(false);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            data,
+            12,
+        ))
+        .unwrap();
+    assert_eq!(state.hot.runs[&clean_wake].external_taint, Some(false));
+    assert_eq!(state.hot.runs[&clean_wake].tainted, None);
+    assert!(state.hot.runs[&clean_wake].origin_attended);
+    assert_eq!(tier(&state, clean_wake), LocalTrustTier::OwnerWatched);
+
+    // 2. Externally tainted ProcessEvent wake -> UnattendedExternal.
+    let tainted_wake = Id::new();
+    let mut data = run_data(chat, bot, tainted_wake);
+    data["message"] = serde_json::json!(user_msg);
+    data["origin"] = serde_json::json!("process_event");
+    data["external_taint"] = serde_json::json!(true);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            data,
+            13,
+        ))
+        .unwrap();
+    assert_eq!(state.hot.runs[&tainted_wake].external_taint, Some(true));
+    assert_eq!(state.hot.runs[&tainted_wake].tainted, Some(true));
+    assert!(!state.hot.runs[&tainted_wake].origin_attended);
+    assert_eq!(
+        tier(&state, tainted_wake),
+        LocalTrustTier::UnattendedExternal
+    );
+
+    // 3. Legacy ProcessEvent wake (no external_taint field) -> fail closed to UnattendedExternal.
+    let legacy_wake = Id::new();
+    let mut data = run_data(chat, bot, legacy_wake);
+    data["message"] = serde_json::json!(user_msg);
+    data["origin"] = serde_json::json!("process_event");
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            data,
+            14,
+        ))
+        .unwrap();
+    assert_eq!(state.hot.runs[&legacy_wake].external_taint, None);
+    assert!(!state.hot.runs[&legacy_wake].origin_attended);
+    assert_eq!(
+        tier(&state, legacy_wake),
+        LocalTrustTier::UnattendedExternal
+    );
+
+    // 4. Clean owner Schedule ProcessEvent wake -> OwnerSchedule, Watcher -> UnattendedExternal.
+    let schedule_work = Id::new();
+    state.hot.standing_work.insert(
+        schedule_work,
+        crate::state::StandingWorkView {
+            work: schedule_work,
+            bot,
+            conversation: chat,
+            creator: owner,
+            name: "Nightly".to_owned(),
+            trigger: StandingTrigger::Schedule(neha::record::StandingSchedule {
+                at: None,
+                every_seconds: Some(300),
+                daily: None,
+                weekly: None,
+                monthly: None,
+                workdays: None,
+            }),
+            prompt: "run nightly check".to_owned(),
+            prompt_author: Some(owner),
+            time_zone: "UTC".to_owned(),
+            paused: false,
+            done: false,
+            next_due: None,
+            failures: 0,
+            seq: Seq::from_i64(15).unwrap(),
+            trigger_generation: 0,
+            last_failed_run: None,
+            fingerprint: None,
+            can_manage: None,
+            workday_calendar_known: None,
+        },
+    );
+    let schedule_wake = Id::new();
+    let mut data = run_data(chat, bot, schedule_wake);
+    data["origin"] = serde_json::json!("process_event");
+    data["external_taint"] = serde_json::json!(false);
+    data["origin_standing_work"] = serde_json::json!(schedule_work);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            data,
+            16,
+        ))
+        .unwrap();
+    assert!(!state.hot.runs[&schedule_wake].origin_attended);
+    assert_eq!(
+        state.hot.runs[&schedule_wake].origin_standing_work,
+        Some(schedule_work)
+    );
+    assert_eq!(tier(&state, schedule_wake), LocalTrustTier::OwnerSchedule);
+
+    let watcher_work = Id::new();
+    let mut watcher_view = state.hot.standing_work[&schedule_work].clone();
+    watcher_view.work = watcher_work;
+    watcher_view.trigger = StandingTrigger::Watch(neha::record::StandingWatch {
+        command: "true".to_owned(),
+        every_seconds: 60,
+    });
+    state.hot.standing_work.insert(watcher_work, watcher_view);
+    let watcher_wake = Id::new();
+    let mut data = run_data(chat, bot, watcher_wake);
+    data["origin"] = serde_json::json!("process_event");
+    data["external_taint"] = serde_json::json!(false);
+    data["origin_standing_work"] = serde_json::json!(watcher_work);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            data,
+            17,
+        ))
+        .unwrap();
+    assert_eq!(state.hot.runs[&watcher_wake].origin_standing_work, None);
+    assert_eq!(
+        tier(&state, watcher_wake),
+        LocalTrustTier::UnattendedExternal
+    );
+
+    // 5. Clean solo BoardTask-bound ProcessEvent wake -> OwnerWatched; shared Board -> Shared.
+    let board = Id::new();
+    state
+        .apply(&event(
+            EventKind::BoardCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "board": board,
+                "owner": owner,
+                "name": "Solo Board",
+                "standalone": true,
+                "claimants": [],
+                "tags": [],
+            }),
+            18,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::BoardGrantSet,
+            Author::User(owner),
+            serde_json::json!({
+                "board": board,
+                "principal": {"kind": "bot", "id": bot},
+                "role": "post",
+            }),
+            19,
+        ))
+        .unwrap();
+    let board_run = Id::new();
+    let mut board_data = run_data(board, bot, board_run);
+    board_data["origin"] = serde_json::json!("board_task");
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            board_data,
+            20,
+        ))
+        .unwrap();
+    let board_wake = Id::new();
+    let mut wake_data = run_data(board, bot, board_wake);
+    wake_data["origin"] = serde_json::json!("process_event");
+    wake_data["external_taint"] = serde_json::json!(false);
+    wake_data["subagent_parent"] = serde_json::json!(board_run);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            wake_data,
+            21,
+        ))
+        .unwrap();
+    assert!(state.hot.runs[&board_wake].origin_attended);
+    assert_eq!(tier(&state, board_wake), LocalTrustTier::OwnerWatched);
+
+    state
+        .apply(&event(
+            EventKind::BoardGrantSet,
+            Author::User(owner),
+            serde_json::json!({
+                "board": board,
+                "principal": {"kind": "user", "id": other},
+                "role": "read",
+            }),
+            22,
+        ))
+        .unwrap();
+    assert_eq!(tier(&state, board_wake), LocalTrustTier::Shared);
+}

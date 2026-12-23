@@ -257,6 +257,7 @@ describe("i18n", () => {
     // product or technical term on this list.
     const productWords = new Set([
       // Product and deployment terms.
+      "AI",
       "Neha",
       "Space",
       "Spaces",
@@ -605,8 +606,6 @@ describe("i18n", () => {
     // An English "solo Groups or Boards" keeps its Board in Chinese, and the
     // Board settings name the Board they change.
     const boardKeys = new Map([
-      ["settings.approvals.computers.policy.allow", /Boards/],
-      ["settings.approvals.neverAsk.hint", /Boards/],
       ["settings.computers.policy.allow.hint", /Boards/],
       ["boards.settings.partialTitle", /Board/],
       ["boards.settings.bots", /Board/],
