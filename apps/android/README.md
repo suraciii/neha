@@ -14,13 +14,14 @@ Space's session and a provider sign-in still work.
 ## What the shell adds
 
 - **The Space chooser** on first launch and when Back reaches a Space's first
-  page. It lists saved Spaces by hostname, shows a non-default port when one is
-  present, marks the active Space, and offers Switch, Remove, and Add another.
-  Add another is disabled when all 20 slots are occupied.
+  page. First launch offers scanning or entering an address, with a guide to
+  finding the code. A saved Space opens from its row; the row menu offers
+  removal. The list keeps hostnames, non-default ports, direct connection names
+  and the current marker. Adding is disabled when all 20 slots are occupied.
   The address form accepts `https://`, an invitation link, or loopback `http://`
   for development. The exact page is loaded, so an invitation's fragment
   reaches the Space's own join screen.
-- **Scan to connect.** The chooser's address form can scan the
+- **Scan to connect.** The chooser can scan the
   `https://<external-origin>/connect?pair=...` QR code from the desktop's
   Connect a phone dialog. Camera access is requested only for that tap; the
   scanned text goes through the same address rules and saved-Space flow as a
@@ -37,11 +38,11 @@ Space's session and a provider sign-in still work.
   see, but the local entry is removed even if sign-out fails or cannot be
   confirmed. Cookies on other paths, such as an MCP sign-in nonce, may remain.
   Remove never leaves or deletes the Space. Removing the active Space returns to
-  the chooser, and removing the last saved Space leaves its empty address form.
+  the chooser, and removing the last saved Space restores the connection screen.
 - **Back** steps the client's own route history, so an open Chat, library, or
   other surface closes first. On the Space's first page it opens the chooser,
-  where it closes an open Add another form or Remove confirmation before leaving
-  the app.
+  where it dismisses each open sheet or confirmation, then returns from adding
+  a Space to the list before leaving the app.
 - **External links** open in the system browser. The Space's pages stay in
   their WebView; a provider sign-in page gets a temporary window of its own.
 - **External OIDC sign-in via Chrome Custom Tabs.** Same-origin
@@ -57,8 +58,8 @@ Space's session and a provider sign-in still work.
   carrying an `https://` URL. Unknown origins and `neha://join` codes always ask
   for confirmation in a native dialog before saving or redeeming.
 - **UnifiedPush notifications.** When an Android UnifiedPush distributor is
-  installed, the chooser offers a distributor picker and per-Space push toggles
-  at the bottom of the screen. The shell generates per-Space P-256 keys,
+  installed, app settings offers a distributor picker and per-Space push toggles.
+  The shell generates per-Space P-256 keys,
   decrypts RFC 8291 `aes128gcm` messages in pure Java 8, shows body-free local
   notifications collapsed by `tag`, syncs subscriptions when Space session
   cookies rotate, and cleans up subscriptions before `forget()`. When zero
@@ -70,7 +71,7 @@ Space's session and a provider sign-in still work.
 - **Shell updates** come only from the official [GitHub Releases](https://github.com/suraciii/neha/releases). A Stable or Beta,
   non-debuggable release build checks five seconds after launch and then
   observes a 12-hour cooldown. A newer compatible release appears in a 44dp
-  native banner above the Space and in the chooser footer. Nothing downloads
+  native banner above the Space and in the chooser's app settings. Nothing downloads
   until the User chooses Update. The shell streams the APK into its private
   cache, enforces the manifest size and 128 MiB ceiling, verifies SHA-256, and
   submits the file through `PackageInstaller`. Android owns the permission

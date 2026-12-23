@@ -28,22 +28,23 @@ WebView. The repository builds it with Platform 37 and Build-Tools 36.0.0.
 
 ## Connect
 
-On first launch, enter the Space's address. It takes the public `https://`
-address, or a Space invitation link; open the invitation page and set the
-username and password it asks for. For a Space on your own machine, a loopback
-`http://` address works while developing.
+On first launch, tap **Scan QR code** to scan the code on your computer. If you have an address
+or invitation instead, choose **Enter address or invitation link**, paste it,
+and tap **Continue**. An invitation opens the Space's join page. Use `https://`
+for a public address. Loopback `http://` works for local development.
 
 A later launch opens the Space you used last, signed in from the WebView's
 cookie. Press the system Back action on the Space's first page: the Spaces
-screen lists every Space saved on this device, marks the active one, and offers
-Switch and Add another. Back there leaves the app.
+screen lists every Space saved on this device and marks the active one. Tap a
+Space to open it or choose **Add a Space** to connect another. Back from the
+list leaves the app.
 
-Remove on that list forgets the Space locally. For a hosted Space it also signs
-this device out when the Space answers. For a direct Space it removes the saved
+Open the menu beside a Space, choose **Remove this Space** and confirm **Remove**.
+This forgets the Space locally and signs this device out when a hosted Space
+answers. For a direct Space it removes the saved
 pairing, but the computer keeps this device listed until you remove it there.
 Neither action leaves your Membership or deletes the Space; use Leave Space in
-Your Spaces to leave, or Delete Space as the Owner to end it. Back on the Add
-another form or a Remove confirmation returns to the list first.
+Your Spaces to leave, or Delete Space as the Owner to end it.
 
 ## Connect with a QR code
 
@@ -54,10 +55,10 @@ Deployment (**Settings → Devices & security** in a personal Local Space)—or
 open the external `https://` address and choose **Request a connection to this
 device**. The page shows an eight-character code; approve it on the computer.
 
-The Neha Android app scans that code for you. Open the app, choose **Scan QR
-code** beside the address field, and allow the camera the first time. The app
-opens the Space's connect page, where the same approval signs the phone in. If
-camera access is refused, type the address instead; manual entry keeps working.
+In the Neha Android app, start the scanner on the connection screen and allow
+camera access when prompted. Approve the connection on your computer. The
+link below the two connection options shows where to find the QR code. If
+you prefer not to use the camera, you can still enter an address.
 
 ## Connect directly to a computer
 
@@ -132,10 +133,12 @@ then at most once every 12 hours. The check reads the official GitHub release
 manifest; it does not download an APK. When a newer compatible version exists,
 a one-line banner above the Space names its version, such as
 `Neha v2026.12.1`, and offers Update and Not now. Not now hides that version's
-banner. The Spaces screen also has a quiet Update control.
+banner. Tap the gear on the connection screen or the Spaces list to check
+manually. It opens **Version and updates** directly unless you can also
+configure notifications. In that case, choose **Version and updates**.
 
-Release builds can also receive Beta previews. The Spaces screen has a
-**Receive Beta previews** switch: a Beta build starts with it on and a Stable
+Release builds can also receive Beta previews. In **Version and updates**, the
+**Receive Beta previews** switch starts on in a Beta build and a Stable
 build starts with it off. While it is on, the shell reads the releases feed and
 offers the greatest published version, Beta or Stable. While it is off, it
 reads only the Stable `latest` manifest, and a missing first Stable release
@@ -166,8 +169,8 @@ development build is `0.0.0-dev`.
 Android's system WebView has no browser Web Push, so the Android shell supports
 native push notifications via **UnifiedPush** (for example with ntfy or
 NextPush). When one or more UnifiedPush distributors are installed on the
-device, the Spaces screen shows a **Notifications (UnifiedPush)** section at the
-bottom where you can pick a distributor and enable notifications per Space. When
+device, open app settings from the Spaces list. Under **Notifications**
+you can pick a distributor and enable notifications per Space. When
 no distributor is installed, the section stays hidden.
 
 Each Space gets its own P-256 encryption keypair and authenticates incoming
