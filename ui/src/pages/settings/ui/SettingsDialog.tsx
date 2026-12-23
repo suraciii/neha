@@ -702,6 +702,19 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     history.go(-pushedSteps);
   }
 
+  // Switching to another Settings section from a phone subpage must first
+  // unwind the subpage's pushed history entries so the new section replaces
+  // the Settings entry itself instead of overwriting the subpage entry and
+  // leaving the previous section underneath.
+  function openSectionFromSubpage(section: SettingsSection) {
+    if (!props.mobile || pushedSteps === 0) {
+      openSection(section);
+      return;
+    }
+    pendingLeave = () => openSection(section);
+    history.go(-pushedSteps);
+  }
+
   function onSettingsPopState() {
     if (!props.mobile) return;
     if (pendingLeave !== null) {
@@ -925,7 +938,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   createEffect(
     () => (props.mobile ? subpageDepth() : null),
     (depth) => {
-      if (depth === null || closingAll || syncingDepth) return;
+      if (depth === null || closingAll || syncingDepth || pendingLeave !== null) return;
       if (!settingsHasEntry) {
         settingsHasEntry = window.history.state?.settings === true;
         if (!settingsHasEntry) return;
@@ -1356,7 +1369,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               onSignOutEverywhere={props.actions.onSignOutEverywhere}
               onChangePassword={props.actions.onChangePassword}
               onNote={noteFor("account")}
-              onOpenChannels={props.channelsEnabled ? () => openSection("channels") : undefined}
+              onOpenChannels={
+                props.channelsEnabled ? () => openSectionFromSubpage("channels") : undefined
+              }
             />
           </SettingsPane>
         </Show>

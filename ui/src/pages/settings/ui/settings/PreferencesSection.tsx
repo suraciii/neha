@@ -407,6 +407,9 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
   // copy are visible, matching the Settings dialog's own Space Labs gate.
   const spaceLabs = createMemo(() => (props.labs ?? []).filter((lab) => lab.scope === "space"));
   const visibleSpaceLabs = createMemo(() => knownLabs(spaceLabs(), props.labCopy ?? LAB_COPY));
+  const visiblePreferenceLabs = createMemo(() =>
+    knownLabs(preferenceLabs(), props.labCopy ?? LAB_COPY),
+  );
 
   // Both Labs groups can be mounted together and share the dialog's one armed
   // confirmation. Each group only recognizes a key from its own list; without
@@ -568,31 +571,57 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
 
   let section: HTMLElement | undefined;
 
-  function scrollToAnchor(anchor: PreferencesFocusAnchor) {
-    if (!section) return;
+  function scrollToAnchor(anchor: PreferencesFocusAnchor): boolean {
+    if (!section) return false;
     if (anchor === "notifications") {
-      section
-        .querySelector<HTMLElement>('[data-preferences-anchor="notifications"]')
-        ?.scrollIntoView?.({ block: "start" });
-      return;
+      const target = section.querySelector<HTMLElement>(
+        '[data-preferences-anchor="notifications"]',
+      );
+      if (!target) return false;
+      target.scrollIntoView?.({ block: "start" });
+      return true;
     }
     const title =
       anchor === "space-labs" ? t("settings.labs.space.title") : t("settings.labs.title");
     const target = Array.from(section.querySelectorAll<HTMLElement>(".settings-policies")).find(
       (group) => group.querySelector(".settings-group__title")?.textContent?.trim() === title,
     );
-    target?.scrollIntoView?.({ block: "start" });
+    if (!target) return false;
+    target.scrollIntoView?.({ block: "start" });
+    return true;
   }
+
+  const anchorReady = (): boolean => {
+    const anchor = props.focusAnchor ?? null;
+    if (anchor === "space-labs") return !props.soloLocal && visibleSpaceLabs().length > 0;
+    if (anchor === "labs") {
+      return visiblePreferenceLabs().length > 0 || (props.flagsStatus ?? "ready") === "error";
+    }
+    return anchor !== null;
+  };
+
+  let scrolledFor: PreferencesFocusAnchor | null = null;
 
   // A deep link into the folded Notifications or Space Labs panes lands on its
   // group inside Preferences. Only the pane scrolls; the route keeps history.
+  // Labs load asynchronously after a cold deep link, so wait until the target
+  // group is mounted and scroll at most once per visit to that anchor.
   createEffect(
-    () => ({ shown: props.shown, anchor: props.focusAnchor ?? null }),
-    ({ shown, anchor }) => {
-      if (!shown || anchor === null) return;
+    () => ({
+      shown: props.shown,
+      anchor: props.focusAnchor ?? null,
+      ready: anchorReady(),
+    }),
+    ({ shown, anchor, ready }) => {
+      if (!shown || anchor === null) {
+        scrolledFor = null;
+        return;
+      }
+      if (!ready || scrolledFor === anchor) return;
       queueMicrotask(() => {
-        if (!props.shown || (props.focusAnchor ?? null) !== anchor) return;
-        scrollToAnchor(anchor);
+        if (!props.shown || (props.focusAnchor ?? null) !== anchor || scrolledFor === anchor)
+          return;
+        if (scrollToAnchor(anchor)) scrolledFor = anchor;
       });
     },
   );
