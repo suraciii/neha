@@ -2348,6 +2348,11 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                     question={question()}
                                     text={message.text}
                                     viewer={props.account.id}
+                                    // A one-to-one Chat decides a plain choice
+                                    // from the row the reader presses. A Group
+                                    // stream keeps Send: its answer speaks for
+                                    // the reader to everyone in the Group.
+                                    direct={!props.group}
                                     canAnswer={
                                       props.group
                                         ? canPostGroup(props.group, props.account) &&

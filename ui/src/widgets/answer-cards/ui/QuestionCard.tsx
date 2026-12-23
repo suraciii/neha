@@ -51,6 +51,12 @@ interface QuestionCardProps {
   // heading and collapse control, while the shared Card keeps the same choice,
   // answer and Skip semantics in a flatter body.
   embedded?: boolean;
+  // A one-to-one Chat decides a plain single choice from the row the User
+  // presses: no Send stands between a two-row answer and the Bot. The Card
+  // falls back to its two-step form as soon as a row is chosen, the field is
+  // open, or the field holds words. Only a one-to-one Chat passes it; a Group
+  // stream, a Board, and a dock keep their two-step answer.
+  direct?: boolean;
   // Lets the dock show its draft marker and accessible label without lifting
   // the Card's draft state out of this component.
   onDraftChange?: (draft: QuestionDraft) => void;
@@ -58,6 +64,11 @@ interface QuestionCardProps {
 }
 
 const optionLetter = (index: number) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[index] ?? String(index + 1);
+
+// How long a pressed one-tap answer waits for the page to report it before the
+// rows answer again. The page reports it at once in the ordinary path; only a
+// refused send (a role change or an answer/expiry race) waits this long.
+const COMMIT_FALLBACK_MS = 2_000;
 
 // One document keydown listener per mounted Card lets A–F choose and
 // Cmd/Ctrl+Enter send while the Card is the answerable one. Cards that wait at
@@ -90,9 +101,28 @@ export default function QuestionCard(props: QuestionCardProps) {
   const [answers, setAnswers] = createSignal<Record<string, QuestionFieldDraft>>(initial.answers);
   const [text, setText] = createSignal(start.text);
   const [draftOpen, setDraftOpen] = createSignal(start.text.trim() !== "");
+  // One tap owns the Card's decision until the page takes it over or clearly
+  // drops it. Browsers deliver a second click in another task, so the latch has
+  // to outlive the press that set it, not just that tick.
+  let committing = false;
+  let commitFallback: ReturnType<typeof setTimeout> | undefined;
   let textField: HTMLTextAreaElement | undefined;
   let cardEl: HTMLElement | undefined;
   const token = Symbol("question-card");
+
+  const releaseCommit = () => {
+    committing = false;
+    clearTimeout(commitFallback);
+    commitFallback = undefined;
+  };
+  // The page reports a decision it took through `pending` and then through the
+  // record. When neither arrives, the send was refused (a role or an expiry race),
+  // so the rows answer again instead of staying dead.
+  const holdCommit = () => {
+    committing = true;
+    clearTimeout(commitFallback);
+    commitFallback = setTimeout(releaseCommit, COMMIT_FALLBACK_MS);
+  };
 
   const mine = () => !props.readOnly && (props.canAnswer ?? props.question.acting === props.viewer);
   const answered = () =>
@@ -125,6 +155,26 @@ export default function QuestionCard(props: QuestionCardProps) {
     setDraftOpen(open);
     if (open) queueMicrotask(() => textField?.focus());
   };
+  // A Chat Question with plain choices, nothing chosen yet, no words typed, and
+  // the answer field closed asks nothing the pressed row does not already say.
+  // In that shape the row press is the whole answer: Send steps out, and a
+  // chosen row, the open field, or typed words bring the two-step answer back so
+  // a keyboard choice keeps a visible Send and words are never sent unseen.
+  const directMode = () =>
+    props.direct === true &&
+    !props.embedded &&
+    mode() === "single" &&
+    hasOptions() &&
+    option() === null &&
+    text().trim() === "" &&
+    !draftOpen();
+  // The one-tap answer is open only while this User may still give it: a Group,
+  // Board, read-only, pending, or settled Card keeps its two-step form.
+  const directArm = () => directMode() && mine() && waiting() && !props.pending;
+  // Send steps aside for the whole one-tap state, in-flight included, so it
+  // never blinks between the press and the outcome. A keyboard reader still
+  // sends with Cmd/Ctrl+Enter, exactly as the two-step Card does.
+  const hidesSend = () => directMode() && mine() && waiting();
   // An answer picked from the recorded choices keeps the letter the Card's
   // rows use; a typed answer, or an index the record no longer holds, keeps
   // the check mark.
@@ -137,6 +187,25 @@ export default function QuestionCard(props: QuestionCardProps) {
   const answer = (decision: QuestionDecisionView) => {
     if (!mine() || !waiting() || props.pending) return;
     props.onDecide(props.question, decision);
+  };
+
+  // A row press answers with exactly the decision the two-step path sends for a
+  // chosen row and no note: same fields, same values, one wire shape. The row
+  // itself is not marked chosen: the answer that replaces the form is the only
+  // record of the press, and `aria-pressed` keeps meaning the two-step choice.
+  const submitChoice = (index: number) => {
+    const label = options()[index];
+    if (label === undefined) return;
+    holdCommit();
+    answer({ kind: "answered", text: label, option: index });
+  };
+
+  // The chosen row pressed again clears it, as it does on every Card: undoing a
+  // choice never sends it.
+  const chooseRow = (index: number) => {
+    if (committing) return;
+    if (directArm() && option() !== index) submitChoice(index);
+    else setOption(option() === index ? null : index);
   };
 
   const updateAnswer = (id: string, next: QuestionFieldDraft | null) => {
@@ -379,10 +448,21 @@ export default function QuestionCard(props: QuestionCardProps) {
     },
   );
 
+  // The page takes the pressed decision over through `pending`, and the record
+  // settles it through the decision. Either one ends the tap's claim; a send the
+  // page never picked up falls back to the timeout above.
+  createEffect(
+    () => props.pending || props.question.decision !== null || props.question.expired === true,
+    (taken) => {
+      if (taken) releaseCommit();
+    },
+  );
+
   document.addEventListener("keydown", onKeyDown);
   onCleanup(() => {
     activeCards.delete(token);
     document.removeEventListener("keydown", onKeyDown);
+    clearTimeout(commitFallback);
   });
 
   return (
@@ -481,7 +561,7 @@ export default function QuestionCard(props: QuestionCardProps) {
                         class="question__option"
                         type="button"
                         aria-pressed={option() === index() ? "true" : "false"}
-                        onClick={() => setOption(option() === index() ? null : index())}
+                        onClick={() => chooseRow(index())}
                       >
                         <span class="question__key" aria-hidden="true">
                           {optionLetter(index())}
@@ -567,9 +647,16 @@ export default function QuestionCard(props: QuestionCardProps) {
             >
               {t("chat.question.skip")}
             </Button>
-            <Button variant="primary" type="submit" disabled={props.pending || !hasAnswer()}>
-              {props.embedded ? t("group.question.submit") : t("chat.question.send")}
-            </Button>
+            {/* The row press is the answer here, so no Send stands beside it —
+                not even while the answer travels, so the control never blinks
+                back. It returns the moment a row is chosen, the field opens, or
+                the field holds words, which keeps a chosen row, a typed answer,
+                and a keyboard choice visible and sendable. */}
+            <Show when={!hidesSend()}>
+              <Button variant="primary" type="submit" disabled={props.pending || !hasAnswer()}>
+                {props.embedded ? t("group.question.submit") : t("chat.question.send")}
+              </Button>
+            </Show>
           </div>
         </form>
       </Show>
