@@ -31,6 +31,7 @@ import Button from "@/shared/ui/Button";
 import CopyButton from "@/shared/ui/CopyButton";
 import Icon from "@/shared/ui/Icon";
 import Popover from "@/shared/ui/Popover";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import "./BackgroundProcesses.css";
 
 // The running clock ticks every second while a process is fresh or a reader is
@@ -460,13 +461,20 @@ export function BackgroundProcessPill(props: {
     if (props.hideTrigger) props.onOpenChange?.(next);
     else setLocalOpen(next);
   };
-  let trigger: HTMLButtonElement | undefined;
+  const [trigger, setTrigger] = createSignal<HTMLButtonElement>();
   const count = () => props.items.length;
   const running = () => props.items.filter((item) => item.status === "running");
   const label = () =>
     t(count() === 1 ? "chat.processes.count.one" : "chat.processes.count.other", {
       count: count(),
     });
+  const tip = useTooltip({
+    content: label,
+    anchor: trigger,
+    disabled: () => open() || Boolean(props.hideTrigger),
+    describe: () => false,
+    keyboardFocusOnly: true,
+  });
   const now = createProcessClock(
     () => (open() ? running() : []),
     () => open(),
@@ -490,7 +498,7 @@ export function BackgroundProcessPill(props: {
     const panel = document.getElementById(panelId);
     const restore = panel?.contains(document.activeElement) === true;
     setOpen(false);
-    const target = props.hideTrigger ? props.anchor : trigger;
+    const target = props.hideTrigger ? props.anchor : trigger();
     if (restore) queueMicrotask(() => target?.focus());
   }
 
@@ -501,11 +509,15 @@ export function BackgroundProcessPill(props: {
           <button
             class="chat__processes"
             type="button"
-            ref={trigger}
+            ref={setTrigger}
             aria-expanded={open() ? "true" : "false"}
             aria-controls={panelId}
             aria-label={label()}
-            title={label()}
+            onMouseEnter={tip.onMouseEnter}
+            onMouseLeave={tip.onMouseLeave}
+            onPointerDown={tip.onPointerDown}
+            onFocus={tip.onFocusIn}
+            onBlur={tip.onFocusOut}
             onClick={() => {
               if (!open()) props.onOpen();
               setOpen(!open());
@@ -516,10 +528,17 @@ export function BackgroundProcessPill(props: {
               {count()}
             </span>
           </button>
+          <TooltipPopover
+            anchor={trigger()}
+            open={tip.open()}
+            tooltipId={tip.tooltipId}
+            content={label()}
+            onClose={tip.hide}
+          />
         </div>
       </Show>
       <Popover
-        anchor={props.hideTrigger ? props.anchor : trigger}
+        anchor={props.hideTrigger ? props.anchor : trigger()}
         open={open()}
         onClose={close}
         align="end"

@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
-import { Show } from "solid-js";
+import { createSignal, Show } from "solid-js";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import "./Switch.css";
 
 export interface SwitchProps {
@@ -19,12 +20,60 @@ export interface SwitchProps {
 }
 
 export default function Switch(props: SwitchProps) {
+  const [anchor, setAnchor] = createSignal<HTMLElement>();
   const classes = () => ["switch", props.class ?? ""].filter(Boolean).join(" ");
+  const tip = useTooltip({
+    content: () => props.title,
+    anchor,
+    describe: () => false,
+    keyboardFocusOnly: true,
+  });
+
   return (
-    <Show
-      when={props.embedded}
-      fallback={
-        <label class={classes()}>
+    <>
+      <Show
+        when={props.embedded}
+        fallback={
+          <label
+            ref={setAnchor}
+            class={classes()}
+            onMouseEnter={tip.onMouseEnter}
+            onMouseLeave={tip.onMouseLeave}
+            onPointerDown={tip.onPointerDown}
+            onFocusIn={tip.onFocusIn}
+            onFocusOut={tip.onFocusOut}
+          >
+            <input
+              class="switch__input"
+              type="checkbox"
+              role="switch"
+              ref={props.ref}
+              aria-checked={props.checked ? "true" : "false"}
+              id={props.id}
+              name={props.name}
+              checked={props.checked}
+              disabled={props.disabled}
+              aria-label={props.ariaLabel}
+              aria-describedby={props.ariaDescribedBy}
+              onChange={(event) => props.onChange(event.currentTarget.checked)}
+            />
+            <span class="switch__track" aria-hidden="true">
+              <span class="switch__thumb" />
+            </span>
+            {props.children}
+          </label>
+        }
+      >
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: listens only for hover and bubbling focus from the switch input inside. */}
+        <span
+          ref={setAnchor}
+          class={classes()}
+          onMouseEnter={tip.onMouseEnter}
+          onMouseLeave={tip.onMouseLeave}
+          onPointerDown={tip.onPointerDown}
+          onFocusIn={tip.onFocusIn}
+          onFocusOut={tip.onFocusOut}
+        >
           <input
             class="switch__input"
             type="checkbox"
@@ -37,37 +86,21 @@ export default function Switch(props: SwitchProps) {
             disabled={props.disabled}
             aria-label={props.ariaLabel}
             aria-describedby={props.ariaDescribedBy}
-            title={props.title}
             onChange={(event) => props.onChange(event.currentTarget.checked)}
           />
           <span class="switch__track" aria-hidden="true">
             <span class="switch__thumb" />
           </span>
           {props.children}
-        </label>
-      }
-    >
-      <span class={classes()}>
-        <input
-          class="switch__input"
-          type="checkbox"
-          role="switch"
-          ref={props.ref}
-          aria-checked={props.checked ? "true" : "false"}
-          id={props.id}
-          name={props.name}
-          checked={props.checked}
-          disabled={props.disabled}
-          aria-label={props.ariaLabel}
-          aria-describedby={props.ariaDescribedBy}
-          title={props.title}
-          onChange={(event) => props.onChange(event.currentTarget.checked)}
-        />
-        <span class="switch__track" aria-hidden="true">
-          <span class="switch__thumb" />
         </span>
-        {props.children}
-      </span>
-    </Show>
+      </Show>
+      <TooltipPopover
+        anchor={anchor()}
+        open={tip.open()}
+        tooltipId={tip.tooltipId}
+        content={props.title}
+        onClose={tip.hide}
+      />
+    </>
   );
 }

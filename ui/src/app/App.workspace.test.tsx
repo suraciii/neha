@@ -58,7 +58,19 @@ describe("the Chat workspace layout", () => {
     expect(separator.getAttribute("aria-valuenow")).toBe("88");
     expect(separator.getAttribute("aria-valuemin")).toBe("88");
     expect(rosterRow(view, space.otherBot.name)).toBeTruthy();
-    expect(rosterRow(view, space.bot.name).getAttribute("title")).toContain(space.bot.name);
+    const botRow = rosterRow(view, space.bot.name);
+    expect(botRow.getAttribute("title")).toBeNull();
+    vi.useFakeTimers();
+    try {
+      fireEvent.mouseEnter(botRow);
+      vi.advanceTimersByTime(400);
+      flush();
+      expect(document.querySelector('[role="tooltip"]')?.textContent).toContain(space.bot.name);
+      fireEvent.mouseLeave(botRow);
+      flush();
+    } finally {
+      vi.useRealTimers();
+    }
 
     flush(() => fireEvent.click(rosterRow(view, space.otherBot.name)));
     await waitFor(() =>
@@ -68,6 +80,17 @@ describe("the Chat workspace layout", () => {
     flush(() => fireEvent.keyDown(separator, { key: "Enter" }));
     expect(element(view, ".roster").className).not.toContain("roster--collapsed");
     expect(rosterRow(view, space.bot.name).getAttribute("title")).toBeNull();
+    vi.useFakeTimers();
+    try {
+      fireEvent.mouseEnter(rosterRow(view, space.bot.name));
+      vi.advanceTimersByTime(400);
+      flush();
+      expect(document.querySelector('[role="tooltip"]')).toBeNull();
+      fireEvent.mouseLeave(rosterRow(view, space.bot.name));
+      flush();
+    } finally {
+      vi.useRealTimers();
+    }
     expect(element<HTMLElement>(view, ".app").style.getPropertyValue("--roster-width")).toBe(
       "288px",
     );

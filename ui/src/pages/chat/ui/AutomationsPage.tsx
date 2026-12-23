@@ -30,6 +30,7 @@ import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import PageHeader from "@/shared/ui/PageHeader";
 import { LoadingState } from "@/shared/ui/Spinner";
 import Switch from "@/shared/ui/Switch";
+import Tooltip from "@/shared/ui/Tooltip";
 import {
   standingAbsolute,
   standingNext,
@@ -230,14 +231,15 @@ function AutomationRow(props: AutomationRowProps) {
             onChange={(on) => props.onPause(props.work, !on)}
           />
           <Show when={!props.work.paused}>
-            <Button
-              variant="quiet"
-              disabled={props.busy || props.spacePaused}
-              title={props.spacePaused ? t("automations.runPaused") : undefined}
-              onClick={() => props.onRun(props.work.work)}
-            >
-              {t("automations.runNow")}
-            </Button>
+            <Tooltip content={t("automations.runPaused")} disabled={!props.spacePaused}>
+              <Button
+                variant="quiet"
+                disabled={props.busy || props.spacePaused}
+                onClick={() => props.onRun(props.work.work)}
+              >
+                {t("automations.runNow")}
+              </Button>
+            </Tooltip>
           </Show>
         </Show>
         <Show when={props.bot}>

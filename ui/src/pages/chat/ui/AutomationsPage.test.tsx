@@ -231,7 +231,20 @@ describe("AutomationsPage", () => {
       ),
     );
     expect(runNow().disabled).toBe(true);
-    expect(runNow().title).toContain("paused");
+    expect(runNow().getAttribute("title")).toBeNull();
+    vi.useFakeTimers();
+    try {
+      const anchor = runNow().closest<HTMLElement>(".tooltip-anchor");
+      if (!anchor) throw new Error("missing paused tooltip anchor");
+      fireEvent.mouseEnter(anchor);
+      vi.advanceTimersByTime(400);
+      flush();
+      expect(document.querySelector('[role="tooltip"]')?.textContent).toContain("paused");
+      fireEvent.mouseLeave(anchor);
+      flush();
+    } finally {
+      vi.useRealTimers();
+    }
     fireEvent.click(runNow());
     expect(calls.some((call) => call.name === "standing_work_run")).toBe(false);
 

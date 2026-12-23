@@ -32,13 +32,16 @@ function declarationsFor(selector: string, media?: string): Map<string, string> 
 }
 
 describe("the roster's Workspace entry", () => {
-  it("sizes the icon-only layers mark to a full touch target on a phone", () => {
+  it("stays icon-only on desktop and pairs a visible label with the touch floor on a phone", () => {
     const desktop = declarationsFor(".roster__apps", "");
     expect(desktop.get("width")).toBe("var(--h-composer)");
     expect(desktop.get("height")).toBe("var(--h-composer)");
+    expect(declarationsFor(".roster__apps-label", "").get("display")).toBe("none");
     const phone = declarationsFor(".roster__apps", PHONE);
-    expect(phone.get("width")).toBe("var(--h-ctl-lg)");
+    expect(phone.get("width")).toBe("auto");
+    expect(phone.get("min-width")).toBe("var(--h-ctl-lg)");
     expect(phone.get("height")).toBe("var(--h-ctl-lg)");
+    expect(declarationsFor(".roster__apps-label", PHONE).get("display")).toBe("inline");
   });
 
   it("never paints over the shared focus ring", () => {

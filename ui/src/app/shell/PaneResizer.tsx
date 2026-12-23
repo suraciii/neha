@@ -3,6 +3,7 @@
 // and a hairline appears on hover, focus, and drag. Pointer events cover mouse,
 // touch, and pen; the keyboard moves and resets it.
 import { createSignal, onSettled } from "solid-js";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import {
   PANEL_PANE,
   type PaneSide,
@@ -31,8 +32,15 @@ export interface PaneResizerProps {
 }
 
 export default function PaneResizer(props: PaneResizerProps) {
-  let handle: HTMLDivElement | undefined;
+  const [handle, setHandle] = createSignal<HTMLDivElement>();
   const [dragging, setDragging] = createSignal(false);
+  const tip = useTooltip({
+    content: () => props.hint,
+    anchor: handle,
+    disabled: () => dragging() || !props.hint,
+    describe: () => true,
+    keyboardFocusOnly: true,
+  });
   let drag: {
     pointer: number;
     x: number;
@@ -52,7 +60,7 @@ export default function PaneResizer(props: PaneResizerProps) {
 
   function capture(pointer: number): void {
     try {
-      handle?.setPointerCapture(pointer);
+      handle()?.setPointerCapture(pointer);
     } catch {
       // A browser without pointer capture still receives the moves it targets.
     }
@@ -60,7 +68,8 @@ export default function PaneResizer(props: PaneResizerProps) {
 
   function release(pointer: number): void {
     try {
-      if (handle?.hasPointerCapture?.(pointer)) handle.releasePointerCapture(pointer);
+      const element = handle();
+      if (element?.hasPointerCapture?.(pointer)) element.releasePointerCapture(pointer);
     } catch {
       // The element may already be gone.
     }
@@ -97,6 +106,7 @@ export default function PaneResizer(props: PaneResizerProps) {
   }
 
   function onPointerDown(event: PointerEvent): void {
+    tip.onPointerDown();
     if (drag !== null || event.button !== 0 || !event.isPrimary) return;
     drag = {
       pointer: event.pointerId,
@@ -108,7 +118,7 @@ export default function PaneResizer(props: PaneResizerProps) {
     };
     setDragging(true);
     document.body.classList.add("pane-resizer-sizing");
-    handle?.focus({ preventScroll: true });
+    handle()?.focus({ preventScroll: true });
     capture(event.pointerId);
   }
 
@@ -199,33 +209,45 @@ export default function PaneResizer(props: PaneResizerProps) {
   });
 
   return (
-    // biome-ignore lint/a11y/useSemanticElements: a resizable separator takes focus and values; <hr> cannot.
-    <div
-      ref={handle}
-      class={`pane-resizer pane-resizer--${props.side}${dragging() ? " is-dragging" : ""}`}
-      role="separator"
-      aria-orientation="vertical"
-      aria-label={props.label}
-      aria-controls={props.controls}
-      aria-valuemin={valueMin()}
-      aria-valuemax={limit()}
-      aria-valuenow={width()}
-      aria-valuetext={props.valueText?.(width(), props.layout.layout().rosterCollapsed)}
-      title={props.hint}
-      tabindex={0}
-      onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={(event) => {
-        if (drag?.pointer === event.pointerId) stop(true);
-      }}
-      onPointerCancel={(event) => {
-        if (drag?.pointer === event.pointerId) stop(false);
-      }}
-      onLostPointerCapture={(event) => {
-        if (drag?.pointer === event.pointerId) stop(false);
-      }}
-      onKeyDown={onKeyDown}
-      onDblClick={() => props.layout.reset(props.side)}
-    />
+    <>
+      {/* biome-ignore lint/a11y/useSemanticElements: a resizable separator takes focus and values; <hr> cannot. */}
+      <div
+        ref={setHandle}
+        class={`pane-resizer pane-resizer--${props.side}${dragging() ? " is-dragging" : ""}`}
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={props.label}
+        aria-controls={props.controls}
+        aria-valuemin={valueMin()}
+        aria-valuemax={limit()}
+        aria-valuenow={width()}
+        aria-valuetext={props.valueText?.(width(), props.layout.layout().rosterCollapsed)}
+        tabindex={0}
+        onMouseEnter={tip.onMouseEnter}
+        onMouseLeave={tip.onMouseLeave}
+        onFocus={tip.onFocusIn}
+        onBlur={tip.onFocusOut}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={(event) => {
+          if (drag?.pointer === event.pointerId) stop(true);
+        }}
+        onPointerCancel={(event) => {
+          if (drag?.pointer === event.pointerId) stop(false);
+        }}
+        onLostPointerCapture={(event) => {
+          if (drag?.pointer === event.pointerId) stop(false);
+        }}
+        onKeyDown={onKeyDown}
+        onDblClick={() => props.layout.reset(props.side)}
+      />
+      <TooltipPopover
+        anchor={handle()}
+        open={tip.open()}
+        tooltipId={tip.tooltipId}
+        content={props.hint}
+        onClose={tip.hide}
+      />
+    </>
   );
 }

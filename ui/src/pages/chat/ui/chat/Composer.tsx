@@ -38,7 +38,7 @@ import { modelFieldSource } from "@/shared/lib/domain";
 import { isFeatureEnabled } from "@/shared/lib/flags";
 import Avatar from "@/shared/ui/Avatar";
 import Button from "@/shared/ui/Button";
-import Icon from "@/shared/ui/Icon";
+import Icon, { type IconName } from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import type { ChatQuote } from "../../model/chatQuote";
@@ -146,10 +146,13 @@ const LOCK_SLIDE_PX = 132;
 
 function ComposerTooltipButton(props: {
   class: string;
-  icon: "mic" | "voice";
+  icon: IconName;
   label: string;
   tooltip: string;
   disabled?: boolean;
+  ariaHasPopup?: "listbox";
+  ariaExpanded?: boolean;
+  ariaControls?: string;
   onPointerDown?: (event: PointerEvent & { currentTarget: HTMLButtonElement }) => void;
   onClick: (event: MouseEvent) => void;
 }) {
@@ -157,7 +160,7 @@ function ComposerTooltipButton(props: {
   const tip = useTooltip({
     content: () => props.tooltip,
     anchor,
-    disabled: () => Boolean(props.disabled),
+    disabled: () => Boolean(props.disabled || props.ariaExpanded),
     describe: () => false,
     keyboardFocusOnly: true,
   });
@@ -169,6 +172,11 @@ function ComposerTooltipButton(props: {
         class={props.class}
         type="button"
         aria-label={props.label}
+        aria-haspopup={props.ariaHasPopup}
+        aria-expanded={
+          props.ariaExpanded === undefined ? undefined : props.ariaExpanded ? "true" : "false"
+        }
+        aria-controls={props.ariaControls}
         disabled={props.disabled}
         onMouseEnter={tip.onMouseEnter}
         onMouseLeave={tip.onMouseLeave}
@@ -1249,18 +1257,16 @@ export default function Composer(props: ComposerProps) {
               when={!dictating()}
               fallback={
                 <div class="composer__dictation">
-                  <button
+                  <ComposerTooltipButton
                     class="composer__dictation-cancel"
-                    type="button"
-                    aria-label={t("chatActions.dictation.cancel")}
-                    title={t("chatActions.dictation.cancel")}
+                    icon="x"
+                    label={t("chatActions.dictation.cancel")}
+                    tooltip={t("chatActions.dictation.cancel")}
                     onClick={() => {
                       clearPress();
                       void dictation.cancel();
                     }}
-                  >
-                    <Icon name="x" size="sm" />
-                  </button>
+                  />
                   <div class="composer__dictation-body">
                     <Show
                       when={dictation.phase() === "transcribing"}
@@ -1304,18 +1310,16 @@ export default function Composer(props: ComposerProps) {
                     </Show>
                   </div>
                   <Show when={dictation.phase() === "recording"}>
-                    <button
+                    <ComposerTooltipButton
                       class="composer__dictation-done"
-                      type="button"
-                      aria-label={t("chatActions.dictation.done")}
-                      title={t("chatActions.dictation.done")}
+                      icon="check"
+                      label={t("chatActions.dictation.done")}
+                      tooltip={t("chatActions.dictation.done")}
                       onClick={() => {
                         clearPress();
                         void dictation.stop();
                       }}
-                    >
-                      <Icon name="check" size="sm" />
-                    </button>
+                    />
                   </Show>
                 </div>
               }
@@ -1331,25 +1335,23 @@ export default function Composer(props: ComposerProps) {
                   />
                 )}
               </Show>
-              <button
+              <ComposerTooltipButton
                 class="composer__attach"
-                type="button"
-                aria-label={t("chat.attach")}
-                title={t("chat.attach")}
+                icon="plus"
+                label={t("chat.attach")}
+                tooltip={t("chat.attach")}
                 disabled={(!props.bot && !props.group) || props.submitting || !canPost()}
                 onClick={composer.attach}
-              >
-                <Icon name="plus" size="sm" />
-              </button>
+              />
               <Show when={props.group}>
-                <button
+                <ComposerTooltipButton
                   class="composer__mention"
-                  type="button"
-                  aria-label={t("group.mention.open")}
-                  title={t("group.mention.open")}
-                  aria-haspopup="listbox"
-                  aria-expanded={composer.mentionOpen() ? "true" : "false"}
-                  aria-controls={composer.mentionOpen() ? composer.mentionId : undefined}
+                  icon="at"
+                  label={t("group.mention.open")}
+                  tooltip={t("group.mention.open")}
+                  ariaHasPopup="listbox"
+                  ariaExpanded={composer.mentionOpen()}
+                  ariaControls={composer.mentionOpen() ? composer.mentionId : undefined}
                   disabled={props.submitting || !canPost()}
                   onClick={() => {
                     composer.setMentionQuery("");
@@ -1357,9 +1359,7 @@ export default function Composer(props: ComposerProps) {
                     composer.setMentionOpen(!composer.mentionOpen());
                     queueMicrotask(() => composer.focus());
                   }}
-                >
-                  <Icon name="at" size="sm" />
-                </button>
+                />
               </Show>
               {/* On a phone the field and the `+` share one pill, as the reference
               draws them; the wide composer keeps the same one pill, so the

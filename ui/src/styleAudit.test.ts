@@ -6,7 +6,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { findRules, layerOf, readAllSheets } from "@/test/cssAudit";
-import { jsxElements, readProduction } from "@/test/tsxAudit";
+import { type JsxAttribute, jsxElements, readProduction } from "@/test/tsxAudit";
 
 const all = readAllSheets();
 
@@ -325,24 +325,76 @@ describe("the static style audit", () => {
     expect(orphans).toEqual([]);
   });
 
-  it("ratchets native HTML title attributes so new controls use the shared Tooltip", () => {
+  it("forbids native HTML title attributes on interactive controls and ratchets text overflows", () => {
     // Only <iframe> legitimately uses the native HTML title attribute for
-    // frame naming. Existing native title= sites are ratcheted down to zero in
-    // follow-up primitive migrations; no new native title= may be introduced.
-    const MAX_NATIVE_TITLES = 82;
-    const nativeTitles: string[] = [];
+    // frame naming. Every interactive control (native element, focusable
+    // container, click/key handler target, or interactive ARIA widget) must
+    // use the shared Tooltip primitive (never native title=); remaining
+    // truncated-text overflow titles are ratcheted at zero slack.
+    const INTERACTIVE_TAGS = new Set([
+      "button",
+      "a",
+      "input",
+      "select",
+      "textarea",
+      "label",
+      "summary",
+    ]);
+    const INTERACTIVE_ATTRS = new Set([
+      "tabindex",
+      "tabIndex",
+      "onClick",
+      "onKeyDown",
+      "onPointerDown",
+    ]);
+    const INTERACTIVE_ROLES = new Set([
+      "button",
+      "link",
+      "menuitem",
+      "menuitemcheckbox",
+      "menuitemradio",
+      "option",
+      "tab",
+      "checkbox",
+      "radio",
+      "switch",
+      "slider",
+      "separator",
+      "combobox",
+      "listbox",
+      "textbox",
+      "searchbox",
+      "spinbutton",
+      "treeitem",
+    ]);
+    const MAX_NON_INTERACTIVE_TITLES = 25;
+    const interactiveTitles: string[] = [];
+    const textOverflowTitles: string[] = [];
     for (const file of readProduction(".tsx")) {
       for (const element of jsxElements(file)) {
         const isNative = /^[a-z]/.test(element.tag) && element.tag !== "iframe";
         if (!isNative) continue;
-        if (element.attributes.some((attr) => !("spread" in attr) && attr.name === "title")) {
-          nativeTitles.push(`${file.path} :: <${element.tag}>`);
-        }
+        const attrs = element.attributes.filter(
+          (attr): attr is JsxAttribute => !("spread" in attr),
+        );
+        if (!attrs.some((attr) => attr.name === "title")) continue;
+        const roleAttr = attrs.find((attr) => attr.name === "role");
+        const roleValue =
+          roleAttr && roleAttr.value.kind === "string" ? roleAttr.value.value : undefined;
+        const isInteractive =
+          INTERACTIVE_TAGS.has(element.tag) ||
+          attrs.some((attr) => INTERACTIVE_ATTRS.has(attr.name)) ||
+          (roleValue !== undefined && INTERACTIVE_ROLES.has(roleValue));
+        const entry = `${file.path} :: <${element.tag}>`;
+        if (isInteractive) interactiveTitles.push(entry);
+        else textOverflowTitles.push(entry);
       }
     }
-    expect(nativeTitles.length, `native title= count (${nativeTitles.length})`).toBeLessThanOrEqual(
-      MAX_NATIVE_TITLES,
-    );
+    expect(interactiveTitles, "interactive controls using native title=").toEqual([]);
+    expect(
+      textOverflowTitles.length,
+      `non-interactive native title= count (${textOverflowTitles.length})`,
+    ).toBeLessThanOrEqual(MAX_NON_INTERACTIVE_TITLES);
   });
 
   it("ratchets raw font-size and nonzero px spacing declarations outside tokens.css", () => {

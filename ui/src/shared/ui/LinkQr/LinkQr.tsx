@@ -1,5 +1,5 @@
-import qrcode from "qrcode-generator";
 import { createMemo } from "solid-js";
+import { buildQrSvg } from "./qrMatrix";
 import "./LinkQr.css";
 
 // One public link's QR code, drawn as the account and Page codes are: a light
@@ -13,20 +13,7 @@ export interface LinkQrProps {
 }
 
 export default function LinkQr(props: LinkQrProps) {
-  const code = createMemo(() => {
-    const qr = qrcode(0, "M");
-    qr.addData(props.value);
-    qr.make();
-    const count = qr.getModuleCount();
-    const quiet = 4;
-    const modules: string[] = [];
-    for (let row = 0; row < count; row += 1) {
-      for (let col = 0; col < count; col += 1) {
-        if (qr.isDark(row, col)) modules.push(`M${col + quiet} ${row + quiet}h1v1h-1z`);
-      }
-    }
-    return { size: count + quiet * 2, path: modules.join("") };
-  });
+  const code = createMemo(() => buildQrSvg(props.value));
 
   return (
     <svg

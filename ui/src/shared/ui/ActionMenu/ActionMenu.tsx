@@ -1,8 +1,8 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal, createUniqueId, For } from "solid-js";
+import { createSignal, createUniqueId, For, Show } from "solid-js";
 import type { IconName } from "@/shared/ui/Icon";
 import IconButton, { type IconButtonProps } from "@/shared/ui/IconButton";
-import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
+import { MenuItem, MenuPanel, MenuSeparator } from "@/shared/ui/Menu";
 
 export interface ActionMenuItem {
   label: string;
@@ -34,6 +34,10 @@ export default function ActionMenu(props: {
   const [open, setOpen] = createSignal(false);
   const id = createUniqueId();
   let trigger: HTMLButtonElement | undefined;
+  const dangerSplitIndex = () => {
+    const index = props.items.findIndex((item) => item.danger);
+    return index > 0 ? index : -1;
+  };
 
   return (
     <>
@@ -73,15 +77,20 @@ export default function ActionMenu(props: {
         }
       >
         <For each={props.items}>
-          {(item) => (
-            <MenuItem
-              label={item.label}
-              ariaLabel={item.ariaLabel}
-              icon={item.icon}
-              danger={item.danger}
-              disabled={item.disabled}
-              onSelect={item.onSelect}
-            />
+          {(item, index) => (
+            <>
+              <Show when={index() === dangerSplitIndex()}>
+                <MenuSeparator />
+              </Show>
+              <MenuItem
+                label={item.label}
+                ariaLabel={item.ariaLabel}
+                icon={item.icon}
+                danger={item.danger}
+                disabled={item.disabled}
+                onSelect={item.onSelect}
+              />
+            </>
           )}
         </For>
       </MenuPanel>

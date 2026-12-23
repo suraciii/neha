@@ -4,6 +4,7 @@ import type { PixelGuildCompanion, PixelGuildVariant } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
 import type { AvatarControlsProps } from "../../engine";
+import ShapeOptionButton from "../ShapeOptionButton";
 import type { PixelGuildPicture } from "./PixelGuildAvatar";
 import {
   nextPixelGuildLook,
@@ -55,13 +56,10 @@ export default function PixelGuildControls(props: AvatarControlsProps<PixelGuild
               const selected = () => props.picture.companion === companion;
               const label = () => pixelGuildLabel(companion, props.picture.variant);
               return (
-                <button
-                  class={`bpe__shape${selected() ? " is-selected" : ""}`}
-                  type="button"
+                <ShapeOptionButton
                   data-pixel-companion-option={companion}
-                  aria-label={label()}
-                  title={label()}
-                  aria-pressed={selected() ? "true" : "false"}
+                  label={label()}
+                  selected={selected()}
                   disabled={props.disabled}
                   onClick={() => {
                     if (selected()) return;
@@ -73,7 +71,7 @@ export default function PixelGuildControls(props: AvatarControlsProps<PixelGuild
                     aria-hidden="true"
                     innerHTML={pixelGuildArt(companion, props.picture.variant).markup}
                   />
-                </button>
+                </ShapeOptionButton>
               );
             }}
           </For>

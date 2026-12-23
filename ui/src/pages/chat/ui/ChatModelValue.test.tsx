@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, Bot, CatalogVendor, Model, Provider, ThinkingLevel } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
+import { resetTooltipModality } from "@/shared/ui/Tooltip";
 import ChatModelValue from "./ChatModelValue";
 
 const vendors: CatalogVendor[] = [];
@@ -55,9 +56,22 @@ function account(id: string): Account {
 
 beforeEach(() => setLocale("en-US"));
 afterEach(() => {
+  resetTooltipModality();
   cleanup();
   forgetShortcutLayers();
 });
+
+function expectTooltip(trigger: Element | null, expected: string) {
+  if (!(trigger instanceof HTMLElement)) throw new Error("missing tooltip trigger");
+  expect(trigger.getAttribute("title")).toBeNull();
+  fireEvent.keyDown(document, { key: "Tab" });
+  trigger.focus();
+  flush();
+  expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(expected);
+  fireEvent.blur(trigger);
+  resetTooltipModality();
+  flush();
+}
 
 describe("the Chat's Model value", () => {
   it("shows the Model and level and saves a choice in place", async () => {
@@ -283,7 +297,8 @@ describe("the Chat's Model value", () => {
     ));
     const pausedValue = paused.container.querySelector(".chat-model__value--readonly");
     expect(pausedValue?.textContent).toContain("GPT-5 · Medium · Paused");
-    expect(pausedValue?.getAttribute("title")).toBe(
+    expectTooltip(
+      pausedValue,
       "GPT-5 · Medium — This Model's Provider is paused. Choose another Model to keep working.",
     );
     cleanup();
@@ -303,7 +318,8 @@ describe("the Chat's Model value", () => {
     ));
     const disabledValue = disabled.container.querySelector(".chat-model__value--readonly");
     expect(disabledValue?.textContent).toContain("GPT-5 · Medium · disabled");
-    expect(disabledValue?.getAttribute("title")).toBe(
+    expectTooltip(
+      disabledValue,
       "GPT-5 · Medium — This Model is disabled. Choose another Model to keep working.",
     );
   });
@@ -324,9 +340,7 @@ describe("the Chat's Model value", () => {
     ));
     const value = view.container.querySelector(".chat-model__value--readonly");
     expect(value?.textContent).toContain("Personal Model · Medium · disabled");
-    expect(value?.getAttribute("title")).toBe(
-      "Personal Model · Medium — This Space turned off Personal Models.",
-    );
+    expectTooltip(value, "Personal Model · Medium — This Space turned off Personal Models.");
   });
 
   it("keeps a following Bot's Model and level accessible while the capsule stays compact", () => {
@@ -345,7 +359,7 @@ describe("the Chat's Model value", () => {
     ));
     const trigger = view.getByRole("button", { name: /Follow default · GPT-4o · Low/ });
     expect(trigger.classList.contains("bot-model__trigger--compact")).toBe(true);
-    expect(trigger.getAttribute("title")).toBe("Follow default · GPT-4o · Low");
+    expectTooltip(trigger, "Follow default · GPT-4o · Low");
   });
 
   it("puts the Bot's value back when the Space refuses the choice", async () => {
@@ -421,7 +435,8 @@ describe("the Chat's Model value", () => {
     expect(value?.getAttribute("aria-haspopup")).toBe("dialog");
     expect(value?.classList.contains("chat-model__value--compact")).toBe(true);
     expect(value?.textContent).toBe("Follow default · GPT-4o · Low");
-    expect(value?.getAttribute("title")).toBe(
+    expectTooltip(
+      value,
       "Follow default · GPT-4o · Low — Only the Bot owner can change its Model.",
     );
   });
@@ -443,9 +458,7 @@ describe("the Chat's Model value", () => {
     expect(value.classList.contains("chat-model__value--compact")).toBe(false);
     expect(value.getAttribute("aria-haspopup")).toBe("dialog");
     expect(value.getAttribute("aria-expanded")).toBe("false");
-    expect(value.getAttribute("title")).toBe(
-      "GPT-5 · Medium — Only the Bot owner can change its Model.",
-    );
+    expectTooltip(value, "GPT-5 · Medium — Only the Bot owner can change its Model.");
     expect(value.getAttribute("aria-label")).toBe("GPT-5 · Medium");
     expect(value.querySelector(".chat-model__value-readonly-icon")).toBeTruthy();
 

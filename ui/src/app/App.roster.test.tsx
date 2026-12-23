@@ -188,9 +188,11 @@ describe("App roster", () => {
   it("names the Workspace entry and lists its destinations in one column", async () => {
     const view = await openChat();
     const trigger = workspaceTrigger(view);
-    // The entry keeps only the stacked-layers mark on screen and names itself
-    // through its accessible label and custom tooltip.
-    expect(trigger.textContent?.trim()).toBe("");
+    // The entry keeps only the stacked-layers mark visible on desktop, carries
+    // a compact label for touch viewports, and names itself through its
+    // accessible label and custom tooltip.
+    expect(trigger.querySelector(".roster__apps-label")?.textContent).toBe("Workspace");
+    expect(trigger.querySelector(".roster__apps-label")?.getAttribute("aria-hidden")).toBe("true");
     expect(trigger.getAttribute("aria-label")).toBe("Workspace navigation");
     expect(trigger.getAttribute("title")).toBeNull();
     expect(glyphOf(trigger, ".roster__apps-mark")).toBe("/sprite.svg#i-layers");
@@ -231,7 +233,7 @@ describe("App roster", () => {
     const view = await openChat();
     flush(() => setLocale("zh-CN"));
     const trigger = workspaceTrigger(view);
-    expect(trigger.textContent?.trim()).toBe("");
+    expect(trigger.querySelector(".roster__apps-label")?.textContent).toBe("工作区");
     expect(trigger.getAttribute("aria-label")).toBe("工作区导航");
     const panel = await openWorkspace(view);
     expect(panel.getAttribute("aria-label")).toBe("工作区导航");

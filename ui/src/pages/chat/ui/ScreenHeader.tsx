@@ -1,8 +1,9 @@
-import { Show } from "solid-js";
+import { createSignal, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
 import IconButton from "@/shared/ui/IconButton";
 import StatePill from "@/shared/ui/StatePill";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import type { ScreenState } from "../model/screen";
 
 // The screen's top bar: whose screen it is, who holds it, the takeover action,
@@ -37,6 +38,17 @@ export default function ScreenHeader(props: {
         ? t("screen.workbench.openCount", { count: props.runningProcesses })
         : t("screen.workbench.open");
 
+  const [controlAnchor, setControlAnchor] = createSignal<HTMLSpanElement>();
+  const controlHint = () =>
+    !props.readOnly && props.controlled ? t("screen.control.youHint") : undefined;
+  const controlTip = useTooltip({
+    content: controlHint,
+    anchor: controlAnchor,
+    disabled: () => props.state !== "live" || props.readOnly || !props.controlled,
+    describe: () => false,
+    keyboardFocusOnly: true,
+  });
+
   return (
     <header class="screen__head">
       <Show when={props.immersive}>
@@ -62,6 +74,7 @@ export default function ScreenHeader(props: {
       <span class="screen__spacer" />
       <Show when={props.state === "live"}>
         <span
+          ref={setControlAnchor}
           class={
             props.readOnly
               ? "screen__control screen__control--readonly"
@@ -70,7 +83,9 @@ export default function ScreenHeader(props: {
                 : "screen__control"
           }
           role="status"
-          title={!props.readOnly && props.controlled ? t("screen.control.youHint") : undefined}
+          onMouseEnter={controlTip.onMouseEnter}
+          onMouseLeave={controlTip.onMouseLeave}
+          onPointerDown={controlTip.onPointerDown}
         >
           {props.readOnly
             ? t("screen.control.readOnly")
@@ -78,6 +93,13 @@ export default function ScreenHeader(props: {
               ? t("screen.control.you")
               : t("screen.control.watch")}
         </span>
+        <TooltipPopover
+          anchor={controlAnchor()}
+          open={controlTip.open()}
+          tooltipId={controlTip.tooltipId}
+          content={controlHint()}
+          onClose={controlTip.hide}
+        />
         <Show
           when={props.readOnly}
           fallback={

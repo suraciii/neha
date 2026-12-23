@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, onCleanup, onSettled, Show } from "solid-js";
 import type { Commands, RunSummary } from "@/shared/api";
 import {
@@ -20,6 +21,7 @@ import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
 import Button from "@/shared/ui/Button";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import { markdownToClipboard } from "@/shared/ui/Markdown";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import type { ChatViewProps } from "./props";
 
 // The stable key of one Message action. The hover controls and the bubble's
@@ -348,6 +350,56 @@ export interface MessageActionsProps extends MessageActionsSource {
   controller?: MessageActionsController;
 }
 
+function MessageActionButton(props: {
+  class: string;
+  label: string;
+  "data-state"?: string;
+  ariaBusy?: boolean;
+  ariaHasPopup?: "dialog";
+  disabled?: boolean;
+  onClick: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => void;
+  children: JSX.Element;
+}) {
+  const [anchor, setAnchor] = createSignal<HTMLButtonElement>();
+  const tip = useTooltip({
+    content: () => props.label,
+    anchor,
+    disabled: () => Boolean(props.disabled),
+    describe: () => false,
+    keyboardFocusOnly: true,
+  });
+
+  return (
+    <>
+      <button
+        ref={setAnchor}
+        class={props.class}
+        type="button"
+        data-state={props["data-state"]}
+        aria-label={props.label}
+        aria-busy={props.ariaBusy ? "true" : undefined}
+        aria-haspopup={props.ariaHasPopup}
+        disabled={props.disabled}
+        onMouseEnter={tip.onMouseEnter}
+        onMouseLeave={tip.onMouseLeave}
+        onPointerDown={tip.onPointerDown}
+        onFocus={tip.onFocusIn}
+        onBlur={tip.onFocusOut}
+        onClick={props.onClick}
+      >
+        {props.children}
+      </button>
+      <TooltipPopover
+        anchor={anchor()}
+        open={tip.open()}
+        tooltipId={tip.tooltipId}
+        content={props.label}
+        onClose={tip.hide}
+      />
+    </>
+  );
+}
+
 export function MessageActions(props: MessageActionsProps) {
   const actions = props.controller ?? createMessageActionsController(props);
   const speechFailure = () => actions.speechFailure();
@@ -367,28 +419,24 @@ export function MessageActions(props: MessageActionsProps) {
         fallback={
           <>
             <Show when={actions.text()}>
-              <button
+              <MessageActionButton
                 class="chat__copy"
-                type="button"
-                aria-label={actions.copyLabel()}
-                title={actions.copyLabel()}
+                label={actions.copyLabel()}
                 onClick={actions.copy}
               >
                 <Icon name={actions.copyIcon()} size="sm" />
-              </button>
+              </MessageActionButton>
               <Show when={actions.speechVisible()}>
-                <button
+                <MessageActionButton
                   class="chat__speak"
-                  type="button"
                   data-state={actions.speechStatus()}
-                  aria-label={actions.speechLabel()}
-                  title={actions.speechLabel()}
-                  aria-busy={actions.speechStatus() === "loading" ? "true" : undefined}
+                  label={actions.speechLabel()}
+                  ariaBusy={actions.speechStatus() === "loading"}
                   disabled={actions.speechStatus() === "loading"}
                   onClick={actions.toggleSpeech}
                 >
                   <Icon name={actions.speechIcon()} size="sm" />
-                </button>
+                </MessageActionButton>
               </Show>
               <ActionMenu
                 label={t("chat.message.actions")}
@@ -400,16 +448,14 @@ export function MessageActions(props: MessageActionsProps) {
               />
             </Show>
             <Show when={actions.summary()}>
-              <button
+              <MessageActionButton
                 class="chat__run-action"
-                type="button"
-                aria-haspopup="dialog"
-                aria-label={actions.runDescription()}
-                title={actions.runDescription()}
+                ariaHasPopup="dialog"
+                label={actions.runDescription()}
                 onClick={(event) => actions.openRun(event.currentTarget)}
               >
                 {actions.runLabel()}
-              </button>
+              </MessageActionButton>
             </Show>
           </>
         }

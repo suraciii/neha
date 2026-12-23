@@ -20,6 +20,7 @@ import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
 import DialogShell from "@/shared/ui/DialogShell";
 import { Field, Input } from "@/shared/ui/Field";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 
 interface GroupRowProps {
   group: Group;
@@ -113,53 +114,78 @@ export function GroupRow(props: GroupRowProps) {
     const recorded = props.preview;
     return recorded && "text" in recorded && recorded.at ? timeOfDay(recorded.at) : null;
   };
+  const [rowEl, setRowEl] = createSignal<HTMLButtonElement>();
+  const collapsedTitle = () => (props.collapsed ? props.group.name : undefined);
+  const tip = useTooltip({
+    content: collapsedTitle,
+    anchor: rowEl,
+    disabled: () => !props.collapsed,
+    describe: () => false,
+    keyboardFocusOnly: true,
+  });
 
   return (
-    <button
-      class={`roster__row roster__row--group${props.active ? " is-active" : ""}`}
-      type="button"
-      aria-current={props.active ? "page" : undefined}
-      aria-keyshortcuts="ContextMenu Shift+F10"
-      title={props.collapsed ? props.group.name : undefined}
-      onClick={(event) => {
-        if (props.triggers?.onClick) props.triggers.onClick(event);
-        else props.onOpen();
-      }}
-      onMouseDown={(event) => props.triggers?.onMouseDown?.(event)}
-      onPointerDown={(event) => props.triggers?.onPointerDown?.(event)}
-      onPointerMove={(event) => props.triggers?.onPointerMove?.(event)}
-      onPointerUp={(event) => props.triggers?.onPointerUp?.(event)}
-      onPointerCancel={(event) => props.triggers?.onPointerCancel?.(event)}
-      onPointerLeave={(event) => props.triggers?.onPointerLeave?.(event)}
-      onContextMenu={(event) => props.triggers?.onContextMenu?.(event)}
-      onKeyDown={(event) => props.triggers?.onKeyDown?.(event)}
-      data-group-row={props.group.id}
-    >
-      <span class="roster__avatar">
-        <MemberPictures group={props.group} bots={props.bots} users={props.users} />
-      </span>
-      <span class="roster__text">
-        <span class="roster__top">
-          <span class="roster__name">{props.group.name}</span>
-          <Show when={!props.soloLocal && props.group.everyone}>
-            <Badge class="roster__badge">{t("group.public")}</Badge>
-          </Show>
-          <Show when={time()}>{(at) => <span class="roster__time">{at()}</span>}</Show>
+    <>
+      <button
+        ref={setRowEl}
+        class={`roster__row roster__row--group${props.active ? " is-active" : ""}`}
+        type="button"
+        aria-current={props.active ? "page" : undefined}
+        aria-keyshortcuts="ContextMenu Shift+F10"
+        onMouseEnter={tip.onMouseEnter}
+        onMouseLeave={tip.onMouseLeave}
+        onFocus={tip.onFocusIn}
+        onBlur={tip.onFocusOut}
+        onClick={(event) => {
+          if (props.triggers?.onClick) props.triggers.onClick(event);
+          else props.onOpen();
+        }}
+        onMouseDown={(event) => props.triggers?.onMouseDown?.(event)}
+        onPointerDown={(event) => {
+          tip.onPointerDown();
+          props.triggers?.onPointerDown?.(event);
+        }}
+        onPointerMove={(event) => props.triggers?.onPointerMove?.(event)}
+        onPointerUp={(event) => props.triggers?.onPointerUp?.(event)}
+        onPointerCancel={(event) => props.triggers?.onPointerCancel?.(event)}
+        onPointerLeave={(event) => props.triggers?.onPointerLeave?.(event)}
+        onContextMenu={(event) => props.triggers?.onContextMenu?.(event)}
+        onKeyDown={(event) => props.triggers?.onKeyDown?.(event)}
+        data-group-row={props.group.id}
+      >
+        <span class="roster__avatar">
+          <MemberPictures group={props.group} bots={props.bots} users={props.users} />
         </span>
-        <Show
-          when={state() !== null}
-          fallback={
-            backgroundLabel() ? (
-              <span class="roster__preview">{backgroundLabel()}</span>
-            ) : (
-              <span class="roster__preview">{preview()}</span>
-            )
-          }
-        >
-          <span class={`roster__state roster__state--${state()}`}>{stateLabel()}</span>
-        </Show>
-      </span>
-    </button>
+        <span class="roster__text">
+          <span class="roster__top">
+            <span class="roster__name">{props.group.name}</span>
+            <Show when={!props.soloLocal && props.group.everyone}>
+              <Badge class="roster__badge">{t("group.public")}</Badge>
+            </Show>
+            <Show when={time()}>{(at) => <span class="roster__time">{at()}</span>}</Show>
+          </span>
+          <Show
+            when={state() !== null}
+            fallback={
+              backgroundLabel() ? (
+                <span class="roster__preview">{backgroundLabel()}</span>
+              ) : (
+                <span class="roster__preview">{preview()}</span>
+              )
+            }
+          >
+            <span class={`roster__state roster__state--${state()}`}>{stateLabel()}</span>
+          </Show>
+        </span>
+      </button>
+      <TooltipPopover
+        anchor={rowEl()}
+        open={tip.open()}
+        tooltipId={tip.tooltipId}
+        content={collapsedTitle()}
+        onClose={tip.hide}
+      />
+    </>
   );
 }
 

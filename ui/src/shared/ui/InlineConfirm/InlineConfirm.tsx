@@ -2,7 +2,6 @@ import { createEffect, createSignal, createUniqueId, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import { openShortcutLayer } from "@/shared/lib/interaction";
 import Button, { type ButtonSize, type ButtonVariant } from "@/shared/ui/Button";
-import Icon from "@/shared/ui/Icon";
 import "./InlineConfirm.css";
 
 // A destructive action stays on its row until the User confirms it. The first
@@ -202,9 +201,6 @@ export default function InlineConfirm(props: {
             disabled={working() || props.working || props.disabled}
             onClick={() => void confirm()}
           >
-            <Show when={props.tone !== "neutral"}>
-              <Icon name="alert" size="sm" />
-            </Show>
             {props.confirmLabel}
           </Button>
         </div>

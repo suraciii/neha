@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import {
   DICTATION_WAVE_BAR_FACTORS,
@@ -15,6 +16,7 @@ import { type MessageKey, t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import Spinner from "@/shared/ui/Spinner";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import "./VoiceDock.css";
 
 // The voice session surface the dock drives. A View passes its live session;
@@ -110,6 +112,79 @@ function failureCanRetry(kind: VoiceSessionFailureKind): boolean {
 // one voice conversation beside its controls. Approvals, credentials, and
 // screen control stay on their original Cards; only an ordinary Question
 // accepts a spoken answer. The Dock only moves focus to the Card that waits.
+function VoiceDockButton(props: {
+  buttonRef?: (element: HTMLButtonElement) => void;
+  class: string;
+  ariaLabel: string;
+  tooltip: string;
+  ariaPressed?: boolean;
+  "data-mode"?: VoiceSessionMode;
+  disabled?: boolean;
+  onPointerDown?: (event: PointerEvent & { currentTarget: HTMLButtonElement }) => void;
+  onPointerUp?: (event: PointerEvent & { currentTarget: HTMLButtonElement }) => void;
+  onPointerCancel?: (event: PointerEvent & { currentTarget: HTMLButtonElement }) => void;
+  onLostPointerCapture?: () => void;
+  onKeyDown?: (event: KeyboardEvent & { currentTarget: HTMLButtonElement }) => void;
+  onKeyUp?: (event: KeyboardEvent & { currentTarget: HTMLButtonElement }) => void;
+  onBlur?: () => void;
+  onClick?: () => void;
+  children: JSX.Element;
+}) {
+  const [anchor, setAnchor] = createSignal<HTMLButtonElement>();
+  const tip = useTooltip({
+    content: () => props.tooltip,
+    anchor,
+    disabled: () => Boolean(props.disabled),
+    describe: () => false,
+    keyboardFocusOnly: true,
+  });
+
+  return (
+    <>
+      <button
+        ref={(element) => {
+          setAnchor(element);
+          props.buttonRef?.(element);
+        }}
+        class={props.class}
+        type="button"
+        aria-label={props.ariaLabel}
+        aria-pressed={
+          props.ariaPressed === undefined ? undefined : props.ariaPressed ? "true" : "false"
+        }
+        data-mode={props["data-mode"]}
+        disabled={props.disabled}
+        onMouseEnter={tip.onMouseEnter}
+        onMouseLeave={tip.onMouseLeave}
+        onPointerDown={(event) => {
+          tip.onPointerDown();
+          props.onPointerDown?.(event);
+        }}
+        onPointerUp={props.onPointerUp}
+        onPointerCancel={props.onPointerCancel}
+        onLostPointerCapture={props.onLostPointerCapture}
+        onKeyDown={props.onKeyDown}
+        onKeyUp={props.onKeyUp}
+        onFocus={tip.onFocusIn}
+        onBlur={() => {
+          tip.onFocusOut();
+          props.onBlur?.();
+        }}
+        onClick={props.onClick}
+      >
+        {props.children}
+      </button>
+      <TooltipPopover
+        anchor={anchor()}
+        open={tip.open()}
+        tooltipId={tip.tooltipId}
+        content={props.tooltip}
+        onClose={tip.hide}
+      />
+    </>
+  );
+}
+
 export default function VoiceDock(props: VoiceDockProps) {
   const [holding, setHolding] = createSignal(false);
   let dock: HTMLDivElement | undefined;
@@ -395,43 +470,41 @@ export default function VoiceDock(props: VoiceDockProps) {
         </div>
         <div class="voice-dock__controls">
           <Show when={!ended() && !pausedWait()}>
-            <button
+            <VoiceDockButton
               class="voice-dock__control voice-dock__mode"
-              type="button"
-              aria-label={
+              ariaLabel={
                 props.mode === "hands_free"
                   ? `${t("chatActions.voiceDock.handsFree")} · ${t(
                       "chatActions.voiceDock.switchToPushToTalk",
                     )}`
                   : t("chatActions.voiceDock.switchToHandsFree")
               }
-              title={t(modeActionKey())}
-              aria-pressed={props.mode === "hands_free" ? "true" : "false"}
+              tooltip={t(modeActionKey())}
+              ariaPressed={props.mode === "hands_free"}
               data-mode={props.mode}
               disabled={controlsDisabled()}
               onClick={toggleMode}
             >
               <Icon name={props.mode === "hands_free" ? "voice" : "mic"} size="sm" />
               <span class="voice-dock__label">{t("chatActions.voiceDock.handsFree")}</span>
-            </button>
+            </VoiceDockButton>
             <Show when={props.mode === "push_to_talk"}>
-              <button
-                ref={(element) => {
+              <VoiceDockButton
+                buttonRef={(element) => {
                   talkButton = element;
                 }}
                 class="voice-dock__control voice-dock__talk"
-                type="button"
-                aria-label={
+                ariaLabel={
                   holding()
                     ? t("chatActions.voiceDock.releaseToSend")
                     : t("chatActions.voiceDock.holdToTalk")
                 }
-                title={
+                tooltip={
                   holding()
                     ? t("chatActions.voiceDock.releaseToSend")
                     : t("chatActions.voiceDock.holdToTalk")
                 }
-                aria-pressed={holding() ? "true" : "false"}
+                ariaPressed={holding()}
                 disabled={talkDisabled()}
                 onPointerDown={onTalkPointerDown}
                 onPointerUp={onTalkPointerUp}
@@ -447,40 +520,39 @@ export default function VoiceDock(props: VoiceDockProps) {
                     ? t("chatActions.voiceDock.releaseToSend")
                     : t("chatActions.voiceDock.holdToTalk")}
                 </span>
-              </button>
+              </VoiceDockButton>
             </Show>
-            <button
+            <VoiceDockButton
               class="voice-dock__control voice-dock__mute"
-              type="button"
-              aria-label={t(
+              ariaLabel={t(
                 props.muted ? "chatActions.voiceDock.unmute" : "chatActions.voiceDock.mute",
               )}
-              title={t(props.muted ? "chatActions.voiceDock.unmute" : "chatActions.voiceDock.mute")}
-              aria-pressed={props.muted ? "true" : "false"}
+              tooltip={t(
+                props.muted ? "chatActions.voiceDock.unmute" : "chatActions.voiceDock.mute",
+              )}
+              ariaPressed={props.muted}
               disabled={controlsDisabled()}
               onClick={() => props.session.setMuted(!props.muted)}
             >
               <Icon name={props.muted ? "mic-off" : "mic"} size="sm" />
-            </button>
+            </VoiceDockButton>
           </Show>
-          <button
+          <VoiceDockButton
             class="voice-dock__control voice-dock__keyboard"
-            type="button"
-            aria-label={t("chatActions.voiceDock.switchToKeyboard")}
-            title={t("chatActions.voiceDock.switchToKeyboard")}
+            ariaLabel={t("chatActions.voiceDock.switchToKeyboard")}
+            tooltip={t("chatActions.voiceDock.switchToKeyboard")}
             onClick={() => leave("keyboard")}
           >
             <Icon name="keyboard" size="sm" />
-          </button>
-          <button
+          </VoiceDockButton>
+          <VoiceDockButton
             class="voice-dock__control voice-dock__hangup"
-            type="button"
-            aria-label={t("chatActions.voiceDock.hangup")}
-            title={t("chatActions.voiceDock.hangup")}
+            ariaLabel={t("chatActions.voiceDock.hangup")}
+            tooltip={t("chatActions.voiceDock.hangup")}
             onClick={() => leave("hangup")}
           >
             <Icon name="phone-off" size="sm" />
-          </button>
+          </VoiceDockButton>
         </div>
       </div>
       <Show when={props.error}>

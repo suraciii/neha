@@ -3,6 +3,7 @@ import { createEffect, createSignal, onSettled } from "solid-js";
 
 import { Input } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import "./PasswordInput.css";
 
 export interface PasswordInputProps {
@@ -47,7 +48,15 @@ export interface PasswordInputProps {
 // dropping any of the field's ARIA and event props.
 export default function PasswordInput(props: PasswordInputProps) {
   const [visible, setVisible] = createSignal(false);
+  const [toggleEl, setToggleEl] = createSignal<HTMLButtonElement>();
   const toggleLabel = () => (visible() ? props.hideLabel : props.showLabel);
+  const tip = useTooltip({
+    content: toggleLabel,
+    anchor: toggleEl,
+    disabled: () => Boolean(props.disabled),
+    describe: () => false,
+    keyboardFocusOnly: true,
+  });
   // The toggle names the input's real id. A Field around this control owns
   // that id (its `forId`, a registered id, or its generated one), so reading
   // the mounted input keeps the label, input, and toggle on the same id.
@@ -106,16 +115,28 @@ export default function PasswordInput(props: PasswordInputProps) {
         onBlur={props.onBlur}
       />
       <button
+        ref={setToggleEl}
         type="button"
         class="password-input__toggle"
         aria-label={toggleLabel()}
-        title={toggleLabel()}
         aria-controls={toggleControls()}
         disabled={props.disabled}
+        onMouseEnter={tip.onMouseEnter}
+        onMouseLeave={tip.onMouseLeave}
+        onPointerDown={tip.onPointerDown}
+        onFocus={tip.onFocusIn}
+        onBlur={tip.onFocusOut}
         onClick={() => setVisible((shown) => !shown)}
       >
         <Icon name={visible() ? "eye-off" : "eye"} size="sm" />
       </button>
+      <TooltipPopover
+        anchor={toggleEl()}
+        open={tip.open()}
+        tooltipId={tip.tooltipId}
+        content={toggleLabel()}
+        onClose={tip.hide}
+      />
     </div>
   );
 }

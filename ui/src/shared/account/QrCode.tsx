@@ -2,6 +2,7 @@ import qrcode from "qrcode-generator";
 import { createMemo, Show } from "solid-js";
 import { isAndroidWebView, isDesktopShell } from "@/shared/lib/browser";
 import Button from "@/shared/ui/Button";
+import { buildQrSvg } from "@/shared/ui/LinkQr";
 
 // The invitation, Authenticator, and connection dialogs show a one-time value a
 // phone scans. Each draws the code's own module grid, with a light ground and
@@ -25,20 +26,7 @@ function clickSaveLink(url: string, fileName: string) {
 }
 
 export default function QrCode(props: { value: string; label: string; save?: QrCodeSave }) {
-  const code = createMemo(() => {
-    const qr = qrcode(0, "M");
-    qr.addData(props.value);
-    qr.make();
-    const count = qr.getModuleCount();
-    const quiet = 4;
-    const modules: string[] = [];
-    for (let row = 0; row < count; row += 1) {
-      for (let col = 0; col < count; col += 1) {
-        if (qr.isDark(row, col)) modules.push(`M${col + quiet} ${row + quiet}h1v1h-1z`);
-      }
-    }
-    return { size: count + quiet * 2, path: modules.join("") };
-  });
+  const code = createMemo(() => buildQrSvg(props.value));
 
   // A phone cannot long-press an inline SVG into its photo library, so a code
   // that must be saved to WeChat's scanner offers the same module grid as a PNG.

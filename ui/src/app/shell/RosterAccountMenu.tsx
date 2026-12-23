@@ -3,6 +3,7 @@ import { t } from "@/shared/i18n";
 import Avatar from "@/shared/ui/Avatar";
 import Icon from "@/shared/ui/Icon";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import type { ConsoleLinks } from "./consoleLinks";
 
 export default function RosterAccountMenu(props: {
@@ -21,7 +22,15 @@ export default function RosterAccountMenu(props: {
   onOpenChange?: (open: boolean) => void;
 }) {
   const [open, setOpen] = createSignal(false);
-  let trigger: HTMLButtonElement | undefined;
+  const [trigger, setTrigger] = createSignal<HTMLButtonElement>();
+  const label = () => t("roster.accountFor", { name: props.accountName });
+  const tip = useTooltip({
+    content: label,
+    anchor: trigger,
+    disabled: open,
+    describe: () => false,
+    keyboardFocusOnly: true,
+  });
 
   // The roster counts its resident menus, so an open one is reported as it
   // changes and cleared when the row goes away.
@@ -39,19 +48,30 @@ export default function RosterAccountMenu(props: {
       <button
         class="roster__account"
         type="button"
-        ref={trigger}
+        ref={setTrigger}
         aria-haspopup="menu"
         aria-expanded={open() ? "true" : "false"}
-        aria-label={t("roster.accountFor", { name: props.accountName })}
-        title={t("roster.accountFor", { name: props.accountName })}
+        aria-label={label()}
+        onMouseEnter={tip.onMouseEnter}
+        onMouseLeave={tip.onMouseLeave}
+        onPointerDown={tip.onPointerDown}
+        onFocus={tip.onFocusIn}
+        onBlur={tip.onFocusOut}
         onClick={() => setOpen(!open())}
       >
         <Avatar name={props.accountName} small />
         <span class="roster__account-name">{props.accountName}</span>
         <Icon name="chevron-up" size="sm" />
       </button>
+      <TooltipPopover
+        anchor={trigger()}
+        open={tip.open()}
+        tooltipId={tip.tooltipId}
+        content={label()}
+        onClose={tip.hide}
+      />
       <MenuPanel
-        anchor={trigger}
+        anchor={trigger()}
         open={open()}
         label={t("roster.account")}
         onClose={() => setOpen(false)}

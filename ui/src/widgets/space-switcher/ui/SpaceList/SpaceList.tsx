@@ -3,6 +3,7 @@ import { createEffect, createMemo, createSignal, createUniqueId, For, Show } fro
 import { type SpaceEntry, spaceInitial } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import "./SpaceList.css";
 
@@ -147,24 +148,19 @@ export default function SpaceList(props: SpaceListProps) {
                 ref={renameInput}
                 onInput={(event) => setDraft(event.currentTarget.value)}
               />
-              <button
+              <IconButton
                 class="spacelist__action"
-                type="button"
-                aria-label={t("common.cancel")}
-                title={t("common.cancel")}
+                icon="x"
+                label={t("common.cancel")}
                 onClick={() => props.onCancelRename?.()}
-              >
-                <Icon name="x" size="sm" />
-              </button>
-              <button
+              />
+              <IconButton
                 class="spacelist__action"
                 type="submit"
-                aria-label={t("spaces.rename.save")}
-                title={t("spaces.rename.save")}
+                icon="check"
+                label={t("spaces.rename.save")}
                 disabled={draft().trim() === ""}
-              >
-                <Icon name="check" size="sm" />
-              </button>
+              />
             </form>
           }
         >
@@ -264,29 +260,26 @@ export default function SpaceList(props: SpaceListProps) {
             <Show when={compact() && withActions() && entry.kind === "remote"}>
               <span class="spacelist__actions">
                 <Show when={props.onStartRename}>
-                  <button
+                  <IconButton
                     class="spacelist__action"
-                    type="button"
-                    aria-label={t("spaces.rename.aria", { label: nameOf(entry) })}
+                    icon="edit"
+                    label={t("spaces.rename.aria", { label: nameOf(entry) })}
                     title={t("spaces.rename")}
                     onClick={() => {
                       setDraft(entry.label);
                       props.onStartRename?.(entry);
                     }}
-                  >
-                    <Icon name="edit" size="sm" />
-                  </button>
+                  />
                 </Show>
                 <Show when={props.onStartRemove}>
-                  <button
+                  <IconButton
                     class="spacelist__action spacelist__action--danger"
-                    type="button"
-                    aria-label={t("spaces.remove.aria", { label: nameOf(entry) })}
+                    tone="danger-hover"
+                    icon="trash"
+                    label={t("spaces.remove.aria", { label: nameOf(entry) })}
                     title={t("spaces.remove")}
                     onClick={() => props.onStartRemove?.(entry)}
-                  >
-                    <Icon name="trash" size="sm" />
-                  </button>
+                  />
                 </Show>
               </span>
             </Show>

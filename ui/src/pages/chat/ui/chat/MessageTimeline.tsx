@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import type { Accessor } from "solid-js";
 import {
   createEffect,
@@ -56,6 +57,7 @@ import Icon, { type IconName } from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import Markdown, { markdownToClipboard } from "@/shared/ui/Markdown";
 import Spinner from "@/shared/ui/Spinner";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import {
   ACTION_CARD_KIND,
   ActionBarCard,
@@ -240,6 +242,51 @@ const GROUP_FOOT_TOLERANCE = 24;
 // Cards, waiting and ended approvals, takeover and credential requests, and Run
 // activity. It owns no page state; the timeline controller owns the row and
 // scroll bookkeeping shared with the header and composer.
+function TimelineTooltipButton(props: {
+  class: string;
+  label: string;
+  "data-chat-return"?: string;
+  "data-chat-return-state"?: string;
+  onClick: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => void;
+  children: JSX.Element;
+}) {
+  const [anchor, setAnchor] = createSignal<HTMLButtonElement>();
+  const tip = useTooltip({
+    content: () => props.label,
+    anchor,
+    describe: () => false,
+    keyboardFocusOnly: true,
+  });
+
+  return (
+    <>
+      <button
+        ref={setAnchor}
+        class={props.class}
+        type="button"
+        data-chat-return={props["data-chat-return"]}
+        data-chat-return-state={props["data-chat-return-state"]}
+        aria-label={props.label}
+        onMouseEnter={tip.onMouseEnter}
+        onMouseLeave={tip.onMouseLeave}
+        onPointerDown={tip.onPointerDown}
+        onFocus={tip.onFocusIn}
+        onBlur={tip.onFocusOut}
+        onClick={props.onClick}
+      >
+        {props.children}
+      </button>
+      <TooltipPopover
+        anchor={anchor()}
+        open={tip.open()}
+        tooltipId={tip.tooltipId}
+        content={props.label}
+        onClose={tip.hide}
+      />
+    </>
+  );
+}
+
 export default function MessageTimeline(props: MessageTimelineProps) {
   const compactActions = createMediaQuery(`${NARROW_QUERY}, (hover: none), (pointer: coarse)`);
   const unavailable = () => props.chat?.bot_usable === false;
@@ -1960,15 +2007,13 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                         >
                           <Show when={!props.group && !isBot() && hasBubble()}>
                             <div class="chat__user-actions" data-state={actions.copyState()}>
-                              <button
+                              <TimelineTooltipButton
                                 class="chat__copy"
-                                type="button"
-                                aria-label={actions.copyLabel()}
-                                title={actions.copyLabel()}
+                                label={actions.copyLabel()}
                                 onClick={actions.copy}
                               >
                                 <Icon name={actions.copyIcon()} size="sm" />
-                              </button>
+                              </TimelineTooltipButton>
                               <span class="sr-only" role="status" aria-live="polite">
                                 {actions.copyFeedback()?.label ?? ""}
                               </span>
@@ -2521,17 +2566,11 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             when={props.timeline.returnPoint() !== null}
             fallback={
               <Show when={props.timeline.showLatest()}>
-                <button
+                <TimelineTooltipButton
                   class="chat__return"
-                  type="button"
                   data-chat-return={props.timeline.hasNew() ? "new" : "latest"}
                   data-chat-return-state={props.timeline.hasNew() ? "new" : undefined}
-                  aria-label={
-                    props.timeline.hasNew()
-                      ? t("chat.follow.newMessagesAria")
-                      : t("chat.follow.backToLatest")
-                  }
-                  title={
+                  label={
                     props.timeline.hasNew()
                       ? t("chat.follow.newMessagesAria")
                       : t("chat.follow.backToLatest")
@@ -2544,21 +2583,19 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                       ? t("chat.follow.newMessages")
                       : t("chat.follow.backToLatest")}
                   </span>
-                </button>
+                </TimelineTooltipButton>
               </Show>
             }
           >
-            <button
+            <TimelineTooltipButton
               class="chat__return"
-              type="button"
               data-chat-return="previous"
-              aria-label={t("chat.return.previous")}
-              title={t("chat.return.previous")}
+              label={t("chat.return.previous")}
               onClick={(event) => void props.timeline.returnToPlace(event.currentTarget)}
             >
               <Icon name="arrow-left" size="sm" />
               <span>{t("chat.return.previous")}</span>
-            </button>
+            </TimelineTooltipButton>
             <Show when={props.timeline.hasNew()}>
               <span class="chat__returns-note" data-chat-return-state="new">
                 {t("chat.follow.newMessages")}

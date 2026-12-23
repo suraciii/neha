@@ -1,8 +1,9 @@
 import type { JSX } from "@solidjs/web";
-import { onCleanup, Show } from "solid-js";
+import { createSignal, onCleanup, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 import Kbd from "@/shared/ui/Kbd";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import "./SearchInput.css";
 
 export interface SearchInputProps {
@@ -29,6 +30,42 @@ export interface SearchInputProps {
   onKeyDown?: JSX.EventHandlerUnion<HTMLInputElement, KeyboardEvent>;
   onFocus?: JSX.EventHandlerUnion<HTMLInputElement, FocusEvent>;
   onBlur?: JSX.EventHandlerUnion<HTMLInputElement, FocusEvent>;
+}
+
+function SearchClearButton(props: { label: string; onClear: () => void }) {
+  const [anchor, setAnchor] = createSignal<HTMLButtonElement>();
+  const tip = useTooltip({
+    content: () => props.label,
+    anchor,
+    describe: () => false,
+    keyboardFocusOnly: true,
+  });
+
+  return (
+    <>
+      <button
+        ref={setAnchor}
+        type="button"
+        class="search-input__clear"
+        aria-label={props.label}
+        onMouseEnter={tip.onMouseEnter}
+        onMouseLeave={tip.onMouseLeave}
+        onPointerDown={tip.onPointerDown}
+        onFocus={tip.onFocusIn}
+        onBlur={tip.onFocusOut}
+        onClick={props.onClear}
+      >
+        <Icon name="x" size="sm" />
+      </button>
+      <TooltipPopover
+        anchor={anchor()}
+        open={tip.open()}
+        tooltipId={tip.tooltipId}
+        content={props.label}
+        onClose={tip.hide}
+      />
+    </>
+  );
 }
 
 export default function SearchInput(props: SearchInputProps) {
@@ -125,15 +162,7 @@ export default function SearchInput(props: SearchInputProps) {
         onBlur={props.onBlur}
       />
       <Show when={props.value.length > 0 && !props.disabled}>
-        <button
-          type="button"
-          class="search-input__clear"
-          aria-label={clearLabel()}
-          title={clearLabel()}
-          onClick={clear}
-        >
-          <Icon name="x" size="sm" />
-        </button>
+        <SearchClearButton label={clearLabel()} onClear={clear} />
       </Show>
       <Show when={props.shortcut && props.value.length === 0 && !props.disabled}>
         <Kbd size="sm" class="search-input__shortcut" ariaHidden>

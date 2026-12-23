@@ -1,4 +1,6 @@
 import type { JSX } from "@solidjs/web";
+import { createSignal } from "solid-js";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import "./Radio.css";
 
 export interface RadioProps {
@@ -20,21 +22,46 @@ export interface RadioProps {
 }
 
 export default function Radio(props: RadioProps) {
+  const [anchor, setAnchor] = createSignal<HTMLLabelElement>();
+  const tip = useTooltip({
+    content: () => props.title,
+    anchor,
+    describe: () => false,
+    keyboardFocusOnly: true,
+  });
+
   return (
-    <label class={["radio", props.class ?? ""].filter(Boolean).join(" ")} title={props.title}>
-      <input
-        class={props.inputClass}
-        type="radio"
-        id={props.id}
-        name={props.name}
-        value={props.value}
-        checked={props.checked}
-        disabled={props.disabled}
-        aria-label={props.ariaLabel}
-        onClick={props.onClick}
-        onChange={() => props.onChange(props.value)}
+    <>
+      <label
+        ref={setAnchor}
+        class={["radio", props.class ?? ""].filter(Boolean).join(" ")}
+        onMouseEnter={tip.onMouseEnter}
+        onMouseLeave={tip.onMouseLeave}
+        onPointerDown={tip.onPointerDown}
+        onFocusIn={tip.onFocusIn}
+        onFocusOut={tip.onFocusOut}
+      >
+        <input
+          class={props.inputClass}
+          type="radio"
+          id={props.id}
+          name={props.name}
+          value={props.value}
+          checked={props.checked}
+          disabled={props.disabled}
+          aria-label={props.ariaLabel}
+          onClick={props.onClick}
+          onChange={() => props.onChange(props.value)}
+        />
+        {props.children}
+      </label>
+      <TooltipPopover
+        anchor={anchor()}
+        open={tip.open()}
+        tooltipId={tip.tooltipId}
+        content={props.title}
+        onClose={tip.hide}
       />
-      {props.children}
-    </label>
+    </>
   );
 }
