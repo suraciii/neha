@@ -218,13 +218,77 @@ For multi-Space, set `NEHA_MULTI_SPACE=1` and `NEHA_CADDYFILE=./Caddyfile.multi`
 
 If the Space has a User already, the log prints the sign-in address instead. The first start can take a few seconds while PostgreSQL initializes its schema and the browser client is prepared.
 
-Check the public origin:
+Check the public origin and deployment state:
 
 ```bash
-curl --fail https://neha.example.com/healthz
+docker compose exec space neha deployment doctor --json
 ```
 
-The answer is `ok`. Caddy obtains the certificate on the first request for the domain. Make sure DNS already points at the host and ports 80 and 443 are open.
+Pass `--public-url https://neha.example.com` to verify DNS, TLS, reverse-proxy
+forwarding, and `/api/*` routing end to end. Before initial Owner setup
+completes, `doctor` reports `phase: "awaiting_setup"` with `healthy: true`, and
+Space `/api/*` routes return `503` with `{"error": "setup_required"}`. That
+response is expected rather than a proxy or load-balancer fault.
+
+Retrieve the active one-time Setup URL without scraping container logs:
+
+```bash
+docker compose exec space neha deployment setup-url
+```
+
+The setup token stays valid across container restarts until it expires or setup
+completes; pass `--rotate` only when you want to invalidate the previous link
+and issue a fresh one. After creating the Owner account in the browser, run
+`neha deployment doctor --json --public-url https://neha.example.com` again to
+confirm `phase: "ready"`.
+
+## Behind an existing reverse proxy or load balancer
+
+When another Caddy, Nginx, or upstream load balancer already owns ports 80 and
+443 on the host, layer `deploy/compose.external-proxy.yml` instead of editing
+`deploy/compose.yml`:
+
+1. Inspect the host read-only first (ports 80 and 443, existing proxy sites,
+   free disk space, and running services) and leave unrelated services
+   untouched.
+2. In `deploy/.env`, set `NEHA_DOMAIN`, `NEHA_HOST_DATA_DIR`,
+   `NEHA_SUPERVISOR_TOKEN`, `NEHA_POSTGRES_PASSWORD`, and
+   `NEHA_TRUSTED_PROXIES` (for example the Docker host bridge gateway CIDR such
+   as `172.16.0.0/12`, or the exact reverse-proxy IP). Optionally set
+   `NEHA_LISTEN_PORT` if `7337` is already in use.
+3. Optionally pre-pull the Worker image so the first Hosted Computer wakes
+   without waiting for a cold download:
+
+   ```bash
+   docker pull "${NEHA_IMAGE_REGISTRY:-ghcr.io/suraciii}/neha-worker:${NEHA_IMAGE_TAG:-latest}"
+   ```
+
+4. Start the stack without the bundled Caddy service:
+
+   ```bash
+   docker compose -f compose.yml -f compose.external-proxy.yml pull
+   docker compose -f compose.yml -f compose.external-proxy.yml up -d
+   ```
+
+5. Point your existing host proxy at `127.0.0.1:${NEHA_LISTEN_PORT:-7337}` and
+   forward the original `Host`, `X-Forwarded-For`, and
+   `X-Forwarded-Proto: https` headers (including WebSocket upgrades). If TLS
+   terminates at an upstream load balancer and reaches the host over HTTP on
+   port 80, set `X-Forwarded-Proto: https` explicitly on the host proxy.
+6. Verify local and public routing, then hand the Setup URL to the Owner:
+
+   ```bash
+   docker compose -f compose.yml -f compose.external-proxy.yml exec space \
+     neha deployment doctor --json --public-url https://neha.example.com
+   docker compose -f compose.yml -f compose.external-proxy.yml exec space \
+     neha deployment setup-url
+   ```
+
+7. Stop and wait for the Owner to finish `/setup` in a browser once `doctor`
+   reports `phase: "awaiting_setup"` and `next_actions` contains only the human
+   setup handoff. After setup completes, run `doctor --json --public-url` again
+   to confirm `phase: "ready"`, then verify sign-in, WebSocket connectivity, and
+   Hosted Computer wake.
 
 ## Hosted Computers
 

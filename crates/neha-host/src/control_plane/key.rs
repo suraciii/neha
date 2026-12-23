@@ -109,7 +109,14 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), io::Error> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
+    let mut suffix = [0u8; 8];
+    rand::Rng::fill_bytes(&mut rand::rng(), &mut suffix);
+    let mut hex_suffix = String::with_capacity(16);
+    for byte in suffix {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex_suffix, "{byte:02x}");
+    }
+    let temporary = path.with_extension(format!("tmp-{}-{hex_suffix}", std::process::id()));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]

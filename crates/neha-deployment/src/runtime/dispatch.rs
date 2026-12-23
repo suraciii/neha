@@ -202,6 +202,29 @@ impl DeploymentRuntime {
             .into_response()
     }
 
+    /// Structured JSON `503 Service Unavailable` for Space `/api/*` requests
+    /// before initial Owner setup creates the default Space.
+    ///
+    /// Never includes the one-time setup token.
+    fn setup_required_api_response() -> Response {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(serde_json::json!({
+                "error": "setup_required",
+                "phase": "awaiting_setup",
+                "healthy": true,
+                "message": "Deployment is running and waiting for initial Owner setup. Space /api/* routes stay unavailable until setup completes.",
+                "next_step": {
+                    "actor": "human",
+                    "action": "complete_initial_setup",
+                    "command": "neha deployment setup-url",
+                    "status_endpoint": "/api/host/config",
+                },
+            })),
+        )
+            .into_response()
+    }
+
     async fn dispatch(
         State(hosting): State<Arc<Hosting>>,
         ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -569,7 +592,7 @@ impl DeploymentRuntime {
                     return Self::setup_required_response();
                 }
                 if is_api {
-                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    return Self::setup_required_api_response();
                 }
                 return self.oneshot_host(request).await;
             }
@@ -590,6 +613,9 @@ impl DeploymentRuntime {
                 return Self::setup_required_response();
             }
             if is_api {
+                if default.deleted_at.is_none() && default.status == "creating" {
+                    return Self::setup_required_api_response();
+                }
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
             return self.oneshot_host(request).await;

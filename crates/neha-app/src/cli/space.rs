@@ -444,6 +444,15 @@ pub(super) async fn run(command: Serve) -> Result<()> {
     } else {
         if let Some(setup) = running.setup_url() {
             println!("Setup: {setup}");
+            println!(
+                "State: awaiting_setup (Space /api/* returns 503 setup_required until setup completes; run `neha deployment doctor --json` to verify)"
+            );
+            tracing::info!(
+                target: "neha::space",
+                event = "deployment.awaiting_setup",
+                phase = "awaiting_setup",
+                "deployment is healthy and awaiting initial Owner setup; Space /api/* returns 503 setup_required until setup completes"
+            );
         } else if deployment == neha_space::DeploymentMode::Local {
             println!("Pair this PC: neha computer pair");
         }

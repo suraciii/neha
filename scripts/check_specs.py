@@ -93,7 +93,7 @@ PROSE_EXEMPT_NAMES = {"AGENTS.md", "VISION.md", "USER-STORIES.md"}
 GOVERNED_ROOTS = {"specs", "docs", "eng"}
 GOVERNED_FILES = {
     "AGENTS.md", "CONTEXT.md", "CODING_STANDARDS.md",
-    "CONTRIBUTING.md", "README.md", "README.zh-CN.md", "SECURITY.md",
+    "CONTRIBUTING.md", "README.md", "README.zh-CN.md", "SECURITY.md", "llms.txt",
 }
 LOCALE_SWITCH_LINK = re.compile(
     r"\[简体中文\]\((?:\./)?(?:\.\./)*(?:README\.zh-CN\.md|docs/zh-CN/[^)\s]+|zh-CN/[^)\s]+)\)"
@@ -193,7 +193,9 @@ def strip_inline_code(line: str) -> str:
 def tracked_markdown(root: Path) -> list[Path]:
     try:
         output = subprocess.check_output(
-            ["git", "ls-files", "-z", "--", "*.md"], cwd=root, stderr=subprocess.DEVNULL
+            ["git", "ls-files", "-z", "--", "*.md", "llms.txt"],
+            cwd=root,
+            stderr=subprocess.DEVNULL,
         )
         return [
             root / name
@@ -201,7 +203,15 @@ def tracked_markdown(root: Path) -> list[Path]:
             if name and (root / name).exists()
         ]
     except (OSError, subprocess.CalledProcessError):
-        return sorted(root.rglob("*.md"))
+        files = sorted(root.rglob("*.md"))
+        llms = root / "llms.txt"
+        if llms.is_file():
+            files.append(llms)
+        return files
+
+
+def is_markdown_doc(path: Path) -> bool:
+    return path.suffix == ".md" or path.name == "llms.txt"
 
 
 def governed(path: Path, root: Path) -> bool:
@@ -252,7 +262,7 @@ def check_links(root: Path, files: list[Path]) -> list[str]:
     cache: dict[Path, set[str]] = {}
     problems = []
     for path in files:
-        if path.suffix != ".md":
+        if not is_markdown_doc(path):
             continue
         fence = ""
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
@@ -269,7 +279,7 @@ def check_links(root: Path, files: list[Path]) -> list[str]:
                         f"{path.relative_to(root)}:{number}: missing link target {target}"
                     )
                     continue
-                if anchor and destination.suffix == ".md":
+                if anchor and is_markdown_doc(destination):
                     if destination not in cache:
                         cache[destination] = heading_slugs(destination)
                     if anchor not in cache[destination]:
@@ -282,7 +292,7 @@ def check_links(root: Path, files: list[Path]) -> list[str]:
 def check_headings(root: Path, files: list[Path]) -> list[str]:
     problems = []
     for path in files:
-        if not governed(path, root) or path.suffix != ".md":
+        if not governed(path, root) or not is_markdown_doc(path):
             continue
         headings = []
         fence = ""
@@ -317,7 +327,7 @@ def check_headings(root: Path, files: list[Path]) -> list[str]:
 def check_modals(root: Path, files: list[Path]) -> list[str]:
     problems = []
     for path in files:
-        if not governed(path, root) or path.suffix != ".md":
+        if not governed(path, root) or not is_markdown_doc(path):
             continue
         relative = path.relative_to(root)
         spec = relative.parts[0] == "specs"
@@ -439,7 +449,11 @@ def is_localized_product_doc(relative: Path) -> bool:
 
 
 def is_product_doc(relative: Path) -> bool:
-    return relative.parts[0] == "docs" or relative in {Path("README.md"), Path("README.zh-CN.md")}
+    return relative.parts[0] == "docs" or relative in {
+        Path("README.md"),
+        Path("README.zh-CN.md"),
+        Path("llms.txt"),
+    }
 
 
 def check_non_english(root: Path, files: list[Path]) -> list[str]:

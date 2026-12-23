@@ -54,17 +54,27 @@ Use Docker Compose on a Linux server with Docker Engine, Compose v2, a public DN
    - `NEHA_SUPERVISOR_TOKEN` — a long random shared secret for the Space-to-Supervisor API.
    - `NEHA_POSTGRES_PASSWORD` — a long URL-safe random password for the bundled PostgreSQL service.
    - `NEHA_IMAGE_TAG` — `latest` for Stable, `beta` for Beta previews, or an exact version such as `2026.12.0`.
-3. Pull the images and start the stack from `deploy/`:
+3. Pull the images, start the stack, and verify it from `deploy/`:
 
    ```bash
    docker compose pull
    docker compose up -d
-   docker compose logs space
+   docker compose exec space neha deployment doctor --json
+   docker compose exec space neha deployment setup-url
    ```
 
-4. Open the one-time `Setup:` link printed in the logs to create the Space Owner account and connect a model provider.
+   If another reverse proxy or load balancer already owns ports 80 and 443 on
+   the host, layer `-f compose.yml -f compose.external-proxy.yml` instead of
+   editing `compose.yml`. See [Behind an existing reverse proxy or load balancer](container.md#behind-an-existing-reverse-proxy-or-load-balancer).
 
-See [Run a Space in containers](container.md) for TLS details, macOS Compose overrides, Worker egress controls, backups, and upgrades, and [SECURITY.md](../SECURITY.md#harden-a-deployment-on-the-internet) for the internet hardening checklist.
+4. Open the one-time Setup URL returned by `neha deployment setup-url` to
+   create the Space Owner account and connect a model provider. Before initial
+   setup finishes, `doctor` reports `phase: "awaiting_setup"` (`healthy: true`)
+   and Space `/api/*` routes return `503` with `{"error": "setup_required"}`.
+   After setup completes, run `neha deployment doctor --json --public-url
+   https://<your-domain>` to confirm `phase: "ready"`.
+
+See [Run a Space in containers](container.md) for TLS details, macOS and external-proxy Compose overrides, Worker egress controls, backups, and upgrades, and [SECURITY.md](../SECURITY.md#harden-a-deployment-on-the-internet) for the internet hardening checklist.
 
 ## Linux archive
 

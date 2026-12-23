@@ -37,6 +37,7 @@ ROOT_DOCS = {
     "LICENSE",
     "README.md",
     "SECURITY.md",
+    "llms.txt",
 }
 
 DOC_ROOTS = {"docs", "specs"}

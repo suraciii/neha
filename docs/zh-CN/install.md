@@ -54,17 +54,20 @@ macOS `.dmg`/`.zip`、Windows `.exe` 与 Android `.apk` 同样可使用 `gh atte
    - `NEHA_SUPERVISOR_TOKEN` — Space 与 Supervisor API 之间使用的长随机共享密钥。
    - `NEHA_POSTGRES_PASSWORD` — 内置 PostgreSQL 服务使用的 URL 安全长随机密码。
    - `NEHA_IMAGE_TAG` — 稳定版填 `latest`，Beta 预览版填 `beta`，或填写具体版本号（如 `2026.12.0`）。
-3. 在 `deploy/` 目录下拉取镜像并启动服务栈：
+3. 在 `deploy/` 目录下拉取镜像、启动并验收服务栈：
 
    ```bash
    docker compose pull
    docker compose up -d
-   docker compose logs space
+   docker compose exec space neha deployment doctor --json
+   docker compose exec space neha deployment setup-url
    ```
 
-4. 打开日志中打印的一次性 `Setup:` 链接，创建 Space 所有者账号并接入模型提供商。
+   如果宿主机已有其他反向代理或负载均衡占用 80 与 443 端口，请叠加 `-f compose.yml -f compose.external-proxy.yml` 而非手改 `compose.yml`，详见[在已有反向代理或负载均衡后运行](../container.md#behind-an-existing-reverse-proxy-or-load-balancer)。
 
-关于 TLS 配置、macOS Compose 覆盖文件、Worker 出网控制、备份与升级见[容器化部署](../container.md)；公网加固清单见 [SECURITY.md](../../SECURITY.md#harden-a-deployment-on-the-internet)。
+4. 打开 `neha deployment setup-url` 返回的一次性初始化链接，创建 Space 所有者账号并接入模型提供商。初始化完成前，`doctor` 返回 `phase: "awaiting_setup"`（`healthy: true`），Space `/api/*` 路由返回 `503` 与 `{"error": "setup_required"}`，均属预期状态。完成初始化后再运行 `neha deployment doctor --json --public-url https://<your-domain>` 确认进入 `phase: "ready"`。
+
+关于 TLS 配置、macOS 与外部反向代理 Compose 覆盖文件、Worker 出网控制、备份与升级见[容器化部署](../container.md)；公网加固清单见 [SECURITY.md](../../SECURITY.md#harden-a-deployment-on-the-internet)。
 
 ## Linux 压缩包
 

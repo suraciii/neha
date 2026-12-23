@@ -59,6 +59,12 @@ impl ControlPlane {
                 .await?
         };
         let _ = std::fs::remove_file(self.config.root.join("host").join(OPERATOR_TOKEN_FILE));
+        let _ = std::fs::remove_file(
+            self.config
+                .root
+                .join("host")
+                .join(crate::types::SETUP_TOKEN_FILE),
+        );
         if self.single_origin() {
             self.space_control()?.ensure_default_space(&account).await?;
         }

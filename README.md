@@ -35,7 +35,13 @@ An open-source alternative to Grok Bot. Run it local-only on your own computer o
 
 ## Get started
 
-Download a published build from [GitHub Releases](https://github.com/suraciii/neha/releases), deploy a server with Docker Compose, or build from source.
+Download a published build from [GitHub Releases](https://github.com/suraciii/neha/releases), deploy a server with Docker Compose, build from source, or explore Neha with an AI agent.
+
+### Explore with an AI agent
+
+Paste this prompt into your AI agent:
+
+> Read `https://raw.githubusercontent.com/suraciii/neha/main/llms.txt` and introduce Neha to me.
 
 ### Desktop and Android
 
@@ -64,9 +70,11 @@ cd neha/deploy
 cp .env.example .env
 # Set NEHA_DOMAIN, NEHA_HOST_DATA_DIR, NEHA_SUPERVISOR_TOKEN, and NEHA_POSTGRES_PASSWORD
 docker compose pull && docker compose up -d
+docker compose exec space neha deployment doctor --json
+docker compose exec space neha deployment setup-url
 ```
 
-Then read `docker compose logs space` for the one-time setup link. See [Install Neha](docs/install.md) for full instructions, release channels, and [Kubernetes deployment](docs/cluster.md).
+Open the one-time Setup URL to create your Owner account and connect a model provider. If another reverse proxy or load balancer already owns ports 80 and 443, layer `deploy/compose.external-proxy.yml` instead of editing `compose.yml`. See [Install Neha](docs/install.md) for full instructions, release channels, and [Kubernetes deployment](docs/cluster.md).
 
 ### From source
 
