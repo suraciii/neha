@@ -113,30 +113,65 @@ final class SpaceCatalog {
         }
         if (singleOrigin) return list.healSingleOrigin(root);
 
-        Map<String, Entry> wanted = new LinkedHashMap<>();
+        Map<String, SpaceBootstrap> wanted = new LinkedHashMap<>();
         for (Entry space : spaces) {
             if (space.address == null || space.address.trim().isEmpty()) return false;
             if (space.status != null && !"active".equals(space.status)) continue;
-            String origin = SpaceBootstrap.subdomainOrigin(root, space.address);
-            if (origin == null) return false;
-            wanted.put(origin, space);
+            String origin = null;
+            SpaceBootstrap bootstrap = null;
+            if (space.url != null && !space.url.trim().isEmpty()) {
+                String candidate = SpaceAddress.originOf(space.url);
+                if (candidate != null && SpaceBootstrap.isCustomSpaceOrigin(candidate, root)) {
+                    // Never allow one deployment's catalog to hijack an origin
+                    // already saved as SingleOrigin, Direct, unstamped, or
+                    // owned by another deployment root.
+                    if (list.contains(candidate)) {
+                        SpaceBootstrap existing = list.bootstrapOf(candidate);
+                        boolean ownedHere =
+                            !list.isDirect(candidate)
+                                && existing != null
+                                && existing.isSubdomain()
+                                && root.equals(SpaceBootstrap.normalizeRootOrigin(existing.rootOrigin()));
+                        if (!ownedHere) continue;
+                    }
+                    origin = candidate;
+                    bootstrap = SpaceBootstrap.of(
+                        candidate,
+                        SpaceBootstrap.MODE_SUBDOMAIN,
+                        root,
+                        true
+                    );
+                }
+            }
+            if (origin == null) {
+                origin = SpaceBootstrap.subdomainOrigin(root, space.address);
+                if (origin == null) return false;
+                bootstrap = SpaceBootstrap.of(origin, SpaceBootstrap.MODE_SUBDOMAIN, root);
+            }
+            if (bootstrap == null) return false;
+            wanted.put(origin, bootstrap);
         }
 
         boolean changed = false;
         // A catalog-managed Space the deployment no longer lists leaves the
         // saved list; a Space the User added here stays.
         for (String existing : new ArrayList<>(list.origins())) {
+            SpaceBootstrap existingInfo = list.bootstrapOf(existing);
+            boolean underRoot =
+                SpaceBootstrap.isDirectSubdomainOf(existing, root)
+                    || (existingInfo != null
+                        && existingInfo.isCustomDomain()
+                        && root.equals(SpaceBootstrap.normalizeRootOrigin(existingInfo.rootOrigin())));
             if (!wanted.containsKey(existing)
                 && list.isCatalogOrigin(existing)
-                && SpaceBootstrap.isDirectSubdomainOf(existing, root)
+                && underRoot
                 && list.removeCatalogEntry(existing)) {
                 changed = true;
             }
         }
-        for (String origin : wanted.keySet()) {
-            SpaceBootstrap bootstrap =
-                SpaceBootstrap.of(origin, SpaceBootstrap.MODE_SUBDOMAIN, root);
-            if (bootstrap == null) return false;
+        for (Map.Entry<String, SpaceBootstrap> item : wanted.entrySet()) {
+            String origin = item.getKey();
+            SpaceBootstrap bootstrap = item.getValue();
             if (list.contains(origin)) {
                 if (list.refreshCatalogMetadata(origin, bootstrap)) changed = true;
             } else if (!list.isDismissed(origin) && list.addCatalogSpace(origin, bootstrap)) {

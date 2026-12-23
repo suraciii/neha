@@ -34,6 +34,12 @@ export interface SpacesHomeState {
   spaceAddress: string;
   /** The current inline address error, including a Control Plane refusal. */
   spaceAddressError: string | null;
+  /** Whether the signed-in Operator may assign a custom HTTPS domain on create. */
+  canSetCustomDomain?: boolean;
+  /** From ConsoleApp's spaceCustomHost signal. */
+  spaceCustomHost?: string;
+  /** The current inline custom domain error, including a Control Plane refusal. */
+  spaceCustomHostError?: string | null;
   /** From ConsoleApp's configured email-verification flag. */
   emailVerification: boolean;
   /** Whether a verified email unlocks the Deployment's one-time credit. */
@@ -53,6 +59,8 @@ export interface SpacesHomeActions {
   setSpaceName: (value: string) => void;
   /** From ConsoleApp's setSpaceAddress signal setter. */
   setSpaceAddress: (value: string) => void;
+  /** From ConsoleApp's setSpaceCustomHost signal setter. */
+  setSpaceCustomHost?: (value: string) => void;
   /** From ConsoleApp's setEmailCode signal setter. */
   setEmailCode: (value: string) => void;
   /** From ConsoleApp's setEmailVerificationError signal setter. */
@@ -211,7 +219,27 @@ export default function SpacesHome(props: SpacesHomeProps) {
     }
   }
 
+  const hostOf = (url: string | undefined, fallback: string): string => {
+    if (!url) return fallback;
+    try {
+      return new URL(url).host;
+    } catch {
+      return fallback;
+    }
+  };
+
   const addressPreview = () => {
+    const customHost = props.state.canSetCustomDomain
+      ? (props.state.spaceCustomHost ?? "").trim().toLowerCase()
+      : "";
+    if (customHost !== "") {
+      try {
+        const origin = new URL(props.origin);
+        return `${origin.protocol}//${customHost}${origin.port ? `:${origin.port}` : ""}`;
+      } catch {
+        return `https://${customHost}`;
+      }
+    }
     const address = props.state.spaceAddress;
     if (address === "" || props.domain === "") return "";
     try {
@@ -442,6 +470,26 @@ export default function SpacesHome(props: SpacesHomeProps) {
                   )}
                 </Show>
               </Field>
+              <Show when={props.state.canSetCustomDomain === true}>
+                <Field
+                  label={t("console.create.custom_domain")}
+                  hint={props.state.spaceCustomHostError ?? t("console.create.custom_domain_hint")}
+                  hintWarn={(props.state.spaceCustomHostError ?? null) !== null}
+                >
+                  <Input
+                    class="mono"
+                    value={props.state.spaceCustomHost ?? ""}
+                    onInput={(event) =>
+                      props.actions.setSpaceCustomHost?.(event.currentTarget.value)
+                    }
+                    placeholder={t("console.create.custom_domain_placeholder")}
+                    autocomplete="off"
+                    autocapitalize="off"
+                    spellcheck={false}
+                    ariaInvalid={(props.state.spaceCustomHostError ?? null) !== null}
+                  />
+                </Field>
+              </Show>
               <Button variant="primary" type="submit" disabled={props.state.busy}>
                 {props.state.busy
                   ? t("console.working")
@@ -462,14 +510,8 @@ export default function SpacesHome(props: SpacesHomeProps) {
                     <strong>{space.name}</strong>
                     <span class="host__address">
                       {props.state.singleOrigin
-                        ? (() => {
-                            try {
-                              return new URL(props.origin).host;
-                            } catch {
-                              return space.address;
-                            }
-                          })()
-                        : `${space.address}.${props.domain}`}
+                        ? hostOf(props.origin, space.address)
+                        : hostOf(space.url, `${space.address}.${props.domain}`)}
                     </span>
                     <Show when={space.status !== "active"}>
                       <Badge class="host__badge" tone="warning">

@@ -612,9 +612,10 @@ impl SourceHost {
 /// absent from the source, PostgreSQL supplies `NULL` or the mutable column's
 /// default and backfills lazily on demand; when present, migration copies them
 /// faithfully.
-const OPTIONAL_HOST_SOURCE_COLUMNS: [(&str, &str); 14] = [
+const OPTIONAL_HOST_SOURCE_COLUMNS: [(&str, &str); 15] = [
     ("host_spaces", "directory_synced_seq"),
     ("host_spaces", "compute_pool"),
+    ("host_spaces", "custom_host"),
     ("space_members", "subject"),
     (
         "host_deployment_config",
@@ -683,7 +684,8 @@ async fn verify_target_versions(
     let host_schema_ready = crate::postgres::host_v15_schema_present(connection).await?
         && crate::postgres::host_v16_schema_present(connection).await?
         && crate::postgres::host_v17_schema_present(connection).await?
-        && crate::postgres::host_v18_schema_present(connection).await?;
+        && crate::postgres::host_v18_schema_present(connection).await?
+        && crate::postgres::host_v19_schema_present(connection).await?;
     let host_supported = host_schema_ready
         && ((host_version == HOST_SCHEMA_VERSION && host_minimum == Some(HOST_SCHEMA_VERSION))
             || (host_version == HOST_SCHEMA_VERSION - 1

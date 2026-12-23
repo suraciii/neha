@@ -52,6 +52,8 @@ export function createSpaceActions(deps: SpaceActionDeps) {
   const [spaceName, setSpaceName] = createSignal("");
   const [spaceAddress, setSpaceAddressValue] = createSignal("");
   const [spaceAddressError, setSpaceAddressError] = createSignal<string | null>(null);
+  const [spaceCustomHost, setSpaceCustomHostValue] = createSignal("");
+  const [spaceCustomHostError, setSpaceCustomHostError] = createSignal<string | null>(null);
   const [deletingSpace, setDeletingSpace] = createSignal<Space | null>(null);
   const [leavingSpace, setLeavingSpace] = createSignal<Space | null>(null);
 
@@ -60,10 +62,17 @@ export function createSpaceActions(deps: SpaceActionDeps) {
     setSpaceAddressError(null);
   }
 
+  function setSpaceCustomHost(value: string) {
+    setSpaceCustomHostValue(normalizeSpaceAddress(value));
+    setSpaceCustomHostError(null);
+  }
+
   function resetCreate() {
     setSpaceName("");
     setSpaceAddressValue("");
     setSpaceAddressError(null);
+    setSpaceCustomHostValue("");
+    setSpaceCustomHostError(null);
   }
 
   // Every entry into a Space uses the Control Plane's handoff answer. Creation
@@ -85,6 +94,8 @@ export function createSpaceActions(deps: SpaceActionDeps) {
       return false;
     }
     setSpaceAddressError(null);
+    setSpaceCustomHostError(null);
+    const customHost = spaceCustomHost().trim();
     let enterFailed = false;
     const ok = await deps.withBusy(async () => {
       let spaceId: string;
@@ -92,12 +103,21 @@ export function createSpaceActions(deps: SpaceActionDeps) {
         const created = await call<CreatedSpaceResponse>("POST", "/api/host/spaces", {
           name: spaceName().trim(),
           ...(spaceAddress() ? { address: spaceAddress() } : {}),
+          ...(customHost ? { custom_host: customHost } : {}),
         });
         spaceId = created.space.id;
       } catch (reason) {
         const message = addressFailure(reason, spaceAddress());
         if (message !== null) {
           setSpaceAddressError(message);
+          return false;
+        }
+        if (
+          customHost !== "" &&
+          reason instanceof HostError &&
+          (reason.status === 400 || reason.status === 409)
+        ) {
+          setSpaceCustomHostError(reason.message);
           return false;
         }
         if (reason instanceof HostError && reason.status === 503) {
@@ -110,6 +130,7 @@ export function createSpaceActions(deps: SpaceActionDeps) {
       // leave the user on a form that would create a second Space.
       setSpaceName("");
       setSpaceAddressValue("");
+      setSpaceCustomHostValue("");
       try {
         await enterSpace(spaceId);
       } catch {
@@ -178,6 +199,9 @@ export function createSpaceActions(deps: SpaceActionDeps) {
     spaceAddress,
     setSpaceAddress,
     spaceAddressError,
+    spaceCustomHost,
+    setSpaceCustomHost,
+    spaceCustomHostError,
     resetCreate,
     deletingSpace,
     setDeletingSpace,

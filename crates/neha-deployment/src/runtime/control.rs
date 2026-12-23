@@ -90,6 +90,9 @@ pub(crate) enum ControlRequest {
     InvitationRefresh { space_id: Id },
     /// Wake an already-open Space's Worker manager after a billing or credit change.
     ComputePolicyChanged { space_id: Id },
+    /// Evict an already-open Space runtime after its custom domain changed so
+    /// the next request opens it with the updated public origin.
+    SpaceDomainChanged { space_id: Id },
 }
 
 impl ControlRequest {
@@ -102,7 +105,8 @@ impl ControlRequest {
             | Self::AccountFreeze { space_id, .. }
             | Self::SessionRevoke { space_id, .. }
             | Self::InvitationRefresh { space_id }
-            | Self::ComputePolicyChanged { space_id } => space_id,
+            | Self::ComputePolicyChanged { space_id }
+            | Self::SpaceDomainChanged { space_id } => space_id,
         }
     }
 
@@ -116,6 +120,7 @@ impl ControlRequest {
             Self::SessionRevoke { .. } => "session-revoke",
             Self::InvitationRefresh { .. } => "invitation-refresh",
             Self::ComputePolicyChanged { .. } => "compute-policy-changed",
+            Self::SpaceDomainChanged { .. } => "space-domain-changed",
         }
     }
 
@@ -154,7 +159,9 @@ impl ControlRequest {
                 "session_id": session_id,
                 "stop_work": stop_work,
             }),
-            Self::InvitationRefresh { .. } | Self::ComputePolicyChanged { .. } => json!({}),
+            Self::InvitationRefresh { .. }
+            | Self::ComputePolicyChanged { .. }
+            | Self::SpaceDomainChanged { .. } => json!({}),
         }
     }
 
@@ -172,7 +179,10 @@ impl ControlRequest {
     /// manager; a cold Space reads fresh policy on its next open, so keeping a
     /// retry queued for cold Spaces would leak retries for every idle Space.
     fn retry_when_cold(&self) -> bool {
-        !matches!(self, Self::ComputePolicyChanged { .. })
+        !matches!(
+            self,
+            Self::ComputePolicyChanged { .. } | Self::SpaceDomainChanged { .. }
+        )
     }
 
     /// The eviction priority of a retry advisory enough to drop under queue
@@ -181,7 +191,7 @@ impl ControlRequest {
     fn advisory_priority(&self) -> Option<u8> {
         match self {
             Self::InvitationRefresh { .. } => Some(0),
-            Self::ComputePolicyChanged { .. } => Some(1),
+            Self::ComputePolicyChanged { .. } | Self::SpaceDomainChanged { .. } => Some(1),
             Self::SessionRevoke { .. } => Some(2),
             _ => None,
         }
@@ -855,6 +865,10 @@ impl Hosting {
                 }
                 Ok(StatusCode::NO_CONTENT)
             }
+            ControlRequest::SpaceDomainChanged { .. } => {
+                self.stop_space_runtime(space_id).await;
+                Ok(StatusCode::NO_CONTENT)
+            }
         }
     }
 
@@ -1191,6 +1205,7 @@ impl Hosting {
             }
             "invitation-refresh" => ControlRequest::InvitationRefresh { space_id },
             "compute-policy-changed" => ControlRequest::ComputePolicyChanged { space_id },
+            "space-domain-changed" => ControlRequest::SpaceDomainChanged { space_id },
             _ => return StatusCode::NOT_FOUND.into_response(),
         };
         #[cfg(any(test, feature = "test-support"))]

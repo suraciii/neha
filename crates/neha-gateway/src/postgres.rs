@@ -30,8 +30,23 @@ const GATEWAY_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a pooled Gateway connection may live.
 const GATEWAY_MAX_LIFETIME: Duration = Duration::from_secs(600);
 
-/// Public traffic may only reach active, non-deleted Spaces. The `address`
-/// UNIQUE index keeps this a single-row read.
+/// Public traffic may only reach active, non-deleted Spaces. When Host schema
+/// 19 is expanded, Spaces with an explicit `custom_host` stop serving their
+/// built-in subdomain so only one origin is active.
+const SPACE_ROUTING_BY_ADDRESS_V19: &str = "SELECT s.id, s.address, s.status, s.deleted_at, \
+     l.owner_pod_id, s.compute_pool FROM host_spaces s \
+     LEFT JOIN space_leases l ON l.space_id = s.id::uuid \
+     WHERE s.address = $1 AND s.custom_host IS NULL \
+       AND s.deleted_at IS NULL AND s.status = 'active'";
+
+/// Public custom-domain lookup backed by the partial unique index
+/// `host_spaces_custom_host`.
+const SPACE_ROUTING_BY_CUSTOM_HOST: &str = "SELECT s.id, s.address, s.status, s.deleted_at, \
+     l.owner_pod_id, s.compute_pool FROM host_spaces s \
+     LEFT JOIN space_leases l ON l.space_id = s.id::uuid \
+     WHERE s.custom_host = $1 AND s.deleted_at IS NULL AND s.status = 'active'";
+
+/// Pre-v19 query when `host_spaces.custom_host` has not been expanded yet.
 const SPACE_ROUTING_BY_ADDRESS: &str = "SELECT s.id, s.address, s.status, s.deleted_at, \
      l.owner_pod_id, s.compute_pool FROM host_spaces s \
      LEFT JOIN space_leases l ON l.space_id = s.id::uuid \
@@ -67,6 +82,8 @@ pub struct PostgresDirectory {
     cluster_nodes_compute_pool: Arc<AtomicBool>,
     /// Whether `host_spaces.compute_pool` exists (Host schema 15 expanded).
     host_spaces_compute_pool: Arc<AtomicBool>,
+    /// Whether `host_spaces.custom_host` exists (Host schema 19 expanded).
+    host_spaces_custom_host: Arc<AtomicBool>,
 }
 
 impl PostgresDirectory {
@@ -168,6 +185,7 @@ impl PostgresDirectory {
             nodes: Arc::new(RwLock::new(HashMap::new())),
             cluster_nodes_compute_pool: Arc::new(AtomicBool::new(false)),
             host_spaces_compute_pool: Arc::new(AtomicBool::new(false)),
+            host_spaces_custom_host: Arc::new(AtomicBool::new(false)),
         };
         directory.detect_compute_pool_columns().await?;
         Ok(directory)
@@ -187,6 +205,14 @@ impl ClusterDirectory for PostgresDirectory {
         Box::pin(async move { self.read_space_by_address(&address).await })
     }
 
+    fn lookup_space_by_custom_host<'a>(
+        &'a self,
+        host: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SpacePlacement>, DirectoryError>> {
+        let host = host.to_owned();
+        Box::pin(async move { self.read_space_by_custom_host(&host).await })
+    }
+
     fn lookup_space_by_id(
         &self,
         id: Id,
@@ -196,12 +222,19 @@ impl ClusterDirectory for PostgresDirectory {
 }
 
 impl PostgresDirectory {
-    /// Detects the optional `compute_pool` columns so a Gateway rolling out
-    /// before the schema expand keeps routing legacy rows as `default`.
+    /// Detects optional rollout columns (`compute_pool`, `custom_host`) so a
+    /// Gateway rolling out before schema expand keeps routing legacy rows.
     async fn detect_compute_pool_columns(&self) -> Result<(), DirectoryError> {
         let present = tokio::time::timeout(GATEWAY_QUERY_TIMEOUT, async {
-            let mut present = [false; 2];
-            for (index, table) in ["cluster_nodes", "host_spaces"].into_iter().enumerate() {
+            let mut present = [false; 3];
+            for (index, (table, column)) in [
+                ("cluster_nodes", "compute_pool"),
+                ("host_spaces", "compute_pool"),
+                ("host_spaces", "custom_host"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 present[index] = sqlx::query_scalar(
                     "SELECT EXISTS( \
                      SELECT 1 FROM pg_catalog.pg_attribute a \
@@ -209,11 +242,12 @@ impl PostgresDirectory {
                      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
                      WHERE n.nspname = current_schema() \
                      AND c.relname = $1 \
-                     AND a.attname = 'compute_pool' \
+                     AND a.attname = $2 \
                      AND a.attnum > 0 \
                      AND NOT a.attisdropped)",
                 )
                 .bind(table)
+                .bind(column)
                 .fetch_one(&self.pool)
                 .await
                 .map_err(|error| DirectoryError(format!("Gateway schema probe: {error}")))?;
@@ -222,12 +256,14 @@ impl PostgresDirectory {
         })
         .await
         .map_err(|_| DirectoryError("Gateway schema probe timed out".to_owned()))??;
-        // Publish both probes together so a failed or cancelled probe leaves
+        // Publish all probes together so a failed or cancelled probe leaves
         // the previous detection state intact.
         self.cluster_nodes_compute_pool
             .store(present[0], Ordering::SeqCst);
         self.host_spaces_compute_pool
             .store(present[1], Ordering::SeqCst);
+        self.host_spaces_custom_host
+            .store(present[2], Ordering::SeqCst);
         Ok(())
     }
 
@@ -238,7 +274,10 @@ impl PostgresDirectory {
     /// text and then runs another after an expand-time flag flip.
     async fn cluster_nodes_search_path(&self) -> Result<(String, bool), DirectoryError> {
         let mut has_compute_pool = self.cluster_nodes_compute_pool.load(Ordering::SeqCst);
-        if !has_compute_pool || !self.host_spaces_compute_pool.load(Ordering::SeqCst) {
+        if !has_compute_pool
+            || !self.host_spaces_compute_pool.load(Ordering::SeqCst)
+            || !self.host_spaces_custom_host.load(Ordering::SeqCst)
+        {
             self.detect_compute_pool_columns().await?;
             has_compute_pool = self.cluster_nodes_compute_pool.load(Ordering::SeqCst);
         }
@@ -317,7 +356,9 @@ impl PostgresDirectory {
         address: &str,
     ) -> Result<Option<SpacePlacement>, DirectoryError> {
         tokio::time::timeout(GATEWAY_QUERY_TIMEOUT, async {
-            let sql = if self.host_spaces_compute_pool.load(Ordering::SeqCst) {
+            let sql = if self.host_spaces_custom_host.load(Ordering::SeqCst) {
+                SPACE_ROUTING_BY_ADDRESS_V19
+            } else if self.host_spaces_compute_pool.load(Ordering::SeqCst) {
                 SPACE_ROUTING_BY_ADDRESS
             } else {
                 SPACE_ROUTING_BY_ADDRESS_LEGACY
@@ -331,6 +372,27 @@ impl PostgresDirectory {
         })
         .await
         .map_err(|_| DirectoryError("Gateway host_spaces.address timed out".to_owned()))?
+    }
+
+    async fn read_space_by_custom_host(
+        &self,
+        host: &str,
+    ) -> Result<Option<SpacePlacement>, DirectoryError> {
+        if !self.host_spaces_custom_host.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        tokio::time::timeout(GATEWAY_QUERY_TIMEOUT, async {
+            let row = sqlx::query(SPACE_ROUTING_BY_CUSTOM_HOST)
+                .bind(host)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|error| {
+                    DirectoryError(format!("Gateway host_spaces.custom_host: {error}"))
+                })?;
+            self.placement(row)
+        })
+        .await
+        .map_err(|_| DirectoryError("Gateway host_spaces.custom_host timed out".to_owned()))?
     }
 
     async fn read_space_by_id(&self, id: Id) -> Result<Option<SpacePlacement>, DirectoryError> {
@@ -430,6 +492,7 @@ mod tests {
                 nodes: Arc::new(RwLock::new(nodes)),
                 cluster_nodes_compute_pool: Arc::new(AtomicBool::new(cluster_nodes_compute_pool)),
                 host_spaces_compute_pool: Arc::new(AtomicBool::new(host_spaces_compute_pool)),
+                host_spaces_custom_host: Arc::new(AtomicBool::new(host_spaces_compute_pool)),
             },
             listener,
         )

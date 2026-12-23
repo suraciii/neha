@@ -46,9 +46,12 @@ function props(
       busy: false,
       canCreate: true,
       singleOrigin: false,
+      canSetCustomDomain: false,
       spaceName: "",
       spaceAddress: "",
       spaceAddressError: null,
+      spaceCustomHost: "",
+      spaceCustomHostError: null,
       emailVerification: false,
       initialCreditEnabled: false,
       emailCode: "",
@@ -455,6 +458,66 @@ describe("first Space creation", () => {
     expect(address.value).toBe("my-space");
     expect(document.activeElement).toBe(address);
   });
+
+  it("lets an Operator configure an optional custom domain when enabled and shows Space card host from url", async () => {
+    const customSpace: Space = {
+      ...createdSpace,
+      address: "travel",
+      name: "Travel Team",
+      custom_host: "neha-travel.qa.17usoft.com",
+      url: "https://neha-travel.qa.17usoft.com/",
+    };
+    const postedBodies: unknown[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === "/api/host/spaces" && init?.method === "POST") {
+        postedBodies.push(JSON.parse(String(init.body ?? "{}")));
+        return answer({ space: customSpace });
+      }
+      if (url === "/api/host/spaces/space-new/enter" && init?.method === "POST") {
+        return answer({ url: "https://neha-travel.qa.17usoft.com/__auth?code=handoff" });
+      }
+      throw new Error(`unexpected request ${init?.method ?? "GET"} ${url}`);
+    });
+    const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
+    const actions = spaceActions();
+    const operatorAccount: Account = { ...account, is_operator: true };
+    const view = render(() => (
+      <SpacesHome
+        {...props(spacesHomeActions(actions), {
+          account: operatorAccount,
+          spaces: [customSpace],
+          spacesLoaded: true,
+          canSetCustomDomain: true,
+          spaceName: actions.spaceName(),
+          spaceAddress: actions.spaceAddress(),
+          spaceAddressError: actions.spaceAddressError(),
+          spaceCustomHost: actions.spaceCustomHost(),
+          spaceCustomHostError: actions.spaceCustomHostError(),
+        })}
+      />
+    ));
+
+    // Existing card renders the custom host from space.url rather than address.domain.
+    expect(view.getByText("neha-travel.qa.17usoft.com")).toBeTruthy();
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: t("console.create.title") })));
+    const nameInput = view.getByLabelText<HTMLInputElement>(t("console.create.name"));
+    flush(() => fireEvent.input(nameInput, { target: { value: "Ada's Space" } }));
+    const domainInput = view.getByLabelText<HTMLInputElement>(t("console.create.custom_domain"));
+    flush(() => fireEvent.input(domainInput, { target: { value: "Neha-Travel.QA.17usoft.com" } }));
+    flush(() => fireEvent.submit(domainInput.closest("form") as HTMLFormElement));
+
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith("https://neha-travel.qa.17usoft.com/__auth?code=handoff"),
+    );
+    expect(postedBodies).toEqual([
+      {
+        name: "Ada's Space",
+        custom_host: "neha-travel.qa.17usoft.com",
+      },
+    ]);
+  });
 });
 
 // The card's settings action with the handlers the Console's other actions
@@ -463,6 +526,7 @@ function spacesHomeActions(actions: ReturnType<typeof createSpaceActions>): Spac
   return {
     setSpaceName: actions.setSpaceName,
     setSpaceAddress: actions.setSpaceAddress,
+    setSpaceCustomHost: actions.setSpaceCustomHost,
     setEmailCode: () => {},
     setEmailVerificationError: () => {},
     ownsSpace: () => false,

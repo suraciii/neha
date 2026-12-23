@@ -42,10 +42,21 @@ final class RootWebViewClient extends WebViewClient {
             return !scheme.equals("about");
         }
         if (scheme.equals("http") || scheme.equals("https")) {
-            SpaceBootstrap.Handoff handoff = SpaceBootstrap.parseSpaceHandoff(rootOrigin, target);
+            SpaceBootstrap.Handoff handoff = SpaceBootstrap.parseSpaceHandoff(
+                rootOrigin,
+                target,
+                activity.knownCustomOrigins(rootOrigin)
+            );
             if (handoff != null) {
                 handoffConsumed = true;
                 activity.openRootHandoff(rootOrigin, handoff);
+                return true;
+            }
+            SpaceBootstrap.Handoff customCandidate =
+                SpaceBootstrap.parseCustomHandoffCandidate(rootOrigin, target);
+            if (customCandidate != null) {
+                handoffConsumed = true;
+                activity.verifyAndOpenCustomRootHandoff(rootOrigin, customCandidate, url);
                 return true;
             }
             if (SpaceBootstrap.isRootOriginUrl(rootOrigin, target)) {
@@ -70,11 +81,23 @@ final class RootWebViewClient extends WebViewClient {
         Uri uri = Uri.parse(url);
         String scheme = lower(uri.getScheme());
         if (!scheme.equals("http") && !scheme.equals("https")) return;
-        SpaceBootstrap.Handoff handoff = SpaceBootstrap.parseSpaceHandoff(rootOrigin, url);
+        SpaceBootstrap.Handoff handoff = SpaceBootstrap.parseSpaceHandoff(
+            rootOrigin,
+            url,
+            activity.knownCustomOrigins(rootOrigin)
+        );
         if (handoff != null) {
             handoffConsumed = true;
             view.stopLoading();
             activity.openRootHandoff(rootOrigin, handoff);
+            return;
+        }
+        SpaceBootstrap.Handoff customCandidate =
+            SpaceBootstrap.parseCustomHandoffCandidate(rootOrigin, url);
+        if (customCandidate != null) {
+            handoffConsumed = true;
+            view.stopLoading();
+            activity.verifyAndOpenCustomRootHandoff(rootOrigin, customCandidate, uri);
             return;
         }
         if (!SpaceBootstrap.isRootOriginUrl(rootOrigin, url)) {

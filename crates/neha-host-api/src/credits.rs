@@ -32,6 +32,9 @@ pub struct AdminSpaceCreditRow {
     pub space_id: Id,
     pub space_name: String,
     pub space_address: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub space_host: Option<String>,
     pub space_status: String,
     pub owner_email: String,
     pub granted_micro_usd: u64,
@@ -146,6 +149,9 @@ pub struct AdminSpaceUsageRow {
     pub space_id: Id,
     pub space_name: String,
     pub space_address: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub space_host: Option<String>,
     pub calls: u64,
     pub usage: Usage,
     pub cost_micro_usd: u64,

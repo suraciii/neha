@@ -159,13 +159,20 @@ impl HostCredential {
             .and_then(|id| self.spaces.iter().find(|space| space.id == id))
     }
 
-    /// Finds one saved Space by id, address, name, or origin.
+    /// Finds one saved Space by id, address, name, host, or origin.
     pub fn space(&self, target: &str) -> Option<&SavedSpace> {
         let target = target.trim();
+        let trimmed_target = target.trim_end_matches('/');
         if let Some(space) = self.spaces.iter().find(|space| {
+            let trimmed_url = space.url.trim_end_matches('/');
+            let url_host = trimmed_url
+                .strip_prefix("https://")
+                .or_else(|| trimmed_url.strip_prefix("http://"))
+                .unwrap_or(trimmed_url);
             space.id == target
                 || space.address == target
-                || space.url.trim_end_matches('/') == target.trim_end_matches('/')
+                || trimmed_url == trimmed_target
+                || url_host.eq_ignore_ascii_case(trimmed_target)
         }) {
             return Some(space);
         }
@@ -1289,6 +1296,33 @@ pub async fn set_space_disabled(
         .context("the deployment did not return the Space")
 }
 
+/// Sets or clears one Space's custom domain (Operator only).
+pub async fn set_space_custom_domain(
+    credential: &HostCredential,
+    id: &str,
+    custom_host: Option<&str>,
+) -> Result<AdminSpaceView> {
+    let id = path_segment(id)?;
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .put(format!(
+            "{}/api/host/admin/spaces/{id}/domain",
+            credential.url
+        ))
+        .header(ORIGIN, origin)
+        .bearer_auth(&credential.token)
+        .json(&serde_json::json!({"custom_host": custom_host}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not return the Space")
+}
+
 /// Restores a deleted Space within seven days; its old credentials stay invalid.
 pub async fn restore_deleted_space(credential: &HostCredential, id: &str) -> Result<()> {
     let id = path_segment(id)?;
@@ -2251,21 +2285,32 @@ pub async fn redeem_invitation(
     ))
 }
 
-/// Creates one Space.
+/// Creates one Space, optionally assigning an Operator-configured custom domain.
 pub async fn create(
     credential: &HostCredential,
     name: &str,
     address: Option<&str>,
+    custom_host: Option<&str>,
 ) -> Result<HostSpace> {
+    #[derive(Serialize)]
+    struct CreateSpaceRequest<'a> {
+        name: &'a str,
+        address: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        custom_host: Option<&'a str>,
+    }
+
     let origin = origin(&credential.url)?;
+    let payload = CreateSpaceRequest {
+        name,
+        address,
+        custom_host,
+    };
     let response = client()
         .post(format!("{}/api/host/spaces", credential.url))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
-        .json(&serde_json::json!({
-            "name": name,
-            "address": address,
-        }))
+        .json(&payload)
         .send()
         .await
         .map_err(reqwest::Error::without_url)

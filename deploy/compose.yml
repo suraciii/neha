@@ -94,6 +94,8 @@ services:
       # The unified single-Space runtime is the default. Multi-Space uses the
       # subdomain router and Caddyfile.multi from the same Compose project.
       NEHA_MULTI_SPACE: ${NEHA_MULTI_SPACE:-0}
+      # Optional per-Space custom HTTPS domains in multi-Space mode (0 or 1).
+      NEHA_ALLOW_CUSTOM_SPACE_DOMAINS: ${NEHA_ALLOW_CUSTOM_SPACE_DOMAINS:-0}
       # A Compose stack serves one SingleOrigin Space, whose address is fixed
       # to `default`; it refuses a non-default pool. Keep both values at
       # `default`. Multi-pool and remote pools use the Kubernetes Cluster

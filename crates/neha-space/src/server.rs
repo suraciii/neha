@@ -171,7 +171,7 @@ const SESSION_MAX_AGE_SECONDS: u64 = 400 * 24 * 60 * 60;
 /// `neha-space` does not depend on `neha-host`; the deployment tests assert
 /// this stays equal to `neha_host::HOST_SCHEMA_VERSION` so a Host schema bump
 /// cannot silently drift from exported source metadata.
-pub const SPACE_EXPORT_HOST_SCHEMA_VERSION: i64 = 18;
+pub const SPACE_EXPORT_HOST_SCHEMA_VERSION: i64 = 19;
 /// Maximum concurrent subscription catch-up / lag-recovery DB reads per Space.
 pub(crate) const CATCHUP_RECOVERY_PERMITS: usize = 8;
 /// How many pairing attempts one User may have in a window.
@@ -656,14 +656,17 @@ impl SpaceServer {
         let secure = if origin.secure_cookie { "; Secure" } else { "" };
         // The handoff returns from the deployment root, which a development
         // HTTP deployment reaches as a different site (`localhost` to
-        // `work.localhost`). Strict would withhold the new cookie on that
-        // top-level return and loop back to sign-in. Lax still keeps mutations
-        // first-party, and HTTPS deployments keep Strict.
-        let same_site = if !origin.secure_cookie
-            && matches!(
-                self.config.policy.address_mode,
-                crate::config::AddressMode::Subdomain { .. }
-            ) {
+        // `work.localhost`), and which a custom-domain Space can also reach
+        // cross-site (different eTLD+1). Strict would withhold the new cookie
+        // on that top-level return and loop back to sign-in. Lax still keeps
+        // mutations first-party, while standard HTTPS subdomain deployments
+        // without custom Space domains keep Strict.
+        let same_site = if matches!(
+            self.config.policy.address_mode,
+            crate::config::AddressMode::Subdomain { .. }
+        ) && (!origin.secure_cookie
+            || self.config.policy.allow_custom_space_domains)
+        {
             "Lax"
         } else {
             "Strict"

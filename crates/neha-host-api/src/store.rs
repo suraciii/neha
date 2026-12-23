@@ -168,6 +168,11 @@ pub struct HostSpace {
     pub id: Id,
     /// The subdomain prefix.
     pub address: String,
+    /// Optional Operator-configured custom HTTPS hostname that replaces
+    /// `{address}.{NEHA_DOMAIN}` as this Space's sole canonical host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub custom_host: Option<String>,
     /// The name a person reads.
     pub name: String,
     /// The account that owns it.

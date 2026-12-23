@@ -301,6 +301,65 @@ pub fn valid_subdomain_label(label: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
+/// Validates and canonicalizes an Operator-configured custom Space hostname.
+///
+/// A custom Space host must be a bare DNS hostname (no scheme, port, path,
+/// query, fragment, credentials, or IP literal), must not be `localhost` or
+/// `*.localhost`, must stay disjoint from `root_domain` and `*.<root_domain>`
+/// (which belong to the Control Plane and built-in Space subdomains), and must
+/// not equal `public_pages_host` when one is configured.
+pub fn normalize_custom_space_host(
+    raw: &str,
+    root_domain: &str,
+    public_pages_host: Option<&str>,
+) -> Result<String, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("custom domain cannot be empty");
+    }
+    if trimmed.contains("://")
+        || trimmed.contains('/')
+        || trimmed.contains('?')
+        || trimmed.contains('#')
+        || trimmed.contains('@')
+        || trimmed.contains(':')
+        || trimmed.bytes().any(|b| b.is_ascii_whitespace())
+    {
+        return Err("custom domain must be a bare hostname without scheme, port, or path");
+    }
+    let without_trailing_dot = trimmed.strip_suffix('.').unwrap_or(trimmed);
+    let host = without_trailing_dot.to_ascii_lowercase();
+    if host.is_empty() || host.len() > 253 {
+        return Err("custom domain must be between 1 and 253 characters");
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.len() < 2 || !labels.iter().all(|label| valid_subdomain_label(label)) {
+        return Err("custom domain must be a valid DNS hostname");
+    }
+    // Reject IP literals and all-numeric final labels (RFC 1123 / WHATWG host rules).
+    if host.parse::<std::net::IpAddr>().is_ok()
+        || labels
+            .last()
+            .is_some_and(|tld| tld.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err("custom domain must be a DNS hostname, not an IP address");
+    }
+    if host == "localhost" || host.ends_with(".localhost") {
+        return Err("custom domain must not be a localhost address");
+    }
+    let root = normalize_domain(root_domain);
+    if !root.is_empty() && (host == root || host.ends_with(&format!(".{root}"))) {
+        return Err("custom domain must stay outside the deployment domain and its subdomains");
+    }
+    if let Some(pages) = public_pages_host {
+        let pages = normalize_domain(pages);
+        if !pages.is_empty() && host == pages {
+            return Err("custom domain must differ from the public pages origin");
+        }
+    }
+    Ok(host)
+}
+
 /// Classifies a request path on a SingleOrigin deployment's matched root origin.
 #[must_use]
 pub fn classify_single_origin_path<'a>(default_address: &'a str, path: &str) -> RequestTarget<'a> {
@@ -932,6 +991,59 @@ mod tests {
                 matches!(target, RequestTarget::SpaceSubdomain { .. }),
                 expected,
                 "classify_request subdomain mismatch for {host:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn normalize_custom_space_host_enforces_dns_and_disjoint_namespace_rules() {
+        assert_eq!(
+            super::normalize_custom_space_host(
+                "  Neha-Travel.QA.17usoft.COM. ",
+                "neha.qa.17usoft.com",
+                Some("pages.qa.17usoft.com"),
+            )
+            .unwrap(),
+            "neha-travel.qa.17usoft.com"
+        );
+        assert_eq!(
+            super::normalize_custom_space_host("ai.partner.org", "neha.example.com", None).unwrap(),
+            "ai.partner.org"
+        );
+
+        for invalid in [
+            "",
+            "   ",
+            "https://neha-travel.qa.17usoft.com",
+            "neha-travel.qa.17usoft.com:8443",
+            "neha-travel.qa.17usoft.com/path",
+            "neha-travel.qa.17usoft.com?a=1",
+            "neha-travel.qa.17usoft.com#frag",
+            "user@neha-travel.qa.17usoft.com",
+            "singlelabel",
+            "localhost",
+            "travel.localhost",
+            "127.0.0.1",
+            "192.168.1.10",
+            "1.2.3.4",
+            "[::1]",
+            "neha.qa.17usoft.com",
+            "travel.neha.qa.17usoft.com",
+            "a.b.neha.qa.17usoft.com",
+            "pages.qa.17usoft.com",
+            "bad_label.example.com",
+            "-leading.example.com",
+            "trailing-.example.com",
+            "a..b.example.com",
+        ] {
+            assert!(
+                super::normalize_custom_space_host(
+                    invalid,
+                    "neha.qa.17usoft.com",
+                    Some("pages.qa.17usoft.com"),
+                )
+                .is_err(),
+                "expected invalid custom host to be refused: {invalid:?}"
             );
         }
     }

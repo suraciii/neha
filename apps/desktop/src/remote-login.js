@@ -123,6 +123,15 @@ module.exports = function createRemoteLogin({
       );
       if (!answer.ok) return null;
       const base = new URL(root);
+      const rawSpaceUrl = typeof answer.body?.space_url === "string" ? answer.body.space_url : "";
+      if (
+        addressMode === "subdomain" &&
+        rawSpaceUrl !== "" &&
+        (selection.isDirectSubdomainOf(rawSpaceUrl, root) ||
+          selection.isCustomSpaceOrigin(rawSpaceUrl, root))
+      ) {
+        return `${new URL(rawSpaceUrl).origin}/`;
+      }
       const address = String(answer.body?.space_address ?? "");
       if (addressMode === "subdomain" && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(address)) {
         return `${base.protocol}//${address}.${base.host}/`;

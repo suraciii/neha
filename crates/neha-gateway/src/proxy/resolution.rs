@@ -122,6 +122,7 @@ impl State {
         let mut cache = self.space_cache.lock().expect("Gateway space cache");
         match selector {
             SpaceSelector::Address(address) => cache.peek_by_address(address, now),
+            SpaceSelector::CustomHost(host) => cache.peek_by_custom_host(host, now),
             SpaceSelector::Id(id) => cache.peek_by_id(id, now),
         }
     }
@@ -153,6 +154,9 @@ impl State {
             SpaceSelector::Address(address) => {
                 self.directory.lookup_space_by_address(address).await
             }
+            SpaceSelector::CustomHost(host) => {
+                self.directory.lookup_space_by_custom_host(host).await
+            }
             SpaceSelector::Id(id) => self.directory.lookup_space_by_id(id).await,
         };
         let fetched_at = Instant::now();
@@ -170,6 +174,17 @@ impl State {
                     Ok(None) => cache.forget_address(address),
                     Err(_) => {}
                 },
+                SpaceSelector::CustomHost(host) => match &result {
+                    Ok(Some(placement)) => cache.insert_custom_host(
+                        host,
+                        placement.clone(),
+                        started_at,
+                        fetched_at,
+                        SPACE_CACHE_TTL,
+                    ),
+                    Ok(None) => cache.forget_custom_host(host),
+                    Err(_) => {}
+                },
                 SpaceSelector::Id(id) => match &result {
                     Ok(Some(placement)) => {
                         cache.insert_id(placement.clone(), started_at, fetched_at, SPACE_CACHE_TTL)
@@ -180,11 +195,20 @@ impl State {
             }
         }
         if let Ok(Some(placement)) = &result {
-            if let SpaceSelector::Address(address) = selector {
-                self.negative
-                    .lock()
-                    .expect("Gateway negative cache")
-                    .remove(address);
+            match selector {
+                SpaceSelector::Address(address) => {
+                    self.negative
+                        .lock()
+                        .expect("Gateway negative cache")
+                        .remove(address);
+                }
+                SpaceSelector::CustomHost(host) => {
+                    self.negative
+                        .lock()
+                        .expect("Gateway negative cache")
+                        .remove(&format!("host:{host}"));
+                }
+                SpaceSelector::Id(_) => {}
             }
             self.owner_refresh
                 .lock()

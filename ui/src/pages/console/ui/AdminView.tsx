@@ -70,6 +70,8 @@ export interface AdminViewProps {
   resetAccountAuthenticator: (value: AdminAccount) => Promise<void>;
   toggleSpace: (value: AdminSpace) => Promise<void>;
   restoreSpace: (value: AdminSpace) => Promise<void>;
+  allowCustomSpaceDomains?: boolean;
+  setSpaceDomain?: (value: AdminSpace, customHost: string | null) => Promise<boolean>;
   releaseSpaceAddress: (value: AdminSpace) => Promise<void>;
   onTestMail: (to: string) => Promise<boolean>;
   invitationControls: () => JSX.Element;
@@ -89,6 +91,37 @@ export default function AdminView(props: AdminViewProps) {
   const [editingQuota, setEditingQuota] = createSignal<string | null>(null);
   const [quotaDraft, setQuotaDraft] = createSignal("");
   let quotaInput: HTMLInputElement | undefined;
+  const [editingDomain, setEditingDomain] = createSignal<string | null>(null);
+  const [domainDraft, setDomainDraft] = createSignal("");
+  let domainInput: HTMLInputElement | undefined;
+
+  function beginDomainEdit(entry: AdminSpace) {
+    setEditingDomain(entry.id);
+    setDomainDraft(entry.custom_host ?? "");
+    queueMicrotask(() => domainInput?.focus());
+  }
+
+  function cancelDomainEdit() {
+    setEditingDomain(null);
+    setDomainDraft("");
+  }
+
+  async function saveDomain(entry: AdminSpace) {
+    if (props.busy || !props.setSpaceDomain) return;
+    if (await props.setSpaceDomain(entry, domainDraft())) cancelDomainEdit();
+  }
+
+  function spaceHostLabel(entry: AdminSpace): string {
+    if (entry.url) {
+      try {
+        return new URL(entry.url).host;
+      } catch {
+        // Fall back to the raw hostname below.
+      }
+    }
+    if (entry.custom_host) return entry.custom_host;
+    return props.domain ? `${entry.address}.${props.domain}` : entry.address;
+  }
 
   function parseQuotaDraft(value: string): number | null {
     const trimmed = value.trim();
@@ -118,7 +151,10 @@ export default function AdminView(props: AdminViewProps) {
 
   createEffect(
     () => props.adminTab,
-    () => cancelQuotaEdit(),
+    () => {
+      cancelQuotaEdit();
+      cancelDomainEdit();
+    },
   );
 
   createEffect(
@@ -550,9 +586,59 @@ export default function AdminView(props: AdminViewProps) {
                               <code class="host__id">{entry.id}</code>
                             </td>
                             <td data-label={t("console.admin.spaces.address")}>
-                              <span class="host__address">
-                                {entry.address}.{props.domain}
-                              </span>
+                              <Show
+                                when={editingDomain() === entry.id}
+                                fallback={
+                                  <div class="host__billing-model">
+                                    <span class="host__address">{spaceHostLabel(entry)}</span>
+                                    <Show when={entry.custom_host}>
+                                      <span class="host__muted mono">{entry.address}</span>
+                                    </Show>
+                                  </div>
+                                }
+                              >
+                                <form
+                                  class="host__quota-form"
+                                  onSubmit={(event) => {
+                                    event.preventDefault();
+                                    void saveDomain(entry);
+                                  }}
+                                >
+                                  <Input
+                                    ref={(element) => {
+                                      domainInput = element;
+                                    }}
+                                    class="mono"
+                                    value={domainDraft()}
+                                    placeholder={t("console.admin.spaces.domain_placeholder")}
+                                    autocomplete="off"
+                                    autocapitalize="off"
+                                    spellcheck={false}
+                                    disabled={props.busy}
+                                    onInput={(event) => setDomainDraft(event.currentTarget.value)}
+                                  />
+                                  <p class="host__muted">
+                                    {t("console.admin.spaces.domain_hint", {
+                                      fallback: props.domain
+                                        ? `${entry.address}.${props.domain}`
+                                        : entry.address,
+                                    })}
+                                  </p>
+                                  <div class="host__space-actions">
+                                    <Button
+                                      variant="quiet"
+                                      type="button"
+                                      disabled={props.busy}
+                                      onClick={cancelDomainEdit}
+                                    >
+                                      {t("common.cancel")}
+                                    </Button>
+                                    <Button variant="primary" type="submit" disabled={props.busy}>
+                                      {t("console.admin.spaces.domain_save")}
+                                    </Button>
+                                  </div>
+                                </form>
+                              </Show>
                             </td>
                             <td data-label={t("console.admin.spaces.name")}>{entry.name}</td>
                             <td data-label={t("console.admin.spaces.owner")}>
@@ -584,48 +670,91 @@ export default function AdminView(props: AdminViewProps) {
                               <Show
                                 when={entry.status === "deleted"}
                                 fallback={
-                                  <Show
-                                    when={entry.status === "active" || entry.status === "disabled"}
-                                  >
-                                    <InlineConfirm
-                                      armed={props.armedSpace === entry.id}
-                                      label={t(
-                                        resuming
-                                          ? "console.admin.spaces.resume"
-                                          : "console.admin.spaces.disable",
-                                      )}
-                                      ariaLabel={t(
-                                        resuming
-                                          ? "console.admin.spaces.resume_aria"
-                                          : "console.admin.spaces.disable_aria",
-                                        { name: entry.name },
-                                      )}
-                                      confirmLabel={t(
-                                        resuming
-                                          ? "console.admin.spaces.resume_armed"
-                                          : "console.admin.spaces.disable_armed",
-                                      )}
-                                      hint={t(
-                                        resuming
-                                          ? "console.admin.spaces.resume_hint"
-                                          : "console.admin.spaces.disable_hint",
-                                        { name: entry.name },
-                                      )}
-                                      tone={resuming ? "neutral" : "danger"}
-                                      disabled={props.busy}
-                                      fallback={() =>
-                                        document.querySelector<HTMLElement>(
-                                          `#host-admin-panel-${activeTab()}`,
-                                        )
+                                  <div class="host__space-actions">
+                                    <Show
+                                      when={
+                                        (props.allowCustomSpaceDomains === true ||
+                                          Boolean(entry.custom_host)) &&
+                                        !props.singleSpace &&
+                                        props.setSpaceDomain !== undefined &&
+                                        editingDomain() !== entry.id
                                       }
-                                      onArm={() => void props.toggleSpace(entry)}
-                                      onCancel={props.onCancelSpace}
-                                      onConfirm={() => props.toggleSpace(entry)}
-                                    />
-                                  </Show>
+                                    >
+                                      <Button
+                                        variant="quiet"
+                                        disabled={props.busy}
+                                        ariaLabel={t("console.admin.spaces.domain_aria", {
+                                          name: entry.name,
+                                        })}
+                                        onClick={() => beginDomainEdit(entry)}
+                                      >
+                                        {t("console.admin.spaces.domain")}
+                                      </Button>
+                                    </Show>
+                                    <Show
+                                      when={
+                                        entry.status === "active" || entry.status === "disabled"
+                                      }
+                                    >
+                                      <InlineConfirm
+                                        armed={props.armedSpace === entry.id}
+                                        label={t(
+                                          resuming
+                                            ? "console.admin.spaces.resume"
+                                            : "console.admin.spaces.disable",
+                                        )}
+                                        ariaLabel={t(
+                                          resuming
+                                            ? "console.admin.spaces.resume_aria"
+                                            : "console.admin.spaces.disable_aria",
+                                          { name: entry.name },
+                                        )}
+                                        confirmLabel={t(
+                                          resuming
+                                            ? "console.admin.spaces.resume_armed"
+                                            : "console.admin.spaces.disable_armed",
+                                        )}
+                                        hint={t(
+                                          resuming
+                                            ? "console.admin.spaces.resume_hint"
+                                            : "console.admin.spaces.disable_hint",
+                                          { name: entry.name },
+                                        )}
+                                        tone={resuming ? "neutral" : "danger"}
+                                        disabled={props.busy}
+                                        fallback={() =>
+                                          document.querySelector<HTMLElement>(
+                                            `#host-admin-panel-${activeTab()}`,
+                                          )
+                                        }
+                                        onArm={() => void props.toggleSpace(entry)}
+                                        onCancel={props.onCancelSpace}
+                                        onConfirm={() => props.toggleSpace(entry)}
+                                      />
+                                    </Show>
+                                  </div>
                                 }
                               >
                                 <div class="host__space-actions">
+                                  <Show
+                                    when={
+                                      Boolean(entry.custom_host) &&
+                                      !props.singleSpace &&
+                                      props.setSpaceDomain !== undefined &&
+                                      editingDomain() !== entry.id
+                                    }
+                                  >
+                                    <Button
+                                      variant="quiet"
+                                      disabled={props.busy}
+                                      ariaLabel={t("console.admin.spaces.domain_aria", {
+                                        name: entry.name,
+                                      })}
+                                      onClick={() => beginDomainEdit(entry)}
+                                    >
+                                      {t("console.admin.spaces.domain")}
+                                    </Button>
+                                  </Show>
                                   <InlineConfirm
                                     armed={props.armedSpace === entry.id}
                                     label={t("console.admin.spaces.restore")}

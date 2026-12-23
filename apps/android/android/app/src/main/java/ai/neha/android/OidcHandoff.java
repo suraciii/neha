@@ -253,6 +253,7 @@ final class OidcHandoff {
             return null;
         }
         String spaceAddress = null;
+        String spaceUrl = null;
         try {
             Json parser = new Json(lookupJson);
             parser.expect('{');
@@ -263,6 +264,8 @@ final class OidcHandoff {
                     parser.expect(':');
                     if ("space_address".equals(key)) {
                         spaceAddress = parser.nullableString();
+                    } else if ("space_url".equals(key)) {
+                        spaceUrl = parser.nullableString();
                     } else {
                         parser.skipValue(0);
                     }
@@ -272,6 +275,16 @@ final class OidcHandoff {
             parser.finish();
         } catch (IllegalArgumentException invalid) {
             return null;
+        }
+        if (SpaceBootstrap.MODE_SUBDOMAIN.equals(addressMode) && spaceUrl != null) {
+            String candidate = SpaceAddress.originOf(spaceUrl);
+            if (
+                candidate != null
+                    && (SpaceBootstrap.isDirectSubdomainOf(candidate, normalizedRoot)
+                        || SpaceBootstrap.isCustomSpaceOrigin(candidate, normalizedRoot))
+            ) {
+                return candidate + "/";
+            }
         }
         if (SpaceBootstrap.MODE_SUBDOMAIN.equals(addressMode) && spaceAddress != null) {
             String label = spaceAddress.toLowerCase(Locale.ROOT);

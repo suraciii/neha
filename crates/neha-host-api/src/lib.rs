@@ -108,6 +108,10 @@ pub struct SpaceInvitationInfo {
     pub space_name: String,
     /// The Space's subdomain prefix.
     pub space_address: String,
+    /// The Space's canonical origin URL, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub space_url: Option<String>,
     /// The inviting Owner's display name.
     pub inviter: String,
     /// The role the invitation grants.

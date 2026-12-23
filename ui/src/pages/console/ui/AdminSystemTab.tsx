@@ -191,6 +191,16 @@ export default function AdminSystemTab(props: AdminSystemTabProps) {
                     : t("console.admin.system.egress.direct")}
                 </dd>
               </div>
+              <Show when={!props.singleSpace}>
+                <div class="host__system-item">
+                  <dt>{t("console.admin.system.customDomains")}</dt>
+                  <dd>
+                    {sys().allow_custom_space_domains
+                      ? t("console.admin.system.enabled")
+                      : t("console.admin.system.disabled")}
+                  </dd>
+                </div>
+              </Show>
               <Show when={!props.singleSpace && sys().max_spaces !== null}>
                 <div class="host__system-item">
                   <dt>{t("console.admin.system.maxSpaces")}</dt>

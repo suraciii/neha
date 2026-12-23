@@ -22,7 +22,7 @@ const LOCAL_KEY = "local";
  * @typedef {"relay" | "proxy"} RemoteAccessMode
  * @typedef {{ enabled: boolean, mode: RemoteAccessMode, relayUrl: string, externalOrigin: string, port: number, preventSleep: boolean, trustedProxies: string, direct: boolean, directRelayUrl: string, directCaSha256: string }} RemoteAccessConfig
  * @typedef {{ version: 1, peerOrigin: string, stateFile: string, cookieName?: string | null, spaceId?: string, spaceAddress?: string, spaceName?: string }} DirectEntry
- * @typedef {{ url: string, label?: string, name?: string, addressMode?: "single_origin" | "subdomain", rootOrigin?: string, catalog?: boolean, localComputer?: boolean, direct?: DirectEntry }} RemoteEntry
+ * @typedef {{ url: string, label?: string, name?: string, addressMode?: "single_origin" | "subdomain", rootOrigin?: string, customDomain?: boolean, catalog?: boolean, localComputer?: boolean, direct?: DirectEntry }} RemoteEntry
  * @typedef {{ localComputer?: boolean }} LocalEntry
  * @typedef {{ local: LocalEntry | null, remotes: RemoteEntry[], dismissed: string[], roots: string[], last: string | null, quitOnClose: boolean, keepRunningNoticeSeen: boolean, locale: "en-US" | "zh-CN" | null, timeZone: string | null, remoteAccess: RemoteAccessConfig }} Model
  * @typedef {{ activeKey?: string | null, waiting?: Record<string, any>, online?: Record<string, any>, thisComputer?: Record<string, any>, computerOnline?: Record<string, any>, localLabel?: string, localHost?: string }} SpaceListState
@@ -929,18 +929,82 @@ function isDirectSubdomainOf(spaceUrl, rootOrigin) {
 }
 
 /**
- * Validates a Space's `GET /api/space/bootstrap` response against its own
- * origin, failing closed on any unrecognized or spoofed claim.
+ * Whether `spaceUrl` is a clean custom HTTPS origin distinct from `rootOrigin`
+ * and its subdomain namespace (same port as `rootOrigin`, DNS hostname only,
+ * no IP literal, localhost, or credentials).
  *
- * A reported `deployment_mode` is kept so callers can tell a Local deployment
- * from a Hosted one. Older bootstraps that omit it keep their previous shape
- * and behavior.
+ * This checks syntax and namespace disjointness only; callers must never trust
+ * a custom-domain Space ↔ rootOrigin link without mutual attestation from
+ * `rootOrigin` (catalog sync or `GET /api/host/space-domain?host=...`).
  *
- * @param {string} spaceOrigin
- * @param {unknown} body
- * @returns {{ addressMode: "single_origin", rootOrigin: null, deploymentMode?: "local" | "standalone" | "cluster" } | { addressMode: "subdomain", rootOrigin: string, deploymentMode?: "local" | "standalone" | "cluster" } | null}
+ * @param {unknown} spaceUrl
+ * @param {unknown} rootOrigin
+ * @returns {boolean}
  */
-function validateSpaceBootstrap(spaceOrigin, body) {
+function isCustomSpaceOrigin(spaceUrl, rootOrigin) {
+  const root = normalizedRoot(rootOrigin);
+  if (root === null) return false;
+  let space;
+  let rootUrl;
+  try {
+    space = new URL(String(spaceUrl));
+    rootUrl = new URL(root);
+  } catch {
+    return false;
+  }
+  if (
+    space.protocol !== "https:" ||
+    rootUrl.protocol !== "https:" ||
+    space.username ||
+    space.password ||
+    space.origin === rootUrl.origin ||
+    space.port !== rootUrl.port
+  ) {
+    return false;
+  }
+  const spaceHost = space.hostname.replace(/\.+$/, "").toLowerCase();
+  const rootHost = rootUrl.hostname.replace(/\.+$/, "").toLowerCase();
+  const isValidPublicDnsHost = (/** @type {string} */ host) => {
+    if (
+      !host ||
+      host.length > 253 ||
+      host === "localhost" ||
+      host.endsWith(".localhost") ||
+      isIP(host.replace(/^\[|\]$/g, "")) !== 0
+    ) {
+      return false;
+    }
+    const labels = host.split(".");
+    if (labels.length < 2) return false;
+    if (labels.some((label) => !HOSTNAME_LABEL.test(label))) return false;
+    if (/^\d+$/.test(labels[labels.length - 1])) return false;
+    return true;
+  };
+  if (
+    !isValidPublicDnsHost(spaceHost) ||
+    !isValidPublicDnsHost(rootHost) ||
+    spaceHost === rootHost ||
+    spaceHost.endsWith(`.${rootHost}`)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Validates one `/api/space/bootstrap` answer against `spaceOrigin`.
+ *
+ * Subdomain mode fails closed unless `spaceOrigin` is a direct single-label
+ * subdomain of `root_origin`, or the caller explicitly passed
+ * `{ customDomainVerified: true }` after attesting `spaceOrigin` with
+ * `root_origin` over HTTPS.
+ *
+ * @param {unknown} spaceOrigin
+ * @param {unknown} body
+ * @param {{ customDomainVerified?: boolean }} [options]
+ * @returns {{ addressMode: "single_origin", rootOrigin: null, deploymentMode?: "local" | "standalone" | "cluster" } | { addressMode: "subdomain", rootOrigin: string, customDomain?: true, deploymentMode?: "local" | "standalone" | "cluster" } | null}
+ */
+function validateSpaceBootstrap(spaceOrigin, body, options = {}) {
   if (typeof body !== "object" || body === null) return null;
   let parsedSpace;
   try {
@@ -974,9 +1038,18 @@ function validateSpaceBootstrap(spaceOrigin, body) {
   if (payload.address_mode === "subdomain") {
     if (typeof payload.root_origin !== "string") return null;
     const root = normalizedRoot(payload.root_origin);
-    if (root === null || !isDirectSubdomainOf(spaceOrigin, root)) return null;
-    if (deploymentMode === undefined) return { addressMode: "subdomain", rootOrigin: root };
-    return { addressMode: "subdomain", rootOrigin: root, deploymentMode };
+    if (root === null) return null;
+    if (isDirectSubdomainOf(spaceOrigin, root)) {
+      if (deploymentMode === undefined) return { addressMode: "subdomain", rootOrigin: root };
+      return { addressMode: "subdomain", rootOrigin: root, deploymentMode };
+    }
+    if (options.customDomainVerified === true && isCustomSpaceOrigin(spaceOrigin, root)) {
+      if (deploymentMode === undefined) {
+        return { addressMode: "subdomain", rootOrigin: root, customDomain: true };
+      }
+      return { addressMode: "subdomain", rootOrigin: root, customDomain: true, deploymentMode };
+    }
+    return null;
   }
   return null;
 }
@@ -991,7 +1064,7 @@ function validateSpaceBootstrap(spaceOrigin, body) {
  *
  * @param {string} url
  * @param {unknown} entry
- * @returns {{ clear?: true, addressMode?: "single_origin" | "subdomain", rootOrigin?: string } | null}
+ * @returns {{ clear?: true, addressMode?: "single_origin" | "subdomain", rootOrigin?: string, customDomain?: true } | null}
  */
 function readBootstrapTopology(url, entry) {
   if (typeof entry !== "object" || entry === null) return null;
@@ -1009,6 +1082,9 @@ function readBootstrapTopology(url, entry) {
     if (root !== null && isDirectSubdomainOf(url, root)) {
       return { addressMode: "subdomain", rootOrigin: root };
     }
+    if (root !== null && payload.customDomain === true && isCustomSpaceOrigin(url, root)) {
+      return { addressMode: "subdomain", rootOrigin: root, customDomain: true };
+    }
   }
   return null;
 }
@@ -1018,14 +1094,16 @@ function readBootstrapTopology(url, entry) {
  * none (including a Local deployment's clear signal).
  *
  * @param {ReturnType<typeof readBootstrapTopology>} topology
- * @returns {{ addressMode?: "single_origin" | "subdomain", rootOrigin?: string }}
+ * @returns {{ addressMode?: "single_origin" | "subdomain", rootOrigin?: string, customDomain?: true }}
  */
 function hostedBootstrapFields(topology) {
   if (topology === null || topology.clear === true || topology.addressMode === undefined) {
     return {};
   }
   if (topology.addressMode === "subdomain" && typeof topology.rootOrigin === "string") {
-    return { addressMode: "subdomain", rootOrigin: topology.rootOrigin };
+    return topology.customDomain === true
+      ? { addressMode: "subdomain", rootOrigin: topology.rootOrigin, customDomain: true }
+      : { addressMode: "subdomain", rootOrigin: topology.rootOrigin };
   }
   if (topology.addressMode === "single_origin") return { addressMode: "single_origin" };
   return {};
@@ -1034,7 +1112,7 @@ function hostedBootstrapFields(topology) {
 /** Reads and validates optional bootstrap metadata stored on one remote entry.
  * @param {string} url
  * @param {unknown} entry
- * @returns {{ addressMode?: "single_origin" | "subdomain", rootOrigin?: string }}
+ * @returns {{ addressMode?: "single_origin" | "subdomain", rootOrigin?: string, customDomain?: true }}
  */
 function readBootstrapFields(url, entry) {
   return hostedBootstrapFields(readBootstrapTopology(url, entry));
@@ -1055,8 +1133,34 @@ function savedRootFor(model, key) {
     return null;
   }
   const root = normalizedRoot(entry.rootOrigin);
-  if (root === null || !isDirectSubdomainOf(entry.url, root)) return null;
-  return root;
+  if (root === null) return null;
+  if (isDirectSubdomainOf(entry.url, root)) return root;
+  if (entry.customDomain === true && isCustomSpaceOrigin(entry.url, root)) return root;
+  return null;
+}
+
+/** Returns the set of verified custom-domain Space origins saved under `rootOrigin`.
+ * @param {Model | null | undefined} model
+ * @param {unknown} rootOrigin
+ * @returns {Set<string>}
+ */
+function customSpaceOriginsForRoot(model, rootOrigin) {
+  /** @type {Set<string>} */
+  const origins = new Set();
+  const root = normalizedRoot(rootOrigin);
+  if (root === null || !model || !Array.isArray(model.remotes)) return origins;
+  for (const entry of model.remotes) {
+    if (
+      entry?.addressMode === "subdomain" &&
+      entry?.customDomain === true &&
+      normalizedRoot(entry.rootOrigin) === root &&
+      isCustomSpaceOrigin(entry.url, root)
+    ) {
+      const key = originKey(entry.url);
+      if (key !== null) origins.add(key);
+    }
+  }
+  return origins;
 }
 
 /**
@@ -1198,9 +1302,10 @@ function rootNavigationAllowed(rootOrigin, value) {
  * this URL.
  * @param {unknown} rootOrigin
  * @param {unknown} value
- * @returns {{ key: string, url: string } | null}
+ * @param {Set<string>} [allowedCustomOrigins]
+ * @returns {{ key: string, url: string, customDomain?: true } | null}
  */
-function rootHandoff(rootOrigin, value) {
+function rootHandoff(rootOrigin, value, allowedCustomOrigins) {
   const root = normalizedRoot(rootOrigin);
   if (root === null) return null;
   const raw = String(value);
@@ -1211,13 +1316,18 @@ function rootHandoff(rootOrigin, value) {
   } catch {
     return null;
   }
-  if (
-    next.pathname !== "/__auth" ||
-    next.origin === root ||
-    next.username ||
-    next.password ||
-    !isDirectSubdomainOf(next.href, root)
-  ) {
+  if (next.pathname !== "/__auth" || next.origin === root || next.username || next.password) {
+    return null;
+  }
+  const key = originKey(next.href);
+  if (key === null) return null;
+  const directSubdomain = isDirectSubdomainOf(next.href, root);
+  const customDomain =
+    !directSubdomain &&
+    allowedCustomOrigins instanceof Set &&
+    allowedCustomOrigins.has(key) &&
+    isCustomSpaceOrigin(next.href, root);
+  if (!directSubdomain && !customDomain) {
     return null;
   }
   const rawQuery = next.search === "" ? "" : next.search.slice(1);
@@ -1234,8 +1344,34 @@ function rootHandoff(rootOrigin, value) {
   const code = params.get("code");
   if (code === undefined || code.trim() === "") return null;
   if (params.has("to") && params.get("to") !== "settings") return null;
+  return customDomain ? { key, url: next.href, customDomain: true } : { key, url: next.href };
+}
+
+/**
+ * Parses a syntactically valid custom-domain `/__auth?code=…` handoff candidate
+ * so the shell can verify ownership with `rootOrigin` before opening it.
+ *
+ * @param {unknown} rootOrigin
+ * @param {unknown} value
+ * @returns {{ key: string, url: string, host: string } | null}
+ */
+function customHandoffCandidate(rootOrigin, value) {
+  const root = normalizedRoot(rootOrigin);
+  if (root === null) return null;
+  const raw = String(value);
+  if (raw.includes("#")) return null;
+  let next;
+  try {
+    next = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (!isCustomSpaceOrigin(next.href, root)) return null;
   const key = originKey(next.href);
-  return key === null ? null : { key, url: next.href };
+  if (key === null) return null;
+  const parsed = rootHandoff(root, raw, new Set([key]));
+  if (parsed === null) return null;
+  return { key: parsed.key, url: parsed.url, host: next.hostname.toLowerCase() };
 }
 
 /** The address a model may keep: a handoff code is never saved.
@@ -1514,10 +1650,13 @@ function readV2(body) {
         if (topology?.clear === true) {
           delete known.addressMode;
           delete known.rootOrigin;
+          delete known.customDomain;
         } else if (bootstrap.addressMode) {
           known.addressMode = bootstrap.addressMode;
           if (bootstrap.rootOrigin) known.rootOrigin = bootstrap.rootOrigin;
           else delete known.rootOrigin;
+          if (bootstrap.customDomain) known.customDomain = true;
+          else delete known.customDomain;
         }
       } else {
         model.remotes.push({
@@ -1704,6 +1843,7 @@ function withRemote(model, url, labelOrOptions, bootstrap) {
     if (topology?.clear === true) {
       delete entry.addressMode;
       delete entry.rootOrigin;
+      delete entry.customDomain;
       appliedBootstrap = true;
     } else {
       const validated = hostedBootstrapFields(topology);
@@ -1711,6 +1851,8 @@ function withRemote(model, url, labelOrOptions, bootstrap) {
         entry.addressMode = validated.addressMode;
         if (validated.rootOrigin) entry.rootOrigin = validated.rootOrigin;
         else delete entry.rootOrigin;
+        if (validated.customDomain) entry.customDomain = true;
+        else delete entry.customDomain;
         appliedBootstrap = true;
       }
     }
@@ -1718,10 +1860,12 @@ function withRemote(model, url, labelOrOptions, bootstrap) {
   if (
     !appliedBootstrap &&
     entry.addressMode === "subdomain" &&
-    !isDirectSubdomainOf(remembered, entry.rootOrigin)
+    !isDirectSubdomainOf(remembered, entry.rootOrigin) &&
+    !(entry.customDomain === true && isCustomSpaceOrigin(remembered, entry.rootOrigin))
   ) {
     delete entry.addressMode;
     delete entry.rootOrigin;
+    delete entry.customDomain;
   }
   return {
     ...model,
@@ -1746,18 +1890,26 @@ function setRemoteBootstrap(model, key, bootstrap) {
     if (originKey(entry.url) !== normalizedKey) return entry;
     const topology = readBootstrapTopology(entry.url, bootstrap);
     if (topology?.clear === true) {
-      if (entry.addressMode === undefined && entry.rootOrigin === undefined) return entry;
+      if (
+        entry.addressMode === undefined &&
+        entry.rootOrigin === undefined &&
+        entry.customDomain === undefined
+      ) {
+        return entry;
+      }
       changed = true;
       const next = { ...entry };
       delete next.addressMode;
       delete next.rootOrigin;
+      delete next.customDomain;
       return next;
     }
     const validated = hostedBootstrapFields(topology);
     if (!validated.addressMode) return entry;
     if (
       entry.addressMode === validated.addressMode &&
-      (entry.rootOrigin ?? null) === (validated.rootOrigin ?? null)
+      (entry.rootOrigin ?? null) === (validated.rootOrigin ?? null) &&
+      (entry.customDomain ?? false) === (validated.customDomain ?? false)
     ) {
       return entry;
     }
@@ -1765,6 +1917,8 @@ function setRemoteBootstrap(model, key, bootstrap) {
     const next = { ...entry, addressMode: validated.addressMode };
     if (validated.rootOrigin) next.rootOrigin = validated.rootOrigin;
     else delete next.rootOrigin;
+    if (validated.customDomain) next.customDomain = true;
+    else delete next.customDomain;
     return next;
   });
   return changed ? { ...model, remotes } : model;
@@ -1861,25 +2015,50 @@ function mergeCatalog(model, root, spaces, { keep = [], singleOrigin = false } =
       last !== model.last;
     return changed ? healed : model;
   }
-  /** @type {Map<string, string>} */
+  /** @type {Map<string, { name: string, customDomain: boolean }>} */
   const wanted = new Map();
   for (const space of /** @type {Array<Record<string, any>>} */ (spaces)) {
     if (typeof space?.address !== "string" || space.address.trim() === "") return model;
     if (space.status !== undefined && space.status !== "active") continue;
     const address = space.address.trim().toLowerCase();
-    // One DNS label, as the root's own address rules require. A catalog entry
-    // must not be able to name another host, port, or path.
+    // One DNS label, as the root's own address rules require.
     if (!HOSTNAME_LABEL.test(address)) return model;
-    let url;
-    try {
-      const base = new URL(canonicalRoot);
-      url = `${base.protocol}//${address}.${base.host}/`;
-    } catch {
-      return model;
+    let key = null;
+    let customDomain = false;
+    if (typeof space.url === "string" && space.url.trim() !== "") {
+      const candidateKey = originKey(space.url);
+      if (candidateKey !== null && isCustomSpaceOrigin(candidateKey, canonicalRoot)) {
+        // Never allow one deployment's catalog to hijack an origin that is
+        // already saved as SingleOrigin, Direct, unstamped, or owned by
+        // another deployment root.
+        const ownedElsewhere = model.remotes.some((existing) => {
+          if (originKey(existing.url) !== candidateKey) return false;
+          if (existing.direct !== undefined || existing.addressMode !== "subdomain") return true;
+          const existingRoot =
+            typeof existing.rootOrigin === "string" ? normalizedRoot(existing.rootOrigin) : null;
+          return existingRoot !== canonicalRoot;
+        });
+        if (ownedElsewhere) continue;
+        key = candidateKey;
+        customDomain = true;
+      }
     }
-    const key = originKey(url);
-    if (key === null || !isDirectSubdomainOf(url, canonicalRoot)) return model;
-    wanted.set(key, typeof space.name === "string" ? space.name.trim() : "");
+    if (key === null) {
+      let url;
+      try {
+        const base = new URL(canonicalRoot);
+        url = `${base.protocol}//${address}.${base.host}/`;
+      } catch {
+        return model;
+      }
+      const subKey = originKey(url);
+      if (subKey === null || !isDirectSubdomainOf(url, canonicalRoot)) return model;
+      key = subKey;
+    }
+    wanted.set(key, {
+      name: typeof space.name === "string" ? space.name.trim() : "",
+      customDomain,
+    });
   }
   const dismissed = model.dismissed ?? [];
   /** @type {RemoteEntry[]} */
@@ -1889,31 +2068,36 @@ function mergeCatalog(model, root, spaces, { keep = [], singleOrigin = false } =
   for (const entry of model.remotes) {
     const key = originKey(entry.url);
     if (key === null) continue;
-    const underRoot = isDirectSubdomainOf(entry.url, canonicalRoot);
+    const underRoot =
+      isDirectSubdomainOf(entry.url, canonicalRoot) ||
+      (entry.customDomain === true && normalizedRoot(entry.rootOrigin) === canonicalRoot);
     if (underRoot && entry.catalog === true && !wanted.has(key) && !keep.includes(key)) continue;
     if (wanted.has(key)) {
       seen.add(key);
+      const meta = /** @type {{ name: string, customDomain: boolean }} */ (wanted.get(key));
       const copy = /** @type {RemoteEntry} */ ({
         ...entry,
         addressMode: "subdomain",
         rootOrigin: canonicalRoot,
       });
-      const name = wanted.get(key);
-      if (name) copy.name = name;
+      if (meta.customDomain) copy.customDomain = true;
+      else delete copy.customDomain;
+      if (meta.name) copy.name = meta.name;
       remotes.push(copy);
     } else {
       remotes.push(entry);
     }
   }
-  for (const [key, name] of wanted) {
+  for (const [key, meta] of wanted) {
     if (seen.has(key) || dismissed.includes(key)) continue;
     /** @type {RemoteEntry} */
     const added = {
       url: `${key}/`,
-      ...(name ? { name } : {}),
+      ...(meta.name ? { name: meta.name } : {}),
       catalog: true,
       addressMode: "subdomain",
       rootOrigin: canonicalRoot,
+      ...(meta.customDomain ? { customDomain: true } : {}),
     };
     remotes.push(added);
   }
@@ -2139,11 +2323,14 @@ module.exports = {
   canonicalLocalRedirect,
   catalogRoots,
   classifySpaceInput,
+  customHandoffCandidate,
+  customSpaceOriginsForRoot,
   emptyModel,
   emptyRemoteAccess,
   evictionVictim,
   extractConnectCode,
   healModel,
+  isCustomSpaceOrigin,
   isDirectSubdomainOf,
   isLoopbackHost,
   isSingleOriginRoot,

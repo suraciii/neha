@@ -178,6 +178,28 @@ final class DeepLink {
         return allowed ? validated.url() : null;
     }
 
+    /**
+     * Parses a candidate custom-domain Space URL from a desktop-redeem answer;
+     * callers must mutually attest it with {@code expectedOrigin} over HTTPS
+     * before accepting it.
+     */
+    static String parseCustomRedeemResponseUrl(String expectedOrigin, String json) {
+        if (expectedOrigin == null || json == null || json.length() > 16 * 1024) return null;
+        String normalizedExpected;
+        try {
+            normalizedExpected = SpaceAddress.parse(expectedOrigin).origin();
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
+        String rawUrl = extractTopLevelStringField(json, "url");
+        if (rawUrl == null || rawUrl.isEmpty()) return null;
+        DeepLink validated = openFromValidatedUrl(rawUrl);
+        if (validated == null) return null;
+        return SpaceBootstrap.isCustomSpaceOrigin(validated.url(), normalizedExpected)
+            ? validated.url()
+            : null;
+    }
+
     private static DeepLink parseJoin(String rawQuery) {
         if (rawQuery == null || rawQuery.isEmpty()) return null;
         String code = null;

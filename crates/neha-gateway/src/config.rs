@@ -217,6 +217,9 @@ pub struct Config {
     pub compute_pool_gateways: HashMap<String, Vec<PoolGatewayUrl>>,
     /// Whether this Gateway serves only compute-pool traffic with no Host root.
     pub pool_only: bool,
+    /// Whether unknown hosts in Subdomain mode may route to Operator-configured
+    /// custom Space domains (`NEHA_ALLOW_CUSTOM_SPACE_DOMAINS`).
+    pub allow_custom_space_domains: bool,
     /// The HMAC credential shared with Space Pods.
     pub secret: Vec<u8>,
     /// CIDRs whose forwarded headers the Gateway believes.
@@ -257,6 +260,10 @@ impl Config {
             validate_address(address)?;
         }
         let pool_only = parse_pool_only(optional("NEHA_GATEWAY_POOL_ONLY")?.as_deref())?;
+        let allow_custom_space_domains = parse_bool_flag(
+            "NEHA_ALLOW_CUSTOM_SPACE_DOMAINS",
+            optional("NEHA_ALLOW_CUSTOM_SPACE_DOMAINS")?.as_deref(),
+        )? && single_space_address.is_none();
         validate_topology(&root_upstreams, single_space_address.as_deref(), pool_only)?;
         let public_pages_origin = parse_public_pages_origin(
             optional("NEHA_GATEWAY_PUBLIC_PAGES_ORIGIN")?.as_deref(),
@@ -311,6 +318,7 @@ impl Config {
             local_compute_pools,
             compute_pool_gateways,
             pool_only,
+            allow_custom_space_domains,
             secret,
             trusted_proxies,
             connect_timeout,
@@ -346,12 +354,14 @@ fn optional(name: &str) -> Result<Option<String>, ConfigError> {
 }
 
 fn parse_pool_only(raw: Option<&str>) -> Result<bool, ConfigError> {
+    parse_bool_flag("NEHA_GATEWAY_POOL_ONLY", raw)
+}
+
+fn parse_bool_flag(name: &str, raw: Option<&str>) -> Result<bool, ConfigError> {
     match raw.map(str::to_ascii_lowercase).as_deref() {
         None | Some("0") | Some("false") => Ok(false),
         Some("1") | Some("true") => Ok(true),
-        Some(_) => Err(ConfigError(
-            "NEHA_GATEWAY_POOL_ONLY must be 1, true, 0, or false".to_owned(),
-        )),
+        Some(_) => Err(ConfigError(format!("{name} must be 1, true, 0, or false"))),
     }
 }
 

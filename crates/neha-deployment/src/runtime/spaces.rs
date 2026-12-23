@@ -403,8 +403,66 @@ impl DeploymentRuntime {
         name: &str,
         address: Option<&str>,
     ) -> Result<HostSpace, HostingError> {
+        self.create_space_with_host(owner, name, address, None)
+            .await
+    }
+
+    /// Creates one Space with an optional Operator-configured custom hostname.
+    pub async fn create_space_with_host(
+        self: &Arc<Self>,
+        owner: &HostAccount,
+        name: &str,
+        address: Option<&str>,
+        custom_host: Option<&str>,
+    ) -> Result<HostSpace, HostingError> {
         self.cp.reject_single_origin_mutation()?;
-        self.create_space_inner(owner, name, address, false).await
+        self.create_space_inner(owner, name, address, custom_host, false)
+            .await
+    }
+
+    /// Sets or clears one Space's custom domain (Operator only) and evicts any
+    /// cached Space runtime so subsequent requests open with the new origin.
+    pub async fn set_space_custom_host(
+        self: &Arc<Self>,
+        operator: &HostAccount,
+        id: Id,
+        custom_host: Option<&str>,
+    ) -> Result<HostSpace, HostingError> {
+        self.cp
+            .require_fresh_operator(operator, "only an Operator can change a Space domain")
+            .await?;
+        self.cp.reject_single_origin_mutation()?;
+        let normalized = match custom_host.map(str::trim).filter(|value| !value.is_empty()) {
+            Some(raw) => {
+                if !self.cp.policy.allow_custom_space_domains {
+                    return Err(HostingError::Forbidden(
+                        "custom Space domains are disabled on this deployment; set NEHA_ALLOW_CUSTOM_SPACE_DOMAINS=1 to enable them",
+                    ));
+                }
+                Some(self.cp.validate_custom_space_host(raw)?)
+            }
+            None => None,
+        };
+        let _space = self.cp.space_change_lock(id).await?;
+        let updated = self
+            .cp
+            .store
+            .set_space_custom_host(id, normalized.as_deref())
+            .await?;
+        self.stop_space_runtime(id).await;
+        if let Err(error) = self
+            .deliver_control(super::control::ControlRequest::SpaceDomainChanged { space_id: id })
+            .await
+        {
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.space.domain_evict_failed",
+                space = %id,
+                error = %error,
+                "could not evict remote Space runtime after domain update"
+            );
+        }
+        Ok(updated)
     }
 
     pub(crate) async fn create_space_inner(
@@ -412,6 +470,7 @@ impl DeploymentRuntime {
         owner: &HostAccount,
         name: &str,
         address: Option<&str>,
+        custom_host: Option<&str>,
         single_default: bool,
     ) -> Result<HostSpace, HostingError> {
         // On multi-Space deployments, reconcile only active Spaces this
@@ -444,6 +503,21 @@ impl DeploymentRuntime {
                 })
             }
         };
+        let custom_host = match custom_host.map(str::trim).filter(|value| !value.is_empty()) {
+            Some(raw) => {
+                if single_default {
+                    return Err(HostingError::Message(
+                        "custom Space domains are only available in multi-Space deployments"
+                            .to_owned(),
+                    ));
+                }
+                self.cp
+                    .require_fresh_operator(owner, "only an Operator can set a custom Space domain")
+                    .await?;
+                Some(self.cp.validate_custom_space_host(raw)?)
+            }
+            None => None,
+        };
         let id = Id::new();
         // A SingleOrigin deployment's one default Space always belongs to the
         // default pool, so an upgraded single-cluster deployment is unchanged.
@@ -464,9 +538,10 @@ impl DeploymentRuntime {
             self.ensure_compute_pool_allocation_is_safe().await?;
             self.cp
                 .store
-                .reserve_space_in_least_loaded_pool(
+                .reserve_space_in_least_loaded_pool_with_host(
                     id,
                     &address,
+                    custom_host.as_deref(),
                     name,
                     owner.id,
                     owner.space_quota,
@@ -775,7 +850,8 @@ impl DeploymentRuntime {
 
         let now = Timestamp::now().as_microseconds();
         let retention = i64::try_from(SPACE_RETENTION.as_micros()).unwrap_or(i64::MAX);
-        self.cp
+        let retained = self
+            .cp
             .store
             .space(id)
             .await?
@@ -786,6 +862,13 @@ impl DeploymentRuntime {
                         .is_some_and(|at| at > now.saturating_sub(retention))
             })
             .ok_or(HostingError::NotFound("no such Space"))?;
+        if retained.custom_host.is_some() && !self.cp.policy.allow_custom_space_domains {
+            return Err(HostingError::Message(
+                "this deleted Space has a custom domain while custom Space domains are disabled; \
+                 clear its custom domain first or restart with NEHA_ALLOW_CUSTOM_SPACE_DOMAINS=1"
+                    .to_owned(),
+            ));
+        }
         if !self.cp.space_backend.directory_available(id).await? {
             return Err(HostingError::NotFound(
                 "the deleted Space directory is unavailable",
@@ -1318,7 +1401,7 @@ impl DeploymentRuntime {
             return Ok(space);
         }
         let name = self.default_space_name(owner, requested_name);
-        self.create_space_inner(owner, &name, Some(default_address), true)
+        self.create_space_inner(owner, &name, Some(default_address), None, true)
             .await
     }
 

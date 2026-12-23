@@ -161,6 +161,14 @@ const console = {
   "console.admin.spaces.disable_hint":
     "Disable {name}? It stops serving its Users until it resumes.",
   "console.admin.spaces.disabled": "{name} was disabled.",
+  "console.admin.spaces.domain": "Domain",
+  "console.admin.spaces.domain_aria": "Change domain for Space {name}",
+  "console.admin.spaces.domain_cleared": "Cleared the custom domain for {name}.",
+  "console.admin.spaces.domain_hint":
+    "Leave blank to use {fallback}. The previous address stops serving immediately, and Members must reinstall installed apps and re-enable notifications.",
+  "console.admin.spaces.domain_placeholder": "space.example.com",
+  "console.admin.spaces.domain_save": "Save domain",
+  "console.admin.spaces.domain_saved": "Updated {name} to {host}.",
   "console.admin.spaces.empty": "No Spaces yet.",
   "console.admin.spaces.hint":
     "Disabling a Space stops it. It stays unavailable until an Operator resumes it.",
@@ -228,6 +236,7 @@ const console = {
   "console.admin.system.auth": "Sign-in methods",
   "console.admin.system.auth.passkeys": "Passkeys",
   "console.admin.system.auth.password": "Password",
+  "console.admin.system.customDomains": "Custom Space domains",
   "console.admin.system.database": "Database",
   "console.admin.system.disabled": "Disabled",
   "console.admin.system.egress": "Outbound network",
@@ -323,6 +332,10 @@ const console = {
   "console.create.address_reserved": "This address is reserved. Choose another one.",
   "console.create.address_start": "Start with a letter or a number.",
   "console.create.address_taken": "This address is already taken. Choose another one.",
+  "console.create.custom_domain": "Custom domain (optional)",
+  "console.create.custom_domain_hint":
+    "Point this domain's HTTPS proxy at this deployment before opening. Leave blank to use the default subdomain.",
+  "console.create.custom_domain_placeholder": "space.example.com",
   "console.create.enter_failed":
     "Your Space was created, but it could not open. Open it from Your Spaces to try again.",
   "console.create.hint": "Each Space keeps its own record, files, Bots, and settings.",

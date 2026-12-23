@@ -641,6 +641,8 @@ impl DeploymentPlan {
             .map_err(ConfigError::Invalid)?;
         let max_spaces = max_spaces_from_lookup(&mut lookup)?;
         let private_endpoints_override = private_endpoints_override_from_lookup(&mut lookup)?;
+        let allow_custom_space_domains =
+            env_bool(&mut lookup, "NEHA_ALLOW_CUSTOM_SPACE_DOMAINS")?.unwrap_or(false);
         let outbound_proxy = outbound_proxy_from_lookup(&mut lookup)?;
         let outbound_allowlist = outbound_allowlist_from_lookup(&mut lookup)?;
         let policy = DeploymentPolicy::resolve(
@@ -653,7 +655,8 @@ impl DeploymentPlan {
         )?
         .with_outbound_allowlist(outbound_allowlist)
         .with_private_endpoints(private_endpoints_override)
-        .with_outbound_proxy(outbound_proxy);
+        .with_outbound_proxy(outbound_proxy)
+        .with_custom_space_domains(allow_custom_space_domains);
         // A deployment-level public Pages origin must stay outside the root
         // domain and, in multi-Space mode, the whole Space wildcard. Per-Space
         // `config.toml` origins are checked again when that Space starts.

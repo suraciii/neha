@@ -448,19 +448,49 @@ impl ControlPlane {
     /// Space's own canonical origin keeps naming the loopback listener.
     #[must_use]
     pub fn shared_space_origin(&self, address: &str) -> String {
+        self.shared_space_origin_for(address, None)
+    }
+
+    /// Returns the shared origin for one Space row, honouring any Operator-set
+    /// custom domain over the built-in subdomain.
+    #[must_use]
+    pub fn shared_space_origin_of(&self, space: &HostSpace) -> String {
+        self.shared_space_origin_for(&space.address, space.custom_host.as_deref())
+    }
+
+    /// Returns the shared origin for a Space address and optional custom host.
+    #[must_use]
+    pub fn shared_space_origin_for(&self, address: &str, custom_host: Option<&str>) -> String {
         if self.single_origin() {
             return self.sharing_origin();
         }
-        self.space_origin(address)
+        self.space_origin_for(address, custom_host)
     }
 
     /// Returns the Space's origin from its address.
     #[must_use]
     pub fn space_origin(&self, address: &str) -> String {
+        self.space_origin_for(address, None)
+    }
+
+    /// Returns the Space's origin from its full directory row, preferring its
+    /// configured custom domain over `{address}.{domain}`.
+    #[must_use]
+    pub fn space_origin_of(&self, space: &HostSpace) -> String {
+        self.space_origin_for(&space.address, space.custom_host.as_deref())
+    }
+
+    /// Returns the Space's canonical origin from its address and optional
+    /// custom hostname.
+    #[must_use]
+    pub fn space_origin_for(&self, address: &str, custom_host: Option<&str>) -> String {
         if matches!(self.policy.address_mode, AddressMode::SingleOrigin { .. }) {
             return self.config.origin.clone();
         }
-        let host = format!("{address}.{}", self.config.domain);
+        let host = match custom_host {
+            Some(custom) => custom.to_owned(),
+            None => format!("{address}.{}", self.config.domain),
+        };
         let Ok(mut url) = reqwest::Url::parse(&self.config.origin) else {
             return format!("https://{host}");
         };
@@ -469,6 +499,43 @@ impl ControlPlane {
         }
         url.set_path("");
         url.to_string().trim_end_matches('/').to_owned()
+    }
+
+    /// Returns the canonical hostname (without scheme or port) a Space serves on.
+    #[must_use]
+    pub fn space_host_of(&self, space: &HostSpace) -> String {
+        if self.single_origin() {
+            return self.config.domain.clone();
+        }
+        space
+            .custom_host
+            .clone()
+            .unwrap_or_else(|| format!("{}.{}", space.address, self.config.domain))
+    }
+
+    /// Validates an Operator-configured custom domain against the deployment
+    /// policy, root domain, and optional public-pages origin.
+    pub fn validate_custom_space_host(&self, raw: &str) -> Result<String, HostingError> {
+        if self.single_origin() {
+            return Err(HostingError::Message(
+                "custom Space domains are only available in multi-Space deployments".to_owned(),
+            ));
+        }
+        if !self.policy.allow_custom_space_domains {
+            return Err(HostingError::Forbidden(
+                "custom Space domains are disabled on this deployment; set NEHA_ALLOW_CUSTOM_SPACE_DOMAINS=1 to enable them",
+            ));
+        }
+        let public_pages_host = std::env::var("NEHA_PUBLIC_PAGES_ORIGIN")
+            .ok()
+            .and_then(|value| reqwest::Url::parse(value.trim()).ok())
+            .and_then(|url| url.host_str().map(str::to_owned));
+        neha::routing::normalize_custom_space_host(
+            raw,
+            &self.config.domain,
+            public_pages_host.as_deref(),
+        )
+        .map_err(|message| HostingError::Message(message.to_owned()))
     }
 
     /// Returns whether the deployment has no account yet.

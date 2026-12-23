@@ -230,6 +230,7 @@ export default function ConsoleApp() {
     resetAccountAuthenticator,
     toggleSpace,
     restoreSpace,
+    setSpaceDomain,
     releaseSpaceAddress,
     sendTestEmail,
   } = createAdminActions({
@@ -406,6 +407,9 @@ export default function ConsoleApp() {
     spaceAddress,
     setSpaceAddress,
     spaceAddressError,
+    spaceCustomHost,
+    setSpaceCustomHost,
+    spaceCustomHostError,
     resetCreate,
     deletingSpace,
     setDeletingSpace,
@@ -1132,6 +1136,15 @@ export default function ConsoleApp() {
     get spaceAddressError() {
       return spaceAddressError();
     },
+    get canSetCustomDomain() {
+      return isOperator() && config()?.allow_custom_space_domains === true && !singleOrigin();
+    },
+    get spaceCustomHost() {
+      return spaceCustomHost();
+    },
+    get spaceCustomHostError() {
+      return spaceCustomHostError();
+    },
     get emailVerification() {
       return config()?.email_delivery === true;
     },
@@ -1154,6 +1167,7 @@ export default function ConsoleApp() {
   const spacesHomeActions = {
     setSpaceName,
     setSpaceAddress,
+    setSpaceCustomHost,
     setEmailCode,
     setEmailVerificationError,
     ownsSpace,
@@ -1576,6 +1590,8 @@ export default function ConsoleApp() {
                         resetAccountAuthenticator={resetAccountAuthenticator}
                         toggleSpace={toggleSpace}
                         restoreSpace={restoreSpace}
+                        allowCustomSpaceDomains={known()?.allow_custom_space_domains === true}
+                        setSpaceDomain={setSpaceDomain}
                         releaseSpaceAddress={releaseSpaceAddress}
                         onTestMail={sendTestEmail}
                         invitationControls={invitationControls}

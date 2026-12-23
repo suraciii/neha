@@ -1500,6 +1500,7 @@ async fn cluster_cold_invitation_entry_retries_with_the_requested_space_name() {
             local_compute_pools: vec!["default".to_owned()],
             compute_pool_gateways: std::collections::HashMap::new(),
             pool_only: false,
+            allow_custom_space_domains: false,
         },
         gateway_listener,
         gateway_directory.clone(),
@@ -1714,6 +1715,7 @@ async fn cluster_cold_invitation_entry_waits_out_a_slow_owner_open() {
             local_compute_pools: vec!["default".to_owned()],
             compute_pool_gateways: std::collections::HashMap::new(),
             pool_only: false,
+            allow_custom_space_domains: false,
         },
         gateway_listener,
         gateway_directory.clone(),
@@ -1831,6 +1833,7 @@ async fn cluster_member_provision_pending_survives_a_lease_release_race() {
             local_compute_pools: vec!["default".to_owned()],
             compute_pool_gateways: std::collections::HashMap::new(),
             pool_only: false,
+            allow_custom_space_domains: false,
         },
         gateway_listener,
         gateway_directory.clone(),
@@ -2283,6 +2286,7 @@ async fn gateway_serves_real_single_origin_roles_before_and_after_setup() {
         local_compute_pools: vec!["default".to_owned()],
         compute_pool_gateways: std::collections::HashMap::new(),
         pool_only: false,
+        allow_custom_space_domains: false,
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let gateway = neha_gateway::serve_with_directory(gateway_config, listener, directory.clone())

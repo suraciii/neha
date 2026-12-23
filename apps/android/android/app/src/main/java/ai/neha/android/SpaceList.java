@@ -82,8 +82,12 @@ final class SpaceList {
                         // keeps the hosted meaning, as before this field.
                         list.directNames.put(origin, fields.directName);
                     } else {
-                        SpaceBootstrap info =
-                            SpaceBootstrap.of(origin, fields.addressMode, fields.rootOrigin);
+                        SpaceBootstrap info = SpaceBootstrap.of(
+                            origin,
+                            fields.addressMode,
+                            fields.rootOrigin,
+                            fields.customDomain
+                        );
                         if (info != null) {
                             list.metadata.put(origin, info);
                             if (fields.catalog) list.catalog.add(origin);
@@ -173,7 +177,8 @@ final class SpaceList {
                 SpaceBootstrap migrated = SpaceBootstrap.of(
                     to,
                     previousMetadata.addressMode(),
-                    previousMetadata.rootOrigin()
+                    previousMetadata.rootOrigin(),
+                    previousMetadata.isCustomDomain()
                 );
                 if (migrated != null) metadata.put(to, migrated);
             }
@@ -193,7 +198,8 @@ final class SpaceList {
             SpaceBootstrap migrated = SpaceBootstrap.of(
                 to,
                 previousMetadata.addressMode(),
-                previousMetadata.rootOrigin()
+                previousMetadata.rootOrigin(),
+                previousMetadata.isCustomDomain()
             );
             if (migrated != null) metadata.put(to, migrated);
         }
@@ -276,6 +282,32 @@ final class SpaceList {
         return info == null ? null : info.rootOrigin();
     }
 
+    /** Whether the saved Space is bound to a verified custom domain. */
+    boolean isCustomDomainOrigin(String address) {
+        SpaceBootstrap info = bootstrapOf(address);
+        return info != null && info.isCustomDomain();
+    }
+
+    /** Verified custom-domain Space origins saved under {@code rootOrigin}. */
+    java.util.Set<String> customDomainOriginsForRoot(String rootOrigin) {
+        java.util.Set<String> result = new java.util.LinkedHashSet<>();
+        String root = SpaceBootstrap.normalizeRootOrigin(rootOrigin);
+        if (root == null) return result;
+        for (String origin : origins) {
+            SpaceBootstrap info = metadata.get(origin);
+            if (
+                info != null
+                    && info.isSubdomain()
+                    && info.isCustomDomain()
+                    && root.equals(SpaceBootstrap.normalizeRootOrigin(info.rootOrigin()))
+                    && SpaceBootstrap.isCustomSpaceOrigin(origin, root)
+            ) {
+                result.add(origin);
+            }
+        }
+        return result;
+    }
+
     boolean setBootstrap(String address, SpaceBootstrap bootstrap) {
         String origin = normalize(address);
         if (!origins.contains(origin)) return false;
@@ -287,7 +319,8 @@ final class SpaceList {
         SpaceBootstrap validated = SpaceBootstrap.of(
             origin,
             bootstrap.addressMode(),
-            bootstrap.rootOrigin()
+            bootstrap.rootOrigin(),
+            bootstrap.isCustomDomain()
         );
         if (validated == null) return false;
         metadata.put(origin, validated);
@@ -328,7 +361,12 @@ final class SpaceList {
             String root = null;
             if (info.isSubdomain()) {
                 String declared = SpaceBootstrap.normalizeRootOrigin(info.rootOrigin());
-                if (declared != null && SpaceBootstrap.isDirectSubdomainOf(origin, declared)) {
+                if (
+                    declared != null
+                        && (SpaceBootstrap.isDirectSubdomainOf(origin, declared)
+                            || (info.isCustomDomain()
+                                && SpaceBootstrap.isCustomSpaceOrigin(origin, declared)))
+                ) {
                     root = declared;
                 }
             } else if (info.isSingleOrigin()) {
@@ -359,8 +397,12 @@ final class SpaceList {
     boolean addCatalogSpace(String origin, SpaceBootstrap bootstrap) {
         String normalized = normalize(origin);
         if (bootstrap == null) return false;
-        SpaceBootstrap validated =
-            SpaceBootstrap.of(normalized, bootstrap.addressMode(), bootstrap.rootOrigin());
+        SpaceBootstrap validated = SpaceBootstrap.of(
+            normalized,
+            bootstrap.addressMode(),
+            bootstrap.rootOrigin(),
+            bootstrap.isCustomDomain()
+        );
         if (validated == null) return false;
         if (origins.contains(normalized)) return false;
         if (indexOfHost(normalized) >= 0) return false;
@@ -379,13 +421,18 @@ final class SpaceList {
     boolean refreshCatalogMetadata(String address, SpaceBootstrap bootstrap) {
         String origin = normalize(address);
         if (!origins.contains(origin) || bootstrap == null || directNames.containsKey(origin)) return false;
-        SpaceBootstrap validated =
-            SpaceBootstrap.of(origin, bootstrap.addressMode(), bootstrap.rootOrigin());
+        SpaceBootstrap validated = SpaceBootstrap.of(
+            origin,
+            bootstrap.addressMode(),
+            bootstrap.rootOrigin(),
+            bootstrap.isCustomDomain()
+        );
         if (validated == null) return false;
         SpaceBootstrap previous = metadata.get(origin);
         boolean same =
             previous != null
                 && previous.addressMode().equals(validated.addressMode())
+                && previous.isCustomDomain() == validated.isCustomDomain()
                 && ((previous.rootOrigin() == null && validated.rootOrigin() == null)
                     || (previous.rootOrigin() != null
                         && previous.rootOrigin().equals(validated.rootOrigin())));
@@ -478,6 +525,9 @@ final class SpaceList {
                         quote(json, name);
                     }
                 }
+                if (info != null && !isDirect && info.isCustomDomain()) {
+                    json.append(",\"custom_domain\":true");
+                }
                 if (isCatalog) json.append(",\"catalog\":true");
                 json.append('}');
             }
@@ -551,6 +601,7 @@ final class SpaceList {
     private static final class MetadataEntry {
         final String addressMode;
         final String rootOrigin;
+        final boolean customDomain;
         final boolean catalog;
         final boolean dismissed;
         final boolean direct;
@@ -559,6 +610,7 @@ final class SpaceList {
         MetadataEntry(
             String addressMode,
             String rootOrigin,
+            boolean customDomain,
             boolean catalog,
             boolean dismissed,
             boolean direct,
@@ -566,6 +618,7 @@ final class SpaceList {
         ) {
             this.addressMode = addressMode;
             this.rootOrigin = rootOrigin;
+            this.customDomain = customDomain;
             this.catalog = catalog;
             this.dismissed = dismissed;
             this.direct = direct;
@@ -708,6 +761,7 @@ final class SpaceList {
             expect('{');
             String addressMode = null;
             String rootOrigin = null;
+            boolean customDomain = false;
             boolean catalog = false;
             boolean dismissed = false;
             boolean direct = false;
@@ -721,6 +775,8 @@ final class SpaceList {
                         addressMode = nullableString();
                     } else if ("root_origin".equals(key)) {
                         rootOrigin = nullableString();
+                    } else if ("custom_domain".equals(key)) {
+                        customDomain = booleanValue();
                     } else if ("catalog".equals(key)) {
                         catalog = booleanValue();
                     } else if ("dismissed".equals(key)) {
@@ -735,7 +791,15 @@ final class SpaceList {
                 } while (consume(','));
                 expect('}');
             }
-            return new MetadataEntry(addressMode, rootOrigin, catalog, dismissed, direct, directName);
+            return new MetadataEntry(
+                addressMode,
+                rootOrigin,
+                customDomain,
+                catalog,
+                dismissed,
+                direct,
+                directName
+            );
         }
 
         private boolean booleanValue() {
