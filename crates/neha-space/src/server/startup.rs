@@ -714,7 +714,7 @@ impl SpaceServer {
                     Arc::new(super::auth::UnavailableSessionAuthority);
                 #[cfg(not(any(test, feature = "test-support")))]
                 let directory: Arc<dyn super::SpaceDirectory> =
-                    Arc::new(super::directory::UnavailableSpaceDirectory);
+                    Arc::new(crate::seam::UnavailableSpaceDirectory);
                 (
                     authority, directory, None, policy, None, None, None, None, None, None, None,
                     None, None,
