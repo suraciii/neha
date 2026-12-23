@@ -725,7 +725,70 @@ fn every_projection_row_matches_its_serialized_fields_and_primary_key() {
     }
     assert_eq!(
         sampled_tables.into_iter().collect::<Vec<_>>(),
-        ProjectionTable::ALL.to_vec(),
-        "every projection table needs a sample row"
+        ProjectionTable::ALL
+            .iter()
+            .copied()
+            .filter(|table| !matches!(
+                table,
+                ProjectionTable::BotUsageTotals | ProjectionTable::BotUsageCostTotals
+            ))
+            .collect::<Vec<_>>(),
+        "every row-backed projection table needs a sample row"
+    );
+}
+
+/// The two schema 69 usage summary tables are maintained by dedicated
+/// increment and recompute statements rather than whole-row upserts, so they
+/// have no sample row. Their catalog metadata still has to match the stored
+/// columns: the reset loop names them, and the read paths decode every
+/// integer column.
+#[test]
+fn usage_summary_tables_carry_their_stored_catalog() {
+    assert_eq!(ProjectionTable::ALL.len(), 50);
+    assert_eq!(ProjectionTable::BotUsageTotals.name(), "bot_usage_totals");
+    assert_eq!(
+        ProjectionTable::BotUsageCostTotals.name(),
+        "bot_usage_cost_totals"
+    );
+    assert_eq!(ProjectionTable::BotUsageTotals.primary_key(), &["bot_id"]);
+    assert_eq!(
+        ProjectionTable::BotUsageCostTotals.primary_key(),
+        &["acting_user_id", "bot_id"]
+    );
+    for column in [
+        "since_started_at",
+        "uncached_input_hi",
+        "uncached_input_lo",
+        "cache_read_hi",
+        "cache_read_lo",
+        "cache_write_hi",
+        "cache_write_lo",
+        "output_hi",
+        "output_lo",
+        "reasoning_hi",
+        "reasoning_lo",
+        "web_search_requests_hi",
+        "web_search_requests_lo",
+    ] {
+        assert!(
+            ProjectionTable::BotUsageTotals.is_integer_column(column),
+            "bot_usage_totals.{column} is an INTEGER column"
+        );
+    }
+    assert!(!ProjectionTable::BotUsageTotals.is_integer_column("bot_id"));
+    for column in [
+        "total_cost_hi",
+        "total_cost_lo",
+        "cache_savings_hi",
+        "cache_savings_lo",
+    ] {
+        assert!(
+            ProjectionTable::BotUsageCostTotals.is_integer_column(column),
+            "bot_usage_cost_totals.{column} is an INTEGER column"
+        );
+    }
+    assert!(
+        !ProjectionTable::BotUsageCostTotals.is_integer_column("acting_user_id")
+            && !ProjectionTable::BotUsageCostTotals.is_integer_column("bot_id")
     );
 }

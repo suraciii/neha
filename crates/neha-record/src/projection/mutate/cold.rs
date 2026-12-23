@@ -10,6 +10,7 @@ use neha::record::{
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
+use neha::usage::Usage;
 
 use crate::entities::dto::{AccessDto, ApprovalCardDto, StepDto};
 use crate::projection::{
@@ -630,6 +631,7 @@ fn emit_run_upsert(
     let base_run = base
         .run(&run.id)
         .or_else(|| cold_base.terminal_runs.get(&run.id));
+    emit_bot_usage_delta(base_run, run, output);
     let final_actions = run
         .actions
         .iter()
@@ -682,6 +684,53 @@ fn emit_run_upsert(
         output.insert(ProjectionMutation::RunClearScreenshotGenerations { run_id: run.id });
     }
     Ok(())
+}
+
+/// Emits the Bot usage total delta of one Run upsert.
+///
+/// A Run that first becomes started contributes its whole usage, even when
+/// that usage is zero: the Bot's totals row must exist to carry
+/// `since_started_at`. A Run whose start moves earlier contributes a zero
+/// delta that still moves `since_started_at` back. A start that moves later,
+/// or a cleared start, is not subtracted because the stored total is a
+/// monotonic sum of recorded starts; a Run tombstone or cascade recomputes the
+/// affected Bots from the surviving Runs instead.
+fn emit_bot_usage_delta(base_run: Option<&RunView>, run: &RunView, output: &mut MutationSet) {
+    let Some(started_at) = run.started_at else {
+        return;
+    };
+    let new_usage = run.usage.unwrap_or_default();
+    let old_started = base_run.and_then(|base| base.started_at);
+    let delta = match old_started {
+        None => new_usage,
+        Some(old_started) => {
+            let old_usage = base_run.map(|base| base.usage.unwrap_or_default());
+            let delta = saturating_usage_delta(new_usage, old_usage.unwrap_or_default());
+            if delta == Usage::default() && started_at >= old_started {
+                return;
+            }
+            delta
+        }
+    };
+    output.insert(ProjectionMutation::BotUsageTotalDelta {
+        run: run.id,
+        bot: run.bot,
+        started_at,
+        delta,
+    });
+}
+
+fn saturating_usage_delta(new: Usage, old: Usage) -> Usage {
+    Usage {
+        uncached_input: new.uncached_input.saturating_sub(old.uncached_input),
+        cache_read: new.cache_read.saturating_sub(old.cache_read),
+        cache_write: new.cache_write.saturating_sub(old.cache_write),
+        output: new.output.saturating_sub(old.output),
+        reasoning: new.reasoning.saturating_sub(old.reasoning),
+        web_search_requests: new
+            .web_search_requests
+            .saturating_sub(old.web_search_requests),
+    }
 }
 
 fn approval_row(approval: &ApprovalView) -> Result<ApprovalRow, ProjectionMaterializeError> {

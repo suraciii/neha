@@ -3528,3 +3528,434 @@ async fn the_first_commit_after_open_repairs_legacy_folder_maps() {
     assert_eq!(flat, vec!["scout".to_owned()]);
     pool.close().await;
 }
+
+#[tokio::test]
+async fn bot_usage_totals_follow_incremental_appends_cascades_and_a_rebuild() {
+    let (directory, record, projected) = sqlite_store().await;
+    let owner = Id::new();
+    let member = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let member_chat = Id::new();
+    let at = |seconds: i64| Timestamp::from_microseconds(seconds * 1_000_000).unwrap();
+    let usage = |uncached_input: u64| neha::usage::Usage {
+        uncached_input,
+        ..neha::usage::Usage::default()
+    };
+    let append = |command: &str, drafts: Vec<EventDraft>, at: Option<Timestamp>| {
+        let mut request = AppendRequest::new(Id::new(), command, drafts);
+        if let Some(at) = at {
+            request = request.with_at(at);
+        }
+        request
+    };
+    let run_drafts = |run: Id, chat: Id, acting: Id, usage: neha::usage::Usage| {
+        vec![
+            EventDraft::new(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": Id::new(),
+                    "settles_command": false,
+                }),
+            )
+            .acting(acting),
+            EventDraft::new(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": Id::new(),
+                }),
+            )
+            .acting(acting),
+            EventDraft::new(
+                EventKind::RunStep,
+                Author::Bot(bot),
+                json!({"run": run, "step": 1, "usage": usage, "tool_calls": 0}),
+            )
+            .acting(acting),
+            EventDraft::new(
+                EventKind::RunFinished,
+                Author::Bot(bot),
+                json!({
+                    "run": run,
+                    "status": "succeeded",
+                    "reply": null,
+                    "usage": usage,
+                    "error": null,
+                }),
+            )
+            .acting(acting),
+        ]
+    };
+
+    projected
+        .append(append(
+            "usage-totals:seed",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                joined(member, "Grace"),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotAccessChanged,
+                    Author::User(owner),
+                    json!({"bot": bot, "access": {"kind": "everyone"}}),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(member),
+                    json!({"chat": member_chat, "owner": member, "bot": bot}),
+                ),
+            ],
+            None,
+        ))
+        .await
+        .unwrap();
+    let reader = projected.reader();
+    let now = at(1_000);
+
+    // A zero-token started Run still establishes the Bot's totals row and
+    // `since_started_at`.
+    let zero = Id::new();
+    projected
+        .append(append(
+            "usage-totals:zero",
+            run_drafts(zero, chat, owner, usage(0)),
+            Some(at(20)),
+        ))
+        .await
+        .unwrap();
+    let total = reader.bot_usage(bot, now).await.unwrap();
+    assert_eq!(total.total.uncached_input, 0);
+    assert_eq!(total.since, Some(at(20)));
+
+    // Two started Runs add to the total; the later start does not move `since`.
+    projected
+        .append(append(
+            "usage-totals:first",
+            run_drafts(Id::new(), chat, owner, usage(5)),
+            Some(at(10)),
+        ))
+        .await
+        .unwrap();
+    projected
+        .append(append(
+            "usage-totals:member-run",
+            run_drafts(Id::new(), member_chat, member, usage(7)),
+            Some(at(5)),
+        ))
+        .await
+        .unwrap();
+    let total = reader.bot_usage(bot, now).await.unwrap();
+    assert_eq!(total.total.uncached_input, 12);
+    assert_eq!(total.last_30_days.uncached_input, 12);
+    assert_eq!(total.last_7_days.uncached_input, 12);
+    assert_eq!(
+        total.since,
+        Some(at(5)),
+        "an earlier start moves since back"
+    );
+
+    // A seq0 rebuild produces the same totals from the surviving started Runs.
+    drop(projected);
+    record.rebuild_projections().await.unwrap();
+    let rebuilt = ProjectedStore::open(record.clone()).await.unwrap();
+    let reader = rebuilt.reader();
+    let repaired = reader.bot_usage(bot, now).await.unwrap();
+    assert_eq!(repaired, total);
+
+    // UserRemoved deletes the member's private-chat Run and recomputes the
+    // affected Bot: the total drops and `since` advances to the next start.
+    rebuilt
+        .append(append(
+            "usage-totals:member-removed",
+            vec![EventDraft::new(
+                EventKind::UserRemoved,
+                Author::User(member),
+                json!({"user": member, "owner": owner}),
+            )],
+            Some(at(30)),
+        ))
+        .await
+        .unwrap();
+    let after_removal = reader.bot_usage(bot, now).await.unwrap();
+    assert_eq!(after_removal.total.uncached_input, 5);
+    assert_eq!(after_removal.last_30_days.uncached_input, 5);
+    assert_eq!(after_removal.since, Some(at(10)));
+
+    // BotDeleted removes the Bot's totals row with its Runs.
+    rebuilt
+        .append(append(
+            "usage-totals:bot-deleted",
+            vec![EventDraft::new(
+                EventKind::BotDeleted,
+                Author::User(owner),
+                json!({"bot": bot, "deleted_by": owner, "groups": []}),
+            )],
+            Some(at(40)),
+        ))
+        .await
+        .unwrap();
+    let gone = reader.bot_usage(bot, now).await.unwrap();
+    assert_eq!(gone.total.uncached_input, 0);
+    assert_eq!(gone.since, None, "the deleted Bot has no totals row");
+
+    let url = format!("sqlite://{}", sqlite_db_path(directory.path()).display());
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .unwrap();
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bot_usage_totals WHERE bot_id = ?")
+        .bind(bot.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+    pool.close().await;
+}
+
+/// PostgreSQL serves the schema 69 usage summaries only once
+/// `min_reader_version` reaches 69; until `migrate-schema --contract` flips
+/// it, the legacy all-time scans stay authoritative in the same read
+/// transaction.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_usage_reads_gate_on_min_reader_version_and_keep_legacy_fallback() {
+    let Some(url) = crate::postgres::test_database_url() else {
+        return;
+    };
+    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let admin = crate::postgres::test_admin_pool(&url, &schema)
+        .await
+        .unwrap();
+    let space = Id::new();
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let owner = Id::new();
+    let member = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let at = |seconds: i64| Timestamp::from_microseconds(seconds * 1_000_000).unwrap();
+    let usage = neha::usage::Usage {
+        uncached_input: 5,
+        ..neha::usage::Usage::default()
+    };
+
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "usage-gate:seed".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                joined(member, "Grace"),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    let run = Id::new();
+    projected
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "usage-gate:run".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": Id::new(),
+                            "settles_command": false,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": Id::new(),
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStep,
+                        Author::Bot(bot),
+                        json!({"run": run, "step": 1, "usage": usage, "tool_calls": 0}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "status": "succeeded",
+                            "reply": null,
+                            "usage": usage,
+                            "error": null,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+            )
+            .with_at(at(20)),
+        )
+        .await
+        .unwrap();
+    record
+        .record_usage(&crate::store::rows::UsageRecordRow {
+            id: Id::new(),
+            idempotency_key: "usage-gate:cost".to_owned(),
+            created_at: at(900).as_microseconds(),
+            month_key: "2026-12".to_owned(),
+            day_key: "2026-12-10".to_owned(),
+            acting_user_id: owner,
+            bot_id: Some(bot),
+            bot_name: Some("Scout".to_owned()),
+            run_id: Some(run),
+            call_kind: neha::usage::UsageCallKind::Chat,
+            provider_scope: neha::usage::ProviderScope::Space,
+            provider_id: Id::new(),
+            provider_name: "Provider".to_owned(),
+            model_name: "model".to_owned(),
+            usage: neha::usage::Usage::default(),
+            cost_micro_usd: 400,
+            cache_savings_micro_usd: 40,
+            pricing_status: neha::usage::PricingStatus::Priced,
+            deployment_synced: false,
+        })
+        .await
+        .unwrap();
+
+    let now = at(1_000);
+    let reader = projected.reader();
+    let fast = reader.bot_usage(bot, now).await.unwrap();
+    assert_eq!(fast.total.uncached_input, 5, "the schema 69 totals row");
+    assert_eq!(fast.last_30_days.uncached_input, 5);
+    assert_eq!(fast.since, Some(at(20)));
+    let costs = record
+        .bot_usage_costs(owner, Some(bot), now.as_microseconds())
+        .await
+        .unwrap();
+    assert_eq!(costs[&bot].total_cost_micro_usd, 400);
+    assert_eq!(costs[&bot].last_30_days_cost_micro_usd, 400);
+    assert_eq!(costs[&bot].cache_savings_micro_usd, 40);
+
+    // Empty both summary tables and roll the schema's reader gate back to 68:
+    // the legacy scans of `runs` and `usage_records` return the same values.
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM bot_usage_totals")
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM bot_usage_cost_totals")
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    sqlx::query("UPDATE neha_schema SET min_reader_version = 68")
+        .execute(&admin)
+        .await
+        .unwrap();
+    let legacy = reader.bot_usage(bot, now).await.unwrap();
+    assert_eq!(legacy.total.uncached_input, 5, "the legacy runs scan");
+    assert_eq!(legacy.last_30_days.uncached_input, 5);
+    assert_eq!(legacy.last_7_days.uncached_input, 5);
+    assert_eq!(legacy.since, Some(at(20)));
+    let costs = record
+        .bot_usage_costs(owner, Some(bot), now.as_microseconds())
+        .await
+        .unwrap();
+    assert_eq!(
+        costs[&bot].total_cost_micro_usd, 400,
+        "the legacy usage_records scan"
+    );
+    assert_eq!(costs[&bot].last_30_days_cost_micro_usd, 400);
+    assert_eq!(costs[&bot].cache_savings_micro_usd, 40);
+
+    pool.close().await;
+    admin.close().await;
+    crate::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
+}

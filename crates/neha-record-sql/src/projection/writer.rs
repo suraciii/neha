@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use neha::id::Id;
 use neha::seq::Seq;
+use neha::time::Timestamp;
+use neha::usage::Usage;
 use sqlx::Row as _;
 use sqlx::SqliteConnection;
 use sqlx::sqlite::{Sqlite, SqliteArguments};
@@ -16,10 +18,22 @@ use super::{
 use crate::db::{DbExec, DbVal, Dialect, Sql, batch_chunks};
 use crate::store::auxiliary;
 use crate::store::sql_error::SqlError as StoreError;
+use crate::store::{BOT_USAGE_TOTAL_SPLIT_COLUMNS, push_split_increment_columns, split_usage_u64};
 
 const MAX_BATCH_ROWS: usize = 500;
 const SQLITE_MAX_BINDS: usize = 999;
 const POSTGRES_MAX_BINDS: usize = 65_535;
+
+/// The six `bot_usage_totals` counters, in the order of the `Usage` fields the
+/// delta upsert binds. Each stores its `<name>_hi`/`<name>_lo` pair.
+const BOT_USAGE_TOTAL_COUNTERS: [&str; 6] = [
+    "uncached_input",
+    "cache_read",
+    "cache_write",
+    "output",
+    "reasoning",
+    "web_search_requests",
+];
 
 fn ensure_scoped(exec: &DbExec<'_>) -> Result<(), StoreError> {
     #[cfg(feature = "postgres")]
@@ -206,6 +220,330 @@ pub async fn reset_projections(exec: &mut DbExec<'_>) -> Result<(), StoreError> 
         let mut q = exec.sql();
         q.push("DELETE FROM ").push(table.name()).where_space_only();
         exec.execute(q).await?;
+    }
+    Ok(())
+}
+
+/// Applies one Bot usage delta to `bot_usage_totals` atomically.
+///
+/// The increment is a single dialect-identical upsert. Each stored counter is
+/// an `(hi, lo)` pair at radix `1_000_000_000`; the `hi` addition carries the
+/// `lo` overflow, the combined intermediate stays far below `i64::MAX`, and
+/// `hi` saturates at `SAT_HI` (exactly `u64::MAX` decoded) so a total pushed
+/// past the exact range keeps reading as the documented saturation value.
+/// `since_started_at` keeps the earliest start: a Run whose recorded start
+/// moved earlier moves the marker back while a late replay of the same Run
+/// leaves it alone.
+async fn write_bot_usage_delta(
+    exec: &mut DbExec<'_>,
+    bot: Id,
+    started_at: Timestamp,
+    delta: Usage,
+) -> Result<(), StoreError> {
+    ensure_scoped(exec)?;
+    let deltas = [
+        delta.uncached_input,
+        delta.cache_read,
+        delta.cache_write,
+        delta.output,
+        delta.reasoning,
+        delta.web_search_requests,
+    ];
+    let mut q = exec.sql();
+    q.push("INSERT INTO bot_usage_totals (")
+        .push_space_col()
+        .push("bot_id, since_started_at");
+    for column in BOT_USAGE_TOTAL_COUNTERS {
+        q.push(", ")
+            .push(column)
+            .push("_hi, ")
+            .push(column)
+            .push("_lo");
+    }
+    q.push(") VALUES (")
+        .bind_space_col()
+        .bind(bot)
+        .push(", ")
+        .bind(started_at.as_microseconds());
+    for value in deltas {
+        let (hi, lo) = split_usage_u64(value);
+        q.push(", ").bind(hi).push(", ").bind(lo);
+    }
+    q.push(")").on_conflict(&["bot_id"]).push(" DO UPDATE SET ");
+    let prefix: &'static str = if exec.dialect().is_postgres() {
+        "bot_usage_totals."
+    } else {
+        ""
+    };
+    for (index, column) in BOT_USAGE_TOTAL_COUNTERS.iter().enumerate() {
+        if index > 0 {
+            q.push(", ");
+        }
+        push_split_increment_columns(&mut q, prefix, column);
+    }
+    q.push(
+        ", since_started_at = CASE WHEN bot_usage_totals.since_started_at <= \
+         EXCLUDED.since_started_at THEN bot_usage_totals.since_started_at \
+         ELSE EXCLUDED.since_started_at END",
+    );
+    exec.execute(q).await?;
+    Ok(())
+}
+
+/// The overflow-safe split `SUM` expressions each `bot_usage_totals` `(hi, lo)`
+/// pair is rebuilt from.
+///
+/// Neither dialect may add the raw column values: two `i64::MAX` rows overflow
+/// `BIGINT`/SQLite integer arithmetic. Each row is split at the radix first,
+/// the halves are summed, and the `lo` carry is folded back into `hi` with the
+/// `SAT_HI` clamp in [`push_rebuild_split_sum_columns`]. PostgreSQL sums to
+/// `numeric` so the sums themselves never overflow, and SQLite's per-row
+/// halves each stay below `i64::MAX`.
+const BOT_USAGE_TOTAL_REBUILD_SUMS: [(&str, &str, &str, &str); 6] = [
+    (
+        "uncached_input_hi",
+        "uncached_input_lo",
+        "SUM(usage_uncached_input / 1000000000)",
+        "SUM(usage_uncached_input % 1000000000)",
+    ),
+    (
+        "cache_read_hi",
+        "cache_read_lo",
+        "SUM(usage_cache_read / 1000000000)",
+        "SUM(usage_cache_read % 1000000000)",
+    ),
+    (
+        "cache_write_hi",
+        "cache_write_lo",
+        "SUM(usage_cache_write / 1000000000)",
+        "SUM(usage_cache_write % 1000000000)",
+    ),
+    (
+        "output_hi",
+        "output_lo",
+        "SUM(usage_output / 1000000000)",
+        "SUM(usage_output % 1000000000)",
+    ),
+    (
+        "reasoning_hi",
+        "reasoning_lo",
+        "SUM(usage_reasoning / 1000000000)",
+        "SUM(usage_reasoning % 1000000000)",
+    ),
+    (
+        "web_search_requests_hi",
+        "web_search_requests_lo",
+        "SUM(usage_web_search_requests / 1000000000)",
+        "SUM(usage_web_search_requests % 1000000000)",
+    ),
+];
+
+/// The overflow-safe split `SUM` expressions each `bot_usage_cost_totals`
+/// `(hi, lo)` pair is rebuilt from. A recorded negative cost counts as zero,
+/// matching the read aggregation.
+const BOT_USAGE_COST_TOTAL_REBUILD_SUMS: [(&str, &str, &str, &str); 2] = [
+    (
+        "total_cost_hi",
+        "total_cost_lo",
+        "SUM((CASE WHEN cost_micro_usd > 0 THEN cost_micro_usd ELSE 0 END) / 1000000000)",
+        "SUM((CASE WHEN cost_micro_usd > 0 THEN cost_micro_usd ELSE 0 END) % 1000000000)",
+    ),
+    (
+        "cache_savings_hi",
+        "cache_savings_lo",
+        "SUM((CASE WHEN cache_savings_micro_usd > 0 THEN cache_savings_micro_usd ELSE 0 END) / 1000000000)",
+        "SUM((CASE WHEN cache_savings_micro_usd > 0 THEN cache_savings_micro_usd ELSE 0 END) % 1000000000)",
+    ),
+];
+
+/// Appends `<hi>, <lo>` aggregate projections for one `(hi_sum, lo_sum)` pair.
+///
+/// `lo_sum` carries into `hi` once; a combined `hi` above `SAT_HI` clamps the
+/// pair to `(SAT_HI, 0)`, which decodes to `u64::MAX`. PostgreSQL sums to
+/// `numeric` (never overflowed by the sum) and assigns the clamped result to
+/// the `BIGINT` column; SQLite sums to `INTEGER` and clamps the same way.
+fn push_rebuild_split_sum_columns(
+    q: &mut Sql<'_>,
+    columns: &[(&'static str, &'static str, &'static str, &'static str)],
+) {
+    // PostgreSQL `SUM` widens to `numeric`, so the carry must be truncated
+    // explicitly; SQLite integer division already truncates.
+    let postgres = q.dialect().is_postgres();
+    let push_carry = |q: &mut Sql<'_>, lo_sum: &'static str| {
+        if postgres {
+            q.push("trunc((").push(lo_sum).push(") / 1000000000)");
+        } else {
+            q.push("(").push(lo_sum).push(") / 1000000000");
+        }
+    };
+    for &(hi_alias, lo_alias, hi_sum, lo_sum) in columns {
+        q.push(", CAST(CASE WHEN ").push(hi_sum).push(" + ");
+        push_carry(q, lo_sum);
+        q.push(" > 18446744074 THEN 18446744074 ELSE ")
+            .push(hi_sum)
+            .push(" + ");
+        push_carry(q, lo_sum);
+        q.push(" END AS BIGINT) AS ")
+            .push(hi_alias)
+            .push(", CAST(CASE WHEN ")
+            .push(hi_sum)
+            .push(" + ");
+        push_carry(q, lo_sum);
+        q.push(" > 18446744074 THEN 0 ELSE (")
+            .push(lo_sum)
+            .push(") % 1000000000 END AS BIGINT) AS ")
+            .push(lo_alias);
+    }
+}
+
+/// Deletes every `bot_usage_totals` row of this Space and rebuilds them from
+/// the surviving started `runs`.
+pub(crate) async fn rebuild_bot_usage_totals(exec: &mut DbExec<'_>) -> Result<(), StoreError> {
+    ensure_scoped(exec)?;
+    let mut clear = exec.sql();
+    clear
+        .push("DELETE FROM bot_usage_totals")
+        .where_space_only();
+    exec.execute(clear).await?;
+    let mut q = exec.sql();
+    q.push("INSERT INTO bot_usage_totals (")
+        .push_space_col()
+        .push("bot_id, since_started_at");
+    for (hi_alias, lo_alias) in BOT_USAGE_TOTAL_SPLIT_COLUMNS {
+        q.push(", ").push(hi_alias).push(", ").push(lo_alias);
+    }
+    q.push(") SELECT ")
+        .bind_space_col()
+        .push("bot_id, MIN(started_at)");
+    push_rebuild_split_sum_columns(&mut q, &BOT_USAGE_TOTAL_REBUILD_SUMS);
+    q.push(" FROM runs WHERE ")
+        .where_space()
+        .push("started_at IS NOT NULL GROUP BY bot_id");
+    exec.execute(q).await?;
+    Ok(())
+}
+
+/// Deletes every `bot_usage_cost_totals` row of this Space and rebuilds them
+/// from the immutable `usage_records` ledger.
+pub(crate) async fn rebuild_bot_usage_cost_totals(exec: &mut DbExec<'_>) -> Result<(), StoreError> {
+    ensure_scoped(exec)?;
+    let mut clear = exec.sql();
+    clear
+        .push("DELETE FROM bot_usage_cost_totals")
+        .where_space_only();
+    exec.execute(clear).await?;
+    let mut q = exec.sql();
+    q.push("INSERT INTO bot_usage_cost_totals (")
+        .push_space_col()
+        .push("acting_user_id, bot_id");
+    for &(hi_alias, lo_alias, _, _) in &BOT_USAGE_COST_TOTAL_REBUILD_SUMS {
+        q.push(", ").push(hi_alias).push(", ").push(lo_alias);
+    }
+    q.push(") SELECT ")
+        .bind_space_col()
+        .push("acting_user_id, bot_id");
+    push_rebuild_split_sum_columns(&mut q, &BOT_USAGE_COST_TOTAL_REBUILD_SUMS);
+    q.push(" FROM usage_records WHERE ")
+        .where_space()
+        .push("bot_id IS NOT NULL GROUP BY acting_user_id, bot_id");
+    exec.execute(q).await?;
+    Ok(())
+}
+
+/// Recomputes the `bot_usage_totals` rows of just `bots` from their surviving
+/// started `runs`, removing a Bot's row when no started Run remains.
+///
+/// A deleted Run or a cascade-harvested chat takes only the totals of the Bots
+/// whose Runs it removed; every other Bot's row is left untouched.
+async fn recompute_bot_usage_totals(
+    exec: &mut DbExec<'_>,
+    bots: &BTreeSet<Id>,
+) -> Result<(), StoreError> {
+    if bots.is_empty() {
+        return Ok(());
+    }
+    let bots: Vec<Id> = bots.iter().copied().collect();
+    for chunk in batch_chunks(exec.dialect(), &bots) {
+        let ids: Vec<String> = chunk.iter().map(Id::to_string).collect();
+        let mut clear = exec.sql();
+        clear
+            .push("DELETE FROM bot_usage_totals WHERE ")
+            .where_space()
+            .push("bot_id ")
+            .in_strings(&ids);
+        exec.execute(clear).await?;
+        let mut q = exec.sql();
+        q.push("INSERT INTO bot_usage_totals (")
+            .push_space_col()
+            .push("bot_id, since_started_at");
+        for (hi_alias, lo_alias) in BOT_USAGE_TOTAL_SPLIT_COLUMNS {
+            q.push(", ").push(hi_alias).push(", ").push(lo_alias);
+        }
+        q.push(") SELECT ")
+            .bind_space_col()
+            .push("bot_id, MIN(started_at)");
+        push_rebuild_split_sum_columns(&mut q, &BOT_USAGE_TOTAL_REBUILD_SUMS);
+        q.push(" FROM runs WHERE ")
+            .where_space()
+            .push("started_at IS NOT NULL AND bot_id ")
+            .in_strings(&ids)
+            .push(" GROUP BY bot_id");
+        exec.execute(q).await?;
+    }
+    Ok(())
+}
+
+/// Collects the Bots whose totals a scoped Run delete changes, before the Runs
+/// disappear.
+///
+/// A Bot scope also removes its chats' Runs, which belong to other Bots; the
+/// deleted Bot itself is recomputed by removing its row. A Chat scope leaves
+/// every Bot alive.
+async fn collect_run_scope_usage_bots(
+    exec: &mut DbExec<'_>,
+    scope: &RunScope,
+    bots: &mut BTreeSet<Id>,
+) -> Result<(), StoreError> {
+    // A Bot scope deletes the Bot itself, so its totals row must go too: the
+    // recompute below finds no surviving started Run and writes no row.
+    if let RunScope::Bot { bot, .. } = scope {
+        bots.insert(*bot);
+    }
+    for chunk in run_scope_chunks(exec.dialect(), scope) {
+        let mut q = exec.sql();
+        q.push("SELECT DISTINCT bot_id FROM runs WHERE ")
+            .where_space();
+        push_run_scope_predicate(&mut q, &chunk);
+        for row in exec.fetch_all(q).await? {
+            let bot = projection_id(&row.get_str("bot_id")?)?;
+            bots.insert(bot);
+        }
+    }
+    Ok(())
+}
+
+/// Collects the Bots whose totals a real per-Run tombstone changes, before the
+/// Run rows disappear.
+async fn collect_run_delete_usage_bots(
+    exec: &mut DbExec<'_>,
+    runs: &BTreeSet<Id>,
+    bots: &mut BTreeSet<Id>,
+) -> Result<(), StoreError> {
+    if runs.is_empty() {
+        return Ok(());
+    }
+    let runs: Vec<Id> = runs.iter().copied().collect();
+    for chunk in batch_chunks(exec.dialect(), &runs) {
+        let ids: Vec<String> = chunk.iter().map(Id::to_string).collect();
+        let mut q = exec.sql();
+        q.push("SELECT DISTINCT bot_id FROM runs WHERE ")
+            .where_space()
+            .push("run_id ")
+            .in_strings(&ids);
+        for row in exec.fetch_all(q).await? {
+            let bot = projection_id(&row.get_str("bot_id")?)?;
+            bots.insert(bot);
+        }
     }
     Ok(())
 }
@@ -502,11 +840,21 @@ pub async fn write_projections(
     // A scoped Run delete refreshes each Thread it emptied once. The rows it
     // names must be read before the delete below removes them.
     let mut thread_refreshes = BTreeSet::new();
+    let mut usage_totals_bots = BTreeSet::new();
+    let mut tombstoned_runs = BTreeSet::new();
     for mutation in mutations {
-        if let ProjectionMutation::RunScopeDelete { scope } = mutation {
-            collect_run_scope_threads(exec, scope, &mut thread_refreshes).await?;
+        match mutation {
+            ProjectionMutation::RunScopeDelete { scope } => {
+                collect_run_scope_threads(exec, scope, &mut thread_refreshes).await?;
+                collect_run_scope_usage_bots(exec, scope, &mut usage_totals_bots).await?;
+            }
+            ProjectionMutation::RunDelete { run_id, .. } => {
+                tombstoned_runs.insert(*run_id);
+            }
+            _ => {}
         }
     }
+    collect_run_delete_usage_bots(exec, &tombstoned_runs, &mut usage_totals_bots).await?;
     // One pass buckets every mutation by phase and table. Deletes run child-
     // first in catalog order; upserts follow in catalog order, each keeping
     // the batch's mutation order inside its table.
@@ -624,6 +972,19 @@ pub async fn write_projections(
             } => {
                 write_bot_template_link(exec, row, *preserve_published_at).await?;
             }
+            ProjectionMutation::BotUsageTotalDelta {
+                bot,
+                started_at,
+                delta,
+                ..
+            } => {
+                // A Bot whose Runs this batch deleted is recomputed from the
+                // surviving rows below, which already carries every delta of
+                // this batch.
+                if !usage_totals_bots.contains(bot) {
+                    write_bot_usage_delta(exec, *bot, *started_at, *delta).await?;
+                }
+            }
             ProjectionMutation::BotTemplateLinkRevoke {
                 bot,
                 revoked_at,
@@ -646,6 +1007,10 @@ pub async fn write_projections(
             _ => {}
         }
     }
+    // Every Run row and Run delta of this batch is now written, so the Bots a
+    // cascade or tombstone touched can be recomputed exactly once from the
+    // surviving started Runs.
+    recompute_bot_usage_totals(exec, &usage_totals_bots).await?;
     for (chat_id, thread_id) in thread_refreshes {
         refresh_thread_status(exec, chat_id, thread_id).await?;
     }

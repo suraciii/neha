@@ -40,9 +40,14 @@ pub(super) use ddl::{
     BASELINE_V36_TABLE_NAMES, FRESH_BASELINE_SQL, SPACE_SCHEMA, V37_SCHEMA, V38_SCHEMA, V40_SCHEMA,
     V42_SCHEMA, V44_SCHEMA, V45_SCHEMA, V50_SCHEMA, V51_SCHEMA, V52_SCHEMA, V56_SCHEMA, V58_SCHEMA,
     V59_SCHEMA, V60_SCHEMA, V61_SCHEMA, V63_SCHEMA, V64_SCHEMA, V65_SCHEMA, V66_SCHEMA, V67_SCHEMA,
-    V68_SCHEMA,
+    V68_SCHEMA, V69_SCHEMA,
 };
-pub use ddl::{OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_SPACE_TABLES, SPACE_TABLES};
+pub use ddl::{
+    BOT_USAGE_COST_TOTALS_BACKFILL_DELETE, BOT_USAGE_COST_TOTALS_BACKFILL_INSERT,
+    BOT_USAGE_COST_TOTALS_BACKFILL_LOCKS, BOT_USAGE_TOTALS_BACKFILL_DELETE,
+    BOT_USAGE_TOTALS_BACKFILL_INSERT, BOT_USAGE_TOTALS_BACKFILL_LOCKS,
+    OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_SPACE_TABLES, SPACE_TABLES,
+};
 
 #[cfg(test)]
 pub(super) use indexes::{
@@ -72,7 +77,7 @@ pub use upgrades::{
     converge_space_tables_in_tx, ensure_cluster_schema, expand_space_in_tx,
     finalize_fresh_space_in_tx, initialize, install_fresh_space_tables_in_tx, schema_is_empty,
     upgrade_space_tables_in_tx, v63_schema_present, v64_schema_present, v65_schema_present,
-    v66_schema_present, v67_schema_present, v68_schema_present,
+    v66_schema_present, v67_schema_present, v68_schema_present, v69_schema_present,
     verify_existing_space_objects_in_tx, verify_space_baseline_objects_in_tx,
 };
 
@@ -86,7 +91,7 @@ pub(super) use upgrades::initialize_connection;
 #[allow(unused_imports)]
 pub(super) use upgrades::{
     ensure_v62_schema, ensure_v63_schema, ensure_v64_schema, ensure_v65_schema, ensure_v66_schema,
-    ensure_v68_schema, initialize_convergence,
+    ensure_v68_schema, ensure_v69_schema, initialize_convergence,
 };
 
 // The schema tests build `SchemaError::Database` through `super::SchemaError`.

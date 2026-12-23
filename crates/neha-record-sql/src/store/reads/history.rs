@@ -892,100 +892,257 @@ pub(super) async fn read_conversation_window(
         .map_err(StoreError::from)
 }
 
-/// Aggregates Run token usage totals per Bot directly in SQL across all time,
-/// the trailing 30 days, and the trailing 7 days using dialect-safe saturating
-/// integer sums.
+/// The six Run usage counters and their SQL aliases, for the all-time totals.
+const BOT_USAGE_TOTAL_SUMS: [(&str, &str, &str, &str); 6] = [
+    ("usage_uncached_input", "t_ui", "t_ui_hi", "t_ui_lo"),
+    ("usage_cache_read", "t_cr", "t_cr_hi", "t_cr_lo"),
+    ("usage_cache_write", "t_cw", "t_cw_hi", "t_cw_lo"),
+    ("usage_output", "t_out", "t_out_hi", "t_out_lo"),
+    ("usage_reasoning", "t_rsn", "t_rsn_hi", "t_rsn_lo"),
+    ("usage_web_search_requests", "t_web", "t_web_hi", "t_web_lo"),
+];
+
+/// The six Run usage counters restricted to the trailing 30 days.
+const BOT_USAGE_MONTH_SUMS: [(&str, &str, &str, &str); 6] = [
+    (
+        "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_30 THEN usage_uncached_input ELSE 0 END",
+        "m_ui",
+        "m_ui_hi",
+        "m_ui_lo",
+    ),
+    (
+        "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_30 THEN usage_cache_read ELSE 0 END",
+        "m_cr",
+        "m_cr_hi",
+        "m_cr_lo",
+    ),
+    (
+        "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_30 THEN usage_cache_write ELSE 0 END",
+        "m_cw",
+        "m_cw_hi",
+        "m_cw_lo",
+    ),
+    (
+        "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_30 THEN usage_output ELSE 0 END",
+        "m_out",
+        "m_out_hi",
+        "m_out_lo",
+    ),
+    (
+        "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_30 THEN usage_reasoning ELSE 0 END",
+        "m_rsn",
+        "m_rsn_hi",
+        "m_rsn_lo",
+    ),
+    (
+        "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_30 THEN usage_web_search_requests ELSE 0 END",
+        "m_web",
+        "m_web_hi",
+        "m_web_lo",
+    ),
+];
+
+/// The six Run usage counters restricted to the trailing 7 days.
+const BOT_USAGE_WEEK_SUMS: [(&str, &str, &str, &str); 6] = [
+    (
+        "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_7 THEN usage_uncached_input ELSE 0 END",
+        "w_ui",
+        "w_ui_hi",
+        "w_ui_lo",
+    ),
+    (
+        "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_7 THEN usage_cache_read ELSE 0 END",
+        "w_cr",
+        "w_cr_hi",
+        "w_cr_lo",
+    ),
+    (
+        "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_7 THEN usage_cache_write ELSE 0 END",
+        "w_cw",
+        "w_cw_hi",
+        "w_cw_lo",
+    ),
+    (
+        "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_7 THEN usage_output ELSE 0 END",
+        "w_out",
+        "w_out_hi",
+        "w_out_lo",
+    ),
+    (
+        "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_7 THEN usage_reasoning ELSE 0 END",
+        "w_rsn",
+        "w_rsn_hi",
+        "w_rsn_lo",
+    ),
+    (
+        "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_7 THEN usage_web_search_requests ELSE 0 END",
+        "w_web",
+        "w_web_hi",
+        "w_web_lo",
+    ),
+];
+
+/// The negative-usage probe shared by the legacy scan and the bounded window.
+const NEGATIVE_RUN_USAGE: &str = "usage_uncached_input < 0 OR usage_cache_read < 0 \
+    OR usage_cache_write < 0 OR usage_output < 0 OR usage_reasoning < 0 \
+    OR usage_web_search_requests < 0";
+
+fn decode_usage_sums(
+    row: &crate::db::DbRow,
+    dialect: Dialect,
+    specs: &[(&str, &str, &str, &str); 6],
+) -> Result<Usage, StoreError> {
+    Ok(Usage {
+        uncached_input: read_saturating_sum(row, dialect, specs[0].1, specs[0].2, specs[0].3)?,
+        cache_read: read_saturating_sum(row, dialect, specs[1].1, specs[1].2, specs[1].3)?,
+        cache_write: read_saturating_sum(row, dialect, specs[2].1, specs[2].2, specs[2].3)?,
+        output: read_saturating_sum(row, dialect, specs[3].1, specs[3].2, specs[3].3)?,
+        reasoning: read_saturating_sum(row, dialect, specs[4].1, specs[4].2, specs[4].3)?,
+        web_search_requests: read_saturating_sum(row, dialect, specs[5].1, specs[5].2, specs[5].3)?,
+    })
+}
+
+/// Aggregates Run token usage totals per Bot across all time, the trailing 30
+/// days, and the trailing 7 days.
+///
+/// SQLite always reads the schema 69 summary tables. PostgreSQL reads them
+/// only once `min_reader_version` reaches 69, so a Schema-69 Pod serving an
+/// Expand-only database keeps the legacy all-time scan; the gate is read in
+/// the same transaction as the aggregation.
 pub(super) async fn read_bot_usages(
     exec: &mut DbExec<'_>,
     bot: Option<Id>,
     now: Timestamp,
 ) -> Result<HashMap<Id, BotUsage>, StoreError> {
-    const DAY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
-    const TOTAL_SUMS: [(&str, &str, &str, &str); 6] = [
-        ("usage_uncached_input", "t_ui", "t_ui_hi", "t_ui_lo"),
-        ("usage_cache_read", "t_cr", "t_cr_hi", "t_cr_lo"),
-        ("usage_cache_write", "t_cw", "t_cw_hi", "t_cw_lo"),
-        ("usage_output", "t_out", "t_out_hi", "t_out_lo"),
-        ("usage_reasoning", "t_rsn", "t_rsn_hi", "t_rsn_lo"),
-        ("usage_web_search_requests", "t_web", "t_web_hi", "t_web_lo"),
-    ];
-    const MONTH_SUMS: [(&str, &str, &str, &str); 6] = [
-        (
-            "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_30 THEN usage_uncached_input ELSE 0 END",
-            "m_ui",
-            "m_ui_hi",
-            "m_ui_lo",
-        ),
-        (
-            "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_30 THEN usage_cache_read ELSE 0 END",
-            "m_cr",
-            "m_cr_hi",
-            "m_cr_lo",
-        ),
-        (
-            "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_30 THEN usage_cache_write ELSE 0 END",
-            "m_cw",
-            "m_cw_hi",
-            "m_cw_lo",
-        ),
-        (
-            "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_30 THEN usage_output ELSE 0 END",
-            "m_out",
-            "m_out_hi",
-            "m_out_lo",
-        ),
-        (
-            "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_30 THEN usage_reasoning ELSE 0 END",
-            "m_rsn",
-            "m_rsn_hi",
-            "m_rsn_lo",
-        ),
-        (
-            "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_30 THEN usage_web_search_requests ELSE 0 END",
-            "m_web",
-            "m_web_hi",
-            "m_web_lo",
-        ),
-    ];
-    const WEEK_SUMS: [(&str, &str, &str, &str); 6] = [
-        (
-            "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_7 THEN usage_uncached_input ELSE 0 END",
-            "w_ui",
-            "w_ui_hi",
-            "w_ui_lo",
-        ),
-        (
-            "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_7 THEN usage_cache_read ELSE 0 END",
-            "w_cr",
-            "w_cr_hi",
-            "w_cr_lo",
-        ),
-        (
-            "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_7 THEN usage_cache_write ELSE 0 END",
-            "w_cw",
-            "w_cw_hi",
-            "w_cw_lo",
-        ),
-        (
-            "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_7 THEN usage_output ELSE 0 END",
-            "w_out",
-            "w_out_hi",
-            "w_out_lo",
-        ),
-        (
-            "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_7 THEN usage_reasoning ELSE 0 END",
-            "w_rsn",
-            "w_rsn_hi",
-            "w_rsn_lo",
-        ),
-        (
-            "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_7 THEN usage_web_search_requests ELSE 0 END",
-            "w_web",
-            "w_web_hi",
-            "w_web_lo",
-        ),
-    ];
+    if crate::store::usage_totals_readable(exec).await? {
+        read_bot_usages_from_totals(exec, bot, now).await
+    } else {
+        read_bot_usages_legacy(exec, bot, now).await
+    }
+}
 
+/// The schema 69 fast path: all-time totals and `since` from
+/// `bot_usage_totals`, plus the bounded trailing-30-day `runs` window for the
+/// week/month windows.
+async fn read_bot_usages_from_totals(
+    exec: &mut DbExec<'_>,
+    bot: Option<Id>,
+    now: Timestamp,
+) -> Result<HashMap<Id, BotUsage>, StoreError> {
+    const DAY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
+    let now_micros = now.as_microseconds();
+    let thirty_days = now_micros.saturating_sub(30 * DAY_MICROS);
+    let seven_days = now_micros.saturating_sub(7 * DAY_MICROS);
+    let dialect = exec.dialect();
+
+    // All-time totals: one row per Bot (O(Bots)).
+    let mut totals_q = exec.sql();
+    totals_q
+        .push(
+            "SELECT bot_id, since_started_at, uncached_input_hi, uncached_input_lo, \
+             cache_read_hi, cache_read_lo, cache_write_hi, cache_write_lo, \
+             output_hi, output_lo, reasoning_hi, reasoning_lo, \
+             web_search_requests_hi, web_search_requests_lo \
+             FROM bot_usage_totals WHERE ",
+        )
+        .where_space()
+        .push("1 = 1");
+    if let Some(bot) = bot {
+        totals_q.push(" AND bot_id = ").bind(bot);
+    }
+    let mut usages = HashMap::new();
+    for row in exec.fetch_all(totals_q).await? {
+        let bot_id = row
+            .get_str("bot_id")?
+            .parse::<Id>()
+            .map_err(|_| corrupt("invalid bot_id in bot_usage_totals"))?;
+        let since = Timestamp::from_microseconds(row.get_i64("since_started_at")?)
+            .ok_or_else(|| corrupt("invalid since_started_at in bot_usage_totals"))?;
+        usages.insert(
+            bot_id,
+            BotUsage {
+                total: crate::store::read_split_usage_totals(&row)?,
+                since: Some(since),
+                ..BotUsage::default()
+            },
+        );
+    }
+
+    // Bounded window: only Runs started in the trailing 30 days can land in
+    // the month or week windows; the `runs_started_at` / `runs_bot_started`
+    // indexes serve it without an all-time scan.
+    let mut q = exec.sql();
+    q.push("WITH bounds(now_at, cut_30, cut_7) AS (SELECT CAST(")
+        .bind(now_micros)
+        .push(" AS BIGINT), CAST(")
+        .bind(thirty_days)
+        .push(" AS BIGINT), CAST(")
+        .bind(seven_days)
+        .push(
+            " AS BIGINT)) SELECT bot_id, MIN(started_at) AS min_started_30, \
+             CAST(COALESCE(MAX(CASE WHEN ",
+        )
+        .push(NEGATIVE_RUN_USAGE)
+        .push(" THEN 1 ELSE 0 END), 0) AS BIGINT) AS has_negative");
+    for &(expr, pg, hi, lo) in BOT_USAGE_MONTH_SUMS
+        .iter()
+        .chain(BOT_USAGE_WEEK_SUMS.iter())
+    {
+        push_saturating_sum(&mut q, dialect, expr, pg, hi, lo);
+    }
+    q.push(" FROM runs CROSS JOIN bounds WHERE ")
+        .where_space()
+        .push(
+            "started_at IS NOT NULL AND started_at <= bounds.now_at \
+             AND started_at >= bounds.cut_30",
+        );
+    if let Some(bot) = bot {
+        q.push(" AND bot_id = ").bind(bot);
+    }
+    q.push(" GROUP BY bot_id");
+    for row in exec.fetch_all(q).await? {
+        let bot_id = row
+            .get_str("bot_id")?
+            .parse::<Id>()
+            .map_err(|_| corrupt("invalid bot_id in runs"))?;
+        if row.get_i64("has_negative")? != 0 {
+            return Err(corrupt("negative usage count in runs"));
+        }
+        let month = decode_usage_sums(&row, dialect, &BOT_USAGE_MONTH_SUMS)?;
+        let week = decode_usage_sums(&row, dialect, &BOT_USAGE_WEEK_SUMS)?;
+        if let Some(usage) = usages.get_mut(&bot_id) {
+            usage.last_30_days = month;
+            usage.last_7_days = week;
+        } else {
+            // A Bot with window Runs but no summary row predates the schema 69
+            // backfill (or the summary is being repaired); the bounded window
+            // is the best exact evidence available.
+            let since = Timestamp::from_microseconds(row.get_i64("min_started_30")?)
+                .ok_or_else(|| corrupt("invalid min started_at in runs"))?;
+            usages.insert(
+                bot_id,
+                BotUsage {
+                    total: month,
+                    last_30_days: month,
+                    last_7_days: week,
+                    since: Some(since),
+                    ..BotUsage::default()
+                },
+            );
+        }
+    }
+    Ok(usages)
+}
+
+/// The pre-schema-69 aggregate: one all-time scan of started `runs`, with
+/// split-safe saturating sums over all time, the trailing 30 days, and the
+/// trailing 7 days.
+async fn read_bot_usages_legacy(
+    exec: &mut DbExec<'_>,
+    bot: Option<Id>,
+    now: Timestamp,
+) -> Result<HashMap<Id, BotUsage>, StoreError> {
+    const DAY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
     let now_micros = now.as_microseconds();
     let thirty_days = now_micros.saturating_sub(30 * DAY_MICROS);
     let seven_days = now_micros.saturating_sub(7 * DAY_MICROS);
@@ -999,14 +1156,16 @@ pub(super) async fn read_bot_usages(
         .bind(seven_days)
         .push(
             " AS BIGINT)) SELECT bot_id, MIN(started_at) AS min_started, MAX(started_at) AS max_started, \
-             CAST(COALESCE(MAX(CASE WHEN usage_uncached_input < 0 OR usage_cache_read < 0 OR usage_cache_write < 0 \
-             OR usage_output < 0 OR usage_reasoning < 0 OR usage_web_search_requests < 0 \
-             THEN 1 ELSE 0 END), 0) AS BIGINT) AS has_negative",
+             CAST(COALESCE(MAX(CASE WHEN ",
+        )
+        .push(NEGATIVE_RUN_USAGE)
+        .push(
+            " THEN 1 ELSE 0 END), 0) AS BIGINT) AS has_negative",
         );
-    for &(expr, pg, hi, lo) in TOTAL_SUMS
+    for &(expr, pg, hi, lo) in BOT_USAGE_TOTAL_SUMS
         .iter()
-        .chain(MONTH_SUMS.iter())
-        .chain(WEEK_SUMS.iter())
+        .chain(BOT_USAGE_MONTH_SUMS.iter())
+        .chain(BOT_USAGE_WEEK_SUMS.iter())
     {
         push_saturating_sum(&mut q, dialect, expr, pg, hi, lo);
     }
@@ -1017,21 +1176,6 @@ pub(super) async fn read_bot_usages(
         q.push(" AND bot_id = ").bind(bot);
     }
     q.push(" GROUP BY bot_id");
-
-    let decode_usage = |row: &crate::db::DbRow,
-                        specs: &[(&str, &str, &str, &str); 6]|
-     -> Result<Usage, StoreError> {
-        Ok(Usage {
-            uncached_input: read_saturating_sum(row, dialect, specs[0].1, specs[0].2, specs[0].3)?,
-            cache_read: read_saturating_sum(row, dialect, specs[1].1, specs[1].2, specs[1].3)?,
-            cache_write: read_saturating_sum(row, dialect, specs[2].1, specs[2].2, specs[2].3)?,
-            output: read_saturating_sum(row, dialect, specs[3].1, specs[3].2, specs[3].3)?,
-            reasoning: read_saturating_sum(row, dialect, specs[4].1, specs[4].2, specs[4].3)?,
-            web_search_requests: read_saturating_sum(
-                row, dialect, specs[5].1, specs[5].2, specs[5].3,
-            )?,
-        })
-    };
 
     let mut usages = HashMap::new();
     for row in exec.fetch_all(q).await? {
@@ -1049,9 +1193,9 @@ pub(super) async fn read_bot_usages(
         usages.insert(
             bot_id,
             BotUsage {
-                total: decode_usage(&row, &TOTAL_SUMS)?,
-                last_30_days: decode_usage(&row, &MONTH_SUMS)?,
-                last_7_days: decode_usage(&row, &WEEK_SUMS)?,
+                total: decode_usage_sums(&row, dialect, &BOT_USAGE_TOTAL_SUMS)?,
+                last_30_days: decode_usage_sums(&row, dialect, &BOT_USAGE_MONTH_SUMS)?,
+                last_7_days: decode_usage_sums(&row, dialect, &BOT_USAGE_WEEK_SUMS)?,
                 since: Some(min_started),
                 ..BotUsage::default()
             },

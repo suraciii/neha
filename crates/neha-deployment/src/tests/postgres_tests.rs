@@ -1005,3 +1005,225 @@ async fn postgres_claim_operator_serializes_concurrent_tokens_and_reserve_space_
         .await
         .unwrap();
 }
+
+/// Proves the schema 69 contract backfill is transactional, clamps at exact
+/// `u64::MAX`, preserves zero-token started Runs, and locks each source/totals
+/// pair in the live writer's order while held in the transaction.
+#[tokio::test]
+async fn postgres_usage_totals_backfill_is_transactional_and_lock_ordered() {
+    use neha_record_sql::postgres::schema::{
+        BOT_USAGE_COST_TOTALS_BACKFILL_LOCKS, BOT_USAGE_TOTALS_BACKFILL_LOCKS,
+    };
+    use sqlx::Connection as _;
+
+    // Structural guard: the lock text must name the source SHARE lock before
+    // the totals EXCLUSIVE lock for both table pairs.
+    let totals_locks = BOT_USAGE_TOTALS_BACKFILL_LOCKS;
+    assert!(
+        totals_locks.find("LOCK TABLE runs IN SHARE MODE").unwrap()
+            < totals_locks
+                .find("LOCK TABLE bot_usage_totals IN EXCLUSIVE MODE")
+                .unwrap(),
+        "{totals_locks}"
+    );
+    let cost_locks = BOT_USAGE_COST_TOTALS_BACKFILL_LOCKS;
+    assert!(
+        cost_locks
+            .find("LOCK TABLE usage_records IN SHARE MODE")
+            .unwrap()
+            < cost_locks
+                .find("LOCK TABLE bot_usage_cost_totals IN EXCLUSIVE MODE")
+                .unwrap(),
+        "{cost_locks}"
+    );
+
+    let Some(url) = neha_record_sql::postgres::test_database_url() else {
+        eprintln!("skipping PostgreSQL backfill test: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (runtime, schema) = test_pool(&url).await.unwrap();
+    let admin = test_admin_pool(&url, &schema).await.unwrap();
+    let space = Id::new();
+    sqlx::query(
+        "INSERT INTO host_spaces \
+         (id, address, name, owner_account_id, status, created_at) \
+         VALUES ($1, 'backfill-test', 'Backfill Test', 'owner', 'active', 0)",
+    )
+    .bind(space.to_string())
+    .execute(&admin)
+    .await
+    .unwrap();
+    for (run, bot, started_at, usage) in [
+        (
+            "run-carry-1",
+            "bot-carry",
+            Some(100_i64),
+            [600_000_000_i64, 0, 0, 0, 0, 0],
+        ),
+        (
+            "run-carry-2",
+            "bot-carry",
+            Some(50),
+            [600_000_000, 0, 0, 0, 0, 0],
+        ),
+        ("run-zero", "bot-zero", Some(10), [0, 0, 0, 0, 0, 0]),
+        ("run-unstarted", "bot-unstarted", None, [7, 7, 7, 7, 7, 7]),
+        ("run-sat-1", "bot-sat", Some(20), [i64::MAX, 0, 0, 0, 0, 0]),
+        ("run-sat-2", "bot-sat", Some(20), [i64::MAX, 0, 0, 0, 0, 0]),
+        ("run-sat-3", "bot-sat", Some(20), [i64::MAX, 0, 0, 0, 0, 0]),
+    ] {
+        sqlx::query(
+            "INSERT INTO runs (\
+             space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, \
+             quiet, status, started_at, seq, usage_seq, cwd_writable, \
+             usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, \
+             usage_reasoning, usage_web_search_requests, steps_json, plan_json) \
+             VALUES ($1, $2, 'chat-1', $3, 'user-1', 'command-1', 'message-1', 'chat', \
+             0, 'succeeded', $4, 1, 1, 0, $5, $6, $7, $8, $9, $10, '[]', '[]')",
+        )
+        .bind(*space.as_uuid())
+        .bind(run)
+        .bind(bot)
+        .bind(started_at)
+        .bind(usage[0])
+        .bind(usage[1])
+        .bind(usage[2])
+        .bind(usage[3])
+        .bind(usage[4])
+        .bind(usage[5])
+        .execute(&admin)
+        .await
+        .unwrap();
+    }
+    for (id, bot, cost, savings) in [
+        ("usage-carry-1", Some("bot-carry"), 600_000_000_i64, 5_i64),
+        ("usage-carry-2", Some("bot-carry"), 600_000_000, 7),
+        ("usage-neg", Some("bot-carry"), -5, -7),
+        ("usage-no-bot", None, 9, 9),
+    ] {
+        sqlx::query(
+            "INSERT INTO usage_records (\
+             space_id, id, idempotency_key, created_at, month_key, day_key, \
+             acting_user_id, bot_id, call_kind, provider_scope, provider_id, \
+             provider_name, model_name, uncached_input, cache_read, cache_write, output, \
+             reasoning, cost_micro_usd, cache_savings_micro_usd, pricing_status) \
+             VALUES ($1, $2, $2, 1, '2026-12', '2026-12-01', 'user-1', $3, 'chat', \
+             'deployment', 'provider', 'Provider', 'model', 0, 0, 0, 0, 0, $4, $5, 'priced')",
+        )
+        .bind(*space.as_uuid())
+        .bind(id)
+        .bind(bot)
+        .bind(cost)
+        .bind(savings)
+        .execute(&admin)
+        .await
+        .unwrap();
+    }
+
+    // A rolled-back backfill leaves no totals rows (cancellation safety).
+    let mut conn = admin.acquire().await.unwrap();
+    let mut tx = conn.begin().await.unwrap();
+    crate::postgres::migrate_schema::backfill_usage_totals(&mut tx)
+        .await
+        .unwrap();
+    let inside: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM bot_usage_totals WHERE space_id = $1::uuid")
+            .bind(*space.as_uuid())
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(
+        inside, 3,
+        "carry, zero, and saturated Bots; no unstarted totals"
+    );
+    let lock_modes: Vec<(String, String)> = sqlx::query_as(
+        "SELECT c.relname::text, l.mode \
+         FROM pg_catalog.pg_locks l \
+         JOIN pg_catalog.pg_class c ON c.oid = l.relation \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND l.pid = pg_catalog.pg_backend_pid() \
+           AND l.granted \
+           AND c.relname IN ('runs', 'bot_usage_totals', 'usage_records', 'bot_usage_cost_totals')",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    let has_lock = |table: &str, mode: &str| {
+        lock_modes
+            .iter()
+            .any(|(name, found)| name == table && found == mode)
+    };
+    assert!(has_lock("runs", "ShareLock"), "{lock_modes:?}");
+    assert!(
+        has_lock("bot_usage_totals", "ExclusiveLock"),
+        "{lock_modes:?}"
+    );
+    assert!(has_lock("usage_records", "ShareLock"), "{lock_modes:?}");
+    assert!(
+        has_lock("bot_usage_cost_totals", "ExclusiveLock"),
+        "{lock_modes:?}"
+    );
+    tx.rollback().await.unwrap();
+    let after_rollback: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM bot_usage_totals WHERE space_id = $1::uuid")
+            .bind(*space.as_uuid())
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(
+        after_rollback, 0,
+        "a cancelled/failed backfill must roll back its rewrite"
+    );
+
+    // The committed backfill carries the exact carry/saturation/clamp results.
+    let mut tx = conn.begin().await.unwrap();
+    crate::postgres::migrate_schema::backfill_usage_totals(&mut tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let carry: (i64, i64, i64) = sqlx::query_as(
+        "SELECT since_started_at, uncached_input_hi, uncached_input_lo \
+         FROM bot_usage_totals WHERE space_id = $1::uuid AND bot_id = 'bot-carry'",
+    )
+    .bind(*space.as_uuid())
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(carry, (50, 1, 200_000_000));
+    let zero: (i64, i64, i64) = sqlx::query_as(
+        "SELECT since_started_at, uncached_input_hi, uncached_input_lo \
+         FROM bot_usage_totals WHERE space_id = $1::uuid AND bot_id = 'bot-zero'",
+    )
+    .bind(*space.as_uuid())
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(zero, (10, 0, 0));
+    let saturated: (i64, i64) = sqlx::query_as(
+        "SELECT uncached_input_hi, uncached_input_lo FROM bot_usage_totals \
+         WHERE space_id = $1::uuid AND bot_id = 'bot-sat'",
+    )
+    .bind(*space.as_uuid())
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(saturated, (18_446_744_074, 0));
+    let costs: (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT total_cost_hi, total_cost_lo, cache_savings_hi, cache_savings_lo \
+         FROM bot_usage_cost_totals \
+         WHERE space_id = $1::uuid AND acting_user_id = 'user-1' AND bot_id = 'bot-carry'",
+    )
+    .bind(*space.as_uuid())
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(costs, (1, 200_000_000, 0, 12));
+
+    drop(conn);
+    admin.close().await;
+    runtime.close().await;
+    neha_record_sql::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
+}

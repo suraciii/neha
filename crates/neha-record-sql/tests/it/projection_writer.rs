@@ -24,7 +24,7 @@ use neha_record_sql::store::{AppendRequest, ProjectedStore, Store};
 
 use neha_record::projection::*;
 
-const PROJECTION_TABLES: [&str; 48] = [
+const PROJECTION_TABLES: [&str; 50] = [
     "messages",
     "threads",
     "files",
@@ -73,6 +73,8 @@ const PROJECTION_TABLES: [&str; 48] = [
     "active_run_entries",
     "page_public_links",
     "bot_template_links",
+    "bot_usage_totals",
+    "bot_usage_cost_totals",
 ];
 
 #[test]

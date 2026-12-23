@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 68;
+pub const SCHEMA_VERSION: i64 = 69;
 
 /// Space schema version that introduced `cluster_nodes.compute_pool` and pool isolation.
 ///
@@ -67,6 +67,16 @@ pub const WEB_SEARCH_SCHEMA_VERSION: i64 = 66;
 /// predates the column.
 pub const COMPUTER_UPDATE_POLICY_SCHEMA_VERSION: i64 = 68;
 
+/// Space schema version that added the `bot_usage_totals` and
+/// `bot_usage_cost_totals` projection tables and the `runs.started_at` index.
+///
+/// The two tables hold exact `u64` usage and cost counters split into a
+/// `(hi, lo)` pair with radix `1_000_000_000`, so an aggregate that saturates
+/// at [`u64::MAX`] never overflows `BIGINT`. They are projected from the
+/// record (`runs` and `usage_records`) and bounded 30-day reads, so a schema
+/// 68 reader keeps scanning the source tables during a mixed-version rollout.
+pub const BOT_USAGE_TOTALS_SCHEMA_VERSION: i64 = 69;
+
 const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(EVENT_RETENTION_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(DIGEST_WATERMARKS_SCHEMA_VERSION <= SCHEMA_VERSION);
@@ -74,6 +84,7 @@ const _: () = assert!(P2P_PEERS_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(BOT_TEMPLATE_LINKS_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(WEB_SEARCH_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(COMPUTER_UPDATE_POLICY_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(BOT_USAGE_TOTALS_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].

@@ -51,6 +51,14 @@ pub use handle::raw_store;
 pub use handle::{Store, StoreDbPath};
 pub use sql_error::{SqlError, sql_error};
 
+/// Radix used to store a non-negative 64-bit counter as an `(hi, lo)` pair.
+///
+/// Every usage summary column is `BIGINT NOT NULL`; two `i64::MAX` values can
+/// never be added in SQL, so a counter is kept as `hi = value / radix` and
+/// `lo = value % radix` with `0 <= lo < radix`. The schema module owns both
+/// split constants.
+pub(crate) const USAGE_SPLIT_RADIX: i64 = crate::schema::USAGE_TOTALS_RADIX;
+
 /// Radix used to split non-negative 64-bit integers in SQLite `SUM(...)`
 /// queries so sums exceeding `i64::MAX` never raise SQLite integer-overflow
 /// errors and avoid `TOTAL()`'s `f64` precision loss.
@@ -123,6 +131,134 @@ pub(crate) fn read_saturating_sum(
                 )));
             }
             Ok(trimmed.parse::<u64>().unwrap_or(u64::MAX))
+        }
+    }
+}
+
+/// Splits one non-negative counter into the `(hi, lo)` pair a schema 69 usage
+/// summary column stores.
+pub(crate) fn split_usage_u64(value: u64) -> (i64, i64) {
+    let radix = u64::try_from(USAGE_SPLIT_RADIX).unwrap_or(u64::MAX);
+    let hi = i64::try_from(value / radix).unwrap_or(i64::MAX);
+    let lo = i64::try_from(value % radix).unwrap_or(0);
+    (hi, lo)
+}
+
+/// Decodes one stored `(hi, lo)` usage summary counter.
+///
+/// A negative half, or a `lo` that does not fit the radix, is corruption: the
+/// writer only ever stores the split of a non-negative `u64`. The decoded
+/// value saturates at `u64::MAX` so a total pushed past the exact range by
+/// repeated increments still reads as the documented saturation value.
+pub(crate) fn read_split_usage_u64(
+    row: &crate::db::DbRow,
+    hi_alias: &str,
+    lo_alias: &str,
+) -> Result<u64, SqlError> {
+    let hi_i = row.get_i64(hi_alias)?;
+    let lo_i = row.get_i64(lo_alias)?;
+    let (Ok(hi), Ok(lo)) = (u64::try_from(hi_i), u64::try_from(lo_i)) else {
+        return Err(SqlError::Corrupt(format!(
+            "invalid split usage counter ({hi_alias}={hi_i}, {lo_alias}={lo_i})"
+        )));
+    };
+    if lo >= u64::try_from(USAGE_SPLIT_RADIX).unwrap_or(u64::MAX) {
+        return Err(SqlError::Corrupt(format!(
+            "invalid split usage counter ({hi_alias}={hi_i}, {lo_alias}={lo_i})"
+        )));
+    }
+    let total = u128::from(hi)
+        .saturating_mul(u128::try_from(USAGE_SPLIT_RADIX).unwrap_or(u128::MAX))
+        .saturating_add(u128::from(lo));
+    Ok(u64::try_from(total).unwrap_or(u64::MAX))
+}
+
+/// The `(hi, lo)` column names of the six usage counters `bot_usage_totals`
+/// stores.
+pub(crate) const BOT_USAGE_TOTAL_SPLIT_COLUMNS: [(&str, &str); 6] = [
+    ("uncached_input_hi", "uncached_input_lo"),
+    ("cache_read_hi", "cache_read_lo"),
+    ("cache_write_hi", "cache_write_lo"),
+    ("output_hi", "output_lo"),
+    ("reasoning_hi", "reasoning_lo"),
+    ("web_search_requests_hi", "web_search_requests_lo"),
+];
+
+/// Decodes the six usage counters of one `bot_usage_totals` row.
+pub(crate) fn read_split_usage_totals(
+    row: &crate::db::DbRow,
+) -> Result<neha::usage::Usage, SqlError> {
+    let mut decoded = [0_u64; 6];
+    for (decoded, (hi_alias, lo_alias)) in decoded.iter_mut().zip(BOT_USAGE_TOTAL_SPLIT_COLUMNS) {
+        *decoded = read_split_usage_u64(row, hi_alias, lo_alias)?;
+    }
+    Ok(neha::usage::Usage {
+        uncached_input: decoded[0],
+        cache_read: decoded[1],
+        cache_write: decoded[2],
+        output: decoded[3],
+        reasoning: decoded[4],
+        web_search_requests: decoded[5],
+    })
+}
+
+/// Appends the `col_hi`/`col_lo` atomic increment assignments of one split
+/// counter (`col_hi = ..., col_lo = ...`, with no leading separator).
+///
+/// The increment comes from `EXCLUDED`, the stored half pairs are prefixed with
+/// the target table name (`prefix`), and `hi` saturates at
+/// [`crate::schema::USAGE_TOTALS_SAT_HI`] while `lo` resets to zero on the clamp. The maximum
+/// intermediate (`~36.9e9`) fits either dialect's `BIGINT`.
+pub(crate) fn push_split_increment_columns(
+    q: &mut crate::db::Sql<'_>,
+    prefix: &'static str,
+    column: &'static str,
+) {
+    let push_sum = |q: &mut crate::db::Sql<'_>| {
+        q.push(prefix)
+            .push(column)
+            .push("_hi + EXCLUDED.")
+            .push(column)
+            .push("_hi + ((")
+            .push(prefix)
+            .push(column)
+            .push("_lo + EXCLUDED.")
+            .push(column)
+            .push("_lo) / 1000000000)");
+    };
+    q.push(column).push("_hi = CASE WHEN ");
+    push_sum(q);
+    q.push(" > 18446744074 THEN 18446744074 ELSE ");
+    push_sum(q);
+    q.push(" END, ").push(column).push("_lo = CASE WHEN ");
+    push_sum(q);
+    q.push(" > 18446744074 THEN 0 ELSE (")
+        .push(prefix)
+        .push(column)
+        .push("_lo + EXCLUDED.")
+        .push(column)
+        .push("_lo) % 1000000000 END");
+}
+
+/// Returns whether the schema 69 usage summary tables are readable in the
+/// caller's transaction.
+///
+/// SQLite migrates synchronously on open, so it always has them. PostgreSQL
+/// runs a rolling upgrade: a Schema-69 Pod may serve a database whose
+/// `min_reader_version` is still 68 until `migrate-schema --contract`
+/// backfills the tables and flips the version. The gate is read inside the
+/// same transaction as the aggregation so a long-lived Pod never serves a
+/// stale flag across the flip.
+pub(crate) async fn usage_totals_readable(
+    exec: &mut crate::db::DbExec<'_>,
+) -> Result<bool, SqlError> {
+    match exec.dialect() {
+        crate::db::Dialect::Sqlite => Ok(true),
+        #[cfg(feature = "postgres")]
+        crate::db::Dialect::Postgres => {
+            let mut q = exec.sql();
+            q.push("SELECT min_reader_version FROM neha_schema LIMIT 1");
+            Ok(exec.fetch_i64(q).await? >= neha::schema::BOT_USAGE_TOTALS_SCHEMA_VERSION)
         }
     }
 }
