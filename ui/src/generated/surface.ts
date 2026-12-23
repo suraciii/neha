@@ -4590,6 +4590,11 @@ base_url?: string,
  */
 has_api_key: boolean,
 /**
+ * Whether this scope stores its own sealed Search API key (not one reused
+ * from a DeepSeek Model Provider).
+ */
+has_dedicated_key: boolean,
+/**
  * The Deployment's per-call hosted search price, when one is set.
  */
 price_per_1k_micro_usd?: number, };

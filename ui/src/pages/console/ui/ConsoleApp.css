@@ -792,6 +792,12 @@
     gap: var(--sp-2);
   }
 
+  /* Save and Test share one action row, aligned with the Settings fold; both
+     wrap instead of overflowing on a phone. */
+  .host__web-search-actions {
+    justify-content: flex-start;
+  }
+
   .host__billing-model {
     display: grid;
     gap: 2px;

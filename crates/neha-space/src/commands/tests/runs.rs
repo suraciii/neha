@@ -3938,6 +3938,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
         tainted: false,
         external_taint: false,
         instruction: neha_bot::run::InstructionState::default(),
+        web_search: None,
     };
     let action = Id::new();
     recorder

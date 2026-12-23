@@ -3504,8 +3504,7 @@ const app = {
     "Uses your SearXNG instance. Enter its Base URL; SearXNG needs no API key.",
   "settings.webSearch.baseUrl": "SearXNG base URL",
   "settings.webSearch.baseUrl.placeholder": "https://search.example.com",
-  "settings.webSearch.baseUrl.hint":
-    "The http:// or https:// URL of your SearXNG instance. No API key is needed.",
+  "settings.webSearch.baseUrl.hint": "The http:// or https:// URL of your SearXNG instance.",
   "settings.webSearch.baseUrl.required": "Enter the SearXNG base URL.",
   "settings.webSearch.baseUrl.invalid":
     "Enter an http:// or https:// URL without credentials, a query, or a fragment.",
@@ -3525,6 +3524,7 @@ const app = {
   "settings.webSearch.key.clear": "Remove the saved key",
   "settings.webSearch.key.savedShort": "key saved",
   "settings.webSearch.key.missingShort": "no key",
+  "settings.webSearch.key.reusedShort": "provider key",
   "settings.webSearch.save": "Save",
   "settings.webSearch.test": "Test",
   "settings.webSearch.test.hint":

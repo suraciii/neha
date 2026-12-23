@@ -277,6 +277,8 @@ pub struct WebFetchResolver {
     proxy_hosts: Vec<String>,
     /// Standalone Search may name loopback in Local mode; Fetch never does.
     allow_local_loopback: bool,
+    /// A proxy owns destination DNS, so every preflight answer must be allowed.
+    proxy_dns: bool,
 }
 
 impl WebFetchResolver {
@@ -300,10 +302,13 @@ impl WebFetchResolver {
         proxy_hosts: Vec<String>,
         allow_local_loopback: bool,
     ) -> Self {
+        let proxy_dns = security.outbound_proxy.is_some()
+            || (security.allow_private_endpoints && !web_policy_proxy_hosts(&security).is_empty());
         Self {
             security,
             proxy_hosts,
             allow_local_loopback,
+            proxy_dns,
         }
     }
 
@@ -361,29 +366,42 @@ impl WebFetchResolver {
             })?
             .map(|address| address.ip())
             .collect();
-        if is_proxy {
-            let allowed: Vec<IpAddr> = addresses
+        self.filter_resolved_addresses(&host, addresses, is_proxy)
+    }
+
+    fn filter_resolved_addresses(
+        &self,
+        host: &str,
+        addresses: Vec<IpAddr>,
+        is_proxy: bool,
+    ) -> Result<Vec<IpAddr>, OutboundPolicyError> {
+        let all_must_be_allowed = self.proxy_dns && !is_proxy;
+        let allowed: Vec<IpAddr> = if all_must_be_allowed {
+            if !addresses.is_empty()
+                && addresses
+                    .iter()
+                    .all(|address| self.address_allowed(host, *address))
+            {
+                addresses.clone()
+            } else {
+                Vec::new()
+            }
+        } else {
+            addresses
                 .iter()
                 .copied()
-                .filter(|address| !web_fetch_metadata_address(*address))
-                .collect();
-            return if allowed.is_empty() {
-                Err(OutboundPolicyError {
-                    host,
-                    blocked: addresses,
+                .filter(|address| {
+                    if is_proxy {
+                        !web_fetch_metadata_address(*address)
+                    } else {
+                        self.address_allowed(host, *address)
+                    }
                 })
-            } else {
-                Ok(allowed)
-            };
-        }
-        let allowed: Vec<IpAddr> = addresses
-            .iter()
-            .copied()
-            .filter(|address| self.address_allowed(&host, *address))
-            .collect();
+                .collect()
+        };
         if allowed.is_empty() {
             return Err(OutboundPolicyError {
-                host,
+                host: host.to_owned(),
                 blocked: addresses,
             });
         }
@@ -473,18 +491,22 @@ fn web_address_is_dangerous(address: IpAddr, allow_loopback: bool) -> bool {
     match address {
         IpAddr::V4(address) => {
             (address.is_loopback() && !allow_loopback)
-                || address.is_unspecified()
+                || address.octets()[0] == 0
                 || address.is_link_local()
                 || address.is_multicast()
                 || address.is_broadcast()
         }
         IpAddr::V6(address) => {
+            let segments = address.segments();
             (address.is_loopback() && !allow_loopback)
                 || address.is_unspecified()
                 // Deprecated IPv4-compatible addresses must not provide a
                 // second spelling for a forbidden IPv4 destination.
                 || (!address.is_loopback()
-                    && address.segments()[..6].iter().all(|segment| *segment == 0))
+                    && segments[..6].iter().all(|segment| *segment == 0))
+                // RFC 2765's translated-address prefix is another spelling
+                // for the IPv4 destinations barred above.
+                || segments[..6] == [0, 0, 0, 0, 0xffff, 0]
                 || address.is_unicast_link_local()
                 || address.is_multicast()
         }
@@ -796,6 +818,8 @@ mod tests {
                 "LOCALHOST.",
                 "service.localhost",
                 "0.0.0.0",
+                "0.0.0.1",
+                "0.1.2.3",
                 "[::]",
                 "100.100.100.200",
                 "192.0.0.192",
@@ -811,6 +835,9 @@ mod tests {
                 "[fe80::1]",
                 "[::ffff:127.0.0.1]",
                 "[::ffff:0.0.0.0]",
+                "[::ffff:0.0.0.1]",
+                "[::ffff:0:a00:1]",
+                "[::ffff:0:7f00:1]",
             ] {
                 assert!(
                     !web_fetch_host_allowed(&security, host),
@@ -906,6 +933,32 @@ mod tests {
                 .resolve_allowed("100.100.100.200")
                 .await
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn proxy_preflight_rejects_mixed_dns_while_direct_keeps_public_answers() {
+        let public: IpAddr = "93.184.216.34".parse().unwrap();
+        let metadata: IpAddr = "169.254.169.254".parse().unwrap();
+        let addresses = vec![public, metadata];
+        let proxy = WebFetchResolver::new(SecurityPolicy {
+            outbound_proxy: Some(Arc::from("http://proxy.example:3128")),
+            ..SecurityPolicy::default()
+        });
+        let error = proxy
+            .filter_resolved_addresses("mixed.example", addresses.clone(), false)
+            .expect_err("a proxy must not dial a mixed public/metadata answer");
+        assert_eq!(error.blocked, addresses);
+
+        let direct = WebFetchResolver::new(SecurityPolicy {
+            allow_private_endpoints: false,
+            ..SecurityPolicy::default()
+        });
+        assert_eq!(
+            direct
+                .filter_resolved_addresses("mixed.example", addresses, false)
+                .unwrap(),
+            vec![public]
         );
     }
 

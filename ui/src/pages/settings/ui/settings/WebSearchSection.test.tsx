@@ -12,7 +12,14 @@ import { setLocale } from "@/shared/i18n";
 import WebSearchSection from "./WebSearchSection";
 
 function config(overrides: Partial<WebSearchConfigView> = {}): WebSearchConfigView {
-  return { mode: "auto", provider: "deepseek", has_api_key: true, ...overrides };
+  const hasApiKey = overrides.has_api_key ?? true;
+  return {
+    mode: "auto",
+    provider: "deepseek",
+    has_api_key: hasApiKey,
+    has_dedicated_key: overrides.has_dedicated_key ?? hasApiKey,
+    ...overrides,
+  };
 }
 
 function settings(overrides: Partial<WebSearchSettingsView> = {}): WebSearchSettingsView {
@@ -70,18 +77,20 @@ function fakeCommands(
       previous === undefined ||
       previous.provider !== request.config.provider ||
       (previous.base_url ?? "") !== (request.config.base_url ?? "");
+    const hasApiKey =
+      request.config.provider === "searxng"
+        ? false
+        : request.api_key !== undefined
+          ? true
+          : request.clear_api_key || slotChanged
+            ? false
+            : previous.has_api_key;
     const stored: WebSearchConfigView = {
       mode: request.config.mode,
       provider: request.config.provider,
       ...(request.config.base_url === undefined ? {} : { base_url: request.config.base_url }),
-      has_api_key:
-        request.config.provider === "searxng"
-          ? false
-          : request.api_key !== undefined
-            ? true
-            : request.clear_api_key || slotChanged
-              ? false
-              : previous.has_api_key,
+      has_api_key: hasApiKey,
+      has_dedicated_key: hasApiKey,
     };
     current =
       name === "space_web_search_set"
@@ -384,5 +393,141 @@ describe("WebSearchSection", () => {
     flush(() => fireEvent.click(view.getByRole("button", { name: "Try again" })));
     await waitFor(() => expect(summaryOf(view)).toBe("Automatic · DeepSeek Search · key saved"));
     expect(command.mock.calls.filter(([name]) => name === "web_search_get")).toHaveLength(2);
+  });
+
+  it("shows and clears a DeepSeek Search key saved under Automatic", async () => {
+    const autoKey = config({ provider: "auto", has_api_key: true, has_dedicated_key: true });
+    const { commands, calls } = fakeCommands(settings({ space: autoKey, effective: autoKey }));
+    const view = renderSection(commands);
+    await waitFor(() => expect(summaryOf(view)).toBe("Automatic · key saved"));
+    expand(view);
+    expect(view.getByText("DeepSeek Search API key")).toBeTruthy();
+    expect(view.getByText("A key is saved. Leave this empty to keep it.")).toBeTruthy();
+
+    const select = view.container.querySelector<HTMLSelectElement>(
+      'select[name="web_search_provider"]',
+    );
+    if (!select) throw new Error("missing provider select");
+    // Automatic and DeepSeek Search share one slot, so the key stays put and
+    // no removal warning appears when switching between them.
+    flush(() => fireEvent.change(select, { target: { value: "deepseek" } }));
+    expect(view.queryByText(/The saved key will be removed when you save/)).toBeNull();
+    expect(view.getByLabelText("Remove the saved key")).toBeTruthy();
+    flush(() => fireEvent.change(select, { target: { value: "auto" } }));
+    expect(view.queryByText(/The saved key will be removed when you save/)).toBeNull();
+    expect(view.getByLabelText("Remove the saved key")).toBeTruthy();
+
+    flush(() => fireEvent.click(view.getByLabelText("Remove the saved key")));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Save" })));
+    await waitFor(() =>
+      expect(calls.at(-1)).toEqual({
+        name: "space_web_search_set",
+        args: { config: { mode: "auto", provider: "auto" }, clear_api_key: true },
+      }),
+    );
+    await waitFor(() => expect(summaryOf(view)).toBe("Automatic"));
+  });
+
+  it("warns only when a provider change actually moves the key slot", async () => {
+    const { commands } = fakeCommands(settings());
+    const view = renderSection(commands);
+    await waitFor(() => expect(summaryOf(view)).toBe("Automatic · DeepSeek Search · key saved"));
+    expand(view);
+    const select = view.container.querySelector<HTMLSelectElement>(
+      'select[name="web_search_provider"]',
+    );
+    if (!select) throw new Error("missing provider select");
+
+    // DeepSeek Search to Automatic: same slot, keep the key.
+    flush(() => fireEvent.change(select, { target: { value: "auto" } }));
+    expect(view.queryByText(/The saved key will be removed when you save/)).toBeNull();
+    expect(view.getByLabelText("Remove the saved key")).toBeTruthy();
+
+    // Automatic to Tavily: different slot, so the key will be dropped.
+    flush(() => fireEvent.change(select, { target: { value: "tavily" } }));
+    expect(
+      view.getByText(
+        "The saved key will be removed when you save because the provider changes. Enter a new key for the new provider.",
+      ),
+    ).toBeTruthy();
+    expect(view.queryByLabelText("Remove the saved key")).toBeNull();
+  });
+
+  it("shows no effective line when the displayed choice is unchanged", async () => {
+    const { commands } = fakeCommands(
+      settings({
+        space: config({ provider: "auto", has_api_key: false, has_dedicated_key: false }),
+        personal: undefined,
+        effective: config({ provider: "auto", has_api_key: true, has_dedicated_key: false }),
+      }),
+    );
+    const view = renderSection(commands);
+    await waitFor(() => expect(summaryOf(view)).toBe("Automatic"));
+    expand(view);
+    // A reused Provider key changes has_api_key, not the displayed line; the
+    // fold must not repeat "Runs you start here use: Automatic".
+    expect(view.queryByText(/Runs you start here use:/)).toBeNull();
+  });
+
+  it("names an effective choice that differs from the stored one", async () => {
+    const { commands } = fakeCommands(
+      settings({
+        space: config({ provider: "auto", has_api_key: false, has_dedicated_key: false }),
+        personal: undefined,
+        effective: config({
+          mode: "prefer_native",
+          provider: "auto",
+          has_api_key: false,
+          has_dedicated_key: false,
+        }),
+      }),
+    );
+    const view = renderSection(commands);
+    await waitFor(() => expect(summaryOf(view)).toBe("Automatic"));
+    expand(view);
+    expect(
+      view.getByText("Runs you start here use: Prefer the Model's built-in search"),
+    ).toBeTruthy();
+  });
+
+  it("mentions the SearXNG keyless backend once in the field hints", async () => {
+    const { commands } = fakeCommands(
+      settings({
+        space: config({
+          provider: "searxng",
+          base_url: "https://search.example.com",
+          has_api_key: false,
+          has_dedicated_key: false,
+        }),
+        personal: undefined,
+        effective: config({
+          provider: "searxng",
+          base_url: "https://search.example.com",
+          has_api_key: false,
+          has_dedicated_key: false,
+        }),
+      }),
+    );
+    const view = renderSection(commands);
+    await waitFor(() =>
+      expect(summaryOf(view)).toBe("Automatic · SearXNG · https://search.example.com"),
+    );
+    expand(view);
+    expect(
+      view.getByText("Uses your SearXNG instance. Enter its Base URL; SearXNG needs no API key."),
+    ).toBeTruthy();
+    expect(view.queryByText(/No API key is needed\./)).toBeNull();
+    const text = view.container.textContent ?? "";
+    expect(text.match(/needs no API key|No API key is needed/g)).toHaveLength(1);
+  });
+
+  it("uses the preferred-search wording in Chinese", async () => {
+    flush(() => setLocale("zh-CN"));
+    const { commands } = fakeCommands(settings());
+    const view = renderSection(commands);
+    await waitFor(() => expect(summaryOf(view)).toBe("自动 · DeepSeek 搜索 · 密钥已保存"));
+    expand(view);
+    expect(view.getByText("优先使用模型自带搜索")).toBeTruthy();
+    expect(view.queryByText("先使用模型自带搜索")).toBeNull();
   });
 });

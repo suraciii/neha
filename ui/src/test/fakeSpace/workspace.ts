@@ -41,7 +41,12 @@ export function workspaceState() {
     // The Web search settings the Settings fold reads and writes; the
     // engagement rule mirrors the Space (Personal applies only when allowed).
     webSearch: {
-      space: { mode: "auto", provider: "auto", has_api_key: false } as WebSearchConfigView,
+      space: {
+        mode: "auto",
+        provider: "auto",
+        has_api_key: false,
+        has_dedicated_key: false,
+      } as WebSearchConfigView,
       personal: null as WebSearchConfigView | null,
       deployment: null as WebSearchConfigView | null,
     },
@@ -115,7 +120,7 @@ export function resetWorkspace(space: FakeSpace): void {
   space.welcomeBot = true;
   space.allowPersonalProviders = true;
   space.webSearch = {
-    space: { mode: "auto", provider: "auto", has_api_key: false },
+    space: { mode: "auto", provider: "auto", has_api_key: false, has_dedicated_key: false },
     personal: null,
     deployment: null,
   };
@@ -182,18 +187,20 @@ function storedWebSearch(current: WebSearchConfigView, args: unknown): WebSearch
   const provider = asked.config?.provider ?? current.provider;
   const baseUrl = provider === "searxng" ? (asked.config?.base_url ?? current.base_url) : undefined;
   const slotChanged = current.provider !== provider || (current.base_url ?? "") !== (baseUrl ?? "");
+  const hasApiKey =
+    provider === "searxng"
+      ? false
+      : typeof asked.api_key === "string" && asked.api_key !== ""
+        ? true
+        : asked.clear_api_key === true || slotChanged
+          ? false
+          : current.has_api_key;
   return {
     mode: asked.config?.mode ?? current.mode,
     provider,
     ...(baseUrl === undefined ? {} : { base_url: baseUrl }),
-    has_api_key:
-      provider === "searxng"
-        ? false
-        : typeof asked.api_key === "string" && asked.api_key !== ""
-          ? true
-          : asked.clear_api_key === true || slotChanged
-            ? false
-            : current.has_api_key,
+    has_api_key: hasApiKey,
+    has_dedicated_key: hasApiKey,
   };
 }
 
@@ -291,7 +298,12 @@ export function workspaceCommand(ctx: FakeContext, name: string, args: unknown):
       }
       const personal =
         space.webSearch.personal ??
-        ({ mode: "auto", provider: "auto", has_api_key: false } satisfies WebSearchConfigView);
+        ({
+          mode: "auto",
+          provider: "auto",
+          has_api_key: false,
+          has_dedicated_key: false,
+        } satisfies WebSearchConfigView);
       space.webSearch.personal = storedWebSearch(personal, args);
       return webSearchSettings(space) satisfies CommandResultMap["personal_web_search_set"];
     }
@@ -311,6 +323,7 @@ export function workspaceCommand(ctx: FakeContext, name: string, args: unknown):
             mode: "auto",
             provider: "auto",
             has_api_key: false,
+            has_dedicated_key: false,
           })
         : space.webSearch.space;
       return {

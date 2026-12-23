@@ -8,6 +8,7 @@ use neha::surface::{
     StoredWebSearchConfig, WebSearchConfigView, WebSearchMode, WebSearchProviderKind,
 };
 use neha::time::Timestamp;
+use neha::usage::DEEPSEEK_SEARCH_PRICE_PER_1K_MICRO_USD;
 
 use neha_model_client::{discover_models, discover_models_with_timeout};
 
@@ -63,7 +64,7 @@ fn web_search_provider_name(provider: WebSearchProviderKind) -> &'static str {
         WebSearchProviderKind::Auto => "Automatic",
         WebSearchProviderKind::DeepSeek => "DeepSeek Search",
         WebSearchProviderKind::Tavily => "Tavily",
-        WebSearchProviderKind::Brave => "Brave",
+        WebSearchProviderKind::Brave => "Brave Search",
         WebSearchProviderKind::Searxng => "SearXNG",
     }
 }
@@ -79,13 +80,22 @@ fn web_search_view(
     has_sealed_key: bool,
     reusable_deepseek: bool,
 ) -> WebSearchConfigView {
-    let has_api_key = config.provider != WebSearchProviderKind::Searxng
-        && (has_sealed_key
-            || (matches!(
-                config.provider,
-                WebSearchProviderKind::Auto | WebSearchProviderKind::DeepSeek
-            ) && reusable_deepseek));
-    WebSearchConfigView::from_stored(config, has_api_key)
+    let has_dedicated_key = has_sealed_key
+        && matches!(
+            config.provider,
+            WebSearchProviderKind::DeepSeek
+                | WebSearchProviderKind::Tavily
+                | WebSearchProviderKind::Brave
+        );
+    // Automatic only reuses an enabled official DeepSeek Deployment Provider;
+    // SearXNG never uses a key; an explicit DeepSeek backend may reuse one.
+    let has_api_key = match config.provider {
+        WebSearchProviderKind::Auto => reusable_deepseek,
+        WebSearchProviderKind::Searxng => false,
+        WebSearchProviderKind::DeepSeek => has_sealed_key || reusable_deepseek,
+        WebSearchProviderKind::Tavily | WebSearchProviderKind::Brave => has_sealed_key,
+    };
+    WebSearchConfigView::from_stored(config, has_api_key).with_dedicated_key(has_dedicated_key)
 }
 
 impl ControlPlane {
@@ -1006,6 +1016,7 @@ impl ControlPlane {
     ) -> Result<WebSearchConfigView, HostingError> {
         self.require_fresh_operator(operator, "only an Operator manages Deployment web search")
             .await?;
+        self.reject_single_origin_mutation()?;
         stored.validate(true).map_err(HostingError::Message)?;
         if stored.provider == WebSearchProviderKind::Auto {
             if stored.price_per_1k_micro_usd.is_some() || stored.base_url.is_some() {
@@ -1043,6 +1054,7 @@ impl ControlPlane {
     ) -> Result<WebSearchConfigView, HostingError> {
         self.require_fresh_operator(operator, "only an Operator manages Deployment web search")
             .await?;
+        self.reject_single_origin_mutation()?;
         let api_key = api_key.trim();
         if api_key.is_empty() {
             return Err(HostingError::Message(
@@ -1050,14 +1062,26 @@ impl ControlPlane {
             ));
         }
         let config = self.store.deployment_config().await?;
-        if config
+        match config
             .web_search
             .as_ref()
-            .is_some_and(|stored| stored.provider == WebSearchProviderKind::Searxng)
+            .map(|stored| stored.provider)
+            .unwrap_or_default()
         {
-            return Err(HostingError::Message(
-                "SearXNG does not use an API key".to_owned(),
-            ));
+            WebSearchProviderKind::Auto => {
+                return Err(HostingError::Message(
+                    "select a DeepSeek, Tavily, or Brave web search backend before saving its API key"
+                        .to_owned(),
+                ));
+            }
+            WebSearchProviderKind::Searxng => {
+                return Err(HostingError::Message(
+                    "SearXNG does not use an API key".to_owned(),
+                ));
+            }
+            WebSearchProviderKind::DeepSeek
+            | WebSearchProviderKind::Tavily
+            | WebSearchProviderKind::Brave => {}
         }
         let sealed = self.seal_web_search_key(api_key)?;
         self.store
@@ -1073,6 +1097,7 @@ impl ControlPlane {
     ) -> Result<WebSearchConfigView, HostingError> {
         self.require_fresh_operator(operator, "only an Operator manages Deployment web search")
             .await?;
+        self.reject_single_origin_mutation()?;
         self.store.set_sealed_web_search_api_key(None).await?;
         self.current_web_search_view().await
     }
@@ -1373,16 +1398,63 @@ impl ControlPlane {
     /// Resolves the Deployment's hosted standalone web search backend, if any.
     ///
     /// Explicit backends use their saved key (SearXNG uses none); Auto reuses
-    /// an enabled official DeepSeek Deployment Provider. The returned key is
-    /// transient and never stored in Space state.
+    /// an enabled official DeepSeek Deployment Provider. A paused Deployment,
+    /// a suspended Space, and a paid backend without remaining credit admit no
+    /// runtime, so a diagnostic Test can never spend the Operator's key for a
+    /// Space that could not use it in a Run. Admission is decided before any
+    /// sealed key is opened. The returned key is transient and never stored in
+    /// Space state.
     pub async fn delegated_web_search_runtime(
         &self,
+        space_id: Id,
     ) -> Result<Option<ResolvedDeploymentWebSearch>, String> {
         let config = self
             .store
             .deployment_config()
             .await
             .map_err(|error| error.to_string())?;
+        if config.managed_models_paused {
+            return Ok(None);
+        }
+        // Automatic with no dedicated backend reuses an enabled official
+        // DeepSeek Provider; the Run meter charges that supply at DeepSeek's
+        // fallback rate, so a priced reuse needs the same credit admission as
+        // an explicitly priced backend. A Deployment with no reusable
+        // DeepSeek Provider has no Automatic runtime to price.
+        let price = match config.web_search.as_ref() {
+            Some(stored) if stored.provider != WebSearchProviderKind::Auto => {
+                stored.price_per_1k_micro_usd.unwrap_or(0)
+            }
+            _ => {
+                let reusable = self
+                    .store
+                    .list_host_providers()
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .iter()
+                    .any(|provider| provider.enabled && deployment_provider_is_deepseek(provider));
+                if reusable {
+                    DEEPSEEK_SEARCH_PRICE_PER_1K_MICRO_USD
+                } else {
+                    0
+                }
+            }
+        };
+        let credit = self.delegated_space_credit(space_id).await?;
+        if let Some(credit) = &credit
+            && (credit.suspended || credit.global_paused)
+        {
+            return Ok(None);
+        }
+        // A paid hosted search needs a credit row with something left; a Free
+        // (`$0`) hosted search admits a Space with no credit row at all.
+        if price > 0
+            && credit
+                .as_ref()
+                .is_none_or(|credit| credit.remaining_micro_usd == 0)
+        {
+            return Ok(None);
+        }
         let configured = config.web_search.clone();
         let sealed = self
             .store
@@ -1441,21 +1513,56 @@ mod web_search_tests {
     #[test]
     fn web_search_key_presence_follows_the_selected_backend() {
         let automatic = StoredWebSearchConfig::default();
-        assert!(web_search_view(&automatic, false, true).has_api_key);
-        assert!(!web_search_view(&automatic, false, false).has_api_key);
+        let view = web_search_view(&automatic, false, true);
+        assert!(view.has_api_key);
+        assert!(!view.has_dedicated_key);
+        let view = web_search_view(&automatic, false, false);
+        assert!(!view.has_api_key);
+        assert!(!view.has_dedicated_key);
+        // A legacy sealed key never lights up Automatic: it is ignored at run time.
+        let legacy = web_search_view(&automatic, true, false);
+        assert!(!legacy.has_api_key);
+        assert!(!legacy.has_dedicated_key);
 
         let tavily = StoredWebSearchConfig {
             provider: WebSearchProviderKind::Tavily,
             ..StoredWebSearchConfig::default()
         };
-        assert!(web_search_view(&tavily, true, true).has_api_key);
-        assert!(!web_search_view(&tavily, false, true).has_api_key);
+        let view = web_search_view(&tavily, true, true);
+        assert!(view.has_api_key);
+        assert!(view.has_dedicated_key);
+        let view = web_search_view(&tavily, false, true);
+        assert!(
+            !view.has_api_key,
+            "Tavily never reuses a DeepSeek Provider key"
+        );
+        assert!(!view.has_dedicated_key);
+
+        let brave = StoredWebSearchConfig {
+            provider: WebSearchProviderKind::Brave,
+            ..StoredWebSearchConfig::default()
+        };
+        assert!(web_search_view(&brave, true, false).has_dedicated_key);
+        assert!(!web_search_view(&brave, false, true).has_api_key);
+
+        let deepseek = StoredWebSearchConfig {
+            provider: WebSearchProviderKind::DeepSeek,
+            ..StoredWebSearchConfig::default()
+        };
+        let reused = web_search_view(&deepseek, false, true);
+        assert!(reused.has_api_key, "DeepSeek may reuse a Provider key");
+        assert!(!reused.has_dedicated_key);
+        let dedicated = web_search_view(&deepseek, true, false);
+        assert!(dedicated.has_api_key);
+        assert!(dedicated.has_dedicated_key);
 
         let searxng = StoredWebSearchConfig {
             provider: WebSearchProviderKind::Searxng,
             base_url: Some("http://127.0.0.1:8080".to_owned()),
             ..StoredWebSearchConfig::default()
         };
-        assert!(!web_search_view(&searxng, true, true).has_api_key);
+        let view = web_search_view(&searxng, true, true);
+        assert!(!view.has_api_key);
+        assert!(!view.has_dedicated_key);
     }
 }

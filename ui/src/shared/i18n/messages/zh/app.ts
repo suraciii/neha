@@ -3300,7 +3300,7 @@ const app: Record<AppKey, string> = {
   "settings.webSearch.mode": "搜索方式",
   "settings.webSearch.mode.auto": "自动",
   "settings.webSearch.mode.auto.hint": "模型自带免费搜索时先用它，否则选择可用的最省来源。",
-  "settings.webSearch.mode.preferNative": "先使用模型自带搜索",
+  "settings.webSearch.mode.preferNative": "优先使用模型自带搜索",
   "settings.webSearch.mode.preferNative.hint": "模型支持自带搜索时就用它，否则使用可用的搜索来源。",
   "settings.webSearch.mode.off": "关闭",
   "settings.webSearch.mode.off.hint": "Bot 不能搜索网页，也不能读取网页。",
@@ -3322,8 +3322,7 @@ const app: Record<AppKey, string> = {
     "使用你自己的 SearXNG 实例。填写它的基础 URL，不需要 API 密钥。",
   "settings.webSearch.baseUrl": "SearXNG 基础 URL",
   "settings.webSearch.baseUrl.placeholder": "https://search.example.com",
-  "settings.webSearch.baseUrl.hint":
-    "你的 SearXNG 实例的 http:// 或 https:// 地址。不需要 API 密钥。",
+  "settings.webSearch.baseUrl.hint": "你的 SearXNG 实例的 http:// 或 https:// 地址。",
   "settings.webSearch.baseUrl.required": "请填写 SearXNG 基础 URL。",
   "settings.webSearch.baseUrl.invalid":
     "请填写不含账号密码、查询参数或 # 之后部分的 http:// 或 https:// 地址。",
@@ -3341,6 +3340,7 @@ const app: Record<AppKey, string> = {
   "settings.webSearch.key.clear": "移除已保存的密钥",
   "settings.webSearch.key.savedShort": "密钥已保存",
   "settings.webSearch.key.missingShort": "未保存密钥",
+  "settings.webSearch.key.reusedShort": "提供商密钥",
   "settings.webSearch.save": "保存",
   "settings.webSearch.test": "测试",
   "settings.webSearch.test.hint": "用一次搜索检查此范围已保存的设置。要测试修改，请先保存。",

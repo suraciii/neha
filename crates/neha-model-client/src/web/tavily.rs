@@ -106,6 +106,7 @@ mod tests {
             reqwest::StatusCode::UNAUTHORIZED,
             &json!({"error": {"message": format!("invalid key {key}")}}).to_string(),
             key,
+            None,
         );
         assert!(matches!(error, WebError::Http { status: 401, .. }));
         assert!(!error.to_string().contains(key), "{error}");

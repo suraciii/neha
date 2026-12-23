@@ -3172,6 +3172,7 @@ mod tests {
             provider: WebSearchProviderKind::Searxng,
             base_url: Some("http://127.0.0.1:8080".to_owned()),
             has_api_key: false,
+            has_dedicated_key: false,
             price_per_1k_micro_usd: Some(0),
         };
         let price_only = update_web_search_config(&current, None, None, None, Some(25));
