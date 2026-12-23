@@ -152,7 +152,7 @@ fn every_official_package_is_valid_embeddable_package_data() {
         );
 
         if coding {
-            assert_eq!(package.version, "1.3.3");
+            assert_eq!(package.version, "1.4.0");
             assert_eq!(package.category, "development");
             assert!(
                 !package_files.contains_key("mcp.json"),
@@ -232,6 +232,8 @@ fn every_official_package_is_valid_embeddable_package_data() {
             for (name, needle) in [
                 ("dsh.md", "--profile headless"),
                 ("dsh.md", "--approval-policy never"),
+                ("dsh.md", "dsh-base"),
+                ("dsh.md", "@deepseek-ai/dsh-mcp-client"),
                 ("pi.md", "--session-id <id> -p --mode json"),
                 ("pi.md", "pi auth check"),
                 ("claude.md", "claude auth status"),
