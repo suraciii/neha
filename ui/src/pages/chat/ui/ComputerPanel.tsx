@@ -1,4 +1,5 @@
-import { createEffect, createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import {
   type Bot,
   type ChatStatus,
@@ -7,10 +8,11 @@ import {
   type ComputerCapability,
   computerComputeSupported,
   computerOffersScreen,
+  type Message,
   type RunActivity,
   type RunListItem,
 } from "@/shared/api";
-import { permissionKind, permissionState, t } from "@/shared/i18n";
+import { locale, permissionKind, permissionState, t } from "@/shared/i18n";
 import {
   canEditComputerUpdatePolicy,
   computerDisplayName,
@@ -35,7 +37,7 @@ import {
   sessionsOf,
   watchProcessChanges,
 } from "@/shared/lib/computers";
-import { dateTimeLabel, durationLabel } from "@/shared/lib/format";
+import { dateTimeLabel, dayLabel, isToday, plainPreview, timeOfDay } from "@/shared/lib/format";
 import {
   computeAwakeSeconds,
   computeDrainingReason,
@@ -91,6 +93,9 @@ interface ComputerPanelProps {
   accountId: string;
   commands: Commands;
   conversationId: string | null;
+  // The current Chat's loaded Messages. The last Run names its request from
+  // the exact Message that started it, never from another Chat's preview.
+  messages?: readonly Message[];
   background?: SubagentItem[];
   // The Computer paired to this desktop shell, null in a browser, and undefined
   // only while the shell's one-shot read is pending.
@@ -149,13 +154,22 @@ function latestActionComputer(activity: RunActivity | null, home: string | null)
   return null;
 }
 
+// The row's short time: the clock while the Run started today, and the
+// calendar day otherwise so an older Run never reads as just now. The opened
+// Run details keep the exact start time and duration.
+function recentTimeLabel(started: string): string {
+  const date = new Date(started);
+  if (Number.isNaN(date.getTime())) return "";
+  return isToday(date) ? timeOfDay(started) : dayLabel(started, locale());
+}
+
 // The row that opens a Run: the current work or the Bot's last Run. With a
 // reader action the whole row is one button; without one the same facts stay
 // a plain row and claim no action.
 function OngoingRow(props: {
   status: RunMarkStatus;
   title: string;
-  sub: string | null;
+  sub: JSX.Element;
   onOpen?: (trigger: HTMLElement) => void;
 }) {
   const content = () => (
@@ -857,8 +871,27 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   onCleanup(() => {
     recentGeneration += 1;
   });
-  const recentTitle = (entry: RunListItem): string =>
-    entry.title?.trim() || t(`runDetails.status.${entry.status}`);
+  // Only the exact triggering Message in the current Chat can stand in for
+  // a missing title. The latest visible Message may belong to another Run.
+  const recentName = createMemo(() => {
+    const entry = recentRun();
+    if (!entry) return "";
+    const title = entry.title?.trim();
+    if (title) return title;
+    if (entry.origin !== "user" || entry.chat !== props.conversationId) return "";
+    const request = props.messages?.find(
+      (message) =>
+        message.id === entry.message &&
+        message.chat === entry.chat &&
+        message.author.kind === "user",
+    );
+    return request ? plainPreview(request.text).trim() : "";
+  });
+  // A succeeded Run reads as the shared completed state in this overview.
+  const recentStatus = (entry: RunListItem): string =>
+    entry.status === "succeeded"
+      ? t("task.state.completed")
+      : t(`runDetails.status.${entry.status}`);
   const recentOrigin = (entry: RunListItem): string => {
     if (entry.origin === "standing_work" || entry.origin === "board_task") {
       return t("runDetails.origin.automatic");
@@ -868,16 +901,24 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     }
     return t("runDetails.origin.chat");
   };
-  const recentSub = (entry: RunListItem): string => {
-    const parts: string[] = [recentOrigin(entry)];
-    if (entry.title?.trim()) parts.push(t(`runDetails.status.${entry.status}`));
-    if (entry.duration_ms !== undefined && entry.duration_ms !== null) {
-      parts.push(durationLabel(entry.duration_ms));
-    }
-    if (entry.started_at) parts.push(dateTimeLabel(entry.started_at));
+  const recentSub = (entry: RunListItem): JSX.Element => {
+    const started = entry.started_at?.trim() ?? "";
+    const when = started === "" ? "" : recentTimeLabel(started);
     const error = entry.error?.trim() ?? "";
-    if (error !== "") parts.push(error);
-    return parts.join(" · ");
+    return (
+      <>
+        {recentOrigin(entry)}
+        {recentName() ? ` · ${recentStatus(entry)}` : ""}
+        {when === "" ? "" : " · "}
+        {when === "" ? null : (
+          <time datetime={started}>
+            {when}
+            <span class="sr-only">{` (${dateTimeLabel(started)})`}</span>
+          </time>
+        )}
+        {error === "" ? "" : ` · ${error}`}
+      </>
+    );
   };
 
   // A reader whose pointer or keyboard is on a screen entry is about to open the
@@ -917,13 +958,16 @@ export default function ComputerPanel(props: ComputerPanelProps) {
 
       <Show when={!activeWork() && recentRun()}>
         {(entry) => (
-          <section class="computer__work" aria-labelledby="computer-recent-title">
+          <section
+            class="computer__work computer__work--recent"
+            aria-labelledby="computer-recent-title"
+          >
             <h3 class="computer__work-title" id="computer-recent-title">
               {t("computer.recent.title")}
             </h3>
             <OngoingRow
               status={entry().status}
-              title={recentTitle(entry())}
+              title={recentName() || recentStatus(entry())}
               sub={recentSub(entry())}
               onOpen={
                 props.onOpenRun !== undefined

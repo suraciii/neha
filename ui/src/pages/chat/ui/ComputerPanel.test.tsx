@@ -7,12 +7,14 @@ import type {
   ChatStatus,
   Commands,
   Computer,
+  Message,
   RunActivity,
   RunListItem,
   StandingWorkView,
   ToolAction,
 } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
+import { dateTimeLabel, dayLabel, timeOfDay } from "@/shared/lib/format";
 import { botUsageOf, runListItem } from "@/test/fakeSpace";
 import type { StandingWorkState } from "../model/standing";
 import ComputerPanel from "./ComputerPanel";
@@ -134,6 +136,32 @@ function activityAt(computerId: string | null): RunActivity {
   };
 }
 
+// One Message the Chat's loaded page holds, so a last Run can name the exact
+// request that started it.
+function requestMessage(overrides: Partial<Message> = {}): Message {
+  return {
+    id: "m1",
+    chat: "h1",
+    author: { kind: "user", id: "u1" },
+    acting: null,
+    text: "Check the invitation",
+    file: null,
+    at: "2026-12-20T01:19:00.000Z",
+    seq: "1",
+    run: null,
+    ...overrides,
+  };
+}
+
+function runCommands(entry: RunListItem): Commands {
+  return {
+    command: vi.fn(async (name: string) => {
+      if (name === "run_list") return { runs: [entry] };
+      return { subagents: [] };
+    }),
+  } as unknown as Commands;
+}
+
 function machineRows(container: HTMLElement): HTMLElement[] {
   return [...container.querySelectorAll<HTMLElement>(".computer__machine-row")];
 }
@@ -159,6 +187,7 @@ function view(
     onOpenRun?: (run: string, trigger: HTMLElement) => void;
     onOpenPlan?: (run: string, trigger: HTMLElement) => void;
     groupIds?: string[];
+    messages?: readonly Message[];
   } = {},
 ) {
   const onWatch = vi.fn();
@@ -174,6 +203,7 @@ function view(
       accountId={options.accountId ?? "u1"}
       commands={commands}
       conversationId="h1"
+      messages={options.messages}
       background={options.background}
       computers={options.computers}
       localComputerId={localComputerId}
@@ -1367,62 +1397,157 @@ describe("ComputerPanel activity and details", () => {
     expect(element(closed.container, ".computer__ongoing-title").textContent).toBe("Search mail");
   });
 
-  it("shows the Bot's last Run while idle and opens it", async () => {
-    const onOpenRun = vi.fn();
-    const command = vi.fn(async (name: string) => {
-      if (name === "run_list") {
-        return {
-          runs: [
-            runListItem({
-              run: "r7",
-              title: "Weekly report",
-              status: "succeeded",
-              started_at: "2026-12-20T01:19:00.000Z",
-            }),
-          ],
-        };
-      }
-      return { subagents: [] };
-    });
-    const panel = view({}, null, bot, {
-      commands: { command } as unknown as Commands,
-      onOpenRun,
-    });
-    const row = await waitFor(() => {
-      const found = panel.container.querySelector<HTMLButtonElement>("button.computer__ongoing");
-      if (!found) throw new Error("no last-Run row");
-      return found;
-    });
-    expect(element(panel.container, ".computer__work-title").textContent).toBe("Last run");
-    expect(row.querySelector(".computer__ongoing-title")?.textContent).toBe("Weekly report");
-    expect(row.querySelector(".computer__ongoing-sub")?.textContent).toMatch(
-      /^Chat · Succeeded · 1 s · /,
-    );
-    expect(row.querySelector(".run-status-mark")?.getAttribute("data-status")).toBe("succeeded");
-    fireEvent.click(row);
-    expect(onOpenRun).toHaveBeenCalledTimes(1);
-    expect(onOpenRun.mock.calls[0]?.[0]).toBe("r7");
-    expect(onOpenRun.mock.calls[0]?.[1]).toBe(row);
-    expect(command).toHaveBeenCalledWith("run_list", { bot: "b1", limit: 1 });
+  it("shows the Bot's last Run with a meaningful title while idle and opens it", async () => {
+    const started = "2026-12-20T01:19:00.000Z";
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(started) });
+    try {
+      const onOpenRun = vi.fn();
+      const panel = view({}, null, bot, {
+        commands: runCommands(
+          runListItem({ run: "r7", title: "Weekly report", started_at: started }),
+        ),
+        onOpenRun,
+        messages: [requestMessage({ id: "m1", text: "**Check** the invitations" })],
+      });
+      const row = await waitFor(() =>
+        element<HTMLButtonElement>(panel.container, "button.computer__ongoing"),
+      );
+      expect(element(panel.container, ".computer__work-title").textContent).toBe("Last run");
+      expect(element(row, ".computer__ongoing-title").textContent).toBe("Weekly report");
+      expect(
+        element<HTMLTimeElement>(row, ".computer__ongoing-sub time").getAttribute("datetime"),
+      ).toBe(started);
+      expect(element(row, ".computer__ongoing-sub").textContent).toBe(
+        `Chat · Completed · ${timeOfDay(started)} (${dateTimeLabel(started)})`,
+      );
+      expect(panel.container.querySelector(".computer__work")?.textContent).not.toContain(
+        "Check the invitations",
+      );
+      fireEvent.click(row);
+      expect(onOpenRun).toHaveBeenCalledExactlyOnceWith("r7", row);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it("uses the last Run's status and time when the record names no title", async () => {
-    const command = vi.fn(async (name: string) => {
-      if (name === "run_list") {
-        return { runs: [runListItem({ run: "r8", status: "failed", title: undefined })] };
-      }
-      return { subagents: [] };
-    });
-    const panel = view({}, null, bot, { commands: { command } as unknown as Commands });
-    await waitFor(() =>
-      expect(panel.container.querySelector(".computer__ongoing-title")?.textContent).toBe("Failed"),
-    );
-    const sub = panel.container.querySelector(".computer__ongoing-sub")?.textContent ?? "";
-    expect(sub).not.toContain("Failed");
-    expect(sub).toMatch(/^Chat · 1 s · /);
+  it("names an untitled last Run by the exact request Message from this Chat", async () => {
+    const started = "2026-12-20T01:19:00.000Z";
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(started) });
+    try {
+      const onOpenRun = vi.fn();
+      const panel = view({}, null, bot, {
+        commands: runCommands(
+          runListItem({
+            run: "r11",
+            message: "m-request",
+            title: undefined,
+            started_at: started,
+            duration_ms: 90,
+          }),
+        ),
+        onOpenRun,
+        messages: [
+          requestMessage({ id: "m-newer", text: "A newer message" }),
+          requestMessage({
+            id: "m-request",
+            text: "**Which** invitation is the latest?\n\nPlease compare the two files.",
+          }),
+        ],
+      });
+      const row = await waitFor(() =>
+        element<HTMLButtonElement>(panel.container, "button.computer__ongoing"),
+      );
+      expect(element(row, ".computer__ongoing-title").textContent).toBe(
+        "Which invitation is the latest? Please compare the two files.",
+      );
+      expect(element(row, ".computer__ongoing-sub").textContent).toBe(
+        `Chat · Completed · ${timeOfDay(started)} (${dateTimeLabel(started)})`,
+      );
+      expect(panel.container.querySelector(".computer__work")?.textContent).not.toContain(
+        "A newer message",
+      );
+      fireEvent.click(row);
+      expect(onOpenRun).toHaveBeenCalledExactlyOnceWith("r11", row);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it("names the last Run's origin, status, duration, and failure reason", async () => {
+  it("uses the last Run's status, short date, and failure reason when it names no title", async () => {
+    const started = "2026-06-18T12:00:00.000Z";
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-06-20T12:00:00.000Z") });
+    try {
+      const panel = view({}, null, bot, {
+        commands: runCommands(
+          runListItem({
+            run: "r8",
+            status: "failed",
+            title: undefined,
+            started_at: started,
+            error: "the Provider timed out",
+          }),
+        ),
+      });
+      await waitFor(() =>
+        expect(panel.container.querySelector(".computer__ongoing-title")?.textContent).toBe(
+          "Failed",
+        ),
+      );
+      expect(element(panel.container, ".computer__ongoing-sub").textContent).toBe(
+        `Chat · ${dayLabel(started, "en-US")} (${dateTimeLabel(started)}) · the Provider timed out`,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the status title instead of borrowing another Chat's or a Bot's Message", async () => {
+    const cases: { run: Partial<RunListItem>; message: Message }[] = [
+      // Last work belonged to another Chat: the current Chat's list is not a
+      // preview of that Conversation, even when an id happens to match.
+      {
+        run: { chat: "h2" },
+        message: requestMessage({ id: "m1", chat: "h2", text: "Another chat's request" }),
+      },
+      // An automatic Run's anchor is not a User request.
+      {
+        run: { origin: "standing_work" },
+        message: requestMessage({ id: "m1", text: "An automatic instruction" }),
+      },
+      // The Message that matches the id is not authored by a User.
+      {
+        run: {},
+        message: requestMessage({
+          id: "m1",
+          author: { kind: "bot", id: "b1" },
+          text: "A Bot instruction",
+        }),
+      },
+    ];
+    for (const item of cases) {
+      const panel = view({}, null, bot, {
+        commands: runCommands(
+          runListItem({
+            run: "r12",
+            title: undefined,
+            status: "succeeded",
+            ...item.run,
+          }),
+        ),
+        messages: [item.message],
+      });
+      await waitFor(() =>
+        expect(panel.container.querySelector(".computer__ongoing-title")?.textContent).toBe(
+          "Completed",
+        ),
+      );
+      expect(panel.container.querySelector(".computer__work")?.textContent).not.toContain(
+        item.message.text,
+      );
+    }
+  });
+
+  it("names the last Run's origin, status, short time, and failure reason", async () => {
     const command = vi.fn(async (name: string) => {
       if (name === "run_list") {
         return {
@@ -1445,7 +1570,7 @@ describe("ComputerPanel activity and details", () => {
     const panel = view({}, null, bot, { commands: { command } as unknown as Commands });
     await waitFor(() =>
       expect(panel.container.querySelector(".computer__ongoing-sub")?.textContent).toMatch(
-        /^Automatic task · Failed · 2 s · /,
+        /^Automatic task · Failed · /,
       ),
     );
     const sub = panel.container.querySelector(".computer__ongoing-sub")?.textContent ?? "";
@@ -1476,7 +1601,7 @@ describe("ComputerPanel activity and details", () => {
     });
     await waitFor(() =>
       expect(panel.container.querySelector(".computer__ongoing-sub")?.textContent).toMatch(
-        /^Group · Succeeded · /,
+        /^Group · Completed · /,
       ),
     );
   });

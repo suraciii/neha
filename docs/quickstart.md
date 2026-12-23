@@ -111,8 +111,8 @@ By default, while the Bot works, the square at the end of the empty message box 
 
 Select a Bot's name in the Chat header to open its overview sidebar:
 
-- **Activity** shows live progress, the Bot's Computer status, and scheduled Automations.
-- **Library** collects Pages and Files from the conversation, with pinned items at the top.
+- **Activity** shows live progress, the Bot's Computer status, and scheduled Automations. For recent work, look for the title or the request that started it. Select the entry for details.
+- **Library** collects Pages and Files the Bot sends you. Pinned items appear first. To find a File you uploaded, use [Search](#search-the-record).
 - **Bot settings** lets the Bot's owner edit its name, description, **Working instructions**, **Model**, **Memory**, **Reading voice**, **Automations**, **Who can use it**, and **Tools & permissions** (Computer, MCP tools, credentials, and Approval rules).
 
 You can also share a Bot's setup offline as a `.neha-bot` template (excluding credentials and private notes) from **Share as template** in Bot settings or via `neha bot template export` and `neha bot import`.

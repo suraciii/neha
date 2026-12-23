@@ -115,6 +115,24 @@
   }
 
   .bot-library__empty {
+    padding-block-start: clamp(38px, 7vh, 66px);
+  }
+
+  .bot-library__empty .empty-state__icon .icon {
+    width: 30px;
+    height: 30px;
+  }
+
+  .bot-library__empty .empty-state__title {
+    color: var(--ink-3);
+    font-weight: 400;
+    line-height: var(--lh-cjk);
+    text-wrap: balance;
+  }
+
+  /* The Library has rows, but the chosen narrowing matches none of them. The
+     search and filters stay above this line so the reader can widen it. */
+  .bot-library__no-match {
     color: var(--ink-4);
     font-size: var(--text-sm);
   }

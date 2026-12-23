@@ -446,7 +446,7 @@ const app: Record<AppKey, string> = {
   "bot.info.skills.none": "没有启用技能。",
   "bot.info.tools": "工具",
   "bot.library.download": "下载 {name}",
-  "bot.library.empty": "这个资料库还是空的。",
+  "bot.library.empty": "{name} 发来的文件和页面会出现在这里。",
   "bot.library.empty.filter": "没有符合此筛选的内容。",
   "bot.library.empty.search": "没有符合搜索的资料。",
   "bot.library.failed": "无法读取资料库。",

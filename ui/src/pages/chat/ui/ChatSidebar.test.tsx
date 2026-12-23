@@ -3,7 +3,7 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Account, Bot, Commands } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { botUsageOf } from "@/test/fakeSpace";
+import { botUsageOf, fileOf } from "@/test/fakeSpace";
 import type { BotPanelEntry } from "./BotPanel";
 import ChatSidebar, { type SidebarTab } from "./ChatSidebar";
 
@@ -30,9 +30,9 @@ const bot: Bot = {
 
 const account = { id: "u1", display_name: "Ada" } as Account;
 
-function commands(): Commands {
+function commands(files: ReturnType<typeof fileOf>[] = []): Commands {
   return {
-    command: vi.fn(async () => ({ bot: "b1", pages: [], files: [] })),
+    command: vi.fn(async () => ({ bot: "b1", pages: [], files })),
   } as unknown as Commands;
 }
 
@@ -155,9 +155,7 @@ describe("ChatSidebar", () => {
     expect(element(container, "#sidebar-panel-activity").hasAttribute("hidden")).toBe(true);
     expect(element(container, "#sidebar-panel-library").hasAttribute("hidden")).toBe(false);
     await waitFor(() =>
-      expect(container.querySelector(".bot-library")?.textContent).toContain(
-        "This Library is empty.",
-      ),
+      expect(element(container, ".bot-library__empty").textContent).toContain(bot.name),
     );
     expect(shownCommands.command).toHaveBeenCalledWith("page_library", { bot: "b1" });
   });
@@ -170,7 +168,7 @@ describe("ChatSidebar", () => {
         soloLocal={solo()}
         account={account}
         users={[]}
-        commands={commands()}
+        commands={commands([fileOf({ name: "report.html" })])}
         pageEvents={0}
         fileEvents={0}
         tab="library"
@@ -181,7 +179,7 @@ describe("ChatSidebar", () => {
         <div data-testid="activity-body">work</div>
       </ChatSidebar>
     ));
-    await waitFor(() => expect(container.querySelector(".bot-library")).toBeTruthy());
+    await waitFor(() => expect(container.querySelector("[data-library-file]")).toBeTruthy());
     const filters = () => [
       ...container.querySelectorAll<HTMLButtonElement>(".bot-library__filters button"),
     ];
@@ -199,6 +197,6 @@ describe("ChatSidebar", () => {
     flush(() => setSolo(true));
     await waitFor(() => expect(labels()).toEqual(["All", "Pages", "Files"]));
     expect(filterNamed("All")?.getAttribute("aria-pressed")).toBe("true");
-    expect(container.textContent).toContain("This Library is empty.");
+    expect(container.textContent).toContain("report.html");
   });
 });

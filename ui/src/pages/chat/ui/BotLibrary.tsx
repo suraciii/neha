@@ -46,6 +46,7 @@ import { dayLabel, timeOfDay } from "@/shared/lib/format";
 import { isContextMenuKey, shouldYieldToNativeContextMenu } from "@/shared/lib/interaction";
 import { downloadPageHtml } from "@/shared/lib/navigation";
 import Banner from "@/shared/ui/Banner";
+import EmptyState from "@/shared/ui/EmptyState";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import { MenuItem, MenuPanel, MenuSeparator } from "@/shared/ui/Menu";
@@ -266,6 +267,12 @@ export default function BotLibrary(props: BotLibraryProps) {
       const next = await commands.command("page_library", { bot });
       if (disposed || gen !== generation || next.bot !== bot) return;
       setAnswer(next);
+      // The controls disappear with the last item. Don't leave a hidden
+      // filter that would exclude the next delivery.
+      if (!hasItems(next)) {
+        setFilter("all");
+        setQuery("");
+      }
       // An answer from before pins existed names none.
       if ((pinWrites.get(bot) ?? 0) === 0) {
         setPins(new Set((Array.isArray(next.pins) ? next.pins : []).map(pinKey)));
@@ -295,10 +302,8 @@ export default function BotLibrary(props: BotLibraryProps) {
   );
 
   const groups = createMemo(() => groupLibrary(items(), pins()));
-  const hasItems = () => {
-    const current = answer();
-    return current !== null && (current.pages.length > 0 || current.files.length > 0);
-  };
+  const hasItems = (current = answer()) =>
+    current !== null && (current.pages.length > 0 || current.files.length > 0);
 
   async function togglePin(item: LibraryItem, target: HTMLElement) {
     if (disposed) return;
@@ -810,8 +815,8 @@ export default function BotLibrary(props: BotLibraryProps) {
   return (
     <>
       <div class="bot-library" ref={root}>
-        <div class="bot-library__tools">
-          <Show when={hasItems()}>
+        <Show when={hasItems()}>
+          <div class="bot-library__tools">
             <SearchInput
               class="bot-library__search"
               size="sm"
@@ -820,18 +825,18 @@ export default function BotLibrary(props: BotLibraryProps) {
               value={query()}
               onInput={setQuery}
             />
-          </Show>
-          <SegmentedControl<LibraryFilter>
-            class="bot-library__filters"
-            label={t("bot.library.filters")}
-            value={activeFilter()}
-            items={filters().map((value) => ({
-              value,
-              label: t(`bot.library.filter.${value}`),
-            }))}
-            onChange={setFilter}
-          />
-        </div>
+            <SegmentedControl<LibraryFilter>
+              class="bot-library__filters"
+              label={t("bot.library.filters")}
+              value={activeFilter()}
+              items={filters().map((value) => ({
+                value,
+                label: t(`bot.library.filter.${value}`),
+              }))}
+              onChange={setFilter}
+            />
+          </div>
+        </Show>
         <Show when={fileNotice()}>
           <Banner tone="info">{fileNotice()}</Banner>
         </Show>
@@ -865,29 +870,43 @@ export default function BotLibrary(props: BotLibraryProps) {
             )}
           </Show>
           <Show
-            when={groups().length > 0}
+            when={hasItems()}
             fallback={
-              <p class="bot-library__empty" role="status">
-                {t(
-                  query().trim() !== ""
-                    ? "bot.library.empty.search"
-                    : activeFilter() === "all"
-                      ? "bot.library.empty"
-                      : "bot.library.empty.filter",
-                )}
-              </p>
+              <Show when={!error()}>
+                <EmptyState
+                  class="bot-library__empty"
+                  live
+                  size="lg"
+                  icon="folder"
+                  title={t("bot.library.empty", { name: props.bot.name })}
+                />
+              </Show>
             }
           >
-            <For each={groups()}>
-              {(group) => (
-                <section class="bot-library__group" aria-label={t(`bot.library.group.${group.id}`)}>
-                  <h2 class="bot-library__group-title">{t(`bot.library.group.${group.id}`)}</h2>
-                  <ul class="bot-library__rows">
-                    <For each={group.items}>{(item) => row(item)}</For>
-                  </ul>
-                </section>
-              )}
-            </For>
+            <Show
+              when={groups().length > 0}
+              fallback={
+                <p class="bot-library__no-match" role="status">
+                  {t(
+                    query().trim() !== "" ? "bot.library.empty.search" : "bot.library.empty.filter",
+                  )}
+                </p>
+              }
+            >
+              <For each={groups()}>
+                {(group) => (
+                  <section
+                    class="bot-library__group"
+                    aria-label={t(`bot.library.group.${group.id}`)}
+                  >
+                    <h2 class="bot-library__group-title">{t(`bot.library.group.${group.id}`)}</h2>
+                    <ul class="bot-library__rows">
+                      <For each={group.items}>{(item) => row(item)}</For>
+                    </ul>
+                  </section>
+                )}
+              </For>
+            </Show>
           </Show>
         </Show>
       </div>
