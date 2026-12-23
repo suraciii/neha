@@ -1298,6 +1298,7 @@ const OPTIONAL_SPACE_SOURCE_COLUMNS: [(&str, &str); 9] = [
     ("computers", "update_policy"),
 ];
 
+#[allow(clippy::too_many_arguments)]
 async fn build_space_plans(
     connection: &mut PgConnection,
     source_columns: &BTreeMap<String, BTreeSet<String>>,
