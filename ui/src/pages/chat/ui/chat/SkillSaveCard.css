@@ -134,7 +134,32 @@
     overflow-wrap: anywhere;
   }
 
-  .skill-save-card__body,
+  /* The instruction body is ordinary paper-and-ink prose, not a code block;
+     Markdown owns its block rhythm and the Chat's text classes set the size. */
+  .skill-save-card__body {
+    min-width: 0;
+    color: var(--ink);
+  }
+
+  .skill-save-card__body .chat__text {
+    font-size: var(--text-md);
+    line-height: 1.55;
+  }
+
+  .skill-save-card__body .md-heading {
+    font-size: var(--text-md);
+    line-height: 1.4;
+  }
+
+  .skill-save-card__body .chat__text--markdown > :first-child {
+    margin-top: 0;
+  }
+
+  .skill-save-card__body .chat__text--markdown > :last-child {
+    margin-bottom: 0;
+  }
+
+  /* Script sources stay machine data: monospace on a sunken sheet. */
   .skill-save-card__script-source {
     margin: 0;
     max-width: 100%;

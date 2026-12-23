@@ -15,6 +15,7 @@ import { CardPlaceholder } from "@/shared/ui/CardPlaceholder";
 import Disclosure from "@/shared/ui/Disclosure";
 import { Field, Input, Textarea } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
+import Markdown from "@/shared/ui/Markdown";
 import {
   confirmSkillDraft,
   dismissSkillDraft,
@@ -71,7 +72,9 @@ function SkillSaveContentDetail(props: SkillSaveContentDetailProps) {
       <Show when={props.showDescription && description() !== ""}>
         <p class="skill-save-card__description">{description()}</p>
       </Show>
-      <pre class="skill-save-card__body">{props.content.body}</pre>
+      <div class="skill-save-card__body">
+        <Markdown text={props.content.body} headingBase={4} />
+      </div>
       <Show when={props.content.scripts.length > 0}>
         <div class="skill-save-card__scripts">
           <h3 class="skill-save-card__label">{t("chat.skillSave.scriptsTitle")}</h3>
@@ -540,7 +543,7 @@ export default function SkillSaveCard(props: SkillSaveCardProps) {
         <div class="skill-save-card__row skill-save-card__row--terminal">
           <Icon name="dot" size="sm" class="skill-save-card__mark" />
           <p class="skill-save-card__line" role="status">
-            {skillSaveTerminalLine(current().state)}
+            {skillSaveTerminalLine(current().state, current().reference.title)}
           </p>
         </div>
       </Show>

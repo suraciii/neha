@@ -21,6 +21,16 @@ use neha_loop::Recorder as _;
 use neha_loop::tools::{SkillSaveCall, SkillSaveScript};
 use neha_record::state::ActionView;
 
+/// How long an assertion waits for the Skill library lock to be observed free.
+///
+/// A lock that must already be released gets generous headroom so a loaded CI
+/// runner cannot fail a correct implementation; a lock that must still be held
+/// keeps a short window.
+const LOCK_RELEASED_WAIT: Duration = Duration::from_secs(1);
+
+/// The short window used to prove the Skill library lock is still held.
+const LOCK_BLOCKED_WAIT: Duration = Duration::from_millis(50);
+
 fn session() -> Session {
     Session {
         id: Id::new(),
@@ -1299,13 +1309,13 @@ async fn a_save_is_staged_with_the_library_lock_until_the_recorder_appends() {
     );
     assert!(fixture.latest_card(&pending_draft).await.is_none());
     assert!(
-        tokio::time::timeout(Duration::from_millis(50), locks.library())
+        tokio::time::timeout(LOCK_BLOCKED_WAIT, locks.library())
             .await
             .is_err(),
         "the staged Card retains the library lock"
     );
     let blocked = tokio::time::timeout(
-        Duration::from_millis(50),
+        LOCK_BLOCKED_WAIT,
         fixture.command(
             &fixture.owner,
             Id::new(),
@@ -1341,7 +1351,7 @@ async fn a_save_is_staged_with_the_library_lock_until_the_recorder_appends() {
         SkillSaveCardState::Pending
     );
     assert!(
-        tokio::time::timeout(Duration::from_millis(50), locks.library())
+        tokio::time::timeout(LOCK_RELEASED_WAIT, locks.library())
             .await
             .is_ok(),
         "dropping the recorder's guard releases the library lock"
@@ -1381,7 +1391,7 @@ async fn a_save_is_staged_with_the_library_lock_until_the_recorder_appends() {
         SkillSaveCardState::Pending
     );
     assert!(
-        tokio::time::timeout(Duration::from_millis(50), locks.library())
+        tokio::time::timeout(LOCK_BLOCKED_WAIT, locks.library())
             .await
             .is_err(),
         "the staged save holds the library lock"
@@ -1530,7 +1540,7 @@ async fn the_real_recorder_commits_staged_saves_with_action_finished_and_release
     );
     assert!(fixture.latest_card(&draft).await.is_none());
     assert!(
-        tokio::time::timeout(Duration::from_millis(50), locks.library())
+        tokio::time::timeout(LOCK_BLOCKED_WAIT, locks.library())
             .await
             .is_err(),
         "the staged Card keeps the library lock until the recorder appends"
@@ -1570,7 +1580,7 @@ async fn the_real_recorder_commits_staged_saves_with_action_finished_and_release
         SkillSaveCardState::Pending
     );
     assert!(
-        tokio::time::timeout(Duration::from_millis(50), locks.library())
+        tokio::time::timeout(LOCK_RELEASED_WAIT, locks.library())
             .await
             .is_ok(),
         "the recorder releases the library lock after the append"
@@ -1620,7 +1630,7 @@ async fn the_real_recorder_commits_staged_saves_with_action_finished_and_release
         );
     }
     assert!(
-        tokio::time::timeout(Duration::from_millis(50), locks.library())
+        tokio::time::timeout(LOCK_BLOCKED_WAIT, locks.library())
             .await
             .is_err(),
         "the staged quiet save keeps the library lock"
@@ -1666,7 +1676,7 @@ async fn the_real_recorder_commits_staged_saves_with_action_finished_and_release
         assert!(state.bots[&fixture.bot].skills.contains(&quiet_skill));
     }
     assert!(
-        tokio::time::timeout(Duration::from_millis(50), locks.library())
+        tokio::time::timeout(LOCK_RELEASED_WAIT, locks.library())
             .await
             .is_ok(),
         "the quiet append releases the library lock"

@@ -5,8 +5,8 @@ use std::sync::Arc;
 use neha::error::ErrorCode;
 use neha::id::Id;
 use neha::record::{
-    Author, Event, EventDraft, EventKind, GroupPrincipal, GroupRole, MAX_GROUP_CANVAS_BYTES,
-    PageAccess,
+    APP_CARD_KIND, Author, Event, EventDraft, EventKind, GroupPrincipal, GroupRole,
+    MAX_GROUP_CANVAS_BYTES, PageAccess, SKILL_SAVE_CARD_KIND, VIEW_CARD_KIND,
 };
 use neha::seq::Seq;
 use neha::surface::{
@@ -6216,6 +6216,337 @@ async fn message_pagination_previews_and_bounded_reads_postgres() {
         return;
     };
     assert_message_pagination_previews_and_bounded_reads(&fixture).await;
+    fixture.shutdown().await;
+}
+
+/// One Bot-authored Message draft, optionally carrying a Card.
+fn bot_message(base: &Base, bot: Id, chat: Id, text: &str, card: Option<Value>) -> EventDraft {
+    let mut payload = json!({"message": Id::new(), "chat": chat, "text": text});
+    if let Some(card) = card {
+        payload["card"] = card;
+    }
+    draft(EventKind::MessageAdded, Author::Bot(bot), payload).acting(base.owner.account.id)
+}
+
+/// Creates one Bot and its Chat on a fresh Computer for `base.owner`.
+async fn new_bot_chat(fixture: &Fixture, base: &Base) -> (Id, Id) {
+    let owner = base.owner.account.id;
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    fixture
+        .append(
+            vec![
+                draft(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                draft(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                draft(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+            ],
+            None,
+        )
+        .await;
+    (bot, chat)
+}
+
+/// One valid `skill_save` Card in `state` for a stub draft.
+fn skill_save_card(state: &str, title: &str) -> Value {
+    let mut input = json!({
+        "state": state,
+        "draft": "a".repeat(64),
+        "name": "sort-raw-photos",
+        "title": title,
+        "description": "Sort photos into dated folders.",
+        "scope": "bot",
+    });
+    match state {
+        "pending" => {
+            input["reasons"] = json!(["scripts"]);
+            input["script_names"] = json!(["sort.py"]);
+        }
+        "saved" => {
+            input["skill"] = json!(Id::new());
+            input["snapshot"] = json!("b".repeat(64));
+        }
+        "undone" => {
+            input["skill"] = json!(Id::new());
+        }
+        _ => {}
+    }
+    json!({"kind": SKILL_SAVE_CARD_KIND, "input": input})
+}
+
+/// Returns one listed Conversation entry by id.
+fn listed_entry(list: &Value, id: Id) -> &Value {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == json!(id))
+        .unwrap_or_else(|| panic!("{id} is listed"))
+}
+
+async fn assert_skill_save_cards_skip_last_message_preview(fixture: &Fixture) {
+    let base = base(fixture).await;
+    let owner = base.owner.account.id;
+
+    // 1) A text Message followed by `skill_save` Cards keeps the text preview,
+    //    with the text Message's timestamp and no Card or File flags.
+    let text_at = Timestamp::from_microseconds(NOW_MICROS + 1_000).unwrap();
+    let saved_at = Timestamp::from_microseconds(NOW_MICROS + 2_000).unwrap();
+    let undone_at = Timestamp::from_microseconds(NOW_MICROS + 3_000).unwrap();
+    fixture
+        .append(
+            vec![bot_message(
+                &base,
+                base.bot,
+                base.chat,
+                "Sorted the photos",
+                None,
+            )],
+            Some(text_at),
+        )
+        .await;
+    fixture
+        .append(
+            vec![bot_message(
+                &base,
+                base.bot,
+                base.chat,
+                "",
+                Some(skill_save_card("saved", "Sort photos")),
+            )],
+            Some(saved_at),
+        )
+        .await;
+    let chats = fixture.command_ok(&base.owner, CommandCall::ChatList).await;
+    let preview = &listed_entry(&chats, base.chat)["last_message_preview"];
+    assert_eq!(preview["text"], json!("Sorted the photos"));
+    assert_eq!(preview["file"], json!(false));
+    assert_eq!(preview["card"], json!(false));
+    assert_eq!(preview["at"], json!(text_at));
+
+    // A run of `skill_save` Cards longer than one backward scan page keeps
+    // scanning past every one of them.
+    let cards: Vec<EventDraft> = (0..33)
+        .map(|_| {
+            bot_message(
+                &base,
+                base.bot,
+                base.chat,
+                "",
+                Some(skill_save_card("undone", "Sort photos")),
+            )
+        })
+        .collect();
+    fixture.append(cards, Some(undone_at)).await;
+    let chats = fixture.command_ok(&base.owner, CommandCall::ChatList).await;
+    let preview = &listed_entry(&chats, base.chat)["last_message_preview"];
+    assert_eq!(preview["text"], json!("Sorted the photos"));
+    assert_eq!(preview["file"], json!(false));
+    assert_eq!(preview["card"], json!(false));
+    assert_eq!(preview["at"], json!(text_at));
+    let conversations = fixture
+        .command_ok(&base.owner, CommandCall::ConversationList)
+        .await;
+    assert_eq!(
+        &listed_entry(&conversations, base.chat)["last_message_preview"],
+        preview,
+        "ConversationList reads the same preview as ChatList"
+    );
+
+    // 2) A Chat whose only Message is a `skill_save` Card has no preview.
+    let (only_bot, only_card_chat) = new_bot_chat(fixture, &base).await;
+    fixture
+        .append(
+            vec![bot_message(
+                &base,
+                only_bot,
+                only_card_chat,
+                "",
+                Some(skill_save_card("pending", "Sort photos")),
+            )],
+            Some(saved_at),
+        )
+        .await;
+    let chats = fixture.command_ok(&base.owner, CommandCall::ChatList).await;
+    assert!(
+        listed_entry(&chats, only_card_chat)
+            .get("last_message_preview")
+            .is_none(),
+        "a Chat with only a `skill_save` Card must show no preview"
+    );
+    let conversations = fixture
+        .command_ok(&base.owner, CommandCall::ConversationList)
+        .await;
+    assert!(
+        listed_entry(&conversations, only_card_chat)
+            .get("last_message_preview")
+            .is_none()
+    );
+
+    // 3) A `view` Card is still a preview when a `skill_save` Card follows it:
+    //    the view summary and Card flag survive the skip.
+    let (view_bot, view_chat) = new_bot_chat(fixture, &base).await;
+    let view_at = Timestamp::from_microseconds(NOW_MICROS + 4_000).unwrap();
+    fixture
+        .append(
+            vec![bot_message(
+                &base,
+                view_bot,
+                view_chat,
+                "",
+                Some(json!({
+                    "kind": VIEW_CARD_KIND,
+                    "input": {
+                        "title": "Release Checklist",
+                        "subtitle": "v2.4",
+                        "body": [{"kind": "detail", "label": "Tests", "value": "Green"}],
+                    }
+                })),
+            )],
+            Some(view_at),
+        )
+        .await;
+    fixture
+        .append(
+            vec![bot_message(
+                &base,
+                view_bot,
+                view_chat,
+                "",
+                Some(skill_save_card("saved", "Sort photos")),
+            )],
+            Some(saved_at),
+        )
+        .await;
+    let chats = fixture.command_ok(&base.owner, CommandCall::ChatList).await;
+    let preview = &listed_entry(&chats, view_chat)["last_message_preview"];
+    assert_eq!(preview["text"], json!("Release Checklist — v2.4"));
+    assert_eq!(preview["file"], json!(false));
+    assert_eq!(preview["card"], json!(true));
+    assert_eq!(preview["at"], json!(view_at));
+
+    // 4) A normal `app` Card is not skipped: its File and Card flags stay.
+    let (app_bot, app_chat) = new_bot_chat(fixture, &base).await;
+    let app_file = add_file(
+        fixture,
+        &base,
+        app_chat,
+        Author::Bot(app_bot),
+        "app.html",
+        b"<p>app</p>",
+    )
+    .await;
+    let app_at = Timestamp::from_microseconds(NOW_MICROS + 5_000).unwrap();
+    fixture
+        .append(
+            vec![
+                draft(
+                    EventKind::MessageAdded,
+                    Author::Bot(app_bot),
+                    json!({
+                        "message": Id::new(),
+                        "chat": app_chat,
+                        "text": "",
+                        "file": app_file,
+                        "card": {"kind": APP_CARD_KIND, "file": app_file},
+                    }),
+                )
+                .acting(owner),
+            ],
+            Some(app_at),
+        )
+        .await;
+    fixture
+        .append(
+            vec![bot_message(
+                &base,
+                app_bot,
+                app_chat,
+                "",
+                Some(skill_save_card("saved", "Sort photos")),
+            )],
+            Some(saved_at),
+        )
+        .await;
+    let chats = fixture.command_ok(&base.owner, CommandCall::ChatList).await;
+    let preview = &listed_entry(&chats, app_chat)["last_message_preview"];
+    assert_eq!(preview["text"], json!(""));
+    assert_eq!(preview["file"], json!(true));
+    assert_eq!(preview["card"], json!(true));
+    assert_eq!(preview["at"], json!(app_at));
+
+    // 5) Groups share the batched read and skip `skill_save` Cards the same way.
+    let group_at = Timestamp::from_microseconds(NOW_MICROS + 6_000).unwrap();
+    fixture
+        .append(
+            vec![bot_message(
+                &base,
+                base.bot,
+                base.group,
+                "Group progress",
+                None,
+            )],
+            Some(group_at),
+        )
+        .await;
+    fixture
+        .append(
+            vec![bot_message(
+                &base,
+                base.bot,
+                base.group,
+                "",
+                Some(skill_save_card("dismissed", "Sort photos")),
+            )],
+            Some(saved_at),
+        )
+        .await;
+    let groups = fixture
+        .command_ok(&base.owner, CommandCall::GroupList)
+        .await;
+    let preview = &listed_entry(&groups, base.group)["last_message_preview"];
+    assert_eq!(preview["text"], json!("Group progress"));
+    assert_eq!(preview["file"], json!(false));
+    assert_eq!(preview["card"], json!(false));
+    assert_eq!(preview["at"], json!(group_at));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn skill_save_cards_skip_last_message_preview_sqlite() {
+    let fixture = Fixture::sqlite().await;
+    assert_skill_save_cards_skip_last_message_preview(&fixture).await;
+    fixture.shutdown().await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn skill_save_cards_skip_last_message_preview_postgres() {
+    let Some(fixture) = Fixture::postgres().await else {
+        return;
+    };
+    assert_skill_save_cards_skip_last_message_preview(&fixture).await;
     fixture.shutdown().await;
 }
 

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { QuestionDecision, QuestionView } from "@/shared/api";
@@ -421,6 +421,7 @@ describe("QuestionCard short form", () => {
         target: { value: "   " },
       }),
     );
+    flush(() => fireEvent.click(button(screen, "Add a note")));
     flush(() =>
       fireEvent.input(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Note" }), {
         target: { value: "  " },
@@ -433,6 +434,41 @@ describe("QuestionCard short form", () => {
     expect(screen.decide).not.toHaveBeenCalled();
     flush(() => fireEvent.click(button(screen, "Skip")));
     expect(decisionOf(screen)).toEqual({ kind: "skipped" });
+  });
+
+  it("keeps a form's note folded until asked for and never folds written words away", async () => {
+    const screen = view({ input: formInput }, { text: "Plan the release" });
+    expect(screen.queryByRole("textbox", { name: "Note" })).toBeNull();
+    const open = button(screen, "Add a note");
+    expect(open.getAttribute("aria-expanded")).toBe("false");
+
+    // Opening mounts and focuses the field; an empty field folds back.
+    flush(() => fireEvent.click(open));
+    const note = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Note" });
+    await Promise.resolve();
+    expect(document.activeElement).toBe(note);
+    expect(button(screen, "Collapse").getAttribute("aria-expanded")).toBe("true");
+    flush(() => fireEvent.click(button(screen, "Collapse")));
+    expect(screen.queryByRole("textbox", { name: "Note" })).toBeNull();
+
+    // Once it holds words, the field stays in view and the fold control goes.
+    flush(() => fireEvent.click(button(screen, "Add a note")));
+    const reopened = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Note" });
+    flush(() => fireEvent.input(reopened, { target: { value: "Use EU hosts" } }));
+    expect(screen.queryByRole("button", { name: "Collapse" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add a note" })).toBeNull();
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Note" })).toBe(reopened);
+
+    // The note still joins the short form's answer summary.
+    flush(() =>
+      fireEvent.click(screen.getByRole<HTMLInputElement>("radio", { name: "Production" })),
+    );
+    flush(() => fireEvent.click(button(screen, "Send")));
+    expect(decisionOf(screen)).toEqual({
+      kind: "answered",
+      text: "Environment: Production\nNote: Use EU hosts",
+      answers: [{ id: "env", option: 1 }],
+    });
   });
 
   it("submits only the answered fields when the form is partly filled", () => {
@@ -480,6 +516,7 @@ describe("QuestionCard short form", () => {
     expect(screen.getByRole("button", { name: "Keep quiet" }).getAttribute("aria-pressed")).toBe(
       "false",
     );
+    flush(() => fireEvent.click(button(screen, "Add a note")));
     flush(() =>
       fireEvent.input(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Note" }), {
         target: { value: "Use EU hosts" },
@@ -538,8 +575,54 @@ describe("QuestionCard short form", () => {
     });
   });
 
+  it("clears a boolean when its chosen side is clicked again and lets it be answered again", () => {
+    const screen = view({ input: formInput }, { text: "Plan the release" });
+    const yes = () => button(screen, "Tell everyone");
+    const no = () => button(screen, "Keep quiet");
+
+    flush(() => fireEvent.click(yes()));
+    expect(yes().getAttribute("aria-pressed")).toBe("true");
+    // Clicking the chosen side clears the field back to unanswered.
+    flush(() => fireEvent.click(yes()));
+    expect(yes().getAttribute("aria-pressed")).toBe("false");
+    expect(no().getAttribute("aria-pressed")).toBe("false");
+    expect(button(screen, "Send").disabled).toBe(true);
+    expect(lastDraft(screen)?.answers).toEqual({});
+
+    // A cleared boolean stays out of a partly answered form's answers.
+    flush(() =>
+      fireEvent.input(screen.getByRole<HTMLInputElement>("textbox", { name: "Release name" }), {
+        target: { value: "Spring" },
+      }),
+    );
+    flush(() => fireEvent.click(button(screen, "Send")));
+    expect(decisionOf(screen)).toEqual({
+      kind: "answered",
+      text: "Release name: Spring",
+      answers: [{ id: "name", text: "Spring" }],
+    });
+
+    // The cleared field can be chosen again.
+    flush(() => fireEvent.click(no()));
+    expect(no().getAttribute("aria-pressed")).toBe("true");
+    flush(() => fireEvent.click(no()));
+    expect(no().getAttribute("aria-pressed")).toBe("false");
+    flush(() => fireEvent.click(yes()));
+    expect(yes().getAttribute("aria-pressed")).toBe("true");
+    flush(() => fireEvent.click(button(screen, "Send")));
+    expect(decisionOf(screen, 1)).toEqual({
+      kind: "answered",
+      text: "Release name: Spring\nNotify the team: Tell everyone",
+      answers: [
+        { id: "name", text: "Spring" },
+        { id: "notify", boolean: true },
+      ],
+    });
+  });
+
   it("sends a note on its own without structured answers", () => {
     const screen = view({ input: formInput }, { text: "Plan the release" });
+    flush(() => fireEvent.click(button(screen, "Add a note")));
     flush(() =>
       fireEvent.input(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Note" }), {
         target: { value: "Call first" },
@@ -583,6 +666,8 @@ describe("QuestionCard short form", () => {
     expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Note" }).value).toBe(
       "Keep the window",
     );
+    expect(screen.queryByRole("button", { name: "Add a note" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Collapse" })).toBeNull();
     flush(() => fireEvent.click(button(screen, "Send")));
     expect(decisionOf(screen)).toEqual({
       kind: "answered",
@@ -624,6 +709,7 @@ describe("QuestionCard short form", () => {
     flush(() => fireEvent.click(screen.getByRole("checkbox", { name: "格式" })));
     flush(() => fireEvent.click(screen.getByRole("checkbox", { name: "测试" })));
     flush(() => fireEvent.click(screen.getByRole("button", { name: "是" })));
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "添加说明" })));
     flush(() =>
       fireEvent.input(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "补充说明" }), {
         target: { value: "先通知我" },
@@ -736,6 +822,83 @@ describe("QuestionCard keyboard", () => {
       ],
     });
   });
+
+  it("gates A–F and Ctrl/Cmd+Enter to the focused card when two Cards wait", () => {
+    const firstDecide = vi.fn<(question: QuestionView, decision: QuestionDecision) => void>();
+    const secondDecide = vi.fn<(question: QuestionView, decision: QuestionDecision) => void>();
+    const firstQuestion = { ...question, question: "q1", message: "m1" };
+    const secondQuestion = { ...question, question: "q2", message: "m2" };
+    const screen = render(() => (
+      <>
+        <QuestionCard
+          question={firstQuestion}
+          text="Which environment?"
+          viewer="u1"
+          actingName="Ada"
+          pending={false}
+          onDecide={firstDecide}
+        />
+        <QuestionCard
+          question={secondQuestion}
+          text="Which environment?"
+          viewer="u1"
+          actingName="Ada"
+          pending={false}
+          onDecide={secondDecide}
+        />
+      </>
+    ));
+    const articles = screen.container.querySelectorAll<HTMLElement>("article.question");
+    const first = articles[0];
+    const second = articles[1];
+    if (!first || !second) throw new Error("expected two Question Cards");
+    const firstView = within(first);
+    const secondView = within(second);
+    const firstStaging = firstView.getByRole<HTMLButtonElement>("button", { name: "Staging" });
+    const secondStaging = secondView.getByRole<HTMLButtonElement>("button", { name: "Staging" });
+    const pressed = (target: HTMLButtonElement) => target.getAttribute("aria-pressed");
+
+    // Focus outside both Cards: the letter and the shortcut leave both alone.
+    pressKey("a");
+    pressKey("Enter", { ctrlKey: true });
+    expect(pressed(firstStaging)).toBe("false");
+    expect(pressed(secondStaging)).toBe("false");
+    expect(firstDecide).not.toHaveBeenCalled();
+    expect(secondDecide).not.toHaveBeenCalled();
+
+    // A focused Card with nothing to send yet leaves the shortcut alone.
+    firstStaging.focus();
+    pressKey("Enter", { ctrlKey: true }, firstStaging);
+    expect(firstDecide).not.toHaveBeenCalled();
+    expect(secondDecide).not.toHaveBeenCalled();
+
+    // Focus inside the first Card: A chooses only that Card's first row.
+    pressKey("a", {}, firstStaging);
+    expect(pressed(firstStaging)).toBe("true");
+    expect(firstView.getByRole("button", { name: "Production" }).getAttribute("aria-pressed")).toBe(
+      "false",
+    );
+    expect(pressed(secondStaging)).toBe("false");
+    expect(
+      secondView.getByRole("button", { name: "Production" }).getAttribute("aria-pressed"),
+    ).toBe("false");
+
+    // The shortcut answers only the focused Card, and only when it can submit.
+    secondStaging.focus();
+    pressKey("Enter", { metaKey: true }, secondStaging);
+    expect(firstDecide).not.toHaveBeenCalled();
+    expect(secondDecide).not.toHaveBeenCalled();
+
+    firstStaging.focus();
+    pressKey("Enter", { metaKey: true }, firstStaging);
+    expect(firstDecide).toHaveBeenCalledTimes(1);
+    expect(firstDecide).toHaveBeenCalledWith(expect.objectContaining({ question: "q1" }), {
+      kind: "answered",
+      text: "Staging",
+      option: 0,
+    });
+    expect(secondDecide).not.toHaveBeenCalled();
+  });
 });
 
 describe("QuestionCard embedded", () => {
@@ -748,6 +911,8 @@ describe("QuestionCard embedded", () => {
     expect(screen.container.querySelector("h2")).toBeNull();
     expect(screen.container.textContent).toContain("The Group needs these.");
     expect(screen.getByRole("textbox", { name: "Note" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add a note" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Collapse" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Write answer" })).toBeNull();
     flush(() => fireEvent.click(screen.getByRole<HTMLInputElement>("radio", { name: "Staging" })));
     const submit = button(screen, "Answer");

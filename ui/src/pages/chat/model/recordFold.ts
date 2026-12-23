@@ -16,7 +16,7 @@ import { liveActionResultHint, liveActionSummary } from "./actionIntent";
 import { readCard } from "./cards";
 import { vaultRequested } from "./credentials";
 import { applyGroupBoardEvent } from "./groupEvents";
-import { readAutomation, readHandoff } from "./messages";
+import { previewableCard, readAutomation, readHandoff } from "./messages";
 import { isPageEvent } from "./pages";
 import { questionDecision, questionRequested } from "./questions";
 import type { RecordHost } from "./recordHost";
@@ -526,15 +526,20 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
         ...(card ? { card } : {}),
       });
     }
-    // A Card-only Message has no prose text; a view Card supplies its title,
-    // while other Cards name the app instead. The event's own time keeps the
-    // row's clock current without a read.
-    setPreview(host.setChatState, chat, {
-      text: text.trim() === "" ? viewCardSummary(card) : text,
-      file: carriedFiles.length > 0,
-      card: card !== null,
-      at: event.at,
-    });
+    // A `skill_save` Card records a Skill's save state, so the record never
+    // names it in a Chat's preview; the live stream leaves the existing
+    // preview alone for the same reason. Every other Card-only Message has no
+    // prose text: a view Card supplies its title, while other Cards name the
+    // app instead. The event's own time keeps the row's clock current without
+    // a read.
+    if (previewableCard(card)) {
+      setPreview(host.setChatState, chat, {
+        text: text.trim() === "" ? viewCardSummary(card) : text,
+        file: carriedFiles.length > 0,
+        card: card !== null,
+        at: event.at,
+      });
+    }
     // A Bot reply names its Run, which is how the page learns which Chat a
     // Run belongs to: the events that end a Run name no Chat.
     if (run) host.registry.noteRun(run, chat);

@@ -529,6 +529,7 @@ function messageHost() {
     activeId: () => "h1",
     registry: { noteRun: vi.fn() },
     run: { isQuiet: () => false },
+    readsConversation: () => true,
     retention,
     scheduler: { queueRefresh: vi.fn() },
   } as unknown as RecordHost;
@@ -569,6 +570,56 @@ describe("live Message Files", () => {
     expect(world.retention.withCards("h1", [])).toMatchObject([
       { id: "m1", file: "f2", files: ["f2", "f3", "f1"] },
       { id: "m2", file: null, files: ["f4", "f5"] },
+    ]);
+  });
+});
+
+describe("live roster previews of skill_save Cards", () => {
+  function addedEvent(seq: string, data: Record<string, unknown>): RecordEvent {
+    return {
+      seq,
+      kind: "neha.message.added",
+      version: 1,
+      at: `2026-01-02T10:00:0${seq}.000Z`,
+      author: { kind: "bot", id: "b1" },
+      data: { chat: "h1", message: `m${seq}`, ...data },
+    } as unknown as RecordEvent;
+  }
+
+  it("keeps the last Message's preview when a skill_save Card lands", () => {
+    const world = messageHost();
+    handleRecordEvent(world.host, addedEvent("1", { text: "hello" }));
+    handleRecordEvent(
+      world.host,
+      addedEvent("2", {
+        text: "",
+        card: { kind: "skill_save", state: "saved" },
+      }),
+    );
+
+    expect(world.host.chat.previews.h1).toEqual({
+      text: "hello",
+      file: false,
+      card: false,
+      at: "2026-01-02T10:00:01.000Z",
+    });
+    // Only the preview skips the Card: the live retention still holds it.
+    expect(world.retention.withCards("h1", [])).toMatchObject([
+      { id: "m1" },
+      { id: "m2", card: { kind: "skill_save" } },
+    ]);
+  });
+
+  it("leaves a Chat whose only Message is a skill_save Card without a preview", () => {
+    const world = messageHost();
+    handleRecordEvent(
+      world.host,
+      addedEvent("1", { text: "", card: { kind: "skill_save", state: "saved" } }),
+    );
+
+    expect(world.host.chat.previews.h1).toBeUndefined();
+    expect(world.retention.withCards("h1", [])).toMatchObject([
+      { id: "m1", card: { kind: "skill_save" } },
     ]);
   });
 });

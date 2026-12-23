@@ -123,7 +123,7 @@ pub async fn read_projection_snapshot(
                         let json = serde_json::to_string(&chat_ids)
                             .map_err(|_| corrupt("preview chat list JSON could not be encoded"))?;
                         q.push(
-                            "SELECT m.chat_id, m.text, m.file_id, m.card_json, m.at \
+                            "SELECT m.chat_id, m.seq, m.text, m.file_id, m.card_json, m.at \
                              FROM json_each(",
                         )
                         .bind(json)
@@ -139,14 +139,14 @@ pub async fn read_projection_snapshot(
                     #[cfg(feature = "postgres")]
                     Dialect::Postgres => {
                         q.push(
-                            "SELECT c.chat_id, m.text, m.file_id, m.card_json, m.at \
+                            "SELECT c.chat_id, m.seq, m.text, m.file_id, m.card_json, m.at \
                              FROM unnest(",
                         )
                         .bind(DbVal::TextArray(chat_ids))
                         .push(
                             "::text[]) AS c(chat_id) \
                              CROSS JOIN LATERAL (\
-                               SELECT text, file_id, card_json, at \
+                               SELECT seq, text, file_id, card_json, at \
                                FROM messages WHERE ",
                         )
                         .where_space()
@@ -157,36 +157,21 @@ pub async fn read_projection_snapshot(
                         );
                     }
                 }
-                for row in exec.fetch_all(q).await? {
+                for mut row in exec.fetch_all(q).await? {
                     let chat_id = row
                         .get_str("chat_id")?
                         .parse::<Id>()
                         .map_err(|_| corrupt("invalid chat_id in last_message_previews"))?;
-                    let raw_text = row.get_str("text")?;
-                    let card_json = row.get_opt_str("card_json")?;
-                    let mut text = truncate_preview_text(&raw_text);
-                    if text.trim().is_empty()
-                        && let Some(raw_card) = card_json.as_deref()
-                        && let Ok(parsed_card) =
-                            serde_json::from_str::<neha::record::CardData>(raw_card)
-                        && let Some(summary) =
-                            neha_record::state::chats::view_card_summary(Some(&parsed_card))
-                    {
-                        text = truncate_preview_text(&summary);
+                    if is_skill_save_card(&row)? {
+                        let before = row.get_i64("seq")?;
+                        let Some(earlier) =
+                            preview_before_skill_save(exec, chat_id, before).await?
+                        else {
+                            continue;
+                        };
+                        row = earlier;
                     }
-                    let file = row.get_opt_str("file_id")?.is_some();
-                    let card = card_json.is_some();
-                    let at = Timestamp::from_microseconds(row.get_i64("at")?)
-                        .ok_or_else(|| corrupt("invalid timestamp in last_message_previews"))?;
-                    previews.insert(
-                        chat_id,
-                        LastMessagePreview {
-                            text,
-                            file,
-                            card,
-                            at,
-                        },
-                    );
+                    previews.insert(chat_id, preview_from_row(&row)?);
                 }
             }
             Ok(ReadResponse::LastMessagePreviews(previews))
@@ -1558,4 +1543,83 @@ pub async fn read_projection_snapshot(
         )),
         ReadRequest::Metrics => Ok(ReadResponse::Metrics(read_metrics(exec).await?)),
     }
+}
+
+/// Rows per backward page while a last-Message preview skips `skill_save` Cards.
+const PREVIEW_SKIP_SCAN_ROWS: usize = 32;
+
+/// Returns whether one selected Message row carries a `skill_save` Card of any state.
+///
+/// The Card JSON is parsed in Rust rather than matched with a dialect-specific
+/// SQL JSON function, so SQLite and PostgreSQL read the same `kind` and a
+/// malformed Card never looks like a `skill_save` Card.
+fn is_skill_save_card(row: &DbRow) -> Result<bool, StoreError> {
+    let Some(raw_card) = row.get_opt_str("card_json")? else {
+        return Ok(false);
+    };
+    Ok(serde_json::from_str::<neha::record::CardData>(&raw_card)
+        .is_ok_and(|card| card.kind == neha::record::SKILL_SAVE_CARD_KIND))
+}
+
+/// Finds the latest Message in `chat` older than `before_seq` that is not a
+/// `skill_save` Card, for the Chat's last-Message preview.
+///
+/// Pages backward so a Chat whose tail is a run of `skill_save` Cards still
+/// reaches its latest real Message. Returns `None` when no older Message
+/// qualifies, which leaves the Chat without a preview instead of surfacing a
+/// `skill_save` Card as an app.
+async fn preview_before_skill_save(
+    exec: &mut DbExec<'_>,
+    chat: Id,
+    before_seq: i64,
+) -> Result<Option<DbRow>, StoreError> {
+    let limit = read_limit(Some(PREVIEW_SKIP_SCAN_ROWS))?
+        .ok_or_else(|| corrupt("preview scan limit missing"))?;
+    let mut before = before_seq;
+    loop {
+        let mut q = exec.sql();
+        q.push("SELECT seq, text, file_id, card_json, at FROM messages WHERE ")
+            .where_space()
+            .push("chat_id = ")
+            .bind(chat)
+            .push(" AND seq < ")
+            .bind(before)
+            .push(" ORDER BY seq DESC LIMIT ")
+            .bind(limit);
+        let rows = exec.fetch_all(q).await?;
+        let count = rows.len();
+        for row in rows {
+            if !is_skill_save_card(&row)? {
+                return Ok(Some(row));
+            }
+            before = row.get_i64("seq")?;
+        }
+        if count < PREVIEW_SKIP_SCAN_ROWS {
+            return Ok(None);
+        }
+    }
+}
+
+/// Builds the last-Message preview one selected Message row contributes.
+fn preview_from_row(row: &DbRow) -> Result<LastMessagePreview, StoreError> {
+    let raw_text = row.get_str("text")?;
+    let card_json = row.get_opt_str("card_json")?;
+    let mut text = truncate_preview_text(&raw_text);
+    if text.trim().is_empty()
+        && let Some(raw_card) = card_json.as_deref()
+        && let Ok(parsed_card) = serde_json::from_str::<neha::record::CardData>(raw_card)
+        && let Some(summary) = neha_record::state::chats::view_card_summary(Some(&parsed_card))
+    {
+        text = truncate_preview_text(&summary);
+    }
+    let file = row.get_opt_str("file_id")?.is_some();
+    let card = card_json.is_some();
+    let at = Timestamp::from_microseconds(row.get_i64("at")?)
+        .ok_or_else(|| corrupt("invalid timestamp in last_message_previews"))?;
+    Ok(LastMessagePreview {
+        text,
+        file,
+        card,
+        at,
+    })
 }
