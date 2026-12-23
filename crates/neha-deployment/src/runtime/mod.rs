@@ -2510,6 +2510,7 @@ impl DeploymentRuntime {
             self.observe_plugin_sources().await;
         }
         self.validate_single_origin_layout(false).await?;
+        self.validate_custom_space_domains_policy().await?;
         let setup_url = if self.placement.serves_host_plane() {
             self.prepare_operator_token().await?
         } else {
@@ -2521,6 +2522,7 @@ impl DeploymentRuntime {
         }
         let initialized = self.cp.store.has_accounts().await?;
         self.validate_single_origin_layout(initialized).await?;
+        self.validate_custom_space_domains_policy().await?;
         self.publish_deployment_capabilities().await?;
         if let Err(error) = Box::pin(self.maintenance_round()).await {
             tracing::warn!(
@@ -3006,6 +3008,23 @@ impl DeploymentRuntime {
             .join(", ");
         Err(HostingError::Message(format!(
             "invalid single-Space layout: expected exactly one active default Space; found {found}"
+        )))
+    }
+
+    /// Fails closed at startup when `NEHA_ALLOW_CUSTOM_SPACE_DOMAINS` is
+    /// disabled on a multi-Space deployment whose directory still has active
+    /// Spaces bound to custom domains.
+    async fn validate_custom_space_domains_policy(&self) -> Result<(), HostingError> {
+        if self.cp.single_origin() || self.cp.policy.allow_custom_space_domains {
+            return Ok(());
+        }
+        let count = self.cp.store.count_custom_host_spaces().await?;
+        if count == 0 {
+            return Ok(());
+        }
+        Err(HostingError::Message(format!(
+            "{count} active Space(s) use a custom domain, but NEHA_ALLOW_CUSTOM_SPACE_DOMAINS is disabled; \
+             set NEHA_ALLOW_CUSTOM_SPACE_DOMAINS=1 or clear their custom domains first"
         )))
     }
 }

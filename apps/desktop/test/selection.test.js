@@ -8,12 +8,15 @@ const {
   canonicalRootLogin,
   catalogRoots,
   classifySpaceInput,
+  customHandoffCandidate,
+  customSpaceOriginsForRoot,
   emptyModel,
   emptyRemoteAccess,
   evictionVictim,
   extractConnectCode,
   hasOtherViewOnHost,
   healModel,
+  isCustomSpaceOrigin,
   isDirectSubdomainOf,
   isSingleOriginRoot,
   isSpaceToRootTarget,
@@ -1954,4 +1957,117 @@ test("v3 model persists the time zone and keeps aliases under their modern names
   assert.equal(following.timeZone, null);
   assert.equal("timeZone" in serialize(following), false);
   assert.equal(readModel(serialize(following)).timeZone, null);
+});
+
+test("custom Space domains require mutual attestation and stay disjoint from the root namespace", () => {
+  const root = "https://neha.qa.17usoft.com";
+  const custom = "https://neha-travel.qa.17usoft.com";
+
+  assert.equal(isCustomSpaceOrigin(custom, root), true);
+  assert.equal(isCustomSpaceOrigin("https://travel.neha.qa.17usoft.com", root), false);
+  assert.equal(isCustomSpaceOrigin(root, root), false);
+  assert.equal(isCustomSpaceOrigin("http://neha-travel.qa.17usoft.com", root), false);
+  assert.equal(isCustomSpaceOrigin("https://neha-travel.qa.17usoft.com:8443", root), false);
+  assert.equal(isCustomSpaceOrigin("https://127.0.0.1", root), false);
+  assert.equal(isCustomSpaceOrigin("https://localhost", root), false);
+  // Root origin itself must also be a public DNS hostname (blocks client-side SSRF to IP/localhost).
+  assert.equal(isCustomSpaceOrigin(custom, "https://127.0.0.1"), false);
+  assert.equal(isCustomSpaceOrigin(custom, "https://169.254.169.254"), false);
+  assert.equal(isCustomSpaceOrigin(custom, "https://localhost"), false);
+
+  // Unattested bootstrap fails closed for custom domains, preventing spoofed root_origin.
+  assert.equal(
+    validateSpaceBootstrap(custom, { address_mode: "subdomain", root_origin: root }),
+    null,
+  );
+  // Once attested over HTTPS by root_origin, bootstrap carries customDomain: true.
+  const verified = validateSpaceBootstrap(
+    custom,
+    { address_mode: "subdomain", root_origin: root },
+    { customDomainVerified: true },
+  );
+  assert.deepEqual(verified, {
+    addressMode: "subdomain",
+    rootOrigin: root,
+    customDomain: true,
+  });
+
+  // Saved model persists customDomain and restores savedRootFor + customSpaceOriginsForRoot.
+  let model = withRemote(emptyModel(), `${custom}/`);
+  model = setRemoteBootstrap(model, custom, verified);
+  const restored = readModel(serialize(model));
+  assert.equal(savedRootFor(restored, custom), root);
+  assert.deepEqual([...customSpaceOriginsForRoot(restored, root)], [custom]);
+
+  // Handoff refuses unattested custom hosts, accepts attested ones, and exposes candidate for async attestation.
+  const handoffUrl = `${custom}/__auth?code=one-time-secret`;
+  assert.equal(rootHandoff(root, handoffUrl), null);
+  assert.deepEqual(rootHandoff(root, handoffUrl, new Set([custom])), {
+    key: custom,
+    url: handoffUrl,
+    customDomain: true,
+  });
+  assert.deepEqual(customHandoffCandidate(root, handoffUrl), {
+    key: custom,
+    url: handoffUrl,
+    host: "neha-travel.qa.17usoft.com",
+  });
+  assert.equal(
+    customHandoffCandidate(root, "https://travel.neha.qa.17usoft.com/__auth?code=one-time-secret"),
+    null,
+  );
+});
+
+test("mergeCatalog tracks custom-domain Spaces and refuses cross-deployment hijacking", () => {
+  const rootA = "https://neha.qa.17usoft.com";
+  const rootB = "https://other.example.com";
+  const custom = "https://neha-travel.qa.17usoft.com";
+
+  // Catalog from rootA registers the custom-domain Space with customDomain: true.
+  const added = mergeCatalog(emptyModel(), rootA, [
+    { address: "default", name: "Travel", status: "active", url: `${custom}/` },
+  ]);
+  assert.equal(savedRootFor(added, custom), rootA);
+  assert.deepEqual([...customSpaceOriginsForRoot(added, rootA)], [custom]);
+
+  // A malicious or misconfigured rootB cannot hijack a Space already owned by rootA,
+  // nor a saved SingleOrigin, Direct, or unstamped Space.
+  const hijacked = mergeCatalog(added, rootB, [
+    { address: "spoof", name: "Spoof", status: "active", url: `${custom}/` },
+  ]);
+  assert.equal(savedRootFor(hijacked, custom), rootA);
+  assert.equal(savedRootFor(hijacked, "https://spoof.other.example.com"), null);
+  assert.deepEqual([...customSpaceOriginsForRoot(hijacked, rootB)], []);
+
+  const singleOriginModel = setRemoteBootstrap(
+    withRemote(emptyModel(), "https://solo.example.com/"),
+    "https://solo.example.com",
+    { addressMode: "single_origin" },
+  );
+  const afterSingleHijack = mergeCatalog(singleOriginModel, rootB, [
+    { address: "solo", name: "Hijack", status: "active", url: "https://solo.example.com/" },
+  ]);
+  assert.equal(savedRootFor(afterSingleHijack, "https://solo.example.com"), null);
+  assert.equal(
+    singleOriginRootFor(afterSingleHijack, "https://solo.example.com"),
+    "https://solo.example.com",
+  );
+
+  const unstampedModel = withRemote(emptyModel(), "https://manual.example.com/");
+  const afterUnstampedHijack = mergeCatalog(unstampedModel, rootB, [
+    { address: "manual", name: "Hijack", status: "active", url: "https://manual.example.com/" },
+  ]);
+  assert.equal(savedRootFor(afterUnstampedHijack, "https://manual.example.com"), null);
+
+  // Switching back to the built-in subdomain replaces the catalog-managed custom-domain row.
+  const reverted = mergeCatalog(added, rootA, [
+    {
+      address: "default",
+      name: "Travel",
+      status: "active",
+      url: "https://default.neha.qa.17usoft.com/",
+    },
+  ]);
+  assert.equal(savedRootFor(reverted, custom), null);
+  assert.equal(savedRootFor(reverted, "https://default.neha.qa.17usoft.com"), rootA);
 });

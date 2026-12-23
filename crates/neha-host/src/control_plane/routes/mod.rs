@@ -61,7 +61,7 @@ use auth::{
     config, confirm_authenticator, finish_passkey_login, finish_passkey_registration,
     list_passkeys, login, login_totp, register_open, remove_authenticator, remove_passkey,
     rename_passkey, request_email_otp, start_authenticator, start_passkey_login,
-    start_passkey_registration, verify_email_otp,
+    start_passkey_registration, verify_email_otp, verify_space_domain,
 };
 
 use devices::{
@@ -97,6 +97,7 @@ pub fn router(hosting: Arc<ControlPlane>) -> Router {
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
         .route("/api/host/config", get(config))
+        .route("/api/host/space-domain", get(verify_space_domain))
         .route("/api/host/login", post(login))
         .route("/api/host/login/totp", post(login_totp))
         .route("/api/host/login/code/request", post(request_email_otp))
@@ -381,10 +382,16 @@ pub fn account_json(account: &HostAccount) -> Value {
     json!(account)
 }
 
-pub fn admin_space_json(space: &HostSpace, owner_email: &str) -> AdminSpaceView {
+pub fn admin_space_json(
+    hosting: &ControlPlane,
+    space: &HostSpace,
+    owner_email: &str,
+) -> AdminSpaceView {
     AdminSpaceView {
         id: space.id,
         address: space.address.clone(),
+        custom_host: space.custom_host.clone(),
+        url: Some(hosting.shared_space_origin_of(space)),
         name: space.name.clone(),
         owner_email: owner_email.to_owned(),
         status: space.status.clone(),

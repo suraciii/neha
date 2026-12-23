@@ -219,15 +219,16 @@ impl DeploymentRuntime {
             }
             return hosting.dispatch_internal(peer, request).await;
         }
-        let Some(host) = request
+        let Some(raw_host) = request
             .headers()
             .get(HOST)
             .and_then(|value| value.to_str().ok())
-            .map(normalize_domain)
         else {
             return StatusCode::BAD_REQUEST.into_response();
         };
-        let host_name = host.split(':').next().unwrap_or(&host);
+        let host = normalize_domain(raw_host);
+        let host_name = normalize_domain(raw_host.split(':').next().unwrap_or(raw_host));
+        let host_name = host_name.as_str();
         let is_head = request.method() == axum::http::Method::HEAD;
         let probe = matches!(
             *request.method(),
@@ -389,8 +390,14 @@ impl DeploymentRuntime {
             RequestTarget::SpaceSubdomain { address } => {
                 hosting.dispatch_subdomain_space(address, request).await
             }
-            RequestTarget::UnknownHost
-            | RequestTarget::Internal
+            RequestTarget::UnknownHost => {
+                if hosting.cp.policy.allow_custom_space_domains {
+                    hosting.dispatch_custom_host_space(host_name, request).await
+                } else {
+                    StatusCode::NOT_FOUND.into_response()
+                }
+            }
+            RequestTarget::Internal
             | RequestTarget::Probe { .. }
             | RequestTarget::SingleOriginMetrics
             | RequestTarget::SingleOriginSpace { .. } => StatusCode::NOT_FOUND.into_response(),
@@ -708,6 +715,10 @@ impl DeploymentRuntime {
                     Ok(space) => space,
                     Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
                 };
+                // When a Space has an Operator-configured custom domain, that
+                // custom domain is its sole authoritative host; the built-in
+                // subdomain must stop serving it (404, never 421).
+                let space = space.filter(|s| s.custom_host.is_none());
                 let owner = if let Some(space) = space.as_ref() {
                     self.owner_address(space.id).await
                 } else {
@@ -728,20 +739,63 @@ impl DeploymentRuntime {
                 return StatusCode::NOT_FOUND.into_response();
             }
         }
-        let runtime = match self.space(address).await {
+        let space = match self.space_row_by_address(address).await {
+            Ok(space) => space,
+            Err(status) => return status.into_response(),
+        };
+        if space.custom_host.is_some() {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        self.dispatch_resolved_space(space, request).await
+    }
+
+    async fn dispatch_custom_host_space(
+        self: &Arc<Self>,
+        host_name: &str,
+        request: Request<Body>,
+    ) -> Response {
+        if !self.placement.hosts_spaces() {
+            #[cfg(feature = "postgres")]
+            {
+                let space = match self.cp.store.space_by_custom_host(host_name).await {
+                    Ok(space) => space,
+                    Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                };
+                let owner = if let Some(space) = space.as_ref() {
+                    self.owner_address(space.id).await
+                } else {
+                    None
+                };
+                return if space.is_some() {
+                    Self::owner_moved_response_with(owner)
+                } else {
+                    StatusCode::NOT_FOUND.into_response()
+                };
+            }
+            #[cfg(not(feature = "postgres"))]
+            {
+                let _ = (host_name, request);
+                return StatusCode::NOT_FOUND.into_response();
+            }
+        }
+        let space = match self.space_row_by_custom_host(host_name).await {
+            Ok(space) => space,
+            Err(status) => return status.into_response(),
+        };
+        self.dispatch_resolved_space(space, request).await
+    }
+
+    async fn dispatch_resolved_space(
+        self: &Arc<Self>,
+        space: HostSpace,
+        request: Request<Body>,
+    ) -> Response {
+        let runtime = match self.space_for(&space).await {
             Ok(runtime) => runtime,
             Err(status) => {
                 #[cfg(feature = "postgres")]
                 if status == StatusCode::MISDIRECTED_REQUEST {
-                    let space = match self.cp.store.space_by_address(address).await {
-                        Ok(space) => space,
-                        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-                    };
-                    let owner = if let Some(space) = space.as_ref() {
-                        self.owner_address(space.id).await
-                    } else {
-                        None
-                    };
+                    let owner = self.owner_address(space.id).await;
                     return Self::owner_moved_response_with(owner);
                 }
                 return status.into_response();

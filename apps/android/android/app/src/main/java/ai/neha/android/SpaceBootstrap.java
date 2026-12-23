@@ -5,6 +5,7 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URLDecoder;
 import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -25,21 +26,29 @@ final class SpaceBootstrap {
 
     private final String addressMode;
     private final String rootOrigin;
+    private final boolean customDomain;
 
-    private SpaceBootstrap(String addressMode, String rootOrigin) {
+    private SpaceBootstrap(String addressMode, String rootOrigin, boolean customDomain) {
         this.addressMode = addressMode;
         this.rootOrigin = rootOrigin;
+        this.customDomain = customDomain;
     }
 
-    /** A validated one-time handoff from a deployment root to a direct Space subdomain. */
+    /** A validated one-time handoff from a deployment root to a Space origin. */
     static final class Handoff {
 
         private final String origin;
         private final String url;
+        private final boolean customDomain;
 
         Handoff(String origin, String url) {
+            this(origin, url, false);
+        }
+
+        Handoff(String origin, String url, boolean customDomain) {
             this.origin = origin;
             this.url = url;
+            this.customDomain = customDomain;
         }
 
         /** The Space origin to remember; never carries {@code /__auth} or the handoff code. */
@@ -51,6 +60,11 @@ final class SpaceBootstrap {
         String url() {
             return url;
         }
+
+        /** Whether this handoff targets a verified custom Space domain rather than a direct subdomain. */
+        boolean isCustomDomain() {
+            return customDomain;
+        }
     }
 
     String addressMode() {
@@ -59,6 +73,10 @@ final class SpaceBootstrap {
 
     String rootOrigin() {
         return rootOrigin;
+    }
+
+    boolean isCustomDomain() {
+        return customDomain;
     }
 
     boolean isSingleOrigin() {
@@ -76,19 +94,127 @@ final class SpaceBootstrap {
      * root origin and {@code spaceOrigin} is a direct single-label subdomain of it.
      */
     static SpaceBootstrap of(String spaceOrigin, String addressMode, String rootOrigin) {
+        return of(spaceOrigin, addressMode, rootOrigin, false);
+    }
+
+    /**
+     * Validates bootstrap metadata, accepting a custom HTTPS domain outside
+     * {@code rootOrigin}'s subdomain namespace only when {@code customDomainVerified}
+     * is true (mutually attested by {@code rootOrigin}).
+     */
+    static SpaceBootstrap of(
+        String spaceOrigin,
+        String addressMode,
+        String rootOrigin,
+        boolean customDomainVerified
+    ) {
         String normalizedSpace = parseOrigin(spaceOrigin);
         if (normalizedSpace == null || addressMode == null) return null;
         if (MODE_SINGLE_ORIGIN.equals(addressMode)) {
-            return new SpaceBootstrap(MODE_SINGLE_ORIGIN, null);
+            return new SpaceBootstrap(MODE_SINGLE_ORIGIN, null, false);
         }
         if (MODE_SUBDOMAIN.equals(addressMode)) {
             String normalizedRoot = normalizeRootOrigin(rootOrigin);
-            if (normalizedRoot == null || !isDirectSubdomainOf(normalizedSpace, normalizedRoot)) {
-                return null;
+            if (normalizedRoot == null) return null;
+            if (isDirectSubdomainOf(normalizedSpace, normalizedRoot)) {
+                return new SpaceBootstrap(MODE_SUBDOMAIN, normalizedRoot, false);
             }
-            return new SpaceBootstrap(MODE_SUBDOMAIN, normalizedRoot);
+            if (customDomainVerified && isCustomSpaceOrigin(normalizedSpace, normalizedRoot)) {
+                return new SpaceBootstrap(MODE_SUBDOMAIN, normalizedRoot, true);
+            }
+            return null;
         }
         return null;
+    }
+
+    /**
+     * Extracts an unverified {@code root_origin} from a subdomain bootstrap JSON
+     * when {@code spaceOrigin} is a candidate custom Space domain, so the caller
+     * can mutually attest it against {@code root_origin} over HTTPS.
+     */
+    static String extractCustomDomainRootCandidate(String spaceOrigin, String json) {
+        String normalizedSpace = parseOrigin(spaceOrigin);
+        if (normalizedSpace == null || json == null) return null;
+        try {
+            Json parser = new Json(json);
+            parser.expect('{');
+            String addressMode = null;
+            String rootOrigin = null;
+            boolean seenAddressMode = false;
+            boolean seenRootOrigin = false;
+            parser.whitespace();
+            if (!parser.consume('}')) {
+                do {
+                    String key = parser.string();
+                    parser.expect(':');
+                    if ("address_mode".equals(key)) {
+                        if (seenAddressMode) return null;
+                        seenAddressMode = true;
+                        addressMode = parser.string();
+                    } else if ("root_origin".equals(key)) {
+                        if (seenRootOrigin) return null;
+                        seenRootOrigin = true;
+                        rootOrigin = parser.nullableString();
+                    } else {
+                        parser.skipValue(0);
+                    }
+                } while (parser.consume(','));
+                parser.expect('}');
+            }
+            parser.finish();
+            if (!MODE_SUBDOMAIN.equals(addressMode)) return null;
+            String normalizedRoot = normalizeRootOrigin(rootOrigin);
+            if (normalizedRoot == null || !isCustomSpaceOrigin(normalizedSpace, normalizedRoot)) {
+                return null;
+            }
+            return normalizedRoot;
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
+    }
+
+    /**
+     * Whether {@code candidateUrl} is a clean custom HTTPS origin distinct from
+     * {@code rootOrigin} and its subdomain namespace (same port, DNS hostname
+     * only, no IP literal, localhost, or credentials).
+     */
+    static boolean isCustomSpaceOrigin(String candidateUrl, String rootOrigin) {
+        String root = normalizeRootOrigin(rootOrigin);
+        if (root == null || candidateUrl == null) return false;
+        URI rootUri = parseUri(root);
+        URI candidateUri = parseUri(candidateUrl.trim());
+        if (rootUri == null || candidateUri == null) return false;
+        String rootScheme = rootUri.getScheme();
+        String candScheme = candidateUri.getScheme();
+        if (!"https".equalsIgnoreCase(rootScheme) || !"https".equalsIgnoreCase(candScheme)) {
+            return false;
+        }
+        if (candidateUri.getRawUserInfo() != null) return false;
+        int rootPort = rootUri.getPort() == -1 ? 443 : rootUri.getPort();
+        int candPort = candidateUri.getPort() == -1 ? 443 : candidateUri.getPort();
+        if (rootPort != candPort) return false;
+        String rawRootHost = rootUri.getHost();
+        String rawCandHost = candidateUri.getHost();
+        if (rawRootHost == null || rawCandHost == null) return false;
+        String rootHost = rawRootHost.toLowerCase(Locale.ROOT).replaceAll("\\.+$", "");
+        String candHost = rawCandHost.toLowerCase(Locale.ROOT).replaceAll("\\.+$", "");
+        if (!isValidPublicDnsHost(rootHost) || !isValidPublicDnsHost(candHost)) return false;
+        if (candHost.equals(rootHost) || candHost.endsWith("." + rootHost)) {
+            return false;
+        }
+        return true;
+    }
+
+    private static boolean isValidPublicDnsHost(String host) {
+        if (host == null || host.isEmpty() || host.length() > 253) return false;
+        if ("localhost".equals(host) || host.endsWith(".localhost")) return false;
+        if (host.indexOf(':') >= 0 || host.startsWith("[")) return false;
+        String[] labels = host.split("\\.", -1);
+        if (labels.length < 2) return false;
+        for (String label : labels) {
+            if (!DNS_LABEL.matcher(label).matches()) return false;
+        }
+        return !ALL_DIGITS.matcher(labels[labels.length - 1]).matches();
     }
 
     /**
@@ -303,8 +429,47 @@ final class SpaceBootstrap {
      * parameter, no other parameters, and no fragment or credentials.
      */
     static Handoff parseSpaceHandoff(String rootOrigin, String url) {
+        return parseSpaceHandoff(rootOrigin, url, null);
+    }
+
+    /**
+     * Validates a one-time Space handoff URL from {@code rootOrigin}, also
+     * admitting custom Space origins explicitly attested in
+     * {@code allowedCustomOrigins}.
+     */
+    static Handoff parseSpaceHandoff(
+        String rootOrigin,
+        String url,
+        Set<String> allowedCustomOrigins
+    ) {
         if (url == null || url.indexOf('#') >= 0) return null;
-        if (!isDirectSubdomainOf(url, rootOrigin)) return null;
+        SpaceAddress parsed;
+        try {
+            parsed = SpaceAddress.parse(url);
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
+        boolean directSubdomain = isDirectSubdomainOf(url, rootOrigin);
+        boolean customDomain =
+            !directSubdomain
+                && allowedCustomOrigins != null
+                && allowedCustomOrigins.contains(parsed.origin())
+                && isCustomSpaceOrigin(url, rootOrigin);
+        if (!directSubdomain && !customDomain) return null;
+        URI uri = parseUri(url.trim());
+        if (uri == null || !"/__auth".equals(uri.getRawPath())) return null;
+        if (!isHandoffQuery(uri.getRawQuery())) return null;
+        return new Handoff(parsed.origin(), parsed.page(), customDomain);
+    }
+
+    /**
+     * Parses a syntactically valid custom-domain {@code /__auth?code=…}
+     * candidate so the shell can verify ownership with {@code rootOrigin}
+     * before loading it.
+     */
+    static Handoff parseCustomHandoffCandidate(String rootOrigin, String url) {
+        if (url == null || url.indexOf('#') >= 0) return null;
+        if (!isCustomSpaceOrigin(url, rootOrigin)) return null;
         SpaceAddress parsed;
         try {
             parsed = SpaceAddress.parse(url);
@@ -314,7 +479,7 @@ final class SpaceBootstrap {
         URI uri = parseUri(url.trim());
         if (uri == null || !"/__auth".equals(uri.getRawPath())) return null;
         if (!isHandoffQuery(uri.getRawQuery())) return null;
-        return new Handoff(parsed.origin(), parsed.page());
+        return new Handoff(parsed.origin(), parsed.page(), true);
     }
 
     /** Whether {@code url} carries the transient {@code /__auth} handoff path. */

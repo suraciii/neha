@@ -1646,9 +1646,14 @@ impl ControlPlane {
     /// Returns the `SameSite` policy a root cookie uses.
     fn cookie_same_site(&self, secure: bool) -> &'static str {
         // A development HTTP deployment reaches its root from a Space
-        // subdomain as a different site, so Lax keeps the handoff return
-        // working; HTTPS deployments keep Strict.
-        if !secure && matches!(self.policy.address_mode, AddressMode::Subdomain { .. }) {
+        // subdomain as a different site, and a custom-domain Space can also
+        // live on a different eTLD+1 from the root Console. Lax keeps those
+        // top-level navigations and handoff returns signed in while keeping
+        // mutations first-party; standard HTTPS subdomain deployments keep
+        // Strict.
+        if matches!(self.policy.address_mode, AddressMode::Subdomain { .. })
+            && (!secure || self.policy.allow_custom_space_domains)
+        {
             "Lax"
         } else {
             "Strict"

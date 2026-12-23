@@ -595,11 +595,38 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
   }
 
   /**
+   * Confirms with `rootOrigin` over HTTPS that `spaceOrigin` is an active
+   * Operator-configured custom Space domain belonging to that deployment.
+   */
+  /** @param {string} rootOrigin @param {string} spaceOrigin */
+  async function verifyCustomSpaceDomain(rootOrigin, spaceOrigin) {
+    if (!selection.isCustomSpaceOrigin(spaceOrigin, rootOrigin)) return false;
+    let host;
+    try {
+      host = new URL(spaceOrigin).hostname.toLowerCase();
+    } catch {
+      return false;
+    }
+    try {
+      const answer = await sendSpaceRequest(rootOrigin, {
+        method: "GET",
+        path: `/api/host/space-domain?host=${encodeURIComponent(host)}`,
+        headers: { accept: "application/json" },
+        timeout: 5_000,
+      });
+      return answer.status === 204;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * Reads a Space's public addressing metadata from `/api/space/bootstrap`.
    *
-   * Returns `{ addressMode, rootOrigin, deploymentMode? }` only after validating
-   * the claim against `origin`, or `null` when the Space is older (404),
-   * unreachable, or sends an invalid or spoofed claim.
+   * Returns `{ addressMode, rootOrigin, customDomain?, deploymentMode? }` only
+   * after validating the claim against `origin` (including mutual HTTPS
+   * attestation with `root_origin` for custom Space domains), or `null` when
+   * the Space is older (404), unreachable, or sends an invalid or spoofed claim.
    */
   /** @param {unknown} origin @returns {Promise<ReturnType<typeof selection.validateSpaceBootstrap>>} */
   async function fetchSpaceBootstrap(origin) {
@@ -614,7 +641,20 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
       });
       if (!(info.status >= 200 && info.status < 300)) return null;
       const parsed = JSON.parse(info.body);
-      return selection.validateSpaceBootstrap(key, parsed);
+      const direct = selection.validateSpaceBootstrap(key, parsed);
+      if (direct !== null) return direct;
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        parsed.address_mode === "subdomain" &&
+        typeof parsed.root_origin === "string"
+      ) {
+        const root = selection.normalizedRoot(parsed.root_origin);
+        if (root !== null && (await verifyCustomSpaceDomain(root, key))) {
+          return selection.validateSpaceBootstrap(key, parsed, { customDomainVerified: true });
+        }
+      }
+      return null;
     } catch (error) {
       ctx.log("the Space bootstrap could not be read:", errorMessage(error));
       return null;
@@ -937,6 +977,7 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
     ticketFileFor,
     uiDir,
     userDataDir,
+    verifyCustomSpaceDomain,
     writeModel,
   };
 };

@@ -116,6 +116,7 @@ fn config() -> Config {
         local_compute_pools: vec!["default".to_owned()],
         compute_pool_gateways: HashMap::new(),
         pool_only: false,
+        allow_custom_space_domains: false,
         secret: b"test-secret".to_vec(),
         trusted_proxies: Vec::new(),
         connect_timeout: Duration::from_millis(750),

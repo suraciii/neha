@@ -129,6 +129,7 @@ pub fn base_config(root_upstreams: Vec<String>) -> Config {
         local_compute_pools: vec!["default".to_owned()],
         compute_pool_gateways: HashMap::new(),
         pool_only: false,
+        allow_custom_space_domains: false,
         secret: SECRET.to_vec(),
         trusted_proxies: Vec::new(),
         connect_timeout: std::time::Duration::from_millis(750),

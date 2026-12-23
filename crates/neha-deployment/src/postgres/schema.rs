@@ -17,8 +17,9 @@ pub(crate) const HOST_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS host_accounts (id TEXT PRIMARY KEY, email TEXT UNIQUE, username TEXT, display_name TEXT NOT NULL, password_hash TEXT NOT NULL, is_operator BIGINT NOT NULL, space_quota BIGINT NOT NULL, status TEXT NOT NULL DEFAULT 'active', email_verified BIGINT NOT NULL DEFAULT 0, created_at BIGINT NOT NULL, CONSTRAINT host_accounts_identifier CHECK (email IS NOT NULL OR username IS NOT NULL))",
     "CREATE UNIQUE INDEX IF NOT EXISTS host_accounts_username ON host_accounts(lower(username COLLATE \"C\")) WHERE username IS NOT NULL",
     "CREATE TABLE IF NOT EXISTS host_sessions (id TEXT PRIMARY KEY, token_hash BYTEA NOT NULL UNIQUE, account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, created_at BIGINT NOT NULL, last_seen BIGINT NOT NULL, passkey_id BYTEA)",
-    "CREATE TABLE IF NOT EXISTS host_spaces (id TEXT PRIMARY KEY, address TEXT NOT NULL UNIQUE, name TEXT NOT NULL, owner_account_id TEXT NOT NULL, status TEXT NOT NULL, created_at BIGINT NOT NULL, deleted_at BIGINT, directory_synced_seq BIGINT, compute_pool TEXT NOT NULL DEFAULT 'default')",
+    "CREATE TABLE IF NOT EXISTS host_spaces (id TEXT PRIMARY KEY, address TEXT NOT NULL UNIQUE, name TEXT NOT NULL, owner_account_id TEXT NOT NULL, status TEXT NOT NULL, created_at BIGINT NOT NULL, deleted_at BIGINT, directory_synced_seq BIGINT, compute_pool TEXT NOT NULL DEFAULT 'default', custom_host TEXT)",
     "CREATE INDEX IF NOT EXISTS host_spaces_owner ON host_spaces(owner_account_id, status)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS host_spaces_custom_host ON host_spaces(custom_host) WHERE custom_host IS NOT NULL",
     "CREATE TABLE IF NOT EXISTS sealed_addresses (address TEXT PRIMARY KEY, sealed_at BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS space_sessions (id TEXT PRIMARY KEY, token_hash BYTEA NOT NULL UNIQUE, space_id TEXT NOT NULL, account_id TEXT NOT NULL, host_session_id TEXT NOT NULL, created_at BIGINT NOT NULL, last_seen BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS handoffs (code_hash BYTEA PRIMARY KEY, space_id TEXT NOT NULL, account_id TEXT NOT NULL, host_session_id TEXT NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, consumed_at BIGINT)",
@@ -108,6 +109,13 @@ pub(crate) const HOST_V18_SCHEMA: [&str; 3] = [
     "ALTER TABLE host_deployment_usage ADD COLUMN IF NOT EXISTS web_search_requests BIGINT NOT NULL DEFAULT 0",
 ];
 
+/// Additive Host schema 19 optional per-Space custom domain column and partial
+/// unique index applied to an expanded v18 baseline.
+pub(crate) const HOST_V19_SCHEMA: [&str; 2] = [
+    "ALTER TABLE host_spaces ADD COLUMN IF NOT EXISTS custom_host TEXT",
+    "CREATE UNIQUE INDEX IF NOT EXISTS host_spaces_custom_host ON host_spaces(custom_host) WHERE custom_host IS NOT NULL",
+];
+
 static HOST_SCHEMA_UPGRADE_SQL: LazyLock<String> = LazyLock::new(|| {
     let mut sql = String::new();
     for statement in HOST_V15_SCHEMA
@@ -115,6 +123,7 @@ static HOST_SCHEMA_UPGRADE_SQL: LazyLock<String> = LazyLock::new(|| {
         .chain(HOST_V16_SCHEMA.iter())
         .chain(HOST_V17_SCHEMA.iter())
         .chain(HOST_V18_SCHEMA.iter())
+        .chain(HOST_V19_SCHEMA.iter())
     {
         sql.push_str(statement);
         sql.push_str(";\n");
@@ -290,6 +299,29 @@ pub(crate) async fn host_v18_schema_present(
     Ok(true)
 }
 
+/// Returns whether a Host baseline already has every schema 19 column and index.
+pub(crate) async fn host_v19_schema_present(
+    connection: &mut PgConnection,
+) -> Result<bool, SchemaError> {
+    if !space_schema::column_exists(connection, "host_spaces", "custom_host").await? {
+        return Ok(false);
+    }
+    let has_index: bool = sqlx::query_scalar(
+        "SELECT EXISTS (\
+            SELECT 1 FROM pg_catalog.pg_index i \
+            JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+            WHERE n.nspname = current_schema() \
+              AND c.relname = 'host_spaces_custom_host' \
+              AND i.indisvalid AND i.indisunique\
+        )",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|error| SchemaError::Database(error.to_string()))?;
+    Ok(has_index)
+}
+
 /// Creates or verifies both the Space and Host baseline schemas in one transaction.
 pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
     let mut connection = pool.acquire().await.map_err(schema_database)?;
@@ -341,12 +373,13 @@ pub async fn initialize_connection(connection: &mut PgConnection) -> Result<(), 
                     && (!host_v15_schema_present(&mut transaction).await?
                         || !host_v16_schema_present(&mut transaction).await?
                         || !host_v17_schema_present(&mut transaction).await?
-                        || !host_v18_schema_present(&mut transaction).await?)
+                        || !host_v18_schema_present(&mut transaction).await?
+                        || !host_v19_schema_present(&mut transaction).await?)
                 {
                     return Err(SchemaError::Database(
                         sqlx::Error::Configuration(
                             format!(
-                                "the PostgreSQL Host schema {host} baseline has no schema 15/16/17/18 objects; run migrate-schema --expand before startup"
+                                "the PostgreSQL Host schema {host} baseline has no schema 15/16/17/18/19 objects; run migrate-schema --expand before startup"
                             )
                             .into(),
                         )
@@ -405,8 +438,8 @@ async fn initialize_convergence(connection: &mut PgConnection) -> Result<(), Sch
 mod tests {
     use super::{
         HOST_SCHEMA, HOST_SCHEMA_VERSION, ensure_host_schema, host_v15_schema_present,
-        host_v16_schema_present, host_v17_schema_present, host_v18_schema_present, initialize,
-        initialize_convergence,
+        host_v16_schema_present, host_v17_schema_present, host_v18_schema_present,
+        host_v19_schema_present, initialize, initialize_convergence,
     };
     use crate::postgres::{test_admin_pool, test_database_url, test_pool, verify_schema_versions};
     use neha_record_sql::postgres::drop_test_schema;
@@ -445,6 +478,7 @@ mod tests {
             "DROP TABLE IF EXISTS host_account_identities",
             "DROP TABLE IF EXISTS host_plugin_settings",
             "DROP TABLE IF EXISTS host_mcp_oauth_clients",
+            "ALTER TABLE host_spaces DROP COLUMN IF EXISTS custom_host",
             "ALTER TABLE host_spaces DROP COLUMN IF EXISTS compute_pool",
             "ALTER TABLE space_invitations DROP COLUMN IF EXISTS landing_kind",
             "ALTER TABLE space_invitations DROP COLUMN IF EXISTS landing_id",
@@ -507,6 +541,50 @@ mod tests {
                 "the in-place upgrade restores {table}.{column}"
             );
         }
+        drop(connection);
+        admin.close().await;
+        pool.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn postgres_v19_probe_requires_custom_host_column_and_unique_index() {
+        let Some(url) = test_database_url() else {
+            return;
+        };
+        let (pool, schema) = test_pool(&url).await.unwrap();
+        let admin = test_admin_pool(&url, &schema).await.unwrap();
+        let mut connection = admin.acquire().await.unwrap();
+        assert!(
+            host_v19_schema_present(&mut connection).await.unwrap(),
+            "a fresh Host baseline must have the schema 19 custom_host column and index"
+        );
+        sqlx::query("DROP INDEX host_spaces_custom_host")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        assert!(
+            !host_v19_schema_present(&mut connection).await.unwrap(),
+            "a Host without host_spaces_custom_host must fail the v19 probe"
+        );
+        ensure_host_schema(&mut connection).await.unwrap();
+        assert!(
+            host_v19_schema_present(&mut connection).await.unwrap(),
+            "the in-place upgrade restores host_spaces_custom_host"
+        );
+        sqlx::query("ALTER TABLE host_spaces DROP COLUMN custom_host")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        assert!(
+            !host_v19_schema_present(&mut connection).await.unwrap(),
+            "a Host without host_spaces.custom_host must fail the v19 probe"
+        );
+        ensure_host_schema(&mut connection).await.unwrap();
+        assert!(
+            host_v19_schema_present(&mut connection).await.unwrap(),
+            "the in-place upgrade restores host_spaces.custom_host"
+        );
         drop(connection);
         admin.close().await;
         pool.close().await;

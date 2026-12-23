@@ -644,7 +644,24 @@ async fn handle(
                         )
                         .await
                 }
-                RequestTarget::UnknownHost => StatusCode::NOT_FOUND.into_response(),
+                RequestTarget::UnknownHost => {
+                    if state.config.allow_custom_space_domains
+                        && matches!(topology, RoutingTopology::Subdomain { .. })
+                        && let Some(custom_host) = hostname.as_deref()
+                    {
+                        state
+                            .space(
+                                request,
+                                peer,
+                                SpaceSelector::CustomHost(custom_host),
+                                RouteKind::Public,
+                                None,
+                            )
+                            .await
+                    } else {
+                        StatusCode::NOT_FOUND.into_response()
+                    }
+                }
                 RequestTarget::Internal | RequestTarget::Probe { .. } => {
                     unreachable!("internal and probe targets are handled above")
                 }

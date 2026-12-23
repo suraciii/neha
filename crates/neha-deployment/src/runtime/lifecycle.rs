@@ -528,9 +528,9 @@ impl DeploymentRuntime {
             )
         });
         let storage = self.cp.storage.for_space(space.id);
-        let public_url = self.cp.space_origin(&space.address);
-        let public_host = public_authority(&public_url)
-            .unwrap_or_else(|| format!("{}.{}", space.address, self.cp.config.domain));
+        let public_url = self.cp.space_origin_of(space);
+        let public_host =
+            public_authority(&public_url).unwrap_or_else(|| self.cp.space_host_of(space));
         let workers = self
             .workers
             .for_space(space.id.to_string(), public_host.clone());
@@ -830,7 +830,10 @@ impl DeploymentRuntime {
     }
 
     /// Reads one Space row by address under the background step budget.
-    async fn space_row_by_address(&self, address: &str) -> Result<HostSpace, StatusCode> {
+    pub(super) async fn space_row_by_address(
+        &self,
+        address: &str,
+    ) -> Result<HostSpace, StatusCode> {
         if !self.placement.hosts_spaces() {
             return Err(StatusCode::MISDIRECTED_REQUEST);
         }
@@ -840,6 +843,28 @@ impl DeploymentRuntime {
         tokio::time::timeout(
             BACKGROUND_STEP_TIMEOUT,
             self.cp.store.space_by_address(address),
+        )
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .ok_or(StatusCode::NOT_FOUND)
+    }
+
+    /// Reads one Space row by its configured custom hostname under the
+    /// background step budget.
+    pub(super) async fn space_row_by_custom_host(
+        &self,
+        host: &str,
+    ) -> Result<HostSpace, StatusCode> {
+        if !self.placement.hosts_spaces() {
+            return Err(StatusCode::MISDIRECTED_REQUEST);
+        }
+        if self.pod_is_fenced() {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        tokio::time::timeout(
+            BACKGROUND_STEP_TIMEOUT,
+            self.cp.store.space_by_custom_host(host),
         )
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?

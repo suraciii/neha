@@ -836,7 +836,9 @@ function createWindows({ ctx, electron, lib }) {
       kind === "space" &&
       knownRoot !== null &&
       entry?.key !== selection.LOCAL_KEY &&
-      selection.isDirectSubdomainOf(url, knownRoot)
+      (selection.isDirectSubdomainOf(url, knownRoot) ||
+        (selection.savedRootFor(ctx.model, spaceKey) === selection.normalizedRoot(knownRoot) &&
+          selection.isCustomSpaceOrigin(url, knownRoot)))
         ? selection.normalizedRoot(knownRoot)
         : null;
     const spaceRootForView = () => {
@@ -851,13 +853,44 @@ function createWindows({ ctx, electron, lib }) {
     /** @param {{ preventDefault(): void }} event @param {string} next @param {boolean} redirect */
     const guardNavigation = (event, next, redirect) => {
       if (viewRoot !== null) {
-        const handoff = selection.rootHandoff(viewRoot, next);
+        const handoff = selection.rootHandoff(
+          viewRoot,
+          next,
+          selection.customSpaceOriginsForRoot(ctx.model, viewRoot),
+        );
         if (handoff) {
           event.preventDefault();
           void ctx
             .openRootHandoff(handoff, viewRoot)
             .catch((error) =>
               ctx.logLoadError("could not open the Space from Your Spaces", handoff.key, error),
+            );
+          return;
+        }
+        const customCandidate = selection.customHandoffCandidate(viewRoot, next);
+        if (customCandidate && typeof ctx.fetchSpaceBootstrap === "function") {
+          event.preventDefault();
+          void ctx
+            .fetchSpaceBootstrap(customCandidate.key)
+            .then((bootstrap) => {
+              if (
+                bootstrap?.addressMode !== "subdomain" ||
+                bootstrap?.customDomain !== true ||
+                bootstrap?.rootOrigin !== viewRoot
+              ) {
+                return;
+              }
+              return ctx.openRootHandoff(
+                { key: customCandidate.key, url: customCandidate.url, customDomain: true },
+                viewRoot,
+              );
+            })
+            .catch((error) =>
+              ctx.logLoadError(
+                "could not open the Space from Your Spaces",
+                customCandidate.key,
+                error,
+              ),
             );
           return;
         }
@@ -1661,11 +1694,14 @@ function createWindows({ ctx, electron, lib }) {
   }
 
   /** Consumes a validated root handoff in its Space, keeping the code out of the model.
-   * @param {{ key: string, url: string }} handoff
+   * @param {{ key: string, url: string, customDomain?: true }} handoff
    * @param {string | null} [rootOrigin]
    */
   async function openRootHandoff(handoff, rootOrigin = ctx.rootOrigin) {
-    await ctx.showSpace(handoff.key, handoff.url, true, { rootOrigin });
+    await ctx.showSpace(handoff.key, handoff.url, true, {
+      rootOrigin,
+      customDomain: handoff.customDomain === true,
+    });
   }
 
   /** The native menu's way back from Your Spaces to the Space that opened it. */
@@ -1761,7 +1797,7 @@ function createWindows({ ctx, electron, lib }) {
    * @param {string} key
    * @param {string | null} [handoffUrl]
    * @param {boolean} [fromRoot]
-   * @param {{ rootOrigin?: string | null, bootstrapProbed?: boolean, fromRestart?: boolean, fragment?: string | null }} [options]
+   * @param {{ rootOrigin?: string | null, customDomain?: boolean, bootstrapProbed?: boolean, fromRestart?: boolean, fragment?: string | null }} [options]
    */
   async function showSpace(key, handoffUrl = null, fromRoot = false, options = {}) {
     if (!ctx.mainWindow) throw new Error("the desktop window is not open");
@@ -1771,14 +1807,25 @@ function createWindows({ ctx, electron, lib }) {
       throw new Error("the Space handoff address is not allowed");
     }
     let handoffRoot = null;
+    let handoffCustomDomain = false;
     if (handoffUrl !== null) {
       const candidate = options.rootOrigin ?? (returningFromRoot ? ctx.rootOrigin : null);
       const validCandidate =
         candidate !== null && candidate !== undefined ? selection.normalizedRoot(candidate) : null;
       if (validCandidate !== null && selection.isDirectSubdomainOf(handoff, validCandidate)) {
         handoffRoot = validCandidate;
+      } else if (
+        validCandidate !== null &&
+        options.customDomain === true &&
+        selection.isCustomSpaceOrigin(handoff, validCandidate)
+      ) {
+        handoffRoot = validCandidate;
+        handoffCustomDomain = true;
       } else {
         handoffRoot = selection.savedRootFor(ctx.model, key);
+        if (handoffRoot !== null && !selection.isDirectSubdomainOf(handoff, handoffRoot)) {
+          handoffCustomDomain = true;
+        }
       }
       if (handoffRoot === null) {
         throw new Error("the Space handoff has no deployment root");
@@ -1795,12 +1842,26 @@ function createWindows({ ctx, electron, lib }) {
         : (ctx.model.remotes.find(
             (/** @type {{ url: string }} */ remote) => selection.originKey(remote.url) === key,
           ) ?? null);
+    if (handoffCustomDomain && savedRemote !== null) {
+      const existingRoot =
+        typeof savedRemote.rootOrigin === "string"
+          ? selection.normalizedRoot(savedRemote.rootOrigin)
+          : null;
+      if (
+        savedRemote.direct !== undefined ||
+        savedRemote.addressMode !== "subdomain" ||
+        existingRoot !== handoffRoot
+      ) {
+        throw new Error("the Space handoff address is not allowed");
+      }
+    }
     let entry = ctx.spaces.get(key);
     if (key !== selection.LOCAL_KEY) {
       if (handoffRoot !== null) {
         const stamped = selection.setRemoteBootstrap(ctx.model, key, {
           addressMode: "subdomain",
           rootOrigin: handoffRoot,
+          ...(handoffCustomDomain ? { customDomain: true } : {}),
         });
         if (stamped !== ctx.model) ctx.writeModel(stamped);
       } else if (!options.bootstrapProbed && (!entry || !entry.online)) {
@@ -1979,6 +2040,7 @@ function createWindows({ ctx, electron, lib }) {
         : selection.withRemote(ctx.model, handoff, {
             addressMode: "subdomain",
             rootOrigin: handoffRoot,
+            ...(handoffCustomDomain ? { customDomain: true } : {}),
           }),
     );
     if (key !== selection.LOCAL_KEY) ctx.log(`opened the remote Space at ${entry.key}`);

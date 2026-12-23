@@ -249,6 +249,46 @@ export function createAdminActions(deps: AdminActionsDeps) {
     });
   }
 
+  async function setSpaceDomain(value: AdminSpace, customHost: string | null): Promise<boolean> {
+    if (deps.busy()) return false;
+    const trimmed = customHost?.trim() ?? "";
+    const next = trimmed === "" ? null : trimmed;
+    let saved = false;
+    await deps.withBusy(async () => {
+      const updated = await call<AdminSpace>(
+        "PUT",
+        `/api/host/admin/spaces/${encodeURIComponent(value.id)}/domain`,
+        { custom_host: next },
+      );
+      setAdminSpaces((current) =>
+        current.map((entry) => (entry.id === updated.id ? updated : entry)),
+      );
+      deps.setSpaces((current) =>
+        current.map((entry) =>
+          entry.id === updated.id
+            ? {
+                ...entry,
+                custom_host: updated.custom_host,
+                url: updated.url ?? entry.url,
+              }
+            : entry,
+        ),
+      );
+      if (updated.custom_host) {
+        deps.setNotice(
+          t("console.admin.spaces.domain_saved", {
+            name: updated.name,
+            host: updated.custom_host,
+          }),
+        );
+      } else {
+        deps.setNotice(t("console.admin.spaces.domain_cleared", { name: updated.name }));
+      }
+      saved = true;
+    });
+    return saved;
+  }
+
   async function releaseSpaceAddress(value: AdminSpace): Promise<void> {
     if (deps.busy() || value.status !== "deleted") return;
     if (armedReleaseAddress() !== value.id) {
@@ -310,6 +350,7 @@ export function createAdminActions(deps: AdminActionsDeps) {
     resetAccountAuthenticator,
     toggleSpace,
     restoreSpace,
+    setSpaceDomain,
     releaseSpaceAddress,
     sendTestEmail,
   };

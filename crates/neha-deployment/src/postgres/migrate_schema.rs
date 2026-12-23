@@ -24,7 +24,7 @@ use neha_host::HOST_SCHEMA_VERSION;
 use super::schema::{
     OLDEST_SUPPORTED_HOST_VERSION, ensure_host_cluster_schema, ensure_host_schema,
     grant_gateway_host_role, host_v15_schema_present, host_v16_schema_present,
-    host_v17_schema_present, host_v18_schema_present,
+    host_v17_schema_present, host_v18_schema_present, host_v19_schema_present,
 };
 
 /// The rollout phase to run.
@@ -261,14 +261,16 @@ async fn apply(
             let missing_host_baseline = if host_version == HOST_SCHEMA_VERSION - 2 {
                 !host_v15_schema_present(connection).await?
                     || !host_v16_schema_present(connection).await?
+                    || !host_v17_schema_present(connection).await?
             } else {
                 !host_v15_schema_present(connection).await?
                     || !host_v16_schema_present(connection).await?
                     || !host_v17_schema_present(connection).await?
+                    || !host_v18_schema_present(connection).await?
             };
             if host_version < HOST_SCHEMA_VERSION && missing_host_baseline {
                 return Err(PostgresError::Config(format!(
-                    "the PostgreSQL Host schema {} baseline has no schema 15/16/17 objects; upgrade through Host {} (with its schema 17 objects) before expanding to Host {}",
+                    "the PostgreSQL Host schema {} baseline has no schema 15/16/17/18 objects; upgrade through Host {} (with its schema 18 objects) before expanding to Host {}",
                     host_version,
                     HOST_SCHEMA_VERSION - 1,
                     HOST_SCHEMA_VERSION
@@ -424,9 +426,10 @@ async fn verify_contract_objects_present(
         || !host_v16_schema_present(connection).await?
         || !host_v17_schema_present(connection).await?
         || !host_v18_schema_present(connection).await?
+        || !host_v19_schema_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires Space rollout objects (schema 63/64/65/66/67/68 objects and valid clean indexes) and Host schema 15/16/17/18 objects; run migrate-schema --expand first"
+            "contract requires Space rollout objects (schema 63/64/65/66/67/68 objects and valid clean indexes) and Host schema 15/16/17/18/19 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }

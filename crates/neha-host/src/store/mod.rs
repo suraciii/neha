@@ -247,6 +247,9 @@ pub enum HostError {
     /// The Space address is already used.
     #[error("that Space address is taken")]
     AddressTaken,
+    /// The custom Space domain is already assigned to another Space.
+    #[error("that custom domain is already assigned to another Space")]
+    CustomHostTaken,
     /// The requested Space does not exist.
     #[error("no such Space")]
     SpaceNotFound,

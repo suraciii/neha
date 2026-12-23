@@ -189,10 +189,12 @@ impl ControlPlane {
             } else {
                 active_remaining = active_remaining.saturating_add(remaining);
             }
+            let space_host = self.space_host_of(&space);
             rows.push(AdminSpaceCreditRow {
                 space_id: space.id,
                 space_name: space.name,
                 space_address: space.address,
+                space_host: Some(space_host),
                 space_status: space.status,
                 owner_email: accounts
                     .get(&space.owner_account_id)
@@ -267,11 +269,13 @@ impl ControlPlane {
             .map(|(_, seconds)| seconds)
             .fold(0u64, u64::saturating_add);
         let grants = self.store.list_space_credit_grants(space_id).await?;
+        let space_host = self.space_host_of(&space);
         Ok(AdminSpaceCreditDetail {
             space: AdminSpaceCreditRow {
                 space_id: space.id,
                 space_name: space.name,
                 space_address: space.address,
+                space_host: Some(space_host),
                 space_status: space.status,
                 owner_email,
                 granted_micro_usd: credit.granted_micro_usd,
@@ -407,14 +411,15 @@ impl ControlPlane {
         } else {
             None
         };
-        let spaces: HashMap<Id, (String, String, bool)> = self
+        let spaces: HashMap<Id, (String, String, String, bool)> = self
             .store
             .all_space_rows()
             .await?
             .into_iter()
             .map(|s| {
                 let deleted = s.deleted_at.is_some() || s.status == "deleted";
-                (s.id, (s.name, s.address, deleted))
+                let host = self.space_host_of(&s);
+                (s.id, (s.name, s.address, host, deleted))
             })
             .collect();
         let credits: HashMap<Id, HostSpaceCreditRecord> = self
@@ -437,7 +442,7 @@ impl ControlPlane {
             .filter(|c| {
                 spaces
                     .get(&c.space_id)
-                    .is_some_and(|(_, _, deleted)| !deleted)
+                    .is_some_and(|(_, _, _, deleted)| !deleted)
             })
             .map(|c| c.granted_micro_usd.saturating_sub(c.spent_micro_usd))
             .fold(0u64, u64::saturating_add);
@@ -515,10 +520,10 @@ impl ControlPlane {
             .into_iter()
             .map(
                 |(space_id, (calls, usage, model_cost, compute_cost, compute_seconds))| {
-                    let (space_name, space_address) = spaces
+                    let (space_name, space_address, space_host) = spaces
                         .get(&space_id)
-                        .map(|(n, a, _)| (n.clone(), a.clone()))
-                        .unwrap_or_else(|| ("Deleted Space".to_owned(), String::new()));
+                        .map(|(n, a, h, _)| (n.clone(), a.clone(), Some(h.clone())))
+                        .unwrap_or_else(|| ("Deleted Space".to_owned(), String::new(), None));
                     let remaining = credits
                         .get(&space_id)
                         .map_or(0, |c| c.granted_micro_usd.saturating_sub(c.spent_micro_usd));
@@ -526,6 +531,7 @@ impl ControlPlane {
                         space_id,
                         space_name,
                         space_address,
+                        space_host,
                         calls,
                         usage,
                         cost_micro_usd: model_cost.saturating_add(compute_cost),
@@ -837,6 +843,7 @@ mod tests {
                 space_id,
                 space_name: "Space".to_owned(),
                 space_address: "space".to_owned(),
+                space_host: None,
                 space_status: "active".to_owned(),
                 owner_email: "owner@example.com".to_owned(),
                 granted_micro_usd: 10,
@@ -904,6 +911,7 @@ mod tests {
                 space_id,
                 space_name: "Space".to_owned(),
                 space_address: "space".to_owned(),
+                space_host: None,
                 calls: 2,
                 usage: Usage::default(),
                 cost_micro_usd: 5,

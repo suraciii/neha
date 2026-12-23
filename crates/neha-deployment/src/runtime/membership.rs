@@ -1143,7 +1143,7 @@ impl Hosting {
             self.cp.policy.address_mode,
             neha_space::config::AddressMode::SingleOrigin { .. }
         ) {
-            let origin = self.cp.shared_space_origin(&space.address);
+            let origin = self.cp.shared_space_origin_of(&space);
             let origin = origin.trim_end_matches('/');
             return Ok(match destination {
                 EnterDestination::Space => match landing {
@@ -1164,7 +1164,7 @@ impl Hosting {
             .create_handoff(&hash, id, account.id, session.id, expires)
             .await?;
 
-        let origin = self.cp.shared_space_origin(&space.address);
+        let origin = self.cp.shared_space_origin_of(&space);
         let origin = origin.trim_end_matches('/');
         let landing_query = landing
             .map(|(kind, landing_id)| format!("&landing={kind}%3A{landing_id}"))

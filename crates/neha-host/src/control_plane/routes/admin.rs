@@ -185,7 +185,7 @@ pub(super) async fn admin_spaces(
     let spaces = hosting.admin_spaces(&authed.account).await?;
     let spaces = spaces
         .iter()
-        .map(|(space, owner_email)| admin_space_json(space, owner_email))
+        .map(|(space, owner_email)| admin_space_json(&hosting, space, owner_email))
         .collect();
     Ok(Json(AdminSpacesResponse { spaces }))
 }
@@ -496,6 +496,7 @@ pub(super) async fn admin_system(
         workers_enabled,
         workers_always_on,
         allow_private_endpoints: hosting.policy.security.allow_private_endpoints,
+        allow_custom_space_domains: hosting.policy.allow_custom_space_domains,
         outbound_proxy_configured: hosting.policy.security.outbound_proxy.is_some(),
         max_spaces: hosting.policy.max_spaces,
     }))

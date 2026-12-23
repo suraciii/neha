@@ -60,6 +60,7 @@ export interface HostConfig {
 export interface SpaceBootstrap {
   addressMode: "single_origin" | "subdomain";
   rootOrigin: string | null;
+  customDomain?: true;
   deploymentMode?: "local" | "standalone" | "cluster";
 }
 
@@ -254,7 +255,7 @@ export interface ShellContext {
     options?: { rememberRoot?: boolean },
   ) => Promise<boolean>;
   openRootHandoff: (
-    handoff: { key: string; url: string },
+    handoff: { key: string; url: string; customDomain?: true },
     rootOrigin?: string | null,
   ) => Promise<void>;
   pickerBounds: (
@@ -284,6 +285,7 @@ export interface ShellContext {
     fromRoot?: boolean,
     options?: {
       rootOrigin?: string | null;
+      customDomain?: boolean;
       bootstrapProbed?: boolean;
       fromRestart?: boolean;
       fragment?: string | null;
@@ -447,6 +449,7 @@ export interface ShellContext {
   effectiveLocale: () => "en-US" | "zh-CN";
   fetchHostConfig: (origin: unknown) => Promise<HostConfig | null>;
   fetchSpaceBootstrap: (origin: unknown) => Promise<SpaceBootstrap | null>;
+  verifyCustomSpaceDomain: (rootOrigin: string, spaceOrigin: string) => Promise<boolean>;
   healSavedModel: (model: SavedModel) => SavedModel;
   hostedComputerWorkspace: (key: string) => string;
   labelFor: (key: string | null) => string;

@@ -28,7 +28,7 @@ mod locks;
 mod members;
 
 /// The columns every `HostSpace` read expects.
-const SPACE_COLUMNS: &str = "id, address, name, owner_account_id, status, created_at, \
+const SPACE_COLUMNS: &str = "id, address, custom_host, name, owner_account_id, status, created_at, \
      deleted_at, directory_synced_seq, compute_pool";
 
 fn push_select_spaces(q: &mut Sql<'_>) {
@@ -54,6 +54,33 @@ impl HostStore {
             .map(space_from_row)
             .transpose()
             .map_err(Into::into)
+    }
+
+    /// Returns the Space one canonical custom hostname names.
+    pub async fn space_by_custom_host(&self, host: &str) -> Result<Option<HostSpace>, HostError> {
+        let mut read = self.begin_read().await?;
+        let mut exec = read.exec();
+        let mut q = exec.sql();
+        push_select_spaces(&mut q);
+        q.push(" WHERE custom_host = ").bind(host);
+        let row = exec.fetch_optional(q).await?;
+        row.as_ref()
+            .map(space_from_row)
+            .transpose()
+            .map_err(Into::into)
+    }
+
+    /// Counts non-deleted Spaces that currently have a custom domain configured.
+    pub async fn count_custom_host_spaces(&self) -> Result<u64, HostError> {
+        let mut read = self.begin_read().await?;
+        let mut exec = read.exec();
+        let mut q = exec.sql();
+        q.push(
+            "SELECT COUNT(*) FROM host_spaces \
+             WHERE custom_host IS NOT NULL AND deleted_at IS NULL AND status != 'deleted'",
+        );
+        let count = exec.fetch_i64(q).await?;
+        Ok(u64::try_from(count).unwrap_or(0))
     }
 
     /// Returns every Space address, for an address suggestion.
@@ -434,6 +461,7 @@ impl HostStore {
         exec: &mut DbExec<'_>,
         id: Id,
         address: &str,
+        custom_host: Option<&str>,
         name: &str,
         owner: Id,
         created_at: i64,
@@ -447,11 +475,22 @@ impl HostStore {
         if sealed_address_in(exec, address).await? {
             return Err(HostError::AddressTaken);
         }
+        if let Some(host) = custom_host {
+            let mut check = exec.sql();
+            check
+                .push("SELECT 1 FROM host_spaces WHERE custom_host = ")
+                .bind(host)
+                .push(" LIMIT 1");
+            if exec.fetch_optional(check).await?.is_some() {
+                return Err(HostError::CustomHostTaken);
+            }
+        }
         let mut insert_space = exec.sql();
         insert_space
             .insert_unscoped("host_spaces")
             .col("id", id)
             .col("address", address)
+            .col("custom_host", custom_host)
             .col("name", name)
             .col("owner_account_id", owner)
             .col("status", "creating")
@@ -460,6 +499,14 @@ impl HostStore {
             .finish();
         if let Err(error) = exec.execute(insert_space).await {
             if is_unique_violation(&error) {
+                let is_custom_host = custom_host.is_some()
+                    && error.as_database_error().is_some_and(|db_err| {
+                        db_err.constraint() == Some("host_spaces_custom_host")
+                            || db_err.message().contains("custom_host")
+                    });
+                if is_custom_host {
+                    return Err(HostError::CustomHostTaken);
+                }
                 return Err(HostError::AddressTaken);
             }
             return Err(error.into());
@@ -479,6 +526,7 @@ impl HostStore {
         Ok(HostSpace {
             id,
             address: address.to_owned(),
+            custom_host: custom_host.map(str::to_owned),
             name: name.to_owned(),
             owner_account_id: owner,
             status: "creating".to_owned(),
@@ -518,6 +566,7 @@ impl HostStore {
                 &mut exec,
                 id,
                 address,
+                None,
                 name,
                 owner,
                 created_at,
@@ -598,6 +647,7 @@ impl HostStore {
                 &mut exec,
                 id,
                 address,
+                None,
                 name,
                 owner,
                 created_at,
@@ -629,6 +679,33 @@ impl HostStore {
         &self,
         id: Id,
         address: &str,
+        name: &str,
+        owner: Id,
+        quota: u32,
+        deployment_max: Option<u32>,
+        compute_pools: &[String],
+    ) -> Result<HostSpace, HostError> {
+        self.reserve_space_in_least_loaded_pool_with_host(
+            id,
+            address,
+            None,
+            name,
+            owner,
+            quota,
+            deployment_max,
+            compute_pools,
+        )
+        .await
+    }
+
+    /// Reserves a Space in the least-loaded of `compute_pools`, optionally
+    /// assigning an Operator-configured custom hostname, atomically.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn reserve_space_in_least_loaded_pool_with_host(
+        &self,
+        id: Id,
+        address: &str,
+        custom_host: Option<&str>,
         name: &str,
         owner: Id,
         quota: u32,
@@ -671,8 +748,17 @@ impl HostStore {
                     selected_load = load;
                 }
             }
-            self.insert_space_row(&mut exec, id, address, name, owner, created_at, &selected)
-                .await
+            self.insert_space_row(
+                &mut exec,
+                id,
+                address,
+                custom_host,
+                name,
+                owner,
+                created_at,
+                &selected,
+            )
+            .await
         }
         .await;
         match result {
@@ -896,6 +982,71 @@ impl HostStore {
         Ok(())
     }
 
+    /// Sets or clears one Space's custom domain.
+    ///
+    /// Clearing (`None`) works even on a soft-deleted Space so an Operator can
+    /// immediately release its custom hostname before the 7-day purge window
+    /// expires. Assigning a custom hostname requires a non-deleted Space.
+    pub async fn set_space_custom_host(
+        &self,
+        id: Id,
+        custom_host: Option<&str>,
+    ) -> Result<HostSpace, HostError> {
+        let mut tx = self.begin_write().await?;
+        let result = async {
+            let mut exec = tx.exec();
+            if let Some(host) = custom_host {
+                let mut check = exec.sql();
+                check
+                    .push("SELECT 1 FROM host_spaces WHERE custom_host = ")
+                    .bind(host)
+                    .push(" AND id != ")
+                    .bind(id)
+                    .push(" LIMIT 1");
+                if exec.fetch_optional(check).await?.is_some() {
+                    return Err(HostError::CustomHostTaken);
+                }
+            }
+            let mut q = exec.sql();
+            q.push("UPDATE host_spaces SET custom_host = ")
+                .bind(custom_host)
+                .push(" WHERE id = ")
+                .bind(id);
+            if custom_host.is_some() {
+                q.push(" AND deleted_at IS NULL AND status != 'deleted'");
+            }
+            let changed = match exec.execute(q).await {
+                Ok(changed) => changed,
+                Err(error) if is_unique_violation(&error) => {
+                    return Err(HostError::CustomHostTaken);
+                }
+                Err(error) => return Err(error.into()),
+            };
+            if changed == 0 {
+                return Err(HostError::SpaceNotFound);
+            }
+            let mut select = exec.sql();
+            push_select_spaces(&mut select);
+            select.push(" WHERE id = ").bind(id);
+            let row = exec
+                .fetch_optional(select)
+                .await?
+                .ok_or(HostError::SpaceNotFound)?;
+            Ok(space_from_row(&row)?)
+        }
+        .await;
+        match result {
+            Ok(space) => {
+                tx.commit().await?;
+                Ok(space)
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                Err(error)
+            }
+        }
+    }
+
     /// Counts the available Spaces one account owns.
     pub async fn active_owned(&self, account: Id) -> Result<u32, HostError> {
         let mut read = self.begin_read().await?;
@@ -936,8 +1087,9 @@ impl HostStore {
         let mut exec = read.exec();
         let mut q = exec.sql();
         q.push(
-            "SELECT s.id, s.address, s.name, s.owner_account_id, s.status, s.created_at, \
-                    s.deleted_at, s.directory_synced_seq, s.compute_pool FROM host_spaces s \
+            "SELECT s.id, s.address, s.custom_host, s.name, s.owner_account_id, s.status, \
+                    s.created_at, s.deleted_at, s.directory_synced_seq, s.compute_pool \
+             FROM host_spaces s \
              WHERE s.deleted_at IS NULL AND s.status IN ('active', 'disabled') AND \
                    (s.owner_account_id = ",
         )

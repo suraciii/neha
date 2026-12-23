@@ -93,12 +93,24 @@ pub trait ClusterDirectory: Send + Sync {
     /// Looks up one publicly routable Space by its subdomain address.
     ///
     /// Implementations must only return active, non-deleted Spaces and may use
-    /// the unique `host_spaces.address` index. The optional owner is resolved
-    /// against the live membership snapshot.
+    /// the unique `host_spaces.address` index. Spaces that have an explicit
+    /// custom domain are excluded so their built-in subdomain returns 404.
     fn lookup_space_by_address<'a>(
         &'a self,
         address: &'a str,
     ) -> BoxFuture<'a, Result<Option<SpacePlacement>, DirectoryError>>;
+
+    /// Looks up one publicly routable Space by its Operator-configured custom
+    /// hostname.
+    ///
+    /// Implementations must only return active, non-deleted Spaces with a
+    /// matching lowercase `host_spaces.custom_host`.
+    fn lookup_space_by_custom_host<'a>(
+        &'a self,
+        _host: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SpacePlacement>, DirectoryError>> {
+        Box::pin(async { Ok(None) })
+    }
 
     /// Looks up one Space by its immutable identifier for internal control.
     ///
@@ -117,8 +129,10 @@ pub trait ClusterDirectory: Send + Sync {
 #[derive(Debug, Default)]
 pub struct MemoryDirectory {
     snapshot: std::sync::RwLock<ClusterSnapshot>,
+    custom_hosts: std::sync::RwLock<HashMap<String, SpacePlacement>>,
     reads: std::sync::atomic::AtomicUsize,
     address_reads: std::sync::atomic::AtomicUsize,
+    custom_host_reads: std::sync::atomic::AtomicUsize,
     id_reads: std::sync::atomic::AtomicUsize,
 }
 
@@ -127,6 +141,27 @@ impl MemoryDirectory {
     /// Replaces the directory observed by the Gateway.
     pub fn set(&self, snapshot: ClusterSnapshot) {
         *self.snapshot.write().expect("directory lock") = snapshot;
+    }
+
+    /// Registers or clears a custom-host Space mapping in this test fixture.
+    pub fn set_custom_host(&self, host: impl Into<String>, placement: Option<SpacePlacement>) {
+        let mut hosts = self.custom_hosts.write().expect("custom hosts lock");
+        let host = host.into().to_ascii_lowercase();
+        match placement {
+            Some(placement) => {
+                hosts.insert(host, placement);
+            }
+            None => {
+                hosts.remove(&host);
+            }
+        }
+    }
+
+    /// Returns the number of custom-host lookups served by this fixture.
+    #[must_use]
+    pub fn custom_host_reads(&self) -> usize {
+        self.custom_host_reads
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Returns the number of membership snapshots read through this fixture.
@@ -167,6 +202,21 @@ impl ClusterDirectory for MemoryDirectory {
             .read()
             .expect("directory lock")
             .space(address)
+            .cloned();
+        Box::pin(async move { Ok(placement) })
+    }
+
+    fn lookup_space_by_custom_host<'a>(
+        &'a self,
+        host: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SpacePlacement>, DirectoryError>> {
+        self.custom_host_reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let placement = self
+            .custom_hosts
+            .read()
+            .expect("custom hosts lock")
+            .get(host)
             .cloned();
         Box::pin(async move { Ok(placement) })
     }
