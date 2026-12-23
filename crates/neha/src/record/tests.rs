@@ -8,10 +8,10 @@ use super::{
     MAX_PLAN_TITLE_BYTES, MAX_PLUGIN_SKIPPED_LINE_BYTES, MAX_PLUGIN_SKIPPED_LINES,
     MAX_PLUGIN_SOURCE_IDENTITY_BYTES, MAX_RESUME_INSTRUCTION_BYTES, MAX_TAKEOVER_TEXT_BYTES,
     MemoryAdded, MessageAdded, PAGE_CARD_KIND, PluginInstalled, PluginReported, QUESTION_CARD_KIND,
-    QuestionDecision, QuestionInput, RetiredField, RunAccess, RunResumeReason, RunResumed, RunStep,
-    RunWaitReason, RunWaiting, ScreenGeometry, SkillAdded, SkillFile, SkillLibrary, SkillScript,
-    SkillUpdated, SkippedCall, SpaceReviewModel, TakeoverAnswer, TaskState, VaultRequested,
-    VaultSaved, VaultUpdated,
+    QuestionAnswer, QuestionDecision, QuestionInput, RetiredField, RunAccess, RunResumeReason,
+    RunResumed, RunStep, RunWaitReason, RunWaiting, ScreenGeometry, SkillAdded, SkillFile,
+    SkillLibrary, SkillScript, SkillUpdated, SkippedCall, SpaceReviewModel, TakeoverAnswer,
+    TaskState, VaultRequested, VaultSaved, VaultUpdated,
 };
 use crate::event::EventClass;
 use crate::file::MAX_FILE_BYTES;
@@ -4149,8 +4149,26 @@ fn derived_event_payloads_reject_an_unknown_field() {
         );
     }
 
+    // A Question's recorded and answered decision is a server-to-client and
+    // record type: a reader ignores fields a later release adds. The command
+    // request stays strict.
+    let decision: QuestionDecision = serde_json::from_value(json!({
+        "kind": "answered",
+        "text": "Yes",
+        "extra": true,
+    }))
+    .expect("a response or record may carry a field this build does not know");
+    assert_eq!(
+        decision,
+        QuestionDecision::Answered {
+            text: "Yes".to_owned(),
+            option: None,
+            options: None,
+            answers: None,
+        }
+    );
     assert!(
-        serde_json::from_value::<QuestionDecision>(json!({
+        serde_json::from_value::<QuestionAnswer>(json!({
             "kind": "answered",
             "text": "Yes",
             "extra": true,
