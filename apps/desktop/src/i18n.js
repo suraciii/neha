@@ -510,10 +510,10 @@ function buildChineseMessages(appName) {
     portConflictOpenSettings: "打开远程访问设置",
     portConflictDismiss: "暂不",
     pairConnect: "添加这台电脑",
-    pairMessage: "把这台电脑添加到当前空间？",
+    pairMessage: "把这台电脑添加到当前 Space？",
     pairDetail: (/** @type {string} */ origin, /** @type {string} */ workspace) =>
       [
-        `空间地址：${origin}`,
+        `Space 地址：${origin}`,
         `工作目录：${workspace}`,
         "",
         "只有你允许的 Bot 才能使用这台电脑上的文件和软件。",

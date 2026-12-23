@@ -2847,8 +2847,6 @@ const app: Record<AppKey, string> = {
   "settings.general.spaceName.saved": "Space 名称已保存",
   "settings.general.state.off": "已关闭",
   "settings.general.state.on": "已开启",
-  "settings.group.personal": "个人",
-  "settings.group.space": "Space",
   "settings.invitations.active": "有效邀请",
   "settings.invitations.status.declined": "已拒绝",
   "settings.invitations.status.expired": "已过期",

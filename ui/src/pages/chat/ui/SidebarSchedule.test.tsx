@@ -100,7 +100,7 @@ describe("SidebarSchedule", () => {
       work({ work: "w3", name: "Old check", done: true, next_due: null }),
     ];
     const { container, props } = view({ standing: standing({ rows }) });
-    expect(container.querySelector(".computer__section")?.textContent).toBe("Scheduled tasks");
+    expect(container.querySelector(".computer__section")?.textContent).toBe("Automations");
     expect(container.querySelector(".computer__schedule-summary")?.textContent).toBe(
       "1 active · 1 paused · 1 completed",
     );
@@ -117,9 +117,7 @@ describe("SidebarSchedule", () => {
 
   it("keeps loading while it waits and retries a failed read without printing its error", () => {
     const loading = view({ standing: standing({ loaded: false, loading: true }) });
-    expect(loading.container.querySelector(".computer__section")?.textContent).toBe(
-      "Scheduled tasks",
-    );
+    expect(loading.container.querySelector(".computer__section")?.textContent).toBe("Automations");
     expect(loading.container.querySelector("[role='status']")?.textContent).toContain("Loading");
     expect(loading.container.querySelector(".computer__schedule-summary")).toBeNull();
 

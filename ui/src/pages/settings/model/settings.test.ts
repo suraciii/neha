@@ -1608,8 +1608,8 @@ describe("Unified Computers and Usage workbench reads", () => {
     await vi.waitFor(() => expect(count(h, "computer_list")).toBe(2));
     await vi.waitFor(() => expect(count(h, "computer_admin_inventory")).toBe(2));
 
-    // A direct Space address already has its inventory; its events refresh the
-    // inventory alone.
+    // A direct Space address still hosts both scopes in the Workbench, so
+    // Computer events refresh both lists.
     h.setSection("space-computers");
     flush();
     await Promise.resolve();
@@ -1618,7 +1618,7 @@ describe("Unified Computers and Usage workbench reads", () => {
     h.setComputerEvents(2);
     flush();
     await vi.waitFor(() => expect(count(h, "computer_admin_inventory")).toBe(3));
-    expect(count(h, "computer_list")).toBe(2);
+    await vi.waitFor(() => expect(count(h, "computer_list")).toBe(3));
 
     // Another section's event leaves both lists alone.
     h.setSection("models");
@@ -1628,7 +1628,7 @@ describe("Unified Computers and Usage workbench reads", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(count(h, "computer_admin_inventory")).toBe(3);
-    expect(count(h, "computer_list")).toBe(2);
+    expect(count(h, "computer_list")).toBe(3);
   });
 
   it("keeps the Admin inventory out of a Member's Computers page", async () => {
@@ -1691,25 +1691,40 @@ describe("Unified Computers and Usage workbench reads", () => {
     expect(count(h, "space_quota_get")).toBe(1);
   });
 
-  it("reads the Space mute with Preferences and keeps the legacy Notifications address", async () => {
+  it("reads Preferences data and live rule updates across legacy Notifications and Space Labs addresses", async () => {
     vi.spyOn(api, "spaceMembers").mockResolvedValue([]);
     vi.spyOn(api, "spaceInvitations").mockResolvedValue([]);
     const h = harness(account, config, undefined, undefined, { reactiveRoute: true });
     h.setOpen(true);
-    h.setSection("preferences");
+    h.setSection("notifications");
     flush();
     await vi.waitFor(() => expect(h.loadMutes).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(h.readInFlightMode).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(h.readApprovalMode).toHaveBeenCalledTimes(1));
 
-    h.setSection("approvals");
+    // Live rule changes refresh Preferences while open on a legacy alias.
+    h.setRuleEvents(1);
+    flush();
+    await vi.waitFor(() => expect(h.readApprovalMode).toHaveBeenCalledTimes(2));
+
+    h.setSection("models");
     flush();
     await Promise.resolve();
     expect(h.loadMutes).toHaveBeenCalledTimes(1);
 
-    h.setSection("notifications");
+    // Cold navigation to `/settings/space-labs` loads Space mutes and
+    // preferences and follows live rule events too.
+    h.setSection("space-labs");
     flush();
     await vi.waitFor(() => expect(h.loadMutes).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(h.readInFlightMode).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() => expect(h.readApprovalMode).toHaveBeenCalledTimes(3));
 
-    h.setSection("models");
+    h.setRuleEvents(2);
+    flush();
+    await vi.waitFor(() => expect(h.readApprovalMode).toHaveBeenCalledTimes(4));
+
+    h.setSection("approvals");
     flush();
     await Promise.resolve();
     expect(h.loadMutes).toHaveBeenCalledTimes(2);
