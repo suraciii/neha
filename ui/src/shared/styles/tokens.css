@@ -187,6 +187,8 @@
     --r-bubble: 18px;
     --r-card-phone: 16px;
     --r-sheet: 20px;
+    /* A full pill would curve into Attach and Send on longer drafts. */
+    --r-composer: calc(var(--h-composer) / 2);
     --r-pill: 999px;
     --ease-soft: cubic-bezier(0.2, 0.7, 0.3, 1);
     --dur-fast: 140ms;
