@@ -957,30 +957,42 @@ async function renameSoon(rename, from, to) {
 async function openDirectories(directory) {
   const stat = await pathKind(directory);
   if (!stat?.isDirectory()) return;
-  if ((stat.mode & 0o700) !== 0o700) await fs.chmod(directory, 0o700);
-  for (const name of await fs.readdir(directory)) {
-    await openDirectories(path.join(directory, name));
+  if ((stat.mode & 0o700) !== 0o700) {
+    try {
+      await fs.chmod(directory, 0o700);
+    } catch (error) {
+      if (/** @type {EngineErrorLike} */ (error)?.code === "ENOENT") return;
+      throw error;
+    }
+  }
+  let entries;
+  try {
+    entries = await fs.readdir(directory, { withFileTypes: true });
+  } catch (error) {
+    if (/** @type {EngineErrorLike} */ (error)?.code === "ENOENT") return;
+    throw error;
+  }
+  for (const entry of entries) {
+    if (entry.isDirectory()) {
+      await openDirectories(path.join(directory, entry.name));
+    }
   }
 }
 
 /**
- * Removes a staging directory. A member with a broken directory mode can
- * leave directories that cannot be traversed; those are opened and the
- * removal tried once more before the failure is logged.
+ * Removes a staging directory. On POSIX, directory permissions are opened
+ * before `fs.rm` starts: Node's recursive `fs.rm` fans out removals with
+ * `Promise.all`, so letting it fail on an untraversable directory first can
+ * leave sibling libuv deletions racing a follow-up `openDirectories` walk.
  * @param {string} directory
  * @param {(message: string, detail?: string) => void} log
  */
 async function removeStaging(directory, log) {
-  const remove = () => fs.rm(directory, { recursive: true, force: true, maxRetries: 5 });
   try {
-    await remove();
-  } catch {
-    try {
-      await openDirectories(directory);
-      await remove();
-    } catch (error) {
-      log("could not clean office engine staging directory:", cleanError(error));
-    }
+    if (process.platform !== "win32") await openDirectories(directory);
+    await fs.rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  } catch (error) {
+    log("could not clean office engine staging directory:", cleanError(error));
   }
 }
 
