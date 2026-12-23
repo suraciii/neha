@@ -2248,6 +2248,36 @@ async fn delete_space_rows_chunked(
             }
         }
     }
+    // Schema 69 totals are not in `plans` for an N-1/N-2 source, yet the
+    // chunked migration may have backfilled them in their own committed
+    // transaction before verify failed. Purge them explicitly so no unverified
+    // totals remain and the next fresh migration is not rejected.
+    for table in V69_TABLES {
+        let mut check = owner.acquire().await?;
+        let exists = table_exists(&mut check, table).await?;
+        drop(check);
+        if !exists {
+            continue;
+        }
+        let quoted = quote_ident(table);
+        let sql = format!(
+            "DELETE FROM {quoted} WHERE space_id = $1::uuid AND ctid IN \
+             (SELECT ctid FROM {quoted} WHERE space_id = $1::uuid LIMIT $2)"
+        );
+        loop {
+            let mut tx = owner.begin().await?;
+            set_space_scope(&mut tx, space).await?;
+            let result = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(*space.as_uuid())
+                .bind(i64::from(DELETE_BATCH_ROWS))
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            if result.rows_affected() < u64::try_from(DELETE_BATCH_ROWS).unwrap_or(u64::MAX) {
+                break;
+            }
+        }
+    }
     Ok(())
 }
 

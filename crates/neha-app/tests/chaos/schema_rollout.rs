@@ -23,10 +23,10 @@ use super::support::{Process, cli, cli_stdout, process_log};
 use super::{BINARY, cluster_env, database_url};
 
 // The real old binary selected by NEHA_TEST_OLD_REF is the pinned Space schema
-// 68 baseline (eng/chaos-baseline.lock), which writes Host schema 18. It is one
-// Space release behind this build's Space schema 69; Host schema 18 is
+// 68 baseline (eng/chaos-baseline.lock), which writes Host schema 19. It is one
+// Space release behind this build's Space schema 69; Host schema 19 is
 // unchanged in this rollout.
-const OLD_HOST_SCHEMA_VERSION: i64 = 18;
+const OLD_HOST_SCHEMA_VERSION: i64 = HOST_SCHEMA_VERSION;
 const OLD_BINARY_SCHEMA_VERSION: i64 = SCHEMA_VERSION - 1;
 
 const CREATE_RETIRED_SPACE_ENTITIES_SQL: &str = "\
@@ -196,8 +196,8 @@ impl Rollout {
         sqlx::raw_sql(sqlx::AssertSqlSafe(setup_sql))
             .execute(&admin)
             .await?;
-        // The old binary is the pinned Space schema 68 / Host schema 18 baseline;
-        // Host schema 18 is unchanged by this rollout, so its web-search columns
+        // The old binary is the pinned Space schema 68 / Host schema 19 baseline;
+        // Host schema 19 is unchanged by this rollout, so its web-search columns
         // stay in place on the fixture.
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
             .bind(space_version)
