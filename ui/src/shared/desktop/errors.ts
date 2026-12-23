@@ -30,11 +30,11 @@ export interface DesktopWarningResult {
 const ERROR_KEYS: Record<string, MessageKey> = {
   "remote_access.mode_invalid": "desktop.remoteAccess.failed",
   "remote_access.port_invalid": "desktop.remoteAccess.portError",
-  "remote_access.trusted_proxies_invalid": "desktop.remoteAccess.failed",
+  "remote_access.trusted_proxies_invalid": "desktop.remoteAccess.proxiesError",
   "remote_access.direct_relay_invalid": "desktop.remoteAccess.directRelay.urlError",
   "remote_access.direct_ca_invalid": "desktop.remoteAccess.directRelay.caError",
   "remote_access.relay_url_invalid": "desktop.remoteAccess.relayUrlError",
-  "remote_access.origin_invalid": "desktop.remoteAccess.failed",
+  "remote_access.origin_invalid": "desktop.remoteAccess.originError",
   "remote_access.token_invalid": "desktop.remoteAccess.relayTokenInvalid",
   "remote_access.token_empty": "desktop.remoteAccess.relayTokenError",
   "remote_access.token_conflict": "desktop.remoteAccess.failed",
@@ -88,8 +88,11 @@ function localized(
   params: unknown,
   fallbackKey: MessageKey,
 ): string {
-  const key = (typeof code === "string" ? table[code] : undefined) ?? fallbackKey;
-  return t(key, messageParams(params));
+  // A code is a lookup key, never a property of the mapping's prototype:
+  // `toString`, `constructor`, or `__proto__` must fall back like any other
+  // unknown code instead of matching an inherited member.
+  const mapped = typeof code === "string" && Object.hasOwn(table, code) ? table[code] : undefined;
+  return t(mapped ?? fallbackKey, messageParams(params));
 }
 
 /**

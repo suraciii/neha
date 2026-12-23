@@ -566,7 +566,7 @@ body.booting .screen {
 .update-toggle input:focus-visible,
 .push-space-toggle input:focus-visible {
   outline: 2px solid var(--focus);
-  outline-offset: 2px;
+  outline-offset: 0;
 }
 
 .update-toggle input:disabled,
@@ -580,8 +580,8 @@ body.booting .screen {
   cursor: not-allowed;
 }
 
-.update-toggle input:hover:not(:disabled),
-.push-space-toggle input:hover:not(:disabled) {
+.update-toggle:hover input:not(:disabled),
+.push-space-toggle:hover input:not(:disabled) {
   border-color: var(--muted);
 }
 

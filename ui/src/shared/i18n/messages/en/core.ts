@@ -387,6 +387,8 @@ const core = {
   "desktop.remoteAccess.mode.relay": "Relay service",
   "desktop.remoteAccess.mode.proxy": "Own HTTPS proxy",
   "desktop.remoteAccess.origin": "External HTTPS address",
+  "desktop.remoteAccess.originError":
+    "Enter the public HTTPS address of your proxy, without a path, query, or fragment, such as https://my-pc.tailnet.ts.net.",
   "desktop.remoteAccess.originHint":
     "The address your reverse proxy or Tailscale Serve provides, with a valid certificate.",
   "desktop.remoteAccess.originPlaceholder": "https://my-pc.tailnet.ts.net",
@@ -404,6 +406,8 @@ const core = {
     "Port {port} is already in use. Choose another port and save again.",
   "desktop.remoteAccess.preventSleep": "Keep this computer awake while Remote Access is on",
   "desktop.remoteAccess.proxies": "Trusted proxies",
+  "desktop.remoteAccess.proxiesError":
+    "Enter trusted proxies as IP addresses, IP ranges, or hostnames (for example 127.0.0.1,::1), separated by commas, at most 512 characters.",
   "desktop.remoteAccess.proxiesHint":
     "Addresses allowed to set the forwarded headers. The default trusts this computer's loopback.",
   "desktop.remoteAccess.proxyGuide":

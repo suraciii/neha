@@ -367,6 +367,8 @@ const core: Record<CoreKey, string> = {
   "desktop.remoteAccess.mode.relay": "中继服务",
   "desktop.remoteAccess.mode.proxy": "自有 HTTPS 代理",
   "desktop.remoteAccess.origin": "外部 HTTPS 地址",
+  "desktop.remoteAccess.originError":
+    "请输入代理的公开 HTTPS 地址，不含路径、查询参数或 # 后面的部分，例如 https://my-pc.tailnet.ts.net。",
   "desktop.remoteAccess.originHint": "反向代理或 Tailscale 提供的外部地址，证书必须有效。",
   "desktop.remoteAccess.originPlaceholder": "https://my-pc.tailnet.ts.net",
   "desktop.remoteAccess.pairingFailed": "无法打开手机配对窗口，请重试。",
@@ -381,6 +383,8 @@ const core: Record<CoreKey, string> = {
   "desktop.remoteAccess.portInUse": "端口 {port} 已被占用。请更换端口后重新保存。",
   "desktop.remoteAccess.preventSleep": "远程访问开启时让这台电脑保持唤醒",
   "desktop.remoteAccess.proxies": "可信代理",
+  "desktop.remoteAccess.proxiesError":
+    "请输入可信代理的 IP 地址、IP 范围或主机名（例如 127.0.0.1,::1），用逗号分隔，最多 512 个字符。",
   "desktop.remoteAccess.proxiesHint": "允许设置转发头的地址。默认信任这台电脑的回环地址。",
   "desktop.remoteAccess.proxyGuide": "通过你自己的 HTTPS 反向代理或 Tailscale 发布这个 Space。",
   "desktop.remoteAccess.quitNote": "手机使用 Space 期间请保持 Neha 窗口打开。",

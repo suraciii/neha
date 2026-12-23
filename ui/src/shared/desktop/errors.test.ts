@@ -18,6 +18,15 @@ describe("desktop error messages", () => {
     expect(
       desktopErrorMessage({ code: "remote_access.token_invalid" }, "desktop.remoteAccess.failed"),
     ).toBe(t("desktop.remoteAccess.relayTokenInvalid"));
+    expect(
+      desktopErrorMessage({ code: "remote_access.origin_invalid" }, "desktop.remoteAccess.failed"),
+    ).toBe(t("desktop.remoteAccess.originError"));
+    expect(
+      desktopErrorMessage(
+        { code: "remote_access.trusted_proxies_invalid" },
+        "desktop.remoteAccess.failed",
+      ),
+    ).toBe(t("desktop.remoteAccess.proxiesError"));
   });
 
   it("uses the caller's fallback for an unknown code or an older shell", () => {
@@ -28,6 +37,18 @@ describe("desktop error messages", () => {
       t("desktop.remoteAccess.failed"),
     );
     expect(desktopErrorMessage(null, "spaces.add.failed")).toBe(t("spaces.add.failed"));
+  });
+
+  it("treats prototype-member names as unknown codes on both sides", () => {
+    for (const code of ["toString", "constructor", "__proto__", "hasOwnProperty"]) {
+      expect(desktopErrorMessage({ code }, "spaces.add.failed")).toBe(t("spaces.add.failed"));
+      expect(
+        desktopWarningMessage(
+          { warningCode: code, warning: "Raw shell warning." },
+          "desktop.remoteAccess.startFailed",
+        ),
+      ).toBe(t("desktop.remoteAccess.startFailed"));
+    }
   });
 
   it("never reads or repeats the shell's raw message", () => {

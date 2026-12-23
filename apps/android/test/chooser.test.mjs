@@ -4,7 +4,7 @@
 // A pending QR scan owns the form: submit, cancel, input, and Back must not race
 // the scanner, and the lock must be released however the scan settles.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -16,6 +16,23 @@ const errorSource = readFileSync(join(ANDROID, "www", "error.js"), "utf8");
 const chooserHtml = readFileSync(join(ANDROID, "www", "index.html"), "utf8");
 const errorHtml = readFileSync(join(ANDROID, "www", "error.html"), "utf8");
 const styles = readFileSync(join(ANDROID, "www", "styles.css"), "utf8");
+
+function shellTextAssets(directory = join(ANDROID, "www"), prefix = "") {
+  const assets = {};
+  const entries = readdirSync(directory, { withFileTypes: true }).sort((a, b) =>
+    a.name.localeCompare(b.name),
+  );
+  for (const entry of entries) {
+    const path = join(directory, entry.name);
+    const name = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      Object.assign(assets, shellTextAssets(path, name));
+    } else if (entry.isFile() && /\.(?:html|js|css)$/i.test(entry.name)) {
+      assets[name] = readFileSync(path, "utf8");
+    }
+  }
+  return assets;
+}
 
 function element(tag = "div") {
   const listeners = new Map();
@@ -138,6 +155,7 @@ function openChooser(initialUpdate, options = {}) {
     startUpdate: async () => {},
     setReceiveBeta: async ({ enabled }) => {
       betaCalls.push(enabled);
+      if (options.betaError) throw options.betaError;
       update = { ...update, receiveBeta: enabled };
       return update;
     },
@@ -313,16 +331,50 @@ test("the chooser persists the Beta preference and shows the build's default", a
 
   const toggle = chooser.element("update-beta");
   assert.equal(toggle.checked, true);
+  assert.equal(toggle.attributes["aria-checked"], "true");
   assert.equal(toggle.disabled, false);
 
   // Turning Beta off keeps this Beta install; the next Stable release is the
   // way back and the hint says the app never downgrades.
   toggle.checked = false;
   toggle.fire("change");
+  assert.equal(toggle.attributes["aria-checked"], "false");
   await settle();
   assert.deepEqual(chooser.betaCalls, [false]);
   assert.equal(toggle.checked, false);
+  assert.equal(toggle.attributes["aria-checked"], "false");
   assert.match(chooser.element("update-beta-hint").textContent, /never downgrades/);
+});
+
+test("the Beta switch rolls back aria-checked when the native update fails", async () => {
+  const chooser = openChooser(
+    {
+      currentVersion: "2026.12.0-beta.1",
+      channel: "beta",
+      status: "idle",
+      supported: true,
+      availableVersion: null,
+      availableVersionCode: 0,
+      size: 0,
+      cached: false,
+      receiveBeta: true,
+      betaBuild: true,
+    },
+    { betaError: new Error("The Beta preference could not be saved.") },
+  );
+  await settle();
+
+  const toggle = chooser.element("update-beta");
+  assert.equal(toggle.attributes["aria-checked"], "true");
+  toggle.checked = false;
+  toggle.fire("change");
+  assert.equal(toggle.attributes["aria-checked"], "false");
+  await settle();
+
+  assert.equal(toggle.checked, true);
+  assert.equal(toggle.attributes["aria-checked"], "true");
+  assert.equal(chooser.element("error").hidden, false);
+  assert.equal(chooser.element("error").textContent, "Could not check for updates");
 });
 
 test("the chooser hands an exact scanned address to the connect flow", async () => {
@@ -599,21 +651,21 @@ test("the bundled pages carry the ids their localized scripts rewrite", () => {
   }
 });
 
-test("the Android shell assets avoid technical leaks and retired product terms", () => {
-  const assets = {
-    "index.html": chooserHtml,
-    "error.html": errorHtml,
-    "chooser.js": source,
-    "error.js": errorSource,
-    "styles.css": styles,
-  };
+test("the Android shell assets avoid technical leaks and retired Chinese terms", () => {
+  const assets = shellTextAssets();
+  for (const file of ["index.html", "error.html", "chooser.js", "error.js", "styles.css"]) {
+    assert.equal(typeof assets[file], "string", `www/${file} is a discovered text asset`);
+  }
+  // Runtime Chinese chooser assertions and the Web i18n guard cover structured
+  // copy. For raw shell assets, strip only documented non-product compounds
+  // before rejecting Space/workspace aliases; Canvas and English domain words
+  // stay allowed because these files mix locales, identifiers, and comments.
   const forbidden = [
     ["deployment backup commands", /neha deployment backup/i],
     ["private config paths", /~\/\.config\/neha/i],
     ["raw HTTP status placeholders", /HTTP \{status\}/i],
-    ["cookie terminology", /\bcookies\b/i],
-    ["retired Chinese terms", /空间|计算机|凭据|子代理|工作区|画布/],
-    ["retired English terms", /\b(?:Workspaces?|Canvases?|Vaults?|Primary|Subagents?)\b/i],
+    ["cookie terminology", /\bcookies?\b/i],
+    ["retired Chinese terms", /计算机|凭据|子代理|运维|候选名单/],
   ];
   for (const [file, text] of Object.entries(assets)) {
     assert.equal(typeof text, "string", `${file} is a text asset`);
@@ -624,11 +676,23 @@ test("the Android shell assets avoid technical leaks and retired product terms",
         `${file} contains ${label}: ${text.match(pattern)?.[0]}`,
       );
     }
+    const spaceAliases = text.replace(
+      /磁盘空间|存储空间|可用空间|清理空间|剩余空间|空间不足/g,
+      " ",
+    );
+    assert.equal(spaceAliases.includes("空间"), false, `${file} contains a retired Space alias`);
+    const workspaceAliases = text.replace(/工作区导航/g, " ");
+    assert.equal(
+      workspaceAliases.includes("工作区"),
+      false,
+      `${file} contains a retired workspace alias`,
+    );
   }
   assert.doesNotMatch(styles, /font-weight:\s*(?:550|650)\s*;/i);
   const betaInput = chooserHtml.match(/<input\b[^>]*\bid="update-beta"[^>]*>/)?.[0];
   assert.ok(betaInput, "index.html has the Beta checkbox");
   assert.match(betaInput, /\brole="switch"/);
+  assert.match(betaInput, /\baria-checked="false"/);
 });
 
 test("the error page follows the device language for its copy and actions", async () => {
@@ -759,27 +823,36 @@ test("UnifiedPush renders distributor picker and per-Space toggle when a distrib
   const toggle = row.children[0].children[0];
   assert.equal(toggle.attributes.role, "switch");
   assert.equal(toggle.checked, false);
+  assert.equal(toggle.attributes["aria-checked"], "false");
   assert.equal(row.children[1].textContent, "Off");
 
   toggle.checked = true;
   toggle.fire("change");
+  assert.equal(toggle.attributes["aria-checked"], "true");
   await settle();
 
   assert.deepEqual(chooser.pushCalls, [
     { origin: "https://a.example.com", enabled: true, distributor: "io.heckel.ntfy" },
   ]);
   const [updatedRow] = chooser.element("push-spaces").children;
+  assert.equal(updatedRow.children[0].children[0].attributes["aria-checked"], "true");
   assert.equal(updatedRow.children[1].textContent, "Connecting…");
 
   const directToggle = chooser.element("push-spaces").children[1].children[0].children[0];
+  assert.equal(directToggle.attributes["aria-checked"], "true");
   directToggle.checked = false;
   directToggle.fire("change");
+  assert.equal(directToggle.attributes["aria-checked"], "false");
   await settle();
   assert.deepEqual(chooser.pushCalls[1], {
     origin: "https://27loajpwfzhrnydt.p2p.neha.invalid",
     enabled: false,
     distributor: "io.heckel.ntfy",
   });
+  assert.equal(
+    chooser.element("push-spaces").children[1].children[0].children[0].attributes["aria-checked"],
+    "false",
+  );
 
   // Distributor NEW_ENDPOINT pushes active state via pushChanged.
   chooser.setPushState({
@@ -819,12 +892,15 @@ test("UnifiedPush permission denial shows a note and restores the toggle", async
   assert.equal(chooser.element("push-title").textContent, "通知（UnifiedPush）");
   const [row] = chooser.element("push-spaces").children;
   const toggle = row.children[0].children[0];
+  assert.equal(toggle.attributes["aria-checked"], "false");
   toggle.checked = true;
   toggle.fire("change");
+  assert.equal(toggle.attributes["aria-checked"], "true");
   await settle();
 
   const restoredRow = chooser.element("push-spaces").children[0];
   assert.equal(restoredRow.children[0].children[0].checked, false);
+  assert.equal(restoredRow.children[0].children[0].attributes["aria-checked"], "false");
   assert.equal(chooser.element("error").hidden, true);
   assert.match(chooser.element("note").textContent, /Allow notifications/);
 });

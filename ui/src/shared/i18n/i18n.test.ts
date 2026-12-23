@@ -595,6 +595,19 @@ describe("i18n", () => {
       // A Subagent is 子任务, the Operator is 部署管理员, and the Board is 看板.
       expect(value, key).not.toMatch(/子代理|运维|候选名单/);
     }
+    // An English "solo Groups or Boards" keeps its Board in Chinese, and the
+    // Board settings name the Board they change.
+    const boardKeys = new Map([
+      ["settings.approvals.computers.policy.allow", /Boards/],
+      ["settings.approvals.neverAsk.hint", /Boards/],
+      ["settings.computers.policy.allow.hint", /Boards/],
+      ["boards.settings.partialTitle", /Board/],
+      ["boards.settings.bots", /Board/],
+    ]);
+    for (const [key, englishTerm] of boardKeys) {
+      expect(english[key], key).toMatch(englishTerm);
+      expect(chinese[key], key).toContain("看板");
+    }
     // Neither reader meets the deployment's home path, a protocol status
     // placeholder, a shell command, or the browser word for a sign-in session.
     for (const catalog of Object.values(catalogs)) {
