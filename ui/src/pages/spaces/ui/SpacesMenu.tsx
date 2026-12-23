@@ -1,5 +1,6 @@
 import { createEffect, createSignal, onSettled, Show } from "solid-js";
 import {
+  desktopErrorMessage,
   launcherBridge,
   type RemoteLoginOutcome,
   type SpaceEntry,
@@ -235,7 +236,7 @@ export default function SpacesMenu() {
     try {
       const result = await api.rename(entry.key, label);
       if (!result.ok) {
-        setRowError(result.message ?? t("spaces.rename.failed"));
+        setRowError(desktopErrorMessage(result, "spaces.rename.failed"));
         return;
       }
       setSpaces((known) =>
@@ -257,7 +258,7 @@ export default function SpacesMenu() {
     try {
       const result = await api.remove(entry.key);
       if (!result.ok) {
-        setRowError(result.message ?? t("spaces.remove.failed"));
+        setRowError(desktopErrorMessage(result, "spaces.remove.failed"));
         return;
       }
       setSpaces((known) => known.filter((space) => space.key !== entry.key));
@@ -277,7 +278,7 @@ export default function SpacesMenu() {
     try {
       const result = await api.sync();
       if (!result.ok) {
-        setRowError(result.message ?? t("spaces.sync.failed"));
+        setRowError(desktopErrorMessage(result, "spaces.sync.failed"));
         return;
       }
       await load();
@@ -296,7 +297,7 @@ export default function SpacesMenu() {
     setRowError(null);
     try {
       const result = await launcher.chooseLocal();
-      if (!result.ok) setRowError(result.message ?? t("desktop.error.local"));
+      if (!result.ok) setRowError(desktopErrorMessage(result, "desktop.error.local"));
       else await load();
     } catch {
       setRowError(t("desktop.error.local"));
@@ -313,7 +314,7 @@ export default function SpacesMenu() {
     try {
       const result = await api.openYourSpaces();
       if (result.ok === false) {
-        setRowError(result.message || t("spaces.add.yourSpacesFailed"));
+        setRowError(desktopErrorMessage(result, "spaces.add.yourSpacesFailed"));
       }
     } catch {
       setRowError(t("spaces.add.yourSpacesFailed"));
@@ -403,7 +404,7 @@ export default function SpacesMenu() {
           void watchRemoteLogin(generation);
           return;
         }
-        setAddError(result.message ?? t("spaces.add.failed"));
+        setAddError(desktopErrorMessage(result, "spaces.add.failed"));
         return;
       }
       setUrl("");

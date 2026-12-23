@@ -1,5 +1,6 @@
 import { createEffect, createSignal, onSettled, Show } from "solid-js";
 import {
+  desktopErrorMessage,
   launcherBridge,
   type RemoteAccessView,
   type RemoteLoginOutcome,
@@ -229,7 +230,7 @@ export default function DesktopLauncher() {
           void watchRemoteLogin(generation);
           return;
         }
-        setAddError(result?.message ?? t("spaces.add.failed"));
+        setAddError(desktopErrorMessage(result, "spaces.add.failed"));
         return;
       }
       setRemoteUrl("");

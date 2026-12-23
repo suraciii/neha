@@ -196,6 +196,39 @@ test("Connect phone asks an open page and loads the fragment on a first load", a
     ["local", null, false, { fragment: "connect-phone" }],
   ]);
   assert.equal(JSON.parse(JSON.stringify(sent)).length, 1, "the event is for an open page only");
+
+  // A page that disappears while the shell focuses it is not assumed open.
+  vm.runInContext(
+    `
+      server = {};
+      localUrl = "http://neha-abc.localhost:7443/";
+      spaces.set("local", {
+        key: "local",
+        url: localUrl,
+        origin: "http://neha-abc.localhost:7443",
+        online: true,
+        view: {
+          webContents: {
+            isDestroyed: () => false,
+            send: () => {},
+            getURL: () => localUrl,
+          },
+        },
+      });
+      showSpace = async () => {
+        spaces.get("local").view = { webContents: { isDestroyed: () => true, send: () => {} } };
+      };
+    `,
+    main.context,
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(await vm.runInContext("connectPhoneFromMenu()", main.context))),
+    {
+      ok: false,
+      code: "pairing.local_unavailable",
+      message: "The Local Space page is not available.",
+    },
+  );
 });
 
 test("sleep prevention follows the three Remote Access rules and releases on quit", (t) => {
@@ -380,6 +413,8 @@ test("a failed apply keeps the settings and reports a warning with a stopped vie
   assert.equal(result.view.enabled, true);
   assert.equal(result.view.running, false);
   assert.match(result.warning, /could not listen/);
+  assert.equal(result.warningCode, "remote_access.start_warning_failed");
+  assert.equal("warningParams" in result, false);
   const body = JSON.parse(fs.readFileSync(path.join(main.home, "desktop-space.json"), "utf8"));
   assert.equal(body.remoteAccess.enabled, true, "the settings are still saved");
 
@@ -402,6 +437,8 @@ test("a failed apply keeps the settings and reports a warning with a stopped vie
   );
   assert.match(conflict.warning, /7555/);
   assert.match(conflict.warning, /already in use/);
+  assert.equal(conflict.warningCode, "remote_access.start_warning_port_in_use");
+  assert.deepEqual(conflict.warningParams, { port: 7555 });
 });
 
 test("re-saving an enabled setting whose Space stopped retries the start", async (t) => {
@@ -549,6 +586,7 @@ test("a structurally invalid proxy list is refused before any restart", async (t
     );
     assert.equal(result.ok, false, trustedProxies);
     assert.match(result.message, /trusted proxies/, trustedProxies);
+    assert.equal(result.code, "remote_access.trusted_proxies_invalid", trustedProxies);
     assert.equal(vm.runInContext("server === undefined", main.context), false);
   }
   assert.equal(restarts, 0, "a refused save never stops the working Space");
@@ -863,6 +901,8 @@ test("a failed rebind is recovered by saving a free port", async (t) => {
   );
   assert.equal(failed.ok, true);
   assert.match(failed.warning, /7443|already in use/);
+  assert.equal(failed.warningCode, "remote_access.start_warning_port_in_use");
+  assert.deepEqual(failed.warningParams, { port: 7443 });
   assert.equal(vm.runInContext("server", main.context), undefined);
   assert.equal(vm.runInContext("localSpaceNeedsStart", main.context), true);
 
@@ -874,6 +914,7 @@ test("a failed rebind is recovered by saving a free port", async (t) => {
   );
   assert.equal(saved.ok, true);
   assert.equal(saved.warning, undefined);
+  assert.equal(saved.warningCode, undefined);
   assert.equal(saved.view.running, true);
   assert.equal(saved.view.port, 7555);
   assert.equal(saved.view.localOrigin, "http://neha-abc.localhost:7555");
@@ -1199,14 +1240,18 @@ test("Connect phone reports refusals and open failures instead of swallowing the
   );
   assert.deepEqual(
     JSON.parse(JSON.stringify(await vm.runInContext("connectPhoneFromMenu()", main.context))),
-    { ok: false, message: "Remote Access is off." },
+    { ok: false, code: "pairing.remote_off", message: "Remote Access is off." },
   );
 
   // Enabled without a saved Local Space entry: guide to the launcher and say so.
   setModel(main, withRemoteAccess(emptyModel(), ENABLED));
   assert.deepEqual(
     JSON.parse(JSON.stringify(await vm.runInContext("connectPhoneFromMenu()", main.context))),
-    { ok: false, message: "Start This computer before connecting a phone." },
+    {
+      ok: false,
+      code: "pairing.local_not_running",
+      message: "Start This computer before connecting a phone.",
+    },
   );
   assert.equal(launcherOpened.length, 1);
 
@@ -1217,8 +1262,25 @@ test("Connect phone reports refusals and open failures instead of swallowing the
     JSON.stringify(await vm.runInContext("connectPhoneFromMenu()", main.context)),
   );
   assert.equal(blocked.ok, false);
+  assert.equal(blocked.code, "pairing.relay_unavailable");
   assert.match(blocked.message, /relay/i);
   assert.equal(launcherOpened.length, 1, "no Space was opened for a dead relay");
+
+  // A launcher that itself fails to open reports its own failure code.
+  setModel(main, withRemoteAccess(emptyModel(), ENABLED));
+  vm.runInContext(
+    `showLauncher = async () => { throw new Error("launcher failed"); };`,
+    main.context,
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(await vm.runInContext("connectPhoneFromMenu()", main.context))),
+    { ok: false, code: "pairing.launcher_failed", message: "launcher failed" },
+  );
+  vm.runInContext(
+    `showLauncher = async () => { __launcherOpened.push("launcher"); };`,
+    main.context,
+  );
+  setModel(main, withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), RELAY));
 
   // A page that fails to open reports the failure with its message.
   vm.runInContext(
@@ -1233,7 +1295,11 @@ test("Connect phone reports refusals and open failures instead of swallowing the
   const failed = JSON.parse(
     JSON.stringify(await vm.runInContext("connectPhoneFromMenu()", main.context)),
   );
-  assert.deepEqual(failed, { ok: false, message: "page failed to load" });
+  assert.deepEqual(failed, {
+    ok: false,
+    code: "pairing.open_failed",
+    message: "page failed to load",
+  });
   assert.equal(launcherOpened.at(-1), "launcher", "the launcher is the recovery path");
 
   // Once a Space page opens, the action reports success.
@@ -1367,6 +1433,7 @@ test("relay state transitions automatically refresh the menu and tray, block fai
       JSON.stringify(await vm.runInContext("connectPhoneFromMenu()", main.context)),
     );
     assert.equal(blocked.ok, false);
+    assert.equal(blocked.code, "pairing.relay_unavailable");
     assert.match(blocked.message, /cannot reach/i);
 
     // Re-checking via testRemoteAccess() (no args) probes the connected relay
@@ -1426,6 +1493,7 @@ test("relay state transitions automatically refresh the menu and tray, block fai
       JSON.stringify(vm.runInContext("prepareRelayToken()", main.context)),
     );
     assert.equal(prepared.ok, false);
+    assert.equal(prepared.code, "remote_access.token_unreadable");
     assert.equal(vm.runInContext("hasRelayToken()", main.context), false);
   } finally {
     main.context.process.platform = platform;

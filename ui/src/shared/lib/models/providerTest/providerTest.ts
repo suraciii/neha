@@ -11,9 +11,9 @@ export function providerTestMessage(result: ProviderTestResult): string {
         ? t("settings.providers.test.ok", { latency })
         : t("settings.providers.test.okModels", { latency, count: result.model_count });
     case "auth_failed":
-      return t("settings.providers.test.auth", {
-        status: String(result.http_status ?? 401),
-      });
+      // The refusal is the fact a reader acts on; an HTTP status code is
+      // debugging detail the catalog copy does not carry.
+      return t("settings.providers.test.auth");
     case "missing_v1":
       return t("settings.providers.test.missingV1");
     case "not_found":

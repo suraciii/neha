@@ -305,7 +305,11 @@ describe("DesktopLauncher", () => {
   it("lets the User correct an invalid address and retry a refused connection", async () => {
     const shell = bridges();
     const refusal = "This Space is offline.";
-    shell.connectRemote.mockResolvedValueOnce({ ok: false, message: refusal });
+    shell.connectRemote.mockResolvedValueOnce({
+      ok: false,
+      code: "spaces.add.browser_failed",
+      message: refusal,
+    });
     const view = render(() => <DesktopLauncher />);
     const remote = await view.findByRole("button", { name: t("desktop.remote.title") });
     flush(() => fireEvent.click(remote));
@@ -325,7 +329,16 @@ describe("DesktopLauncher", () => {
     flush(() => fireEvent.input(input, { target: { value: "https://space.example" } }));
     expect(view.queryByRole("alert")).toBeNull();
     flush(() => fireEvent.click(connect()));
-    await waitFor(() => expect(view.getByRole("alert").textContent).toBe(refusal));
+    await waitFor(() =>
+      expect(view.getByRole("alert").textContent).toBe(t("spaces.add.browserFailed")),
+    );
+    expect(view.getByRole("alert").textContent).not.toContain(refusal);
+    // An older shell without a code gets the localized fallback, never its
+    // raw English sentence.
+    shell.connectRemote.mockResolvedValueOnce({ ok: false, message: refusal });
+    flush(() => fireEvent.click(connect()));
+    await waitFor(() => expect(view.getByRole("alert").textContent).toBe(t("spaces.add.failed")));
+    expect(view.getByRole("alert").textContent).not.toContain(refusal);
     expect(field(view).value).toBe("https://space.example");
 
     shell.list.mockResolvedValueOnce({ spaces: [acme], last: acme.key });
@@ -575,7 +588,7 @@ describe("DesktopLauncher", () => {
       "Use a Neha Relay address and invite token you run yourself or receive from an administrator. No official relay is built in yet.",
     );
     expect(view.container.textContent).toContain(
-      "A relay or TLS proxy can see decrypted traffic and cookies. Use a relay or proxy you run or trust.",
+      "A relay or TLS proxy can see decrypted traffic and sign-in sessions. Use a relay or proxy you run or trust.",
     );
     const token = remoteField(view, "remote_access_relay_token");
     expect(token.type).toBe("password");
@@ -635,7 +648,7 @@ describe("DesktopLauncher", () => {
     expect(text).not.toContain("cloudflared");
     expect(text).not.toContain("docs/remote-access.md");
     expect(text).toContain(
-      "A relay or TLS proxy can see decrypted traffic and cookies. Use a relay or proxy you run or trust.",
+      "A relay or TLS proxy can see decrypted traffic and sign-in sessions. Use a relay or proxy you run or trust.",
     );
 
     // Choosing the relay segment returns to the relay form, with its draft
@@ -934,7 +947,7 @@ describe("DesktopLauncher", () => {
       "Use a Neha Relay address and invite token you run yourself or receive from an administrator. No official relay is built in yet.",
     );
     expect(view.container.textContent).toContain(
-      "A relay or TLS proxy can see decrypted traffic and cookies. Use a relay or proxy you run or trust.",
+      "A relay or TLS proxy can see decrypted traffic and sign-in sessions. Use a relay or proxy you run or trust.",
     );
     const text = view.container.textContent ?? "";
     expect(text).not.toContain("Cloudflare");
@@ -943,15 +956,17 @@ describe("DesktopLauncher", () => {
     expect(text).not.toContain("docs/remote-access.md");
   });
 
-  it("shows the shell's refusal to save verbatim", async () => {
+  it("localizes a refused save and never repeats the shell's message", async () => {
     const shell = remoteBridges({
       enabled: true,
       mode: "proxy",
       externalOrigin: "http://bad.example",
     });
-    shell.setRemoteAccess.mockResolvedValue({
+    const refusal = "The external origin must be HTTPS.";
+    shell.setRemoteAccess.mockResolvedValueOnce({
       ok: false,
-      message: "The external origin must be HTTPS.",
+      code: "remote_access.port_invalid",
+      message: refusal,
     });
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
@@ -960,8 +975,23 @@ describe("DesktopLauncher", () => {
     await waitFor(() =>
       expect(
         view.container.querySelector(".desktop__remote-access .banner--error")?.textContent,
-      ).toBe("The external origin must be HTTPS."),
+      ).toBe(t("desktop.remoteAccess.portError")),
     );
+    expect(
+      view.container.querySelector(".desktop__remote-access .banner--error")?.textContent,
+    ).not.toContain(refusal);
+
+    // An older shell that sends only its sentence gets the localized fallback.
+    shell.setRemoteAccess.mockResolvedValueOnce({ ok: false, message: refusal });
+    flush(() => fireEvent.click(button(view, "Save Remote Access")));
+    await waitFor(() =>
+      expect(
+        view.container.querySelector(".desktop__remote-access .banner--error")?.textContent,
+      ).toBe(t("desktop.remoteAccess.failed")),
+    );
+    expect(
+      view.container.querySelector(".desktop__remote-access .banner--error")?.textContent,
+    ).not.toContain(refusal);
   });
 
   it("reports a successful connection probe with its latency", async () => {
@@ -1371,7 +1401,7 @@ describe("DesktopLauncher", () => {
     await waitFor(() => expect(view.getByText("The saved invite token was cleared.")).toBeTruthy());
   });
 
-  it("shows the shell's message when clearing the invite token is refused", async () => {
+  it("localizes a refused invite-token removal and hides the shell's message", async () => {
     const shell = remoteBridges({
       enabled: true,
       mode: "relay",
@@ -1380,9 +1410,11 @@ describe("DesktopLauncher", () => {
       running: true,
       relayStatus: "connected",
     });
+    const refusal = "The relay invite token could not be cleared.";
     shell.setRemoteAccess.mockResolvedValueOnce({
       ok: false,
-      message: "The relay invite token could not be cleared.",
+      code: "remote_access.token_remove_failed",
+      message: refusal,
     });
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
@@ -1391,8 +1423,11 @@ describe("DesktopLauncher", () => {
     await waitFor(() =>
       expect(
         view.container.querySelector(".desktop__remote-access .banner--error")?.textContent,
-      ).toBe("The relay invite token could not be cleared."),
+      ).toBe(t("desktop.remoteAccess.tokenRemoveFailed")),
     );
+    expect(
+      view.container.querySelector(".desktop__remote-access .banner--error")?.textContent,
+    ).not.toContain(refusal);
     expect(button(view, "Clear saved invite token")).toBeTruthy();
   });
 
@@ -1669,7 +1704,7 @@ describe("DesktopLauncher", () => {
     expect(pairing.classList.contains("btn--primary")).toBe(true);
     expect(
       view.getByText(
-        "A relay or TLS proxy can see decrypted traffic and cookies. Use a relay or proxy you run or trust.",
+        "A relay or TLS proxy can see decrypted traffic and sign-in sessions. Use a relay or proxy you run or trust.",
       ),
     ).toBeTruthy();
     flush(() => fireEvent.click(pairing));
@@ -1780,7 +1815,7 @@ describe("DesktopLauncher", () => {
       ).toBeTruthy(),
     );
     const trust =
-      "A relay or TLS proxy can see decrypted traffic and cookies. Use a relay or proxy you run or trust.";
+      "A relay or TLS proxy can see decrypted traffic and sign-in sessions. Use a relay or proxy you run or trust.";
     expect(view.getByText(trust)).toBeTruthy();
     flush(() => fireEvent.click(button(view, "Own HTTPS proxy")));
     // The trust boundary covers the own-proxy form too, before it is saved.
@@ -1872,7 +1907,7 @@ describe("DesktopLauncher", () => {
     );
   });
 
-  it("shows the shell's message when the pairing dialog fails", async () => {
+  it("localizes a pairing refusal and falls back for an older shell", async () => {
     const shell = remoteBridges({
       enabled: true,
       mode: "relay",
@@ -1881,15 +1916,28 @@ describe("DesktopLauncher", () => {
       running: true,
       relayStatus: "connected",
     });
+    const refusal = "The Local Space is not running.";
     shell.showPhonePairing.mockResolvedValueOnce({
       ok: false,
-      message: "The Local Space is not running.",
+      code: "pairing.local_not_running",
+      message: refusal,
     });
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
 
     flush(() => fireEvent.click(button(view, "Show phone pairing QR")));
-    await waitFor(() => expect(view.getByText("The Local Space is not running.")).toBeTruthy());
+    await waitFor(() =>
+      expect(view.getByText(t("desktop.remoteAccess.pairingLocalNotRunning"))).toBeTruthy(),
+    );
+    expect(view.queryByText(refusal)).toBeNull();
+
+    // An older shell without a code gets the localized pairing fallback.
+    shell.showPhonePairing.mockResolvedValueOnce({ ok: false, message: refusal });
+    flush(() => fireEvent.click(button(view, "Show phone pairing QR")));
+    await waitFor(() =>
+      expect(view.getByText(t("desktop.remoteAccess.pairingFailed"))).toBeTruthy(),
+    );
+    expect(view.queryByText(refusal)).toBeNull();
   });
 
   it("saves the prevent-sleep choice and reports when the Local Space restarts", async () => {
@@ -2007,9 +2055,13 @@ describe("DesktopLauncher", () => {
       mode: "proxy",
       externalOrigin: "https://pc.example",
     });
-    const warning = "Saved, but the Local Space did not come back.";
+    const warning = t("desktop.remoteAccess.startFailed");
     shell.setRemoteAccess
-      .mockResolvedValueOnce({ ok: true, view: shell.current, warning })
+      .mockResolvedValueOnce({
+        ok: true,
+        view: shell.current,
+        warningCode: "remote_access.start_warning_failed",
+      })
       .mockResolvedValueOnce({ ok: true, view: shell.current });
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
@@ -2024,6 +2076,30 @@ describe("DesktopLauncher", () => {
     await waitFor(() => expect(view.queryByText(warning)).toBeNull());
   });
 
+  it("localizes a port-in-use warning from its code instead of the shell's sentence", async () => {
+    const shell = remoteBridges({
+      enabled: true,
+      mode: "proxy",
+      externalOrigin: "https://pc.example",
+    });
+    const raw = "Port 7443 is already in use.";
+    shell.setRemoteAccess.mockResolvedValueOnce({
+      ok: true,
+      view: shell.current,
+      warning: raw,
+      warningCode: "remote_access.start_warning_port_in_use",
+      warningParams: { port: 7443 },
+    });
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+
+    flush(() => fireEvent.click(button(view, "Save Remote Access")));
+    const warning = t("desktop.remoteAccess.portInUse", { port: 7443 });
+    await waitFor(() => expect(view.getByText(warning)).toBeTruthy());
+    expect(view.queryByText(raw)).toBeNull();
+    expect(view.getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
+
   it("keeps an open proxy section and a save warning across unrelated pushes", async () => {
     const shell = remoteBridges({
       enabled: true,
@@ -2033,17 +2109,19 @@ describe("DesktopLauncher", () => {
       running: true,
       relayStatus: null,
     });
-    const warning = "Saved, but the Local Space did not come back.";
+    const rawWarning = "Saved, but the Local Space did not come back.";
+    const warning = t("desktop.remoteAccess.startFailed");
     shell.setRemoteAccess.mockResolvedValueOnce({
       ok: true,
       view: { ...shell.current, running: false, relayStatus: null },
-      warning,
+      warning: rawWarning,
     });
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
 
     flush(() => fireEvent.click(button(view, "Save Remote Access")));
     await waitFor(() => expect(view.getByText(warning)).toBeTruthy());
+    expect(view.queryByText(rawWarning)).toBeNull();
     flush(() => fireEvent.click(button(view, "Own HTTPS proxy")));
     expect(button(view, "Own HTTPS proxy").getAttribute("aria-pressed")).toBe("true");
     expect(view.container.querySelector('input[name="remote_access_origin"]')).toBeTruthy();
@@ -2086,11 +2164,12 @@ describe("DesktopLauncher", () => {
       running: true,
       relayStatus: "connected",
     });
-    const warning = "Saved, but the Local Space did not come back.";
+    const rawWarning = "Saved, but the Local Space did not come back.";
+    const warning = t("desktop.remoteAccess.startFailed");
     shell.setRemoteAccess
       .mockResolvedValueOnce({
         ok: true,
-        warning,
+        warning: rawWarning,
         view: {
           ...shell.current,
           mode: "relay",
@@ -2118,6 +2197,7 @@ describe("DesktopLauncher", () => {
     );
     flush(() => fireEvent.click(button(view, "Save Remote Access")));
     await waitFor(() => expect(view.getByText(warning)).toBeTruthy());
+    expect(view.queryByText(rawWarning)).toBeNull();
     expect(shell.setRemoteAccess.mock.calls[0]?.[0]).toMatchObject({
       relayToken: "new-invite",
     });
@@ -2144,13 +2224,19 @@ describe("DesktopLauncher", () => {
       relayUrl: "https://relay.example.com",
       hasRelayToken: true,
     });
-    const warning = "Saved, but the Local Space did not come back.";
-    shell.setRemoteAccess.mockResolvedValueOnce({ ok: true, view: shell.current, warning });
+    const rawWarning = "Saved, but the Local Space did not come back.";
+    const warning = t("desktop.remoteAccess.startFailed");
+    shell.setRemoteAccess.mockResolvedValueOnce({
+      ok: true,
+      view: shell.current,
+      warning: rawWarning,
+    });
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
 
     flush(() => fireEvent.click(button(view, "Save Remote Access")));
     await waitFor(() => expect(view.getByText(warning)).toBeTruthy());
+    expect(view.queryByText(rawWarning)).toBeNull();
     flush(() =>
       fireEvent.click(
         view.getByRole("checkbox", {

@@ -3344,7 +3344,10 @@ async fn a_queued_run_that_stays_offline_for_a_day_is_cancelled_once() {
         let history = state.standing_history(work, 20);
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].run_status, Some(RunStatus::Cancelled));
-        assert!(history[0].run_error.as_deref().unwrap().contains("24 小时"));
+        assert_eq!(
+            history[0].run_error.as_deref(),
+            Some("Computer was offline for more than 24 hours")
+        );
     }
     let finished = fixture
         .running

@@ -150,7 +150,7 @@ describe("Automations previews", () => {
     openComputerPanel(view);
     const input = element<HTMLTextAreaElement>(view, ".composer__input");
     flush(() => fireEvent.input(input, { target: { value: "Keep my notes" } }));
-    const create = await view.findByRole("button", { name: "New scheduled task" });
+    const create = await view.findByRole("button", { name: "New automation" });
     flush(() => fireEvent.click(create));
     await waitFor(() => expect(input.value).toContain("Keep my notes\nSet up a schedule"));
     expect(document.activeElement).toBe(input);
@@ -255,7 +255,7 @@ describe("Automations previews", () => {
     desktop();
     space.standingWorkSupported = false;
     const view = await openChat();
-    expect(view.queryByRole("button", { name: "New scheduled task" })).toBeNull();
+    expect(view.queryByRole("button", { name: "New automation" })).toBeNull();
     await openBotPanel(view);
     flush(() => fireEvent.click(element(view, "[data-bot-advanced]")));
     expect(view.container.querySelector("[data-bot-tab='standing']")).toBeNull();

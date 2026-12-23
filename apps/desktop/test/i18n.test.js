@@ -14,6 +14,30 @@ const {
   validTimeZone,
 } = require("../src/i18n");
 
+// Formatting helpers are copy too. Exercise both populated and fallback
+// branches with synthetic arguments; unknown update channels may return their
+// fallback verbatim, so never feed external user data into this gate.
+function messageLeaves(value, path = "messages") {
+  const leaves = [];
+  const walk = (inner, innerPath) => {
+    if (typeof inner === "string") {
+      leaves.push([innerPath, inner]);
+    } else if (typeof inner === "function") {
+      for (const [label, argument] of [
+        ["X", "X"],
+        ["empty", ""],
+      ]) {
+        const result = inner(...Array.from({ length: inner.length }, () => argument));
+        walk(result, `${innerPath}(${label})`);
+      }
+    } else if (inner !== null && typeof inner === "object") {
+      for (const [key, child] of Object.entries(inner)) walk(child, `${innerPath}.${key}`);
+    }
+  };
+  walk(value, path);
+  return leaves;
+}
+
 test("validTimeZone keeps every name the Space can resolve, canonicalized", () => {
   for (const [input, expected] of [
     ["UTC", "UTC"],
@@ -155,21 +179,7 @@ test("the Chinese native messages use the product's Chinese terms and never say 
       .replace(/\{[^}]*\}/g, " ")
       .replace(/`[^`]*`/g, " ")
       .replace(/https?:\/\/\S+/g, " ");
-  const seen = [];
-  const walk = (value, path) => {
-    if (typeof value === "string") {
-      seen.push([path, value]);
-    } else if (typeof value === "function") {
-      // Native messages include formatting helpers; each one accepts plain
-      // placeholder arguments, so call it to inspect the words it produces.
-      const result = value(...Array.from({ length: value.length }, () => "X"));
-      walk(result, `${path}()`);
-    } else if (value !== null && typeof value === "object") {
-      for (const [key, inner] of Object.entries(value)) walk(inner, `${path}.${key}`);
-    }
-  };
-  walk(messages("zh-CN"), "zh-CN");
-  for (const [path, text] of seen) {
+  for (const [path, text] of messageLeaves(messages("zh-CN"), "zh-CN")) {
     assert.equal(text.includes("计算机"), false, `${path}: ${text}`);
     assert.equal(text.includes("凭据"), false, `${path}: ${text}`);
     assert.equal(forbidden.test(withoutData(text)), false, `${path}: ${text}`);
@@ -237,23 +247,13 @@ test("native pairing dialogs use Add wording in both locales", () => {
   assert.equal(chinese.pairMessage, "把这台电脑添加到当前空间？");
 });
 
-test("native dialog failures use calm user-facing copy", () => {
-  const stringKeys = [
-    "updateFailedTitle",
-    "updateFailedMessage",
-    "releaseNotesFailedTitle",
-    "releaseNotesFailedMessage",
-    "startFailureTitle",
-    "startFailureDefault",
-    "loadFailedTitle",
-    "loadFailedMessage",
-  ];
+test("native shell copy uses calm user-facing language in both locales", () => {
   for (const locale of ["en-US", "zh-CN"]) {
     const copy = messages(locale);
-    for (const key of stringKeys) {
-      assert.equal(typeof copy[key], "string", `${locale} ${key}`);
-      assert.ok(copy[key].length > 0, `${locale} ${key}`);
-      assert.equal(/[!！]/.test(copy[key]), false, `${locale} ${key}`);
+    const leaves = messageLeaves(copy, locale);
+    assert.ok(leaves.length > 0, `${locale} has message copy`);
+    for (const [path, text] of leaves) {
+      assert.equal(/[!！]/.test(text), false, `${path}: ${text}`);
     }
     // The older keys stay present for callers that still reference them.
     assert.equal(

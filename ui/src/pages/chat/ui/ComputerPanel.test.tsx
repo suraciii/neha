@@ -1263,7 +1263,7 @@ describe("ComputerPanel activity and details", () => {
     expect(
       schedule.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    expect(schedule.textContent).toContain("New scheduled task");
+    expect(schedule.textContent).toContain("New automation");
 
     // A Group's panel or a standalone panel has no schedule read, so the
     // section is absent rather than rendered empty.

@@ -2082,6 +2082,7 @@ test("Remove reports a table that cannot be read instead of claiming success", a
   spawned.children[0].emit("close", 0, null);
   const result = await removing;
   assert.equal(result.ok, false);
+  assert.equal(result.code, "spaces.remove.cleanup_failed");
   assert.match(result.message, /could not be cleaned up/);
   assert.equal(fs.readFileSync(file, "utf8"), "{ not json");
   assert.equal(

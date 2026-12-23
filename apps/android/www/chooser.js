@@ -147,6 +147,11 @@
     if (node) node.textContent = text;
   }
 
+  function setSwitchState(input, checked) {
+    input.checked = checked;
+    input.setAttribute("aria-checked", String(checked));
+  }
+
   // Write every static string before the page leaves its booting state so the
   // English markup in the HTML never flashes in front of a Chinese reader.
   writeText("lede", copy.lede);
@@ -474,7 +479,7 @@
     updateFooter.hidden = false;
     updateChannel.hidden = false;
     updateVersion.textContent = `Neha v${update.currentVersion}`;
-    updateBeta.checked = update.receiveBeta === true;
+    setSwitchState(updateBeta, update.receiveBeta === true);
     updateBeta.disabled = updateBusy || !update.supported;
     let label = copy.check;
     let disabled = updateBusy;
@@ -546,9 +551,10 @@
 
   updateBeta.addEventListener("change", async () => {
     if (updateBusy) return;
+    const enabled = updateBeta.checked === true;
+    setSwitchState(updateBeta, enabled);
     const bridge = plugin();
     if (!bridge) return;
-    const enabled = updateBeta.checked === true;
     updateBusy = true;
     // Do not repaint from the stale `update` object before the native call
     // returns: it would snap the checkbox back to its old value and flicker.
@@ -556,7 +562,7 @@
     try {
       update = await bridge.setReceiveBeta({ enabled });
     } catch {
-      updateBeta.checked = !enabled;
+      setSwitchState(updateBeta, !enabled);
       showError(copy.failed);
     } finally {
       updateBusy = false;
@@ -920,10 +926,13 @@
       labelEl.className = "push-space-toggle";
       const checkbox = document.createElement("input");
       checkbox.type = "checkbox";
-      checkbox.checked = space.enabled === true;
+      checkbox.setAttribute("role", "switch");
+      setSwitchState(checkbox, space.enabled === true);
       checkbox.disabled = pushBusy;
       checkbox.addEventListener("change", () => {
-        void toggleSpacePush(space.origin, checkbox.checked === true, checkbox);
+        const enabled = checkbox.checked === true;
+        setSwitchState(checkbox, enabled);
+        void toggleSpacePush(space.origin, enabled, checkbox);
       });
       const name = document.createElement("span");
       name.className = "push-space-name";
@@ -978,7 +987,7 @@
       const distributor = pushDistributorSelect?.value || pushInfo?.defaultDistributor || undefined;
       pushInfo = await bridge.setPushEnabled({ origin, enabled, distributor });
     } catch (reason) {
-      checkbox.checked = !enabled;
+      setSwitchState(checkbox, !enabled);
       const text = message(reason, pushCopy.error);
       if (reason && reason.code === "NOTIFICATION_PERMISSION_DENIED") {
         showNote(text);

@@ -1,11 +1,13 @@
 import { createSignal, createUniqueId, onSettled, Show } from "solid-js";
-import type {
-  LauncherBridge,
-  RelayProbeReason,
-  RemoteAccessConfig,
-  RemoteAccessMode,
-  RemoteAccessTest,
-  RemoteAccessView,
+import {
+  desktopErrorMessage,
+  desktopWarningMessage,
+  type LauncherBridge,
+  type RelayProbeReason,
+  type RemoteAccessConfig,
+  type RemoteAccessMode,
+  type RemoteAccessTest,
+  type RemoteAccessView,
 } from "@/shared/desktop";
 import { type MessageKey, t } from "@/shared/i18n";
 import Banner from "@/shared/ui/Banner";
@@ -521,8 +523,9 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
     try {
       const result = await write(config);
       if (!result.ok) {
-        // The shell names its own refusal; the page repeats it as written.
-        setSaveError(result.message);
+        // A known refusal code selects its localized copy; an older shell's
+        // bare message becomes this call site's localized fallback.
+        setSaveError(desktopErrorMessage(result, "desktop.remoteAccess.failed"));
         setPendingRetry(null);
         return;
       }
@@ -531,11 +534,14 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
       // stored or cleared before the model write), so a retry must not carry
       // the token again or send a plaintext copy through page state.
       const { relayToken: _relayToken, clearRelayToken: _clearRelayToken, ...retryConfig } = config;
-      if (typeof result.warning === "string" && result.warning !== "") {
+      if (
+        (typeof result.warning === "string" && result.warning !== "") ||
+        (typeof result.warningCode === "string" && result.warningCode !== "")
+      ) {
         // The settings were saved, but the Local Space did not come back. The
         // same draft can be submitted again, which the shell retries without
         // another settings change.
-        setSaveWarning(result.warning);
+        setSaveWarning(desktopWarningMessage(result, "desktop.remoteAccess.startFailed"));
         setPendingRetry(retryConfig);
         if (note !== undefined) setSaveNote(note);
         return;
@@ -809,8 +815,7 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
     try {
       const result = await props.launcher.showPhonePairing();
       if (result && result.ok === false) {
-        const message = typeof result.message === "string" ? result.message.trim() : "";
-        setPairingError(message !== "" ? message : t("desktop.remoteAccess.pairingFailed"));
+        setPairingError(desktopErrorMessage(result, "desktop.remoteAccess.pairingFailed"));
       }
     } catch {
       setPairingError(t("desktop.remoteAccess.pairingFailed"));

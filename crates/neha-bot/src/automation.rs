@@ -1666,7 +1666,7 @@ impl<'a> StandingOps<'a> {
                 RunStatus::Cancelled,
                 Some(message),
                 neha::usage::Usage::default(),
-                Some("Computer 离线超过 24 小时".to_owned()),
+                Some("Computer was offline for more than 24 hours".to_owned()),
                 tainted,
                 Some(external_taint),
                 false,

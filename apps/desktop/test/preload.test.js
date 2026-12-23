@@ -318,6 +318,28 @@ test("a trusted page's Remote Access save carries Direct access, its relay, and 
   }
 });
 
+test("a refusal's code and params and a warning's code cross the bridge unchanged", async () => {
+  const refusal = {
+    ok: false,
+    code: "remote_access.token_invalid",
+    params: { port: 7443 },
+    message: "The relay invite token must be text.",
+  };
+  const warning = {
+    ok: true,
+    view: { enabled: true },
+    warning: "Port 7443 is already in use.",
+    warningCode: "remote_access.start_warning_port_in_use",
+    warningParams: { port: 7443 },
+  };
+  const { exposed } = load("trusted", "neha:", "darwin", {
+    invoke: async (channel) => (channel === "desktop:spaces-add" ? refusal : warning),
+  });
+  const plain = (value) => JSON.parse(JSON.stringify(value));
+  assert.deepEqual(plain(await exposed.nehaSpaces.add("https://space.example.com")), refusal);
+  assert.deepEqual(plain(await exposed.nehaDesktop.setRemoteAccess({ enabled: false })), warning);
+});
+
 test("a Space page opens its Workspace and Files only through the narrow bridge", async () => {
   const id = "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
   const page = load("space", "https:", "darwin", {
