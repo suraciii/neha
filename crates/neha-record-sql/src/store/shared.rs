@@ -175,7 +175,7 @@ macro_rules! common_record_backend_methods {
 
     fn bot_usage_costs( &self, acting_user: Id, bot: Option<Id>, now_micros: i64, ) -> BoxFuture<'_, Result<HashMap<Id, BotCostTotals>, StoreError>> {
         Box::pin(async move {
-            self.read_op(move |mut exec| Box::pin(async move { billing::bot_usage_costs(&mut exec, acting_user, bot, now_micros).await }))
+            self.repeatable_read_op(move |mut exec| Box::pin(async move { billing::bot_usage_costs(&mut exec, acting_user, bot, now_micros).await }))
                 .await
                 .map_err(StoreError::from)
         })

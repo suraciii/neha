@@ -4165,6 +4165,92 @@ async fn postgres_workspace_dir_bridge_tracks_min_reader_and_reconciles_once() {
         projection_seq
     );
 
+    // While `min_reader_version` is still 69, `catch_up_projections` replaying
+    // a Bot creation batch must also rewrite the legacy `used_bot_workspace_dirs*`
+    // maps before advancing `used_bot_workspace_dirs_complete_seq`, so a
+    // subsequent N-1 Pod takeover sees the caught-up reservation.
+    let before_catchup_seq = projected.last_seq().await.unwrap();
+    let catchup_bot = Id::new();
+    let catchup_chat = Id::new();
+    record
+        .append(AppendRequest::new(
+            Id::new(),
+            "bridge:raw-catchup".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({"bot": catchup_bot, "owner": owner, "name": "CatchUp",
+                           "computer": computer, "chat": catchup_chat,
+                           "workspace_dir": "CatchUp"}),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": catchup_chat, "owner": owner, "bot": catchup_bot}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    // Restore the projection trust marker to `before_catchup_seq` so reopening
+    // enters `catch_up_projections` for the raw events above.
+    pg_set_bridge_meta(
+        &pool,
+        space,
+        "projection_seq",
+        &before_catchup_seq.as_i64().to_string(),
+    )
+    .await;
+    pg_set_bridge_meta(
+        &pool,
+        space,
+        "hot_state_manifest_version",
+        neha_record::projection::manifest::HOT_STATE_MANIFEST_VERSION,
+    )
+    .await;
+    pg_set_bridge_meta(
+        &pool,
+        space,
+        "max_authority_kind_version",
+        &crate::projection::MAX_AUTHORITY_KIND_VERSION.to_string(),
+    )
+    .await;
+    drop(projected);
+    let record = Arc::try_unwrap(record).ok().expect("single record handle");
+    record.close().await.unwrap();
+
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let after_catchup_seq = projected.last_seq().await.unwrap();
+    assert!(after_catchup_seq > before_catchup_seq);
+    let mut expected = expected;
+    expected.push((
+        computer.to_string(),
+        "catchup".to_owned(),
+        Some(catchup_bot.to_string()),
+    ));
+    expected.sort();
+    assert_eq!(
+        pg_workspace_rows(&pool, space).await,
+        expected,
+        "catch-up writes the caught-up Bot reservation into the table"
+    );
+    let caught_up_flat: Vec<String> = serde_json::from_str(
+        &pg_bridge_meta(&pool, space, "used_bot_workspace_dirs")
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        caught_up_flat.contains(&"catchup".to_owned()),
+        "catch-up while min_reader_version < 70 must rewrite legacy meta before advancing complete_seq: {caught_up_flat:?}"
+    );
+    assert_eq!(
+        pg_bridge_meta(&pool, space, "used_bot_workspace_dirs_complete_seq").await,
+        Some(after_catchup_seq.as_i64().to_string())
+    );
+
     // Contract flips the global gate to 70. A later open with stale legacy
     // meta and a lagging table marker must NOT reconcile, and appends must not
     // write legacy metadata.
@@ -4238,4 +4324,48 @@ async fn postgres_workspace_dir_bridge_tracks_min_reader_and_reconciles_once() {
     crate::postgres::drop_test_schema(&url, &schema)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn record_usage_clamps_cost_totals_to_match_stored_ledger_row() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let store = Store::open(&dir.path().join("record.db")).await.unwrap();
+    let user = Id::new();
+    let bot = Id::new();
+    let provider = Id::new();
+    let now = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+    let row = crate::store::rows::UsageRecordRow {
+        id: Id::new(),
+        idempotency_key: "clamp-test".to_owned(),
+        created_at: now.as_microseconds(),
+        month_key: "2023-11".to_owned(),
+        day_key: "2023-11-14".to_owned(),
+        acting_user_id: user,
+        bot_id: Some(bot),
+        bot_name: Some("Scout".to_owned()),
+        run_id: None,
+        call_kind: neha::usage::UsageCallKind::Chat,
+        provider_scope: neha::usage::ProviderScope::Space,
+        provider_id: provider,
+        provider_name: "Test".to_owned(),
+        model_name: "test-model".to_owned(),
+        usage: neha::usage::Usage::default(),
+        cost_micro_usd: u64::MAX,
+        cache_savings_micro_usd: u64::MAX,
+        pricing_status: neha::usage::PricingStatus::Priced,
+        deployment_synced: false,
+    };
+    store.record_usage(&row).await.unwrap();
+    let costs = store
+        .bot_usage_costs(user, Some(bot), now.as_microseconds())
+        .await
+        .unwrap();
+    let bot_cost = costs.get(&bot).expect("bot cost totals");
+    assert_eq!(bot_cost.total_cost_micro_usd, i64::MAX as u64);
+    assert_eq!(bot_cost.cache_savings_micro_usd, i64::MAX as u64);
+    assert_eq!(
+        bot_cost.last_30_days_cost_micro_usd,
+        bot_cost.total_cost_micro_usd
+    );
+    store.close().await.unwrap();
 }

@@ -47,6 +47,18 @@ fn ensure_scoped(exec: &DbExec<'_>) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// Returns whether a batch's projection mutations touch
+/// `bot_workspace_dir_reservations`.
+pub(crate) fn mutates_workspace_dir_reservations(mutations: &[ProjectionMutation]) -> bool {
+    mutations.iter().any(|mutation| {
+        matches!(
+            mutation,
+            ProjectionMutation::BotWorkspaceDirReservationUpsert { .. }
+                | ProjectionMutation::BotWorkspaceDirComputerDelete { .. }
+        )
+    })
+}
+
 /// Returns whether this transaction must maintain the retired legacy
 /// `meta.used_bot_workspace_dirs*` bridge for N-1 (schema 69) readers.
 ///

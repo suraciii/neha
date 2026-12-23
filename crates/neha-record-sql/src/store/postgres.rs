@@ -1050,6 +1050,17 @@ impl PostgresStore {
             .map_err(|error| SqlError::Corrupt(format!("projection catch-up failed: {error}")))?;
             let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
             projection_metadata::write_rebuild_batch(&mut tx.exec(), &plan).await?;
+            if crate::projection::writer::mutates_workspace_dir_reservations(
+                plan.projection_mutations(),
+            ) && crate::projection::writer::workspace_dir_bridge_active(&mut tx.exec()).await?
+            {
+                crate::schema::rewrite_legacy_workspace_dir_meta(
+                    &mut tx.exec(),
+                    &cursor.as_i64().to_string(),
+                )
+                .await
+                .map_err(|error| corrupt(error.to_string()))?;
+            }
             crate::projection::writer::write_marker(&mut tx.exec(), cursor).await?;
             tx.commit().await.map_err(|error| {
                 SqlError::CommitUnknown(format!("PostgreSQL catch-up batch failed: {error}"))

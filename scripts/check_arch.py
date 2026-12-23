@@ -650,16 +650,27 @@ def _line_of(starts: list[int], offset: int) -> int:
     return bisect.bisect_right(starts, offset)
 
 
-def extract_root_targets(src: str, include_super: bool) -> list[tuple[int, str]]:
-    """Extract `(line, module_name)` referenced via `crate::` (and `super::` at depth 1).
+def extract_root_targets(src: str, super_hops: int) -> list[tuple[int, str]]:
+    """Extract `(line, module_name)` referenced via `crate::` or `super::` chains reaching the crate root.
+
+    `super_hops` is the exact number of `super::` segments needed from the
+    current file to reach the crate root (`1` for `foo.rs` or `foo/mod.rs`,
+    `2` for `foo/bar.rs` or `foo/bar/mod.rs`, etc.). `super_hops <= 0` disables
+    `super::` matching.
 
     Handles multi-line and nested `crate::{a::{x, y}, b::z}` group imports.
     """
     starts = _line_starts(src)
     found: list[tuple[int, str]] = []
-    prefix_re = re.compile(r"\b(?:crate|super)::" if include_super else r"\bcrate::")
+    prefix_re = re.compile(
+        r"\b(?:crate\s*::|(?:super\s*::\s*)+)" if super_hops > 0 else r"\bcrate\s*::"
+    )
     n = len(src)
     for match in prefix_re.finditer(src):
+        token = match.group(0)
+        if not token.startswith("crate"):
+            if len(re.findall(r"\bsuper\b", token)) != super_hops:
+                continue
         pos = match.end()
         while pos < n and src[pos].isspace():
             pos += 1
@@ -1317,8 +1328,8 @@ def check_control_plane_isolation(root: Path) -> list[str]:
         )
         rel = path.relative_to(root).as_posix()
         rel_in_src = path.relative_to(src_dir)
-        include_super = len(rel_in_src.parts) == 2 and rel_in_src.name == "mod.rs"
-        for lineno, target in extract_root_targets(cleaned, include_super):
+        super_hops = len(rel_in_src.parts) - (1 if rel_in_src.name == "mod.rs" else 0)
+        for lineno, target in extract_root_targets(cleaned, super_hops):
             if target == "runtime":
                 problems.append(
                     f"{rel}:{lineno}: control_plane must not reference `crate::runtime` "
@@ -1424,9 +1435,7 @@ def check_neha_space_layering(
             strip_comments_and_strings(path.read_text(encoding="utf-8"))
         )
         rel = path.relative_to(root).as_posix()
-        include_super = len(rel_in_src.parts) == 1 or (
-            len(rel_in_src.parts) == 2 and rel_in_src.name == "mod.rs"
-        )
+        super_hops = len(rel_in_src.parts) - (1 if rel_in_src.name == "mod.rs" else 0)
         vault_blocked = src_tier < 3 or (
             src_mod in ISOLATED_T3_MODULES and src_mod != "vault"
         )
@@ -1457,7 +1466,7 @@ def check_neha_space_layering(
                     "(Tier 1-2 modules and `vault` stay below `neha-bot`; route Bot work through Tier 3 app)"
                 )
         reported_edges: set[tuple[str, str]] = set()
-        for lineno, dst_mod in extract_root_targets(cleaned, include_super):
+        for lineno, dst_mod in extract_root_targets(cleaned, super_hops):
             if dst_mod not in tiers or dst_mod == src_mod:
                 continue
             dst_tier = tiers[dst_mod]

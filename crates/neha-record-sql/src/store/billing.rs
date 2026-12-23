@@ -69,6 +69,8 @@ fn parse_member_quota_mode(value: &str) -> MemberQuotaMode {
 
 /// Persists one immutable usage billing row idempotently.
 pub async fn record_usage(exec: &mut DbExec<'_>, row: &UsageRecordRow) -> Result<(), StoreError> {
+    let stored_cost = u64_to_db_i64(row.cost_micro_usd);
+    let stored_savings = u64_to_db_i64(row.cache_savings_micro_usd);
     let mut q = exec.sql();
     q.insert("usage_records")
         .col("id", row.id)
@@ -94,11 +96,8 @@ pub async fn record_usage(exec: &mut DbExec<'_>, row: &UsageRecordRow) -> Result
             "web_search_requests",
             u64_to_db_i64(row.usage.web_search_requests),
         )
-        .col("cost_micro_usd", u64_to_db_i64(row.cost_micro_usd))
-        .col(
-            "cache_savings_micro_usd",
-            u64_to_db_i64(row.cache_savings_micro_usd),
-        )
+        .col("cost_micro_usd", stored_cost)
+        .col("cache_savings_micro_usd", stored_savings)
         .col("pricing_status", row.pricing_status.as_str())
         .col(
             "deployment_synced",
@@ -111,7 +110,8 @@ pub async fn record_usage(exec: &mut DbExec<'_>, row: &UsageRecordRow) -> Result
     // Only the statement that actually inserted the ledger row may move the
     // Bot cost total: a duplicate `idempotency_key` is the same recorded call
     // and must never be counted twice. Rows without a Bot are not part of any
-    // `bot_usage_costs` answer.
+    // `bot_usage_costs` answer. Use the exact clamped values stored in
+    // `usage_records` so totals stay identical across rebuilds and backfills.
     if inserted == 1
         && let Some(bot_id) = row.bot_id
     {
@@ -119,8 +119,8 @@ pub async fn record_usage(exec: &mut DbExec<'_>, row: &UsageRecordRow) -> Result
             exec,
             row.acting_user_id,
             bot_id,
-            row.cost_micro_usd,
-            row.cache_savings_micro_usd,
+            u64::try_from(stored_cost).unwrap_or(0),
+            u64::try_from(stored_savings).unwrap_or(0),
         )
         .await?;
     }

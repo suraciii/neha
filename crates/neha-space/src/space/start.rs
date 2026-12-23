@@ -69,6 +69,7 @@ pub async fn start_with_ui_public(
 }
 
 /// Binds a home on loopback and starts serving it with a tool time limit.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn start_with_tool_timeout(
     home: Home,
     port: u16,
