@@ -671,6 +671,7 @@ export interface ShellLib {
   MANIFEST: typeof import("./agent-desktop").MANIFEST;
   ensureOfficeRuntime: typeof import("./office-runtime").ensureOfficeRuntime;
   OFFICE_RUNTIME_MANIFEST: typeof import("./office-runtime").MANIFEST;
+  ensureOfficeEngine: typeof import("./office-engine").ensureOfficeEngine;
   logs: typeof import("./logs");
   updater: typeof import("./updater");
   hidesOnClose: (options: {

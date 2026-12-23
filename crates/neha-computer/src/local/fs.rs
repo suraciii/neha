@@ -49,7 +49,7 @@ impl LocalRuntime {
 
     /// Resolves a path in managed mode: everything must stay in the workspace,
     /// and no symlink is followed.
-    fn resolve_managed(&self, input: &str) -> Result<PathBuf, String> {
+    pub(super) fn resolve_managed(&self, input: &str) -> Result<PathBuf, String> {
         let joined = self.requested(input)?;
         let mut normalized = PathBuf::new();
         for component in joined.components() {
@@ -103,12 +103,12 @@ impl LocalRuntime {
 
     /// Resolves a read on a real machine: a relative path sits in the run's
     /// directory and an absolute path is the machine's own.
-    fn resolve_machine_read(&self, input: &str) -> Result<PathBuf, String> {
+    pub(super) fn resolve_machine_read(&self, input: &str) -> Result<PathBuf, String> {
         Ok(normalize_path(&self.requested(input)?))
     }
 
     /// Resolves a read for this mode's rules.
-    fn resolve_read(&self, input: &str) -> Result<PathBuf, String> {
+    pub(super) fn resolve_read(&self, input: &str) -> Result<PathBuf, String> {
         match self.mode {
             Mode::Managed => self.resolve_managed(input),
             Mode::Machine => self.resolve_machine_read(input),
@@ -123,7 +123,7 @@ impl LocalRuntime {
     /// directories, and absolute paths all work, and only the Computer's own
     /// configuration roots are refused. `mode` is the mode the written file
     /// keeps, or `None` for the one a plain tool write has.
-    fn write_to_root(
+    pub(super) fn write_to_root(
         &self,
         input: &str,
         bytes: &[u8],

@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
 use crate::action::{Action, ActionStatus, ToolOutput};
+use neha::computer::DocumentOperation;
 use neha::folder::PathStyle;
 use neha::record::ScreenGeometry;
 
@@ -1110,6 +1111,22 @@ pub enum DeviceFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         picture: Option<WirePicture>,
     },
+    /// Returns the result of a document action with its rendered pictures.
+    ///
+    /// A render returns one bounded picture per selected page or worksheet
+    /// tile; the conversion and recalculation operations return none and
+    /// carry their file outcome in the output text.
+    DocumentResult {
+        /// The id of the request this answers.
+        id: u64,
+        /// How the action ended.
+        status: ActionStatus,
+        /// What the action produced.
+        output: ToolOutput,
+        /// The bounded pictures the action rendered, in page order.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pictures: Vec<WirePicture>,
+    },
     /// Returns the tools one Computer-local MCP server offers.
     McpTools {
         /// The id of the request this answers.
@@ -1370,6 +1387,11 @@ pub enum WireAction {
         /// The arguments passed after the script path.
         arguments: Vec<String>,
     },
+    /// Renders, converts, or recalculates a document.
+    Document {
+        /// The document operation.
+        operation: DocumentOperation,
+    },
 }
 
 impl From<Action> for WireAction {
@@ -1390,6 +1412,7 @@ impl From<Action> for WireAction {
                 content,
                 arguments,
             },
+            Action::Document { operation } => Self::Document { operation },
         }
     }
 }
@@ -1412,6 +1435,7 @@ impl From<WireAction> for Action {
                 content,
                 arguments,
             },
+            WireAction::Document { operation } => Self::Document { operation },
         }
     }
 }
@@ -1427,6 +1451,7 @@ mod tests {
         SyncedProcessSession, UpdateStage, WatchReason, WireAction, WirePicture,
     };
     use crate::action::{Action, ActionStatus, ToolOutput};
+    use neha::computer::DocumentOperation;
     use neha::record::ScreenGeometry;
 
     fn output() -> ToolOutput {
@@ -1435,12 +1460,49 @@ mod tests {
 
     #[test]
     fn the_channel_is_pinned_to_version_twenty_nine_in_a_compatibility_window_and_a_64_mib_frame() {
-        assert_eq!(CHANNEL_VERSION, 29);
+        assert_eq!(CHANNEL_VERSION, 30);
         assert_eq!(MIN_CHANNEL_VERSION, 27);
         assert_eq!(MAINTENANCE_PROTOCOL_MIN_VERSION, 29);
         assert_eq!(MAX_CHANNEL_FRAME_BYTES, 64 * 1024 * 1024);
         assert_eq!(MAX_CONTROL_TEXT_CHARS, 2_000);
         assert_eq!(MAX_CONTROL_TEXT_BYTES, 8 * 1024);
+    }
+
+    #[test]
+    fn a_document_action_and_multi_picture_result_round_trip() {
+        let action = WireAction::Document {
+            operation: DocumentOperation::Render {
+                input: "report.docx".to_owned(),
+                pages: Some(vec![1, 3]),
+                sheet: None,
+                range: None,
+                dpi: Some(144),
+            },
+        };
+        let value = serde_json::to_value(&action).unwrap();
+        assert_eq!(value["kind"], "document");
+        assert_eq!(serde_json::from_value::<WireAction>(value).unwrap(), action);
+
+        let picture = WirePicture {
+            media_type: "image/jpeg".to_owned(),
+            bytes: "AAEC/w".to_owned(),
+            width: 1280,
+            height: 800,
+            display_width: 1280,
+            display_height: 800,
+        };
+        let frame = DeviceFrame::DocumentResult {
+            id: 3,
+            status: ActionStatus::Succeeded,
+            output: ToolOutput::full(
+                "Rendered 2 image(s) of report.docx (3 total) at 144 DPI using libreoffice.",
+            ),
+            pictures: vec![picture.clone(), picture],
+        };
+        let value = serde_json::to_value(&frame).unwrap();
+        assert_eq!(value["type"], "document_result");
+        assert_eq!(value["pictures"].as_array().unwrap().len(), 2);
+        assert_eq!(serde_json::from_value::<DeviceFrame>(value).unwrap(), frame);
     }
 
     #[test]

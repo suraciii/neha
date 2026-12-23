@@ -307,6 +307,14 @@ impl ComputerRuntime for RunRuntime {
         }
     }
 
+    fn take_pictures(&self) -> Vec<neha_computer::Picture> {
+        match self {
+            Self::Managed(runtime) => runtime.take_pictures(),
+            Self::Remote(runtime) => runtime.take_pictures(),
+            Self::Ssh(runtime) => runtime.take_pictures(),
+        }
+    }
+
     fn put_picture(&self, picture: neha_computer::Picture) {
         match self {
             Self::Managed(runtime) => runtime.put_picture(picture),

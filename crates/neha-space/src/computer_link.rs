@@ -302,6 +302,13 @@ pub enum Answer {
         /// The picture a screenshot result carried, if it carried one.
         picture: Option<PictureBytes>,
     },
+    /// An action finished with one or more pictures, as a document render does.
+    DocumentResult {
+        /// What the action returned.
+        result: ActionResult,
+        /// The bounded pictures the action rendered, in page order.
+        pictures: Vec<PictureBytes>,
+    },
     /// A File's bytes arrived.
     Bytes(Vec<u8>),
     /// The Computer refused the request.
@@ -2008,6 +2015,32 @@ pub fn answer(frame: DeviceFrame) -> Option<(u64, Answer)> {
                         usage: Box::new(neha::usage::Usage::default()),
                     },
                     picture: picture.and_then(decode_picture),
+                },
+            ))
+        }
+        DeviceFrame::DocumentResult {
+            id,
+            status,
+            output,
+            pictures,
+        } => {
+            let error = match status {
+                ActionStatus::Succeeded => None,
+                _ if output.text.trim().is_empty() => {
+                    Some("the action failed on the Computer".to_owned())
+                }
+                _ => Some(output.text.clone()),
+            };
+            Some((
+                id,
+                Answer::DocumentResult {
+                    result: ActionResult {
+                        status,
+                        output,
+                        error,
+                        usage: Box::new(neha::usage::Usage::default()),
+                    },
+                    pictures: pictures.into_iter().filter_map(decode_picture).collect(),
                 },
             ))
         }
@@ -4637,7 +4670,10 @@ mod tests {
         assert_eq!(info.capability, Some(legacy_manual()));
         assert_eq!(
             info.missing_capabilities,
-            vec![ComputerFeature::RemoteUpdate]
+            vec![
+                ComputerFeature::RemoteUpdate,
+                ComputerFeature::DocumentEngine,
+            ]
         );
     }
 
@@ -4828,7 +4864,10 @@ mod tests {
         assert_eq!(info.capability, Some(legacy_manual()));
         assert_eq!(
             info.missing_capabilities,
-            vec![ComputerFeature::RemoteUpdate]
+            vec![
+                ComputerFeature::RemoteUpdate,
+                ComputerFeature::DocumentEngine,
+            ]
         );
 
         let outdated = Id::new();

@@ -1,6 +1,6 @@
 ---
 name: office
-description: "Create, read, edit, convert, or validate Word (.docx/.doc), PowerPoint (.pptx/.ppt), Excel (.xlsx/.xls), and PDF files."
+description: "Create, read, edit, convert, recalculate, or visually inspect Word (.docx/.doc), PowerPoint (.pptx/.ppt), Excel (.xlsx/.xls), and PDF files."
 ---
 
 # Office documents
@@ -33,13 +33,15 @@ Before writing authoring or editing code, call `skill(name: "office", reference:
 
 Reopen every generated or edited file in the same Python run and assert page/slide/sheet counts, non-empty text, intended font names, and zero leftover placeholders (`[TITLE]`, `{{...}}`, `TODO`, `Lorem ipsum`). Fix real failures before delivering.
 
-## 3. Visual check and conversion (optional, bounded)
+## 3. Visual inspection, conversion, and recalculation
 
-- Probe once for `soffice` and `pdftoppm` (`command -v soffice pdftoppm` on POSIX, `Get-Command` on Windows). If either is missing, skip visual rendering; the Python reopen check is the acceptance gate.
-- For visual checks, **only if your current Model accepts images**, run `soffice` and `pdftoppm` with an isolated user profile and temporary output directory, keep the PNGs in a printed preview directory until inspection, and delete the conversion temp directory in the same command:
-  - POSIX: `tmp=$(mktemp -d) && preview=$(mktemp -d) && echo "preview dir: $preview" && soffice --headless --norestore --nofirststartwizard -env:UserInstallation="file://$tmp/lo" --convert-to pdf --outdir "$tmp" "<file>" && pdftoppm -png -r 120 "$tmp/<stem>.pdf" "$preview/page"; rc=$?; rm -rf "$tmp"; exit $rc`
-  - PowerShell: `$tmp = Join-Path $env:TEMP "neha-office-$PID"; $preview = Join-Path $env:TEMP "neha-office-preview-$PID"; New-Item -ItemType Directory -Force $tmp, $preview | Out-Null; Write-Output "preview dir: $preview"; try { soffice --headless --norestore --nofirststartwizard "-env:UserInstallation=file:///$($tmp -replace '\\','/')/lo" --convert-to pdf --outdir $tmp "<file>"; pdftoppm -png -r 120 (Join-Path $tmp "<stem>.pdf") (Join-Path $preview "page") } finally { Remove-Item -Recurse -Force $tmp }`
-- Call `read_file` on 1–2 `page-*.png` files in the printed preview directory; non-vision Models skip the whole visual path (`soffice`, `pdftoppm`, and `read_file`) and rely on Python structural validation. Allow at most one visual-fix round, fix only obvious clipping or overlap, then delete the printed preview directory and deliver.
+Call `load_tools` with query `document` to enable `document_render`, `document_convert`, and `document_recalculate`:
+
+- **Legacy formats** (`.doc`, `.ppt`, `.xls`, `.odt`, `.odp`, `.ods`): convert with `document_convert` to `.docx`/`.pptx`/`.xlsx` before reading or editing in Python.
+- **Visual checks** (vision-capable Models only): call `document_render` on 1–2 dense slides or pages (max one fix round); fix only obvious clipping, overlap, or substituted fonts reported in `missingFonts`, then deliver.
+- **Excel cached values**: call `document_recalculate` when formula results must display in viewers that do not recalculate.
+- **PDF export**: call `document_convert` with `format: "pdf"`.
+- If a `document_*` tool reports `unavailable`, fall back to Python structural validation and note the limitation — never install LibreOffice or substitute ad-hoc shell converters.
 
 ## 4. Deliver
 

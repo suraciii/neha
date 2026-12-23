@@ -1828,7 +1828,7 @@ async fn computer_updates_reach_attention_digest_and_summary_for_their_owner_onl
         );
         assert_eq!(
             notice["missing_capabilities"],
-            json!(["remote_update"]),
+            json!(["remote_update", "document_engine"]),
             "{notice}"
         );
         assert_eq!(
@@ -1891,7 +1891,7 @@ async fn computer_updates_reach_attention_digest_and_summary_for_their_owner_onl
     );
     assert_eq!(
         other_updates[0]["missing_capabilities"],
-        json!(["remote_update"])
+        json!(["remote_update", "document_engine"])
     );
     let mut nobody = super::super::fixtures::account(false);
     nobody.id = Id::new();

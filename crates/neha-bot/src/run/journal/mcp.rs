@@ -2,9 +2,10 @@
 //!
 //! The catalog holds each on-demand MCP server's tools as its own group, and
 //! the built-in `neha` group of Primary Bot Space-management tools when the
-//! Run may manage the Space plus the built-in `automation` group every main
-//! Run may load. MCP entries keep their server identity; a built-in entry is
-//! a plain schema with no server.
+//! Run may manage the Space, the built-in `automation` group every main Run
+//! may load, and the built-in `document` group a Run whose Bot has the
+//! `office` Skill may load. MCP entries keep their server identity; a
+//! built-in entry is a plain schema with no server.
 
 use std::collections::{HashMap, HashSet};
 
@@ -46,6 +47,13 @@ pub const AUTOMATION_GROUP: &str = "automation";
 /// The single summary line that stands for the built-in `automation` group.
 const AUTOMATION_GROUP_SUMMARY: &str =
     "Create, list, update, pause, delete, and run this Bot's Automations";
+
+/// The name of the built-in document tool group.
+pub const DOCUMENT_GROUP: &str = "document";
+
+/// The single summary line that stands for the built-in `document` group.
+const DOCUMENT_GROUP_SUMMARY: &str =
+    "Render, convert, and recalculate Office and PDF documents on the Run's Computer";
 
 /// The most tools one `load_tools` call loads.
 pub const LOAD_MAX_PER_CALL: usize = 16;
@@ -204,7 +212,7 @@ pub type ToolCatalog = McpCatalog;
 pub enum CatalogTool<'a> {
     /// A tool an MCP server gives the Bot.
     Mcp(&'a ExposedMcpTool),
-    /// A built-in tool from the `neha` or `automation` group.
+    /// A built-in tool from the `neha`, `automation`, or `document` group.
     Builtin(&'a neha_loop::ToolSpec),
 }
 
@@ -546,6 +554,22 @@ impl McpCatalog {
         self
     }
 
+    /// Adds the built-in `document` group to the catalog.
+    ///
+    /// Only a Run whose Bot has the `office` Skill gets this group, so every
+    /// other conversation pays no schema or loader token for it. A Subagent
+    /// keeps the group: the `office` Skill routes delivery through
+    /// Subagents, and the document tools are work tools, not Space or
+    /// Automation management.
+    pub fn with_document_group(mut self) -> Self {
+        self.set_group(BuiltinGroup {
+            name: DOCUMENT_GROUP,
+            summary: DOCUMENT_GROUP_SUMMARY,
+            specs: neha_loop::tools::document_specs(),
+        });
+        self
+    }
+
     /// Replaces one built-in group in place, keeping the group order stable.
     fn set_group(&mut self, group: BuiltinGroup) {
         self.groups.retain(|known| known.name != group.name);
@@ -568,6 +592,14 @@ impl McpCatalog {
         self.groups.retain(|group| group.name != AUTOMATION_GROUP);
     }
 
+    /// Removes the built-in `document` group from the catalog.
+    ///
+    /// The Subagent lane never calls this: a Subagent keeps the document
+    /// tools its Bot's `office` Skill names.
+    pub fn remove_document_group(&mut self) {
+        self.groups.retain(|group| group.name != DOCUMENT_GROUP);
+    }
+
     /// Whether the catalog carries any built-in group.
     pub fn has_builtin(&self) -> bool {
         !self.groups.is_empty()
@@ -578,6 +610,11 @@ impl McpCatalog {
         self.groups
             .iter()
             .any(|group| group.name == AUTOMATION_GROUP)
+    }
+
+    /// Whether the catalog carries the built-in `document` group.
+    pub fn has_document_group(&self) -> bool {
+        self.groups.iter().any(|group| group.name == DOCUMENT_GROUP)
     }
 
     /// Whether the Run needs the `load_tools` loader for this catalog.
@@ -814,12 +851,14 @@ impl McpCatalog {
                 "the built-in `{}` and `{}` groups",
                 first.name, second.name
             )),
-            many => Some(format!(
-                "the built-in {} groups",
-                many.iter()
+            [heads @ .., last] => Some(format!(
+                "the built-in {}, and `{}` groups",
+                heads
+                    .iter()
                     .map(|group| format!("`{}`", group.name))
                     .collect::<Vec<_>>()
-                    .join(", ")
+                    .join(", "),
+                last.name
             )),
         }
     }
@@ -1065,16 +1104,26 @@ impl McpCatalog {
 
     /// Returns guidance for a search whose matches exceed [`SEARCH_MAX_HITS`].
     fn truncation_hint(&self, total: usize) -> String {
-        let has_neha = self.groups.iter().any(|group| group.name == NEHA_GROUP);
-        let has_automation = self.has_automation_group();
-        let narrowing = if has_neha && has_automation {
-            "more specific terms (for the built-in `neha` group: \"computer\", \"bot\", \"group\", or \"board\"; for the built-in `automation` group: \"automation\", \"schedule\", or \"work\")"
-        } else if has_neha {
-            "more specific terms (for the built-in `neha` group: \"computer\", \"bot\", \"group\", or \"board\")"
-        } else if has_automation {
-            "more specific terms (for the built-in `automation` group: \"automation\", \"schedule\", or \"work\")"
+        // Each present group names the terms that find its tools, in the
+        // order the catalog shows the groups.
+        let mut groups: Vec<&str> = Vec::new();
+        if self.groups.iter().any(|group| group.name == NEHA_GROUP) {
+            groups.push(
+                "for the built-in `neha` group: \"computer\", \"bot\", \"group\", or \"board\"",
+            );
+        }
+        if self.has_automation_group() {
+            groups.push(
+                "for the built-in `automation` group: \"automation\", \"schedule\", or \"work\"",
+            );
+        }
+        if self.has_document_group() {
+            groups.push("for the built-in `document` group: \"document\", \"render\", \"convert\", or \"recalculate\"");
+        }
+        let narrowing = if groups.is_empty() {
+            "more specific terms".to_owned()
         } else {
-            "more specific terms"
+            format!("more specific terms ({})", groups.join("; "))
         };
         format!(
             "{total} tools matched; showing the first {SEARCH_MAX_HITS}. Narrow the query with {narrowing}, or load exact names with `tools`."
@@ -1267,8 +1316,9 @@ mod tests {
 
     use super::{
         AUTOMATION_GROUP, AUTOMATION_GROUP_SUMMARY, CatalogTool, ComputerMcpSource,
-        DESCRIPTION_SUMMARY_MAX_CHARS, ExposedMcpTool, LOAD_MAX_PER_CALL, McpCatalog,
-        PROMPT_CATALOG_MAX_BYTES, PendingComputerMcp, SEARCH_MAX_HITS, description_summary,
+        DESCRIPTION_SUMMARY_MAX_CHARS, DOCUMENT_GROUP, DOCUMENT_GROUP_SUMMARY, ExposedMcpTool,
+        LOAD_MAX_PER_CALL, McpCatalog, PROMPT_CATALOG_MAX_BYTES, PendingComputerMcp,
+        SEARCH_MAX_HITS, description_summary,
     };
 
     /// One exposed tool with an empty schema and a plain description.
@@ -1760,6 +1810,14 @@ mod tests {
         )
     }
 
+    /// The exact one-line summary of the built-in document group.
+    fn document_line() -> String {
+        format!(
+            "- {DOCUMENT_GROUP} ({} tools): {DOCUMENT_GROUP_SUMMARY}",
+            neha_loop::tools::DOCUMENT_NAMES.len()
+        )
+    }
+
     #[test]
     fn only_the_neha_group_renders_one_summary_line_and_no_tool_lines() {
         let catalog = neha_only();
@@ -2126,6 +2184,222 @@ mod tests {
             json!([neha_loop::tools::AUTOMATION_CREATE])
         );
         assert!(loaded.specs.is_empty());
+    }
+
+    #[test]
+    fn the_document_group_renders_one_summary_line_and_needs_the_loader() {
+        let catalog = McpCatalog::default().with_document_group();
+        assert!(catalog.needs_loader());
+        assert!(!catalog.is_on_demand(), "no MCP server is on demand");
+        assert!(catalog.has_builtin());
+        assert!(catalog.has_document_group());
+        assert_eq!(catalog.len(), neha_loop::tools::DOCUMENT_NAMES.len());
+        assert!(
+            catalog.specs().is_empty(),
+            "no schema is direct, so the group costs one line"
+        );
+        let prompt = catalog.prompt_catalog();
+        let lines: Vec<&str> = prompt.lines().collect();
+        assert_eq!(
+            lines.len(),
+            2,
+            "the opening is a short header and one group line: {prompt}"
+        );
+        assert!(lines[0].contains("load_tools"), "{prompt}");
+        assert_eq!(lines[1], document_line(), "{prompt}");
+        assert!(
+            !prompt.contains("document_render"),
+            "no individual document tool line enters the prompt: {prompt}"
+        );
+    }
+
+    #[test]
+    fn search_and_load_reach_the_document_group() {
+        let catalog = McpCatalog::default().with_document_group();
+        // The `office` Skill tells the Model to search for `document`.
+        let searched = catalog.load(&LoadToolsCall {
+            tools: Vec::new(),
+            query: Some("document".to_owned()),
+        });
+        let answer: serde_json::Value = serde_json::from_str(&searched.text).expect("JSON answer");
+        assert_eq!(answer["loaded"], json!([]), "a query loads nothing");
+        assert!(searched.specs.is_empty());
+        assert!(answer.get("total").is_none(), "{answer}");
+        let mut matched: Vec<&str> = answer["matches"]
+            .as_array()
+            .expect("matches")
+            .iter()
+            .map(|hit| hit["name"].as_str().expect("a match name"))
+            .collect();
+        matched.sort_unstable();
+        let mut expected = neha_loop::tools::DOCUMENT_NAMES.to_vec();
+        expected.sort_unstable();
+        assert_eq!(matched, expected, "the group query finds all three tools");
+
+        // A task word finds the one tool that names it.
+        let rendered = catalog.load(&LoadToolsCall {
+            tools: Vec::new(),
+            query: Some("recalculate".to_owned()),
+        });
+        let answer: serde_json::Value = serde_json::from_str(&rendered.text).expect("JSON answer");
+        assert_eq!(
+            answer["matches"].as_array().unwrap().len(),
+            1,
+            "one tool describes recalculation: {answer}"
+        );
+
+        let names: Vec<String> = neha_loop::tools::DOCUMENT_NAMES
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
+        let loaded = catalog.load(&LoadToolsCall {
+            tools: names.clone(),
+            query: None,
+        });
+        let answer: serde_json::Value = serde_json::from_str(&loaded.text).expect("JSON answer");
+        assert_eq!(answer["loaded"], json!(names), "all three load in one call");
+        assert_eq!(loaded.specs, neha_loop::tools::document_specs());
+        assert_eq!(
+            loaded.model_names, names,
+            "built-ins keep their canonical names"
+        );
+        assert_eq!(
+            catalog.spec(neha_loop::tools::DOCUMENT_RENDER),
+            neha_loop::tools::document_specs()
+                .into_iter()
+                .find(|spec| spec.name == neha_loop::tools::DOCUMENT_RENDER),
+            "the loaded schema is the document_render schema"
+        );
+    }
+
+    #[test]
+    fn a_catalog_without_the_document_group_never_resolves_a_document_tool() {
+        let absent = McpCatalog::default();
+        assert!(!absent.needs_loader());
+        assert!(!absent.has_document_group());
+        assert!(absent.resolve(neha_loop::tools::DOCUMENT_RENDER).is_none());
+        // The other built-in groups never expose a document tool either: a
+        // Bot without the `office` Skill cannot load one by name.
+        let others = neha_only().with_automation_group();
+        assert!(!others.has_document_group());
+        assert!(others.resolve(neha_loop::tools::DOCUMENT_CONVERT).is_none());
+        assert!(
+            !others.prompt_catalog().contains("document"),
+            "no document line enters a catalog without the group: {}",
+            others.prompt_catalog()
+        );
+        let loaded = others.load(&LoadToolsCall {
+            tools: vec![neha_loop::tools::DOCUMENT_CONVERT.to_owned()],
+            query: None,
+        });
+        let answer: serde_json::Value = serde_json::from_str(&loaded.text).unwrap();
+        assert_eq!(answer["loaded"], json!([]));
+        assert_eq!(
+            answer["not_found"],
+            json!([neha_loop::tools::DOCUMENT_CONVERT])
+        );
+        assert!(loaded.specs.is_empty());
+
+        let mut removed = McpCatalog::default().with_document_group();
+        removed.remove_document_group();
+        assert!(!removed.has_builtin());
+        assert!(!removed.needs_loader());
+        assert_eq!(removed.prompt_catalog(), "");
+    }
+
+    #[test]
+    fn all_three_built_in_groups_render_in_order_and_a_subagent_keeps_document() {
+        let all = McpCatalog::default()
+            .with_neha_group()
+            .with_automation_group()
+            .with_document_group();
+        assert!(all.needs_loader());
+        assert_eq!(
+            all.len(),
+            neha_loop::tools::SPACE_MANAGEMENT_NAMES.len()
+                + 1
+                + neha_loop::tools::AUTOMATION_NAMES.len()
+                + neha_loop::tools::DOCUMENT_NAMES.len()
+        );
+        let prompt = all.prompt_catalog();
+        let lines: Vec<&str> = prompt.lines().collect();
+        assert_eq!(lines.len(), 4, "one header and three group lines: {prompt}");
+        assert!(lines[0].contains("load_tools"), "{prompt}");
+        assert_eq!(lines[1], neha_line(), "{prompt}");
+        assert_eq!(lines[2], automation_line(), "{prompt}");
+        assert_eq!(lines[3], document_line(), "{prompt}");
+
+        let on_demand = catalog("docs", 21)
+            .with_neha_group()
+            .with_automation_group()
+            .with_document_group();
+        let prompt = on_demand.prompt_catalog();
+        assert!(
+            prompt.starts_with(
+                "MCP tools (on-demand): call `load_tools` with `tools` (exact names from below) or `query` to search, including the built-in `neha`, `automation`, and `document` groups, before using them."
+            ),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains(&format!(
+                "\n\n[neha]\n{}\n\n[{AUTOMATION_GROUP}]\n{}\n\n[{DOCUMENT_GROUP}]\n{}",
+                neha_line(),
+                automation_line(),
+                document_line()
+            )),
+            "each built-in group is its own section in catalog order: {prompt}"
+        );
+        assert!(
+            prompt.ends_with(&format!("\n[{DOCUMENT_GROUP}]\n{}", document_line())),
+            "{prompt}"
+        );
+        // A truncated search over every group names the narrowing terms of
+        // each present group.
+        let truncated = all.load(&LoadToolsCall {
+            tools: Vec::new(),
+            query: Some("e".to_owned()),
+        });
+        let answer: serde_json::Value = serde_json::from_str(&truncated.text).unwrap();
+        let hint = answer["hint"].as_str().expect("a truncated search hints");
+        for term in ["`neha`", "`automation`", "`document`", "\"render\""] {
+            assert!(hint.contains(term), "the hint guides to {term}: {hint}");
+        }
+
+        // The Subagent lane strips the `neha` and `automation` groups only.
+        let mut subagent = all.clone();
+        subagent.remove_neha_group();
+        subagent.remove_automation_group();
+        assert!(subagent.has_builtin(), "the document group stays");
+        assert!(subagent.has_document_group());
+        assert!(
+            subagent
+                .resolve(neha_loop::tools::DOCUMENT_RENDER)
+                .is_some(),
+            "a Subagent keeps loading the document tools"
+        );
+        assert!(subagent.resolve(neha_loop::tools::SPACE_INFO).is_none());
+        assert!(
+            subagent
+                .resolve(neha_loop::tools::AUTOMATION_CREATE)
+                .is_none()
+        );
+        let prompt = subagent.prompt_catalog();
+        assert_eq!(prompt.lines().count(), 2, "{prompt}");
+        assert!(prompt.ends_with(&document_line()), "{prompt}");
+    }
+
+    #[test]
+    fn a_recorded_document_load_restores_its_schemas_from_the_catalog() {
+        let catalog = McpCatalog::default().with_document_group();
+        for spec in neha_loop::tools::document_specs() {
+            assert_eq!(
+                catalog.spec(&spec.name).as_ref(),
+                Some(&spec),
+                "an old answer's {} restores verbatim",
+                spec.name
+            );
+        }
+        assert!(catalog.spec("document_gone").is_none());
     }
 
     #[test]

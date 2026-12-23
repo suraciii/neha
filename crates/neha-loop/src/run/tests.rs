@@ -511,6 +511,8 @@ struct FakeRuntime {
     aside_after_serve: Mutex<Option<Yield>>,
     /// The picture every action hands back after it runs.
     picture: Option<Picture>,
+    /// The pictures an action hands back after it runs, when it makes several.
+    pictures: Vec<Picture>,
     /// How many screenshots fail before the rest succeed.
     fail_screenshots: Mutex<usize>,
     /// The results scripted for shell actions, in order; once they run out, a
@@ -577,6 +579,14 @@ impl ComputerRuntime for FakeRuntime {
 
     fn take_picture(&self) -> Option<Picture> {
         self.picture.clone()
+    }
+
+    fn take_pictures(&self) -> Vec<Picture> {
+        if self.pictures.is_empty() {
+            self.picture.clone().into_iter().collect()
+        } else {
+            self.pictures.clone()
+        }
     }
 
     #[allow(clippy::manual_async_fn)]
@@ -1416,6 +1426,56 @@ async fn a_picture_an_action_made_reaches_the_record_and_the_model() {
         result.pictures,
         vec![picture],
         "the next request carries the picture beside the same result"
+    );
+}
+
+#[tokio::test]
+async fn every_picture_a_document_render_made_reaches_the_model() {
+    let first = Picture {
+        media_type: "image/jpeg",
+        bytes: vec![0xff, 0xd8, 0xff, 0xd9],
+        width: 1280,
+        height: 800,
+        display_width: 1280,
+        display_height: 800,
+    };
+    let second = Picture {
+        media_type: "image/jpeg",
+        bytes: vec![0xff, 0xd8, 0xff, 0xd8],
+        width: 640,
+        height: 400,
+        display_width: 640,
+        display_height: 400,
+    };
+    let model = FakeModel::with(vec![
+        call_reply("shell", json!({"command": "true"})),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime {
+        pictures: vec![first.clone(), second.clone()],
+        ..FakeRuntime::default()
+    };
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    let requests = model.requests.lock().unwrap();
+    let result = requests[1].messages.last().unwrap();
+    assert_eq!(result.role, crate::model::Role::Tool);
+    assert_eq!(
+        result.pictures,
+        vec![first, second],
+        "the next request carries every rendered page beside the same result"
     );
 }
 

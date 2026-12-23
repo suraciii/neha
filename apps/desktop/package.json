@@ -64,6 +64,10 @@
         "to": "manifest-v1.json"
       },
       {
+        "from": "../../eng/office-engine/manifest-v1.json",
+        "to": "office-engine/manifest-v1.json"
+      },
+      {
         "from": "resources/ui",
         "to": "ui"
       },

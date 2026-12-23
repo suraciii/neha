@@ -46,10 +46,20 @@ fn every_builtin_name_is_a_declared_tool() {
     declared.extend(multi_computer_specs().into_iter().map(|spec| spec.name));
     declared.extend(std::iter::once(present_action_spec()).map(|spec| spec.name));
     declared.extend(bot_template_specs().into_iter().map(|spec| spec.name));
+    declared.extend(super::document_specs().into_iter().map(|spec| spec.name));
     assert_eq!(declared, NAMES, "every built-in tool has a schema");
     // The Bot template tools are offered only to an eligible Run, never
     // in the default vocabulary every Bot receives.
     for spec in bot_template_specs() {
+        assert!(
+            !specs().iter().any(|offered| offered.name == spec.name),
+            "{} stays out of the default tool list",
+            spec.name
+        );
+    }
+    // The document tools load on demand through the `document` group, so
+    // they too stay out of the default vocabulary.
+    for spec in super::document_specs() {
         assert!(
             !specs().iter().any(|offered| offered.name == spec.name),
             "{} stays out of the default tool list",
@@ -86,6 +96,9 @@ fn the_remember_schema_lets_the_conversation_choose_its_scope() {
 
 #[test]
 fn only_computer_tools_take_a_lasting_rule() {
+    // Every built-in name lands in exactly one kind. The document tools are
+    // a Computer kind (`is_computer` covers them through `is_document`), not
+    // a kind of their own beside it, so they are not a separate entry here.
     for name in NAMES {
         let kinds = [
             is_computer(name),
@@ -119,6 +132,14 @@ fn only_computer_tools_take_a_lasting_rule() {
             1,
             "{name} is exactly one kind of tool"
         );
+    }
+    for name in super::DOCUMENT_NAMES {
+        assert!(is_computer(name), "{name} runs on the Computer");
+        assert!(
+            super::is_document(name),
+            "{name} is a document tool, a Computer kind rather than its own"
+        );
+        assert!(!is_screen(name), "{name} does not work the screen");
     }
     assert!(is_memory("remember"));
     assert!(is_memory("forget"));
@@ -399,6 +420,7 @@ fn every_tool_has_a_strict_schema() {
 
     assert_eq!(specs().len(), 34);
     assert_eq!(super::automation_specs().len(), 6);
+    assert_eq!(super::document_specs().len(), 3);
     assert_eq!(screen_specs().len(), 2);
     assert_eq!(super::browser_specs().len(), 3);
     let present = present_action_spec();
@@ -440,6 +462,7 @@ fn every_tool_has_a_strict_schema() {
             .chain(super::browser_specs().iter())
             .chain(space_management_specs().iter())
             .chain(super::automation_specs().iter())
+            .chain(super::document_specs().iter())
             .chain(bot_templates.iter())
         {
             assert_eq!(
@@ -1326,13 +1349,21 @@ fn task_plan_parses_whole_or_not_at_all_and_binds_its_call() {
 fn the_renamed_tools_have_no_old_aliases() {
     assert_eq!(
         NAMES.len(),
-        85,
+        88,
         "the built-in vocabulary plus space_list_members, space_create_invite, \
          present_action, present_card, library_search, task_plan, bot_template_inspect, \
-         space_update_computer, and bot_template_stage leaves 85 built-in slots after \
-         delete_credential is retired"
+         space_update_computer, bot_template_stage, and the three on-demand document \
+         tools leaves 88 built-in slots after delete_credential is retired"
     );
     let declared: Vec<_> = specs().into_iter().chain(automation_specs()).collect();
+    for name in super::DOCUMENT_NAMES {
+        assert!(is_builtin(name), "{name} is a built-in tool");
+        assert!(super::is_document(name), "{name} is a document tool");
+        assert!(
+            !specs().iter().any(|spec| spec.name == name),
+            "{name} is loaded on demand, never offered by default"
+        );
+    }
     for name in [BOT_TEMPLATE_INSPECT, BOT_TEMPLATE_STAGE] {
         assert!(is_builtin(name), "{name} is a built-in tool");
         assert!(is_bot_template(name), "{name} is a Bot template tool");
@@ -3113,6 +3144,7 @@ fn built_in_tool_names_are_unique_snake_case_and_never_alias_mcp() {
         super::RECORD_NAMES.as_slice(),
         super::CREDENTIAL_NAMES.as_slice(),
         super::AUTOMATION_NAMES.as_slice(),
+        super::DOCUMENT_NAMES.as_slice(),
         super::GROUP_NAMES.as_slice(),
         super::CANVAS_NAMES.as_slice(),
     ] {
@@ -3132,6 +3164,7 @@ fn built_in_tool_names_are_unique_snake_case_and_never_alias_mcp() {
         .chain(super::multi_computer_specs())
         .chain(super::space_management_specs())
         .chain(super::automation_specs())
+        .chain(super::document_specs())
         .chain(std::iter::once(super::load_tools_spec()))
         .chain(std::iter::once(super::takeover_spec()))
         .chain(std::iter::once(super::present_action_spec()))

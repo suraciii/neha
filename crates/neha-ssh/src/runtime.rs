@@ -737,6 +737,16 @@ impl ComputerRuntime for SshRuntime {
                 Action::Screen { .. } => {
                     ActionResult::failed("this Computer has no screen for a run to act on")
                 }
+                Action::Document { operation } => {
+                    let input = match operation {
+                        neha::computer::DocumentOperation::Render { input, .. }
+                        | neha::computer::DocumentOperation::Convert { input, .. }
+                        | neha::computer::DocumentOperation::Recalculate { input, .. } => input,
+                    };
+                    ActionResult::failed(format!(
+                        "cannot run a document tool on an SSH Computer for \"{input}\": the document engine is unavailable over SSH; verify structure with Python on that host instead."
+                    ))
+                }
             }
         }
     }
