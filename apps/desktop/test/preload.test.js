@@ -92,6 +92,7 @@ test("preload exposes exact allowlisted bridge keys per page kind", () => {
   const space = load("space", "https:").exposed;
   assert.deepEqual(Object.keys(space).sort(), ["nehaDesktop"]);
   assert.deepEqual(Object.keys(space.nehaDesktop).sort(), [
+    "getCompanionSettings",
     "getPreferences",
     "getSpaceLabel",
     "hostedRoot",
@@ -99,6 +100,8 @@ test("preload exposes exact allowlisted bridge keys per page kind", () => {
     "localComputerId",
     "localComputerStatus",
     "notify",
+    "onCompanionCommand",
+    "onCompanionSettingsChanged",
     "onLocalComputerState",
     "onNotificationOpen",
     "onOpenPhoneConnect",
@@ -110,15 +113,30 @@ test("preload exposes exact allowlisted bridge keys per page kind", () => {
     "openYourSpaces",
     "pairLocalComputer",
     "pickLocalFolder",
+    "reportCompanionSnapshot",
     "resolveDroppedFolderPath",
     "retryLocalComputer",
     "saveSpaceExportAs",
     "saveSpaceFileAs",
+    "setCompanionSettings",
     "setLocale",
     "setTimeZone",
     "spaceOpenRemoteAccess",
   ]);
   assert.equal(space.nehaDesktop.isLocalSpace, false);
+
+  const companion = load("companion", "neha:").exposed;
+  assert.deepEqual(Object.keys(companion).sort(), ["nehaCompanion"]);
+  assert.deepEqual(Object.keys(companion.nehaCompanion).sort(), [
+    "act",
+    "getPreferences",
+    "getState",
+    "onPreferencesChanged",
+    "onState",
+    "platform",
+  ]);
+  // A non-neha: protocol never receives the companion bridge even with the flag.
+  assert.deepEqual(load("companion", "https:").exposed, {});
 
   const localSpace = load("space", "http:", "darwin", {
     argv: ["--neha-space", "--neha-local-space"],

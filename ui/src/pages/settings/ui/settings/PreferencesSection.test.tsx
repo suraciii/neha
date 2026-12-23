@@ -701,4 +701,84 @@ describe("PreferencesSection", () => {
       else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
     }
   });
+
+  it("shows desktop companion controls in the desktop shell and records a custom shortcut", async () => {
+    const saved: Array<Record<string, unknown>> = [];
+    let current = {
+      supported: true,
+      orbVisible: true,
+      shortcut: null as string | null,
+      defaultShortcut: "Alt+Space",
+      effectiveShortcut: "Alt+Space",
+      shortcutRegistered: true,
+      shortcutError: null as "conflict" | null,
+    };
+    const previousDesktop = window.nehaDesktop;
+    window.nehaDesktop = {
+      openSpaces: vi.fn(),
+      getSpaceLabel: vi.fn(async () => "This computer"),
+      hostedRoot: vi.fn(async () => null),
+      openYourSpaces: vi.fn(async () => ({ ok: true })),
+      onSpaceAttention: () => () => {},
+      getPreferences: vi.fn(async () => null),
+      getCompanionSettings: vi.fn(async () => current),
+      setCompanionSettings: vi.fn(async (patch) => {
+        saved.push(patch as Record<string, unknown>);
+        if (typeof patch.orbVisible === "boolean")
+          current = { ...current, orbVisible: patch.orbVisible };
+        if (typeof patch.shortcut === "string") {
+          current = {
+            ...current,
+            shortcut: patch.shortcut,
+            effectiveShortcut: patch.shortcut,
+            shortcutError: patch.shortcut === "Control+Alt+K" ? "conflict" : null,
+          };
+        }
+        return { ok: true, settings: current };
+      }),
+      onCompanionSettingsChanged: () => () => {},
+    };
+    try {
+      const view = render(() => (
+        <PreferencesSection
+          shown
+          inFlightMode="steer"
+          busy={false}
+          onInFlightMode={async () => true}
+          onNote={() => {}}
+          notificationsState={createNotificationsSectionState()}
+          spaceMuted={false}
+          onSpaceMuted={async () => true}
+          devicePush={pushController("off")}
+        />
+      ));
+      await waitFor(() =>
+        expect(
+          view.container.querySelector('[data-preferences-anchor="companion"]'),
+        ).not.toBeNull(),
+      );
+      const orbToggle = view.container.querySelector<HTMLInputElement>(
+        'input[name="companion_orb"]',
+      );
+      if (!orbToggle) throw new Error("missing companion orb toggle");
+      fireEvent.click(orbToggle);
+      await waitFor(() => expect(saved).toContainEqual({ orbVisible: false }));
+
+      const changeBtn = Array.from(view.container.querySelectorAll("button")).find(
+        (b) => b.textContent?.trim() === "Change",
+      );
+      if (!changeBtn) throw new Error("missing Change shortcut button");
+      await waitFor(() => expect(changeBtn.disabled).toBe(false));
+      fireEvent.click(changeBtn);
+      await waitFor(() => expect(view.container.textContent).toContain("Press keys…"));
+      fireEvent.keyDown(window, { key: "k", code: "KeyK", ctrlKey: true, altKey: true });
+      await waitFor(() => expect(saved).toContainEqual({ shortcut: "Control+Alt+K" }));
+      await waitFor(() =>
+        expect(view.container.textContent).toContain("already used by another app"),
+      );
+    } finally {
+      if (previousDesktop === undefined) delete window.nehaDesktop;
+      else window.nehaDesktop = previousDesktop;
+    }
+  });
 });

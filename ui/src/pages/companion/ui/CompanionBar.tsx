@@ -1,0 +1,474 @@
+import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
+
+import { BotAvatar } from "@/entities/bot";
+import {
+  type CompanionAttachment,
+  type CompanionPendingKind,
+  type CompanionState,
+  companionBridge,
+} from "@/shared/desktop";
+import { type MessageKey, t } from "@/shared/i18n";
+import Button from "@/shared/ui/Button";
+import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
+import Spinner from "@/shared/ui/Spinner";
+import "./CompanionBar.css";
+
+const PENDING_LABEL_KEYS: Record<CompanionPendingKind, MessageKey> = {
+  approval: "companion.bar.openNeedsApproval",
+  question: "companion.bar.openNeedsQuestion",
+  credential: "companion.bar.openNeedsCredential",
+  takeover: "companion.bar.openNeedsTakeover",
+};
+
+function readFileAsBase64(file: File): Promise<CompanionAttachment | null> {
+  if (!file.type.startsWith("image/")) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      const comma = result.indexOf(",");
+      if (comma < 0) {
+        resolve(null);
+        return;
+      }
+      resolve({
+        name: file.name || "pasted-image.png",
+        mediaType: file.type,
+        base64: result.slice(comma + 1),
+      });
+    };
+    reader.onerror = () => resolve(null);
+    reader.readAsDataURL(file);
+  });
+}
+
+export default function CompanionBar() {
+  const bridge = companionBridge();
+  const [state, setState] = createSignal<CompanionState | null>(null);
+  const [draft, setDraft] = createSignal("");
+  const [attachment, setAttachment] = createSignal<CompanionAttachment | null>(null);
+  const [menuOpen, setMenuOpen] = createSignal(false);
+  const [spaceMenuOpen, setSpaceMenuOpen] = createSignal(false);
+  const [sending, setSending] = createSignal(false);
+  const [dismissedRequestId, setDismissedRequestId] = createSignal<string | null>(null);
+
+  let shellRef: HTMLDivElement | undefined;
+  let inputRef: HTMLTextAreaElement | undefined;
+
+  function syncWindowHeight() {
+    if (!bridge || !shellRef) return;
+    const measured = Math.ceil(shellRef.getBoundingClientRect().height) + 24;
+    void bridge.act({ type: "resizeBar", height: measured });
+  }
+
+  createEffect(
+    () => bridge,
+    (activeBridge) => {
+      if (!activeBridge) return;
+      let active = true;
+      let receivedPush = false;
+      void activeBridge.getState().then((initial) => {
+        if (active && !receivedPush && initial) setState(initial);
+      });
+      const stop = activeBridge.onState((next) => {
+        if (!active) return;
+        receivedPush = true;
+        const prev = state();
+        setState(next);
+        if (
+          !next.reply ||
+          next.reply.status !== "sending" ||
+          prev?.activeSpaceKey !== next.activeSpaceKey
+        ) {
+          setSending(false);
+        }
+      });
+      return () => {
+        active = false;
+        stop();
+      };
+    },
+  );
+
+  onSettled(() => {
+    inputRef?.focus();
+    const onFocus = () => inputRef?.focus();
+    const onGlobalKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      if (menuOpen()) {
+        setMenuOpen(false);
+        return;
+      }
+      if (spaceMenuOpen()) {
+        setSpaceMenuOpen(false);
+        return;
+      }
+      void bridge?.act({ type: "closeBar" });
+    };
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("keydown", onGlobalKeyDown);
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver === "function" && shellRef) {
+      observer = new ResizeObserver(() => syncWindowHeight());
+      observer.observe(shellRef);
+    }
+    syncWindowHeight();
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("keydown", onGlobalKeyDown);
+      observer?.disconnect();
+    };
+  });
+
+  const bots = createMemo(() => state()?.bots ?? []);
+  const activeBot = createMemo(() => {
+    const list = bots();
+    if (list.length === 0) return null;
+    const id = state()?.activeBotId;
+    return list.find((bot) => bot.id === id) ?? list[0] ?? null;
+  });
+
+  const visibleReply = createMemo(() => {
+    const reply = state()?.reply ?? null;
+    if (!reply || reply.status === "idle") return null;
+    if (reply.requestId && reply.requestId === dismissedRequestId()) return null;
+    return reply;
+  });
+
+  createEffect(
+    () => [attachment(), menuOpen(), spaceMenuOpen(), visibleReply()] as const,
+    () => {
+      // Re-measure when chips, menus, or the reply card expand/collapse.
+      queueMicrotask(() => syncWindowHeight());
+    },
+  );
+
+  function selectBot(botId: string) {
+    setMenuOpen(false);
+    setState((prev) => (prev ? { ...prev, activeBotId: botId } : prev));
+    void bridge?.act({ type: "selectBot", botId });
+    inputRef?.focus();
+  }
+
+  function cycleBot(direction: 1 | -1) {
+    const list = bots();
+    if (list.length < 2) return;
+    const currentId = activeBot()?.id;
+    const index = Math.max(
+      0,
+      list.findIndex((bot) => bot.id === currentId),
+    );
+    const next = list[(index + direction + list.length) % list.length];
+    if (next) selectBot(next.id);
+  }
+
+  async function submit() {
+    const bot = activeBot();
+    const text = (inputRef?.value ?? draft()).trim();
+    const file = attachment();
+    if (!bridge || !bot || (text === "" && !file) || sending()) return;
+    const requestId = `cmp-${Date.now()}`;
+    setSending(true);
+    setDismissedRequestId(null);
+    setDraft("");
+    if (inputRef) inputRef.value = "";
+    setAttachment(null);
+    try {
+      const res = await bridge.act({
+        type: "sendMessage",
+        botId: bot.id,
+        text,
+        attachment: file,
+        requestId,
+      });
+      if (!res?.ok) setSending(false);
+    } catch {
+      setSending(false);
+    }
+  }
+
+  function handleKeyDown(event: KeyboardEvent) {
+    if (event.key === "Tab") {
+      event.preventDefault();
+      cycleBot(event.shiftKey ? -1 : 1);
+      return;
+    }
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      void submit();
+    }
+  }
+
+  async function handlePaste(event: ClipboardEvent) {
+    const items = event.clipboardData?.items;
+    if (!items) return;
+    for (const item of Array.from(items)) {
+      if (item.type.startsWith("image/")) {
+        const file = item.getAsFile();
+        if (!file) continue;
+        event.preventDefault();
+        const encoded = await readFileAsBase64(file);
+        if (encoded) setAttachment(encoded);
+        return;
+      }
+    }
+  }
+
+  const placeholder = createMemo(() => {
+    const bot = activeBot();
+    return bot
+      ? t("companion.bar.placeholder", { bot: bot.name })
+      : t("companion.bar.placeholderEmpty");
+  });
+
+  const canSend = createMemo(
+    () => Boolean(activeBot()) && (draft().trim() !== "" || attachment() !== null) && !sending(),
+  );
+
+  return (
+    <main class="companion-bar">
+      <div class="companion-bar__shell" ref={shellRef}>
+        <Show when={attachment()}>
+          {(att) => (
+            <div class="companion-bar__chips">
+              <span class="companion-bar__chip">
+                <Icon name="image" size="sm" />
+                <span class="companion-bar__chip-name">{att().name}</span>
+                <IconButton
+                  icon="x"
+                  label={t("companion.bar.attachRemove")}
+                  onClick={() => setAttachment(null)}
+                />
+              </span>
+            </div>
+          )}
+        </Show>
+
+        <div class="companion-bar__pill">
+          <button
+            type="button"
+            class="companion-bar__bot-btn"
+            aria-label={t("companion.bar.switchBot", { bot: activeBot()?.name ?? "Neha" })}
+            aria-expanded={menuOpen() ? "true" : "false"}
+            disabled={bots().length === 0}
+            onClick={() => {
+              setSpaceMenuOpen(false);
+              setMenuOpen((open) => !open);
+            }}
+          >
+            <BotAvatar
+              name={activeBot()?.name ?? "Neha"}
+              picture={activeBot()?.picture ?? null}
+              state={activeBot()?.state ?? "idle"}
+              size="md"
+              showDot={false}
+            />
+          </button>
+
+          <textarea
+            ref={inputRef}
+            class="companion-bar__input"
+            rows={1}
+            value={draft()}
+            placeholder={placeholder()}
+            disabled={bots().length === 0}
+            onInput={(event) => setDraft(event.currentTarget.value)}
+            onKeyDown={handleKeyDown}
+            onPaste={(event) => void handlePaste(event)}
+          />
+
+          <div class="companion-bar__actions">
+            <Show when={canSend()}>
+              <IconButton
+                icon="send"
+                label={t("companion.bar.send")}
+                class="companion-bar__send"
+                onClick={() => void submit()}
+              />
+            </Show>
+            <Show when={!canSend()}>
+              <IconButton
+                icon="mic"
+                label={t("companion.bar.dictate")}
+                disabled={!activeBot() || state()?.voice?.canDictate === false}
+                onClick={() => {
+                  const bot = activeBot();
+                  if (bot) void bridge?.act({ type: "startDictation", botId: bot.id });
+                }}
+              />
+              <IconButton
+                icon="voice"
+                label={t("companion.bar.voice")}
+                class="companion-bar__voice"
+                disabled={!activeBot() || state()?.voice?.canVoice === false}
+                onClick={() => {
+                  const bot = activeBot();
+                  if (bot) void bridge?.act({ type: "startVoice", botId: bot.id });
+                }}
+              />
+            </Show>
+          </div>
+        </div>
+
+        <Show when={state()?.multiSpace && state()?.spaceLabel}>
+          <div class="companion-bar__meta">
+            <button
+              type="button"
+              class="companion-bar__space-btn"
+              aria-label={t("companion.bar.spaceSwitch")}
+              onClick={() => {
+                setMenuOpen(false);
+                setSpaceMenuOpen((open) => !open);
+              }}
+            >
+              <span>{state()?.spaceLabel}</span>
+              <Icon name="chevron-down" size="sm" />
+            </button>
+          </div>
+        </Show>
+
+        <Show when={menuOpen() && bots().length > 0}>
+          <div class="companion-bar__menu" role="menu">
+            <For each={bots()}>
+              {(bot) => (
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={bot.id === activeBot()?.id ? "true" : "false"}
+                  class={`companion-bar__menu-item${bot.id === activeBot()?.id ? " is-active" : ""}`}
+                  onClick={() => selectBot(bot.id)}
+                >
+                  <BotAvatar
+                    name={bot.name}
+                    picture={bot.picture ?? null}
+                    state={bot.state}
+                    size="sm"
+                    showDot={false}
+                  />
+                  <span class="companion-bar__menu-name">{bot.name}</span>
+                  <Show when={bot.id === activeBot()?.id}>
+                    <Icon name="check" size="sm" />
+                  </Show>
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
+
+        <Show when={spaceMenuOpen() && (state()?.spaces.length ?? 0) > 1}>
+          <div class="companion-bar__menu" role="menu">
+            <For each={state()?.spaces ?? []}>
+              {(space) => (
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={space.active ? "true" : "false"}
+                  class={`companion-bar__menu-item${space.active ? " is-active" : ""}`}
+                  onClick={() => {
+                    setSpaceMenuOpen(false);
+                    void bridge?.act({ type: "switchSpace", key: space.key });
+                  }}
+                >
+                  <span class="companion-bar__menu-name">{space.label}</span>
+                  <Show when={space.active}>
+                    <Icon name="check" size="sm" />
+                  </Show>
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
+
+        <Show when={state() !== null && bots().length === 0}>
+          <div class="companion-bar__reply">
+            <p class="companion-bar__reply-text">{t("companion.bar.noBots")}</p>
+            <div class="companion-bar__reply-foot">
+              <Button size="sm" onClick={() => void bridge?.act({ type: "openMain" })}>
+                {t("companion.bar.openInNeha")}
+              </Button>
+            </div>
+          </div>
+        </Show>
+
+        <Show when={visibleReply()}>
+          {(reply) => (
+            <section class="companion-bar__reply" aria-live="polite">
+              <div class="companion-bar__reply-head">
+                <span class="companion-bar__reply-status">
+                  <Show
+                    when={
+                      reply().status === "sending" ||
+                      reply().status === "working" ||
+                      reply().status === "streaming"
+                    }
+                  >
+                    <Spinner size="sm" />
+                  </Show>
+                  <span>
+                    {reply().activity ||
+                      (reply().status === "sending"
+                        ? t("companion.bar.sending")
+                        : reply().status === "working"
+                          ? t("companion.bar.working")
+                          : (activeBot()?.name ?? "Neha"))}
+                  </span>
+                </span>
+                <div class="companion-bar__reply-tools">
+                  <IconButton
+                    icon="arrow-up-right"
+                    label={t("companion.bar.openInNeha")}
+                    onClick={() =>
+                      void bridge?.act({
+                        type: "openChat",
+                        botId: reply().botId ?? activeBot()?.id ?? "",
+                        chatId: reply().chatId,
+                        messageId: reply().messageId,
+                      })
+                    }
+                  />
+                  <IconButton
+                    icon="x"
+                    label={t("companion.bar.close")}
+                    onClick={() => setDismissedRequestId(reply().requestId ?? "__dismissed__")}
+                  />
+                </div>
+              </div>
+
+              <Show when={reply().text}>
+                <p class="companion-bar__reply-text">{reply().text}</p>
+              </Show>
+
+              <Show when={reply().error}>
+                <p class="companion-bar__reply-error" role="alert">
+                  {reply().error}
+                </p>
+              </Show>
+
+              <Show when={reply().pendingKind}>
+                {(kind) => (
+                  <div class="companion-bar__reply-foot">
+                    <Button
+                      size="sm"
+                      onClick={() =>
+                        void bridge?.act({
+                          type: "openChat",
+                          botId: reply().botId ?? activeBot()?.id ?? "",
+                          chatId: reply().chatId,
+                          messageId: reply().messageId,
+                        })
+                      }
+                    >
+                      {t(PENDING_LABEL_KEYS[kind()])}
+                    </Button>
+                  </div>
+                )}
+              </Show>
+            </section>
+          )}
+        </Show>
+      </div>
+    </main>
+  );
+}

@@ -1,0 +1,243 @@
+// Shared types and helpers for the Neha Desktop companion (floating orb,
+// unified Quick Ask composer bar, and configurable global shortcut).
+
+import type { BotPicture } from "@/shared/api";
+import type { DesktopPreferences } from "./spaces";
+
+export type CompanionBotState =
+  "idle" | "working" | "waiting" | "blocked" | "thinking" | "done" | "unread";
+
+export interface CompanionBot {
+  id: string;
+  name: string;
+  picture?: BotPicture | null;
+  state: CompanionBotState;
+  waiting: number;
+  primary: boolean;
+  chatId: string | null;
+}
+
+export type CompanionReplyStatus =
+  "idle" | "sending" | "working" | "streaming" | "waiting" | "done" | "error";
+
+export type CompanionPendingKind = "approval" | "question" | "credential" | "takeover";
+
+export interface CompanionReply {
+  requestId: string | null;
+  botId: string | null;
+  chatId: string | null;
+  messageId: string | null;
+  status: CompanionReplyStatus;
+  text: string;
+  activity: string | null;
+  pendingKind: CompanionPendingKind | null;
+  error: string | null;
+}
+
+export interface CompanionVoice {
+  active: boolean;
+  botId: string | null;
+  phase: string;
+  muted: boolean;
+  canVoice: boolean;
+  canDictate: boolean;
+}
+
+export interface CompanionSettings {
+  supported: boolean;
+  orbVisible: boolean;
+  shortcut: string | null;
+  defaultShortcut: string;
+  effectiveShortcut: string;
+  shortcutRegistered: boolean;
+  shortcutError: "conflict" | null;
+}
+
+export interface CompanionSpaceOption {
+  key: string;
+  label: string;
+  active: boolean;
+}
+
+export interface CompanionState {
+  activeSpaceKey: string | null;
+  spaceLabel: string;
+  multiSpace: boolean;
+  spaces: CompanionSpaceOption[];
+  signedIn: boolean;
+  bots: CompanionBot[];
+  activeBotId: string | null;
+  reply: CompanionReply | null;
+  voice: CompanionVoice | null;
+  settings: CompanionSettings;
+  platform: string;
+  locale: string;
+}
+
+export interface CompanionAttachment {
+  name: string;
+  mediaType: string;
+  base64: string;
+}
+
+export type CompanionAction =
+  | { type: "openBar" }
+  | { type: "closeBar" }
+  | { type: "openOrbMenu" }
+  | { type: "moveOrb"; dx: number; dy: number }
+  | { type: "saveOrbPosition"; dx: number; dy: number }
+  | { type: "selectBot"; botId: string }
+  | {
+      type: "sendMessage";
+      botId?: string;
+      text: string;
+      attachment?: CompanionAttachment | null;
+      requestId?: string;
+    }
+  | { type: "openChat"; botId: string; chatId?: string | null; messageId?: string | null }
+  | { type: "startVoice"; botId?: string }
+  | { type: "startDictation"; botId?: string }
+  | { type: "stopVoice" }
+  | { type: "openMain" }
+  | { type: "openSettings" }
+  | { type: "hideOrb" }
+  | { type: "resizeBar"; height: number }
+  | { type: "switchSpace"; key: string };
+
+export interface CompanionSnapshotPayload {
+  signedIn: boolean;
+  bots: CompanionBot[];
+  reply: CompanionReply | null;
+  voice: CompanionVoice | null;
+}
+
+export type CompanionCommand =
+  | {
+      type: "send";
+      botId: string;
+      text: string;
+      attachment?: CompanionAttachment | null;
+      requestId: string;
+    }
+  | { type: "openChat"; botId: string; chatId?: string | null; messageId?: string | null }
+  | { type: "startVoice"; botId: string }
+  | { type: "startDictation"; botId: string }
+  | { type: "stopVoice" }
+  | { type: "openSettings" };
+
+export interface CompanionSettingsPatch {
+  orbVisible?: boolean;
+  shortcut?: string | null;
+  resetShortcut?: boolean;
+}
+
+export interface CompanionSettingsSave {
+  ok: boolean;
+  code?: string;
+  settings?: CompanionSettings;
+}
+
+export interface CompanionBridge {
+  getState: () => Promise<CompanionState | null>;
+  onState: (callback: (state: CompanionState) => void) => () => void;
+  act: (action: CompanionAction) => Promise<{ ok?: boolean; requestId?: string }>;
+  getPreferences: () => Promise<DesktopPreferences | null>;
+  onPreferencesChanged: (callback: (preferences: DesktopPreferences) => void) => () => void;
+  platform: string;
+}
+
+declare global {
+  interface Window {
+    nehaCompanion?: CompanionBridge;
+  }
+}
+
+export const COMPANION_START_VOICE_EVENT = "neha:companion-start-voice";
+export const COMPANION_START_DICTATION_EVENT = "neha:companion-start-dictation";
+
+export function companionBridge(): CompanionBridge | null {
+  if (typeof window === "undefined") return null;
+  return window.nehaCompanion ?? null;
+}
+
+const CODE_SPECIAL_KEYS: Readonly<Record<string, string>> = {
+  Space: "Space",
+  Tab: "Tab",
+  Enter: "Enter",
+  Backspace: "Backspace",
+  Delete: "Delete",
+  Home: "Home",
+  End: "End",
+  PageUp: "PageUp",
+  PageDown: "PageDown",
+  ArrowUp: "Up",
+  ArrowDown: "Down",
+  ArrowLeft: "Left",
+  ArrowRight: "Right",
+  Period: ".",
+  Comma: ",",
+  Slash: "/",
+  Semicolon: ";",
+  Quote: "'",
+  BracketLeft: "[",
+  BracketRight: "]",
+  Backslash: "\\",
+  Minus: "-",
+  Equal: "=",
+  Backquote: "`",
+};
+
+const MODIFIER_KEYS = new Set(["Control", "Alt", "Shift", "Meta", "AltGraph"]);
+
+/**
+ * Converts a browser KeyboardEvent inside Settings into a canonical Electron
+ * accelerator string, or null if the press is modifier-only or unsupported.
+ */
+export function acceleratorFromKeyEvent(event: KeyboardEvent): string | null {
+  if (MODIFIER_KEYS.has(event.key)) return null;
+  const modifiers: string[] = [];
+  if (event.metaKey) modifiers.push("Command");
+  if (event.ctrlKey) modifiers.push("Control");
+  if (event.altKey) modifiers.push("Alt");
+  if (event.shiftKey) modifiers.push("Shift");
+  if (modifiers.length === 0) return null;
+
+  let key: string | null = null;
+  if (/^Key[A-Z]$/.test(event.code)) {
+    key = event.code.slice(3);
+  } else if (/^Digit[0-9]$/.test(event.code)) {
+    key = event.code.slice(5);
+  } else if (/^F([1-9]|1[0-9]|2[0-4])$/.test(event.code)) {
+    key = event.code;
+  } else if (CODE_SPECIAL_KEYS[event.code]) {
+    key = CODE_SPECIAL_KEYS[event.code] ?? null;
+  } else if (/^[a-z0-9]$/i.test(event.key)) {
+    key = event.key.toUpperCase();
+  }
+  if (!key) return null;
+  return [...modifiers, key].join("+");
+}
+
+/**
+ * Formats an Electron accelerator into platform-familiar key labels.
+ */
+export function formatAccelerator(accelerator: string, platform?: string): string {
+  if (!accelerator) return "";
+  const mac =
+    platform === "darwin" ||
+    (platform === undefined &&
+      typeof navigator !== "undefined" &&
+      /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent));
+  const parts = accelerator.split("+").map((part) => {
+    const lower = part.toLowerCase();
+    if (lower === "commandorcontrol" || lower === "cmdorctrl") return mac ? "⌘" : "Ctrl";
+    if (lower === "command" || lower === "cmd") return mac ? "⌘" : "Win";
+    if (lower === "control" || lower === "ctrl") return mac ? "⌃" : "Ctrl";
+    if (lower === "alt" || lower === "option") return mac ? "⌥" : "Alt";
+    if (lower === "shift") return mac ? "⇧" : "Shift";
+    if (lower === "super" || lower === "meta") return mac ? "⌘" : "Win";
+    if (lower === "space") return "Space";
+    return part;
+  });
+  return mac ? parts.join(" ") : parts.join("+");
+}

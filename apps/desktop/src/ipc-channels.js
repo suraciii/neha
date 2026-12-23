@@ -77,6 +77,18 @@ const CHANNELS = Object.freeze({
   setTimeZone: "desktop:set-time-zone",
   preferencesChanged: "desktop:preferences-changed",
 
+  // The desktop companion orb and quick composer windows, plus the narrow
+  // bridge a Space page uses to report Bot state and configure companion
+  // preferences.
+  companionState: "desktop:companion-state",
+  companionChanged: "desktop:companion-changed",
+  companionAction: "desktop:companion-action",
+  companionSnapshot: "desktop:companion-snapshot",
+  companionCommand: "desktop:companion-command",
+  companionSettings: "desktop:companion-settings",
+  companionSettingsSet: "desktop:companion-settings-set",
+  companionSettingsChanged: "desktop:companion-settings-changed",
+
   // The shell's updater.
   updaterState: "updater:state",
   updaterCheck: "updater:check",

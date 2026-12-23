@@ -751,6 +751,8 @@ test("setLocale IPC persists the user locale, refreshes the tray and menu, and f
       trays[0].menu.map((item) => item.label ?? item.type),
       [
         "打开 Neha",
+        "随手问…",
+        "在桌面显示悬浮球",
         "separator",
         "本地电脑：离线",
         "在浏览器中打开",

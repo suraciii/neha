@@ -9,7 +9,17 @@
 // simply keeps the origin storage and device detection.
 import { applyDesktopLocale } from "@/shared/i18n";
 import { applyDesktopTimeZone, refreshSystemTimeZone } from "@/shared/lib/format";
+import type { CompanionBridge } from "./companion";
 import type { DesktopBridge, DesktopPreferences } from "./spaces";
+
+type PreferencesBridge = Pick<DesktopBridge, "getPreferences" | "onPreferencesChanged">;
+
+function preferencesBridge(): PreferencesBridge | null {
+  if (typeof window === "undefined") return null;
+  return (window.nehaDesktop ?? window.nehaCompanion ?? null) as
+    | (DesktopBridge | CompanionBridge)
+    | null;
+}
 
 // A shell that does not answer must never hold the first paint: this bound is
 // the page's, not the shell's, and the page renders in its own language when
@@ -34,7 +44,7 @@ async function refreshVisiblePreferences(): Promise<void> {
       // A device that cannot answer keeps the zone the page already shows.
     }
     if (preferencesRefreshInFlight || typeof window === "undefined") return;
-    const bridge = window.nehaDesktop;
+    const bridge = preferencesBridge();
     if (!bridge || typeof bridge.getPreferences !== "function") return;
     preferencesRefreshInFlight = true;
     try {
@@ -73,7 +83,7 @@ function applyPreferences(preferences: DesktopPreferences | null) {
 }
 
 // One listener per window, however many entries asked to hydrate.
-function subscribePreferencesChanged(bridge: DesktopBridge) {
+function subscribePreferencesChanged(bridge: PreferencesBridge) {
   if (preferencesSubscribed || typeof bridge.onPreferencesChanged !== "function") return;
   try {
     bridge.onPreferencesChanged((preferences) => applyPreferences(preferences));
@@ -85,7 +95,7 @@ function subscribePreferencesChanged(bridge: DesktopBridge) {
 
 // Resolves with the shell's answer, or null after the defensive timeout or a
 // failed IPC call. It never rejects, so the caller's render path always runs.
-function readPreferences(bridge: DesktopBridge): Promise<DesktopPreferences | null> {
+function readPreferences(bridge: PreferencesBridge): Promise<DesktopPreferences | null> {
   const getPreferences = bridge.getPreferences;
   if (typeof getPreferences !== "function") return Promise.resolve(null);
   let request: Promise<DesktopPreferences | null>;
@@ -117,7 +127,7 @@ function readPreferences(bridge: DesktopBridge): Promise<DesktopPreferences | nu
 export async function hydrateDesktopPreferences(): Promise<void> {
   bindSystemTimeZoneRefresh();
   if (typeof window === "undefined") return;
-  const bridge = window.nehaDesktop;
+  const bridge = preferencesBridge();
   if (!bridge || typeof bridge.getPreferences !== "function") return;
   subscribePreferencesChanged(bridge);
   applyPreferences(await readPreferences(bridge));

@@ -184,6 +184,9 @@ test("the Space bridge maps each method to its own channel", async () => {
   await page.exposed.nehaDesktop.getPreferences();
   await page.exposed.nehaDesktop.setLocale("zh-CN");
   await page.exposed.nehaDesktop.setTimeZone(null);
+  await page.exposed.nehaDesktop.reportCompanionSnapshot({ signedIn: true, bots: [] });
+  await page.exposed.nehaDesktop.getCompanionSettings();
+  await page.exposed.nehaDesktop.setCompanionSettings({ orbVisible: false });
   assert.deepEqual(
     page.calls.map(([channel]) => channel),
     [
@@ -205,12 +208,17 @@ test("the Space bridge maps each method to its own channel", async () => {
       CHANNELS.getPreferences,
       CHANNELS.setLocale,
       CHANNELS.setTimeZone,
+      CHANNELS.companionSnapshot,
+      CHANNELS.companionSettings,
+      CHANNELS.companionSettingsSet,
     ],
   );
   page.exposed.nehaDesktop.onLocalComputerState(() => {});
   page.exposed.nehaDesktop.onOpenPhoneConnect(() => {});
   page.exposed.nehaDesktop.onSpaceAttention(() => {});
   page.exposed.nehaDesktop.onPreferencesChanged(() => {});
+  page.exposed.nehaDesktop.onCompanionCommand(() => {});
+  page.exposed.nehaDesktop.onCompanionSettingsChanged(() => {});
   assert.deepEqual(
     [...page.listeners.keys()],
     [
@@ -219,7 +227,26 @@ test("the Space bridge maps each method to its own channel", async () => {
       CHANNELS.spaceOpenPhoneConnect,
       CHANNELS.spaceAttention,
       CHANNELS.preferencesChanged,
+      CHANNELS.companionCommand,
+      CHANNELS.companionSettingsChanged,
     ],
+  );
+});
+
+test("the companion bridge maps each method to its own channel", async () => {
+  const page = load("companion", "neha:");
+  await page.exposed.nehaCompanion.getState();
+  await page.exposed.nehaCompanion.act({ type: "openBar" });
+  await page.exposed.nehaCompanion.getPreferences();
+  assert.deepEqual(
+    page.calls.map(([channel]) => channel),
+    [CHANNELS.companionState, CHANNELS.companionAction, CHANNELS.getPreferences],
+  );
+  page.exposed.nehaCompanion.onState(() => {});
+  page.exposed.nehaCompanion.onPreferencesChanged(() => {});
+  assert.deepEqual(
+    [...page.listeners.keys()],
+    [CHANNELS.companionChanged, CHANNELS.preferencesChanged],
   );
 });
 

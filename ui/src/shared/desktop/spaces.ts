@@ -7,6 +7,13 @@
 // window, so `window.nehaDesktop` is one of them and a page narrows it with `in`.
 
 import type { Locale } from "@/shared/i18n";
+import type {
+  CompanionCommand,
+  CompanionSettings,
+  CompanionSettingsPatch,
+  CompanionSettingsSave,
+  CompanionSnapshotPayload,
+} from "./companion";
 
 // What the desktop shell remembers about the reader's language and time zone.
 // `null` means "follow the device": the shell omits the save, and the page
@@ -350,6 +357,13 @@ export interface SpacePageBridge {
   // The shell pushes the new preference to every open trusted page and Space
   // view, so a change made in one window reaches the others without a reload.
   onPreferencesChanged?(callback: (preferences: DesktopPreferences) => void): () => void;
+  // Desktop companion bridge: report Space Bots and reply updates, receive
+  // relayed companion actions, and manage orb/shortcut settings in Preferences.
+  reportCompanionSnapshot?(snapshot: CompanionSnapshotPayload): Promise<{ ok: boolean }>;
+  onCompanionCommand?(callback: (command: CompanionCommand) => void): () => void;
+  getCompanionSettings?(): Promise<CompanionSettings | null>;
+  setCompanionSettings?(patch: CompanionSettingsPatch): Promise<CompanionSettingsSave>;
+  onCompanionSettingsChanged?(callback: (settings: CompanionSettings) => void): () => void;
 }
 
 export interface LocalComputerPairResult {

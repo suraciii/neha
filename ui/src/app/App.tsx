@@ -17,6 +17,7 @@ import ConnectRoute from "@/app/entry/ConnectRoute";
 import DeviceRoute from "@/app/entry/DeviceRoute";
 import SignedOutRoutes from "@/app/entry/SignedOutRoutes";
 import { createAccountActions } from "@/app/model/account";
+import { installDesktopCompanion } from "@/app/model/desktopCompanion";
 import {
   atConnectRoute,
   bootApp,
@@ -218,6 +219,7 @@ export default function App() {
   let chatRuntime!: ReturnType<typeof createChatRuntime>;
   let recordFeed!: ReturnType<typeof createRecordFeed>;
   let session!: ReturnType<typeof createSession>;
+  let desktopCompanion: ReturnType<typeof installDesktopCompanion> | undefined;
   // The one-step device link belongs to the page until a decision. Keeping it
   // outside the settings store lets a signed-out browser sign in without losing
   // the code, while leaving the URL keeps nothing behind.
@@ -623,6 +625,7 @@ export default function App() {
     ...chatRuntime.recordHooks,
     applyRecordEvent: (event) => {
       chatRuntime.recordHooks.applyRecordEvent(event);
+      desktopCompanion?.onRecordEvent(event);
       if (event.kind.startsWith("neha.standing_work.") || event.kind === "neha.run.finished") {
         setAutomationEvents((count) => count + 1);
       }
@@ -825,6 +828,23 @@ export default function App() {
       return stop;
     },
   );
+
+  // The desktop shell's companion orb and Quick Ask bar mirror this Space's
+  // Bots and relay quick messages directly into the same Space Record.
+  desktopCompanion = installDesktopCompanion({
+    commands,
+    chatState,
+    shellState,
+    inFlightMode: () => settingsState.inFlightMode,
+    openChat: async (chat, messageId) => {
+      selectView("chats");
+      await selectChat(chat, null, messageId ?? null);
+    },
+    openCompanionSettings: () => {
+      openSettings();
+      chooseSettingsSection("preferences");
+    },
+  });
 
   // The session: the boot, the signed-in workspace and the leave path. It
   // clears the stores, the route and the runtime when the workspace ends.

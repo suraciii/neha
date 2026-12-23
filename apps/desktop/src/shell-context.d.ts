@@ -585,6 +585,31 @@ export interface ShellContext {
   showSpaceNotification: (key: string, payload: unknown) => boolean;
   workspaceMountProblem: (workspace: unknown) => string | null;
 
+  // --- Desktop companion (companion.js) ------------------------------------
+  broadcastCompanionPreferences?: (payload: unknown) => void;
+  broadcastCompanionSettings?: () => void;
+  broadcastCompanionState?: () => void;
+  closeCompanionBar?: () => void;
+  companionSettingsView?: () => {
+    supported: boolean;
+    orbVisible: boolean;
+    shortcut: string | null;
+    defaultShortcut: string;
+    effectiveShortcut: string;
+    shortcutRegistered: boolean;
+    shortcutError: "conflict" | null;
+  };
+  companionStateView?: () => Record<string, unknown>;
+  destroyCompanion?: () => void;
+  forgetCompanionSnapshot?: (spaceKey: string) => void;
+  handleCompanionAction?: (action: unknown) => Record<string, unknown>;
+  isCompanionPage?: (sender: unknown) => boolean;
+  openCompanionBar?: () => void;
+  setCompanionSettings?: (patch: unknown) => Record<string, unknown>;
+  syncCompanion?: () => void;
+  toggleCompanionBar?: () => void;
+  updateCompanionSnapshot?: (spaceKey: string, snapshot: unknown) => void;
+
   // --- Trusted links and protocols (deep-link.js, desktop-link.js) --------
   handleDeepLinkArgv: (argv: unknown) => void;
   installDeepLinks: () => void;
@@ -607,6 +632,7 @@ export interface ShellElectron {
   app: import("electron").App;
   BrowserWindow: typeof import("electron").BrowserWindow;
   dialog: import("electron").Dialog;
+  globalShortcut?: import("electron").GlobalShortcut;
   ipcMain: import("electron").IpcMain;
   Menu: typeof import("electron").Menu;
   net: import("electron").Net;
@@ -615,6 +641,7 @@ export interface ShellElectron {
   powerMonitor?: import("electron").PowerMonitor;
   powerSaveBlocker: import("electron").PowerSaveBlocker;
   protocol: import("electron").Protocol;
+  screen?: import("electron").Screen;
   session: typeof import("electron").session;
   shell: import("electron").Shell;
   systemPreferences: import("electron").SystemPreferences;

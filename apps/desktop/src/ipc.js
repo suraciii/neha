@@ -902,6 +902,23 @@ function createIpc({ ctx, electron, lib }) {
     return safeFileName(named);
   }
 
+  /**
+   * Whether an event comes from the main frame of a trusted desktop companion
+   * `neha:` window (floating orb or quick composer bar).
+   * @param {IpcInvokeEvent} event
+   */
+  function isCompanionUiSender(event) {
+    if (!ctx.isCompanionPage?.(event.sender)) return false;
+    if (typeof event.senderFrame?.url !== "string") return false;
+    if (!isMainFrameSender(event)) return false;
+    try {
+      const parsed = new URL(event.senderFrame.url);
+      return parsed.protocol === `${ctx.UI_SCHEME}:` && parsed.hostname === "ui";
+    } catch {
+      return false;
+    }
+  }
+
   /** The one check every preference handler applies before reading or writing.
    * @param {IpcInvokeEvent} event
    */
@@ -1299,9 +1316,56 @@ function createIpc({ ctx, electron, lib }) {
     // trusted pages and a Space's main frame may read or change them. A disk
     // failure is reported as a refusal instead of an uncaught IPC rejection.
     ipcMain.handle(CHANNELS.getPreferences, (/** @type {IpcInvokeEvent} */ event) => {
-      if (!isPreferenceSender(/** @type {IpcInvokeEvent} */ event)) return null;
+      if (!isPreferenceSender(/** @type {IpcInvokeEvent} */ event) && !isCompanionUiSender(event)) {
+        return null;
+      }
       return ctx.preferencesView();
     });
+
+    // Desktop companion orb / quick bar IPC: strictly gated to trusted
+    // `--neha-companion` `neha://ui` windows.
+    ipcMain.handle(CHANNELS.companionState, (/** @type {IpcInvokeEvent} */ event) => {
+      if (!isCompanionUiSender(event)) return null;
+      return ctx.companionStateView?.() ?? null;
+    });
+
+    ipcMain.handle(
+      CHANNELS.companionAction,
+      (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ action) => {
+        if (!isCompanionUiSender(event)) return { ok: false };
+        return ctx.handleCompanionAction?.(action) ?? { ok: false };
+      },
+    );
+
+    // Space-to-shell companion snapshot + Settings preferences bridge.
+    ipcMain.handle(
+      CHANNELS.companionSnapshot,
+      (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ snapshot) => {
+        if (!isSpaceMainFrameSender(event)) return { ok: false };
+        const key = ctx.keyOf(event.sender);
+        if (key === null) return { ok: false };
+        ctx.updateCompanionSnapshot?.(key, snapshot);
+        return { ok: true };
+      },
+    );
+
+    ipcMain.handle(CHANNELS.companionSettings, (/** @type {IpcInvokeEvent} */ event) => {
+      if (!isPreferenceSender(event)) return null;
+      return ctx.companionSettingsView?.() ?? null;
+    });
+
+    ipcMain.handle(
+      CHANNELS.companionSettingsSet,
+      (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ patch) => {
+        if (!isPreferenceSender(event)) return { ok: false };
+        try {
+          return ctx.setCompanionSettings?.(patch) ?? { ok: false };
+        } catch (error) {
+          ctx.log("desktop companion settings could not be saved:", messageOf(error));
+          return { ok: false };
+        }
+      },
+    );
 
     ipcMain.handle(
       CHANNELS.setLocale,

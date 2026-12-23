@@ -61,6 +61,14 @@ const CHANNELS = Object.freeze({
   setLocale: "desktop:set-locale",
   setTimeZone: "desktop:set-time-zone",
   preferencesChanged: "desktop:preferences-changed",
+  companionState: "desktop:companion-state",
+  companionChanged: "desktop:companion-changed",
+  companionAction: "desktop:companion-action",
+  companionSnapshot: "desktop:companion-snapshot",
+  companionCommand: "desktop:companion-command",
+  companionSettings: "desktop:companion-settings",
+  companionSettingsSet: "desktop:companion-settings-set",
+  companionSettingsChanged: "desktop:companion-settings-changed",
   updaterState: "updater:state",
   updaterCheck: "updater:check",
   updaterDownload: "updater:download",
@@ -165,7 +173,22 @@ const CHANNELS = Object.freeze({
  *   setLocale: (locale: unknown, options?: LocaleOptions) => Promise<unknown>,
  *   setTimeZone: (timeZone: unknown) => Promise<unknown>,
  *   onPreferencesChanged: (callback: (preferences: unknown) => void) => () => void,
+ *   reportCompanionSnapshot: (snapshot: unknown) => Promise<unknown>,
+ *   onCompanionCommand: (callback: (command: unknown) => void) => () => void,
+ *   getCompanionSettings: () => Promise<unknown>,
+ *   setCompanionSettings: (patch: unknown) => Promise<unknown>,
+ *   onCompanionSettingsChanged: (callback: (settings: unknown) => void) => () => void,
  * }} SpaceDesktopBridge
+ *
+ * The trusted desktop companion orb / quick bar bridge.
+ * @typedef {{
+ *   getState: () => Promise<unknown>,
+ *   onState: (callback: (state: unknown) => void) => () => void,
+ *   act: (action: unknown) => Promise<unknown>,
+ *   getPreferences: () => Promise<unknown>,
+ *   onPreferencesChanged: (callback: (preferences: unknown) => void) => () => void,
+ *   platform: string,
+ * }} CompanionBridge
  */
 
 /**
@@ -181,11 +204,33 @@ function channelListener(callback) {
 
 const pageKind = process.argv.includes("--neha-root")
   ? "root"
-  : process.argv.includes("--neha-space")
-    ? "space"
-    : "trusted";
+  : process.argv.includes("--neha-companion")
+    ? "companion"
+    : process.argv.includes("--neha-space")
+      ? "space"
+      : "trusted";
 
-if (pageKind === "trusted" && window.location.protocol === "neha:") {
+if (pageKind === "companion" && window.location.protocol === "neha:") {
+  contextBridge.exposeInMainWorld(
+    "nehaCompanion",
+    /** @type {CompanionBridge} */ ({
+      getState: () => ipcRenderer.invoke(CHANNELS.companionState),
+      onState: (callback) => {
+        const listener = channelListener(callback);
+        ipcRenderer.on(CHANNELS.companionChanged, listener);
+        return () => ipcRenderer.removeListener(CHANNELS.companionChanged, listener);
+      },
+      act: (action) => ipcRenderer.invoke(CHANNELS.companionAction, action),
+      getPreferences: () => ipcRenderer.invoke(CHANNELS.getPreferences),
+      onPreferencesChanged: (callback) => {
+        const listener = channelListener(callback);
+        ipcRenderer.on(CHANNELS.preferencesChanged, listener);
+        return () => ipcRenderer.removeListener(CHANNELS.preferencesChanged, listener);
+      },
+      platform: process.platform,
+    }),
+  );
+} else if (pageKind === "trusted" && window.location.protocol === "neha:") {
   contextBridge.exposeInMainWorld(
     "nehaDesktop",
     /** @type {TrustedDesktopBridge} */ ({
@@ -482,6 +527,22 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
       const listener = channelListener(callback);
       ipcRenderer.on(CHANNELS.preferencesChanged, listener);
       return () => ipcRenderer.removeListener(CHANNELS.preferencesChanged, listener);
+    },
+    // Desktop companion bridge: this Space reports its own Bot roster and
+    // companion reply stream to the main process, receives relayed companion
+    // commands, and edits this computer's companion preferences in Settings.
+    reportCompanionSnapshot: (snapshot) => ipcRenderer.invoke(CHANNELS.companionSnapshot, snapshot),
+    onCompanionCommand: (callback) => {
+      const listener = channelListener(callback);
+      ipcRenderer.on(CHANNELS.companionCommand, listener);
+      return () => ipcRenderer.removeListener(CHANNELS.companionCommand, listener);
+    },
+    getCompanionSettings: () => ipcRenderer.invoke(CHANNELS.companionSettings),
+    setCompanionSettings: (patch) => ipcRenderer.invoke(CHANNELS.companionSettingsSet, patch),
+    onCompanionSettingsChanged: (callback) => {
+      const listener = channelListener(callback);
+      ipcRenderer.on(CHANNELS.companionSettingsChanged, listener);
+      return () => ipcRenderer.removeListener(CHANNELS.companionSettingsChanged, listener);
     },
     }),
   );

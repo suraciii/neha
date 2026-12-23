@@ -63,6 +63,9 @@ function connectPhoneItem(copy, remoteAccess, onClick) {
  *   onTurnOffRemoteAccess?: () => void,
  *   onRetryDriver?: () => void,
  *   onQuitOnClose?: (checked: boolean) => void,
+ *   companionOrbVisible?: boolean,
+ *   onQuickAsk?: () => void,
+ *   onToggleCompanionOrb?: (visible: boolean) => void,
  * }} MenuTemplateOptions
  */
 
@@ -94,6 +97,9 @@ function buildMenuTemplate({
   onTurnOffRemoteAccess,
   onRetryDriver,
   onQuitOnClose,
+  companionOrbVisible,
+  onQuickAsk,
+  onToggleCompanionOrb,
 }) {
   const activeLocale = normalizeLocale(locale);
   const brand = typeof appName === "string" && appName.trim() !== "" ? appName.trim() : "Neha";
@@ -175,6 +181,26 @@ function buildMenuTemplate({
     checked: quitOnClose === true,
     click: (/** @type {{ checked?: boolean }} */ item) => onQuitOnClose?.(item.checked === true),
   };
+  /** @type {import("electron").MenuItemConstructorOptions[]} */
+  const companionMenuItems =
+    typeof onQuickAsk === "function" || typeof onToggleCompanionOrb === "function"
+      ? [
+          ...(typeof onQuickAsk === "function"
+            ? [{ label: copy.companionQuickAsk, click: onQuickAsk }]
+            : []),
+          ...(typeof onToggleCompanionOrb === "function"
+            ? [
+                {
+                  label: copy.companionShowOnDesktop,
+                  type: /** @type {"checkbox"} */ ("checkbox"),
+                  checked: companionOrbVisible !== false,
+                  click: (/** @type {{ checked?: boolean }} */ item) =>
+                    onToggleCompanionOrb(item.checked === true),
+                },
+              ]
+            : []),
+        ]
+      : [];
 
   if (platform === "darwin") {
     return [
@@ -183,6 +209,7 @@ function buildMenuTemplate({
         submenu: [
           { label: copy.menuAbout, role: "about" },
           ...settings,
+          ...companionMenuItems,
           quitOnCloseItem,
           { label: copy.menuOpenLogsFolder, click: onOpenLogsFolder },
           ...updateItems,
@@ -243,6 +270,7 @@ function buildMenuTemplate({
         { label: copy.menuAddSpace, click: onAddSpace },
         { type: "separator" },
         remoteAccessMenu,
+        ...companionMenuItems,
         ...(platform === "win32" ? [quitOnCloseItem] : []),
         { label: copy.menuOpenLogsFolder, click: onOpenLogsFolder },
         ...updateItems,
