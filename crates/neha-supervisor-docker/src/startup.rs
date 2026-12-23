@@ -124,6 +124,7 @@ pub async fn start(config: Config) -> Result<Running, StartupError> {
     let home = home_directory();
     let api_version = config.storage.api_version();
     let min_api = config.storage.minimum_api_version();
+    let preferred_api = config.storage.preferred_api_version();
     let ConnectedDocker { client, version } = crate::docker::connect_with_version(
         config.docker_host.as_deref(),
         home.as_deref(),
@@ -131,13 +132,18 @@ pub async fn start(config: Config) -> Result<Running, StartupError> {
     )
     .await
     .map_err(StartupError::from)?;
-    version.require_at_least(min_api).map_err(StartupError)?;
+    let negotiated_api = version
+        .negotiate_api_version(min_api, preferred_api)
+        .map_err(StartupError)?;
+    let client = client.with_api_version(negotiated_api);
+    client.ping_daemon().await.map_err(StartupError::from)?;
     tracing::info!(
         target: "neha::supervisor",
         event = "supervisor.docker",
         mode = config.mode.as_str(),
         docker = %client.origin(),
         api_version = %version.api_version,
+        min_api_version = version.min_api_version.as_deref().unwrap_or(""),
         client_api = client.api_version(),
         engine_version = version.version.as_deref().unwrap_or(""),
         "the Docker daemon answered"
@@ -399,10 +405,11 @@ async fn ensure_network(
             Ok((Some(gateway), false))
         }
         Err(error) if error.is_not_found() => {
+            // `CheckDuplicate` was deprecated in Docker API 1.44 (the daemon
+            // enforces duplicate-name checks by default).
             let body = serde_json::json!({
                 "Name": network,
                 "Driver": "bridge",
-                "CheckDuplicate": true,
                 "Labels": {"neha.local.supervisor": "1"},
             });
             docker
@@ -468,6 +475,9 @@ mod tests {
                         Json(json!({"ApiVersion": "1.43", "Version": "24.0.9"})),
                     );
                 }
+                if path == "/v1.43/_ping" {
+                    return (StatusCode::OK, Json(json!("OK")));
+                }
                 (StatusCode::NOT_FOUND, Json(json!({"message": "not found"})))
             }
         }));
@@ -511,15 +521,92 @@ mod tests {
         server.abort();
 
         let calls = recorded.lock().unwrap();
-        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert_eq!(calls.len(), 3, "{calls:?}");
         assert_eq!(calls[0], ("GET".to_owned(), "/version".to_owned()));
-        assert_eq!(calls[1].0, "GET");
-        assert!(calls[1].1.contains("/containers/json"), "{calls:?}");
+        assert_eq!(calls[1], ("GET".to_owned(), "/v1.43/_ping".to_owned()));
+        assert_eq!(calls[2].0, "GET");
+        assert!(calls[2].1.contains("/containers/json"), "{calls:?}");
         assert!(
             calls.iter().all(|(method, path)| {
-                path == "/version" || (method == "GET" && path.contains("/containers/json"))
+                path == "/version"
+                    || path == "/v1.43/_ping"
+                    || (method == "GET" && path.contains("/containers/json"))
             }),
             "Standalone startup/shutdown must not create or delete networks or stop Workers: {calls:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn standalone_bind_mode_negotiates_api_for_docker_29_min_api_1_44() {
+        let recorded = Arc::new(Mutex::new(Vec::<String>::new()));
+        let calls = Arc::clone(&recorded);
+        let app = Router::new().fallback(any(move |request: Request| {
+            let calls = Arc::clone(&calls);
+            async move {
+                let path = request.uri().path().to_owned();
+                calls.lock().unwrap().push(path.clone());
+                if path == "/version" {
+                    return (
+                        StatusCode::OK,
+                        Json(json!({
+                            "ApiVersion": "1.52",
+                            "MinAPIVersion": "1.44",
+                            "Version": "29.1.3",
+                        })),
+                    );
+                }
+                if path.starts_with("/v1.43/") {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({
+                            "message": "client version 1.43 is too old. Minimum supported API version is 1.44"
+                        })),
+                    );
+                }
+                if path == "/v1.45/_ping" {
+                    return (StatusCode::OK, Json(json!("OK")));
+                }
+                if path == "/v1.45/containers/json" {
+                    return (StatusCode::OK, Json(json!([])));
+                }
+                (StatusCode::NOT_FOUND, Json(json!({"message": "not found"})))
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let docker_addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let host_data = tempfile::TempDir::new().unwrap();
+        let workspaces = tempfile::TempDir::new().unwrap();
+        let spaces = tempfile::TempDir::new().unwrap();
+        let config = Config {
+            mode: RuntimeMode::Standalone,
+            token: "secret".to_owned(),
+            bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+            image: DEFAULT_STANDALONE_IMAGE.to_owned(),
+            pull_missing: false,
+            storage: StorageBackend::HostBind {
+                host_data_dir: host_data.path().to_path_buf(),
+                workspaces_dir: workspaces.path().to_path_buf(),
+                spaces_dir: spaces.path().to_path_buf(),
+            },
+            docker_host: Some(format!("http://{docker_addr}")),
+            ..Config::default()
+        };
+
+        let running = start(config).await.expect("Docker 29 bind mode starts");
+        assert_eq!(running.docker.api_version(), "v1.45");
+        running.shutdown().await;
+        server.abort();
+
+        let calls = recorded.lock().unwrap();
+        assert!(
+            calls.iter().any(|path| path == "/v1.45/_ping"),
+            "startup must verify negotiated version with /_ping: {calls:?}"
+        );
+        assert!(
+            calls.iter().all(|path| !path.starts_with("/v1.43/")),
+            "Docker 29 must never receive /v1.43 requests: {calls:?}"
         );
     }
 
@@ -537,6 +624,8 @@ mod tests {
                         StatusCode::OK,
                         Json(json!({"ApiVersion": "1.43", "Version": "24.0.9"})),
                     )
+                } else if path == "/v1.43/_ping" {
+                    (StatusCode::OK, Json(json!("OK")))
                 } else if path.ends_with("/containers/json") {
                     (
                         StatusCode::OK,

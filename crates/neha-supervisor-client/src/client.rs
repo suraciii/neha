@@ -1068,9 +1068,13 @@ impl SupervisorClient {
 }
 
 /// Builds the Worker Supervisor pool with its standalone timeout policy.
+///
+/// Proxies are disabled because the Supervisor is always local or cluster-internal
+/// infrastructure and must never be routed through an ambient `HTTP_PROXY`.
 pub fn build_http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
+        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| "the worker Supervisor client cannot be built".to_owned())

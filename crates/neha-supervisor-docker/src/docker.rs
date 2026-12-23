@@ -312,6 +312,12 @@ pub trait Docker: Send + Sync {
     /// including an `error` object on a failed pull. Consuming the stream is
     /// what completes the pull; the last message is the only completion signal.
     fn stream<'a>(&'a self, request: DockerRequest) -> BoxFuture<'a, Result<(), DockerError>>;
+
+    /// Verifies that the Docker daemon is reachable and accepts the client's
+    /// negotiated API version (`GET /v<api>/_ping`).
+    fn ping<'a>(&'a self) -> BoxFuture<'a, Result<(), DockerError>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 /// Where the Docker daemon listens.
@@ -398,10 +404,12 @@ impl DockerHost {
 }
 
 /// The daemon's version answer.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DaemonVersion {
-    /// The API version, such as `1.45`.
+    /// The daemon's highest API version, such as `1.45` or `1.52`.
     pub api_version: String,
+    /// The oldest API version the daemon accepts, such as `1.24` or `1.44`.
+    pub min_api_version: Option<String>,
     /// The engine version, when the daemon reported one.
     pub version: Option<String>,
 }
@@ -416,6 +424,12 @@ impl DaemonVersion {
         };
         Ok(Self {
             api_version: api_version.to_owned(),
+            min_api_version: value
+                .get("MinAPIVersion")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned),
             version: value
                 .get("Version")
                 .and_then(Value::as_str)
@@ -445,6 +459,63 @@ impl DaemonVersion {
             ))
         }
     }
+
+    /// Selects a Docker API version prefix (`v<major>.<minor>`) accepted by
+    /// both this storage mode and the daemon.
+    ///
+    /// Keeps `negotiated` within
+    /// `[max(minimum, daemon.MinAPIVersion), daemon.ApiVersion]`, preferring
+    /// `preferred` whenever the daemon supports it. Older Docker 24/25
+    /// host-bind engines negotiate `v1.43`/`v1.44`, while Docker 26–29+
+    /// negotiate `v1.45` (or higher if a future engine raises `MinAPIVersion`).
+    pub fn negotiate_api_version(
+        &self,
+        minimum: (u32, u32),
+        preferred: (u32, u32),
+    ) -> Result<String, String> {
+        self.require_at_least(minimum)?;
+        let daemon_max = parse_api_version(&self.api_version).ok_or_else(|| {
+            format!(
+                "Docker returned an invalid ApiVersion: {}",
+                self.api_version
+            )
+        })?;
+        let daemon_min = match self.min_api_version.as_deref() {
+            Some(raw) => {
+                let parsed = parse_api_version(raw)
+                    .ok_or_else(|| format!("Docker returned an invalid MinAPIVersion: {raw}"))?;
+                if parsed > daemon_max {
+                    return Err(format!(
+                        "Docker reported MinAPIVersion {raw} newer than ApiVersion {}",
+                        self.api_version
+                    ));
+                }
+                parsed
+            }
+            None => (0, 0),
+        };
+        let baseline = preferred.min(daemon_max).max(minimum);
+        let negotiated = baseline.max(daemon_min);
+        Ok(format!("v{}.{}", negotiated.0, negotiated.1))
+    }
+}
+
+/// Parses a `major.minor` Docker API version string.
+#[must_use]
+pub fn parse_api_version(value: &str) -> Option<(u32, u32)> {
+    let value = value.trim();
+    let mut parts = value.split('.');
+    let (Some(major), Some(minor), None) = (parts.next(), parts.next(), parts.next()) else {
+        return None;
+    };
+    if !major.bytes().all(|byte| byte.is_ascii_digit())
+        || !minor.bytes().all(|byte| byte.is_ascii_digit())
+        || major.is_empty()
+        || minor.is_empty()
+    {
+        return None;
+    }
+    Some((major.parse().ok()?, minor.parse().ok()?))
 }
 
 /// Whether a Docker `ApiVersion` reaches the minimum named-volume contract version.
@@ -460,22 +531,7 @@ pub fn api_version_at_least(value: &str) -> bool {
 /// The daemon reports `major.minor`; any other shape is unknown and refused.
 #[must_use]
 pub fn api_version_at_least_version(value: &str, minimum: (u32, u32)) -> bool {
-    let value = value.trim();
-    let mut parts = value.split('.');
-    let (Some(major), Some(minor), None) = (parts.next(), parts.next(), parts.next()) else {
-        return false;
-    };
-    if !major.bytes().all(|byte| byte.is_ascii_digit())
-        || !minor.bytes().all(|byte| byte.is_ascii_digit())
-        || major.is_empty()
-        || minor.is_empty()
-    {
-        return false;
-    }
-    match (major.parse::<u32>(), minor.parse::<u32>()) {
-        (Ok(major), Ok(minor)) => (major, minor) >= minimum,
-        _ => false,
-    }
+    parse_api_version(value).is_some_and(|version| version >= minimum)
 }
 
 /// The Docker client for one endpoint.
@@ -537,11 +593,42 @@ impl HttpDocker {
         })
     }
 
+    /// Returns a copy of this client using `api_version` (such as `v1.45`) for
+    /// all versioned Docker API calls.
+    #[must_use]
+    pub fn with_api_version(mut self, api_version: impl Into<String>) -> Self {
+        self.api_version = api_version.into();
+        self
+    }
+
     /// Reads the daemon's `/version` through the unversioned path.
     pub async fn daemon_version(&self) -> Result<DaemonVersion, DockerError> {
         let request = DockerRequest::get("/version");
         let value = self.send(&request, false, Some(PROBE_TIMEOUT)).await?;
         DaemonVersion::parse(&value)
+    }
+
+    /// Verifies that the daemon accepts the negotiated API version via
+    /// `GET /v<api>/_ping`. Docker answers plain text (`OK`), not JSON.
+    pub async fn ping_daemon(&self) -> Result<(), DockerError> {
+        let request = DockerRequest::get("/_ping");
+        let response = self
+            .builder(&request, true)?
+            .timeout(PROBE_TIMEOUT)
+            .send()
+            .await
+            .map_err(|error| {
+                DockerError::transport(format!(
+                    "Docker GET /_ping could not be reached at {}: {error}",
+                    self.origin
+                ))
+            })?;
+        let status = response.status();
+        if !status.is_success() {
+            let text = response.text().await.unwrap_or_default();
+            return Err(DockerError::http(&request, status.as_u16(), &text));
+        }
+        Ok(())
     }
 
     async fn send(
@@ -726,6 +813,10 @@ impl Docker for HttpDocker {
             self.stream_json(&request, response).await
         })
     }
+
+    fn ping<'a>(&'a self) -> BoxFuture<'a, Result<(), DockerError>> {
+        Box::pin(async move { self.ping_daemon().await })
+    }
 }
 
 fn build_http_client(
@@ -743,17 +834,25 @@ fn build_http_client(
         builder = builder.read_timeout(timeout);
     }
     match host {
-        DockerHost::Http(origin) => Ok((
-            builder.build().map_err(|error| {
-                DockerError::transport(format!("the Docker client cannot be built: {error}"))
-            })?,
-            origin.clone(),
-        )),
+        DockerHost::Http(origin) => {
+            if is_loopback_origin(origin) {
+                builder = builder.no_proxy();
+            }
+            Ok((
+                builder.build().map_err(|error| {
+                    DockerError::transport(format!("the Docker client cannot be built: {error}"))
+                })?,
+                origin.clone(),
+            ))
+        }
         DockerHost::Unix(path) => {
             #[cfg(unix)]
             {
+                // A Unix-socket transport connects locally via `http://localhost`
+                // and must never be hijacked by an environment `HTTP_PROXY`.
                 Ok((
                     builder
+                        .no_proxy()
                         .unix_socket(path.as_path())
                         .build()
                         .map_err(|error| {
@@ -774,6 +873,26 @@ fn build_http_client(
             }
         }
     }
+}
+
+fn is_loopback_origin(origin: &str) -> bool {
+    let Some((_, rest)) = origin.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    let Ok((host, _)) = split_authority(authority) else {
+        return false;
+    };
+    let lower = host.to_ascii_lowercase();
+    if lower == "localhost" || lower.ends_with(".localhost") {
+        return true;
+    }
+    let bare = lower
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .unwrap_or(&lower);
+    bare.parse::<std::net::IpAddr>()
+        .is_ok_and(|address| address.is_loopback())
 }
 
 /// The daemon the Supervisor starts against.
@@ -939,6 +1058,7 @@ mod tests {
     fn an_old_daemon_is_refused_with_an_actionable_message() {
         let version = DaemonVersion {
             api_version: "1.43".to_owned(),
+            min_api_version: Some("1.24".to_owned()),
             version: Some("24.0".to_owned()),
         };
         let error = version.require_supported().unwrap_err();
@@ -948,6 +1068,7 @@ mod tests {
 
         let current = DaemonVersion {
             api_version: "1.45".to_owned(),
+            min_api_version: Some("1.24".to_owned()),
             version: None,
         };
         assert!(current.require_supported().is_ok());
@@ -1237,6 +1358,7 @@ mod tests {
     fn bind_mode_accepts_api_1_43_and_refuses_older() {
         let v143 = DaemonVersion {
             api_version: "1.43".to_owned(),
+            min_api_version: Some("1.24".to_owned()),
             version: Some("24.0".to_owned()),
         };
         assert!(v143.require_at_least((1, 43)).is_ok());
@@ -1244,9 +1366,94 @@ mod tests {
 
         let v142 = DaemonVersion {
             api_version: "1.42".to_owned(),
+            min_api_version: Some("1.24".to_owned()),
             version: Some("23.0".to_owned()),
         };
         assert!(v142.require_at_least((1, 43)).is_err());
+    }
+
+    #[test]
+    fn api_version_negotiation_respects_mode_floor_and_daemon_min_api() {
+        // Docker 24 (1.43 / min 1.24) + HostBind stays on v1.43.
+        let docker_24 = DaemonVersion {
+            api_version: "1.43".to_owned(),
+            min_api_version: Some("1.24".to_owned()),
+            version: Some("24.0.9".to_owned()),
+        };
+        assert_eq!(
+            docker_24.negotiate_api_version((1, 43), (1, 45)).unwrap(),
+            "v1.43"
+        );
+        assert!(docker_24.negotiate_api_version((1, 45), (1, 45)).is_err());
+
+        // Docker 29 (1.52 / min 1.44) + HostBind negotiates v1.45 instead of v1.43.
+        let docker_29 = DaemonVersion {
+            api_version: "1.52".to_owned(),
+            min_api_version: Some("1.44".to_owned()),
+            version: Some("29.1.3".to_owned()),
+        };
+        assert_eq!(
+            docker_29.negotiate_api_version((1, 43), (1, 45)).unwrap(),
+            "v1.45"
+        );
+
+        // Future Docker engine raising MinAPIVersion above 1.45 negotiates upward.
+        let future_docker = DaemonVersion {
+            api_version: "1.56".to_owned(),
+            min_api_version: Some("1.47".to_owned()),
+            version: Some("32.0.0".to_owned()),
+        };
+        assert_eq!(
+            future_docker
+                .negotiate_api_version((1, 43), (1, 45))
+                .unwrap(),
+            "v1.47"
+        );
+        assert_eq!(
+            future_docker
+                .negotiate_api_version((1, 45), (1, 45))
+                .unwrap(),
+            "v1.47"
+        );
+
+        // Inconsistent daemon reporting MinAPIVersion > ApiVersion is refused.
+        let broken = DaemonVersion {
+            api_version: "1.45".to_owned(),
+            min_api_version: Some("1.46".to_owned()),
+            version: None,
+        };
+        assert!(broken.negotiate_api_version((1, 43), (1, 45)).is_err());
+    }
+
+    #[tokio::test]
+    async fn ping_daemon_accepts_plain_text_ok_and_surfaces_version_rejection() {
+        use axum::Router;
+        use axum::http::StatusCode;
+        use axum::routing::get;
+
+        let app = Router::new()
+            .route("/v1.45/_ping", get(|| async { "OK" }))
+            .route(
+                "/v1.43/_ping",
+                get(|| async {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        r#"{"message":"client version 1.43 is too old. Minimum supported API version is 1.44"}"#,
+                    )
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let host = DockerHost::Http(format!("http://{addr}"));
+
+        let ok_client = HttpDocker::connect_with_version(&host, "v1.45").unwrap();
+        assert!(ok_client.ping_daemon().await.is_ok());
+
+        let old_client = HttpDocker::connect_with_version(&host, "v1.43").unwrap();
+        let err = old_client.ping_daemon().await.unwrap_err().to_string();
+        assert!(err.contains("1.44"), "{err}");
+        task.abort();
     }
 
     #[tokio::test]

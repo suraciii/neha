@@ -199,6 +199,15 @@ mod unix_subprocess {
         socket_path: &std::path::Path,
         api_version: &'static str,
     ) -> (Arc<Mutex<MockDockerState>>, tokio::task::JoinHandle<()>) {
+        start_unix_mock_docker_with_range(socket_path, api_version, None, api_version).await
+    }
+
+    async fn start_unix_mock_docker_with_range(
+        socket_path: &std::path::Path,
+        daemon_api_version: &'static str,
+        min_api_version: Option<&'static str>,
+        expected_client_api: &'static str,
+    ) -> (Arc<Mutex<MockDockerState>>, tokio::task::JoinHandle<()>) {
         let state = Arc::new(Mutex::new(MockDockerState::default()));
         let shared = Arc::clone(&state);
         let app = Router::new().fallback(any(move |request: Request| {
@@ -225,18 +234,23 @@ mod unix_subprocess {
                 guard.calls.push((method.clone(), full_path, body.clone()));
 
                 if path == "/version" {
-                    return (
-                        StatusCode::OK,
-                        Json(json!({"ApiVersion": api_version, "Version": "26.1.0"})),
-                    );
+                    let mut version_body =
+                        json!({"ApiVersion": daemon_api_version, "Version": "26.1.0"});
+                    if let Some(min_api) = min_api_version {
+                        version_body["MinAPIVersion"] = json!(min_api);
+                    }
+                    return (StatusCode::OK, Json(version_body));
                 }
-                let prefix = format!("/v{api_version}");
+                let prefix = format!("/v{expected_client_api}");
                 let Some(rel) = path.strip_prefix(&prefix) else {
                     return (
                         StatusCode::BAD_REQUEST,
                         Json(json!({"message": format!("unexpected api prefix in {path}")})),
                     );
                 };
+                if method == "GET" && rel == "/_ping" {
+                    return (StatusCode::OK, Json(json!("OK")));
+                }
 
                 if method == "GET"
                     && let Some(name) = rel
@@ -592,6 +606,84 @@ mod unix_subprocess {
                 .as_array()
                 .unwrap()
                 .contains(&json!("NEHA_WORKER_HOST=team-1.neha.example.com"))
+        );
+    }
+
+    #[tokio::test]
+    async fn standalone_bind_mode_negotiates_v1_45_on_docker_29_and_ignores_http_proxy() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let sock = tmp.path().join("docker.sock");
+        let workspaces = tmp.path().join("workspaces");
+        let spaces = tmp.path().join("spaces");
+        let host_data = tmp.path().join("host-data");
+        std::fs::create_dir(&workspaces).unwrap();
+        std::fs::create_dir(&spaces).unwrap();
+
+        // Docker 29.1.3 reports ApiVersion 1.52 and MinAPIVersion 1.44 (rejecting /v1.43/*).
+        let (docker_state, docker_task) =
+            start_unix_mock_docker_with_range(&sock, "1.52", Some("1.44"), "1.45").await;
+
+        let mut command = supervisor_command(&["--mode", "standalone"]);
+        command
+            .env("NEHA_SUPERVISOR_TOKEN", "docker29-secret")
+            .env("NEHA_SUPERVISOR_BIND", "127.0.0.1")
+            .env("NEHA_SUPERVISOR_PORT", "0")
+            .env("NEHA_HOST_DATA_DIR", &host_data)
+            .env("NEHA_CONTAINER_WORKSPACES_DIR", &workspaces)
+            .env("NEHA_CONTAINER_SPACES_DIR", &spaces)
+            .env("NEHA_SPACE_URL", "http://space:7337")
+            .env("NEHA_PUBLIC_HOST", "neha.example.com")
+            .env("NEHA_WORKER_IMAGE", "neha-worker:dev")
+            .env("NEHA_WORKER_EGRESS", "auto")
+            .env("DOCKER_HOST", format!("unix://{}", sock.display()))
+            // An unreachable HTTP_PROXY must never hijack Unix-socket Docker calls.
+            .env("HTTP_PROXY", "http://127.0.0.1:1")
+            .env("http_proxy", "http://127.0.0.1:1")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let mut child = command.spawn().expect("spawn neha supervisor");
+        let base_url = read_listening_url(&mut child).await;
+
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let health = http
+            .get(format!("{base_url}/healthz"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(health.status(), reqwest::StatusCode::OK);
+
+        let create = http
+            .post(format!("{base_url}/v1/workers"))
+            .bearer_auth("docker29-secret")
+            .header("x-neha-epoch", "0")
+            .json(&json!({
+                "computer": COMPUTER,
+                "workspace": format!("workspaces/{COMPUTER}"),
+                "token": "worker-token",
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(create.status(), reqwest::StatusCode::CREATED);
+
+        send_sigterm_and_assert_clean_exit(&mut child).await;
+        docker_task.abort();
+
+        let state = docker_state.lock().unwrap();
+        assert!(
+            state.calls.iter().any(|(method, path, _)| method == "POST"
+                && path.starts_with("/v1.45/containers/create")),
+            "Docker 29 host-bind mode must negotiate v1.45: {:?}",
+            state.calls
+        );
+        assert!(
+            state
+                .calls
+                .iter()
+                .all(|(_, path, _)| !path.starts_with("/v1.43/")),
+            "Docker 29 must never receive /v1.43 requests: {:?}",
+            state.calls
         );
     }
 }

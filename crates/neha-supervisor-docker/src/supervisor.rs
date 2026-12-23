@@ -527,6 +527,11 @@ impl Supervisor {
         self.settings.mode
     }
 
+    /// Probes the Docker daemon using the negotiated API version.
+    pub async fn ping_docker(&self) -> Result<(), DockerError> {
+        self.docker.ping().await
+    }
+
     /// Returns the current Space registration, when there is one.
     #[must_use]
     pub fn registration(&self) -> Arc<RwLock<Option<LocalSpace>>> {
