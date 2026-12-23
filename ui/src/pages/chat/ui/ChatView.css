@@ -2487,7 +2487,7 @@
     gap: var(--gap-detail);
     min-height: var(--h-composer);
     padding: var(--sp-1);
-    border-radius: var(--r-pill);
+    border-radius: var(--r-composer);
     background: var(--raised);
     box-shadow: var(--elev-composer);
     transition:
@@ -2499,7 +2499,9 @@
      single-line target is 48/52 for a single Chat only; a Group and a Thread
      keep the base scale, and the global --h-composer token stays untouched. */
   .chat--single .composer__pill {
-    min-height: calc(var(--h-composer) + var(--sp-1));
+    --composer-row: calc(var(--h-composer) + var(--sp-1));
+    --r-composer: calc(var(--composer-row) / 2);
+    min-height: var(--composer-row);
   }
 
   .composer__pill:has(> .voice-dock) {

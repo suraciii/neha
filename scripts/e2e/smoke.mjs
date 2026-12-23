@@ -589,6 +589,29 @@ async function withBrowser(options, mock, home, username, password) {
     }
     await bubble.hover();
     await copy.click({ trial: true });
+    // Attach and Send stay at the bottom. The corners must not grow into them.
+    if (desktop) {
+      const measureDraft = async (value) => {
+        await composer.fill(value);
+        await nextPaint();
+        return pill.evaluate((el) => {
+          const { height } = el.getBoundingClientRect();
+          const style = getComputedStyle(el);
+          // Computed radii are not yet clamped to the height of the box.
+          const corners = [style.borderBottomLeftRadius, style.borderBottomRightRadius]
+            .map((radius) => Math.min(parseFloat(radius), height / 2));
+          return { height, corners };
+        });
+      };
+      const oneLine = await measureDraft("Hi");
+      const threeLines = await measureDraft("Hi\n\n");
+      await composer.fill("");
+      if (threeLines.height <= oneLine.height ||
+          !threeLines.corners.every((r, i) => Math.abs(r - oneLine.corners[i]) <= 1)) {
+        fail(`desktop composer corners changed with draft height: ${JSON.stringify({ oneLine, threeLines })}`);
+      }
+      log("the three-line desktop draft kept both composer corners fixed");
+    }
     // On narrow screens one menu keeps the bubble wide and the text selectable.
     await composer.hover();
     await page.setViewportSize(phone);
