@@ -117,7 +117,22 @@ describe("App Run details", () => {
     const entries = view.baseElement.querySelectorAll<HTMLButtonElement>(".chat__run-action");
     expect(entries).toHaveLength(1);
     expect(entries[0]?.getAttribute("aria-label")).toBe("View process · 1 action");
-    expect(entries[0]?.getAttribute("title")).toBe("View process · 1 action");
+    expect(entries[0]?.getAttribute("title")).toBeNull();
+    vi.useFakeTimers();
+    try {
+      const entry = entries[0];
+      if (!entry) throw new Error("no View process entry");
+      fireEvent.mouseEnter(entry);
+      vi.advanceTimersByTime(400);
+      flush();
+      expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
+        "View process · 1 action",
+      );
+      fireEvent.mouseLeave(entry);
+      flush();
+    } finally {
+      vi.useRealTimers();
+    }
     expect(entries[0]?.closest("[data-message]")?.getAttribute("data-message")).toBe("m3");
     const trigger = entries[0];
     if (!trigger) throw new Error("no View process entry");

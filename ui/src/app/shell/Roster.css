@@ -674,6 +674,10 @@
     height: 18px;
   }
 
+  .roster__apps-label {
+    display: none;
+  }
+
   .roster__apps[aria-expanded="true"] {
     background: var(--ink-hover-soft);
     color: var(--ink);
@@ -978,8 +982,20 @@
       height: 22px;
     }
     .roster__apps {
-      width: var(--h-ctl-lg);
+      display: flex;
+      align-items: center;
+      gap: var(--sp-1);
+      width: auto;
+      min-width: var(--h-ctl-lg);
       height: var(--h-ctl-lg);
+      padding-inline: var(--sp-2);
+    }
+    .roster__apps-label {
+      display: inline;
+      font-size: var(--text-sm);
+      font-weight: 500;
+      line-height: var(--lh-tight);
+      white-space: nowrap;
     }
     .roster__account {
       width: fit-content;

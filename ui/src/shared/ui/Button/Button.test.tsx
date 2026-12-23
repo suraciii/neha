@@ -2,9 +2,15 @@ import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { resetTooltipModality } from "@/shared/ui/Tooltip";
 import Button from "./Button";
 
-afterEach(cleanup);
+afterEach(() => {
+  vi.useRealTimers();
+  resetTooltipModality();
+  cleanup();
+  document.body.replaceChildren();
+});
 
 describe("Button", () => {
   it("switches between a button and a link as href and appearance change", () => {
@@ -27,6 +33,7 @@ describe("Button", () => {
     expect(root().tagName).toBe("BUTTON");
     expect(root().getAttribute("type")).toBe("button");
     expect(root().getAttribute("aria-label")).toBe("Open settings");
+    expect(root().getAttribute("title")).toBeNull();
     expect(root().className).toContain("btn--quiet");
     fireEvent.click(root());
     expect(onClick).toHaveBeenCalledTimes(1);
@@ -36,7 +43,7 @@ describe("Button", () => {
     expect(root().tagName).toBe("A");
     expect(root().getAttribute("href")).toBe("/settings");
     expect(root().getAttribute("aria-label")).toBe("Open settings");
-    expect(root().getAttribute("title")).toBe("Settings");
+    expect(root().getAttribute("title")).toBeNull();
 
     setVariant("primary");
     flush();
@@ -138,5 +145,31 @@ describe("Button", () => {
     anchor.dispatchEvent(event);
     expect(event.defaultPrevented).toBe(true);
     expect(onClick).not.toHaveBeenCalled();
+  });
+
+  it("opens a design-system tooltip on hover and keyboard focus when title is set", () => {
+    vi.useFakeTimers();
+    const view = render(() => <Button title="Open workspace settings">Settings</Button>);
+    const button = view.container.firstElementChild as HTMLButtonElement;
+    expect(button.getAttribute("title")).toBeNull();
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
+
+    fireEvent.mouseEnter(button);
+    vi.advanceTimersByTime(350);
+    flush();
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe("Open workspace settings");
+
+    fireEvent.mouseLeave(button);
+    flush();
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
+
+    fireEvent.keyDown(document, { key: "Tab" });
+    button.focus();
+    flush();
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe("Open workspace settings");
+
+    button.blur();
+    flush();
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
   });
 });

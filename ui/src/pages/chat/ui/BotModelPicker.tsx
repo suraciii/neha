@@ -37,6 +37,7 @@ import Radio from "@/shared/ui/Radio";
 import SearchInput from "@/shared/ui/SearchInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import Switch from "@/shared/ui/Switch";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import { nearestLevel } from "../model/botPanel";
 import "./BotModelPicker.css";
 
@@ -713,18 +714,36 @@ export default function BotModelPicker(props: BotModelPickerProps) {
         : t("bot.model.pill", { value: pillValue() })
       : t("bot.model.picker");
 
+  const [triggerAnchor, setTriggerAnchor] = createSignal<HTMLButtonElement>();
+  const triggerTooltip = () =>
+    props.variant === "pill" && !chooseState() ? pillValue() : undefined;
+  const triggerTip = useTooltip({
+    content: triggerTooltip,
+    anchor: triggerAnchor,
+    disabled: () => props.busy || props.models.length === 0 || picking(),
+    describe: () => false,
+    keyboardFocusOnly: true,
+  });
+
   return (
     <div class={props.variant === "pill" ? "bot-model bot-model--pill" : "bot-model"}>
       <button
-        ref={trigger}
+        ref={(element) => {
+          trigger = element;
+          setTriggerAnchor(element);
+        }}
         class={`bot-model__trigger${props.variant === "pill" ? " bot-model__trigger--capsule" : ""}${compact() ? " bot-model__trigger--compact" : ""}${chooseState() ? " bot-model__trigger--choose" : ""}`}
         type="button"
         aria-haspopup="dialog"
         aria-expanded={picking() ? "true" : "false"}
         aria-controls={picking() ? pickerId : undefined}
-        title={props.variant === "pill" && !chooseState() ? pillValue() : undefined}
         aria-label={triggerName()}
         disabled={props.busy || props.models.length === 0}
+        onMouseEnter={triggerTip.onMouseEnter}
+        onMouseLeave={triggerTip.onMouseLeave}
+        onPointerDown={triggerTip.onPointerDown}
+        onFocus={triggerTip.onFocusIn}
+        onBlur={triggerTip.onFocusOut}
         onClick={toggle}
       >
         <Show when={props.variant === "pill" && !chooseState()}>
@@ -740,6 +759,13 @@ export default function BotModelPicker(props: BotModelPickerProps) {
         <span>{triggerText()}</span>
         <Icon name={picking() ? "chevron-up" : "chevron-down"} size="sm" />
       </button>
+      <TooltipPopover
+        anchor={triggerAnchor()}
+        open={triggerTip.open()}
+        tooltipId={triggerTip.tooltipId}
+        content={triggerTooltip()}
+        onClose={triggerTip.hide}
+      />
       <Popover
         anchor={anchor()}
         open={picking()}

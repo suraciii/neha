@@ -2,6 +2,7 @@ import { Portal } from "@solidjs/web";
 import { createEffect, createSignal, onCleanup, Show, untrack } from "solid-js";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import type { ChatQuote } from "../../model/chatQuote";
 import {
   placeQuoteSelection,
@@ -77,6 +78,64 @@ function pointAtTap(event: MouseEvent, source: HTMLElement): TapPoint | null {
   const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
   const node = walker.nextNode();
   return node ? { node, offset: 0 } : null;
+}
+
+function QuoteTakeButton(props: {
+  buttonRef: (element: HTMLButtonElement) => void;
+  label: string;
+  disabled?: boolean;
+  left: number;
+  top: number;
+  onPointerDown: (event: PointerEvent) => void;
+  onClick: () => void;
+}) {
+  const [anchor, setAnchor] = createSignal<HTMLButtonElement>();
+  const tip = useTooltip({
+    content: () => props.label,
+    anchor,
+    disabled: () => Boolean(props.disabled),
+    describe: () => false,
+    keyboardFocusOnly: true,
+  });
+
+  return (
+    <>
+      <button
+        ref={(element) => {
+          setAnchor(element);
+          props.buttonRef(element);
+        }}
+        class="chat-quote-take"
+        type="button"
+        data-quote-take=""
+        aria-label={props.label}
+        disabled={props.disabled}
+        style={{
+          left: `${props.left}px`,
+          top: `${props.top}px`,
+        }}
+        onMouseEnter={tip.onMouseEnter}
+        onMouseLeave={tip.onMouseLeave}
+        onPointerDown={(event) => {
+          tip.onPointerDown();
+          props.onPointerDown(event);
+        }}
+        onFocus={tip.onFocusIn}
+        onBlur={tip.onFocusOut}
+        onClick={props.onClick}
+      >
+        <Icon name="quote" />
+        <span>{t("chat.quote.take")}</span>
+      </button>
+      <TooltipPopover
+        anchor={anchor()}
+        open={tip.open()}
+        tooltipId={tip.tooltipId}
+        content={props.label}
+        onClose={tip.hide}
+      />
+    </>
+  );
 }
 
 export default function QuoteSelection(props: QuoteSelectionProps) {
@@ -275,26 +334,19 @@ export default function QuoteSelection(props: QuoteSelectionProps) {
     <Show when={candidate()}>
       {(current) => (
         <Portal>
-          <button
-            ref={(element) => (button = element)}
-            class="chat-quote-take"
-            type="button"
-            data-quote-take=""
-            aria-label={t("chat.quote.selection")}
-            title={t("chat.quote.selection")}
-            disabled={props.disabled}
-            style={{
-              left: `${current().placement.left}px`,
-              top: `${current().placement.top}px`,
+          <QuoteTakeButton
+            buttonRef={(element) => {
+              button = element;
             }}
+            label={t("chat.quote.selection")}
+            disabled={props.disabled}
+            left={current().placement.left}
+            top={current().placement.top}
             onPointerDown={(event) => {
               if (event.button === 0) event.preventDefault();
             }}
             onClick={takeQuote}
-          >
-            <Icon name="quote" />
-            <span>{t("chat.quote.take")}</span>
-          </button>
+          />
         </Portal>
       )}
     </Show>

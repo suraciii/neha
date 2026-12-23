@@ -1,4 +1,4 @@
-import { createSignal, For, Show, untrack } from "solid-js";
+import { createEffect, createSignal, For, Show, untrack } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
 import type {
   Account,
@@ -216,8 +216,69 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
   const [inviting, setInviting] = createSignal(false);
   const [inviteError, setInviteError] = createSignal<string | null>(null);
   let sheetRoot: HTMLDivElement | undefined;
+  let closeCancelButton: HTMLButtonElement | undefined;
+  let partialTriggerButton: HTMLButtonElement | undefined;
+  let partialCancelButton: HTMLButtonElement | undefined;
   let pendingInviteUrl: string | null = null;
   const inviteCopy = createCopyFeedback();
+  const afterRender = (focus: () => void) => {
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(focus);
+    else setTimeout(focus, 0);
+  };
+
+  let closeReturnFocus: HTMLElement | null = null;
+
+  createEffect(
+    () => closeArmed(),
+    (armed, previous) => {
+      let active = true;
+      if (armed) {
+        const current = document.activeElement;
+        closeReturnFocus =
+          current instanceof HTMLElement && sheetRoot?.contains(current) ? current : null;
+        afterRender(() => {
+          if (active && closeCancelButton?.isConnected) closeCancelButton.focus();
+        });
+      } else if (previous === true) {
+        const target = closeReturnFocus;
+        closeReturnFocus = null;
+        afterRender(() => {
+          if (!active) return;
+          if (target?.isConnected && !(target as HTMLButtonElement).disabled) {
+            target.focus();
+            return;
+          }
+          const fallback =
+            sheetRoot?.querySelector<HTMLElement>(".dialog__close") ?? sheetRoot ?? null;
+          if (fallback?.isConnected) fallback.focus();
+        });
+      }
+      return () => {
+        active = false;
+      };
+    },
+  );
+
+  createEffect(
+    () => partialArmed(),
+    (armed, previous) => {
+      let active = true;
+      if (armed) {
+        afterRender(() => {
+          if (active && partialCancelButton?.isConnected) partialCancelButton.focus();
+        });
+      } else if (previous === true) {
+        afterRender(() => {
+          if (active && partialTriggerButton?.isConnected && !partialTriggerButton.disabled) {
+            partialTriggerButton.focus();
+          }
+        });
+      }
+      return () => {
+        active = false;
+      };
+    },
+  );
   // Outside-Space invitations are created by a Space Owner or Admin, and only
   // for a Board that caller also manages. A Member's container Grant alone is
   // not enough authority for the Host's invitation write.
@@ -983,6 +1044,10 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
           setCloseArmed(false);
           return false;
         }
+        if (partialArmed()) {
+          setPartialArmed(false);
+          return false;
+        }
         if (dirty() || partialGrants().length > 0) {
           setCloseArmed(true);
           return false;
@@ -1005,7 +1070,14 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
           class="board-settings__leave"
           action={
             <div class="board-settings__leave-actions">
-              <Button variant="quiet" size="sm" onClick={() => setCloseArmed(false)}>
+              <Button
+                ref={(element) => {
+                  closeCancelButton = element;
+                }}
+                variant="quiet"
+                size="sm"
+                onClick={() => setCloseArmed(false)}
+              >
                 {t("boards.settings.keepEditing")}
               </Button>
               <Button variant="danger" size="sm" onClick={props.onClose}>
@@ -1192,6 +1264,9 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
               when={partialArmed()}
               fallback={
                 <Button
+                  ref={(element) => {
+                    partialTriggerButton = element;
+                  }}
                   variant="quiet"
                   type="button"
                   disabled={busy()}
@@ -1206,7 +1281,14 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
                 <strong aria-hidden="true">{t("boards.settings.revokeGrantedConfirm")}</strong>
                 <small class="field__hint">{t("boards.settings.revokeGrantedHint")}</small>
                 <div class="actions">
-                  <Button variant="quiet" size="sm" onClick={() => setPartialArmed(false)}>
+                  <Button
+                    ref={(element) => {
+                      partialCancelButton = element;
+                    }}
+                    variant="quiet"
+                    size="sm"
+                    onClick={() => setPartialArmed(false)}
+                  >
                     {t("common.cancel")}
                   </Button>
                   <Button variant="danger" size="sm" onClick={() => void revokeNewGrants()}>

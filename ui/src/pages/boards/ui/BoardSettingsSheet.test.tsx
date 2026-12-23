@@ -1777,6 +1777,11 @@ describe("BoardSettingsSheet", () => {
     await waitFor(() =>
       expect(document.querySelector(".board-settings__partial-confirm")).toBeTruthy(),
     );
+    const partialCancel = document.querySelector<HTMLButtonElement>(
+      ".board-settings__partial-confirm .btn--quiet",
+    );
+    if (!partialCancel) throw new Error("no revoke cancel button");
+    await waitFor(() => expect(document.activeElement).toBe(partialCancel));
     const confirm = document.querySelector<HTMLButtonElement>(
       ".board-settings__partial-confirm .btn--danger",
     );
@@ -1918,15 +1923,23 @@ describe("BoardSettingsSheet", () => {
     ]);
   });
 
-  it("asks before discarding an unsaved Board draft", () => {
+  it("asks before discarding an unsaved Board draft", async () => {
     renderSheet(boardOf());
     const field = document.querySelector<HTMLInputElement>('[name="settings_name"]');
     if (!field) throw new Error("no Board name");
     flush(() => fireEvent.input(field, { target: { value: "Changed" } }));
     const close = document.querySelector<HTMLButtonElement>(".dialog__foot .btn");
     if (!close) throw new Error("no Close button");
+    close.focus();
     flush(() => fireEvent.click(close));
     expect(document.body.textContent).toContain(t("boards.settings.closeDirtyTitle"));
+    const keepEditing = document.querySelector<HTMLButtonElement>(
+      ".board-settings__leave-actions .btn--quiet",
+    );
+    if (!keepEditing) throw new Error("no Keep editing button");
+    await waitFor(() => expect(document.activeElement).toBe(keepEditing));
+    flush(() => fireEvent.click(keepEditing));
+    await waitFor(() => expect(document.activeElement).toBe(close));
   });
 
   it("keeps a higher personal Grant without a source note and still reads through Everyone", async () => {

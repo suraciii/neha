@@ -57,7 +57,9 @@ describe("InlineConfirm", () => {
       expect(document.activeElement).toBe(view.getByRole("button", { name: "Cancel" })),
     );
     expect(view.onConfirm).not.toHaveBeenCalled();
-    expect(view.getByRole("button", { name: "Confirm remove" })).toBeTruthy();
+    const confirm = view.getByRole("button", { name: "Confirm remove" });
+    expect(confirm).toBeTruthy();
+    expect(confirm.querySelector(".icon")).toBeNull();
   });
 
   it("cancels without writing and returns focus to the trigger", async () => {

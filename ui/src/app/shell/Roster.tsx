@@ -53,6 +53,7 @@ import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import { type MenuCloseReason, MenuItem, MenuPanel, MenuSeparator } from "@/shared/ui/Menu";
 import Popover, { type PopoverPoint } from "@/shared/ui/Popover";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import type { ConsoleLinks } from "./consoleLinks";
 import { GroupRow, NewGroupSheet } from "./Groups";
 import HostedSpaceChip from "./HostedSpaceChip";
@@ -523,9 +524,37 @@ export default function Roster(props: RosterProps) {
   const [spaceLabel, setSpaceLabel] = createSignal<string | null>(null);
   const [otherWaiting, setOtherWaiting] = createSignal(0);
   const [spacesOpen, setSpacesOpen] = createSignal(false);
-  let spaceChip: HTMLButtonElement | undefined;
+  const [spaceChip, setSpaceChip] = createSignal<HTMLButtonElement>();
+  const [expandButton, setExpandButton] = createSignal<HTMLButtonElement>();
+  const [searchButton, setSearchButton] = createSignal<HTMLButtonElement>();
   // The label the shell names, or the host until its answer lands.
   const spaceName = () => spaceLabel() ?? location.hostname;
+  const spaceChipLabel = () =>
+    t("spaces.chip.aria", {
+      label: spaceName(),
+      count: otherWaiting(),
+    });
+  const expandTip = useTooltip({
+    content: () => t("roster.expand"),
+    anchor: expandButton,
+    disabled: () => !props.collapsed,
+    describe: () => false,
+    keyboardFocusOnly: true,
+  });
+  const spaceChipTip = useTooltip({
+    content: spaceChipLabel,
+    anchor: spaceChip,
+    disabled: () => !spaces || spacesOpen(),
+    describe: () => false,
+    keyboardFocusOnly: true,
+  });
+  const searchTip = useTooltip({
+    content: () => t("search.open"),
+    anchor: searchButton,
+    disabled: () => Boolean(props.searchOpen),
+    describe: () => false,
+    keyboardFocusOnly: true,
+  });
 
   onSettled(() => {
     if (!spaces) return;
@@ -558,7 +587,7 @@ export default function Roster(props: RosterProps) {
   // the picker there.
   function openSpaces() {
     if (!spaces) return;
-    const rect = spaceChip?.getBoundingClientRect();
+    const rect = spaceChip()?.getBoundingClientRect();
     if (!rect) return;
     spaces.openSpaces({ x: rect.x, y: rect.y, width: rect.width, height: rect.height }, locale());
     setSpacesOpen(true);
@@ -1093,30 +1122,40 @@ export default function Roster(props: RosterProps) {
       <header class="roster__head">
         <Show when={props.collapsed}>
           <button
+            ref={setExpandButton}
             class="roster__expand"
             type="button"
             aria-label={t("roster.expand")}
-            title={t("roster.expand")}
+            onMouseEnter={expandTip.onMouseEnter}
+            onMouseLeave={expandTip.onMouseLeave}
+            onPointerDown={expandTip.onPointerDown}
+            onFocus={expandTip.onFocusIn}
+            onBlur={expandTip.onFocusOut}
             onClick={() => props.onExpand?.()}
           >
             <Icon name="columns" />
           </button>
+          <TooltipPopover
+            anchor={expandButton()}
+            open={expandTip.open()}
+            tooltipId={expandTip.tooltipId}
+            content={t("roster.expand")}
+            onClose={expandTip.hide}
+          />
         </Show>
         <Show when={spaces}>
           <button
             class="spacechip spacechip--compact"
             type="button"
-            ref={spaceChip}
+            ref={setSpaceChip}
             aria-haspopup="menu"
             aria-expanded={spacesOpen() ? "true" : "false"}
-            aria-label={t("spaces.chip.aria", {
-              label: spaceName(),
-              count: otherWaiting(),
-            })}
-            title={t("spaces.chip.aria", {
-              label: spaceName(),
-              count: otherWaiting(),
-            })}
+            aria-label={spaceChipLabel()}
+            onMouseEnter={spaceChipTip.onMouseEnter}
+            onMouseLeave={spaceChipTip.onMouseLeave}
+            onPointerDown={spaceChipTip.onPointerDown}
+            onFocus={spaceChipTip.onFocusIn}
+            onBlur={spaceChipTip.onFocusOut}
             onClick={openSpaces}
           >
             <span class="spacemark spacemark--current" aria-hidden="true">
@@ -1128,6 +1167,13 @@ export default function Roster(props: RosterProps) {
               <span class="spacechip__count">{otherWaiting()}</span>
             </Show>
           </button>
+          <TooltipPopover
+            anchor={spaceChip()}
+            open={spaceChipTip.open()}
+            tooltipId={spaceChipTip.tooltipId}
+            content={spaceChipLabel()}
+            onClose={spaceChipTip.hide}
+          />
         </Show>
         <Show when={!spaces && props.hostedSpace}>
           {(hosted) => (
@@ -1140,12 +1186,17 @@ export default function Roster(props: RosterProps) {
           )}
         </Show>
         <button
+          ref={setSearchButton}
           class="roster__search"
           type="button"
-          title={t("search.open")}
           aria-haspopup="dialog"
           aria-expanded={props.searchOpen ? "true" : "false"}
           aria-keyshortcuts="Meta+K Control+K"
+          onMouseEnter={searchTip.onMouseEnter}
+          onMouseLeave={searchTip.onMouseLeave}
+          onPointerDown={searchTip.onPointerDown}
+          onFocus={searchTip.onFocusIn}
+          onBlur={searchTip.onFocusOut}
           onClick={() => {
             if (props.collapsed) props.onExpand?.();
             props.onSearch();
@@ -1154,6 +1205,13 @@ export default function Roster(props: RosterProps) {
           <Icon name="search" />
           <span class="sr-only">{t("search.open")}</span>
         </button>
+        <TooltipPopover
+          anchor={searchButton()}
+          open={searchTip.open()}
+          tooltipId={searchTip.tooltipId}
+          content={t("search.open")}
+          onClose={searchTip.hide}
+        />
         <RosterNewMenu
           canCreateBot={props.canCreateBot}
           modelsLoaded={props.models !== undefined}
@@ -1301,7 +1359,21 @@ export default function Roster(props: RosterProps) {
                   onCleanup(press.cancel);
                   const isPrimary = () => bot.primary === true && bot.owner === props.account.id;
                   let primaryRow: HTMLButtonElement | undefined;
+                  const [rowEl, setRowEl] = createSignal<HTMLButtonElement>();
                   const peeked = () => isPrimary() && peek() === primaryRow;
+                  const collapsedLabel = () =>
+                    props.collapsed
+                      ? `${bot.name}${ownerOf(bot) ? ` · ${ownerOf(bot)}` : ""}${
+                          state().text ? ` · ${state().text}` : ""
+                        }`
+                      : undefined;
+                  const rowTip = useTooltip({
+                    content: collapsedLabel,
+                    anchor: rowEl,
+                    disabled: () => !props.collapsed || peeked(),
+                    describe: () => false,
+                    keyboardFocusOnly: true,
+                  });
                   const peekFocusable = () => [
                     ...(peekPanel?.querySelectorAll<HTMLElement>(
                       "button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled])",
@@ -1350,20 +1422,23 @@ export default function Roster(props: RosterProps) {
                       <button
                         class={`roster__row${isPrimary() ? " roster__row--primary" : ""}${active() ? " is-active" : ""}`}
                         type="button"
-                        ref={primaryRow}
-                        title={
-                          props.collapsed
-                            ? `${bot.name}${ownerOf(bot) ? ` · ${ownerOf(bot)}` : ""}${
-                                state().text ? ` · ${state().text}` : ""
-                              }`
-                            : undefined
-                        }
+                        ref={(element) => {
+                          primaryRow = element;
+                          setRowEl(element);
+                        }}
                         aria-current={active() ? "page" : undefined}
                         aria-keyshortcuts="ContextMenu Shift+F10"
                         data-bot-row={bot.id}
+                        onMouseEnter={rowTip.onMouseEnter}
+                        onMouseLeave={rowTip.onMouseLeave}
+                        onFocus={rowTip.onFocusIn}
+                        onBlur={rowTip.onFocusOut}
                         onClick={press.handlers.onClick}
                         onMouseDown={press.handlers.onMouseDown}
-                        onPointerDown={press.handlers.onPointerDown}
+                        onPointerDown={(event) => {
+                          rowTip.onPointerDown();
+                          press.handlers.onPointerDown(event);
+                        }}
                         onPointerMove={press.handlers.onPointerMove}
                         onPointerUp={press.handlers.onPointerUp}
                         onPointerCancel={press.handlers.onPointerCancel}
@@ -1615,6 +1690,13 @@ export default function Roster(props: RosterProps) {
                           />
                         </Show>
                       </MenuPanel>
+                      <TooltipPopover
+                        anchor={rowEl()}
+                        open={rowTip.open()}
+                        tooltipId={rowTip.tooltipId}
+                        content={collapsedLabel()}
+                        onClose={rowTip.hide}
+                      />
                     </div>
                   );
                 }}

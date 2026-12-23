@@ -23,6 +23,7 @@ import IconButton from "@/shared/ui/IconButton";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import Popover from "@/shared/ui/Popover";
 import StatePill from "@/shared/ui/StatePill";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import { BackgroundProcessPill } from "@/widgets/background-processes";
 import { computerCanControl } from "../../model/computer";
 import type { GroupView } from "../../model/groupView";
@@ -38,6 +39,54 @@ import { preloadScreenPanel, screenAvailable } from "../preloadScreenPanel";
 import { backgroundItem, backgroundStatus } from "./background";
 import type { ChatViewProps } from "./props";
 import type { ChatStatusView } from "./status";
+
+function HeaderScreenButton(props: {
+  open: boolean;
+  ariaLabel: string;
+  label: string;
+  onWarm: () => void;
+  onClick?: () => void;
+}) {
+  const [anchor, setAnchor] = createSignal<HTMLButtonElement>();
+  const tip = useTooltip({
+    content: () => props.ariaLabel,
+    anchor,
+    describe: () => false,
+    keyboardFocusOnly: true,
+  });
+
+  return (
+    <>
+      <button
+        ref={setAnchor}
+        class={props.open ? "chat__screen chat__screen--open" : "chat__screen"}
+        type="button"
+        onClick={props.onClick}
+        onPointerEnter={props.onWarm}
+        onMouseEnter={tip.onMouseEnter}
+        onMouseLeave={tip.onMouseLeave}
+        onPointerDown={tip.onPointerDown}
+        onFocus={() => {
+          props.onWarm();
+          tip.onFocusIn();
+        }}
+        onBlur={tip.onFocusOut}
+        aria-pressed={props.open ? "true" : "false"}
+        aria-label={props.ariaLabel}
+      >
+        <Icon name="monitor" size="sm" />
+        <span class="sr-only">{props.label}</span>
+      </button>
+      <TooltipPopover
+        anchor={anchor()}
+        open={tip.open()}
+        tooltipId={tip.tooltipId}
+        content={props.ariaLabel}
+        onClose={tip.hide}
+      />
+    </>
+  );
+}
 
 type ChatHeaderProps = Pick<
   ChatViewProps,
@@ -954,19 +1003,13 @@ export default function ChatHeader(props: ChatHeaderProps) {
           />
         </Show>
         <Show when={available() && props.bot && screenReady() && !phone()}>
-          <button
-            class={props.screenOpen ? "chat__screen chat__screen--open" : "chat__screen"}
-            type="button"
+          <HeaderScreenButton
+            open={props.screenOpen === true}
+            ariaLabel={screenAria()}
+            label={screenLabel()}
+            onWarm={warmScreen}
             onClick={props.onScreenToggle}
-            onPointerEnter={warmScreen}
-            onFocus={warmScreen}
-            aria-pressed={props.screenOpen ? "true" : "false"}
-            aria-label={screenAria()}
-            title={screenAria()}
-          >
-            <Icon name="monitor" size="sm" />
-            <span class="sr-only">{screenLabel()}</span>
-          </button>
+          />
         </Show>
         <Show when={phone() && singleHasSecondary()}>{overflowMenu("chat__more-wrap")}</Show>
         {/* A single Chat keeps its Stop on the jobline above the composer,

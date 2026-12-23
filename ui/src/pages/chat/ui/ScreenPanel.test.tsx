@@ -336,9 +336,22 @@ describe("the screen panel's controls", () => {
     );
     // The permanent hint is gone; the control pill's tooltip still says the
     // Bot is paused, and the takeover notice fades on its own.
-    expect(view.container.querySelector(".screen__control")?.getAttribute("title")).toContain(
-      "the Bot is paused",
-    );
+    const controlPill = view.container.querySelector<HTMLElement>(".screen__control");
+    expect(controlPill?.getAttribute("title")).toBeNull();
+    vi.useFakeTimers();
+    try {
+      if (!controlPill) throw new Error("no control pill");
+      fireEvent.mouseEnter(controlPill);
+      vi.advanceTimersByTime(400);
+      flush();
+      expect(document.querySelector('[role="tooltip"]')?.textContent).toContain(
+        "the Bot is paused",
+      );
+      fireEvent.mouseLeave(controlPill);
+      flush();
+    } finally {
+      vi.useRealTimers();
+    }
     expect(view.container.querySelector(".screen__takeover")?.textContent).toBe(
       "You have the screen · Ctrl+Alt+Esc to release focus",
     );

@@ -1,10 +1,16 @@
-import { cleanup, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { resetTooltipModality } from "@/shared/ui/Tooltip";
 import Switch from "./Switch";
 
-afterEach(cleanup);
+afterEach(() => {
+  vi.useRealTimers();
+  resetTooltipModality();
+  cleanup();
+  document.body.replaceChildren();
+});
 
 describe("Switch", () => {
   it("switches its wrapper between label and span as embedded and checked change", () => {
@@ -51,7 +57,8 @@ describe("Switch", () => {
     expect(root().tagName).toBe("LABEL");
   });
 
-  it("passes a description and title to the switch input", () => {
+  it("passes a description to the switch input and shows title via design-system tooltip", () => {
+    vi.useFakeTimers();
     const view = render(() => (
       <Switch
         checked={false}
@@ -61,9 +68,25 @@ describe("Switch", () => {
         title="Enable plugin now"
       />
     ));
+    const root = view.container.firstElementChild as HTMLElement;
     const input = view.container.querySelector<HTMLInputElement>('input[role="switch"]');
     if (!input) throw new Error("no switch input");
     expect(input.getAttribute("aria-describedby")).toBe("plugin-hint");
-    expect(input.getAttribute("title")).toBe("Enable plugin now");
+    expect(input.getAttribute("title")).toBeNull();
+    expect(root.getAttribute("title")).toBeNull();
+
+    fireEvent.mouseEnter(root);
+    vi.advanceTimersByTime(350);
+    flush();
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe("Enable plugin now");
+
+    fireEvent.mouseLeave(root);
+    flush();
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
+
+    fireEvent.keyDown(document, { key: "Tab" });
+    input.focus();
+    flush();
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe("Enable plugin now");
   });
 });

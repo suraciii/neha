@@ -50,6 +50,7 @@ import IconButton from "@/shared/ui/IconButton";
 import { MenuItem, MenuPanel, MenuSeparator } from "@/shared/ui/Menu";
 import SearchInput from "@/shared/ui/SearchInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import PageViewer from "@/widgets/page-viewer";
 import "./BotLibrary.css";
 import {
@@ -98,6 +99,56 @@ type LibraryStatus = "loading" | "ready" | "failed";
 
 type FileItem = Extract<LibraryItem, { kind: "file" }>;
 type PageItem = Extract<LibraryItem, { kind: "page" }>;
+
+function LibraryActionButton(props: {
+  class: string;
+  label: string;
+  disabled?: boolean;
+  "data-library-preview"?: string;
+  "data-native-image-menu"?: string;
+  "data-library-locate"?: string;
+  onClick: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => void;
+  children: import("@solidjs/web").JSX.Element;
+}) {
+  const [anchor, setAnchor] = createSignal<HTMLButtonElement>();
+  const tip = useTooltip({
+    content: () => props.label,
+    anchor,
+    disabled: () => Boolean(props.disabled),
+    describe: () => false,
+    keyboardFocusOnly: true,
+  });
+
+  return (
+    <>
+      <button
+        ref={setAnchor}
+        class={props.class}
+        type="button"
+        data-library-preview={props["data-library-preview"]}
+        data-native-image-menu={props["data-native-image-menu"]}
+        data-library-locate={props["data-library-locate"]}
+        aria-label={props.label}
+        disabled={props.disabled}
+        onMouseEnter={tip.onMouseEnter}
+        onMouseLeave={tip.onMouseLeave}
+        onPointerDown={tip.onPointerDown}
+        onFocus={tip.onFocusIn}
+        onBlur={tip.onFocusOut}
+        onClick={props.onClick}
+      >
+        {props.children}
+      </button>
+      <TooltipPopover
+        anchor={anchor()}
+        open={tip.open()}
+        tooltipId={tip.tooltipId}
+        content={props.label}
+        onClose={tip.hide}
+      />
+    </>
+  );
+}
 
 export default function BotLibrary(props: BotLibraryProps) {
   const [openPage, setOpenPage] = createSignal<string | null>(null);
@@ -644,16 +695,14 @@ export default function BotLibrary(props: BotLibraryProps) {
               </span>
             </span>
           </button>
-          <button
+          <LibraryActionButton
             class="bot-library__save"
-            type="button"
-            aria-label={t("file.saveAsNamed", { name: file.name })}
-            title={t("file.saveAsNamed", { name: file.name })}
+            label={t("file.saveAsNamed", { name: file.name })}
             disabled={busyFile() !== null}
             onClick={() => void saveFileAs(file)}
           >
             <Icon name="download" size="sm" />
-          </button>
+          </LibraryActionButton>
         </div>
       );
     }
@@ -698,13 +747,11 @@ export default function BotLibrary(props: BotLibraryProps) {
       <li class="bot-library__row">
         {item.kind === "page" ? pageRow(item.page) : fileRow(item.file)}
         {item.kind === "file" && kind !== null ? (
-          <button
+          <LibraryActionButton
             class={`bot-library__preview bot-library__preview--${kind}`}
-            type="button"
             data-library-preview={`file:${item.id}`}
             data-native-image-menu={kind === "image" ? "" : undefined}
-            aria-label={previewLabel()}
-            title={previewLabel()}
+            label={previewLabel()}
             onClick={(event) => openPreview(item.file, event.currentTarget)}
           >
             <Show
@@ -720,7 +767,7 @@ export default function BotLibrary(props: BotLibraryProps) {
                 onError={() => setBrokenThumbs((current) => ({ ...current, [item.id]: true }))}
               />
             </Show>
-          </button>
+          </LibraryActionButton>
         ) : null}
         <Show
           when={
@@ -728,16 +775,14 @@ export default function BotLibrary(props: BotLibraryProps) {
           }
         >
           {(origin) => (
-            <button
+            <LibraryActionButton
               class="bot-library__locate"
-              type="button"
               data-library-locate={`${item.kind}:${item.id}`}
-              aria-label={t("bot.library.locate", { name: itemName(item) })}
-              title={t("bot.library.locate", { name: itemName(item) })}
+              label={t("bot.library.locate", { name: itemName(item) })}
               onClick={() => props.onLocate?.(origin())}
             >
               <Icon name="message" size="sm" />
-            </button>
+            </LibraryActionButton>
           )}
         </Show>
         <IconButton

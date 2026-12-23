@@ -140,7 +140,7 @@ describe("the Bot Library's File rows", () => {
     expect(view.container.querySelector("a[download]")).toBeNull();
     expect(open.getAttribute("aria-label")).toBe("Open report.html");
     expect(save.getAttribute("aria-label")).toBe("Save report.html as…");
-    expect(save.getAttribute("title")).toBe("Save report.html as…");
+    expect(save.getAttribute("title")).toBeNull();
 
     fireEvent.click(open);
     await waitFor(() => expect(shell.openSpaceFile).toHaveBeenCalledWith("lf1", "report.html"));
