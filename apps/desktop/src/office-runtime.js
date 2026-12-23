@@ -52,7 +52,7 @@ const COMMAND_TIMEOUT_MS = 300_000;
 const SMOKE_TIMEOUT_MS = 60_000;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const MAX_REDIRECTS = 20;
-const SMOKE_IMPORT = "import docx, pptx, openpyxl, pypdf, reportlab, PIL, matplotlib";
+const SMOKE_IMPORT = "import docx, pptx, openpyxl, pypdf, reportlab, PIL, matplotlib, pandas";
 const CHINA_TIME_ZONES = new Set([
   "Asia/Shanghai",
   "Asia/Chongqing",

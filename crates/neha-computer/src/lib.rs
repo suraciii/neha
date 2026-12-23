@@ -68,10 +68,10 @@ pub use channel::{
     screen_input_is_stale,
 };
 pub use local::{
-    LocalRuntime, ProcessCall, ProcessChunk, ProcessInfo, ProcessListReply, ProcessManager,
-    ProcessOwner, ProcessReply, ProcessScreen, RuntimeError, SessionEnded, SessionEvent,
-    SessionOwner, SessionScope, WatchFired, WatchRequest, WatchUpdate, workspace_is_reachable,
-    workspace_is_writable,
+    DocumentPreview, LocalRuntime, PreviewError, ProcessCall, ProcessChunk, ProcessInfo,
+    ProcessListReply, ProcessManager, ProcessOwner, ProcessReply, ProcessScreen, RuntimeError,
+    SessionEnded, SessionEvent, SessionOwner, SessionScope, WatchFired, WatchRequest, WatchUpdate,
+    convert_document_preview, workspace_is_reachable, workspace_is_writable,
 };
 pub use output::{
     FileContent, HEAD_BYTES, MAX_READ_BYTES, ShellExit, ShellOutcome, ShellStream, TAIL_BYTES,

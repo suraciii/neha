@@ -167,6 +167,58 @@ async fn a_file_download_negotiates_cache_without_reading_missing_bytes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn office_preview_only_serves_office_files() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let (_bot, chat, _computer) = create_bot(&mut socket).await;
+    let uploaded: Value = upload(
+        &running,
+        &token,
+        chat,
+        "notes.txt",
+        "text/plain",
+        b"read me".to_vec(),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    let file: Id = serde_json::from_value(uploaded["id"].clone()).unwrap();
+    let client = crate::server::http_client().clone();
+    let response = client
+        .get(format!("{}/api/files/{file}/preview", running.url()))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(
+        response.text().await.unwrap().contains("previewed"),
+        "the refusal names the previewable documents"
+    );
+
+    let missing = client
+        .get(format!("{}/api/files/{}/preview", running.url(), Id::new()))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
+
+    let (_member, member_token) = add_joined_member(&running, "Grace").await;
+    let outsider = client
+        .get(format!("{}/api/files/{file}/preview", running.url()))
+        .bearer_auth(&member_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(outsider.status(), reqwest::StatusCode::NOT_FOUND);
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn inline_download_only_accepts_safe_images_audio_and_pdfs() {
     let (_dir, running, invite) = running().await;
     let (mut socket, token) = admin(&running, &invite).await;

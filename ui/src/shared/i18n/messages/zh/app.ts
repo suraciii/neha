@@ -1174,6 +1174,9 @@ const app: Record<AppKey, string> = {
   "chat.file.previous": "上一张图片",
   "chat.file.view": "查看图片 {name}",
   "chat.file.viewPdf": "预览文档 {name}",
+  "chat.file.viewDocument": "预览文档 {name}",
+  "chat.file.missingFonts":
+    "当前设备未安装文档中的部分字体，已使用替代字体显示：{fonts}。排版可能与 Microsoft Office 略有差异。",
   "chat.files.group": "文件",
   "chat.files.revealAll": "查看全部 {count} 份",
   "chat.files.collapse": "收起",

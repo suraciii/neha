@@ -20,9 +20,10 @@ import {
   FileLightbox,
   type FileMenuAction,
   fileMenuActions,
-  isPdfFile,
+  fileReaderKind,
   isSafeRasterImage,
   PdfPreview,
+  previewLabelKey,
   targetKeepsNativeImageMenu,
 } from "@/entities/file";
 import type {
@@ -168,14 +169,19 @@ export default function BotLibrary(props: BotLibraryProps) {
   // controls rest, so a second press cannot stack a second dialog.
   const [busyFile, setBusyFile] = createSignal<string | null>(null);
   // The one row menu open over the Library, its anchor and pointer landing,
-  // and the reader's in-app preview of an image or PDF row.
+  // and the reader's in-app preview of an image row or of a row the document
+  // reader opens (a PDF, or an Office document the Space converts).
   const [rowMenu, setRowMenu] = createSignal<{
     key: string;
     anchor: HTMLElement;
     point: { x: number; y: number } | null;
   } | null>(null);
   const [lightbox, setLightbox] = createSignal<{ id: string; name: string } | null>(null);
-  const [pdfPreview, setPdfPreview] = createSignal<{ id: string; name: string } | null>(null);
+  const [readerPreview, setReaderPreview] = createSignal<{
+    id: string;
+    name: string;
+    kind: "pdf" | "document";
+  } | null>(null);
   // An image whose thumbnail could not paint shows the quiet glyph instead;
   // the row's preview still opens the lightbox's own fallback.
   const [brokenThumbs, setBrokenThumbs] = createSignal<Record<string, boolean>>({});
@@ -238,7 +244,7 @@ export default function BotLibrary(props: BotLibraryProps) {
         setPinError(null);
         setRowMenu(null);
         setLightbox(null);
-        setPdfPreview(null);
+        setReaderPreview(null);
         setBrokenThumbs({});
         setPageError(null);
         setExportingPage(null);
@@ -356,10 +362,9 @@ export default function BotLibrary(props: BotLibraryProps) {
     return { kind: "page", id: page.id, page };
   }
 
-  function previewKind(file: FileSummary): "image" | "pdf" | null {
+  function previewKind(file: FileSummary): "image" | "pdf" | "document" | null {
     if (isSafeRasterImage(file.media_type)) return "image";
-    if (isPdfFile(file.media_type)) return "pdf";
-    return null;
+    return fileReaderKind(file.media_type, file.name);
   }
 
   // A row preview opens the Client's reader, never the desktop shell's dialog:
@@ -367,8 +372,9 @@ export default function BotLibrary(props: BotLibraryProps) {
   // it.
   function openPreview(file: FileSummary, trigger?: HTMLElement) {
     trigger?.focus();
-    if (previewKind(file) === "pdf") setPdfPreview({ id: file.id, name: file.name });
-    else if (previewKind(file) === "image") setLightbox({ id: file.id, name: file.name });
+    const kind = previewKind(file);
+    if (kind === "image") setLightbox({ id: file.id, name: file.name });
+    else if (kind !== null) setReaderPreview({ id: file.id, name: file.name, kind });
   }
 
   function locateOf(item: LibraryItem): LibraryOrigin | null {
@@ -740,9 +746,7 @@ export default function BotLibrary(props: BotLibraryProps) {
     const isPinned = () => pinned(item);
     const kind = item.kind === "file" ? previewKind(item.file) : null;
     const previewLabel = () =>
-      kind === null
-        ? ""
-        : t(kind === "pdf" ? "chat.file.viewPdf" : "chat.file.view", { name: itemName(item) });
+      kind === null ? "" : t(previewLabelKey(kind), { name: itemName(item) });
     return (
       <li class="bot-library__row">
         {item.kind === "page" ? pageRow(item.page) : fileRow(item.file)}
@@ -934,9 +938,14 @@ export default function BotLibrary(props: BotLibraryProps) {
           <FileLightbox id={current().id} name={current().name} onClose={() => setLightbox(null)} />
         )}
       </Show>
-      <Show when={pdfPreview()}>
+      <Show when={readerPreview()}>
         {(current) => (
-          <PdfPreview id={current().id} name={current().name} onClose={() => setPdfPreview(null)} />
+          <PdfPreview
+            id={current().id}
+            name={current().name}
+            document={current().kind === "document"}
+            onClose={() => setReaderPreview(null)}
+          />
         )}
       </Show>
     </>

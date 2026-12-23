@@ -5073,6 +5073,42 @@ fn computer_pair_token_parses_name_and_json() {
 }
 
 #[test]
+fn computer_prepare_office_parses_its_switches() {
+    for (arguments, json, force) in [
+        (vec!["computer", "prepare-office"], false, false),
+        (vec!["computer", "prepare-office", "--json"], true, false),
+        (vec!["computer", "prepare-office", "--force"], false, true),
+        (
+            vec!["computer", "prepare-office", "--json", "--force"],
+            true,
+            true,
+        ),
+    ] {
+        let Top::Computer {
+            command:
+                super::computer::ComputerCommand::PrepareOffice {
+                    json: shown_json,
+                    force: shown_force,
+                },
+        } = parse(&arguments)
+        else {
+            panic!("expected computer prepare-office for {arguments:?}");
+        };
+        assert_eq!((shown_json, shown_force), (json, force), "{arguments:?}");
+    }
+    // It takes no positional argument and no flag beyond --json and --force.
+    for refused in [
+        vec!["computer", "prepare-office", "extra"],
+        vec!["computer", "prepare-office", "--python", "/bin/python3"],
+    ] {
+        assert!(
+            Cli::try_parse_from(std::iter::once("neha").chain(refused.iter().copied())).is_err(),
+            "{refused:?} must be refused"
+        );
+    }
+}
+
+#[test]
 fn a_plaintext_pairing_token_flag_is_refused_without_echoing_it() {
     const SECRET: &str = "SECRET-PAIRING-TOKEN-MUST-NOT-APPEAR";
     for arguments in [

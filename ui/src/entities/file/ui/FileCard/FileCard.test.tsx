@@ -13,6 +13,14 @@ function image(mediaType = "image/png"): FileSummary {
   return fileOf({ name: "photo.png", media_type: mediaType, size: 2048 });
 }
 
+const docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+// The Space answers the Office preview's meta request with no substituted
+// font, so the cases reach the converted frame.
+function officeMeta(missingFonts: string[] = []) {
+  return vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ missingFonts }));
+}
+
 function renderCard(file: FileSummary | null = image()) {
   // The shell owns one shortcut listener. Keep the same dispatch path so the
   // lightbox is tested against the client's real Escape layer.
@@ -115,6 +123,28 @@ describe("FileCard", () => {
     expect(element<HTMLAnchorElement>(dialog, "a[download]").getAttribute("href")).toBe(
       "/api/files/f1",
     );
+  });
+
+  it.each([
+    ["application/octet-stream", "budget.XLSX"],
+    ["APPLICATION/VND.MS-EXCEL; charset=binary", "ledger"],
+  ])("opens %s %s through the converted-document preview", async (mediaType, name) => {
+    const fetch = officeMeta();
+    const view = renderCard(fileOf({ name, media_type: mediaType, size: 2048 }));
+    expect(view.container.querySelector("img")).toBeNull();
+    const trigger = element<HTMLButtonElement>(view.container, ".file-card__open");
+    expect(trigger.getAttribute("aria-label")).toBe(`View document ${name}`);
+    fireEvent.click(trigger, { detail: 1 });
+    const dialog = await waitFor(() => screen.getByRole("dialog"));
+    expect(fetch).toHaveBeenCalledWith("/api/files/f1/preview?meta=1", expect.anything());
+    await waitFor(() =>
+      expect(element<HTMLIFrameElement>(dialog, "iframe").getAttribute("src")).toBe(
+        "/api/files/f1/preview",
+      ),
+    );
+    expect(dialog.querySelector(".pdf-preview__fonts")).toBeNull();
+    // The converted preview never replaces the File's own download.
+    expect(element<HTMLAnchorElement>(view.container, "a[download]").download).toBe(name);
   });
 
   it("keeps a download-only card while the File metadata is pending", () => {
@@ -514,6 +544,7 @@ describe("FileCard document rows", () => {
     cleanup();
     forgetShortcutLayers();
     Reflect.deleteProperty(window, "nehaDesktop");
+    vi.restoreAllMocks();
   });
 
   it("keeps one browser download, shows the short label, and keeps the full name for verification", () => {
@@ -538,25 +569,36 @@ describe("FileCard document rows", () => {
     expect(preview.getAttribute("aria-label")).toBe("View PDF 西湖晨读 · 学生版.pdf");
   });
 
-  it("keeps a non-PDF document's real actions without a made-up preview", () => {
+  it("opens an Office document from its row into the converted-document preview", async () => {
+    officeMeta();
     const view = render(() => (
       <FileCard
         id="d2"
         file={fileOf({
           id: "d2",
           name: "西湖晨读 · 学生版.docx",
-          media_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          media_type: docx,
         })}
         variant="document-row"
         shortName="学生版"
       />
     ));
-    expect(view.container.querySelector(".file-card-doc__open")).toBeNull();
+    const preview = element<HTMLButtonElement>(view.container, ".file-card-doc__open");
+    expect(preview.getAttribute("aria-label")).toBe("View document 西湖晨读 · 学生版.docx");
     expect(view.container.querySelector("iframe")).toBeNull();
     const download = element<HTMLAnchorElement>(view.container, "a[download]");
     expect(download.getAttribute("href")).toBe("/api/files/d2");
     expect(download.download).toBe("西湖晨读 · 学生版.docx");
     expect(view.container.querySelectorAll("a[download]")).toHaveLength(1);
+
+    fireEvent.click(preview, { detail: 1 });
+    const dialog = await waitFor(() => screen.getByRole("dialog"));
+    await waitFor(() =>
+      expect(element<HTMLIFrameElement>(dialog, "iframe").getAttribute("src")).toBe(
+        "/api/files/d2/preview",
+      ),
+    );
+    expect(dialog.querySelector(".pdf-preview__fonts")).toBeNull();
   });
 
   it("keeps Open, Save as…, cancellation, failure, and PDF preview on the desktop shell", async () => {
@@ -725,6 +767,27 @@ describe("FileCard context menus", () => {
     expect(menuItem("remove").previousElementSibling?.tagName).toBe("HR");
     flush(() => fireEvent.click(menuItem("pin")));
     expect(actions.pin).toHaveBeenCalledTimes(1);
+  });
+
+  it("names an Office document's menu preview after the document reader", async () => {
+    officeMeta();
+    const sheet = fileOf({
+      id: "f1",
+      name: "plan.pptx",
+      media_type: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    });
+    const view = renderFile(() => <FileCard id="f1" file={sheet} variant="row" />);
+    await openMenu(element(view.container, ".file-card-row__open"));
+    expect(menuActions()).toEqual(["preview", "download"]);
+    expect(menuItem("preview").textContent?.trim()).toBe("Preview");
+    expect(menuItem("preview").getAttribute("aria-label")).toBe("View document plan.pptx");
+    flush(() => fireEvent.click(menuItem("preview")));
+    const dialog = await waitFor(() => screen.getByRole("dialog"));
+    await waitFor(() =>
+      expect(element<HTMLIFrameElement>(dialog, "iframe").getAttribute("src")).toBe(
+        "/api/files/f1/preview",
+      ),
+    );
   });
 
   it("leaves the browser's own menu on an image or a single-action File", async () => {

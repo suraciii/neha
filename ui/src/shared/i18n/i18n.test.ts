@@ -287,6 +287,8 @@ describe("i18n", () => {
       "OAuth",
       // Office file formats and their product names.
       "Excel",
+      "Microsoft",
+      "Office",
       "PDF",
       "PowerPoint",
       "PPT",

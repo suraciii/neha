@@ -1,4 +1,9 @@
-export { isPdfFile, isSafeRasterImage } from "./model/fileMedia";
+export {
+  fileReaderKind,
+  isPdfFile,
+  isPreviewableDocument,
+  isSafeRasterImage,
+} from "./model/fileMedia";
 export {
   contextMenuAnchor,
   desktopFiles,
@@ -10,6 +15,7 @@ export {
   fileKeepsNativeMenu,
   fileMenuActions,
   fileMenuAvailable,
+  previewLabelKey,
   targetKeepsNativeImageMenu,
 } from "./model/fileMenu";
 export { default as FileCard, type FileCardMenuExtras } from "./ui/FileCard";

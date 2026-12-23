@@ -57,6 +57,7 @@ const EXPECTED_PACKAGES = [
   { name: "reportlab", version: "5.1.3" },
   { name: "pillow", version: "13.0.0" },
   { name: "matplotlib", version: "3.11.2" },
+  { name: "pandas", version: "2.3.3" },
 ];
 
 const OFFICIAL_UV = {
@@ -1694,9 +1695,12 @@ test("cancels an in-flight install cleanly and refuses to start when aborted", a
   assert.deepEqual((await fs.readdir(runtimeRoot)).sort(), ["cache", "python"]);
 });
 
-test("sitecustomize configures matplotlib lazily and the smoke command imports all seven packages", () => {
+test("sitecustomize configures matplotlib lazily and the smoke command imports all eight packages", () => {
   assert.deepEqual(smokeImportArgs(), ["-c", SMOKE_IMPORT]);
-  assert.equal(SMOKE_IMPORT, "import docx, pptx, openpyxl, pypdf, reportlab, PIL, matplotlib");
+  assert.equal(
+    SMOKE_IMPORT,
+    "import docx, pptx, openpyxl, pypdf, reportlab, PIL, matplotlib, pandas",
+  );
   assert.deepEqual(venvArgs("3.12", "/tmp/office"), [
     "venv",
     "--python",

@@ -24,7 +24,7 @@ export interface FileMenuAction {
 }
 
 export interface FileMenuPreview {
-  kind: "image" | "pdf";
+  kind: "image" | "pdf" | "document";
   onSelect: () => void;
 }
 
@@ -51,9 +51,7 @@ export function fileMenuActions(options: FileMenuOptions): FileMenuAction[] {
     actions.push({
       id: "preview",
       label: t("chat.file.previewShort"),
-      ariaLabel: t(options.preview.kind === "pdf" ? "chat.file.viewPdf" : "chat.file.view", {
-        name: options.name,
-      }),
+      ariaLabel: t(previewLabelKey(options.preview.kind), { name: options.name }),
       icon: "eye",
       onSelect: options.preview.onSelect,
     });
@@ -120,6 +118,20 @@ export function fileMenuActions(options: FileMenuOptions): FileMenuAction[] {
     });
   }
   return actions;
+}
+
+// The accessible name of a row's preview control: each reader kind names what
+// it opens.
+export function previewLabelKey(
+  kind: FileMenuPreview["kind"],
+): "chat.file.view" | "chat.file.viewPdf" | "chat.file.viewDocument" {
+  switch (kind) {
+    case "pdf":
+      return "chat.file.viewPdf";
+    case "document":
+      return "chat.file.viewDocument";
+  }
+  return "chat.file.view";
 }
 
 // Whether this window's desktop shell opens and saves Space files itself. A

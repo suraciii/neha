@@ -60,6 +60,11 @@ const OPERATION_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_CONCURRENT: usize = 2;
 /// The most operations allowed to wait for a slot.
 const MAX_QUEUED: usize = 8;
+/// The one foreground slot a browser preview may use, so a reader never queues
+/// behind tool conversions.
+const MAX_PREVIEW_CONCURRENT: usize = 1;
+/// The most preview requests allowed to wait for that foreground slot.
+const MAX_PREVIEW_QUEUED: usize = 2;
 /// The most cached results kept in memory.
 const MAX_CACHE_ENTRIES: usize = 8;
 /// The most bytes the result cache may hold.
@@ -80,6 +85,32 @@ const ENGINE_RECEIPT: &str = "engine-receipt.json";
 const ENGINE_PREBUILDS: &str = "prebuilds.json";
 /// The largest image resolution passed to the native helper for PDF export.
 const PDF_IMAGE_RESOLUTION: u32 = 8192;
+
+/// One Office document converted to PDF for the Space's preview endpoint.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentPreview {
+    /// The PDF bytes.
+    pub bytes: Vec<u8>,
+    /// Font families the document names that were substituted.
+    pub missing_fonts: Vec<String>,
+}
+
+/// Why a browser preview could not be produced.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PreviewError {
+    /// Every document slot is busy and the queue is full.
+    Busy,
+    /// The conversion timed out.
+    Timeout,
+    /// This machine has no converter.
+    Unavailable,
+    /// The request or document is not a previewable Office document.
+    Invalid(String),
+    /// The document or its PDF exceeds the engine limits.
+    OutputTooLarge,
+    /// The converter failed.
+    Failed,
+}
 
 /// The native engine installed by the Desktop, verified read-only.
 #[derive(Clone, Debug)]
@@ -238,25 +269,47 @@ fn cache_put(key: String, result: Arc<DocumentResult>) {
 
 static SLOTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(MAX_CONCURRENT)));
 static WAITING: LazyLock<Mutex<usize>> = LazyLock::new(|| Mutex::new(0));
+static PREVIEW_SLOTS: LazyLock<Arc<Semaphore>> =
+    LazyLock::new(|| Arc::new(Semaphore::new(MAX_PREVIEW_CONCURRENT)));
+static PREVIEW_WAITING: LazyLock<Mutex<usize>> = LazyLock::new(|| Mutex::new(0));
 
-async fn acquire_slot() -> Result<OwnedSemaphorePermit, EngineError> {
-    let queued = {
-        let mut waiting = WAITING.lock().map_err(|_| EngineError::Busy)?;
-        if *waiting >= MAX_QUEUED {
+/// Decrements a wait counter however the waiting future ends, including a
+/// client disconnect that drops the request and its future mid-await.
+struct WaitingGuard(&'static LazyLock<Mutex<usize>>);
+
+impl WaitingGuard {
+    fn enter(counter: &'static LazyLock<Mutex<usize>>, limit: usize) -> Result<Self, EngineError> {
+        let mut waiting = counter.lock().map_err(|_| EngineError::Busy)?;
+        if *waiting >= limit {
             return Err(EngineError::Busy);
         }
         *waiting += 1;
-        *waiting
-    };
-    let _ = queued;
-    let permit = Arc::clone(&SLOTS)
+        Ok(Self(counter))
+    }
+}
+
+impl Drop for WaitingGuard {
+    fn drop(&mut self) {
+        if let Ok(mut waiting) = self.0.lock() {
+            *waiting = waiting.saturating_sub(1);
+        }
+    }
+}
+
+async fn acquire_slot() -> Result<OwnedSemaphorePermit, EngineError> {
+    let _waiting = WaitingGuard::enter(&WAITING, MAX_QUEUED)?;
+    Arc::clone(&SLOTS)
         .acquire_owned()
         .await
-        .map_err(|_| EngineError::Busy);
-    if let Ok(mut waiting) = WAITING.lock() {
-        *waiting = waiting.saturating_sub(1);
-    }
-    permit
+        .map_err(|_| EngineError::Busy)
+}
+
+async fn acquire_preview_slot() -> Result<OwnedSemaphorePermit, EngineError> {
+    let _waiting = WaitingGuard::enter(&PREVIEW_WAITING, MAX_PREVIEW_QUEUED)?;
+    Arc::clone(&PREVIEW_SLOTS)
+        .acquire_owned()
+        .await
+        .map_err(|_| EngineError::Busy)
 }
 
 /// The result of running an operation on an engine.
@@ -372,10 +425,7 @@ impl LocalRuntime {
                 ))
             })?;
         }
-        let digest: String = sha2::Sha256::digest(&bytes)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let digest = sha256_hex(&bytes);
         Ok(InputDocument {
             shown: input.to_owned(),
             path,
@@ -3091,6 +3141,185 @@ fn extract_fonts_from_xml(xml: &str, fonts: &mut std::collections::BTreeSet<Stri
     }
 }
 
+fn sha256_hex(bytes: &[u8]) -> String {
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// The engine a browser preview may use.
+enum PreviewEngine {
+    Managed(ManagedEngine),
+    System(PathBuf),
+}
+
+impl PreviewEngine {
+    fn id(&self) -> String {
+        match self {
+            Self::Managed(engine) => format!("managed:{}", engine.executable.display()),
+            Self::System(soffice) => format!("system:{}", soffice.display()),
+        }
+    }
+}
+
+fn select_preview_engine() -> Result<PreviewEngine, EngineError> {
+    if let Some(engine) = managed_office_engine() {
+        return Ok(PreviewEngine::Managed(engine));
+    }
+    if let Some(soffice) = system_soffice() {
+        return Ok(PreviewEngine::System(soffice));
+    }
+    Err(EngineError::Unavailable)
+}
+
+fn preview_extension(file_name: &str) -> Option<&'static str> {
+    let extension = Path::new(file_name)
+        .extension()?
+        .to_str()?
+        .to_ascii_lowercase();
+    match extension.as_str() {
+        "doc" => Some("doc"),
+        "docx" => Some("docx"),
+        "xls" => Some("xls"),
+        "xlsx" => Some("xlsx"),
+        "ppt" => Some("ppt"),
+        "pptx" => Some("pptx"),
+        _ => None,
+    }
+}
+
+fn preview_error(error: EngineError) -> PreviewError {
+    match error {
+        EngineError::Busy => PreviewError::Busy,
+        EngineError::Timeout => PreviewError::Timeout,
+        EngineError::Unavailable => PreviewError::Unavailable,
+        EngineError::InvalidRequest(message) | EngineError::InvalidDocument(message) => {
+            PreviewError::Invalid(message)
+        }
+        EngineError::OutputTooLarge => PreviewError::OutputTooLarge,
+        EngineError::Failed(_) => PreviewError::Failed,
+    }
+}
+
+fn cached_preview(result: &DocumentResult) -> Option<DocumentPreview> {
+    let DocumentResult::Converted {
+        bytes,
+        missing_fonts,
+        ..
+    } = result
+    else {
+        return None;
+    };
+    Some(DocumentPreview {
+        bytes: bytes.as_ref().clone(),
+        missing_fonts: missing_fonts.clone(),
+    })
+}
+
+/// Converts one Office File's bytes to a PDF for the Space's preview endpoint.
+///
+/// This is the same bounded engine the `document_*` tools use: the managed
+/// engine when this machine has one, otherwise the machine's `soffice`. It has
+/// one foreground slot of its own so a reader never waits behind queued tool
+/// conversions, and keeps its result in the same content-addressed cache. The
+/// Space owns file authentication and calls this only for a File it already
+/// authorized.
+pub async fn convert_document_preview(
+    file_name: &str,
+    bytes: Vec<u8>,
+) -> Result<DocumentPreview, PreviewError> {
+    let extension = preview_extension(file_name).ok_or_else(|| {
+        PreviewError::Invalid(
+            "only Word, PowerPoint, and Excel documents can be previewed".to_owned(),
+        )
+    })?;
+    if bytes.is_empty() || bytes.len() as u64 > MAX_INPUT_BYTES {
+        return Err(PreviewError::Invalid(
+            "the document is empty or larger than the 50 MiB preview limit".to_owned(),
+        ));
+    }
+    if is_archive_extension(extension) {
+        validate_archive(&bytes).map_err(|reason| {
+            PreviewError::Invalid(format!(
+                "the document is not a bounded Office archive: {reason}"
+            ))
+        })?;
+    }
+    let digest = sha256_hex(&bytes);
+    let engine = select_preview_engine().map_err(preview_error)?;
+    let key = format!("preview|{digest}|{extension}|{}", engine.id());
+    if let Some(cached) = cache_get(&key)
+        && let Some(preview) = cached_preview(&cached)
+    {
+        return Ok(preview);
+    }
+    let input = InputDocument {
+        shown: file_name.to_owned(),
+        path: PathBuf::new(),
+        extension: extension.to_owned(),
+        bytes,
+        digest,
+    };
+    // The conversion belongs to a detached task: a browser refresh or a
+    // closed dialog drops this request future, but the bounded operation still
+    // holds its permit, reaches its timeout, and fills the cache for the next
+    // reader. A dropped handler therefore cannot leak a queue slot or strip a
+    // running converter of its timeout.
+    match tokio::spawn(run_preview_conversion(engine, key, input)).await {
+        Ok(result) => result,
+        Err(_) => Err(PreviewError::Failed),
+    }
+}
+
+async fn run_preview_conversion(
+    engine: PreviewEngine,
+    key: String,
+    input: InputDocument,
+) -> Result<DocumentPreview, PreviewError> {
+    // A browser preview waits on its own foreground slot, so it never sits
+    // behind a queue of tool conversions; it shares their content-addressed
+    // result cache and engine helpers.
+    let _permit = acquire_preview_slot().await.map_err(preview_error)?;
+    if let Some(cached) = cache_get(&key)
+        && let Some(preview) = cached_preview(&cached)
+    {
+        return Ok(preview);
+    }
+    let (pdf, missing_fonts) = match engine {
+        PreviewEngine::Managed(engine) => {
+            let native = native_convert(&engine, &input, "pdf", false, None)
+                .await
+                .map_err(preview_error)?;
+            let missing_fonts = missing_fonts_for(&input, Some(native.missing_fonts)).await;
+            (native.bytes, missing_fonts)
+        }
+        PreviewEngine::System(soffice) => {
+            let temp = tempfile::Builder::new()
+                .prefix("neha-preview-")
+                .tempdir()
+                .map_err(|_| PreviewError::Failed)?;
+            let input_path = temp.path().join(format!("input.{}", input.extension));
+            std::fs::write(&input_path, &input.bytes).map_err(|_| PreviewError::Failed)?;
+            let pdf = soffice_convert(&soffice, &input_path, "pdf", None)
+                .await
+                .map_err(preview_error)?;
+            let missing_fonts = missing_fonts_for(&input, None).await;
+            (pdf, missing_fonts)
+        }
+    };
+    let result = Arc::new(DocumentResult::Converted {
+        bytes: Arc::new(pdf.clone()),
+        page_count: None,
+        missing_fonts: missing_fonts.clone(),
+    });
+    cache_put(key, result);
+    Ok(DocumentPreview {
+        bytes: pdf,
+        missing_fonts,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3269,5 +3498,40 @@ mod tests {
             ),
             Err(EngineError::InvalidRequest(_))
         ));
+    }
+
+    #[test]
+    fn preview_accepts_only_the_six_office_extensions() {
+        for name in [
+            "report.doc",
+            "report.DOCX",
+            "sheet.xls",
+            "sheet.xlsx",
+            "deck.ppt",
+            "deck.pptx",
+        ] {
+            assert!(preview_extension(name).is_some(), "{name}");
+        }
+        for name in ["report.pdf", "report.odt", "report.txt", "report"] {
+            assert!(preview_extension(name).is_none(), "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_preview_wait_returns_its_queue_slot() {
+        let held = Arc::clone(&PREVIEW_SLOTS).acquire_owned().await.unwrap();
+        let mut waiting = Box::pin(acquire_preview_slot());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut waiting)
+                .await
+                .is_err(),
+            "the held permit keeps the second waiter queued"
+        );
+        assert_eq!(*PREVIEW_WAITING.lock().unwrap(), 1);
+        drop(waiting);
+        assert_eq!(*PREVIEW_WAITING.lock().unwrap(), 0);
+        drop(held);
+        let permit = acquire_preview_slot().await.unwrap();
+        drop(permit);
     }
 }
