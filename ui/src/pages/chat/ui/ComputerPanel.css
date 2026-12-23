@@ -571,6 +571,20 @@
     overflow-wrap: anywhere;
   }
 
+  /* The last Run's request summary stays two lines: its own compact type
+   never crowds out the status line, while the current-work row keeps the
+   full height its live state needs. */
+  .computer__work--recent .computer__ongoing-title {
+    display: -webkit-box;
+    overflow: hidden;
+    font-size: 15px;
+    font-weight: 500;
+    line-height: 1.45;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
   .computer__ongoing-sub {
     color: var(--ink-3);
     font-size: var(--text-sm);

@@ -263,7 +263,7 @@ describe("the Bot's Library tab", () => {
     ).toBe("false");
   });
 
-  it("finds rows by their Page title or File name as the reader types, and hides the search when empty", async () => {
+  it("keeps the focused search available when no row matches the words and type", async () => {
     space.pages = [page({ id: "pg1", title: "Q3 report" }), page({ id: "pg2", title: "Notes" })];
     space.files = [fileOf({ id: "lf1", name: "report.html" })];
     const view = await openLibrary();
@@ -280,8 +280,10 @@ describe("the Bot's Library tab", () => {
     flush(() => fireEvent.click(button(view, "Files")));
     expect(view.container.querySelector('[data-library-page="pg1"]')).toBeNull();
     expect(view.container.querySelector('[data-library-file="lf1"]')).toBeTruthy();
+    search.focus();
     flush(() => fireEvent.input(search, { target: { value: "notes" } }));
-    expect(element(view, ".bot-library__empty").textContent).toBe(
+    expect(document.activeElement).toBe(search);
+    expect(element(view, ".bot-library__no-match").textContent).toBe(
       "Nothing here matches your search.",
     );
 
@@ -290,14 +292,6 @@ describe("the Bot's Library tab", () => {
     expect(view.container.querySelector('[data-library-file="lf1"]')).toBeTruthy();
     flush(() => fireEvent.click(button(view, "All")));
     expect(element(view, '[data-library-page="pg2"]')).toBeTruthy();
-  });
-
-  it("keeps the search out of an empty Library", async () => {
-    const view = await openLibrary();
-    await waitFor(() =>
-      expect(element(view, ".bot-library__empty").textContent).toBe("This Library is empty."),
-    );
-    expect(view.container.querySelector(".bot-library__search")).toBeNull();
   });
 
   it("groups the remaining rows into Today, This week, and Older", async () => {
@@ -338,11 +332,14 @@ describe("the Bot's Library tab", () => {
     expect(document.activeElement).toBe(row);
   });
 
-  it("says when the Library or a narrowing is empty", async () => {
+  it("offers search and filters only after a delivery, even when a filter matches nothing", async () => {
     const view = await openLibrary();
     await waitFor(() =>
-      expect(element(view, ".bot-library__empty").textContent).toBe("This Library is empty."),
+      expect(element(view, ".bot-library__empty").textContent).toBe(
+        "Files and Pages from Scout will appear here.",
+      ),
     );
+    expect(view.container.querySelector(".bot-library__tools")).toBeNull();
 
     // A File the Bot delivers while the Library is open comes from the record.
     space.files = [fileOf({ id: "lf1", name: "report.html" })];
@@ -357,9 +354,12 @@ describe("the Bot's Library tab", () => {
     await waitFor(() => expect(element(view, '[data-library-file="lf1"]')).toBeTruthy());
 
     flush(() => fireEvent.click(button(view, "Pages")));
-    expect(element(view, ".bot-library__empty").textContent).toBe(
+    expect(element(view, ".bot-library__no-match").textContent).toBe(
       "Nothing here matches this filter.",
     );
+    expect(view.container.querySelector(".bot-library__search")).toBeTruthy();
+    flush(() => fireEvent.click(button(view, "All")));
+    expect(view.container.querySelector('[data-library-file="lf1"]')).toBeTruthy();
   });
 
   it("refreshes on a Page event and closes the viewer when access is lost", async () => {
@@ -372,6 +372,9 @@ describe("the Bot's Library tab", () => {
     record("neha.page.renamed", { page: "pg1", title: "Q4 report" });
     await waitFor(() => expect(element(view, ".bot-library__name").textContent).toBe("Q4 report"));
 
+    flush(() => fireEvent.click(button(view, "Pages")));
+    const search = element<HTMLInputElement>(view, ".bot-library__search .search-input__field");
+    flush(() => fireEvent.input(search, { target: { value: "Q4" } }));
     flush(() => fireEvent.click(element(view, '[data-library-page="pg1"]')));
     await waitFor(() => expect(element(view, ".page-viewer__frame")).toBeTruthy());
 
@@ -387,7 +390,20 @@ describe("the Bot's Library tab", () => {
     await waitFor(() =>
       expect(view.container.querySelector('[data-library-page="pg1"]')).toBeNull(),
     );
-    expect(element(view, ".bot-library__empty").textContent).toBe("This Library is empty.");
+    expect(element(view, ".bot-library__empty").textContent).toContain("Scout");
+    expect(view.container.querySelector(".bot-library__tools")).toBeNull();
+
+    // Neither hidden constraint should survive the empty Library.
+    space.files = [fileOf({ id: "lf2", name: "chart.png" })];
+    record("neha.file.added", {
+      file: "lf2",
+      chat: "h1",
+      name: "chart.png",
+      media_type: "image/png",
+      size: 1200,
+      sha256: "ab".repeat(32),
+    });
+    await waitFor(() => expect(element(view, '[data-library-file="lf2"]')).toBeTruthy());
   });
 
   it("reads while the Library opens, and tries again after a failed read", async () => {

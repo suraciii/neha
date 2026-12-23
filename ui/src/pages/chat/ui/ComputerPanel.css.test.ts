@@ -30,6 +30,19 @@ function ruleFor(selector: string): Rule {
 }
 
 describe("ComputerPanel stylesheet", () => {
+  it("caps only the last Run's title at two lines in its compact type", () => {
+    const recent = declarationsOf(ruleFor(".computer__work--recent .computer__ongoing-title"));
+    expect(recent.get("display")).toBe("-webkit-box");
+    expect(recent.get("-webkit-box-orient")).toBe("vertical");
+    expect(recent.get("-webkit-line-clamp")).toBe("2");
+    expect(recent.get("line-clamp")).toBe("2");
+    expect(recent.get("overflow")).toBe("hidden");
+    // Current work keeps wrapping in full so a failed or waiting state stays readable.
+    expect(declarationsOf(ruleFor(".computer__ongoing-title")).has("-webkit-line-clamp")).toBe(
+      false,
+    );
+  });
+
   it("keeps a long Computer state inside a bounded, wrapping column", () => {
     // The 320px panel gives the state word a bounded track and lets it wrap,
     // so a long SSH reason cannot squeeze the machine name column out of it.

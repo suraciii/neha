@@ -460,7 +460,7 @@ const app = {
   "bot.info.skills.none": "No skill is enabled.",
   "bot.info.tools": "Tools",
   "bot.library.download": "Download {name}",
-  "bot.library.empty": "This Library is empty.",
+  "bot.library.empty": "Files and Pages from {name} will appear here.",
   "bot.library.empty.filter": "Nothing here matches this filter.",
   "bot.library.empty.search": "Nothing here matches your search.",
   "bot.library.failed": "The Library could not be read.",

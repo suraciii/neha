@@ -1034,6 +1034,7 @@ export default function ChatPage(props: ChatPageProps) {
               accountId={account().id}
               commands={commands}
               conversationId={chat.activeChat?.id ?? null}
+              messages={chat.messages}
               background={chat.activeChat?.background}
               localComputerId={localComputerId()}
               localAppControlEnabled={isFeatureEnabled(
