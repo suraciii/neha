@@ -193,7 +193,10 @@ pub fn skill_script_is_read_only(state: &State, script: &neha_loop::ScriptIdenti
 /// dimension only. A declared script still starts a process and may write, so
 /// the machine's own execution policy, a first use, a first script run, an
 /// explicit `Ask` rule, and the `alwaysAsk`/outgoing-draft gate keep judging
-/// the call.
+/// the call. Like every other read, a read-only proof in the owner's watched
+/// conversation follows the machine's policy rather than consulting it; an
+/// unattended Run and an automatic schedule already treat a read as no
+/// mutation, and a declared read-only script joins them.
 #[must_use]
 pub fn call_is_read_only(
     state: &State,

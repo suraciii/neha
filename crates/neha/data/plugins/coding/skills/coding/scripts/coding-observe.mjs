@@ -24,6 +24,11 @@ const MAX_SEGMENT = 4 * 1024;
 const MAX_TOTAL = 32 * 1024;
 const MAX_LAST_REPLY = 2 * 1024;
 const MAX_TEXT = 4 * 1024 * 1024;
+// A decompression bound: a small session file can expand enormously, so a
+// damaged or hostile log is refused instead of filling memory.
+const MAX_DECOMPRESSED = 64 * 1024 * 1024;
+const MAX_FRAME_OUTPUT = 16 * 1024 * 1024;
+const MAX_CWD = 4 * 1024;
 const MAX_ID_HINT = 300;
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
@@ -134,6 +139,10 @@ function isDir(target) {
 function statOrNull(target) {
   if (!target || NEVER_READ.has(path.basename(target))) return null;
   try {
+    // A session path is a real file the agent wrote. A symbolic link beside it
+    // could point anywhere on the machine, so it is never followed.
+    const stat = fs.lstatSync(target);
+    if (stat.isSymbolicLink()) return null;
     return fs.statSync(target);
   } catch {
     return null;
@@ -477,8 +486,12 @@ function dshRow(file, mtimeMs, cwdFilter) {
   const identity = cache && cache.record && cache.record.identity;
   const cwd = identity && typeof identity.cwd === 'string' ? identity.cwd : null;
   if (cwdFilter && (!cwd || normalizeCwd(cwd) !== cwdFilter)) return null;
+  const id = path.basename(file, '.json');
+  // A listed id is one a later `status`/`reply` accepts: a cache file whose
+  // name is not a session id names nothing this script can read.
+  if (!ID_PATTERN.test(id)) return null;
   return {
-    id: path.basename(file, '.json'),
+    id,
     title: rows ? dshRowTitle(rows) : null,
     cwd,
     state: rows ? dshRowState(rows, { mtimeMs }) : 'unknown',
@@ -534,11 +547,12 @@ function dshTranscriptFile(id) {
  *
  * A session log is a concatenation of zstd frames. Node's zstd decoder reads
  * the whole concatenation, so a small log is decompressed in one call. A large
- * log is read from its tail only: the frames found in the last 8 MiB are
+ * log is read from its tail only: the frames found in the last `tailBytes` are
  * decompressed one by one, newest first, which needs no frame index and never
- * loads the whole file.
+ * loads the whole file. A caller that needs more history passes a larger
+ * window; `reply` widens it until it holds the requested turns.
  */
-function decodeDshLog(file) {
+function decodeDshLog(file, tailBytes = 8 * 1024 * 1024, textBudget = 1024 * 1024) {
   if (typeof zlib.zstdDecompressSync !== 'function') {
     return { error: 'this Node.js has no zstd decoder; Node 24 or newer is needed to read a dsh session log' };
   }
@@ -546,13 +560,15 @@ function decodeDshLog(file) {
   if (!stat || !stat.isFile()) return { error: 'the dsh session log is missing' };
   if (stat.size <= 8 * 1024 * 1024) {
     try {
-      const text = zlib.zstdDecompressSync(readRange(file, 0, stat.size)).toString('utf8');
+      const text = zlib
+        .zstdDecompressSync(readRange(file, 0, stat.size), { maxOutputLength: MAX_DECOMPRESSED })
+        .toString('utf8');
       return { text, complete: true, mtimeMs: stat.mtimeMs };
     } catch {
       // Fall through to the frame walk below.
     }
   }
-  const start = Math.max(0, stat.size - 8 * 1024 * 1024);
+  const start = Math.max(0, stat.size - tailBytes);
   const buffer = readRange(file, start, stat.size);
   const offsets = [];
   for (let at = buffer.indexOf(ZSTD_MAGIC, 0); at !== -1; at = buffer.indexOf(ZSTD_MAGIC, at + 4)) {
@@ -561,11 +577,13 @@ function decodeDshLog(file) {
   if (!offsets.length) return { error: 'the dsh session log holds no zstd frame' };
   const pieces = [];
   let total = 0;
-  for (let index = offsets.length - 1; index >= 0 && total < 1024 * 1024; index--) {
+  for (let index = offsets.length - 1; index >= 0 && total < textBudget; index--) {
     const from = offsets[index];
     const to = index + 1 < offsets.length ? offsets[index + 1] : buffer.length;
     try {
-      const piece = zlib.zstdDecompressSync(buffer.subarray(from, to));
+      const piece = zlib.zstdDecompressSync(buffer.subarray(from, to), {
+        maxOutputLength: MAX_FRAME_OUTPUT,
+      });
       pieces.unshift(piece.toString('utf8'));
       total += piece.length;
     } catch {
@@ -686,7 +704,7 @@ function dshStatus(id) {
     id,
     state,
     title: summary.title,
-    cwd: summary.cwd,
+    cwd: clipText(summary.cwd, MAX_CWD),
     updated_at: rows
       ? dshRowUpdated(rows, summary.cacheStat ? summary.cacheStat.mtimeMs : null)
       : isoFromMs(summary.cacheStat ? summary.cacheStat.mtimeMs : null),
@@ -700,15 +718,34 @@ function dshReply(id, limit) {
   if (!summary.file) {
     return refuse('not_found', `no dsh session log for ${id} under ${dshSessionsRoot()}`);
   }
-  if (!summary.decoded) {
-    return refuse('unsupported_format', summary.decodeError || 'the dsh session log could not be decompressed');
+  // A coding session is mostly tool payload, so the newest assistant text can
+  // sit megabytes before the end. Widen the decompressed window until it holds
+  // the requested turns, then stop: a small session still costs one read.
+  let decoded = summary.decoded;
+  let decodeError = summary.decodeError;
+  let events = summary.events;
+  let usable = countEvents(pairTurns(events), 'assistant');
+  for (const budget of [summary.decoded ? 0 : 1024 * 1024, 4 * 1024 * 1024, 16 * 1024 * 1024]) {
+    if (decoded && (usable >= limit || decoded.complete)) break;
+    if (!budget) continue;
+    const result = decodeDshLog(summary.file, 8 * 1024 * 1024, budget);
+    if (result.error) {
+      decodeError = result.error;
+      continue;
+    }
+    decoded = result;
+    events = dshTurnEvents(result.text);
+    usable = countEvents(pairTurns(events), 'assistant');
   }
-  const trimmed = trimTurns(pairTurns(summary.events), limit, !summary.decoded.complete);
+  if (!decoded) {
+    return refuse('unsupported_format', decodeError || 'the dsh session log could not be decompressed');
+  }
+  const trimmed = trimTurns(pairTurns(events), limit, !decoded.complete);
   return ok({
     agent: 'dsh',
     id,
     title: summary.title,
-    cwd: summary.cwd,
+    cwd: clipText(summary.cwd, MAX_CWD),
     turns: trimmed.turns,
     truncated: trimmed.truncated,
   });
@@ -739,7 +776,7 @@ function piSessionMeta(file) {
   if (first && first.type === 'session') {
     return {
       id: typeof first.id === 'string' ? first.id : path.basename(file, '.jsonl').split('_').pop(),
-      cwd: typeof first.cwd === 'string' ? first.cwd : null,
+      cwd: typeof first.cwd === 'string' ? clipText(first.cwd, MAX_CWD) : null,
       created: isoFromValue(first.timestamp),
     };
   }
@@ -848,7 +885,7 @@ function piStatus(id) {
     id,
     state: piState(messages, { mtimeMs }),
     title: piTitle(messages),
-    cwd: meta.cwd,
+    cwd: clipText(meta.cwd, MAX_CWD),
     updated_at: isoFromMs(mtimeMs) || meta.created,
     turns: countEvents(events, 'user'),
     last_reply: clipText(lastAssistantText(events), MAX_LAST_REPLY) || null,
@@ -872,7 +909,7 @@ function piReply(id, limit) {
     agent: 'pi',
     id,
     title: piTitle(messages),
-    cwd: meta.cwd,
+    cwd: clipText(meta.cwd, MAX_CWD),
     turns: trimmed.turns,
     truncated: trimmed.truncated,
   });
@@ -983,7 +1020,7 @@ function agyList(limit, cwdFilter) {
     rows.push({
       id: group.id,
       title: group.title,
-      cwd: group.cwd,
+      cwd: clipText(group.cwd, MAX_CWD),
       state: agyTailState(group.id),
       updated_at: isoFromMs(group.updatedMs),
     });
@@ -1011,7 +1048,7 @@ function agyStatus(id) {
     id,
     state,
     title: (group && group.title) || (events.length ? clipText(events.find(event => event.role === 'user')?.text || '', 120) : null),
-    cwd: group ? group.cwd : null,
+    cwd: clipText(group ? group.cwd : null, MAX_CWD),
     updated_at: isoFromMs(mtimeMs),
     turns: countEvents(events, 'user'),
     last_reply: clipText(lastAssistantText(events), MAX_LAST_REPLY) || null,
@@ -1027,7 +1064,7 @@ function agyReply(id, limit) {
     agent: 'agy',
     id,
     title: group ? group.title : null,
-    cwd: group ? group.cwd : null,
+    cwd: clipText(group ? group.cwd : null, MAX_CWD),
     turns: trimmed.turns,
     truncated: trimmed.truncated,
   });
@@ -1099,7 +1136,7 @@ function codexMeta(file) {
   const payload = first && first.payload ? first.payload : {};
   return {
     id: typeof payload.id === 'string' ? payload.id : (typeof payload.session_id === 'string' ? payload.session_id : null),
-    cwd: typeof payload.cwd === 'string' ? payload.cwd : null,
+    cwd: typeof payload.cwd === 'string' ? clipText(payload.cwd, MAX_CWD) : null,
   };
 }
 
@@ -1195,7 +1232,7 @@ function codexList(limit, cwdFilter) {
     rows.push({
       id,
       title: codexTitle(values, indexEntry),
-      cwd: meta.cwd,
+      cwd: clipText(meta.cwd, MAX_CWD),
       state: codexState(values, { mtimeMs }),
       updated_at: (indexEntry && indexEntry.updated) || isoFromMs(mtimeMs),
     });
@@ -1224,7 +1261,7 @@ function codexStatus(id) {
     id,
     state: codexState(values, { mtimeMs }),
     title: codexTitle(values, indexEntry),
-    cwd: meta.cwd,
+    cwd: clipText(meta.cwd, MAX_CWD),
     updated_at: (indexEntry && indexEntry.updated) || isoFromMs(mtimeMs),
     turns: countEvents(events, 'user'),
     last_reply: clipText(lastAssistantText(events), MAX_LAST_REPLY) || null,
@@ -1243,7 +1280,7 @@ function codexReply(id, limit) {
     agent: 'codex',
     id,
     title: codexTitle(values, indexEntry),
-    cwd: meta.cwd,
+    cwd: clipText(meta.cwd, MAX_CWD),
     turns: trimmed.turns,
     truncated: trimmed.truncated,
   });
@@ -1279,7 +1316,7 @@ function claudeMeta(file) {
     if (!value || typeof value !== 'object') continue;
     if (typeof value.cwd === 'string' || typeof value.sessionId === 'string') {
       return {
-        cwd: typeof value.cwd === 'string' ? value.cwd : null,
+        cwd: typeof value.cwd === 'string' ? clipText(value.cwd, MAX_CWD) : null,
         id: typeof value.sessionId === 'string' ? value.sessionId : null,
       };
     }
@@ -1382,7 +1419,7 @@ function claudeStatus(id) {
     id,
     state: claudeState(values, { mtimeMs }),
     title: claudeTitle(values),
-    cwd: meta.cwd,
+    cwd: clipText(meta.cwd, MAX_CWD),
     updated_at: isoFromMs(mtimeMs),
     turns: countEvents(events, 'user'),
     last_reply: clipText(lastAssistantText(events), MAX_LAST_REPLY) || null,
@@ -1400,7 +1437,7 @@ function claudeReply(id, limit) {
     agent: 'claude',
     id,
     title: claudeTitle(values),
-    cwd: meta.cwd,
+    cwd: clipText(meta.cwd, MAX_CWD),
     turns: trimmed.turns,
     truncated: trimmed.truncated,
   });
@@ -1420,7 +1457,10 @@ function runOpencode(args) {
       maxBuffer: 16 * 1024 * 1024,
     });
     if (result.error) {
-      if (result.error.code === 'ENOENT' || result.error.code === 'EACCES') continue;
+      if (result.error.code === 'ENOENT') continue;
+      // EINVAL on Windows means a `.cmd` shim cannot start without a shell; a
+      // later candidate may still be a real executable.
+      if (result.error.code === 'EACCES' || result.error.code === 'EINVAL') continue;
       return { error: `opencode ${args[0]} failed: ${result.error.message}` };
     }
     if (result.status !== 0) {
@@ -1467,7 +1507,7 @@ function opencodeList(limit, cwdFilter) {
       .map(isoFromValue)
       .find(Boolean);
     const state = [item.state, item.status].find(value => ['running', 'completed', 'failed', 'unknown'].includes(value)) || 'unknown';
-    rows.push({ id, title: title ? clipText(title, 200) : null, cwd: cwd || null, state, updated_at: updated || null });
+    rows.push({ id, title: title ? clipText(title, 200) : null, cwd: clipText(cwd || null, MAX_CWD), state, updated_at: updated || null });
     if (rows.length >= limit) break;
   }
   if (!rows.length && list.length) {
@@ -1525,7 +1565,7 @@ function opencodeStatus(id) {
     id,
     state: 'unknown',
     title: title ? clipText(title, 200) : null,
-    cwd: cwd || null,
+    cwd: clipText(cwd || null, MAX_CWD),
     updated_at: isoFromValue(info.time?.updated ?? info.updated_at ?? info.updated),
     turns: countEvents(parsed.events, 'user') || turns.length,
     last_reply: clipText(lastAssistantText(parsed.events), MAX_LAST_REPLY) || null,
@@ -1547,7 +1587,7 @@ function opencodeReply(id, limit) {
     agent: 'opencode',
     id,
     title: title ? clipText(title, 200) : null,
-    cwd: cwd || null,
+    cwd: clipText(cwd || null, MAX_CWD),
     turns: trimmed.turns,
     truncated: trimmed.truncated,
   });

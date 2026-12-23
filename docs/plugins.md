@@ -423,7 +423,8 @@ object whose fields are optional:
   content the Run read earlier does not raise an extra review card for it
   alone. It is not a way around approval: the script still follows the
   machine's own policy, the first-use and first-run rules, and every lasting
-  rule, so an explicit `Ask` rule still asks. The declaration covers the
+  rule, so an explicit `Ask` rule still asks, and an unattended Run or a
+  scheduled Run treats it as any other read. The declaration covers the
   exact script bytes the manifest described, so a changed script needs a new
   declaration. It may be combined with `externalRead: true`. It cannot be
   combined with `alwaysAsk: true` or `outgoingDraft`: such a declaration is
