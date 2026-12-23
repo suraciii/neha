@@ -1,6 +1,8 @@
 //! Conversation-saved Skill tests: quiet saves, confirmation Cards, events,
 //! dismissal, undo, and every refusal that guards them.
 
+use std::time::Duration;
+
 use super::super::*;
 use super::test_support::*;
 
@@ -211,20 +213,9 @@ impl Fixture {
         );
         runtime.instructions_only = instructions_only;
         let log = run_log_for(&self.space, (self.owner.id, self.bot, self.chat, self.run));
-        let result = runtime.skill_save(&log, call).await;
-        let after = self.space.plane.store.last_seq().await.unwrap();
-        let events = if after == before {
-            Vec::new()
-        } else {
-            self.space
-                .plane
-                .store
-                .events_from(before, 100)
-                .await
-                .unwrap()
-                .events
-        };
-        (result, events)
+        let action = Id::new();
+        let result = runtime.skill_save(&log, action, call).await;
+        self.append_staged(&log, action, before, result).await
     }
 
     async fn run_primary_tool(&self, call: SkillSaveCall) -> (ActionResult, Vec<Event>) {
@@ -248,7 +239,44 @@ impl Fixture {
                 self.primary_run,
             ),
         );
-        let result = runtime.skill_save(&log, call).await;
+        let action = Id::new();
+        let result = runtime.skill_save(&log, action, call).await;
+        self.append_staged(&log, action, before, result).await
+    }
+
+    /// Plays the recorder's half of one `skill_save`: takes the staged Card
+    /// and the library lock it retained, appends the staged drafts under that
+    /// lock, and returns the events the record committed.
+    async fn append_staged(
+        &self,
+        log: &neha_bot::run::RunLog<'_>,
+        action: Id,
+        before: neha::seq::Seq,
+        result: ActionResult,
+    ) -> (ActionResult, Vec<Event>) {
+        let drafts = log
+            .cards
+            .lock()
+            .unwrap()
+            .remove(&action)
+            .unwrap_or_default();
+        let locks = log.take_card_locks(action);
+        if drafts.is_empty() {
+            assert!(
+                locks.is_empty(),
+                "a refused save leaves no library lock staged"
+            );
+            return (result, Vec::new());
+        }
+        assert_eq!(
+            locks.len(),
+            1,
+            "a saved Card holds the library lock until the action append"
+        );
+        log.append(drafts)
+            .await
+            .expect("the staged Skill events append with the action");
+        drop(locks);
         let after = self.space.plane.store.last_seq().await.unwrap();
         let events = if after == before {
             Vec::new()
@@ -1227,42 +1255,141 @@ async fn instructions_only_refuses_a_skill_with_scripts() {
 }
 
 #[tokio::test]
-async fn a_runtime_save_is_committed_before_the_tool_returns() {
+async fn a_save_is_staged_with_the_library_lock_until_the_recorder_appends() {
     let fixture = open_fixture(true).await;
-    // The first draft is pending; the call itself has already recorded its
-    // Card, with no recorder append in between.
-    let (result, events) = fixture
-        .run_tool(call(
-            "run-check",
-            "Run check",
-            "First version.",
-            "First body.",
-            SkillLibrary::Bot,
-            &[("check.sh", "echo first")],
-        ))
+    let mut runtime = vault_runtime(
+        &fixture.space,
+        (fixture.owner.id, fixture.bot, fixture.chat, fixture.run),
+        fixture.space.home.root(),
+    );
+    runtime.instructions_only = false;
+    let log = run_log_for(
+        &fixture.space,
+        (fixture.owner.id, fixture.bot, fixture.chat, fixture.run),
+    );
+    let locks = fixture.space.plane.locks.as_ref();
+
+    // 1. A script draft is staged in memory under the library lock. Nothing
+    //    is recorded yet, and a concurrent confirmation waits for the lock.
+    let before = fixture.space.plane.store.last_seq().await.unwrap();
+    let pending_action = Id::new();
+    let result = runtime
+        .skill_save(
+            &log,
+            pending_action,
+            call(
+                "run-check",
+                "Run check",
+                "First version.",
+                "First body.",
+                SkillLibrary::Bot,
+                &[("check.sh", "echo first")],
+            ),
+        )
         .await;
     let output = succeeded(result);
     let pending_draft = output["draft"].as_str().unwrap().to_owned();
-    assert_eq!(events.len(), 1);
-    let pending = fixture.latest_card(&pending_draft).await.unwrap();
-    assert_eq!(pending.state, SkillSaveCardState::Pending);
+    assert_eq!(
+        fixture.space.plane.store.last_seq().await.unwrap(),
+        before,
+        "the tool stages its events; only the recorder's append commits them"
+    );
+    assert!(fixture.latest_card(&pending_draft).await.is_none());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), locks.library())
+            .await
+            .is_err(),
+        "the staged Card retains the library lock"
+    );
+    let blocked = tokio::time::timeout(
+        Duration::from_millis(50),
+        fixture.command(
+            &fixture.owner,
+            Id::new(),
+            CommandCall::SkillDraftConfirm(SkillDraftConfirm {
+                draft: pending_draft.clone(),
+                title: None,
+                description: None,
+            }),
+        ),
+    )
+    .await;
+    assert!(
+        blocked.is_err(),
+        "a confirmation cannot settle the draft while the recorder holds its save"
+    );
 
-    // A quiet save of the same name settles that draft and writes the Skill
-    // in the one append that happens under the library lock.
-    let (result, events) = fixture
-        .run_tool(call(
-            "run-check",
-            "Run check",
-            "Second version.",
-            "Second body.",
-            SkillLibrary::Bot,
-            &[],
-        ))
+    // 2. The recorder takes the staged Card and lock and appends them.
+    let staged = log
+        .cards
+        .lock()
+        .unwrap()
+        .remove(&pending_action)
+        .unwrap_or_default();
+    let held = log.take_card_locks(pending_action);
+    assert_eq!(staged.len(), 1);
+    assert_eq!(held.len(), 1);
+    log.append(staged)
+        .await
+        .expect("the staged pending Card appends with the action result");
+    drop(held);
+    assert_eq!(
+        fixture.latest_card(&pending_draft).await.unwrap().state,
+        SkillSaveCardState::Pending
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), locks.library())
+            .await
+            .is_ok(),
+        "dropping the recorder's guard releases the library lock"
+    );
+
+    // 3. A quiet save of the same name stages the replaced Card, the new
+    //    Skill, its enablement, and the saved Card under one lock; the old
+    //    pending Card stays pending in the record until that single append
+    //    commits.
+    let before_update = fixture.space.plane.store.last_seq().await.unwrap();
+    let update_action = Id::new();
+    let result = runtime
+        .skill_save(
+            &log,
+            update_action,
+            call(
+                "run-check",
+                "Run check",
+                "Second version.",
+                "Second body.",
+                SkillLibrary::Bot,
+                &[],
+            ),
+        )
         .await;
     let output = succeeded(result);
     assert_eq!(output["saved"], json!(true));
     assert_eq!(output["updated"], json!(false));
-    let kinds: Vec<EventKind> = events.iter().map(|event| event.kind).collect();
+    let skill: Id = serde_json::from_value(output["skill"].clone()).unwrap();
+    assert_eq!(
+        fixture.space.plane.store.last_seq().await.unwrap(),
+        before_update,
+        "nothing is written before the recorder's append"
+    );
+    assert_eq!(
+        fixture.latest_card(&pending_draft).await.unwrap().state,
+        SkillSaveCardState::Pending
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), locks.library())
+            .await
+            .is_err(),
+        "the staged save holds the library lock"
+    );
+    let staged = log
+        .cards
+        .lock()
+        .unwrap()
+        .remove(&update_action)
+        .unwrap_or_default();
+    let kinds: Vec<EventKind> = staged.iter().map(|draft| draft.kind).collect();
     assert_eq!(
         kinds,
         [
@@ -1272,13 +1399,25 @@ async fn a_runtime_save_is_committed_before_the_tool_returns() {
             EventKind::MessageAdded
         ]
     );
+    let held = log.take_card_locks(update_action);
+    assert_eq!(held.len(), 1);
+    log.append(staged)
+        .await
+        .expect("the staged save appends with the action result");
+    drop(held);
+    let events = fixture
+        .space
+        .plane
+        .store
+        .events_from(before_update, 100)
+        .await
+        .unwrap()
+        .events;
     let cards = card_references(&events);
     assert_eq!(cards.len(), 2);
     assert_eq!(cards[0].state, SkillSaveCardState::Replaced);
     assert_eq!(cards[0].draft, pending_draft);
     assert_eq!(cards[1].state, SkillSaveCardState::Saved);
-    let skill: Id = serde_json::from_value(output["skill"].clone()).unwrap();
-    // Every effect is already in the projection when the tool returns.
     assert_eq!(
         fixture.latest_card(&pending_draft).await.unwrap().state,
         SkillSaveCardState::Replaced
@@ -1301,7 +1440,7 @@ async fn a_runtime_save_is_committed_before_the_tool_returns() {
         assert!(state.bots[&fixture.bot].skills.contains(&skill));
     }
 
-    // A confirmation that lands after the save finds the old draft replaced
+    // A confirmation that lands after the append finds the old draft replaced
     // and the saved draft closed: neither can write a duplicate Skill.
     for draft in [pending_draft, cards[1].draft.clone()] {
         let error = refused(

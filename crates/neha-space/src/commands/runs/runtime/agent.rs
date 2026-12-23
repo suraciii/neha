@@ -470,7 +470,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                             "the Space Skill run is gone".to_owned(),
                         ));
                     };
-                    Ok(self.skill_save(log, call).await)
+                    Ok(self.skill_save(log, action, call).await)
                 }
                 // Asking the User to take control records nothing here: the
                 // run ends standing aside and the wait is recorded once, with

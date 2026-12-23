@@ -297,6 +297,7 @@ async fn the_management_tool_reads_the_same_summary() {
         cwd: None,
         access: request.access,
         cards: Arc::new(Mutex::new(HashMap::new())),
+        card_locks: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         attempted: Arc::new(AtomicBool::new(false)),
         parts: neha_bot::run::PromptParts {
             bot_name: request.bot.name.clone(),

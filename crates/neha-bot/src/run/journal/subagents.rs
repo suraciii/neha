@@ -63,7 +63,7 @@ fn schedule_origin_standing_work(
         .then_some(id)
 }
 
-impl RunRecorder<'_> {
+impl RunRecorder<'_, '_> {
     /// Spawns one Subagent and returns the answer the Model reads.
     pub(super) async fn spawn_subagent(
         &mut self,

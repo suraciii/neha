@@ -18,6 +18,7 @@ use neha::seq::Seq;
 use neha::surface::ThinkingLevel;
 use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
 use neha_loop::{BudgetExceeded, LoopError};
+use neha_record::locks::LockGuard;
 use neha_record::state::RunView;
 use neha_record::store::{
     AppendRequest, ContinuationWrite, ReasoningRow, ReasoningWrite, RunMetadataWrite,
@@ -59,6 +60,11 @@ pub struct RunLog<'a> {
     /// A Card's File and Message are recorded in the same append as the
     /// action's result: an append that fails leaves no Card and no orphan.
     pub cards: std::sync::Arc<Mutex<HashMap<Id, Vec<EventDraft>>>>,
+    /// The command-plane locks staged with each Card, by the action that staged
+    /// them. A tool that stages a Card under a lock (such as the library lock
+    /// `skill_save` takes) leaves the guard here; the recorder takes both and
+    /// releases the lock only after the Card's append commits.
+    pub card_locks: std::sync::Arc<Mutex<HashMap<Id, Vec<LockGuard<'a>>>>>,
     /// Whether this run already attempted a compaction. A run attempts one
     /// summary at most: a flush that wrote notes is not run again when the
     /// summary that followed it failed.
@@ -644,12 +650,40 @@ impl<'a> RunLog<'a> {
         }
     }
 
+    /// Keeps the events of a Card and one command-plane lock until the action
+    /// that made it finishes.
+    ///
+    /// The recorder takes both and holds the lock until the append that
+    /// records the Card and the action's result commits. A Card staged under a
+    /// lock therefore never waits in memory while another command can act on
+    /// the state the tool read.
+    pub fn stage_card_with_lock(&self, action: Id, drafts: Vec<EventDraft>, lock: LockGuard<'a>) {
+        match self.card_locks.lock() {
+            Ok(mut locks) => {
+                locks.entry(action).or_default().push(lock);
+            }
+            Err(poisoned) => {
+                poisoned.into_inner().entry(action).or_default().push(lock);
+            }
+        }
+        self.stage_card(action, drafts);
+    }
+
     /// Takes the events of the Card one action made.
     pub(super) fn take_card(&self, action: Id) -> Vec<EventDraft> {
         self.cards
             .lock()
             .ok()
             .and_then(|mut cards| cards.remove(&action))
+            .unwrap_or_default()
+    }
+
+    /// Takes the command-plane locks the Card one action staged holds.
+    pub fn take_card_locks(&self, action: Id) -> Vec<LockGuard<'a>> {
+        self.card_locks
+            .lock()
+            .ok()
+            .and_then(|mut locks| locks.remove(&action))
             .unwrap_or_default()
     }
 

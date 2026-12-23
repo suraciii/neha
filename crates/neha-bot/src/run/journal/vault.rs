@@ -14,7 +14,7 @@ use serde_json::json;
 use super::answers::{CredentialRequest, plan_credential_request_with_pending};
 use super::recorder::RunRecorder;
 
-impl RunRecorder<'_> {
+impl RunRecorder<'_, '_> {
     /// Answers one Vault call from the request it already made.
     pub async fn answer_vault_request(
         &mut self,

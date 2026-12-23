@@ -135,10 +135,12 @@ impl RedactingRuntime<'_> {
     }
 
     /// Serves `skill_save`: validate, scan, and either save quietly or stage a
-    /// confirmation draft, all committed atomically under the library lock.
-    pub(crate) async fn skill_save(
+    /// confirmation draft, staged with the library lock the recorder holds
+    /// until the action's append commits the Skill and Cards atomically.
+    pub(crate) async fn skill_save<'a>(
         &self,
-        log: &neha_bot::run::RunLog<'_>,
+        log: &neha_bot::run::RunLog<'a>,
+        action: Id,
         call: SkillSaveCall,
     ) -> ActionResult {
         let externally_tainted = match self.skill_save_access(log).await {
@@ -165,10 +167,11 @@ impl RedactingRuntime<'_> {
             })
             .collect::<Vec<_>>();
         // One library change at a time: the target checks, the replacement
-        // decision, the Skill event, and the Cards commit before the lock is
-        // released, so no command can settle the old draft or write the same
-        // Skill between this call's checks and its events.
-        let _library = self.locks.library().await;
+        // decision, the Skill event, and the Cards are staged under the
+        // library lock, and the recorder holds that guard until the action's
+        // append commits them, so no command can settle the old draft or write
+        // the same Skill between this call's checks and its events.
+        let library = log.locks().library().await;
         let summary = match call.summary_steps {
             Some(steps) => SkillSummaryInput::Given(steps),
             None => SkillSummaryInput::Missing,
@@ -279,9 +282,7 @@ impl RedactingRuntime<'_> {
                 drafts.push(enable);
             }
             drafts.push(saved_draft);
-            if let Err(error) = log.append(drafts).await {
-                return ActionResult::failed(error.to_string());
-            }
+            log.stage_card_with_lock(action, drafts, library);
             return ActionResult::succeeded(ToolOutput::full(
                 json!({
                     "saved": true,
@@ -309,9 +310,7 @@ impl RedactingRuntime<'_> {
             Err(error) => return ActionResult::failed(error.message().to_owned()),
         };
         drafts.push(pending_draft);
-        if let Err(error) = log.append(drafts).await {
-            return ActionResult::failed(error.to_string());
-        }
+        log.stage_card_with_lock(action, drafts, library);
         ActionResult::succeeded(ToolOutput::full(
             json!({
                 "awaiting_approval": true,

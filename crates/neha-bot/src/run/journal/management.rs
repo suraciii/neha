@@ -17,7 +17,7 @@ use super::approval_card::{
 };
 use super::recorder::RunRecorder;
 
-impl RunRecorder<'_> {
+impl RunRecorder<'_, '_> {
     pub(super) async fn approve_space_management(
         &mut self,
         step: u32,

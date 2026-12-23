@@ -279,6 +279,7 @@ pub(crate) async fn finish_quiet_run(
         cwd: pending.cwd.clone(),
         access: pending.access.clone(),
         cards: std::sync::Arc::new(Mutex::new(HashMap::new())),
+        card_locks: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         attempted: std::sync::Arc::new(AtomicBool::new(false)),
         parts: PromptParts {
             bot_name: pending.bot.name.clone(),
@@ -808,6 +809,7 @@ pub(crate) async fn finish_run(
         cwd: pending.cwd.clone(),
         access: pending.access.clone(),
         cards: std::sync::Arc::new(Mutex::new(HashMap::new())),
+        card_locks: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         attempted: std::sync::Arc::clone(&attempted),
         parts: PromptParts {
             bot_name: pending.bot.name.clone(),
@@ -1182,6 +1184,7 @@ pub(crate) async fn finish_run_with(
         cwd: pending.cwd.clone(),
         access: pending.access.clone(),
         cards: std::sync::Arc::new(Mutex::new(HashMap::new())),
+        card_locks: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         attempted,
         parts: PromptParts {
             bot_name: pending.bot.name.clone(),

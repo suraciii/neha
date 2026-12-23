@@ -34,7 +34,7 @@ pub(super) fn minimal_prompts_skips_tainted_write(
         && approval::minimal_prompts_may_skip_with_taint(state, run, true)
 }
 
-impl RunRecorder<'_> {
+impl RunRecorder<'_, '_> {
     /// Reviews a tainted Standing Work write and waits when review asks.
     pub(super) async fn tainted_standing_wait(
         &mut self,

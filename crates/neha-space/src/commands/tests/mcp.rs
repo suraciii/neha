@@ -8660,7 +8660,7 @@ fn computer_mcp_review_recorder<'a>(
     redactor: &'a crate::commands::runs::VaultReasoningRedactor<'a>,
     model: &'a crate::commands::bot_ports::BareModelClient,
     tainted: bool,
-) -> super::super::RunRecorder<'a> {
+) -> super::super::RunRecorder<'a, 'a> {
     let mut recorder = review_recorder(
         &fixture.space,
         model,

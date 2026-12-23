@@ -1655,6 +1655,7 @@ async fn the_attention_summary_tool_reads_only_the_acting_users_work() {
         cwd: None,
         access: request.access,
         cards: Arc::new(Mutex::new(HashMap::new())),
+        card_locks: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         attempted: Arc::new(AtomicBool::new(false)),
         parts: neha_bot::run::PromptParts {
             bot_name: request.bot.name.clone(),

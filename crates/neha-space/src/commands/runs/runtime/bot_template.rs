@@ -620,6 +620,9 @@ mod tests {
                 cwd: None,
                 access,
                 cards,
+                card_locks: std::sync::Arc::new(std::sync::Mutex::new(
+                    std::collections::HashMap::new(),
+                )),
                 attempted: Arc::new(AtomicBool::new(false)),
                 parts: neha_bot::run::PromptParts {
                     bot_name: "Scout".to_owned(),

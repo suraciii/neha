@@ -39,7 +39,7 @@ fn lookup_mcp_outgoing_draft(
     .find_map(|key| drafts.get(&key).cloned())
 }
 
-impl RunRecorder<'_> {
+impl RunRecorder<'_, '_> {
     /// Decides one call of a tool an MCP server gives the Bot.
     ///
     /// A read-only tool runs without a card unless an explicit Ask rule names it.

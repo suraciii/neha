@@ -111,14 +111,14 @@ fn space_served_without_approval(tool: &str) -> bool {
 }
 
 /// Records the steps and actions of one run.
-pub struct RunRecorder<'a> {
+pub struct RunRecorder<'a, 'b> {
     pub log: RunLog<'a>,
     /// The resolved Model name captured with every reply.
     pub model_name: String,
     /// The thinking level captured with every reply.
     pub thinking_level: Option<ThinkingLevel>,
     /// The Vault-aware scrubber used before reasoning reaches the Store.
-    pub reasoning_redactor: Option<&'a dyn ReasoningRedactor>,
+    pub reasoning_redactor: Option<&'b dyn ReasoningRedactor>,
     /// The calls of each step the loop asked about.
     pub call_index: CallIndex,
     /// The tools this run offers on demand: MCP groups and the built-in group.
@@ -136,7 +136,7 @@ pub struct RunRecorder<'a> {
     /// Whether the run's takeover wait was recorded with its request.
     pub recorded_takeover_wait: bool,
     /// The Model calls a compaction makes, on the run's own Provider.
-    pub compactor: Compactor<'a>,
+    pub compactor: Compactor<'b>,
     /// The MCP Servers this Run already reached through a successful call.
     pub trusted_mcp: TrustedMcp,
     /// The meter for this Run's Model calls, when billing is available. Auto
@@ -174,7 +174,7 @@ pub struct RunRecorder<'a> {
     pub web_search: Option<RunWebSearchRefresh>,
 }
 
-impl RunRecorder<'_> {
+impl RunRecorder<'_, '_> {
     /// Rebuilds the instruction from the record as it stands now.
     ///
     /// The MCP catalog is fixed for the Run and sits among the static tool
@@ -636,7 +636,7 @@ fn with_web_activities(data: &mut Value, web_activities: &[WebActivityRecord]) {
     }
 }
 
-impl Recorder for RunRecorder<'_> {
+impl Recorder for RunRecorder<'_, '_> {
     async fn cancelled(&mut self) -> bool {
         self.log.state().read().is_ok_and(|state| {
             !state
@@ -1922,6 +1922,11 @@ impl Recorder for RunRecorder<'_> {
         // one append holds the result, the Card's File, and its Message, so a
         // failed append leaves no Card and no orphaned File or Message.
         let mut drafts = self.log.take_card(action);
+        // A Card staged under a command-plane lock (a Skill save's library
+        // lock) keeps that lock until this append commits: no command can
+        // settle the Card or reuse the state the tool read before the append
+        // lands, and a failed attempt drops the guard here.
+        let _card_locks = self.log.take_card_locks(action);
         drafts.push(self.log.bot_draft(
             EventKind::ActionFinished,
             json!({

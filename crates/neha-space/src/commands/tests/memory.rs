@@ -2446,6 +2446,7 @@ async fn a_flush_note_lands_in_the_groups_scope_and_replaces_its_target() {
             computers: Vec::new(),
         },
         cards: std::sync::Arc::new(Mutex::new(HashMap::new())),
+        card_locks: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         attempted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         parts: PromptParts {
             bot_name: "Scout".to_owned(),

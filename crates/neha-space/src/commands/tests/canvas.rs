@@ -149,6 +149,7 @@ fn log(space: &CanvasSpace) -> neha_bot::run::RunLog<'_> {
             computers: Vec::new(),
         },
         cards: std::sync::Arc::new(Mutex::new(HashMap::new())),
+        card_locks: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         attempted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         parts: neha_bot::run::PromptParts {
             bot_name: "Scout".to_owned(),
