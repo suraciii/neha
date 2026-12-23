@@ -950,11 +950,16 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
                                 out.write(buf, 0, read);
                             }
                             if (total <= 16 * 1024) {
-                                String body = new String(out.toByteArray(), StandardCharsets.UTF_8);
-                                redeemedUrl = DeepLink.parseRedeemResponseUrl(link.origin(), body);
+                                String responseBody =
+                                    new String(out.toByteArray(), StandardCharsets.UTF_8);
+                                redeemedUrl =
+                                    DeepLink.parseRedeemResponseUrl(link.origin(), responseBody);
                                 if (redeemedUrl == null) {
                                     String customCandidate =
-                                        DeepLink.parseCustomRedeemResponseUrl(link.origin(), body);
+                                        DeepLink.parseCustomRedeemResponseUrl(
+                                            link.origin(),
+                                            responseBody
+                                        );
                                     String customOrigin =
                                         customCandidate == null
                                             ? null
