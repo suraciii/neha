@@ -557,6 +557,7 @@ fn recorder_with<'a>(
         tainted: false,
         external_taint: false,
         instruction: neha_bot::run::InstructionState::default(),
+        web_search: None,
     }
 }
 

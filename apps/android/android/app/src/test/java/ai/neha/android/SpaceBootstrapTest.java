@@ -513,6 +513,59 @@ public class SpaceBootstrapTest {
     }
 
     @Test
+    public void customSpaceDomainsRequireAttestationAndStayDisjointFromRootNamespace() {
+        String root = "https://neha.qa.17usoft.com";
+        String custom = "https://neha-travel.qa.17usoft.com";
+
+        assertTrue(SpaceBootstrap.isCustomSpaceOrigin(custom, root));
+        assertFalse(SpaceBootstrap.isCustomSpaceOrigin("https://travel.neha.qa.17usoft.com", root));
+        assertFalse(SpaceBootstrap.isCustomSpaceOrigin(root, root));
+        assertFalse(SpaceBootstrap.isCustomSpaceOrigin("http://neha-travel.qa.17usoft.com", root));
+        assertFalse(SpaceBootstrap.isCustomSpaceOrigin("https://neha-travel.qa.17usoft.com:8443", root));
+        assertFalse(SpaceBootstrap.isCustomSpaceOrigin("https://127.0.0.1", root));
+        assertFalse(SpaceBootstrap.isCustomSpaceOrigin("https://localhost", root));
+        assertFalse(SpaceBootstrap.isCustomSpaceOrigin(custom, "https://localhost"));
+        assertFalse(SpaceBootstrap.isCustomSpaceOrigin(custom, "https://127.0.0.1"));
+        assertFalse(SpaceBootstrap.isCustomSpaceOrigin(custom, "https://169.254.169.254"));
+
+        // Unattested bootstrap fails closed; candidate extractor surfaces root for HTTPS attestation.
+        String json = "{\"address_mode\":\"subdomain\",\"root_origin\":\"" + root + "\"}";
+        assertNull(SpaceBootstrap.parse(custom, json));
+        assertNull(SpaceBootstrap.of(custom, SpaceBootstrap.MODE_SUBDOMAIN, root, false));
+        assertEquals(root, SpaceBootstrap.extractCustomDomainRootCandidate(custom, json));
+
+        SpaceBootstrap verified = SpaceBootstrap.of(custom, SpaceBootstrap.MODE_SUBDOMAIN, root, true);
+        assertNotNull(verified);
+        assertTrue(verified.isSubdomain());
+        assertTrue(verified.isCustomDomain());
+        assertEquals(root, verified.rootOrigin());
+
+        // Handoff refuses unattested custom origins and allows attested ones.
+        String handoffUrl = custom + "/__auth?code=one-time-secret";
+        assertNull(SpaceBootstrap.parseSpaceHandoff(root, handoffUrl));
+        SpaceBootstrap.Handoff allowed = SpaceBootstrap.parseSpaceHandoff(
+            root,
+            handoffUrl,
+            java.util.Collections.singleton(custom)
+        );
+        assertNotNull(allowed);
+        assertEquals(custom, allowed.origin());
+        assertEquals(handoffUrl, allowed.url());
+        assertTrue(allowed.isCustomDomain());
+
+        SpaceBootstrap.Handoff candidate = SpaceBootstrap.parseCustomHandoffCandidate(root, handoffUrl);
+        assertNotNull(candidate);
+        assertEquals(custom, candidate.origin());
+        assertTrue(candidate.isCustomDomain());
+        assertNull(
+            SpaceBootstrap.parseCustomHandoffCandidate(
+                root,
+                "https://travel.neha.qa.17usoft.com/__auth?code=one-time-secret"
+            )
+        );
+    }
+
+    @Test
     public void crossRuntimeParityFixtureMatchesRoutingHandoffAndCookieRules() throws Exception {
         Map<String, Object> fixture = loadParityFixture();
 

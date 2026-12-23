@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use crate::postgres::{
     HOST_SCHEMA, HOST_V16_SCHEMA, host_v15_schema_present, host_v16_schema_present,
-    host_v17_schema_present, host_v18_schema_present, initialize, test_admin_pool, test_pool,
-    test_pool_shared_host, verify_schema_versions,
+    host_v17_schema_present, host_v18_schema_present, host_v19_schema_present, initialize,
+    test_admin_pool, test_pool, test_pool_shared_host, verify_schema_versions,
 };
 use neha::id::Id;
 use neha::time::Timestamp;
@@ -48,6 +48,15 @@ async fn drop_v18_host_columns(admin: &sqlx::PgPool) {
         "ALTER TABLE host_deployment_config DROP COLUMN IF EXISTS web_search_json",
         "ALTER TABLE host_deployment_config DROP COLUMN IF EXISTS sealed_web_search_api_key",
         "ALTER TABLE host_deployment_usage DROP COLUMN IF EXISTS web_search_requests",
+    ] {
+        sqlx::query(statement).execute(admin).await.unwrap();
+    }
+}
+
+async fn drop_v19_host_columns(admin: &sqlx::PgPool) {
+    for statement in [
+        "DROP INDEX IF EXISTS host_spaces_custom_host",
+        "ALTER TABLE host_spaces DROP COLUMN IF EXISTS custom_host",
     ] {
         sqlx::query(statement).execute(admin).await.unwrap();
     }
@@ -726,6 +735,7 @@ async fn postgres_host_v14_baseline_requires_expand_and_preserves_rows() {
     drop_v16_host_tables(&admin).await;
     drop_v17_host_columns(&admin).await;
     drop_v18_host_columns(&admin).await;
+    drop_v19_host_columns(&admin).await;
     sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
         .bind(HOST_SCHEMA_VERSION - 2)
         .execute(&admin)
@@ -737,6 +747,7 @@ async fn postgres_host_v14_baseline_requires_expand_and_preserves_rows() {
     assert!(!host_v16_schema_present(&mut connection).await.unwrap());
     assert!(!host_v17_schema_present(&mut connection).await.unwrap());
     assert!(!host_v18_schema_present(&mut connection).await.unwrap());
+    assert!(!host_v19_schema_present(&mut connection).await.unwrap());
     drop(connection);
     let error = initialize(&admin).await.unwrap_err();
     assert!(
@@ -763,6 +774,7 @@ async fn postgres_host_v14_baseline_requires_expand_and_preserves_rows() {
     assert!(host_v16_schema_present(&mut connection).await.unwrap());
     assert!(host_v17_schema_present(&mut connection).await.unwrap());
     assert!(host_v18_schema_present(&mut connection).await.unwrap());
+    assert!(host_v19_schema_present(&mut connection).await.unwrap());
     drop(connection);
     grant_v16_host_tables_to_runtime(&admin, &schema).await;
     verify_schema_versions(&pool).await.unwrap();
@@ -846,6 +858,7 @@ async fn postgres_host_oldest_supported_expands_all_additive_objects_without_adv
     drop_v16_host_tables(&admin).await;
     drop_v17_host_columns(&admin).await;
     drop_v18_host_columns(&admin).await;
+    drop_v19_host_columns(&admin).await;
     sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
         .bind(HOST_SCHEMA_VERSION - 2)
         .execute(&admin)
@@ -856,6 +869,7 @@ async fn postgres_host_oldest_supported_expands_all_additive_objects_without_adv
     assert!(!host_v16_schema_present(&mut connection).await.unwrap());
     assert!(!host_v17_schema_present(&mut connection).await.unwrap());
     assert!(!host_v18_schema_present(&mut connection).await.unwrap());
+    assert!(!host_v19_schema_present(&mut connection).await.unwrap());
     drop(connection);
     assert!(initialize(&admin).await.is_err());
     assert!(verify_schema_versions(&pool).await.is_err());
@@ -867,6 +881,7 @@ async fn postgres_host_oldest_supported_expands_all_additive_objects_without_adv
     assert!(host_v16_schema_present(&mut connection).await.unwrap());
     assert!(host_v17_schema_present(&mut connection).await.unwrap());
     assert!(host_v18_schema_present(&mut connection).await.unwrap());
+    assert!(host_v19_schema_present(&mut connection).await.unwrap());
     drop(connection);
     grant_v16_host_tables_to_runtime(&admin, &schema).await;
     verify_schema_versions(&pool).await.unwrap();
@@ -898,6 +913,7 @@ async fn postgres_host_n_minus_one_expands_web_search_without_advancing() {
     let admin = test_admin_pool(&url, &schema).await.unwrap();
     drop_v17_host_columns(&admin).await;
     drop_v18_host_columns(&admin).await;
+    drop_v19_host_columns(&admin).await;
     sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
         .bind(HOST_SCHEMA_VERSION - 1)
         .execute(&admin)
@@ -907,6 +923,7 @@ async fn postgres_host_n_minus_one_expands_web_search_without_advancing() {
     assert!(host_v16_schema_present(&mut connection).await.unwrap());
     assert!(!host_v17_schema_present(&mut connection).await.unwrap());
     assert!(!host_v18_schema_present(&mut connection).await.unwrap());
+    assert!(!host_v19_schema_present(&mut connection).await.unwrap());
     drop(connection);
     let error = initialize(&admin).await.unwrap_err();
     assert!(
@@ -925,6 +942,7 @@ async fn postgres_host_n_minus_one_expands_web_search_without_advancing() {
         .unwrap();
     assert!(host_v17_schema_present(&mut connection).await.unwrap());
     assert!(host_v18_schema_present(&mut connection).await.unwrap());
+    assert!(host_v19_schema_present(&mut connection).await.unwrap());
     let expanded: (i64, i64) =
         sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
             .fetch_one(&mut *connection)
@@ -986,18 +1004,64 @@ async fn postgres_claim_operator_serializes_concurrent_tokens_and_reserve_space_
         .await
         .unwrap();
     assert_eq!(reserved.id, space_id);
-    // Repeated address must roll back cleanly without corrupting the pooled connection.
+    // Repeated address must roll back cleanly without corrupting the pooled connection,
+    // including when a valid custom_host is supplied alongside the taken address.
     assert!(matches!(
         store
             .reserve_space(Id::new(), "alpha", "Duplicate", winner.id, 2, Some(2))
             .await,
         Err(neha_host::store::HostError::AddressTaken)
     ));
+    let pools = vec!["default".to_owned()];
+    assert!(matches!(
+        store
+            .reserve_space_in_least_loaded_pool_with_host(
+                Id::new(),
+                "alpha",
+                Some("alpha-custom.example.org"),
+                "Duplicate With Custom Host",
+                winner.id,
+                3,
+                Some(3),
+                &pools,
+            )
+            .await,
+        Err(neha_host::store::HostError::AddressTaken)
+    ));
     let second_space = store
-        .reserve_space(Id::new(), "beta", "Beta", winner.id, 2, Some(2))
+        .reserve_space_in_least_loaded_pool_with_host(
+            Id::new(),
+            "beta",
+            Some("beta-custom.example.org"),
+            "Beta",
+            winner.id,
+            3,
+            Some(3),
+            &pools,
+        )
         .await
         .unwrap();
     assert_eq!(second_space.address, "beta");
+    assert_eq!(
+        second_space.custom_host.as_deref(),
+        Some("beta-custom.example.org")
+    );
+    // Duplicate custom_host must cleanly return CustomHostTaken without aborting the pool.
+    assert!(matches!(
+        store
+            .reserve_space_in_least_loaded_pool_with_host(
+                Id::new(),
+                "gamma",
+                Some("beta-custom.example.org"),
+                "Duplicate Custom Host",
+                winner.id,
+                3,
+                Some(3),
+                &pools,
+            )
+            .await,
+        Err(neha_host::store::HostError::CustomHostTaken)
+    ));
 
     drop(store);
     pool.close().await;

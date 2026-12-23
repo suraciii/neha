@@ -79,6 +79,12 @@ pub struct DeploymentConfig {
     /// external sign-in, and the client shows nothing about it.
     #[serde(default)]
     pub external_providers: Vec<ExternalProviderView>,
+    /// Whether Operators may assign an independent custom HTTPS domain to
+    /// individual Spaces on this multi-Space deployment. Absent on servers
+    /// that predate the field, which clients read as false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub allow_custom_space_domains: Option<bool>,
     /// What the Hosted Console may show on this deployment and for the
     /// signed-in Account. Optional on the wire so an N-1 client still decodes;
     /// a server that predates the field sends none.
@@ -340,6 +346,12 @@ pub struct ImportedSpace {
 pub struct AdminSpaceView {
     pub id: Id,
     pub address: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub custom_host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub url: Option<String>,
     pub name: String,
     pub owner_email: String,
     pub status: String,
@@ -504,6 +516,8 @@ pub struct AdminSystemView {
     pub workers_enabled: bool,
     pub workers_always_on: bool,
     pub allow_private_endpoints: bool,
+    #[serde(default)]
+    pub allow_custom_space_domains: bool,
     pub outbound_proxy_configured: bool,
     pub max_spaces: Option<u32>,
 }

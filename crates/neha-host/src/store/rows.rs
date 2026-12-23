@@ -144,6 +144,7 @@ pub(crate) fn space_from_row(row: &DbRow) -> Result<HostSpace, sqlx::Error> {
     Ok(HostSpace {
         id: row.get_id("id")?,
         address: row.get_str("address")?,
+        custom_host: row.get_opt_str("custom_host")?,
         name: row.get_str("name")?,
         owner_account_id: row.get_id("owner_account_id")?,
         status: row.get_str("status")?,

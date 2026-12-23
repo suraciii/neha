@@ -103,7 +103,9 @@ Create a dedicated Bot for a specific role (for example a researcher or coder):
   neha chat send --bot "$BOT_ID" "Check the files in your workspace."
   ```
 
-Each Bot gets its own folder in its Computer's working directory. A Bot works on one request at a time; messages sent while it is busy join the active work unless you choose **Queue for later** in **Settings → Preferences** (`neha preference set queue`). Select **Stop** above the message box (or run `neha run stop <run-id>`) to cancel a Run at any time.
+Each Bot gets its own folder in its Computer's working directory. A Bot works on one request at a time. Messages sent while it is busy join the active work unless you choose **Queue for later** in **Settings → Preferences** (`neha preference set queue`).
+
+By default, while the Bot works, the square at the end of the empty message box stops the Run. Type a Message or attach a File and the square changes to a send arrow. You can also stop a Run with `neha run stop <run-id>`.
 
 ## Manage a Bot in the browser
 
@@ -148,7 +150,9 @@ Images and audio preview or play inline in the browser, and PDFs open in an in-a
 
 ## Search the record
 
-Press `Cmd/Ctrl+K` (or choose **Search** in the sidebar) to search Messages, Files, Pages, Bots, Groups, and Boards you can access. Filter by Bot, attachments, or time range, and navigate results with the arrow keys and Enter.
+Press `Cmd/Ctrl+K` or choose **Search** in the sidebar. Reopen a recent Bot, Group, or Board, or type words from a Message, File name, Page title, or Canvas. You can also search for a Bot, Group, or Board by name.
+
+Use the arrow keys and Enter to open a result or expand a long group. If the same words appear in a Message and its attachment's name, you can find each in its own group. Select **With a File** to see matching Files first, followed by matching Messages with attachments. You can also narrow the search to one Bot, Group, or Board or choose a time range. **Clear filters** keeps your search words.
 
 From the CLI:
 

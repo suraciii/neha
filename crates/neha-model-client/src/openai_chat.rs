@@ -181,14 +181,14 @@ pub(super) async fn chat_completions(
             })?;
         activities.observe(&raw);
         if let Some(count) = reported_search_requests(&raw) {
-            usage.web_search_requests = count;
+            usage.web_search_requests = usage.web_search_requests.max(count);
         }
         for key in ["server_tool_calls", "annotations"] {
             if let Some(value) = raw
                 .pointer("/choices/0/delta")
                 .and_then(|delta| delta.get(key))
             {
-                native_state.insert(key.to_owned(), value.clone());
+                append_native_state(&mut native_state, key, value);
             }
         }
         if let Some(error) = &chunk.error {
@@ -270,12 +270,16 @@ pub(super) async fn chat_completions(
             if let Some(cost) = reported.cost.and_then(neha::usage::usd_f64_to_micro_usd) {
                 reported_cost_micro_usd = Some(cost);
             }
-            usage = reported.normalize();
+            let mut normalized = reported.normalize();
+            normalized.web_search_requests = normalized
+                .web_search_requests
+                .max(usage.web_search_requests);
+            usage = normalized;
         }
     }
-    if usage.web_search_requests == 0 {
-        usage.web_search_requests = activities.search_call_count();
-    }
+    usage.web_search_requests = usage
+        .web_search_requests
+        .max(activities.search_call_count());
     if let Some(mut failure) = finish_failure {
         match &mut failure {
             ModelError::Truncated {
@@ -347,6 +351,17 @@ pub(super) async fn chat_completions(
         continuation,
         web_activities,
     })
+}
+
+fn append_native_state(state: &mut serde_json::Map<String, Value>, key: &str, value: &Value) {
+    match (state.get_mut(key), value) {
+        (Some(Value::Array(existing)), Value::Array(incoming)) => {
+            existing.extend(incoming.iter().cloned());
+        }
+        _ => {
+            state.insert(key.to_owned(), value.clone());
+        }
+    }
 }
 
 /// Whether this base URL is the public OpenAI endpoint.

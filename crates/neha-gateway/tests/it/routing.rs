@@ -108,6 +108,7 @@ fn single_origin_config(root_upstream: SocketAddr) -> neha_gateway::Config {
         local_compute_pools: vec!["default".to_owned()],
         compute_pool_gateways: HashMap::new(),
         pool_only: false,
+        allow_custom_space_domains: false,
         secret: SECRET.to_vec(),
         trusted_proxies: Vec::new(),
         connect_timeout: Duration::from_millis(750),
@@ -2248,6 +2249,7 @@ async fn a_stalled_root_upstream_times_out_with_504() {
         local_compute_pools: vec!["default".to_owned()],
         compute_pool_gateways: HashMap::new(),
         pool_only: false,
+        allow_custom_space_domains: false,
         secret: SECRET.to_vec(),
         trusted_proxies: Vec::new(),
         connect_timeout: Duration::from_millis(750),
@@ -2827,6 +2829,7 @@ async fn a_failed_directory_refresh_is_shared_by_concurrent_421s() {
         local_compute_pools: vec!["default".to_owned()],
         compute_pool_gateways: HashMap::new(),
         pool_only: false,
+        allow_custom_space_domains: false,
         secret: SECRET.to_vec(),
         trusted_proxies: Vec::new(),
         connect_timeout: Duration::from_millis(750),
@@ -3128,6 +3131,7 @@ async fn root_retry_fails_over_upstreams_and_recovers_from_idle_keepalive_close(
         local_compute_pools: vec!["default".to_owned()],
         compute_pool_gateways: HashMap::new(),
         pool_only: false,
+        allow_custom_space_domains: false,
         secret: SECRET.to_vec(),
         trusted_proxies: Vec::new(),
         connect_timeout: Duration::from_millis(750),
@@ -3190,6 +3194,7 @@ async fn root_retry_fails_over_upstreams_and_recovers_from_idle_keepalive_close(
         local_compute_pools: vec!["default".to_owned()],
         compute_pool_gateways: HashMap::new(),
         pool_only: false,
+        allow_custom_space_domains: false,
         secret: SECRET.to_vec(),
         trusted_proxies: Vec::new(),
         connect_timeout: Duration::from_millis(750),
@@ -3270,6 +3275,7 @@ async fn cold_wake_on_single_replica_replacement_reaches_new_pod() {
         local_compute_pools: vec!["default".to_owned()],
         compute_pool_gateways: HashMap::new(),
         pool_only: false,
+        allow_custom_space_domains: false,
         secret: SECRET.to_vec(),
         trusted_proxies: Vec::new(),
         connect_timeout: Duration::from_millis(750),
@@ -3335,6 +3341,7 @@ async fn root_delete_does_not_retry_after_connection_closed_before_response() {
         local_compute_pools: vec!["default".to_owned()],
         compute_pool_gateways: HashMap::new(),
         pool_only: false,
+        allow_custom_space_domains: false,
         secret: SECRET.to_vec(),
         trusted_proxies: Vec::new(),
         connect_timeout: Duration::from_millis(750),
@@ -4684,6 +4691,93 @@ async fn a_public_pages_origin_routes_public_template_links_by_space_id() {
     }
     assert_eq!(requests.lock().unwrap().len(), forwarded);
     gateway.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn custom_space_domains_route_when_enabled_and_stay_closed_when_disabled() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let state = Arc::clone(&requests);
+    let space = server(Router::new().fallback(move |request: Request<Body>| {
+        let state = Arc::clone(&state);
+        async move {
+            record(&state, request).await;
+            (StatusCode::OK, "custom-domain-space")
+        }
+    }))
+    .await;
+    let space_id = Id::new();
+    let p = placement(space_id, Some(space.addr));
+
+    // When disabled (default), unknown hosts return 404 without hitting the directory.
+    let disabled_config = base_config(Vec::new());
+    let (disabled_gw, disabled_dir) = gateway_with_config(
+        disabled_config,
+        snapshot(vec![node(space.addr, false)], vec![]),
+    )
+    .await;
+    disabled_dir.set_custom_host("neha-travel.qa.17usoft.com", Some(p.clone()));
+    let (status, _) = get_response(disabled_gw.addr, "neha-travel.qa.17usoft.com", "/api/me").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(disabled_dir.custom_host_reads(), 0);
+    disabled_gw.shutdown().await;
+
+    // When enabled, custom hosts route to their Space Pod preserving Host,
+    // unknown hosts are negative-cached and rate-limited, and space-domain-changed
+    // invalidates the cached placement immediately.
+    let mut enabled_config = base_config(Vec::new());
+    enabled_config.allow_custom_space_domains = true;
+    enabled_config.unknown_rate_limit = 1;
+    enabled_config.trusted_proxies = vec!["127.0.0.1/32".parse().unwrap()];
+    let (gw, dir) = gateway_with_config(
+        enabled_config,
+        snapshot(vec![node(space.addr, false)], vec![p.clone()]),
+    )
+    .await;
+    dir.set_custom_host("neha-travel.qa.17usoft.com", Some(p.clone()));
+
+    let (status, body) = get_response(gw.addr, "neha-travel.qa.17usoft.com", "/api/me").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "custom-domain-space");
+    assert_eq!(
+        requests
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .headers
+            .get("host")
+            .unwrap(),
+        "neha-travel.qa.17usoft.com"
+    );
+
+    // Unknown custom hosts hit negative cache + rate limit.
+    let (unknown1, _) = get_response(gw.addr, "unknown.qa.17usoft.com", "/api/me").await;
+    assert_eq!(unknown1, StatusCode::NOT_FOUND);
+    let (unknown2, _) = get_response(gw.addr, "unknown.qa.17usoft.com", "/api/me").await;
+    assert_eq!(unknown2, StatusCode::TOO_MANY_REQUESTS);
+
+    // Clearing the custom host + sending internal space-domain-changed evicts the cache.
+    dir.set_custom_host("neha-travel.qa.17usoft.com", None);
+    let target = format!("/internal/spaces/{space_id}/space-domain-changed");
+    let control = signed_internal_post(gw.addr, &target).await;
+    assert_eq!(control.status(), StatusCode::OK);
+    let (after_evict, _) = get_response(gw.addr, "neha-travel.qa.17usoft.com", "/api/me").await;
+    assert_eq!(after_evict, StatusCode::NOT_FOUND);
+
+    gw.shutdown().await;
+}
+
+async fn signed_internal_post(addr: SocketAddr, target: &str) -> reqwest::Response {
+    let host = addr.to_string();
+    let signer = GatewaySignature::new(SECRET.to_vec());
+    let signature = signer.sign("POST", target, &host);
+    reqwest::Client::new()
+        .post(format!("http://{addr}{target}"))
+        .header(reqwest::header::HOST, &host)
+        .header(neha::cluster::GATEWAY_SIGNATURE_HEADER, signature)
+        .send()
+        .await
+        .expect("internal post")
 }
 
 async fn read_http_headers(stream: &mut tokio::net::TcpStream) {

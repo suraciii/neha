@@ -465,14 +465,14 @@ export type AdminSpaceCreditDetail = { space: AdminSpaceCreditRow, grants: Array
 /**
  * Operator-facing view of one Space's credit balance.
  */
-export type AdminSpaceCreditRow = { space_id: string, space_name: string, space_address: string, space_status: string, owner_email: string, granted_micro_usd: number, spent_micro_usd: number, compute_spent_micro_usd: number, compute_seconds: number, remaining_micro_usd: number, suspended: boolean, updated_at: number, };
+export type AdminSpaceCreditRow = { space_id: string, space_name: string, space_address: string, space_host?: string, space_status: string, owner_email: string, granted_micro_usd: number, spent_micro_usd: number, compute_spent_micro_usd: number, compute_seconds: number, remaining_micro_usd: number, suspended: boolean, updated_at: number, };
 
-export type AdminSpaceUsageRow = { space_id: string, space_name: string, space_address: string, calls: number, usage: Usage, cost_micro_usd: number, compute_cost_micro_usd: number, compute_seconds: number, remaining_micro_usd: number, };
+export type AdminSpaceUsageRow = { space_id: string, space_name: string, space_address: string, space_host?: string, calls: number, usage: Usage, cost_micro_usd: number, compute_cost_micro_usd: number, compute_seconds: number, remaining_micro_usd: number, };
 
 /**
  * One Space row in the Operator's Space list.
  */
-export type AdminSpaceView = { id: string, address: string, name: string, owner_email: string, status: string, created_at: number, deleted_at: number | null, };
+export type AdminSpaceView = { id: string, address: string, custom_host?: string, url?: string, name: string, owner_email: string, status: string, created_at: number, deleted_at: number | null, };
 
 /**
  * The Operator's Space listing.
@@ -482,7 +482,7 @@ export type AdminSpacesResponse = { spaces: Array<AdminSpaceView>, };
 /**
  * Read-only operational snapshot of the Deployment's effective configuration.
  */
-export type AdminSystemView = { version: string, schema_version: number, deployment_mode: DeploymentMode, address_mode: AddressMode, ux_mode: UxMode, domain: string, origin: string, database_backend: string, storage_backend: string, require_email: boolean, password_login: boolean, passkey_enabled: boolean, external_providers: Array<ExternalProviderView>, mail_configured: boolean, mail_transport: string | null, mail_from: string | null, workers_enabled: boolean, workers_always_on: boolean, allow_private_endpoints: boolean, outbound_proxy_configured: boolean, max_spaces: number | null, };
+export type AdminSystemView = { version: string, schema_version: number, deployment_mode: DeploymentMode, address_mode: AddressMode, ux_mode: UxMode, domain: string, origin: string, database_backend: string, storage_backend: string, require_email: boolean, password_login: boolean, passkey_enabled: boolean, external_providers: Array<ExternalProviderView>, mail_configured: boolean, mail_transport: string | null, mail_from: string | null, workers_enabled: boolean, workers_always_on: boolean, allow_private_endpoints: boolean, allow_custom_space_domains: boolean, outbound_proxy_configured: boolean, max_spaces: number | null, };
 
 /**
  * Request payload for updating one Deployment hosted Model.
@@ -888,6 +888,12 @@ password_login: boolean,
  */
 external_providers: Array<ExternalProviderView>,
 /**
+ * Whether Operators may assign an independent custom HTTPS domain to
+ * individual Spaces on this multi-Space deployment. Absent on servers
+ * that predate the field, which clients read as false.
+ */
+allow_custom_space_domains?: boolean,
+/**
  * What the Hosted Console may show on this deployment and for the
  * signed-in Account. Optional on the wire so an N-1 client still decodes;
  * a server that predates the field sends none.
@@ -1215,6 +1221,11 @@ id: string,
  * The subdomain prefix.
  */
 address: string,
+/**
+ * Optional Operator-configured custom HTTPS hostname that replaces
+ * `{address}.{NEHA_DOMAIN}` as this Space's sole canonical host.
+ */
+custom_host?: string,
 /**
  * The name a person reads.
  */
@@ -1551,6 +1562,10 @@ space_name: string,
  */
 space_address: string,
 /**
+ * The Space's canonical origin URL, when known.
+ */
+space_url?: string,
+/**
  * The inviting Owner's display name.
  */
 inviter: string,
@@ -1590,6 +1605,11 @@ id: string,
  * The subdomain prefix.
  */
 address: string,
+/**
+ * Optional Operator-configured custom HTTPS hostname that replaces
+ * `{address}.{NEHA_DOMAIN}` as this Space's sole canonical host.
+ */
+custom_host?: string,
 /**
  * The name a person reads.
  */

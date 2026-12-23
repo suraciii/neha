@@ -120,10 +120,34 @@ impl fmt::Debug for RelayAuth {
     }
 }
 
+/// Minimum interval between opportunistic full-table sweeps of expired nonces.
+/// Capacity exhaustion always prunes immediately regardless of this interval,
+/// and expired lookups are evicted in O(1).
+const NONCE_PRUNE_INTERVAL_SECS: u64 = 60;
+
 #[derive(Clone, Copy, Debug)]
 struct TicketUse {
     endpoint: EndpointId,
     exp: u64,
+}
+
+#[derive(Default)]
+struct NonceTable {
+    entries: HashMap<[u8; 16], TicketUse>,
+    last_prune: u64,
+}
+
+impl NonceTable {
+    fn prune(&mut self, now: u64) {
+        self.entries.retain(|_, used| used.exp > now);
+        self.last_prune = now;
+    }
+
+    fn evict_if_expired(&mut self, nonce: &[u8; 16], now: u64) {
+        if self.entries.get(nonce).is_some_and(|used| used.exp <= now) {
+            self.entries.remove(nonce);
+        }
+    }
 }
 
 /// `AccessControl` implementation for all three Neha modes.
@@ -131,7 +155,7 @@ struct TicketUse {
 /// Debug output and denial reasons never contain the presented token.
 pub struct NehaRelayAccess {
     auth: RelayAuth,
-    nonces: Mutex<HashMap<[u8; 16], TicketUse>>,
+    nonces: Mutex<NonceTable>,
 }
 
 impl fmt::Debug for NehaRelayAccess {
@@ -144,6 +168,7 @@ impl fmt::Debug for NehaRelayAccess {
                     .nonces
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .entries
                     .len(),
             )
             .finish()
@@ -156,7 +181,7 @@ impl NehaRelayAccess {
     pub fn new(auth: RelayAuth) -> Self {
         Self {
             auth,
-            nonces: Mutex::new(HashMap::new()),
+            nonces: Mutex::new(NonceTable::default()),
         }
     }
 
@@ -192,15 +217,8 @@ impl NehaRelayAccess {
         self.nonces
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entries
             .len()
-    }
-
-    fn prune_nonces(&self, now: u64) {
-        let mut nonces = self
-            .nonces
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        nonces.retain(|_, used| used.exp > now);
     }
 
     fn authorize(&self, token: Option<&str>, endpoint: EndpointId, now: u64) -> Access {
@@ -233,7 +251,6 @@ impl NehaRelayAccess {
                 }
             }
             RelayAuth::SignedTicket { trusted_issuers } => {
-                self.prune_nonces(now);
                 let Some(token) = token else {
                     return deny("missing signed relay credential");
                 };
@@ -248,6 +265,12 @@ impl NehaRelayAccess {
                                 return deny("untrusted peer grant issuer");
                             }
                             if grant.verify(now, &grant.space_pk).is_err() {
+                                if now >= grant.exp {
+                                    self.nonces
+                                        .lock()
+                                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                        .evict_if_expired(&grant.nonce, now);
+                                }
                                 return deny("peer grant rejected");
                             }
                             (grant.space_pk, grant.nonce, grant.exp)
@@ -261,6 +284,12 @@ impl NehaRelayAccess {
                                 return deny("untrusted bootstrap ticket issuer");
                             }
                             if ticket.verify(now, &ticket.space_pk).is_err() {
+                                if now >= ticket.exp {
+                                    self.nonces
+                                        .lock()
+                                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                        .evict_if_expired(&ticket.nonce, now);
+                                }
                                 return deny("bootstrap ticket rejected");
                             }
                             (ticket.space_pk, ticket.nonce, ticket.exp)
@@ -269,31 +298,44 @@ impl NehaRelayAccess {
                     }
                 };
                 let _ = signed.0;
-                let mut nonces = self
+                let mut table = self
                     .nonces
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                match nonces.get(&signed.1) {
-                    Some(used) if used.endpoint == endpoint => Access::Allow,
-                    Some(_) => deny("signed relay credential was already used by another endpoint"),
-                    // The signature and expiry were verified above, so only a
-                    // genuine credential can reach the cap; the check and the
-                    // insert share one lock, so concurrent connects cannot
-                    // exceed it.
-                    None if nonces.len() >= max_tracked_nonces => {
-                        deny("too many distinct relay credentials are tracked")
+                if let Some(used) = table.entries.get(&signed.1).copied() {
+                    if used.exp > now {
+                        return if used.endpoint == endpoint {
+                            Access::Allow
+                        } else {
+                            deny("signed relay credential was already used by another endpoint")
+                        };
                     }
-                    None => {
-                        nonces.insert(
-                            signed.1,
-                            TicketUse {
-                                endpoint,
-                                exp: signed.2,
-                            },
-                        );
-                        Access::Allow
-                    }
+                    table.entries.remove(&signed.1);
                 }
+                // Sweep expired nonces only when the table is full, the clock
+                // stepped backward, or the periodic interval elapsed, instead
+                // of O(N) on every auth.
+                if table.entries.len() >= max_tracked_nonces
+                    || now < table.last_prune
+                    || now >= table.last_prune.saturating_add(NONCE_PRUNE_INTERVAL_SECS)
+                {
+                    table.prune(now);
+                }
+                // The signature and expiry were verified above, so only a
+                // genuine credential can reach the cap; the check and the
+                // insert share one lock, so concurrent connects cannot
+                // exceed it.
+                if table.entries.len() >= max_tracked_nonces {
+                    return deny("too many distinct relay credentials are tracked");
+                }
+                table.entries.insert(
+                    signed.1,
+                    TicketUse {
+                        endpoint,
+                        exp: signed.2,
+                    },
+                );
+                Access::Allow
             }
         }
     }

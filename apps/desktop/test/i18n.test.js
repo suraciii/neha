@@ -170,18 +170,21 @@ test("the Chinese native menus use the same Space term as the rest of the produc
   assert.equal(chinese.menuYourSpaces, "你的 Space");
 });
 
-test("the Chinese native messages use the product's Chinese terms and never say 计算机", () => {
+test("the Chinese native messages use the product's Chinese terms and avoid retired terms", () => {
   // Cover plurals and letter case. Placeholders and quoted data are data, not
   // copy, so `{computer}` or a code span must not trip the gate.
   const forbidden = /\b(?:Workspaces?|Canvase?s?|Vaults?|Primary|Subagents?|Computers?)\b/i;
+  const retiredChinese = /计算机|凭据|群聊|子代理|运维|候选名单/;
   const withoutData = (text) =>
     text
       .replace(/\{[^}]*\}/g, " ")
       .replace(/`[^`]*`/g, " ")
       .replace(/https?:\/\/\S+/g, " ");
+  // Space is never localized into 空间; only disk-space phrasing may use it.
+  const withoutDiskSpace = (text) => text.replace(/(?:磁盘|存储|可用|剩余)空间/g, " ");
   for (const [path, text] of messageLeaves(messages("zh-CN"), "zh-CN")) {
-    assert.equal(text.includes("计算机"), false, `${path}: ${text}`);
-    assert.equal(text.includes("凭据"), false, `${path}: ${text}`);
+    assert.equal(retiredChinese.test(text), false, `${path}: ${text}`);
+    assert.equal(withoutDiskSpace(text).includes("空间"), false, `${path}: ${text}`);
     assert.equal(forbidden.test(withoutData(text)), false, `${path}: ${text}`);
   }
 });
@@ -244,7 +247,8 @@ test("native pairing dialogs use Add wording in both locales", () => {
 
   const chinese = messages("zh-CN");
   assert.equal(chinese.pairConnect, "添加这台电脑");
-  assert.equal(chinese.pairMessage, "把这台电脑添加到当前空间？");
+  assert.equal(chinese.pairMessage, "把这台电脑添加到当前 Space？");
+  assert.ok(chinese.pairDetail("https://space.example", "/work").includes("Space 地址："));
 });
 
 test("native shell copy uses calm user-facing language in both locales", () => {

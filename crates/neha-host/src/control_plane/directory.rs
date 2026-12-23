@@ -597,7 +597,7 @@ impl ControlPlane {
     /// view shared by the Space listing and an accepted invitation.
     pub fn space_view(&self, space: HostSpace, role: Option<String>) -> SpaceView {
         SpaceView {
-            url: self.shared_space_origin(&space.address),
+            url: self.shared_space_origin_of(&space),
             role,
             space,
         }
@@ -810,9 +810,11 @@ impl ControlPlane {
                 }
                 _ => (None, None, None),
             };
+        let space_url = Some(self.shared_space_origin_of(&space));
         Ok(SpaceInvitationInfo {
             space_name: space.name,
             space_address: space.address,
+            space_url,
             inviter: inviter.display_name,
             role: "member".to_owned(),
             landing_kind,

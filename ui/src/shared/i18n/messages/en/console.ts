@@ -161,6 +161,14 @@ const console = {
   "console.admin.spaces.disable_hint":
     "Disable {name}? It stops serving its Users until it resumes.",
   "console.admin.spaces.disabled": "{name} was disabled.",
+  "console.admin.spaces.domain": "Domain",
+  "console.admin.spaces.domain_aria": "Change domain for Space {name}",
+  "console.admin.spaces.domain_cleared": "Cleared the custom domain for {name}.",
+  "console.admin.spaces.domain_hint":
+    "Leave blank to use {fallback}. The previous address stops serving immediately, and Members must reinstall installed apps and re-enable notifications.",
+  "console.admin.spaces.domain_placeholder": "space.example.com",
+  "console.admin.spaces.domain_save": "Save domain",
+  "console.admin.spaces.domain_saved": "Updated {name} to {host}.",
   "console.admin.spaces.empty": "No Spaces yet.",
   "console.admin.spaces.hint":
     "Disabling a Space stops it. It stays unavailable until an Operator resumes it.",
@@ -228,6 +236,7 @@ const console = {
   "console.admin.system.auth": "Sign-in methods",
   "console.admin.system.auth.passkeys": "Passkeys",
   "console.admin.system.auth.password": "Password",
+  "console.admin.system.customDomains": "Custom Space domains",
   "console.admin.system.database": "Database",
   "console.admin.system.disabled": "Disabled",
   "console.admin.system.egress": "Outbound network",
@@ -323,6 +332,10 @@ const console = {
   "console.create.address_reserved": "This address is reserved. Choose another one.",
   "console.create.address_start": "Start with a letter or a number.",
   "console.create.address_taken": "This address is already taken. Choose another one.",
+  "console.create.custom_domain": "Custom domain (optional)",
+  "console.create.custom_domain_hint":
+    "Point this domain's HTTPS proxy at this deployment before opening. Leave blank to use the default subdomain.",
+  "console.create.custom_domain_placeholder": "space.example.com",
   "console.create.enter_failed":
     "Your Space was created, but it could not open. Open it from Your Spaces to try again.",
   "console.create.hint": "Each Space keeps its own record, files, Bots, and settings.",
@@ -599,6 +612,15 @@ const console = {
   "console.admin.webSearch.title": "Deployment Web search",
   "console.admin.webSearch.hint":
     "Choose the search backend a Space without its own Web search setting uses. Each call bills the Space's credit balance at the price you set.",
+  "console.admin.webSearch.mode": "Mode",
+  "console.admin.webSearch.mode.auto": "Automatic",
+  "console.admin.webSearch.mode.auto.hint":
+    "Uses free built-in search when the Model has it, otherwise the cheapest available source.",
+  "console.admin.webSearch.mode.preferNative": "Prefer the Model's built-in search",
+  "console.admin.webSearch.mode.preferNative.hint":
+    "Uses the Model's own search when it supports one; otherwise uses an available search source.",
+  "console.admin.webSearch.mode.off": "Off",
+  "console.admin.webSearch.mode.off.hint": "Bots can't search the web or read web pages.",
   "console.admin.webSearch.provider": "Search backend",
   "console.admin.webSearch.provider.auto": "Automatic",
   "console.admin.webSearch.provider.auto.hint":
@@ -635,15 +657,12 @@ const console = {
   "console.admin.webSearch.key.placeholder": "Paste the API key",
   "console.admin.webSearch.key.status.saved": "Key saved",
   "console.admin.webSearch.key.status.missing": "No key saved",
-  "console.admin.webSearch.key.status.available": "Key saved or available",
+  "console.admin.webSearch.key.status.reused": "Using the Deployment Provider key",
   "console.admin.webSearch.key.hint.saved": "A key is saved. Leave this field empty to keep it.",
   "console.admin.webSearch.key.hint.none":
     "No key is saved for this backend. Enter one and save the key.",
-  "console.admin.webSearch.key.hint.available":
-    "A key is saved or a Deployment DeepSeek Provider is usable. Enter a new key to replace the sealed key.",
-  "console.admin.webSearch.key.hint.notNeeded": "SearXNG needs no API key.",
-  "console.admin.webSearch.key.hint.auto":
-    "Automatic uses an enabled official DeepSeek Deployment Provider and ignores a dedicated key.",
+  "console.admin.webSearch.key.hint.reused":
+    "This backend reuses the connected DeepSeek Deployment Provider key. Enter a key here to save a dedicated key instead.",
   "console.admin.webSearch.key.hint.saveFirst": "Save the backend before you set its key.",
   "console.admin.webSearch.key.save": "Save key",
   "console.admin.webSearch.key.clear": "Clear key",
@@ -660,6 +679,8 @@ const console = {
   "console.admin.webSearch.test.ok.one": "{provider} returned 1 result.",
   "console.admin.webSearch.test.ok.many": "{provider} returned {count} results.",
   "console.admin.webSearch.test.error": "The Deployment web search test failed.",
+  "console.admin.webSearch.test.off":
+    "Web search is off. Choose Automatic or Prefer the Model's built-in search, save, and test again.",
   "console.admin.webSearch.loadFailed": "Deployment web search settings could not be read.",
 } as const;
 

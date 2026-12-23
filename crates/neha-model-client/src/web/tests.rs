@@ -4,7 +4,7 @@ use neha::model::{NativeWebSearchSpec, WebActivityKind};
 use neha::surface::ProviderProtocol;
 use serde_json::json;
 
-use super::activity::{WebActivityCollector, reported_search_requests};
+use super::activity::{WebActivityCollector, count_search_calls, reported_search_requests};
 use super::*;
 use crate::{ChatRequest, ModelError, tests::request};
 
@@ -265,10 +265,6 @@ fn deepseek_tools_urls_normalize_a_single_v1_suffix() {
             deepseek::deepseek_tools_url(base, deepseek::DeepSeekTool::Search).unwrap(),
             "https://api.deepseek.com/v1/tools/search"
         );
-        assert_eq!(
-            deepseek::deepseek_tools_url(base, deepseek::DeepSeekTool::Fetch).unwrap(),
-            "https://api.deepseek.com/v1/tools/fetch"
-        );
     }
     assert!(
         deepseek::deepseek_tools_url("http://api.deepseek.com/v1", deepseek::DeepSeekTool::Search)
@@ -281,6 +277,171 @@ fn deepseek_tools_urls_normalize_a_single_v1_suffix() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn serde_enum_refusals_strip_native_tools_and_are_remembered() {
+    let request = native_request(
+        "deepseek",
+        "https://api.deepseek.com/v1",
+        ProviderProtocol::ChatCompletions,
+        "deepseek-flash",
+    );
+    let request = ChatRequest {
+        provider: "serde-enum-provider",
+        ..request
+    };
+    clear_native_search_block(
+        "serde-enum-provider",
+        "https://api.deepseek.com/v1",
+        "deepseek-flash",
+    );
+    let body = "tools[1]: unknown variant 'deepseek_web_search', expected 'function'";
+    let error = ModelError::Request {
+        status: 400,
+        detail: body.to_owned(),
+        body: body.to_owned(),
+    };
+    assert!(rejects_native_fields(&error, &request));
+    assert!(!rejects_native_fields(
+        &ModelError::Request {
+            status: 400,
+            detail: "unknown variant 'other', expected 'function'".to_owned(),
+            body: "unknown variant 'other', expected 'function'".to_owned(),
+        },
+        &request,
+    ));
+    remember_native_refusal(&request);
+    assert!(native_search_is_blocked(
+        "serde-enum-provider",
+        "https://api.deepseek.com/v1",
+        "deepseek-flash"
+    ));
+    assert!(native_tools(&request).is_empty());
+    clear_native_search_block(
+        "serde-enum-provider",
+        "https://api.deepseek.com/v1",
+        "deepseek-flash",
+    );
+}
+
+#[test]
+fn glm_top_level_web_search_results_keep_sources_and_count_a_search() {
+    let mut collector = WebActivityCollector::default();
+    collector.observe(&json!({
+        "web_search": [
+            {"title": "Rust", "link": "https://example.com/rust", "content": "A systems language", "media": "site"},
+            {"title": "Cargo", "link": "https://example.com/cargo", "content": "The package manager"}
+        ]
+    }));
+    collector.observe(&json!({
+        "web_search": [
+            {"title": "Rust", "link": "https://example.com/rust", "content": "A systems language", "media": "site"},
+            {"title": "Cargo", "link": "https://example.com/cargo", "content": "The package manager"}
+        ]
+    }));
+    assert_eq!(collector.search_call_count(), 1);
+    let search_requests = collector.search_call_count();
+    let records = collector.into_records(search_requests);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].kind, WebActivityKind::Search);
+    assert_eq!(records[0].sources[0].title, "Rust");
+    assert_eq!(records[0].sources[0].url, "https://example.com/rust");
+    assert_eq!(
+        records[0].sources[0].snippet.as_deref(),
+        Some("A systems language")
+    );
+}
+
+#[test]
+fn glm_search_results_tolerates_an_empty_link_entry_in_a_mixed_batch() {
+    let mut collector = WebActivityCollector::default();
+    collector.observe(&json!({
+        "web_search": [
+            {"title": "Rust", "link": "https://example.com/rust", "content": "Systems language"},
+            {"title": "Missing link", "link": ""},
+        ]
+    }));
+    assert_eq!(collector.search_call_count(), 1);
+    let records = collector.into_records(1);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].kind, WebActivityKind::Search);
+    assert_eq!(records[0].sources.len(), 1);
+    assert_eq!(records[0].sources[0].url, "https://example.com/rust");
+
+    for invalid in [
+        json!({"web_search": [{"title": "Missing link", "link": ""}]}),
+        json!({"web_search": [
+            {"title": "Rust", "link": "https://example.com/rust"},
+            {"type": "web_search_result", "link": "https://example.com/typed"},
+        ]}),
+    ] {
+        let mut collector = WebActivityCollector::default();
+        collector.observe(&invalid);
+        assert_eq!(collector.search_call_count(), 0, "{invalid}");
+        assert!(collector.into_records(0).is_empty(), "{invalid}");
+    }
+}
+
+#[test]
+fn ordinary_or_typed_web_search_fields_are_not_glm_result_arrays() {
+    for value in [
+        json!({"web_search": {"title": "Ordinary", "url": "https://example.com"}}),
+        json!({"web_search": [{"type": "web_search_result", "title": "Typed", "url": "https://example.com"}]}),
+        json!({"web_search": "enabled"}),
+        json!({"web_search": []}),
+        json!({"type": "web_search", "web_search": {"enable": true, "search_result": true}}),
+    ] {
+        let mut collector = WebActivityCollector::default();
+        collector.observe(&value);
+        assert_eq!(collector.search_call_count(), 0, "{value}");
+        assert!(collector.into_records(0).is_empty(), "{value}");
+    }
+}
+
+#[test]
+fn fetch_activity_without_a_valid_url_still_taints_and_read_url_is_not_search() {
+    for value in [
+        json!({"type": "web_fetch_tool_result", "content": [{"type": "web_fetch_tool_result_error", "url": "file:///etc/passwd"}]}),
+        json!({"type": "deepseek_read_url"}),
+        json!({"type": "deepseek_read_url", "action": {"type": "read_url", "url": "not a url"}}),
+    ] {
+        let mut collector = WebActivityCollector::default();
+        collector.observe(&value);
+        assert_eq!(collector.search_call_count(), 0, "{value}");
+        let records = collector.into_records(0);
+        assert_eq!(records.len(), 1, "{value}");
+        assert_eq!(records[0].kind, WebActivityKind::Fetch);
+        assert!(records[0].queries.is_empty());
+        assert!(records[0].url.is_none());
+        assert!(records[0].sources.is_empty());
+    }
+
+    for value in [
+        json!({"type": "deepseek_read_url", "url": "https://example.com/page"}),
+        json!({"type": "deepseek_read_url", "action": {"type": "anything", "url": "https://example.com/page"}}),
+    ] {
+        let mut collector = WebActivityCollector::default();
+        collector.observe(&value);
+        assert_eq!(collector.search_call_count(), 0);
+        let records = collector.into_records(0);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].kind, WebActivityKind::Fetch);
+        assert_eq!(records[0].url.as_deref(), Some("https://example.com/page"));
+    }
+}
+
+#[test]
+fn responses_count_both_search_call_types_but_not_fetches_or_failures() {
+    let items = vec![
+        json!({"type": "web_search_call", "id": "openai-1", "status": "completed"}),
+        json!({"type": "deepseek_web_search", "id": "deepseek-1", "status": "completed"}),
+        json!({"type": "deepseek_web_search", "status": "completed"}),
+        json!({"type": "deepseek_web_search", "id": "failed", "status": "failed"}),
+        json!({"type": "deepseek_read_url", "id": "fetch", "status": "completed"}),
+        json!({"type": "deepseek_web_search", "id": "read", "kind": "read_link", "status": "completed"}),
+    ];
+    assert_eq!(count_search_calls(&items), 3);
 }
 
 #[test]

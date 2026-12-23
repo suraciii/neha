@@ -184,6 +184,9 @@ impl From<HostingError> for HostApiError {
             HostingError::Host(super::HostError::AddressTaken) => {
                 Self::forbidden("that Space address is taken")
             }
+            HostingError::Host(super::HostError::CustomHostTaken) => {
+                Self::conflict("that custom domain is already assigned to another Space")
+            }
             HostingError::Host(super::HostError::SpaceNotFound) => Self::not_found("no such Space"),
             HostingError::Host(super::HostError::SpaceOwnerCannotLeave) => {
                 Self::forbidden("the Space Owner cannot leave")

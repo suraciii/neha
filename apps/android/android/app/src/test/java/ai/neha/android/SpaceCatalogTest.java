@@ -314,4 +314,75 @@ public class SpaceCatalogTest {
         assertNull(SpaceBootstrap.subdomainOrigin(ROOT, ""));
         assertNull(SpaceBootstrap.subdomainOrigin("https://hosted.example.com/console", "team"));
     }
+
+    @Test
+    public void mergeTracksCustomDomainSpacesPersistsFlagAndBlocksCrossRootHijack() {
+        String rootA = "https://neha.qa.17usoft.com";
+        String rootB = "https://other.example.com";
+        String custom = "https://neha-travel.qa.17usoft.com";
+
+        SpaceList list = new SpaceList();
+        assertTrue(
+            SpaceCatalog.merge(
+                list,
+                rootA,
+                catalog(row("default", "Travel", "active", custom + "/"))
+            )
+        );
+        assertTrue(list.contains(custom));
+        assertEquals(rootA, list.rootOriginOf(custom));
+        assertTrue(list.isCustomDomainOrigin(custom));
+        assertTrue(list.customDomainOriginsForRoot(rootA).contains(custom));
+
+        // JSON persistence preserves custom_domain and root_origin.
+        SpaceList restored = SpaceList.fromJson(list.toJson());
+        assertEquals(rootA, restored.rootOriginOf(custom));
+        assertTrue(restored.isCustomDomainOrigin(custom));
+        assertTrue(restored.customDomainOriginsForRoot(rootA).contains(custom));
+
+        // Another deployment root cannot claim a Space already owned by rootA.
+        assertFalse(
+            SpaceCatalog.merge(
+                restored,
+                rootB,
+                catalog(row("spoof", "Spoof", "active", custom + "/"))
+            )
+        );
+        assertEquals(rootA, restored.rootOriginOf(custom));
+        assertTrue(restored.customDomainOriginsForRoot(rootB).isEmpty());
+
+        // Nor can a catalog hijack an already-saved SingleOrigin or unstamped Space.
+        SpaceList protectedList = new SpaceList();
+        protectedList.add("https://solo.example.com");
+        protectedList.setBootstrap(
+            "https://solo.example.com",
+            SpaceBootstrap.of("https://solo.example.com", SpaceBootstrap.MODE_SINGLE_ORIGIN, null)
+        );
+        protectedList.add("https://manual.example.com");
+        assertFalse(
+            SpaceCatalog.merge(
+                protectedList,
+                rootB,
+                catalog(
+                    row("solo", "Hijack", "active", "https://solo.example.com/"),
+                    row("manual", "Hijack", "active", "https://manual.example.com/")
+                )
+            )
+        );
+        assertNull(protectedList.rootOriginOf("https://solo.example.com"));
+        assertTrue(protectedList.isSingleOriginRoot("https://solo.example.com"));
+        assertNull(protectedList.rootOriginOf("https://manual.example.com"));
+
+        // Switching back to the built-in subdomain removes the old custom-domain catalog row.
+        assertTrue(
+            SpaceCatalog.merge(
+                restored,
+                rootA,
+                catalog(row("default", "Travel", "active", "https://default.neha.qa.17usoft.com/"))
+            )
+        );
+        assertFalse(restored.contains(custom));
+        assertTrue(restored.contains("https://default.neha.qa.17usoft.com"));
+        assertFalse(restored.isCustomDomainOrigin("https://default.neha.qa.17usoft.com"));
+    }
 }

@@ -81,10 +81,10 @@ impl DelegatedModels for DeploymentRuntime {
 
     fn resolve_web_search_runtime(
         &self,
-        _space_id: Id,
+        space_id: Id,
     ) -> BoxFuture<'_, Result<Option<DeploymentWebSearchRuntime>, String>> {
         Box::pin(async move {
-            let resolved = self.cp.delegated_web_search_runtime().await?;
+            let resolved = self.cp.delegated_web_search_runtime(space_id).await?;
             Ok(resolved.map(Self::web_search_runtime))
         })
     }

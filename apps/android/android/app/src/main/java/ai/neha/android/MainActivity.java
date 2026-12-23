@@ -950,10 +950,40 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
                                 out.write(buf, 0, read);
                             }
                             if (total <= 16 * 1024) {
-                                redeemedUrl = DeepLink.parseRedeemResponseUrl(
-                                    link.origin(),
-                                    new String(out.toByteArray(), StandardCharsets.UTF_8)
-                                );
+                                String responseBody =
+                                    new String(out.toByteArray(), StandardCharsets.UTF_8);
+                                redeemedUrl =
+                                    DeepLink.parseRedeemResponseUrl(link.origin(), responseBody);
+                                if (redeemedUrl == null) {
+                                    String customCandidate =
+                                        DeepLink.parseCustomRedeemResponseUrl(
+                                            link.origin(),
+                                            responseBody
+                                        );
+                                    String customOrigin =
+                                        customCandidate == null
+                                            ? null
+                                            : SpaceAddress.originOf(customCandidate);
+                                    SpaceBootstrap attested =
+                                        customOrigin == null
+                                            ? null
+                                            : NehaSpacePlugin.fetchBootstrap(customOrigin);
+                                    String normalizedLinkRoot =
+                                        SpaceBootstrap.normalizeRootOrigin(link.origin());
+                                    if (
+                                        attested != null
+                                            && attested.isSubdomain()
+                                            && attested.isCustomDomain()
+                                            && normalizedLinkRoot != null
+                                            && normalizedLinkRoot.equals(
+                                                SpaceBootstrap.normalizeRootOrigin(
+                                                    attested.rootOrigin()
+                                                )
+                                            )
+                                    ) {
+                                        redeemedUrl = customCandidate;
+                                    }
+                                }
                             }
                         }
                     }
@@ -1169,7 +1199,63 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         SpaceBootstrap bootstrap = list.bootstrapOf(active);
         if (bootstrap == null || !bootstrap.isSubdomain()) return null;
         String rootOrigin = bootstrap.rootOrigin();
-        return SpaceBootstrap.isDirectSubdomainOf(active, rootOrigin) ? rootOrigin : null;
+        if (SpaceBootstrap.isDirectSubdomainOf(active, rootOrigin)) return rootOrigin;
+        if (bootstrap.isCustomDomain() && SpaceBootstrap.isCustomSpaceOrigin(active, rootOrigin)) {
+            return rootOrigin;
+        }
+        return null;
+    }
+
+    /** Returns verified custom Space origins currently saved under {@code rootOrigin}. */
+    java.util.Set<String> knownCustomOrigins(String rootOrigin) {
+        java.util.Set<String> origins = new java.util.HashSet<>();
+        String normalizedRoot = SpaceBootstrap.normalizeRootOrigin(rootOrigin);
+        if (normalizedRoot == null) return origins;
+        SpaceList list = new SpaceStore(this).spaces();
+        for (String origin : list.origins()) {
+            SpaceBootstrap info = list.bootstrapOf(origin);
+            if (
+                info != null
+                    && info.isSubdomain()
+                    && info.isCustomDomain()
+                    && normalizedRoot.equals(SpaceBootstrap.normalizeRootOrigin(info.rootOrigin()))
+                    && SpaceBootstrap.isCustomSpaceOrigin(origin, normalizedRoot)
+            ) {
+                origins.add(origin);
+            }
+        }
+        return origins;
+    }
+
+    /** Mutually attests a newly discovered custom-domain handoff with both origins before opening it. */
+    void verifyAndOpenCustomRootHandoff(
+        String rootOrigin,
+        SpaceBootstrap.Handoff candidate,
+        Uri fallbackUri
+    ) {
+        String normalizedRoot = SpaceBootstrap.normalizeRootOrigin(rootOrigin);
+        if (normalizedRoot == null || candidate == null) {
+            runOnUiThread(() -> openExternal(fallbackUri));
+            return;
+        }
+        new Thread(
+            () -> {
+                SpaceBootstrap attested = NehaSpacePlugin.fetchBootstrap(candidate.origin());
+                boolean verified =
+                    attested != null
+                        && attested.isSubdomain()
+                        && attested.isCustomDomain()
+                        && normalizedRoot.equals(
+                            SpaceBootstrap.normalizeRootOrigin(attested.rootOrigin())
+                        );
+                if (verified) {
+                    openRootHandoff(normalizedRoot, candidate);
+                } else {
+                    runOnUiThread(() -> openExternal(fallbackUri));
+                }
+            },
+            "neha-verify-custom-domain"
+        ).start();
     }
 
     /**
@@ -1263,7 +1349,8 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         SpaceBootstrap metadata = SpaceBootstrap.of(
             handoff.origin(),
             SpaceBootstrap.MODE_SUBDOMAIN,
-            normalizedRoot
+            normalizedRoot,
+            handoff.isCustomDomain()
         );
         if (metadata == null) return;
 
@@ -1274,8 +1361,23 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             CookieManager.getInstance().flush();
 
             SpaceStore store = new SpaceStore(this);
-            String activeOrigin = store.spaces().activeOrigin();
+            SpaceList savedSpaces = store.spaces();
+            String activeOrigin = savedSpaces.activeOrigin();
             String handoffOrigin = handoff.origin();
+            if (handoff.isCustomDomain() && savedSpaces.contains(handoffOrigin)) {
+                SpaceBootstrap existing = savedSpaces.bootstrapOf(handoffOrigin);
+                boolean ownedHere =
+                    !savedSpaces.isDirect(handoffOrigin)
+                        && existing != null
+                        && existing.isSubdomain()
+                        && normalizedRoot.equals(
+                            SpaceBootstrap.normalizeRootOrigin(existing.rootOrigin())
+                        );
+                if (!ownedHere) {
+                    showError();
+                    return;
+                }
+            }
             if (!handoffOrigin.equals(activeOrigin)) {
                 try {
                     if (!store.saveSpaceWithBootstrap(handoffOrigin, metadata)) {

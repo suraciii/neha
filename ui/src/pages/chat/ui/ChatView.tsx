@@ -207,6 +207,9 @@ export default function ChatView(props: ChatViewProps) {
   // rows use this to stay quiet instead of repeating what the Dock says.
   const [voiceActive, setVoiceActive] = createSignal(false);
   const [voiceWaitKind, setVoiceWaitKind] = createSignal<VoiceSessionWaitKind | null>(null);
+  // Whether the composer's end control currently owns Stop; the single-Chat
+  // jobline then omits its own Stop so only one control offers it.
+  const [composerStop, setComposerStop] = createSignal(false);
   const [groupView, setGroupView] = createSignal<GroupMainView>("stream");
   const [canvasOpen, setCanvasOpen] = createSignal(false);
   const [threadId, setThreadId] = createSignal<string | null>(null);
@@ -1395,6 +1398,7 @@ export default function ChatView(props: ChatViewProps) {
         modelReadiness={modelReadiness()}
         modelsLoaded={modelsLoaded()}
         voiceActive={voiceActive()}
+        composerStop={composerStop() && !unavailable()}
         justConnected={justConnected()}
         activeThread={threadId()}
         privateOwnBot={privateOwnBot()}
@@ -1931,6 +1935,7 @@ export default function ChatView(props: ChatViewProps) {
                     canJumpToWait={(kind) => timeline.hasWaitTarget(kind)}
                     waitInView={(kind) => timeline.waitInView(kind)}
                     onVoiceActiveChange={(active) => setVoiceActive(active)}
+                    onComposerStopChange={(active) => setComposerStop(active)}
                     onVoiceWaitChange={(kind) => setVoiceWaitKind(kind)}
                   />
                 </div>

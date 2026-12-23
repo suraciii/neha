@@ -1011,6 +1011,9 @@ pub struct DeploymentPolicy {
     pub security: SecurityPolicy,
     /// The most Spaces this deployment hosts, or none for the default.
     pub max_spaces: Option<u32>,
+    /// Whether Operators on a multi-Space deployment may assign an independent
+    /// custom HTTPS domain to individual Spaces (`NEHA_ALLOW_CUSTOM_SPACE_DOMAINS`).
+    pub allow_custom_space_domains: bool,
 }
 
 impl DeploymentPolicy {
@@ -1050,6 +1053,7 @@ impl DeploymentPolicy {
                     outbound_allowlist: Arc::from([]),
                 },
                 max_spaces,
+                allow_custom_space_domains: false,
             });
         }
         Ok(Self {
@@ -1064,7 +1068,20 @@ impl DeploymentPolicy {
                 outbound_allowlist: Arc::from([]),
             },
             max_spaces: Some(1),
+            allow_custom_space_domains: false,
         })
+    }
+
+    /// Enables or disables Operator-configured custom Space domains.
+    ///
+    /// Custom Space domains only apply to multi-Space (`AddressMode::Subdomain`)
+    /// deployments; a single-Space deployment serves its sole Space on its root
+    /// origin directly and keeps this flag `false`.
+    #[must_use]
+    pub fn with_custom_space_domains(mut self, allow: bool) -> Self {
+        self.allow_custom_space_domains =
+            allow && matches!(self.address_mode, AddressMode::Subdomain { .. });
+        self
     }
 
     /// Applies an explicit private-endpoint override on top of the resolved defaults.

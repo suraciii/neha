@@ -278,6 +278,7 @@ async fn an_existing_account_accepts_a_space_invitation_and_becomes_a_member() {
         json!({
             "space_name": "Shared Work",
             "space_address": address,
+            "space_url": format!("https://{address}.{DOMAIN}"),
             "inviter": "Owner",
             "role": "member",
         })

@@ -679,18 +679,23 @@ where
     W: AsyncWrite + Unpin,
 {
     let mut buffer = vec![0_u8; TUNNEL_BUFFER_BYTES];
+    let initial_deadline =
+        *activity.lock().expect("the activity lock is not poisoned") + IDLE_TIMEOUT;
+    let idle = tokio::time::sleep_until(initial_deadline);
+    tokio::pin!(idle);
     loop {
-        let deadline = *activity.lock().expect("the activity lock is not poisoned") + IDLE_TIMEOUT;
         let read = tokio::select! {
             result = reader.read(&mut buffer) => result?,
-            () = tokio::time::sleep_until(deadline) => {
-                let last = *activity.lock().expect("the activity lock is not poisoned");
-                if Instant::now() >= last + IDLE_TIMEOUT {
+            () = &mut idle => {
+                let next_deadline =
+                    *activity.lock().expect("the activity lock is not poisoned") + IDLE_TIMEOUT;
+                if Instant::now() >= next_deadline {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::TimedOut,
                         "the tunnel was idle",
                     ));
                 }
+                idle.as_mut().reset(next_deadline);
                 continue;
             }
         };

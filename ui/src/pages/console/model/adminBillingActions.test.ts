@@ -216,3 +216,60 @@ describe("admin Deployment usage", () => {
     expect(billing.adminProviders().map((provider) => provider.id)).toEqual(["hp-b"]);
   });
 });
+
+describe("admin Deployment Providers", () => {
+  it("refreshes Deployment web search after connecting and removing a Provider", async () => {
+    const calls: string[] = [];
+    const webSearch = {
+      mode: "auto",
+      provider: "auto",
+      has_api_key: true,
+      has_dedicated_key: false,
+    };
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const path = String(input);
+      const method = init?.method ?? "GET";
+      calls.push(`${method} ${path}`);
+      if (path === "/api/host/admin/providers" && method === "POST") {
+        return answer({
+          provider: {
+            id: "hp-1",
+            name: "DeepSeek",
+            protocol: "chat_completions",
+            base_url: "https://api.deepseek.com",
+            vendor: "deepseek",
+            enabled: true,
+            created_at: 0,
+            updated_at: 0,
+            model_count: 1,
+            published_count: 1,
+          },
+          models: [],
+        });
+      }
+      if (path === "/api/host/admin/providers/hp-1" && method === "DELETE") return answer({});
+      if (path === "/api/host/admin/providers") return answer({ providers: [], config: null });
+      if (path === "/api/host/admin/models") return answer({ models: [], config: null });
+      if (path === "/api/host/admin/catalog") return answer({ vendors: [] });
+      if (path === "/api/host/admin/web-search") return answer(webSearch);
+      throw new Error(`unexpected request ${path}`);
+    });
+    const billing = controller();
+
+    expect(await billing.addProvider({ vendor: "deepseek", api_key: "sk-test" })).toBe(true);
+    expect(calls).toContain("POST /api/host/admin/providers");
+    expect(calls.filter((entry) => entry === "GET /api/host/admin/web-search")).toHaveLength(1);
+    expect(billing.webSearch()).toEqual(webSearch);
+
+    const provider = {
+      id: "hp-1",
+      name: "DeepSeek",
+    } as Parameters<typeof billing.removeProvider>[0];
+    await billing.removeProvider(provider);
+    calls.length = 0;
+    await billing.removeProvider(provider);
+    expect(calls).toContain("DELETE /api/host/admin/providers/hp-1");
+    expect(calls.filter((entry) => entry === "GET /api/host/admin/web-search")).toHaveLength(1);
+    expect(billing.webSearch()).toEqual(webSearch);
+  });
+});

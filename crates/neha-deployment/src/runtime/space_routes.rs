@@ -11,7 +11,7 @@ use axum::http::header::CONTENT_TYPE;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
-use axum::routing::{get, patch, post};
+use axum::routing::{get, patch, post, put};
 use neha::deployment::DeploymentMode;
 use neha::id::Id;
 use neha_host_api::routes::{DirectRenewGrantResponse, EnterSpaceRequest};
@@ -55,6 +55,10 @@ pub(crate) fn router(hosting: Arc<DeploymentRuntime>) -> Router {
         .route("/api/host/spaces/{id}/leave-impact", get(leave_impact))
         .route("/api/host/spaces/{id}/delete", post(delete_space))
         .route("/api/host/admin/spaces/{id}", patch(set_space_disabled))
+        .route(
+            "/api/host/admin/spaces/{id}/domain",
+            put(set_space_custom_domain),
+        )
         .route("/api/host/admin/spaces/{id}/restore", post(restore_space))
         .route(
             "/api/host/admin/spaces/import",
@@ -323,6 +327,39 @@ async fn set_space_disabled(
         .await?
         .ok_or(HostingError::NotFound("no such Account"))?;
     Ok(Json(admin_space_json(
+        &hosting.cp,
+        &space,
+        owner
+            .email
+            .as_deref()
+            .or(owner.username.as_deref())
+            .unwrap_or_default(),
+    )))
+}
+
+async fn set_space_custom_domain(
+    State(hosting): State<Arc<DeploymentRuntime>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<SetSpaceDomainRequest>,
+) -> Result<Json<AdminSpaceView>, HostApiError> {
+    require_admin_origin(&headers, &hosting.cp)?;
+    hosting.cp.reject_single_origin_mutation()?;
+    let id: Id = id
+        .parse()
+        .map_err(|_| HostApiError::not_found("no such Space"))?;
+    let space = hosting
+        .set_space_custom_host(&authed.account, id, request.custom_host.as_deref())
+        .await?;
+    let owner = hosting
+        .cp
+        .store()
+        .account(space.owner_account_id)
+        .await?
+        .ok_or(HostingError::NotFound("no such Account"))?;
+    Ok(Json(admin_space_json(
+        &hosting.cp,
         &space,
         owner
             .email
@@ -390,7 +427,12 @@ async fn create_space(
 ) -> Result<Json<CreatedSpaceResponse>, HostApiError> {
     require_origin(&headers, &hosting.cp)?;
     let space = hosting
-        .create_space(&authed.account, &request.name, request.address.as_deref())
+        .create_space_with_host(
+            &authed.account,
+            &request.name,
+            request.address.as_deref(),
+            request.custom_host.as_deref(),
+        )
         .await?;
     Ok(Json(CreatedSpaceResponse { space }))
 }
@@ -759,6 +801,22 @@ struct CreateSpaceRequest {
     name: String,
     #[serde(default)]
     address: Option<String>,
+    #[serde(default)]
+    custom_host: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetSpaceDomainRequest {
+    #[serde(deserialize_with = "deserialize_required_option")]
+    custom_host: Option<String>,
+}
+
+fn deserialize_required_option<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer)
 }
 
 #[derive(Deserialize)]

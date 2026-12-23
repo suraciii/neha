@@ -151,6 +151,14 @@ const console: Record<ConsoleKey, string> = {
   "console.admin.spaces.disable_armed": "确认停用",
   "console.admin.spaces.disable_hint": "停用 {name}？它将停止为用户服务，直到恢复。",
   "console.admin.spaces.disabled": "已停用 {name}。",
+  "console.admin.spaces.domain": "域名",
+  "console.admin.spaces.domain_aria": "修改 Space {name} 的域名",
+  "console.admin.spaces.domain_cleared": "已清除 {name} 的自定义域名。",
+  "console.admin.spaces.domain_hint":
+    "留空则恢复使用 {fallback}。旧地址会立即停止服务，成员需重新安装应用并重新开启通知。",
+  "console.admin.spaces.domain_placeholder": "space.example.com",
+  "console.admin.spaces.domain_save": "保存域名",
+  "console.admin.spaces.domain_saved": "已将 {name} 更新为 {host}。",
   "console.admin.spaces.empty": "还没有 Space。",
   "console.admin.spaces.hint": "停用 Space 会将其停止，并在部署管理员恢复之前保持不可用。",
   "console.admin.spaces.id": "ID",
@@ -215,6 +223,7 @@ const console: Record<ConsoleKey, string> = {
   "console.admin.system.auth": "登录方式",
   "console.admin.system.auth.passkeys": "通行密钥",
   "console.admin.system.auth.password": "密码",
+  "console.admin.system.customDomains": "Space 自定义域名",
   "console.admin.system.database": "数据库",
   "console.admin.system.disabled": "未启用",
   "console.admin.system.egress": "出站连接",
@@ -305,6 +314,10 @@ const console: Record<ConsoleKey, string> = {
   "console.create.address_reserved": "这个地址不可用，请换一个。",
   "console.create.address_start": "请以字母或数字开头。",
   "console.create.address_taken": "这个地址已被使用，请换一个。",
+  "console.create.custom_domain": "自定义域名（可选）",
+  "console.create.custom_domain_hint":
+    "打开前请先将该域名的 HTTPS 代理指向此部署；留空则使用默认子域名。",
+  "console.create.custom_domain_placeholder": "space.example.com",
   "console.create.enter_failed": "Space 已创建，但暂时无法打开。请在“你的 Space”中重试打开。",
   "console.create.hint": "每个 Space 都有自己的记录、文件、Bot 和设置。",
   "console.create.name": "名称",
@@ -561,6 +574,14 @@ const console: Record<ConsoleKey, string> = {
   "console.admin.webSearch.title": "部署联网搜索",
   "console.admin.webSearch.hint":
     "为没有单独联网搜索设置的 Space 选择搜索后端。每次调用按你设置的价格计入 Space 额度。",
+  "console.admin.webSearch.mode": "模式",
+  "console.admin.webSearch.mode.auto": "自动",
+  "console.admin.webSearch.mode.auto.hint": "模型自带免费搜索时先用它，否则选择可用的最省来源。",
+  "console.admin.webSearch.mode.preferNative": "优先使用模型自带搜索",
+  "console.admin.webSearch.mode.preferNative.hint":
+    "模型支持自带搜索时就用它，否则使用可用的搜索来源。",
+  "console.admin.webSearch.mode.off": "关闭",
+  "console.admin.webSearch.mode.off.hint": "Bot 不能搜索网页，也不能读取网页。",
   "console.admin.webSearch.provider": "搜索后端",
   "console.admin.webSearch.provider.auto": "自动",
   "console.admin.webSearch.provider.auto.hint":
@@ -596,14 +617,11 @@ const console: Record<ConsoleKey, string> = {
   "console.admin.webSearch.key.placeholder": "粘贴 API 密钥",
   "console.admin.webSearch.key.status.saved": "密钥已保存",
   "console.admin.webSearch.key.status.missing": "未保存密钥",
-  "console.admin.webSearch.key.status.available": "密钥已保存或可用",
+  "console.admin.webSearch.key.status.reused": "正在使用部署提供商密钥",
   "console.admin.webSearch.key.hint.saved": "已保存密钥。留空则保持不变。",
   "console.admin.webSearch.key.hint.none": "此来源尚未保存密钥。请输入密钥并保存。",
-  "console.admin.webSearch.key.hint.available":
-    "已保存密钥，或有可用的部署 DeepSeek 提供商。输入新密钥可替换已保存的密钥。",
-  "console.admin.webSearch.key.hint.notNeeded": "SearXNG 不需要 API 密钥。",
-  "console.admin.webSearch.key.hint.auto":
-    "自动模式复用已启用的官方 DeepSeek 部署提供商，不读取保存的密钥。",
+  "console.admin.webSearch.key.hint.reused":
+    "当前后端复用已连接的 DeepSeek 部署提供商密钥。在此输入密钥可保存自己的密钥。",
   "console.admin.webSearch.key.hint.saveFirst": "请先保存后端，再设置密钥。",
   "console.admin.webSearch.key.save": "保存密钥",
   "console.admin.webSearch.key.clear": "清除密钥",
@@ -619,6 +637,8 @@ const console: Record<ConsoleKey, string> = {
   "console.admin.webSearch.test.ok.one": "{provider} 返回了 1 条结果。",
   "console.admin.webSearch.test.ok.many": "{provider} 返回了 {count} 条结果。",
   "console.admin.webSearch.test.error": "部署联网搜索测试失败。",
+  "console.admin.webSearch.test.off":
+    "联网搜索已关闭。请选择自动或优先使用模型自带搜索，保存后再测试。",
   "console.admin.webSearch.loadFailed": "未能读取部署联网搜索设置。",
 };
 

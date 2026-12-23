@@ -282,7 +282,7 @@ A hosted Space's File objects live in the deployment store under
 record, secrets, workspaces, and any local File bytes when the deployment uses
 the local store.
 
-A deployment migrates `host.db` in place to the current schema (version 17); an
+A deployment migrates `host.db` in place to the current schema (version 19); an
 older binary refuses the newer database by design. The old flat single-Space
 home is not migrated: archive it and start with an empty root.
 Back up `host/` and every `spaces/<space-id>/` together. Each Space home is the
@@ -320,9 +320,67 @@ Build the Caddy image with that provider
 (`xcaddy build --with github.com/caddy-dns/cloudflare`), or mount an
 externally issued wildcard certificate and replace the `tls` block with its
 certificate and key. Point `NEHA_CADDYFILE` at the local file and inject the
-provider credential through a Compose override. A single-Space deployment
-keeps the default `deploy/Caddyfile`. Without the wildcard certificate,
-browsers cannot reach individual Spaces.
+provider credential through a Compose override. A single-Space deployment keeps the default `deploy/Caddyfile`. Without the
+wildcard certificate, browsers cannot reach individual built-in subdomains.
+
+## Custom Space domains
+
+When wildcard certificates are unavailable or a team needs its own hostname, a
+multi-Space Deployment can opt in to per-Space custom HTTPS domains with
+`NEHA_ALLOW_CUSTOM_SPACE_DOMAINS=1` (off by default). In a Cluster Deployment,
+set the same variable on `neha-host`, `neha-space`, and `neha-gateway`.
+
+Built-in subdomains (`<address>.<NEHA_DOMAIN>`) remain available for every
+Space without a custom domain. Once an Operator binds a custom domain to a
+Space, that custom hostname becomes the Space's single authoritative origin:
+links, invitations, and `/__auth` handoffs target it, and requests to the old
+`<address>.<NEHA_DOMAIN>` return `404`. Clearing the custom domain returns the
+Space to `<address>.<NEHA_DOMAIN>`.
+
+Rules and safeguards:
+
+- Only an Operator may bind, change, or clear a Space's custom domain—either
+  when creating a Space (`neha space create "Team" --address team --domain
+  team.corp.example`, or in the Console's **Create Space** form), or later from
+  **Administration → Spaces** or with
+  `neha operator space domain set <address-or-id> <host>` /
+  `neha operator space domain clear <address-or-id>`.
+- A custom domain must be a bare DNS hostname outside `NEHA_DOMAIN` and its
+  `*.<NEHA_DOMAIN>` namespace, distinct from `NEHA_PUBLIC_PAGES_ORIGIN`, and
+  unique across the deployment. IP literals, `localhost`, ports, and paths are
+  refused.
+- Your reverse proxy or Ingress must terminate TLS for each custom hostname and
+  forward the original `Host` header to the Space or Gateway listener.
+- If a multi-Space Deployment starts with `NEHA_ALLOW_CUSTOM_SPACE_DOMAINS=0`
+  while non-deleted Spaces still have a custom domain configured, startup fails
+  fast instead of silently blackholing those Spaces. Clear the custom domains
+  first or re-enable `NEHA_ALLOW_CUSTOM_SPACE_DOMAINS=1`.
+
+### Migrating from a single-Space Deployment to multi-Space
+
+A deployment that starts as a single-Space Deployment on one hostname (for
+example `team.corp.example`) can migrate in place to multi-Space without
+changing that team's URL or data:
+
+1. Provision the new multi-Space root domain (for example `neha.corp.example`)
+   and configure TLS in your reverse proxy for both `neha.corp.example` and
+   `team.corp.example` (plus any additional Space domains or `*.neha.corp.example`).
+2. Keep the same `NEHA_HOME` / PostgreSQL database, switch `NEHA_DOMAIN` to the
+   new root domain (`neha.corp.example`), and set `NEHA_MULTI_SPACE=1` and
+   `NEHA_ALLOW_CUSTOM_SPACE_DOMAINS=1`.
+3. Sign in at `https://neha.corp.example` as the Operator and bind the existing
+   `default` Space back to its original hostname:
+
+```bash
+neha operator space domain set default team.corp.example
+```
+
+4. Because a single-Space Operator starts with a Space quota of `1`, raise the
+   Operator's quota in **Administration → Accounts** before creating additional
+   Spaces.
+
+Existing Members continue opening `https://team.corp.example`, while new Spaces
+can use either `<address>.neha.corp.example` or their own custom domains.
 
 The deployment's `NEHA_MAX_SPACES` caps how many active Spaces the whole
 deployment holds, separately from each Account's Space quota. `neha-host`
@@ -945,8 +1003,9 @@ invitations and creates or revokes one.
 
 The commands are also available as `neha operator admission`, `neha operator accounts`,
 `neha operator account disable|resume`, `neha operator spaces`,
-`neha operator space disable|resume`, `neha operator space restore`,
-`neha operator space import`, and `neha operator address release`.
+`neha operator space disable|resume`, `neha operator space domain set|clear`,
+`neha operator space restore`, `neha operator space import`, and
+`neha operator address release`.
 
 ## What is not here yet
 

@@ -1699,35 +1699,122 @@ describe("ChatView", () => {
     expect(element<HTMLButtonElement>(screen.container, ".composer__attach").disabled).toBe(false);
     expect(screen.container.querySelector(".composer__mode")).toBeNull();
     expect(screen.container.querySelector(".composer__pending")).toBeNull();
-    // A working Run offers Stop on the jobline above the composer, and the
-    // header keeps no second control.
+    // A working Run offers Stop in the empty composer; the jobline names the
+    // work without a second control or a separator, and the header keeps none.
+    expect(screen.container.querySelector(".chat__job-stop")).toBeNull();
+    expect(screen.container.querySelector(".chat__job-pipe")).toBeNull();
     expect(screen.container.querySelector(".chat__head .chat__stop")).toBeNull();
-    const stop = element<HTMLButtonElement>(screen.container, ".chat__job-stop");
-    expect(stop.closest(".chat__live")).toBeTruthy();
-    expect(stop.classList.contains("icon-btn")).toBe(true);
-    expect(stop.getAttribute("aria-label")).toContain("Stop");
-    expect(stop.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-stop");
+    const stop = element<HTMLButtonElement>(screen.container, ".composer__send");
+    expect(stop.classList.contains("composer__primary")).toBe(true);
+    expect(stop.classList.contains("composer__stop")).toBe(true);
+    expect(stop.textContent?.trim()).toBe("");
+    expect(stop.getAttribute("aria-label")).toBe(t("chat.stop.aria", { name: "Scout" }));
+    expect(stop.querySelector(".composer__stop-icon use")?.getAttribute("href")).toBe(
+      "/sprite.svg#i-stop",
+    );
     expect(stop.disabled).toBe(false);
+  });
+
+  it("uses the same working control for text, a File alone, and Stop", async () => {
+    const onSend = vi.fn<ChatViewProps["onSend"]>().mockResolvedValue("sent");
+    const onStop = vi.fn();
+    const screen = view({ busy: true, status: "working", canStop: true, onSend, onStop });
+    const action = element<HTMLButtonElement>(screen.container, ".composer__send");
+    const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
+    const stop = t("chat.stop.aria", { name: "Scout" });
+    flush(() => fireEvent.input(input, { target: { value: " \n\t " } }));
+    expect(action.getAttribute("aria-label")).toBe(stop);
+    expect(action.type).toBe("button");
+
+    flush(() => fireEvent.input(input, { target: { value: "hello" } }));
+    expect(action.type).toBe("submit");
+    expect(action.getAttribute("aria-label")).toBe(t("chat.send"));
+    expect(action.textContent).toBe("");
+    flush(() => fireEvent.click(action, { detail: 1 }));
+    expect(onSend.mock.calls[0]?.[0]).toBe("hello");
+    expect(action.getAttribute("aria-label")).toBe(stop);
+    flush(() => fireEvent.click(action, { detail: 2 }));
+    expect(onStop).not.toHaveBeenCalled();
+
+    const picker = element<HTMLInputElement>(screen.container, "input[type=file]");
+    const file = new File(["hello"], "notes.txt", { type: "text/plain" });
+    flush(() => fireEvent.change(picker, { target: { files: [file] } }));
+    expect(action.getAttribute("aria-label")).toBe(t("chat.send"));
+    flush(() => fireEvent.click(action));
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+    expect(onSend.mock.calls[1]?.[0]).toBe("");
+    expect(onSend.mock.calls[1]?.[1]).toEqual([file]);
+    expect(action.getAttribute("aria-label")).toBe(stop);
+    flush(() => fireEvent.click(action, { detail: 1 }));
+    expect(onStop).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not reinterpret Enter, composition or a held press as Stop", async () => {
+    const onSend = vi.fn<ChatViewProps["onSend"]>().mockResolvedValue("sent");
+    const onStop = vi.fn();
+    const screen = view({ busy: true, status: "working", canStop: true, onSend, onStop });
+    const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
+    const action = element<HTMLButtonElement>(screen.container, ".composer__send");
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    flush(() => fireEvent.input(input, { target: { value: "hello" } }));
+    fireEvent.pointerDown(action);
+    // Focusing the draft can blur the button while the pointer stays down.
+    fireEvent.focusOut(action, { relatedTarget: input });
+    flush(() => fireEvent.input(input, { target: { value: "   " } }));
+    flush(() => fireEvent.click(action, { detail: 1 }));
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    flush(() => fireEvent.input(input, { target: { value: "ni hao" } }));
+    fireEvent.compositionStart(input);
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    fireEvent.pointerDown(action);
+    fireEvent.compositionEnd(input);
+    flush(() => fireEvent.click(action, { detail: 1 }));
+    expect(onSend).not.toHaveBeenCalled();
+    expect(onStop).not.toHaveBeenCalled();
+    flush(() => fireEvent.input(input, { target: { value: "你好" } }));
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(onSend.mock.calls[0]?.[0]).toBe("你好");
+    expect(onStop).not.toHaveBeenCalled();
+
+    // A pointer dragged away without a click cannot swallow a later
+    // activation by assistive technology.
+    flush(() => fireEvent.input(input, { target: { value: "unused" } }));
+    fireEvent.pointerDown(action);
+    flush(() => fireEvent.input(input, { target: { value: "" } }));
+    flush(() => fireEvent.click(action, { detail: 0 }));
+    expect(onStop).toHaveBeenCalledTimes(1);
   });
 
   it("shows Stop only while the followed Run can be stopped", () => {
     const idle = view({ status: "idle" });
     expect(idle.container.querySelector(".chat__job-stop")).toBeNull();
     expect(idle.container.querySelector(".chat__live")).toBeNull();
+    expect(idle.container.querySelector(".composer__send.composer__stop")).toBeNull();
 
     // A Run in the queue has done nothing yet, so the control it does not show
     // is the one it must not offer.
     const queued = view({ status: "working", busy: true });
     expect(queued.container.querySelector(".chat__job-stop")).toBeNull();
     expect(queued.container.querySelector(".chat__live")).toBeNull();
+    expect(queued.container.querySelector(".composer__send.composer__stop")).toBeNull();
 
     const running = view({ status: "working", busy: true, canStop: true });
-    expect(running.container.querySelector(".chat__job-stop")).toBeTruthy();
+    expect(running.container.querySelector(".composer__send.composer__stop")).toBeTruthy();
+    expect(running.container.querySelector(".chat__job-stop")).toBeNull();
     expect(running.container.querySelector(".chat__head .chat__stop")).toBeNull();
     running.unmount();
 
-    // A waiting Run can be stopped too, and the Stop control answers nothing.
+    // A waiting Run keeps its jobline Stop and names the queue on the
+    // composer's disabled end control.
     const waiting = view({ status: "waiting", busy: true, canStop: true });
+    expect(waiting.container.querySelector(".composer__send.composer__stop")).toBeNull();
+    expect(element<HTMLButtonElement>(waiting.container, ".composer__send").textContent).toBe(
+      "Queue",
+    );
     expect(waiting.container.querySelector(".chat__job-stop")).toBeTruthy();
     expect(waiting.container.querySelector(".chat__head .chat__stop")).toBeNull();
   });
@@ -1742,13 +1829,13 @@ describe("ChatView", () => {
         stops += 1;
       },
     });
-    fireEvent.click(element(screen.container, ".chat__job-stop"));
+    fireEvent.click(element(screen.container, ".composer__send"));
     expect(stops).toBe(1);
 
     // A stop on its way takes no second press.
     screen.unmount();
-    const waiting = view({
-      status: "waiting",
+    const stopping = view({
+      status: "working",
       busy: true,
       canStop: true,
       stopping: true,
@@ -1756,8 +1843,9 @@ describe("ChatView", () => {
         stops += 1;
       },
     });
-    const stop = element<HTMLButtonElement>(waiting.container, ".chat__job-stop");
-    expect(stop.getAttribute("aria-label")).toContain("Stopping");
+    const stop = element<HTMLButtonElement>(stopping.container, ".composer__send");
+    expect(stop.classList.contains("composer__stop")).toBe(true);
+    expect(stop.getAttribute("aria-label")).toBe(t("chat.stopping"));
     expect(stop.getAttribute("aria-busy")).toBe("true");
     expect(stop.disabled).toBe(true);
     fireEvent.click(stop);
@@ -1814,7 +1902,10 @@ describe("ChatView", () => {
         openedRun = run;
       },
     });
-    expect(element<HTMLButtonElement>(screen.container, ".chat__job-stop")).toBeTruthy();
+    expect(
+      element<HTMLButtonElement>(screen.container, ".composer__send.composer__stop"),
+    ).toBeTruthy();
+    expect(screen.container.querySelector(".chat__job-stop")).toBeNull();
     flush(() => fireEvent.click(element<HTMLButtonElement>(screen.container, ".activity__head")));
     const full = element<HTMLButtonElement>(screen.container, ".activity__view-full");
     expect(full.textContent).toContain("View full process");

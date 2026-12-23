@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use axum::extract::{ConnectInfo, OriginalUri, Path as AxumPath, State};
+use axum::extract::{ConnectInfo, OriginalUri, Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
 use base64::Engine as _;
@@ -130,6 +130,54 @@ pub(super) struct OpenRegisterRequest {
     code: Option<String>,
     #[serde(default)]
     client: LoginClient,
+}
+
+#[derive(Deserialize)]
+pub(super) struct SpaceDomainQuery {
+    host: String,
+}
+
+/// Mutual-attestation check for native shells (Desktop / Android): confirms
+/// whether an active Space on this deployment owns the requested custom HTTPS
+/// hostname, returning `204 No Content` or `404 Not Found` with no body.
+pub(super) async fn verify_space_domain(
+    State(hosting): State<Arc<ControlPlane>>,
+    ConnectInfo(source): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    Query(query): Query<SpaceDomainQuery>,
+) -> StatusCode {
+    if !hosting.policy.allow_custom_space_domains {
+        return StatusCode::NOT_FOUND;
+    }
+    let client_ip = hosting.client_ip(source.ip(), &method, &uri, &headers);
+    let now = neha::auth_state::unix_micros_now();
+    match hosting
+        .auth_state
+        .reserve_rate(
+            "hosting-space-domain",
+            &client_ip.to_string(),
+            60,
+            60,
+            10_000,
+            now,
+        )
+        .await
+    {
+        Ok(permit) if !permit.allowed => return StatusCode::TOO_MANY_REQUESTS,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE,
+        Ok(_) => {}
+    }
+    let Ok(host) = hosting.validate_custom_space_host(&query.host) else {
+        return StatusCode::NOT_FOUND;
+    };
+    match hosting.store().space_by_custom_host(&host).await {
+        Ok(Some(space)) if space.deleted_at.is_none() && space.status == "active" => {
+            StatusCode::NO_CONTENT
+        }
+        _ => StatusCode::NOT_FOUND,
+    }
 }
 
 pub(super) async fn config(
@@ -267,6 +315,7 @@ pub(super) async fn config(
                 display_name: provider.brand_display_name().to_owned(),
             })
             .collect(),
+        allow_custom_space_domains: Some(hosting.policy.allow_custom_space_domains),
         console,
         account,
     }))

@@ -20,7 +20,7 @@ pub use migrate_schema::{SchemaMigration, SchemaMigrationReport, migrate_schema}
 pub(crate) use schema::{HOST_SCHEMA, HOST_V16_SCHEMA};
 pub(crate) use schema::{
     host_v15_schema_present, host_v16_schema_present, host_v17_schema_present,
-    host_v18_schema_present,
+    host_v18_schema_present, host_v19_schema_present,
 };
 pub use schema::{initialize, initialize_connection};
 
@@ -90,10 +90,11 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
         && (!schema::host_v15_schema_present(&mut connection).await?
             || !schema::host_v16_schema_present(&mut connection).await?
             || !schema::host_v17_schema_present(&mut connection).await?
-            || !schema::host_v18_schema_present(&mut connection).await?)
+            || !schema::host_v18_schema_present(&mut connection).await?
+            || !schema::host_v19_schema_present(&mut connection).await?)
     {
         return Err(PostgresError::Config(format!(
-            "host_schema schema version {found} has no Host schema 15/16/17/18 objects; run migrate-schema --expand before startup"
+            "host_schema schema version {found} has no Host schema 15/16/17/18/19 objects; run migrate-schema --expand before startup"
         )));
     }
     #[cfg(any(test, feature = "test-support"))]

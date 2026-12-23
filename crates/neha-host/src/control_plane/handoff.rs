@@ -180,12 +180,11 @@ impl ControlPlane {
             .ok_or(HostingError::NotFound(
                 "the invitation is not valid or has expired",
             ))?;
-        let address = self
+        let space = self
             .store
             .space(invitation.space_id)
             .await?
-            .ok_or(HostingError::NotFound("no such Space"))?
-            .address;
+            .ok_or(HostingError::NotFound("no such Space"))?;
         let session_token = self
             .issue_host_session(account.id, DESKTOP_SESSION_KIND, "")
             .await?;
@@ -208,7 +207,7 @@ impl ControlPlane {
             let _ = self.revoke_session(session.id).await;
             return Err(error);
         }
-        let url = self.shared_space_origin(&address);
+        let url = self.shared_space_origin_of(&space);
         Ok(DesktopRedeem { session_token, url })
     }
 }

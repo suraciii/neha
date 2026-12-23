@@ -389,8 +389,8 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                       <div class="host__billing-model">
                                         <strong>{row.space_name}</strong>
                                         <span class="host__address">
-                                          {row.space_address}
-                                          {props.domain ? `.${props.domain}` : ""}
+                                          {row.space_host ??
+                                            `${row.space_address}${props.domain ? `.${props.domain}` : ""}`}
                                         </span>
                                       </div>
                                     </td>
@@ -531,8 +531,8 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                   <div class="host__billing-model">
                                     <strong>{row.space_name}</strong>
                                     <span class="host__address">
-                                      {row.space_address}
-                                      {props.domain ? `.${props.domain}` : ""}
+                                      {row.space_host ??
+                                        `${row.space_address}${props.domain ? `.${props.domain}` : ""}`}
                                     </span>
                                     <span class="host__email host__muted">{row.owner_email}</span>
                                   </div>

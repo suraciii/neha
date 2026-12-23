@@ -3,11 +3,15 @@
 use std::sync::Arc;
 
 use neha::id::Id;
+use neha::model::{Message as LoopMessage, ModelReply, ModelRequest, ToolCall};
 use neha::record::{Author, EventDraft, EventKind};
 use neha::surface::{
-    CommandCall, StoredWebSearchConfig, VaultSecret, WebSearchMode, WebSearchProviderKind,
-    WebSearchSettingsView, WebSearchTestResult,
+    CommandCall, StoredWebSearchConfig, VaultSecret, WebSearchConfigView, WebSearchMode,
+    WebSearchProviderKind, WebSearchSettingsView, WebSearchTestResult,
 };
+use neha::usage::ProviderScope;
+use neha_bot::ports::{BotModelPort, RunWebSearchRefresh};
+use neha_loop::{Model, RunRequest, SpaceCall, ToolSpec};
 use neha_model_client::web::{SearchBackend, WebError};
 use serde_json::json;
 
@@ -15,7 +19,8 @@ use super::super::{Outcome, execute};
 use super::test_support::*;
 use crate::identity::{Account, Session};
 use crate::model::web_search::{
-    ClientSearchScope, WebSearchScope, resolve_client_search, resolve_client_search_for_test,
+    ClientSearchScope, WebSearchScope, effective_web_search, resolve_client_search,
+    resolve_client_search_for_test,
 };
 use crate::seam::{BoxFuture, DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime};
 
@@ -107,6 +112,7 @@ async fn web_search_settings_enforce_authority_and_never_expose_a_key() {
     assert!(initial.personal.is_none());
     assert!(initial.deployment.is_none());
     assert!(!initial.space.has_api_key);
+    assert!(!initial.space.has_dedicated_key);
     assert!(!initial.can_edit_space);
     assert!(!initial.can_edit_personal);
 
@@ -165,6 +171,7 @@ async fn web_search_settings_enforce_authority_and_never_expose_a_key() {
     assert_eq!(space_view.space.mode, WebSearchMode::PreferNative);
     assert_eq!(space_view.space.provider, WebSearchProviderKind::DeepSeek);
     assert!(space_view.space.has_api_key);
+    assert!(space_view.space.has_dedicated_key);
     assert!(space_view.can_edit_space);
     assert!(!saved_space.result.to_string().contains(key));
     for event in &saved_space.events {
@@ -188,6 +195,7 @@ async fn web_search_settings_enforce_authority_and_never_expose_a_key() {
         .personal
         .expect("personal settings are visible");
     assert!(personal.has_api_key);
+    assert!(personal.has_dedicated_key);
     assert_eq!(personal_view.effective, personal);
     assert!(!saved_personal.result.to_string().contains(key));
     for event in &saved_personal.events {
@@ -200,7 +208,10 @@ async fn web_search_settings_enforce_authority_and_never_expose_a_key() {
             .unwrap(),
     );
     assert!(reread.space.has_api_key);
-    assert!(reread.personal.expect("personal settings").has_api_key);
+    assert!(reread.space.has_dedicated_key);
+    let reread_personal = reread.personal.expect("personal settings");
+    assert!(reread_personal.has_api_key);
+    assert!(reread_personal.has_dedicated_key);
 
     let cleared = run(
         &space,
@@ -214,6 +225,7 @@ async fn web_search_settings_enforce_authority_and_never_expose_a_key() {
     .await
     .unwrap();
     assert!(!settings(&cleared).space.has_api_key);
+    assert!(!settings(&cleared).space.has_dedicated_key);
     assert!(!space.plane.secrets.has_web_search_key(None).await.unwrap());
 
     // A configuration-only write keeps the actual key-presence fact, not the
@@ -234,6 +246,12 @@ async fn web_search_settings_enforce_authority_and_never_expose_a_key() {
             .personal
             .expect("personal settings")
             .has_api_key
+    );
+    assert!(
+        settings(&kept)
+            .personal
+            .expect("personal settings")
+            .has_dedicated_key
     );
 }
 
@@ -256,6 +274,7 @@ async fn dedicated_backends_save_and_searxng_is_keyless() {
     let view = settings(&saved);
     assert_eq!(view.space.provider, WebSearchProviderKind::Tavily);
     assert!(view.space.has_api_key);
+    assert!(view.space.has_dedicated_key);
     assert!(!saved.result.to_string().contains("sk-tavily-key"));
     assert_eq!(
         space.plane.secrets.web_search_key(None).await.unwrap(),
@@ -277,6 +296,7 @@ async fn dedicated_backends_save_and_searxng_is_keyless() {
     let view = settings(&saved);
     assert_eq!(view.space.provider, WebSearchProviderKind::Brave);
     assert!(view.space.has_api_key);
+    assert!(view.space.has_dedicated_key);
     assert_eq!(
         space.plane.secrets.web_search_key(None).await.unwrap(),
         Some("sk-brave-key".to_owned())
@@ -304,6 +324,10 @@ async fn dedicated_backends_save_and_searxng_is_keyless() {
     assert!(
         !view.space.has_api_key,
         "switching to SearXNG clears the stored key"
+    );
+    assert!(
+        !view.space.has_dedicated_key,
+        "SearXNG never stores a dedicated key"
     );
     assert!(
         space
@@ -522,12 +546,19 @@ async fn switching_provider_without_a_new_key_clears_the_bound_key() {
 }
 
 struct HostedSearch {
-    runtime: neha_record::billing::DeploymentWebSearchRuntime,
+    runtime: Option<neha_record::billing::DeploymentWebSearchRuntime>,
+    view: WebSearchConfigView,
 }
 
 impl DelegatedModels for HostedSearch {
     fn catalog(&self, _space_id: Id) -> BoxFuture<'_, Result<DeploymentModelCatalog, String>> {
-        Box::pin(async { Ok(DeploymentModelCatalog::default()) })
+        let view = self.view.clone();
+        Box::pin(async move {
+            Ok(DeploymentModelCatalog {
+                web_search: view,
+                ..DeploymentModelCatalog::default()
+            })
+        })
     }
 
     fn resolve_runtime(
@@ -544,7 +575,7 @@ impl DelegatedModels for HostedSearch {
     ) -> BoxFuture<'_, Result<Option<neha_record::billing::DeploymentWebSearchRuntime>, String>>
     {
         let runtime = self.runtime.clone();
-        Box::pin(async move { Ok(Some(runtime)) })
+        Box::pin(async move { Ok(runtime) })
     }
 
     fn space_credit(
@@ -569,21 +600,25 @@ async fn automatic_skips_a_cooling_hosted_supply_while_explicit_searxng_stays_se
     let actor = Id::new();
     let hosted_url = "https://hosted-search.example";
     let hosted: Arc<dyn DelegatedModels> = Arc::new(HostedSearch {
-        runtime: neha_record::billing::DeploymentWebSearchRuntime {
+        runtime: Some(neha_record::billing::DeploymentWebSearchRuntime {
             provider_id: Id::from_deterministic(0, &[b"test-hosted-web-search"]),
             provider: WebSearchProviderKind::DeepSeek,
             provider_name: "DeepSeek Search".to_owned(),
             base_url: hosted_url.to_owned(),
             api_key: "sk-hosted".to_owned(),
             price_per_1k_micro_usd: Some(750_000),
-        },
+        }),
+        view: WebSearchConfigView::from_stored(
+            &search_config(WebSearchProviderKind::DeepSeek),
+            false,
+        ),
     });
     let auto = StoredWebSearchConfig::default();
 
     // With no key or reusable Provider, Automatic uses the hosted supply.
     let scope = {
         let state = space.plane.state.read().unwrap();
-        ClientSearchScope::from_state(&state, actor, false)
+        ClientSearchScope::for_effective(&state, actor, false, WebSearchScope::Default, &auto)
     };
     let resolved = resolve_client_search(
         &scope,
@@ -637,7 +672,7 @@ async fn automatic_skips_a_cooling_hosted_supply_while_explicit_searxng_stays_se
     searxng.base_url = Some("https://searxng.example".to_owned());
     let scope = {
         let state = space.plane.state.read().unwrap();
-        ClientSearchScope::from_state(&state, actor, false)
+        ClientSearchScope::for_effective(&state, actor, false, WebSearchScope::Space, &searxng)
     };
     let resolved = resolve_client_search(
         &scope,
@@ -869,4 +904,1104 @@ async fn web_search_test_runs_a_keyless_searxng_search_and_bypasses_cooldown() {
         "a diagnostic Test records no Usage row"
     );
     server.abort();
+}
+
+fn deepseek_provider(scope: ProviderScope, owner: Option<Id>) -> ProviderView {
+    ProviderView {
+        id: Id::new(),
+        protocol: "chat_completions".to_owned(),
+        base_url: "https://api.deepseek.com".to_owned(),
+        vendor: Some("deepseek".to_owned()),
+        metadata_vendor: None,
+        discovery_mode: None,
+        owner,
+        scope,
+        name: None,
+        enabled: None,
+    }
+}
+
+fn hosted_runtime(
+    provider: WebSearchProviderKind,
+    provider_name: &str,
+    base_url: &str,
+    price_per_1k_micro_usd: Option<u64>,
+) -> neha_record::billing::DeploymentWebSearchRuntime {
+    neha_record::billing::DeploymentWebSearchRuntime {
+        provider_id: Id::from_deterministic(0, &[base_url.as_bytes()]),
+        provider,
+        provider_name: provider_name.to_owned(),
+        base_url: base_url.to_owned(),
+        api_key: "sk-hosted".to_owned(),
+        price_per_1k_micro_usd,
+    }
+}
+
+fn hosted_view(config: &StoredWebSearchConfig, has_api_key: bool) -> WebSearchConfigView {
+    WebSearchConfigView::from_stored(config, has_api_key).with_dedicated_key(has_api_key)
+}
+
+#[tokio::test]
+async fn inherited_deployment_backend_keeps_local_deepseek_reuse() {
+    let space = TestSpace::open().await;
+    let (_admin, _member) = seed_accounts(&space).await;
+    let actor = Id::new();
+    let hosted_url = "https://hosted-tavily.example";
+    let hosted: Arc<dyn DelegatedModels> = Arc::new(HostedSearch {
+        runtime: Some(hosted_runtime(
+            WebSearchProviderKind::Tavily,
+            "Tavily",
+            hosted_url,
+            Some(0),
+        )),
+        view: hosted_view(&search_config(WebSearchProviderKind::Tavily), false),
+    });
+    let deployment_view = hosted_view(&search_config(WebSearchProviderKind::Tavily), true);
+    let delegated = Some((Id::new(), &hosted));
+
+    let (stored, scope) = {
+        let state = space.plane.state.read().unwrap();
+        effective_web_search(&state, actor, false, Some(&deployment_view))
+    };
+    assert_eq!(scope, WebSearchScope::Deployment);
+
+    // Without a local DeepSeek Provider, the inherited hosted backend serves
+    // the client search.
+    let clean_scope = {
+        let state = space.plane.state.read().unwrap();
+        ClientSearchScope::for_effective(&state, actor, false, scope, &stored)
+    };
+    let resolved = resolve_client_search(
+        &clean_scope,
+        &space.plane.secrets,
+        delegated,
+        actor,
+        false,
+        scope,
+        &stored,
+    )
+    .await
+    .expect("the hosted backend resolves");
+    assert_eq!(resolved.provider, WebSearchProviderKind::Tavily);
+    assert_eq!(resolved.scope, ProviderScope::Deployment);
+
+    // A local Space DeepSeek Provider is reused before the inherited hosted
+    // backend; the Deployment must not override the local DeepSeek key.
+    let space_deepseek = deepseek_provider(ProviderScope::Space, None);
+    {
+        let mut state = space.plane.state.write().unwrap();
+        state
+            .providers
+            .insert(space_deepseek.id, space_deepseek.clone());
+    }
+    space
+        .plane
+        .secrets
+        .store_provider_key(space_deepseek.id, "sk-space-deepseek")
+        .await
+        .unwrap();
+    let local_scope = {
+        let state = space.plane.state.read().unwrap();
+        ClientSearchScope::for_effective(&state, actor, false, scope, &stored)
+    };
+    let resolved = resolve_client_search(
+        &local_scope,
+        &space.plane.secrets,
+        delegated,
+        actor,
+        false,
+        scope,
+        &stored,
+    )
+    .await
+    .expect("the local DeepSeek Provider resolves first");
+    assert_eq!(resolved.provider, WebSearchProviderKind::DeepSeek);
+    assert_eq!(resolved.scope, ProviderScope::Space);
+    assert_eq!(resolved.api_key, "sk-space-deepseek");
+}
+
+#[tokio::test]
+async fn inherited_automatic_deployment_reuses_a_hosted_deepseek_backend() {
+    let space = TestSpace::open().await;
+    let (_admin, _member) = seed_accounts(&space).await;
+    let actor = Id::new();
+    let hosted_url = "https://hosted-auto.example";
+    let hosted: Arc<dyn DelegatedModels> = Arc::new(HostedSearch {
+        runtime: Some(hosted_runtime(
+            WebSearchProviderKind::DeepSeek,
+            "DeepSeek Search",
+            hosted_url,
+            Some(0),
+        )),
+        view: hosted_view(&StoredWebSearchConfig::default(), true),
+    });
+    let deployment_view = hosted_view(&StoredWebSearchConfig::default(), true);
+    let (stored, scope) = {
+        let state = space.plane.state.read().unwrap();
+        effective_web_search(&state, actor, false, Some(&deployment_view))
+    };
+    assert_eq!(scope, WebSearchScope::Deployment);
+    assert_eq!(stored.provider, WebSearchProviderKind::Auto);
+    let search_scope = {
+        let state = space.plane.state.read().unwrap();
+        ClientSearchScope::for_effective(&state, actor, false, scope, &stored)
+    };
+    let resolved = resolve_client_search(
+        &search_scope,
+        &space.plane.secrets,
+        Some((Id::new(), &hosted)),
+        actor,
+        false,
+        scope,
+        &stored,
+    )
+    .await
+    .expect("the hosted Automatic backend resolves");
+    assert_eq!(resolved.provider, WebSearchProviderKind::DeepSeek);
+    assert_eq!(resolved.scope, ProviderScope::Deployment);
+    assert_eq!(resolved.base_url, hosted_url);
+}
+
+#[tokio::test]
+async fn space_default_automatic_config_still_reuses_a_solo_personal_deepseek_provider() {
+    let space = TestSpace::open().await;
+    let (admin, _member) = seed_accounts(&space).await;
+    let actor = admin.id;
+    {
+        let mut state = space.plane.state.write().unwrap();
+        state.allow_personal_providers_setting = Some(true);
+        state.space_web_search = Some(StoredWebSearchConfig::default());
+    }
+    let personal = deepseek_provider(ProviderScope::Personal, Some(actor));
+    {
+        let mut state = space.plane.state.write().unwrap();
+        state.providers.insert(personal.id, personal.clone());
+    }
+    space
+        .plane
+        .secrets
+        .store_provider_key(personal.id, "sk-personal-deepseek")
+        .await
+        .unwrap();
+    let hosted: Arc<dyn DelegatedModels> = Arc::new(HostedSearch {
+        runtime: None,
+        view: hosted_view(&search_config(WebSearchProviderKind::Tavily), false),
+    });
+    let deployment_view = hosted_view(&search_config(WebSearchProviderKind::Tavily), true);
+    let (stored, scope) = {
+        let state = space.plane.state.read().unwrap();
+        effective_web_search(&state, actor, true, Some(&deployment_view))
+    };
+    assert_eq!(scope, WebSearchScope::Space);
+    assert_eq!(stored.provider, WebSearchProviderKind::Auto);
+    let search_scope = {
+        let state = space.plane.state.read().unwrap();
+        ClientSearchScope::for_effective(&state, actor, true, scope, &stored)
+    };
+    let resolved = resolve_client_search(
+        &search_scope,
+        &space.plane.secrets,
+        Some((Id::new(), &hosted)),
+        actor,
+        true,
+        scope,
+        &stored,
+    )
+    .await
+    .expect("the Personal DeepSeek Provider is reused");
+    assert_eq!(resolved.provider, WebSearchProviderKind::DeepSeek);
+    assert_eq!(resolved.scope, ProviderScope::Personal);
+    assert_eq!(resolved.api_key, "sk-personal-deepseek");
+}
+
+#[tokio::test]
+async fn web_search_test_reports_an_unavailable_deployment_without_recording_usage() {
+    let hosted: Arc<dyn DelegatedModels> = Arc::new(HostedSearch {
+        runtime: None,
+        view: hosted_view(&search_config(WebSearchProviderKind::Tavily), false),
+    });
+    let space = TestSpace::open_with_delegated_models(hosted).await;
+    let (admin, _member) = seed_accounts(&space).await;
+
+    let outcome = run(
+        &space,
+        &admin,
+        CommandCall::WebSearchTest { personal: false },
+    )
+    .await
+    .unwrap();
+    assert!(outcome.committed.is_none() && outcome.events.is_empty());
+    let result: WebSearchTestResult = serde_json::from_value(outcome.result).unwrap();
+    assert!(!result.ok);
+    assert_eq!(result.provider, WebSearchProviderKind::Auto);
+    assert_eq!(result.result_count, 0);
+    let error = result.error.expect("a failure reason");
+    assert!(error.contains("Deployment"), "{error}");
+    assert!(error.contains("unavailable for this Space"), "{error}");
+    assert!(!error.contains("no usable API key"), "{error}");
+    assert!(!error.contains("Tavily"), "{error}");
+    assert!(
+        space
+            .plane
+            .store
+            .record()
+            .usage_records(Some(admin.id), None, false)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn web_search_test_tests_a_free_hosted_backend_without_recording_usage() {
+    use std::collections::HashMap;
+
+    use axum::Router;
+    use axum::extract::Query;
+    use axum::routing::get;
+
+    let app = Router::new().route(
+        "/search",
+        get(|Query(params): Query<HashMap<String, String>>| async move {
+            assert_eq!(
+                params.get("q").map(String::as_str),
+                Some("Neha web search connectivity test")
+            );
+            axum::Json(json!({"results": [
+                {"title": "First", "url": "https://first.example/a", "content": "first"},
+                {"title": "Second", "url": "https://second.example/b", "content": "second"}
+            ]}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let mut hosted_config = search_config(WebSearchProviderKind::Searxng);
+    hosted_config.base_url = Some(base_url.clone());
+    let hosted: Arc<dyn DelegatedModels> = Arc::new(HostedSearch {
+        runtime: Some(hosted_runtime(
+            WebSearchProviderKind::Searxng,
+            "SearXNG",
+            &base_url,
+            Some(0),
+        )),
+        view: hosted_view(&hosted_config, false),
+    });
+    let space = TestSpace::open_with_delegated_models(hosted).await;
+    let (admin, _member) = seed_accounts(&space).await;
+
+    let outcome = run(
+        &space,
+        &admin,
+        CommandCall::WebSearchTest { personal: false },
+    )
+    .await
+    .unwrap();
+    let result: WebSearchTestResult = serde_json::from_value(outcome.result).unwrap();
+    assert!(result.ok, "{:?}", result.error);
+    assert_eq!(result.provider, WebSearchProviderKind::Searxng);
+    assert_eq!(result.provider_name, "SearXNG");
+    assert_eq!(result.result_count, 2);
+    assert!(
+        space
+            .plane
+            .store
+            .record()
+            .usage_records(Some(admin.id), None, false)
+            .await
+            .unwrap()
+            .is_empty(),
+        "a diagnostic Test records no Usage row"
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn an_unavailable_hosted_search_leaves_paid_native_search_available() {
+    let hosted: Arc<dyn DelegatedModels> = Arc::new(HostedSearch {
+        runtime: None,
+        view: hosted_view(&search_config(WebSearchProviderKind::Tavily), true),
+    });
+    let space = TestSpace::open_with_delegated_models(hosted).await;
+    let (provider, model) = openai_provider();
+    let plan = space
+        .deps()
+        .model
+        .refresh_run_web_search(&space.plane.state, &provider, &model, Id::new(), Id::new())
+        .await
+        .expect("the Space plans a step");
+    let native = plan
+        .native_web_search
+        .expect("paid native search stays available");
+    assert!(native.enable_search && !native.enable_fetch);
+    assert!(!plan.offer_web_search);
+    assert!(plan.offer_web_fetch);
+}
+
+#[tokio::test]
+async fn an_inherited_hosted_backend_does_not_suppress_free_native_search() {
+    let hosted_url = "https://hosted-inherited.example";
+    let hosted: Arc<dyn DelegatedModels> = Arc::new(HostedSearch {
+        runtime: Some(hosted_runtime(
+            WebSearchProviderKind::Tavily,
+            "Tavily",
+            hosted_url,
+            Some(0),
+        )),
+        view: hosted_view(&search_config(WebSearchProviderKind::Tavily), true),
+    });
+    let space = TestSpace::open_with_delegated_models(hosted).await;
+    let provider = deepseek_provider(ProviderScope::Space, None);
+    let model = deepseek_model(&provider);
+    {
+        let mut state = space.plane.state.write().unwrap();
+        state.providers.insert(provider.id, provider.clone());
+        state.models.insert(model.id, model.clone());
+    }
+    space
+        .plane
+        .secrets
+        .store_provider_key(provider.id, "sk-deepseek-space")
+        .await
+        .unwrap();
+    let plan = space
+        .deps()
+        .model
+        .refresh_run_web_search(&space.plane.state, &provider, &model, Id::new(), Id::new())
+        .await
+        .expect("the Space plans a step");
+    let native = plan
+        .native_web_search
+        .expect("free DeepSeek native search still wins");
+    assert!(native.enable_search && native.enable_fetch);
+    assert!(
+        !plan.offer_web_search,
+        "the inherited Deployment Tavily backend does not replace free native search"
+    );
+}
+
+#[tokio::test]
+async fn a_paid_model_uses_local_deepseek_before_an_inherited_hosted_backend() {
+    let hosted_url = "https://hosted-inherited.example";
+    let hosted: Arc<dyn DelegatedModels> = Arc::new(HostedSearch {
+        runtime: Some(hosted_runtime(
+            WebSearchProviderKind::Tavily,
+            "Tavily",
+            hosted_url,
+            Some(0),
+        )),
+        view: hosted_view(&search_config(WebSearchProviderKind::Tavily), true),
+    });
+    let space = TestSpace::open_with_delegated_models(hosted).await;
+    let (provider, model) = openai_provider();
+    let space_deepseek = deepseek_provider(ProviderScope::Space, None);
+    {
+        let mut state = space.plane.state.write().unwrap();
+        state
+            .providers
+            .insert(space_deepseek.id, space_deepseek.clone());
+    }
+    space
+        .plane
+        .secrets
+        .store_provider_key(space_deepseek.id, "sk-space-deepseek")
+        .await
+        .unwrap();
+    let plan = space
+        .deps()
+        .model
+        .refresh_run_web_search(&space.plane.state, &provider, &model, Id::new(), Id::new())
+        .await
+        .expect("the Space plans a step");
+    assert!(plan.native_web_search.is_none());
+    assert!(plan.offer_web_search && plan.offer_web_fetch);
+}
+
+fn openai_provider() -> (ProviderView, ModelView) {
+    let provider = ProviderView {
+        id: Id::new(),
+        protocol: "openai_responses".to_owned(),
+        base_url: "https://api.openai.com".to_owned(),
+        vendor: Some("openai".to_owned()),
+        metadata_vendor: None,
+        discovery_mode: None,
+        owner: None,
+        scope: ProviderScope::Space,
+        name: None,
+        enabled: None,
+    };
+    let model: ModelView = serde_json::from_value(json!({
+        "id": Id::new(),
+        "provider": provider.id,
+        "name": "gpt-5",
+        "context_limit": 128_000,
+        "max_output": 8_192,
+        "reads_images": false,
+        "thinks": false,
+        "tools": true,
+        "is_default": true,
+    }))
+    .unwrap();
+    (provider, model)
+}
+
+fn deepseek_model(provider: &ProviderView) -> ModelView {
+    serde_json::from_value(json!({
+        "id": Id::new(),
+        "provider": provider.id,
+        "name": "deepseek-chat",
+        "context_limit": 128_000,
+        "max_output": 8_192,
+        "reads_images": false,
+        "thinks": false,
+        "tools": true,
+        "is_default": true,
+    }))
+    .unwrap()
+}
+
+/// A loop Model that scripts two steps and seeds the failure the step's
+/// Provider attempt would have recorded.
+struct StepSeedModel {
+    requests: Mutex<Vec<ModelRequest>>,
+    seed_block: Option<(String, String, String)>,
+    seed_cooldown: Option<(neha_model_client::web::SearchBackend, String)>,
+}
+
+impl Model for StepSeedModel {
+    #[allow(clippy::manual_async_fn)]
+    fn complete(
+        &self,
+        request: ModelRequest,
+    ) -> impl std::future::Future<Output = Result<ModelReply, neha_loop::ModelFailure>> + Send {
+        let step = {
+            let mut requests = self.requests.lock().unwrap();
+            requests.push(request);
+            requests.len()
+        };
+        let seed_block = self.seed_block.clone();
+        let seed_cooldown = self.seed_cooldown.clone();
+        async move {
+            if step == 1 {
+                if let Some((provider, base_url, model)) = seed_block {
+                    neha_model_client::web::block_native_search(
+                        &provider,
+                        &base_url,
+                        &model,
+                        std::time::Duration::from_secs(60),
+                    );
+                }
+                if let Some((backend, base_url)) = seed_cooldown {
+                    neha_model_client::web::cooldown::record_failure(
+                        backend,
+                        &base_url,
+                        &neha_model_client::web::WebError::Timeout,
+                    );
+                }
+                Ok(ModelReply {
+                    content: None,
+                    reasoning: None,
+                    tool_calls: vec![ToolCall {
+                        id: "call-1".to_owned(),
+                        name: neha_loop::tools::SKILL.to_owned(),
+                        arguments: json!({"name": "demo"}).to_string(),
+                    }],
+                    usage: neha::usage::Usage::default(),
+                    continuation: None,
+                    web_activities: Vec::new(),
+                })
+            } else {
+                Ok(ModelReply {
+                    content: Some("done".to_owned()),
+                    reasoning: None,
+                    tool_calls: Vec::new(),
+                    usage: neha::usage::Usage::default(),
+                    continuation: None,
+                    web_activities: Vec::new(),
+                })
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct LoopRuntime;
+
+impl neha::computer::ComputerRuntime for LoopRuntime {
+    #[allow(clippy::manual_async_fn)]
+    fn execute(
+        &self,
+        _action: neha::computer::Action,
+    ) -> impl std::future::Future<Output = neha::computer::ActionResult> + Send {
+        async { neha::computer::ActionResult::failed("no Computer action in this test") }
+    }
+
+    #[allow(clippy::manual_async_fn)]
+    fn read_bytes(
+        &self,
+        _path: &str,
+    ) -> impl std::future::Future<Output = Result<Vec<u8>, neha::computer::ByteError>> + Send {
+        async {
+            Err(neha::computer::ByteError::Failed(
+                "no files in this test".to_owned(),
+            ))
+        }
+    }
+
+    #[allow(clippy::manual_async_fn)]
+    fn write_bytes(
+        &self,
+        _path: &str,
+        _bytes: Vec<u8>,
+    ) -> impl std::future::Future<Output = Result<(), neha::computer::ByteError>> + Send {
+        async {
+            Err(neha::computer::ByteError::Failed(
+                "no files in this test".to_owned(),
+            ))
+        }
+    }
+}
+
+impl neha_loop::run::Runtime for LoopRuntime {
+    #[allow(clippy::manual_async_fn)]
+    fn serve(
+        &self,
+        _action: Id,
+        _call: SpaceCall,
+    ) -> impl std::future::Future<
+        Output = Result<neha::computer::ActionResult, neha_loop::LoopError>,
+    > + Send {
+        async {
+            Ok(neha::computer::ActionResult::succeeded(
+                neha::computer::ToolOutput::full("skill body"),
+            ))
+        }
+    }
+
+    fn begin_decision(&self) {}
+}
+
+fn web_loop_recorder<'a>(
+    space: &'a TestSpace,
+    (owner, bot, chat, run): (Id, Id, Id, Id),
+    resolved: &neha_bot::ports::ResolvedRunModel,
+) -> neha_bot::run::RunRecorder<'a> {
+    let mut template = {
+        let state = space.plane.state.read().unwrap();
+        pending(&state, bot, chat, owner)
+    };
+    template.run = run;
+    template.model = resolved.model.clone();
+    template.provider = resolved.provider.clone();
+    template.api_key = resolved.api_key.clone();
+    let protocol = neha_bot::run::provider_protocol(&resolved.provider).unwrap();
+    let model_port: &dyn BotModelPort = space.deps().model.as_ref();
+    let log = neha_bot::run::RunLog {
+        plane: space.deps().plane.as_ref(),
+        deps: space.deps(),
+        bot,
+        acting: owner,
+        run,
+        chat,
+        cwd: None,
+        access: neha_record::state::AccessView::default(),
+        cards: Arc::new(Mutex::new(HashMap::new())),
+        attempted: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        parts: neha_bot::run::PromptParts {
+            bot_name: template.bot.name.clone(),
+            bot,
+            chat,
+            run,
+            acting: owner,
+            skills: String::new(),
+            unavailable_mcps: Vec::new(),
+            prerequisite_evidence: HashMap::new(),
+            capabilities: neha_bot::run::PromptCapabilities::default(),
+            runtime: space.plane.bot_runtime.clone(),
+        },
+        history_cursors: Vec::new(),
+    };
+    neha_bot::run::RunRecorder {
+        log,
+        model_name: resolved.model.name.clone(),
+        thinking_level: resolved.thinking,
+        reasoning_redactor: None,
+        call_index: Default::default(),
+        mcp: Default::default(),
+        identities: HashMap::new(),
+        created_bots: Default::default(),
+        pending_takeover: None,
+        recorded_takeover_wait: false,
+        compactor: neha_bot::run::Compactor::new(model_port, &template, protocol),
+        trusted_mcp: Default::default(),
+        meter: None,
+        tainted: false,
+        external_taint: false,
+        instruction: Default::default(),
+        web_search: Some(RunWebSearchRefresh {
+            provider: resolved.provider.clone(),
+            model: resolved.model.clone(),
+            chat,
+            acting: owner,
+        }),
+    }
+}
+
+fn request_from_plan(plan: &neha_bot::ports::RunWebSearchPlan) -> neha_loop::RunRequest {
+    let mut tools = neha_loop::tools::specs();
+    tools.retain(|tool| match tool.name.as_str() {
+        neha::tool::WEB_SEARCH => plan.offer_web_search,
+        neha::tool::WEB_FETCH => plan.offer_web_fetch,
+        _ => true,
+    });
+    RunRequest::new(
+        "You help the User.",
+        vec![LoopMessage::user("What happened today?")],
+        256,
+    )
+    .with_tools(tools)
+    .with_native_web_search(plan.native_web_search)
+}
+
+fn model_and_provider_names(tools: &[ToolSpec]) -> Vec<String> {
+    tools
+        .iter()
+        .filter(|tool| tool.name != neha::tool::WEB_SEARCH && tool.name != neha::tool::WEB_FETCH)
+        .map(|tool| tool.name.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_blocked_native_search_switches_the_next_step_to_the_built_in_tools() {
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let provider = deepseek_provider(ProviderScope::Space, None);
+    let model = deepseek_model(&provider);
+    {
+        let mut state = space.plane.state.write().unwrap();
+        state.providers.insert(provider.id, provider.clone());
+        state.models.insert(model.id, model.clone());
+    }
+    space
+        .plane
+        .secrets
+        .store_provider_key(provider.id, "sk-deepseek-space")
+        .await
+        .unwrap();
+    let bot_view = {
+        let state = space.plane.state.read().unwrap();
+        state.bots.get(&bot).cloned().expect("the fixture Bot")
+    };
+    let resolved = space
+        .deps()
+        .model
+        .resolve_run_model(None, &space.plane.state, &bot_view, chat, owner, None)
+        .await
+        .expect("the Run Model resolves");
+    assert!(
+        resolved.web_search.native_web_search.is_some(),
+        "the Run starts on free native DeepSeek search"
+    );
+    assert!(!resolved.web_search.offer_web_search);
+    let seed = (
+        provider.id.to_string(),
+        provider.base_url.clone(),
+        model.name.clone(),
+    );
+    let mut recorder = web_loop_recorder(&space, (owner, bot, chat, run), &resolved);
+    let mut request = request_from_plan(&resolved.web_search);
+    request.thinking = resolved.thinking;
+    let loop_model = StepSeedModel {
+        requests: Mutex::new(Vec::new()),
+        seed_block: Some(seed.clone()),
+        seed_cooldown: None,
+    };
+    let outcome = neha_loop::run(&LoopRuntime, &loop_model, &mut recorder, request)
+        .await
+        .expect("the loop runs");
+    assert!(matches!(
+        outcome,
+        neha_loop::RunOutcome::Reply {
+            succeeded: true,
+            ..
+        }
+    ));
+    {
+        let requests = loop_model.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].native_web_search.is_some());
+        assert!(
+            requests[0]
+                .tools
+                .iter()
+                .all(|tool| tool.name != neha::tool::WEB_SEARCH),
+            "the first step offers native search, not the built-in tool"
+        );
+        assert!(requests[1].native_web_search.is_none());
+        let names: Vec<&str> = requests[1]
+            .tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect();
+        assert!(names.contains(&neha::tool::WEB_SEARCH), "{names:?}");
+        assert!(names.contains(&neha::tool::WEB_FETCH), "{names:?}");
+        assert_eq!(
+            model_and_provider_names(&requests[0].tools),
+            model_and_provider_names(&requests[1].tools),
+            "only the web tools change; every other tool keeps its order"
+        );
+    }
+    neha_model_client::web::clear_native_search_block(&seed.0, &seed.1, &seed.2);
+}
+
+#[tokio::test]
+async fn a_client_search_cooldown_restores_native_search_on_the_next_step() {
+    let hosted_url = "https://hosted-cooldown.example";
+    let hosted: Arc<dyn DelegatedModels> = Arc::new(HostedSearch {
+        runtime: Some(hosted_runtime(
+            WebSearchProviderKind::DeepSeek,
+            "DeepSeek Search",
+            hosted_url,
+            Some(750_000),
+        )),
+        view: hosted_view(&search_config(WebSearchProviderKind::DeepSeek), true),
+    });
+    let space = TestSpace::open_with_delegated_models(hosted).await;
+    space.plane.runs.stop();
+    let (owner, bot, computer, chat, run) = {
+        let owner = Id::new();
+        let bot = Id::new();
+        let computer = Id::new();
+        let chat = Id::new();
+        let run = Id::new();
+        space
+            .record(
+                Id::new(),
+                "web-search-cooldown-loop",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": Id::new(),
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": Id::new(),
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        (owner, bot, computer, chat, run)
+    };
+    let _ = computer;
+    let (provider, model) = openai_provider();
+    {
+        let mut state = space.plane.state.write().unwrap();
+        state.providers.insert(provider.id, provider.clone());
+        state.models.insert(model.id, model.clone());
+    }
+    space
+        .plane
+        .secrets
+        .store_provider_key(provider.id, "sk-openai-space")
+        .await
+        .unwrap();
+    let bot_view = {
+        let state = space.plane.state.read().unwrap();
+        state.bots.get(&bot).cloned().expect("the fixture Bot")
+    };
+    let resolved = space
+        .deps()
+        .model
+        .resolve_run_model(None, &space.plane.state, &bot_view, chat, owner, None)
+        .await
+        .expect("the Run Model resolves");
+    assert!(
+        resolved.web_search.offer_web_search,
+        "paid native search yields to the hosted client supply at the start"
+    );
+    assert!(resolved.web_search.native_web_search.is_none());
+    let mut recorder = web_loop_recorder(&space, (owner, bot, chat, run), &resolved);
+    let mut request = request_from_plan(&resolved.web_search);
+    request.thinking = resolved.thinking;
+    let loop_model = StepSeedModel {
+        requests: Mutex::new(Vec::new()),
+        seed_block: None,
+        seed_cooldown: Some((
+            neha_model_client::web::SearchBackend::DeepSeek,
+            hosted_url.to_owned(),
+        )),
+    };
+    let outcome = neha_loop::run(&LoopRuntime, &loop_model, &mut recorder, request)
+        .await
+        .expect("the loop runs");
+    assert!(matches!(
+        outcome,
+        neha_loop::RunOutcome::Reply {
+            succeeded: true,
+            ..
+        }
+    ));
+    {
+        let requests = loop_model.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].native_web_search.is_none());
+        let names: Vec<&str> = requests[0]
+            .tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect();
+        assert!(names.contains(&neha::tool::WEB_SEARCH), "{names:?}");
+        let native = requests[1]
+            .native_web_search
+            .expect("native search returns when the client supply cools");
+        assert!(native.enable_search);
+        let names: Vec<&str> = requests[1]
+            .tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect();
+        assert!(!names.contains(&neha::tool::WEB_SEARCH), "{names:?}");
+        assert!(names.contains(&neha::tool::WEB_FETCH), "{names:?}");
+    }
+    neha_model_client::web::cooldown::clear(
+        neha_model_client::web::SearchBackend::DeepSeek,
+        hosted_url,
+    );
+}
+
+#[tokio::test]
+async fn plan_run_web_search_reuses_personal_deepseek_under_deployment_and_space_auto() {
+    let hosted: Arc<dyn DelegatedModels> = Arc::new(HostedSearch {
+        runtime: None,
+        view: hosted_view(&search_config(WebSearchProviderKind::Tavily), false),
+    });
+    let space = TestSpace::open_with_delegated_models(hosted).await;
+    let (owner, member) = seed_accounts(&space).await;
+    let bot = Id::new();
+    let computer = Id::new();
+    let solo_chat = Id::new();
+    let shared_group = Id::new();
+    space
+        .record(
+            Id::new(),
+            "plan-run-personal-deepseek",
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "computer": computer,
+                        "owner": owner.id,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "bot": bot,
+                        "owner": owner.id,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": solo_chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner.id),
+                    json!({"chat": solo_chat, "owner": owner.id, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "group": shared_group,
+                        "name": "Team",
+                        "owner": owner.id,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::GroupMemberAdded,
+                    Author::User(owner.id),
+                    json!({
+                        "group": shared_group,
+                        "member": {"kind": "user", "id": member.id},
+                        "added_by": owner.id,
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let (openai, openai_model) = openai_provider();
+    let personal_deepseek = deepseek_provider(ProviderScope::Personal, Some(owner.id));
+    {
+        let mut state = space.plane.state.write().unwrap();
+        state.allow_personal_providers_setting = Some(true);
+        state.providers.insert(openai.id, openai.clone());
+        state.models.insert(openai_model.id, openai_model.clone());
+        state
+            .providers
+            .insert(personal_deepseek.id, personal_deepseek.clone());
+    }
+    space
+        .plane
+        .secrets
+        .store_provider_key(openai.id, "sk-openai-space")
+        .await
+        .unwrap();
+    space
+        .plane
+        .secrets
+        .store_provider_key(personal_deepseek.id, "sk-personal-deepseek")
+        .await
+        .unwrap();
+    let bot_view = {
+        let state = space.plane.state.read().unwrap();
+        state.bots.get(&bot).cloned().expect("the fixture Bot")
+    };
+
+    // 1. Inherited Deployment Tavily (runtime unavailable) + no Space config:
+    //    solo Run reuses the owner's Personal DeepSeek Provider through
+    //    `plan_run_web_search` instead of dropping it in `ClientSearchScope`.
+    let inherited = space
+        .deps()
+        .model
+        .resolve_run_model(
+            None,
+            &space.plane.state,
+            &bot_view,
+            solo_chat,
+            owner.id,
+            None,
+        )
+        .await
+        .expect("inherited Deployment scope resolves");
+    assert!(
+        inherited.web_search.offer_web_search,
+        "solo Run reuses Personal DeepSeek under an inherited Deployment backend"
+    );
+    assert!(inherited.web_search.native_web_search.is_none());
+
+    // 2. Shared Group (non-solo) must never read the owner's Personal DeepSeek.
+    let shared = space
+        .deps()
+        .model
+        .resolve_run_model(
+            None,
+            &space.plane.state,
+            &bot_view,
+            shared_group,
+            owner.id,
+            None,
+        )
+        .await
+        .expect("shared Group resolves");
+    assert!(
+        !shared.web_search.offer_web_search,
+        "shared Group never reuses a Personal DeepSeek Provider"
+    );
+    assert!(
+        shared.web_search.native_web_search.is_some(),
+        "without Space or available Deployment search, OpenAI keeps Paid Native Search"
+    );
+
+    // 3. Space saved default Automatic/Automatic: solo Run still reuses
+    //    Personal DeepSeek through `plan_run_web_search`.
+    {
+        let mut state = space.plane.state.write().unwrap();
+        state.space_web_search = Some(StoredWebSearchConfig::default());
+    }
+    let space_auto = space
+        .deps()
+        .model
+        .resolve_run_model(
+            None,
+            &space.plane.state,
+            &bot_view,
+            solo_chat,
+            owner.id,
+            None,
+        )
+        .await
+        .expect("Space default Auto resolves");
+    assert!(
+        space_auto.web_search.offer_web_search,
+        "solo Run reuses Personal DeepSeek when Space saved default Auto/Auto"
+    );
+    assert!(space_auto.web_search.native_web_search.is_none());
+
+    // 4. Explicit Space provider (`Tavily`, no Space key) suppresses Personal
+    //    DeepSeek reuse.
+    {
+        let mut state = space.plane.state.write().unwrap();
+        state.space_web_search = Some(search_config(WebSearchProviderKind::Tavily));
+    }
+    let explicit_space = space
+        .deps()
+        .model
+        .resolve_run_model(
+            None,
+            &space.plane.state,
+            &bot_view,
+            solo_chat,
+            owner.id,
+            None,
+        )
+        .await
+        .expect("explicit Space provider resolves");
+    assert!(
+        !explicit_space.web_search.offer_web_search,
+        "explicit Space Tavily without a key must not silently fall back to Personal DeepSeek"
+    );
 }

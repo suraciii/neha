@@ -202,26 +202,35 @@ export function formatSignedMicroUsd(deltaMicroUsd: number): string {
 }
 
 /**
- * Formats a Hosted Compute hourly rate in micro-USD as `$X.XX/hr` (two to four
- * decimals, e.g. `$0.06/hr` or `$0.005/hr`). Chinese names the same unit in the
- * reader's language. Rates stay in USD because operators configure them in USD;
- * only aggregated cost totals switch to the reference CNY estimate.
+ * Formats an operator-configured USD rate in micro-USD with two to four
+ * decimals (e.g. `$0.50`, `$0.005`, or `<$0.0001`). Configured rates stay in
+ * USD in both languages because they are set and read in USD; only recorded
+ * cost totals switch to the reference CNY estimate.
  */
-export function formatHourlyRate(microUsdPerHour: number, language: Locale = locale()): string {
-  const unit = language === "zh-CN" ? "小时" : "hr";
-  const safe =
-    Number.isFinite(microUsdPerHour) && microUsdPerHour > 0 ? Math.round(microUsdPerHour) : 0;
-  if (safe === 0) return `$0.00/${unit}`;
+export function formatUsdRate(microUsd: number): string {
+  const safe = Number.isFinite(microUsd) && microUsd > 0 ? Math.round(microUsd) : 0;
+  if (safe === 0) return "$0.00";
   const usd = safe / MICRO_USD_PER_USD;
   // Below the precision this format shows, name the bound rather than rounding
   // a chargeable rate down to $0.00.
-  if (usd < 0.0001) return `<$0.0001/${unit}`;
+  if (usd < 0.0001) return "<$0.0001";
   const [whole = "0", fraction = ""] = usd
     .toFixed(4)
     .replace(/0+$/, "")
     .replace(/\.$/, "")
     .split(".");
-  return `$${whole}.${fraction.padEnd(2, "0")}/${unit}`;
+  return `$${whole}.${fraction.padEnd(2, "0")}`;
+}
+
+/**
+ * Formats a Hosted Compute hourly rate in micro-USD as `$X.XX/hr` (two to four
+ * decimals, e.g. `$0.06/hr` or `$0.005/hr`). Chinese names the same unit in the
+ * reader's language. Rates stay in USD; only aggregated cost totals switch to
+ * the reference CNY estimate.
+ */
+export function formatHourlyRate(microUsdPerHour: number, language: Locale = locale()): string {
+  const unit = language === "zh-CN" ? "小时" : "hr";
+  return `${formatUsdRate(microUsdPerHour)}/${unit}`;
 }
 
 /**
@@ -290,7 +299,8 @@ export function pricingIsFree(pricing: ModelPricing | null | undefined): boolean
     (pricing.cache_write ?? 0) === 0 &&
     (pricing.reasoning ?? 0) === 0 &&
     (pricing.audio_input_per_minute ?? 0) === 0 &&
-    (pricing.tts_per_million_chars ?? 0) === 0
+    (pricing.tts_per_million_chars ?? 0) === 0 &&
+    (pricing.web_search_per_1k ?? 0) === 0
   );
 }
 
@@ -315,6 +325,8 @@ export function formatModelRate(pricing: ModelPricing | null | undefined): strin
   if (audio > 0) parts.push(`${rate(audio)}/min`);
   const tts = pricing.tts_per_million_chars ?? 0;
   if (tts > 0) parts.push(`${rate(tts)}/1M chars`);
+  const search = pricing.web_search_per_1k ?? 0;
+  if (search > 0) parts.push(`${rate(search)}/1k searches`);
   if (parts.length === 0) return `${rate(pricing.input)} / ${rate(pricing.output)}`;
   return parts.join(" · ");
 }

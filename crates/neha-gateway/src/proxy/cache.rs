@@ -94,10 +94,13 @@ impl CachedPlacement {
 #[derive(Default)]
 pub(super) struct SpaceCache {
     pub(super) by_address: HashMap<String, CachedPlacement>,
+    pub(super) by_custom_host: HashMap<String, CachedPlacement>,
     pub(super) by_id: HashMap<Id, CachedPlacement>,
     /// Maps an id cached through its address back to that address, so a `421`
-    /// can evict exactly one Space from both tables.
+    /// can evict exactly one Space from all tables.
     pub(super) addresses: HashMap<Id, String>,
+    /// Maps an id cached through its custom host back to that host.
+    pub(super) custom_hosts: HashMap<Id, String>,
 }
 
 impl SpaceCache {
@@ -115,6 +118,22 @@ impl SpaceCache {
             return None;
         }
         self.by_address.get(address).cloned()
+    }
+
+    pub(super) fn peek_by_custom_host(
+        &mut self,
+        host: &str,
+        now: Instant,
+    ) -> Option<CachedPlacement> {
+        if self
+            .by_custom_host
+            .get(host)
+            .is_some_and(|entry| entry.expires_at <= now)
+        {
+            self.remove_custom_host(host);
+            return None;
+        }
+        self.by_custom_host.get(host).cloned()
     }
 
     pub(super) fn peek_by_id(&mut self, id: Id, now: Instant) -> Option<CachedPlacement> {
@@ -167,6 +186,44 @@ impl SpaceCache {
         self.addresses.insert(id, address.to_owned());
     }
 
+    pub(super) fn insert_custom_host(
+        &mut self,
+        host: &str,
+        placement: SpacePlacement,
+        started_at: Instant,
+        fetched_at: Instant,
+        ttl: Duration,
+    ) {
+        let id = placement.id;
+        if let Some(previous) = self.by_custom_host.remove(host) {
+            let previous_id = previous.placement.id;
+            if previous_id != id
+                && self
+                    .custom_hosts
+                    .get(&previous_id)
+                    .is_some_and(|mapped| mapped.as_str() == host)
+            {
+                self.custom_hosts.remove(&previous_id);
+            }
+        }
+        if let Some(previous) = self.custom_hosts.get(&id).cloned()
+            && previous.as_str() != host
+        {
+            self.by_custom_host.remove(&previous);
+        }
+        self.ensure_capacity(fetched_at);
+        self.by_custom_host.insert(
+            host.to_owned(),
+            CachedPlacement {
+                placement,
+                started_at,
+                fetched_at,
+                expires_at: fetched_at + ttl,
+            },
+        );
+        self.custom_hosts.insert(id, host.to_owned());
+    }
+
     pub(super) fn insert_id(
         &mut self,
         placement: SpacePlacement,
@@ -191,6 +248,19 @@ impl SpaceCache {
                 self.addresses.remove(&id);
             }
         }
+        if let Some(host) = self.custom_hosts.get(&id).cloned() {
+            if placement.active {
+                if let Some(entry) = self.by_custom_host.get_mut(&host) {
+                    entry.placement = placement.clone();
+                    entry.started_at = started_at;
+                    entry.fetched_at = fetched_at;
+                    entry.expires_at = fetched_at + ttl;
+                }
+            } else {
+                self.by_custom_host.remove(&host);
+                self.custom_hosts.remove(&id);
+            }
+        }
         self.by_id.insert(
             id,
             CachedPlacement {
@@ -213,16 +283,32 @@ impl SpaceCache {
             entry.placement.owner = Some(owner);
             entry.placement.owner_pod = owner_pod;
         }
+        if let Some(host) = self.custom_hosts.get(&id).cloned()
+            && let Some(entry) = self.by_custom_host.get_mut(&host)
+        {
+            entry.placement.owner = Some(owner);
+            entry.placement.owner_pod = owner_pod;
+        }
     }
 
-    /// Drops one Space from both lookup tables without touching other Spaces.
+    /// Drops one Space from all lookup tables without touching other Spaces.
     pub(super) fn invalidate(&mut self, id: Id, selector: SpaceSelector<'_>) {
-        if let SpaceSelector::Address(address) = selector
-            && let Some(entry) = self.by_address.remove(address)
-        {
-            let entry_id = entry.placement.id;
-            self.addresses.remove(&entry_id);
-            self.by_id.remove(&entry_id);
+        match selector {
+            SpaceSelector::Address(address) => {
+                if let Some(entry) = self.by_address.remove(address) {
+                    let entry_id = entry.placement.id;
+                    self.addresses.remove(&entry_id);
+                    self.by_id.remove(&entry_id);
+                }
+            }
+            SpaceSelector::CustomHost(host) => {
+                if let Some(entry) = self.by_custom_host.remove(host) {
+                    let entry_id = entry.placement.id;
+                    self.custom_hosts.remove(&entry_id);
+                    self.by_id.remove(&entry_id);
+                }
+            }
+            SpaceSelector::Id(_) => {}
         }
         self.forget_id(id);
     }
@@ -251,46 +337,89 @@ impl SpaceCache {
         self.by_id.remove(&id);
     }
 
+    /// Drops a custom-host lookup result that no longer resolves to an active Space.
+    pub(super) fn forget_custom_host(&mut self, host: &str) {
+        let id = self
+            .by_custom_host
+            .remove(host)
+            .map(|entry| entry.placement.id)
+            .or_else(|| {
+                self.custom_hosts
+                    .iter()
+                    .find_map(|(id, mapped)| (mapped.as_str() == host).then_some(*id))
+            });
+        let Some(id) = id else {
+            return;
+        };
+        if self
+            .custom_hosts
+            .get(&id)
+            .is_some_and(|mapped| mapped.as_str() == host)
+        {
+            self.custom_hosts.remove(&id);
+        }
+        self.by_id.remove(&id);
+    }
+
     pub(super) fn forget_id(&mut self, id: Id) {
         self.by_id.remove(&id);
         if let Some(address) = self.addresses.remove(&id) {
             self.by_address.remove(&address);
         }
+        if let Some(host) = self.custom_hosts.remove(&id) {
+            self.by_custom_host.remove(&host);
+        }
     }
 
     pub(super) fn clear(&mut self) {
         self.by_address.clear();
+        self.by_custom_host.clear();
         self.by_id.clear();
         self.addresses.clear();
+        self.custom_hosts.clear();
     }
 
     fn ensure_capacity(&mut self, now: Instant) {
-        if self.by_address.len() + self.by_id.len() < MAX_SPACE_CACHE_ENTRIES {
+        if self.by_address.len() + self.by_custom_host.len() + self.by_id.len()
+            < MAX_SPACE_CACHE_ENTRIES
+        {
             return;
         }
         self.prune_expired(now);
-        if self.by_address.len() + self.by_id.len() >= MAX_SPACE_CACHE_ENTRIES {
+        if self.by_address.len() + self.by_custom_host.len() + self.by_id.len()
+            >= MAX_SPACE_CACHE_ENTRIES
+        {
             self.evict_oldest(SPACE_CACHE_EVICT_BATCH);
         }
     }
 
     pub(super) fn prune_expired(&mut self, now: Instant) {
         self.by_address.retain(|_, entry| entry.expires_at > now);
+        self.by_custom_host
+            .retain(|_, entry| entry.expires_at > now);
         self.by_id.retain(|_, entry| entry.expires_at > now);
         let by_address = &self.by_address;
         self.addresses
             .retain(|_, address| by_address.contains_key(address));
+        let by_custom_host = &self.by_custom_host;
+        self.custom_hosts
+            .retain(|_, host| by_custom_host.contains_key(host));
     }
 
     fn evict_oldest(&mut self, limit: usize) {
         enum EntryKey {
             Address(String),
+            CustomHost(String),
             Id(Id),
         }
-        let mut candidates: Vec<(Instant, EntryKey)> =
-            Vec::with_capacity(self.by_address.len() + self.by_id.len());
+        let mut candidates: Vec<(Instant, EntryKey)> = Vec::with_capacity(
+            self.by_address.len() + self.by_custom_host.len() + self.by_id.len(),
+        );
         for (address, entry) in &self.by_address {
             candidates.push((entry.fetched_at, EntryKey::Address(address.clone())));
+        }
+        for (host, entry) in &self.by_custom_host {
+            candidates.push((entry.fetched_at, EntryKey::CustomHost(host.clone())));
         }
         for (id, entry) in &self.by_id {
             candidates.push((entry.fetched_at, EntryKey::Id(*id)));
@@ -305,6 +434,7 @@ impl SpaceCache {
         for (_, key) in candidates.into_iter().take(evict) {
             match key {
                 EntryKey::Address(address) => self.remove_address(&address),
+                EntryKey::CustomHost(host) => self.remove_custom_host(&host),
                 EntryKey::Id(id) => {
                     self.by_id.remove(&id);
                 }
@@ -315,6 +445,9 @@ impl SpaceCache {
     #[cfg(any(test, feature = "test-support"))]
     pub(super) fn age(&mut self, age: Duration) {
         for entry in self.by_address.values_mut() {
+            entry.age(age);
+        }
+        for entry in self.by_custom_host.values_mut() {
             entry.age(age);
         }
         for entry in self.by_id.values_mut() {
@@ -331,6 +464,19 @@ impl SpaceCache {
                 .is_some_and(|mapped| mapped.as_str() == address)
             {
                 self.addresses.remove(&id);
+            }
+        }
+    }
+
+    fn remove_custom_host(&mut self, host: &str) {
+        if let Some(entry) = self.by_custom_host.remove(host) {
+            let id = entry.placement.id;
+            if self
+                .custom_hosts
+                .get(&id)
+                .is_some_and(|mapped| mapped.as_str() == host)
+            {
+                self.custom_hosts.remove(&id);
             }
         }
     }
@@ -449,7 +595,9 @@ impl OwnerRefreshState {
         let expires_at = now + ttl;
         let space_id = match selector {
             SpaceSelector::Id(id) => Some(id),
-            SpaceSelector::Address(_) => fallback.map(|placement| placement.id),
+            SpaceSelector::Address(_) | SpaceSelector::CustomHost(_) => {
+                fallback.map(|placement| placement.id)
+            }
         };
         self.insert_absent(
             OwnedSpaceSelector::from(selector),
@@ -503,6 +651,14 @@ impl OwnerRefreshState {
             SpaceSelector::Address(address) => {
                 self.absent
                     .contains_key(&OwnedSpaceSelector::Address(address.to_owned()))
+                    || fallback.is_some_and(|placement| {
+                        self.absent
+                            .contains_key(&OwnedSpaceSelector::Id(placement.id))
+                    })
+            }
+            SpaceSelector::CustomHost(host) => {
+                self.absent
+                    .contains_key(&OwnedSpaceSelector::CustomHost(host.to_owned()))
                     || fallback.is_some_and(|placement| {
                         self.absent
                             .contains_key(&OwnedSpaceSelector::Id(placement.id))

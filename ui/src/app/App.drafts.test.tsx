@@ -479,7 +479,7 @@ describe("App with a draft for each Chat", () => {
       command: "c1",
       message: recorded.id,
     });
-    const stop = await waitFor(() => element<HTMLButtonElement>(view, ".chat__stop"));
+    const stop = await waitFor(() => element<HTMLButtonElement>(view, ".composer__stop"));
     space.refuse.run_stop = new Error("stop failed");
     try {
       flush(() => fireEvent.click(stop));

@@ -1141,9 +1141,24 @@ describe("SettingsDialog section boundaries", () => {
 
   it("mounts the Web search fold in both Models scopes and reports a save through the dialog note", async () => {
     let settings: WebSearchSettingsView = {
-      space: { mode: "auto", provider: "deepseek", has_api_key: true },
-      personal: { mode: "off", provider: "auto", has_api_key: false },
-      effective: { mode: "auto", provider: "deepseek", has_api_key: true },
+      space: {
+        mode: "auto",
+        provider: "deepseek",
+        has_api_key: true,
+        has_dedicated_key: true,
+      },
+      personal: {
+        mode: "off",
+        provider: "auto",
+        has_api_key: false,
+        has_dedicated_key: false,
+      },
+      effective: {
+        mode: "auto",
+        provider: "deepseek",
+        has_api_key: true,
+        has_dedicated_key: true,
+      },
       can_edit_space: true,
       can_edit_personal: true,
       can_configure: true,

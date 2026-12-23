@@ -4,7 +4,7 @@ import { fireEvent, type render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Approval, Message } from "@/shared/api";
-import { setLocale } from "@/shared/i18n";
+import { setLocale, t } from "@/shared/i18n";
 import { fileOf, space } from "@/test/fakeSpace";
 import {
   drain,
@@ -474,16 +474,25 @@ describe("App live composer", () => {
     expect(view.baseElement.querySelector(".composer__mode")).toBeNull();
     const send = () => element<HTMLButtonElement>(view, ".composer__send");
     const input = () => element<HTMLTextAreaElement>(view, "textarea");
-    // While the Run works, the send control follows the recorded preference:
-    // steering joins the current work, and the draft says so.
-    expect(send().textContent).toBe("Join");
-    expect(send().getAttribute("aria-label")).toBe("Join");
-    expect(input().placeholder).toBe("Join the current work…");
+    // While the Run works under the steering preference, the empty composer
+    // carries Stop and the neutral prompt, never the old Join word.
+    expect(send().classList.contains("composer__stop")).toBe(true);
+    expect(send().textContent).toBe("");
+    expect(send().getAttribute("aria-label")).toBe(t("chat.stop.aria", { name: "Scout" }));
+    expect(input().placeholder).toBe("Message…");
+    expect(view.baseElement.querySelector(".chat__job-stop")).toBeNull();
     flush(() => setLocale("zh-CN"));
-    expect(send().textContent).toBe("补充");
-    expect(send().getAttribute("aria-label")).toBe("补充");
-    expect(input().placeholder).toBe("补充当前工作…");
+    expect(send().classList.contains("composer__stop")).toBe(true);
+    expect(send().getAttribute("aria-label")).toBe(t("chat.stop.aria", { name: "Scout" }));
+    expect(input().placeholder).toBe("发消息…");
     flush(() => setLocale("en-US"));
+
+    // A draft turns the same control into the wordless send arrow.
+    type(view, "follow the setting");
+    expect(send().classList.contains("composer__stop")).toBe(false);
+    expect(send().classList.contains("composer__send--word")).toBe(false);
+    expect(send().textContent).toBe("");
+    expect(send().getAttribute("aria-label")).toBe(t("chat.send"));
 
     await openSettingsSurface(view);
     flush(() => fireEvent.click(settingsSection(view, "Preferences")));
@@ -510,7 +519,8 @@ describe("App live composer", () => {
     expect(send().textContent).toBe("Queue");
     expect(send().getAttribute("aria-label")).toBe("Queue");
     expect(input().placeholder).toBe("Queue for later…");
-    type(view, "follow the setting");
+    // Queueing keeps its worded send and its own Stop on the jobline.
+    expect(view.baseElement.querySelector(".chat__job-stop")).toBeTruthy();
     submit(view);
     await waitFor(() => expect(space.sent).toHaveLength(1));
     expect(space.sent[0]).not.toHaveProperty("in_flight_mode");

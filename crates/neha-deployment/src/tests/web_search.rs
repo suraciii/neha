@@ -1,5 +1,6 @@
 //! Deployment hosted web-search administration, routing, and diagnostic Test contracts.
 
+use neha::id::Id;
 use neha::usage::{ModelPricing, ProviderScope};
 
 use neha_space::server::{DelegatedModels, DeploymentUsageDebit};
@@ -12,6 +13,18 @@ async fn operator_web_search_routes_validate_bind_and_redact_the_key() {
     let root_cookie = fixture.set_up().await;
     let (_member, member_cookie) = fixture.account_cookie("search-member@example.com", 1).await;
     let path = "/api/host/admin/web-search";
+    // A funded Space may resolve a paid hosted search; an unfunded one cannot.
+    let funded = fixture.create_space(&root_cookie, "Search").await;
+    let funded_id: Id = funded["id"].as_str().unwrap().parse().unwrap();
+    let granted = fixture
+        .post(
+            &format!("/api/host/admin/credits/{funded_id}/grant"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "amount_usd": "100" }),
+        )
+        .await;
+    assert_eq!(granted.status(), StatusCode::OK);
 
     assert_eq!(
         fixture
@@ -28,6 +41,7 @@ async fn operator_web_search_routes_validate_bind_and_redact_the_key() {
         .unwrap();
     assert_eq!(initial["provider"], json!("auto"));
     assert_eq!(initial["has_api_key"], json!(false));
+    assert_eq!(initial["has_dedicated_key"], json!(false));
 
     let no_origin = fixture
         .client
@@ -87,12 +101,13 @@ async fn operator_web_search_routes_validate_bind_and_redact_the_key() {
     assert_eq!(keyed.status(), StatusCode::OK);
     let keyed = keyed.text().await.unwrap();
     assert!(keyed.contains("\"has_api_key\":true"), "{keyed}");
+    assert!(keyed.contains("\"has_dedicated_key\":true"), "{keyed}");
     assert!(!keyed.contains(secret), "the key must never be returned");
     let runtime = fixture
         ._running
         .hosting
         .cp
-        .delegated_web_search_runtime()
+        .delegated_web_search_runtime(funded_id)
         .await
         .unwrap()
         .expect("the sealed Tavily key resolves a runtime");
@@ -111,15 +126,14 @@ async fn operator_web_search_routes_validate_bind_and_redact_the_key() {
     }))
     .await;
     assert_eq!(repriced.status(), StatusCode::OK);
-    assert_eq!(
-        repriced.json::<Value>().await.unwrap()["has_api_key"],
-        json!(true)
-    );
+    let repriced = repriced.json::<Value>().await.unwrap();
+    assert_eq!(repriced["has_api_key"], json!(true));
+    assert_eq!(repriced["has_dedicated_key"], json!(true));
     let runtime = fixture
         ._running
         .hosting
         .cp
-        .delegated_web_search_runtime()
+        .delegated_web_search_runtime(funded_id)
         .await
         .unwrap()
         .unwrap();
@@ -132,10 +146,9 @@ async fn operator_web_search_routes_validate_bind_and_redact_the_key() {
     }))
     .await;
     assert_eq!(switched.status(), StatusCode::OK);
-    assert_eq!(
-        switched.json::<Value>().await.unwrap()["has_api_key"],
-        json!(false)
-    );
+    let switched = switched.json::<Value>().await.unwrap();
+    assert_eq!(switched["has_api_key"], json!(false));
+    assert_eq!(switched["has_dedicated_key"], json!(false));
     assert!(
         fixture
             ._running
@@ -152,12 +165,68 @@ async fn operator_web_search_routes_validate_bind_and_redact_the_key() {
             ._running
             .hosting
             .cp
-            .delegated_web_search_runtime()
+            .delegated_web_search_runtime(funded_id)
             .await
             .unwrap()
             .is_none(),
         "switching providers must not resolve the cleared key"
     );
+
+    // F1-7: Automatic and SearXNG refuse a dedicated key instead of saving one
+    // that a Run would ignore.
+    let automatic = put_config(json!({"mode": "auto", "provider": "auto"})).await;
+    assert_eq!(automatic.status(), StatusCode::OK);
+    let automatic = automatic.json::<Value>().await.unwrap();
+    assert_eq!(automatic["has_api_key"], json!(false));
+    assert_eq!(automatic["has_dedicated_key"], json!(false));
+    let refused_auto = fixture
+        .client
+        .put(format!("{}{path}/key", fixture.base))
+        .header(reqwest::header::HOST, DOMAIN)
+        .header(reqwest::header::ORIGIN, ORIGIN)
+        .header(reqwest::header::COOKIE, &root_cookie)
+        .json(&json!({ "api_key": secret }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused_auto.status(), StatusCode::BAD_REQUEST);
+    let refused_auto = refused_auto.json::<Value>().await.unwrap();
+    assert!(
+        refused_auto["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("DeepSeek, Tavily, or Brave")),
+        "{refused_auto}"
+    );
+    let searxng = put_config(json!({
+        "mode": "auto",
+        "provider": "searxng",
+        "base_url": "http://127.0.0.1:8080",
+        "price_per_1k_micro_usd": 0
+    }))
+    .await;
+    assert_eq!(searxng.status(), StatusCode::OK);
+    let refused_searxng = fixture
+        .client
+        .put(format!("{}{path}/key", fixture.base))
+        .header(reqwest::header::HOST, DOMAIN)
+        .header(reqwest::header::ORIGIN, ORIGIN)
+        .header(reqwest::header::COOKIE, &root_cookie)
+        .json(&json!({ "api_key": secret }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused_searxng.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        refused_searxng.json::<Value>().await.unwrap()["message"],
+        json!("SearXNG does not use an API key")
+    );
+    let brave = put_config(json!({
+        "mode": "prefer_native",
+        "provider": "brave",
+        "price_per_1k_micro_usd": 50
+    }))
+    .await;
+    assert_eq!(brave.status(), StatusCode::OK);
 
     for config in [
         json!({"mode": "auto", "provider": "searxng", "price_per_1k_micro_usd": 0}),
@@ -201,6 +270,7 @@ async fn operator_web_search_routes_validate_bind_and_redact_the_key() {
     assert_eq!(cleared.status(), StatusCode::OK);
     let cleared = cleared.text().await.unwrap();
     assert!(cleared.contains("\"has_api_key\":false"), "{cleared}");
+    assert!(cleared.contains("\"has_dedicated_key\":false"), "{cleared}");
     assert!(!cleared.contains(secret));
 
     assert_eq!(
@@ -249,7 +319,7 @@ async fn operator_web_search_routes_validate_bind_and_redact_the_key() {
 }
 
 #[tokio::test]
-async fn local_operator_can_test_searxng_without_recording_usage() {
+async fn single_origin_refuses_deployment_web_search_writes_but_operator_test_stays_direct() {
     use axum::routing::get;
 
     let upstream = axum::Router::new().route(
@@ -279,7 +349,10 @@ async fn local_operator_can_test_searxng_without_recording_usage() {
         fixture.get(path, Some(&operator)).await.status(),
         StatusCode::OK
     );
-    let configured = fixture
+
+    // F1-8: a single-Space deployment refuses Deployment search writes instead
+    // of answering 200 OK for a configuration that could never take effect.
+    let refused = fixture
         .put(
             path,
             Some(&operator),
@@ -287,17 +360,41 @@ async fn local_operator_can_test_searxng_without_recording_usage() {
                 "config": {
                     "mode": "auto",
                     "provider": "searxng",
-                    "base_url": upstream_url,
+                    "base_url": upstream_url.clone(),
                     "price_per_1k_micro_usd": 0
                 }
             }),
         )
         .await;
-    assert_eq!(configured.status(), StatusCode::OK);
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
-        configured.json::<Value>().await.unwrap()["has_api_key"],
-        json!(false)
+        refused.json::<Value>().await.unwrap()["message"],
+        json!("a single-Space deployment hosts its default Space only")
     );
+    let refused = fixture
+        .put(
+            &format!("{path}/key"),
+            Some(&operator),
+            json!({ "api_key": "sk-hosted-search" }),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let refused = fixture.delete(&format!("{path}/key"), &operator).await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+
+    // The Operator's direct Test never goes through hosted admission, so a
+    // saved SearXNG backend still runs in a Local deployment without recording
+    // usage. Seed it through the store: the HTTP write above is refused.
+    let cp = &fixture._running.hosting.cp;
+    let mut deployment = cp.store.deployment_config().await.unwrap();
+    deployment.web_search = Some(neha::surface::StoredWebSearchConfig {
+        provider: neha::surface::WebSearchProviderKind::Searxng,
+        base_url: Some(upstream_url),
+        price_per_1k_micro_usd: Some(0),
+        ..neha::surface::StoredWebSearchConfig::default()
+    });
+    cp.store.set_deployment_config(&deployment).await.unwrap();
+
     let tested = fixture
         .post(&format!("{path}/test"), Some(&operator), json!({}))
         .await;
@@ -451,5 +548,325 @@ async fn free_hosted_search_needs_no_credit_but_still_honors_pause_and_suspensio
             .begin_attempt(estimate)
             .await
             .is_err()
+    );
+}
+
+#[tokio::test]
+async fn automatic_deepseek_reuse_requires_credit_before_unsealing_the_provider_key() {
+    let fixture = Fixture::start_multi().await;
+    let root_cookie = fixture.set_up().await;
+    let cp = &fixture._running.hosting.cp;
+
+    let configured = fixture
+        .put(
+            "/api/host/admin/web-search",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "config": { "mode": "auto", "provider": "auto" } }),
+        )
+        .await;
+    assert_eq!(configured.status(), StatusCode::OK);
+
+    // An enabled official DeepSeek Provider is what Automatic reuses. Its
+    // sealed key is deliberately unreadable: a rejected Space must not open
+    // it, while a funded Space reaches the unseal step and fails there.
+    let provider_id = Id::new();
+    cp.store
+        .insert_host_provider_with_models(
+            &neha_host::HostProviderRecord {
+                id: provider_id,
+                name: "Hosted DeepSeek".to_owned(),
+                protocol: "chat_completions".to_owned(),
+                base_url: "https://api.deepseek.com/v1".to_owned(),
+                vendor: Some("deepseek".to_owned()),
+                sealed_api_key: b"not-a-sealed-provider-key".to_vec(),
+                enabled: true,
+                created_at: 0,
+                updated_at: 0,
+            },
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+
+    let unfunded = fixture.create_space(&root_cookie, "Auto Unfunded").await;
+    let unfunded_id: Id = unfunded["id"].as_str().unwrap().parse().unwrap();
+    assert!(
+        cp.delegated_web_search_runtime(unfunded_id)
+            .await
+            .unwrap()
+            .is_none(),
+        "Automatic reuse bills DeepSeek at the fallback rate and needs Space credit"
+    );
+
+    let funded = fixture.create_space(&root_cookie, "Auto Funded").await;
+    let funded_id: Id = funded["id"].as_str().unwrap().parse().unwrap();
+    let granted = fixture
+        .post(
+            &format!("/api/host/admin/credits/{funded_id}/grant"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "amount_usd": "5" }),
+        )
+        .await;
+    assert_eq!(granted.status(), StatusCode::OK);
+    assert!(
+        cp.delegated_web_search_runtime(funded_id).await.is_err(),
+        "a funded Space passes admission and reaches the unreadable provider seal"
+    );
+}
+
+#[tokio::test]
+async fn delegated_web_search_runtime_admits_only_active_spaces_with_credit_for_paid_search() {
+    let fixture = Fixture::start_multi().await;
+    let root_cookie = fixture.set_up().await;
+    let path = "/api/host/admin/web-search";
+    let secret = "sk-hosted-admission";
+    let cp = &fixture._running.hosting.cp;
+
+    let configured = fixture
+        .put(
+            path,
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "config": {
+                    "mode": "auto",
+                    "provider": "tavily",
+                    "price_per_1k_micro_usd": 25
+                }
+            }),
+        )
+        .await;
+    assert_eq!(configured.status(), StatusCode::OK);
+    let configured = configured.json::<Value>().await.unwrap();
+    assert_eq!(configured["has_dedicated_key"], json!(false));
+    let keyed = fixture
+        .put(
+            &format!("{path}/key"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "api_key": secret }),
+        )
+        .await;
+    assert_eq!(keyed.status(), StatusCode::OK);
+    let keyed = keyed.json::<Value>().await.unwrap();
+    assert_eq!(keyed["has_api_key"], json!(true));
+    assert_eq!(keyed["has_dedicated_key"], json!(true));
+
+    let set_paused = |paused: bool| {
+        let fixture = &fixture;
+        let root_cookie = &root_cookie;
+        async move {
+            fixture
+                .patch(
+                    "/api/host/admin/billing/config",
+                    DOMAIN,
+                    Some(root_cookie),
+                    json!({ "managed_models_paused": paused }),
+                )
+                .await
+        }
+    };
+    let set_suspended = |space_id: Id, suspended: bool| {
+        let fixture = &fixture;
+        let root_cookie = &root_cookie;
+        async move {
+            fixture
+                .patch(
+                    &format!("/api/host/admin/credits/{space_id}"),
+                    DOMAIN,
+                    Some(root_cookie),
+                    json!({ "suspended": suspended }),
+                )
+                .await
+        }
+    };
+
+    let funded = fixture.create_space(&root_cookie, "Funded").await;
+    let funded_id: Id = funded["id"].as_str().unwrap().parse().unwrap();
+    let granted = fixture
+        .post(
+            &format!("/api/host/admin/credits/{funded_id}/grant"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "amount_usd": "100" }),
+        )
+        .await;
+    assert_eq!(granted.status(), StatusCode::OK);
+    let unfunded = fixture.create_space(&root_cookie, "Unfunded").await;
+    let unfunded_id: Id = unfunded["id"].as_str().unwrap().parse().unwrap();
+
+    let runtime = cp
+        .delegated_web_search_runtime(funded_id)
+        .await
+        .unwrap()
+        .expect("an active funded Space resolves the paid hosted runtime");
+    assert_eq!(runtime.api_key, secret);
+    assert_eq!(runtime.price_per_1k_micro_usd, Some(25));
+    assert!(
+        cp.delegated_web_search_runtime(unfunded_id)
+            .await
+            .unwrap()
+            .is_none(),
+        "paid hosted search needs a Space with remaining credit"
+    );
+
+    // Publishing a Model makes `delegated_space_credit` synthesize a `$0`
+    // balance for a Space with no credit row; a paid search still refuses it.
+    let added = fixture
+        .post(
+            "/api/host/admin/providers",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "name": "Hosted Model",
+                "protocol": "chat_completions",
+                "base_url": "https://api.example.com/v1",
+                "api_key": "sk-hosted-model",
+                "models": [{
+                    "name": "hosted-pro",
+                    "tools": true,
+                    "pricing": { "input": 2_000_000, "output": 8_000_000 },
+                    "published": true
+                }]
+            }),
+        )
+        .await;
+    assert_eq!(added.status(), StatusCode::OK);
+    assert!(
+        cp.delegated_space_credit(unfunded_id)
+            .await
+            .unwrap()
+            .is_some_and(|credit| credit.remaining_micro_usd == 0),
+        "a published Model surfaces an exhausted balance for an unfunded Space"
+    );
+    assert!(
+        cp.delegated_web_search_runtime(unfunded_id)
+            .await
+            .unwrap()
+            .is_none(),
+        "paid hosted search refuses a synthesized $0 balance"
+    );
+
+    assert_eq!(
+        set_suspended(funded_id, true).await.status(),
+        StatusCode::OK
+    );
+    assert!(
+        cp.delegated_web_search_runtime(funded_id)
+            .await
+            .unwrap()
+            .is_none(),
+        "a suspended Space cannot resolve paid hosted search"
+    );
+    assert_eq!(
+        set_suspended(funded_id, false).await.status(),
+        StatusCode::OK
+    );
+    assert!(
+        cp.delegated_web_search_runtime(funded_id)
+            .await
+            .unwrap()
+            .is_some(),
+        "resuming the Space restores admission"
+    );
+
+    assert_eq!(set_paused(true).await.status(), StatusCode::OK);
+    assert!(
+        cp.delegated_web_search_runtime(funded_id)
+            .await
+            .unwrap()
+            .is_none(),
+        "a paused Deployment refuses paid hosted search"
+    );
+    assert!(
+        cp.delegated_web_search_runtime(unfunded_id)
+            .await
+            .unwrap()
+            .is_none(),
+        "a paused Deployment refuses every Space"
+    );
+    assert_eq!(set_paused(false).await.status(), StatusCode::OK);
+
+    // Free ($0) hosted search admits a Space with no credit row at all.
+    let free = fixture
+        .put(
+            path,
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "config": {
+                    "mode": "auto",
+                    "provider": "tavily",
+                    "price_per_1k_micro_usd": 0
+                }
+            }),
+        )
+        .await;
+    assert_eq!(free.status(), StatusCode::OK);
+    let runtime = cp
+        .delegated_web_search_runtime(unfunded_id)
+        .await
+        .unwrap()
+        .expect("free hosted search needs no credit");
+    assert_eq!(runtime.price_per_1k_micro_usd, Some(0));
+
+    assert_eq!(
+        set_suspended(unfunded_id, true).await.status(),
+        StatusCode::OK
+    );
+    assert!(
+        cp.delegated_web_search_runtime(unfunded_id)
+            .await
+            .unwrap()
+            .is_none(),
+        "suspension also refuses free hosted search"
+    );
+    assert_eq!(
+        set_suspended(unfunded_id, false).await.status(),
+        StatusCode::OK
+    );
+    assert!(
+        cp.delegated_web_search_runtime(unfunded_id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    // Rejected admission must not open the sealed key: unreadable ciphertext
+    // errors only when resolution reaches decryption, which pause short-circuits.
+    let paid = fixture
+        .put(
+            path,
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "config": {
+                    "mode": "auto",
+                    "provider": "tavily",
+                    "price_per_1k_micro_usd": 25
+                }
+            }),
+        )
+        .await;
+    assert_eq!(paid.status(), StatusCode::OK);
+    cp.store
+        .set_sealed_web_search_api_key(Some(b"not-a-sealed-key"))
+        .await
+        .unwrap();
+    assert_eq!(set_paused(true).await.status(), StatusCode::OK);
+    assert!(
+        cp.delegated_web_search_runtime(funded_id)
+            .await
+            .unwrap()
+            .is_none(),
+        "pause refuses before the sealed key is opened"
+    );
+    assert_eq!(set_paused(false).await.status(), StatusCode::OK);
+    assert!(
+        cp.delegated_web_search_runtime(funded_id).await.is_err(),
+        "without admission refusal the unreadable seal fails when opened"
     );
 }

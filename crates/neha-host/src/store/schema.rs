@@ -45,7 +45,7 @@ pub const HOST_SHARED_TABLES: [&str; 25] = [
 ];
 
 /// Canonical SQLite schema baseline matching PostgreSQL `HOST_SCHEMA`.
-const SQLITE_HOST_SCHEMA: [&str; 42] = [
+const SQLITE_HOST_SCHEMA: [&str; 43] = [
     "CREATE TABLE IF NOT EXISTS host_accounts (\
         id TEXT PRIMARY KEY, email TEXT UNIQUE, username TEXT, \
         display_name TEXT NOT NULL, password_hash TEXT NOT NULL, \
@@ -64,8 +64,11 @@ const SQLITE_HOST_SCHEMA: [&str; 42] = [
         name TEXT NOT NULL, owner_account_id TEXT NOT NULL, \
         status TEXT NOT NULL, created_at INTEGER NOT NULL, deleted_at INTEGER, \
         directory_synced_seq INTEGER, \
-        compute_pool TEXT NOT NULL DEFAULT 'default')",
+        compute_pool TEXT NOT NULL DEFAULT 'default', \
+        custom_host TEXT)",
     "CREATE INDEX IF NOT EXISTS host_spaces_owner ON host_spaces(owner_account_id, status)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS host_spaces_custom_host \
+     ON host_spaces(custom_host) WHERE custom_host IS NOT NULL",
     "CREATE TABLE IF NOT EXISTS sealed_addresses (\
         address TEXT PRIMARY KEY, sealed_at INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS space_sessions (\
@@ -306,9 +309,10 @@ async fn initialize_sqlite(pool: &SqlitePool) -> Result<(), HostError> {
         )));
     }
     // Existing databases keep their tables under `CREATE TABLE IF NOT EXISTS`,
-    // so additive columns from Host schemas 17 and 18 must be installed first.
+    // so additive columns from Host schemas 17, 18, and 19 must be installed first.
     ensure_space_invitation_columns(&mut tx).await?;
     ensure_web_search_columns(&mut tx).await?;
+    ensure_space_custom_host_column(&mut tx).await?;
     for statement in SQLITE_HOST_SCHEMA {
         sqlx::query(statement).execute(&mut *tx).await?;
     }
@@ -401,6 +405,30 @@ async fn ensure_web_search_columns(tx: &mut sqlx::SqliteConnection) -> Result<()
         .execute(&mut *tx)
         .await?;
     }
+    Ok(())
+}
+
+/// Adds the nullable `host_spaces.custom_host` column introduced by Host
+/// schema 19 to an existing unified Host layout before indexes run.
+async fn ensure_space_custom_host_column(tx: &mut sqlx::SqliteConnection) -> Result<(), HostError> {
+    let exists: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'host_spaces'",
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    if exists.is_none() {
+        return Ok(());
+    }
+    let present: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('host_spaces')")
+            .fetch_all(&mut *tx)
+            .await?;
+    if present.iter().any(|name| name == "custom_host") {
+        return Ok(());
+    }
+    sqlx::query("ALTER TABLE host_spaces ADD COLUMN custom_host TEXT")
+        .execute(&mut *tx)
+        .await?;
     Ok(())
 }
 
@@ -1165,5 +1193,76 @@ mod tests {
             }
             other => panic!("unexpected probe phase: {other}"),
         }
+    }
+
+    #[tokio::test]
+    async fn sqlite_v18_upgrades_in_place_to_add_custom_host_and_partial_unique_index() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        // Seed a current DB, downgrade it to v18 without `custom_host`, and
+        // reopen through HostStore::open to exercise the in-place upgrade path.
+        let seeded = HostStore::open(directory.path()).await.expect("seed store");
+        let owner = seeded
+            .create_local_account("owner", "Owner", "hash", true, 5)
+            .await
+            .expect("owner");
+        let first_id = neha::id::Id::new();
+        let second_id = neha::id::Id::new();
+        let pools = vec!["default".to_owned()];
+        seeded
+            .reserve_space_in_least_loaded_pool(
+                first_id, "first", "First", owner.id, 5, None, &pools,
+            )
+            .await
+            .expect("first space");
+        seeded
+            .reserve_space_in_least_loaded_pool(
+                second_id, "second", "Second", owner.id, 5, None, &pools,
+            )
+            .await
+            .expect("second space");
+        drop(seeded);
+
+        let db_path = directory.path().join("host").join(DATABASE_FILE);
+        let mut conn =
+            SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&db_path))
+                .await
+                .expect("raw sqlite");
+        sqlx::query("DROP INDEX IF EXISTS host_spaces_custom_host")
+            .execute(&mut conn)
+            .await
+            .expect("drop index");
+        sqlx::query("ALTER TABLE host_spaces DROP COLUMN custom_host")
+            .execute(&mut conn)
+            .await
+            .expect("drop custom_host");
+        sqlx::query("PRAGMA user_version = 18")
+            .execute(&mut conn)
+            .await
+            .expect("set v18");
+        conn.close().await.expect("close raw sqlite");
+
+        let upgraded = HostStore::open(directory.path())
+            .await
+            .expect("upgrade v18 -> v19");
+        assert_eq!(upgraded.schema_version(), SCHEMA_VERSION);
+        let first = upgraded
+            .space(first_id)
+            .await
+            .expect("read first")
+            .expect("first exists");
+        assert_eq!(first.custom_host, None);
+
+        let updated = upgraded
+            .set_space_custom_host(first_id, Some("neha-travel.qa.17usoft.com"))
+            .await
+            .expect("set custom host");
+        assert_eq!(
+            updated.custom_host.as_deref(),
+            Some("neha-travel.qa.17usoft.com")
+        );
+        let conflict = upgraded
+            .set_space_custom_host(second_id, Some("neha-travel.qa.17usoft.com"))
+            .await;
+        assert!(matches!(conflict, Err(HostError::CustomHostTaken)));
     }
 }

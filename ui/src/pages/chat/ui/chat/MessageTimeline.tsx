@@ -193,6 +193,9 @@ type MessageTimelineProps = Pick<
   // The live conversation owns the composer: the single Chat's jobline keeps
   // Stop and opens Run details without repeating the Dock's state words.
   voiceActive?: boolean;
+  // The composer's end control currently owns Stop, so the single Chat's
+  // jobline keeps no second Stop control.
+  composerStop?: boolean;
   // Whether the page has read the Space's Model list. Suggestions wait for
   // it: the empty Chat must not spend a Model call before it knows one exists.
   modelsLoaded?: boolean;
@@ -634,8 +637,24 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   // leaving, so an asynchronous growth step cannot cancel following.
   let groupFootScrollTop: number | null = null;
   let groupLastScrollTop: number | null = null;
+  // ScrollTop set by `followGroupFoot`. When a queued scroll lands at this
+  // target after another 2–24px async growth arrives, we still finish catching
+  // up to the new foot without snapping manual downward scrolls.
+  let groupProgrammaticTarget: number | null = null;
   let liveEl: HTMLDivElement | undefined;
   let credentialTrigger: HTMLButtonElement | undefined;
+
+  function followGroupFoot(stream: HTMLDivElement) {
+    const before = stream.scrollTop;
+    props.timeline.onGroupResize();
+    const after = stream.scrollTop;
+    if (after !== before) {
+      const clamped = Math.min(after, Math.max(0, stream.scrollHeight - stream.clientHeight));
+      groupFootScrollTop = clamped;
+      groupLastScrollTop = clamped;
+      groupProgrammaticTarget = clamped;
+    }
+  }
 
   // The end mark sits at the stream's true bottom edge (see ChatView.css). While
   // the reader is inside the 24px follow band, pin it to the viewport's bottom
@@ -1321,9 +1340,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   };
   // Stop belongs to the one real Run the page can stop: its identity comes from
   // the existing canStop/stopTarget, and it never answers an Approval or clears
-  // a queued Message.
+  // a queued Message. The ordinary running single Chat moves this one control
+  // into the composer; every other state keeps it on the jobline.
   const JobStop = () => (
-    <Show when={props.canStop}>
+    <Show when={props.canStop && !props.composerStop}>
       <span class="chat__job-pipe" aria-hidden="true" />
       <IconButton
         class="chat__stop chat__job-stop"
@@ -1405,12 +1425,24 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     const top = stream.scrollTop;
     const gap = foot - top;
     const previous = groupLastScrollTop;
+    const programmatic =
+      groupProgrammaticTarget !== null &&
+      top >= groupProgrammaticTarget &&
+      top - groupProgrammaticTarget <= 1;
+    groupProgrammaticTarget = null;
     groupLastScrollTop = top;
     pinStreamEnd(gap);
     const reference = groupFootScrollTop;
     const movedUp = previous !== null && top < previous;
     const above = reference === null ? null : reference - top;
     if (gap <= GROUP_FOOT_TOLERANCE) {
+      if (programmatic && gap > 1) {
+        // A second 2–24px growth arrived while a programmatic foot-follow
+        // scroll was queued; keep catching up to the new foot instead of
+        // stopping short inside the tolerance band.
+        followGroupFoot(stream);
+        return;
+      }
       // Inside the follow band the timeline keeps following. A clamp or a
       // downward/anchored move names the new foot; a reader who moved up
       // inside the band keeps the foot they left as the reference.
@@ -1432,7 +1464,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     }
     // The reader did not move up: the foot grew below them, or a queued
     // programmatic scroll is catching up with the new foot. Keep following.
-    props.timeline.onGroupResize();
+    followGroupFoot(stream);
   }
 
   const Stream = () => (
@@ -2545,15 +2577,22 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   // is left where they are. The single Chat watches nothing at all.
   createEffect(
     () => {
-      if (!groupStream() || typeof IntersectionObserver !== "function") return null;
+      if (!groupStream()) return "clear" as const;
+      if (typeof IntersectionObserver !== "function") return null;
       const stream = streamElement();
       const end = streamEnd();
       return stream && end ? { stream, end, conversation: props.conversationId } : null;
     },
     (target) => {
+      if (target === "clear") {
+        streamEndEl = undefined;
+        setStreamEnd(undefined);
+        return;
+      }
       if (!target) return;
       groupFootScrollTop = null;
       groupLastScrollTop = target.stream.scrollTop;
+      groupProgrammaticTarget = null;
       pinStreamEnd(0);
       const observer = new IntersectionObserver(
         () => {
@@ -2577,7 +2616,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
           // reader, content grew and the timeline follows it.
           if (above >= GROUP_FOOT_TOLERANCE) return;
           if (gap <= above + 1) return;
-          untrack(() => props.timeline.onGroupResize());
+          untrack(() => followGroupFoot(stream));
         },
         { root: target.stream, threshold: 0 },
       );
@@ -2586,6 +2625,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         observer.disconnect();
         groupFootScrollTop = null;
         groupLastScrollTop = null;
+        groupProgrammaticTarget = null;
         pinStreamEnd(0);
       };
     },

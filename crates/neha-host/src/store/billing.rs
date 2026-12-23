@@ -859,24 +859,30 @@ impl HostStore {
             return Ok(false);
         }
 
-        let cost = i64::try_from(debit.cost_micro_usd).unwrap_or(i64::MAX);
-        let mut q = exec.sql();
-        q.push(
-            "INSERT INTO host_space_credits \
-             (space_id, granted_micro_usd, spent_micro_usd, suspended, updated_at) \
-             VALUES (",
-        )
-        .bind(debit.space_id)
-        .push(", 0, ")
-        .bind(cost)
-        .push(", 0, ")
-        .bind(debit.created_at)
-        .push(
-            ") ON CONFLICT (space_id) DO UPDATE SET \
-                spent_micro_usd = host_space_credits.spent_micro_usd + EXCLUDED.spent_micro_usd, \
-                updated_at = EXCLUDED.updated_at",
-        );
-        exec.execute(q).await?;
+        // A Free (`$0`) hosted search never needs a credit row: inserting an
+        // empty one would turn the Space's absent balance into a false
+        // "exhausted $0/$0" summary. A paid debit still debits only when it
+        // inserted, matching `record_host_compute_usage`.
+        if inserted > 0 && debit.cost_micro_usd > 0 {
+            let cost = i64::try_from(debit.cost_micro_usd).unwrap_or(i64::MAX);
+            let mut q = exec.sql();
+            q.push(
+                "INSERT INTO host_space_credits \
+                 (space_id, granted_micro_usd, spent_micro_usd, suspended, updated_at) \
+                 VALUES (",
+            )
+            .bind(debit.space_id)
+            .push(", 0, ")
+            .bind(cost)
+            .push(", 0, ")
+            .bind(debit.created_at)
+            .push(
+                ") ON CONFLICT (space_id) DO UPDATE SET \
+                    spent_micro_usd = host_space_credits.spent_micro_usd + EXCLUDED.spent_micro_usd, \
+                    updated_at = EXCLUDED.updated_at",
+            );
+            exec.execute(q).await?;
+        }
         tx.commit().await?;
         Ok(true)
     }
@@ -1445,5 +1451,24 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(aggregate.usage.web_search_requests, 3);
+        assert!(
+            store.space_credit(space).await.unwrap().is_none(),
+            "a first $0 hosted search must not fabricate an exhausted $0/$0 credit row"
+        );
+
+        let paid = DeploymentUsageDebit {
+            idempotency_key: "paid-web-search-usage".to_owned(),
+            cost_micro_usd: 1_500,
+            created_at: 4,
+            ..debit
+        };
+        assert!(store.record_deployment_usage(&paid).await.unwrap());
+        let credit = store
+            .space_credit(space)
+            .await
+            .unwrap()
+            .expect("a paid hosted search writes its debit");
+        assert_eq!(credit.granted_micro_usd, 0);
+        assert_eq!(credit.spent_micro_usd, 1_500);
     }
 }

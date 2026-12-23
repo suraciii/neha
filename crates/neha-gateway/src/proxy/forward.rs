@@ -41,6 +41,7 @@ const MAX_WAKE_ATTEMPTS: usize = 4;
 #[derive(Clone, Copy)]
 pub(super) enum SpaceSelector<'a> {
     Address(&'a str),
+    CustomHost(&'a str),
     Id(Id),
 }
 
@@ -48,6 +49,7 @@ pub(super) enum SpaceSelector<'a> {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum OwnedSpaceSelector {
     Address(String),
+    CustomHost(String),
     Id(Id),
 }
 
@@ -55,6 +57,7 @@ impl From<SpaceSelector<'_>> for OwnedSpaceSelector {
     fn from(selector: SpaceSelector<'_>) -> Self {
         match selector {
             SpaceSelector::Address(address) => Self::Address(address.to_owned()),
+            SpaceSelector::CustomHost(host) => Self::CustomHost(host.to_owned()),
             SpaceSelector::Id(id) => Self::Id(id),
         }
     }
@@ -203,6 +206,9 @@ impl State {
             "member-provision" => RouteKind::InternalMemberProvision,
             _ => RouteKind::InternalControl,
         };
+        if action == "space-domain-changed" {
+            self.invalidate_cached_space(SpaceSelector::Id(id), id);
+        }
         let target_pod = match target_pod_query(request.uri()) {
             Ok(target_pod) => target_pod,
             Err(status) => return status.into_response(),
@@ -248,6 +254,43 @@ impl State {
                                         .lock()
                                         .expect("Gateway negative cache")
                                         .insert(address.to_owned(), Instant::now());
+                                    if !allowed {
+                                        return rate_limited();
+                                    }
+                                }
+                                placement
+                            }
+                            Err(_) => {
+                                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                            }
+                        }
+                    }
+                }
+            }
+            SpaceSelector::CustomHost(host) => {
+                if let Some(placement) = self.cached_space(selector, Instant::now()) {
+                    Some(placement)
+                } else {
+                    let neg_key = format!("host:{host}");
+                    let negative = self
+                        .negative
+                        .lock()
+                        .expect("Gateway negative cache")
+                        .contains(&neg_key, Instant::now());
+                    if negative {
+                        if !self.allow_unknown(&request, peer) {
+                            return rate_limited();
+                        }
+                        None
+                    } else {
+                        match self.lookup_space(selector, false).await {
+                            Ok(placement) => {
+                                if placement.is_none() {
+                                    let allowed = self.allow_unknown(&request, peer);
+                                    self.negative
+                                        .lock()
+                                        .expect("Gateway negative cache")
+                                        .insert(neg_key, Instant::now());
                                     if !allowed {
                                         return rate_limited();
                                     }

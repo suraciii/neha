@@ -762,10 +762,9 @@ export function createComposer(
     picker?.click();
   }
 
-  const hasContent = () =>
-    !props.submitting &&
-    (!!props.bot || !!props.group) &&
-    (props.draft.trim() !== "" || attachments().length > 0);
+  // A draft is not empty just because it cannot be sent yet.
+  const hasDraft = () => props.draft.trim() !== "" || attachments().length > 0;
+  const hasContent = () => !props.submitting && (!!props.bot || !!props.group) && hasDraft();
   const choosingModel = () => modelChoice?.needs() === true;
   // The send gate still refuses a Bot that cannot run, including one whose
   // Model list has not loaded; only the press is redirected to the chooser.
@@ -1022,6 +1021,7 @@ export function createComposer(
     focus,
     attach,
     replyTo,
+    hasDraft,
     canSend,
     canSubmit,
     send,

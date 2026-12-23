@@ -12,6 +12,11 @@ use crate::id::Id;
 /// Micro-USD in one US dollar (`$1.00 = 1_000_000`).
 pub const MICRO_USD_PER_USD: u64 = 1_000_000;
 
+/// DeepSeek's standalone web search price in micro-USD per 1,000 successful
+/// calls. A Deployment that reuses an official DeepSeek Provider key for
+/// standalone search bills this rate and uses it for hosted-search admission.
+pub const DEEPSEEK_SEARCH_PRICE_PER_1K_MICRO_USD: u64 = 750_000;
+
 /// Token threshold above which `context_over_200k` tier pricing applies.
 pub const LONG_CONTEXT_THRESHOLD_TOKENS: u64 = 200_000;
 

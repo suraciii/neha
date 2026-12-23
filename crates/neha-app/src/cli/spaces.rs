@@ -34,6 +34,9 @@ pub(super) enum SpaceCommand {
         /// The address prefix; leave it out to let the deployment choose.
         #[arg(long)]
         address: Option<String>,
+        /// An optional Operator-configured custom HTTPS hostname for this Space.
+        #[arg(long, value_name = "HOST")]
+        domain: Option<String>,
     },
     /// Select a saved Space, or open one from the Deployment directory.
     Use {
@@ -191,7 +194,11 @@ pub(super) enum SpaceReviewModelCommand {
 pub(super) async fn run(command: SpaceCommand) -> Result<()> {
     match command {
         SpaceCommand::List { json } => list(json).await,
-        SpaceCommand::Create { name, address } => create(&name, address.as_deref()).await,
+        SpaceCommand::Create {
+            name,
+            address,
+            domain,
+        } => create(&name, address.as_deref(), domain.as_deref()).await,
         SpaceCommand::Use { space } => open(&space).await,
         SpaceCommand::Rename { space, name } => rename(&space, &name).await,
         SpaceCommand::Leave { space, yes } => leave(&space, yes).await,
@@ -741,15 +748,22 @@ fn print_spaces(spaces: &[host::SavedSpace], selected: Option<&str>) {
     }
 }
 
-async fn create(name: &str, address: Option<&str>) -> Result<()> {
+async fn create(name: &str, address: Option<&str>, domain: Option<&str>) -> Result<()> {
     let mut credential = HostCredential::load()?;
-    let space = host::create(&credential, name, address).await?;
+    let space = host::create(&credential, name, address, domain).await?;
     let _ = refresh_spaces(&mut credential).await?;
     credential.save()?;
-    println!(
-        "Created {} at {}.\nOpen it with `neha space use {}`.",
-        space.name, space.address, space.address
-    );
+    if let Some(custom_host) = space.custom_host.as_deref() {
+        println!(
+            "Created {} at {} (domain: {}).\nOpen it with `neha space use {}`.",
+            space.name, space.address, custom_host, space.address
+        );
+    } else {
+        println!(
+            "Created {} at {}.\nOpen it with `neha space use {}`.",
+            space.name, space.address, space.address
+        );
+    }
     Ok(())
 }
 
@@ -767,9 +781,10 @@ async fn open(target: &str) -> Result<()> {
             .iter_mut()
             .find(|entry| entry.id == saved.id)
         {
+            entry.url = selected.url.clone();
             entry.local_user_id = Some(selected.account.id.to_string());
         }
-        credential.select_saved_space(target)?;
+        credential.select_saved_space(&saved.id)?;
         let selected = credential
             .selected_space()
             .context("the selected Space is missing")?;
@@ -941,10 +956,17 @@ async fn delete(target: &str, name: Option<&str>) -> Result<()> {
 
 fn pick_from<'a>(spaces: &'a [SpaceView], target: &str) -> Result<&'a SpaceView> {
     let target = target.trim();
-    if let Some(space) = spaces
-        .iter()
-        .find(|space| space.space.id.to_string() == target || space.space.address == target)
-    {
+    let trimmed_url = target.trim_end_matches('/');
+    if let Some(space) = spaces.iter().find(|space| {
+        space.space.id.to_string() == target
+            || space.space.address == target
+            || space
+                .space
+                .custom_host
+                .as_deref()
+                .is_some_and(|host| host.eq_ignore_ascii_case(target))
+            || space.url.trim_end_matches('/') == trimmed_url
+    }) {
         return Ok(space);
     }
     let named: Vec<_> = spaces

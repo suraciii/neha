@@ -38,7 +38,7 @@ use neha_bot::run::ssh_plan::{SshCreatePlan, SshCreateTarget};
 use neha_model_client::{ChatMessage, ChatRequest, ChatRole, ModelClient, SpaceModel};
 use neha_record::state::{
     BotView, ModelView, ProviderView, SharedState, StandingWorkView, State, StateAccess as _,
-    StateRef,
+    StateCollections as _, StateRef,
 };
 use neha_record_sql::store::{ProjectedStore, RecordBackend};
 
@@ -1517,18 +1517,35 @@ impl PlaneModel {
         acting: Id,
     ) -> RunWebSearchPlan {
         use crate::model::web_search::{
-            ClientSearchScope, WebSearchScope, can_user_configure_search, effective_web_search,
+            ClientSearchScope, can_user_configure_search, effective_web_search,
             plan_step_web_tools, resolve_client_search,
         };
         use neha_model_client::web::{native_search_capability, native_search_is_blocked};
 
-        let deployment = match self.plane.delegated_models() {
-            Some((space_id, delegated)) => delegated
-                .catalog(space_id)
-                .await
-                .ok()
-                .map(|catalog| catalog.web_search),
-            None => None,
+        // The Deployment's hosted backend matters only when no Personal or
+        // Space configuration decided the routing; every step now re-reads
+        // this plan, so a local Space skips the Control Plane catalog read.
+        let needs_deployment = {
+            let Ok(guard) = state.read() else {
+                return RunWebSearchPlan::default();
+            };
+            let solo = guard.is_solo_owner_container(chat, acting);
+            let personal = solo
+                && guard.allow_personal_providers()
+                && guard.user_web_search(&acting).is_some();
+            !personal && guard.space_web_search().is_none()
+        };
+        let deployment = if needs_deployment {
+            match self.plane.delegated_models() {
+                Some((space_id, delegated)) => delegated
+                    .catalog(space_id)
+                    .await
+                    .ok()
+                    .map(|catalog| catalog.web_search),
+                None => None,
+            }
+        } else {
+            None
         };
         let (solo, effective, scope, can_configure, capability, native_blocked, search_scope) = {
             let Ok(guard) = state.read() else {
@@ -1550,11 +1567,8 @@ impl PlaneModel {
             };
             let native_blocked =
                 native_search_is_blocked(&provider.id.to_string(), &provider.base_url, &model.name);
-            let search_scope = ClientSearchScope::from_state(
-                &guard,
-                acting,
-                solo && matches!(scope, WebSearchScope::Personal | WebSearchScope::Default),
-            );
+            let search_scope =
+                ClientSearchScope::for_effective(&guard, acting, solo, scope, &effective);
             (
                 solo,
                 effective,
@@ -1581,6 +1595,7 @@ impl PlaneModel {
         };
         let plan = plan_step_web_tools(
             &effective,
+            scope,
             capability,
             client_search.as_ref().map(|search| search.source()),
             native_blocked,
@@ -1926,6 +1941,22 @@ impl BotModelPort for PlaneModel {
         default_thinking: Option<neha::surface::ThinkingLevel>,
     ) -> BoxFuture<'a, Result<ResolvedRunModel, BotError>> {
         Box::pin(self.resolve_run_model(store, state, bot, chat, acting, default_thinking))
+    }
+
+    fn refresh_run_web_search<'a>(
+        &'a self,
+        state: StateRef<'a>,
+        provider: &'a ProviderView,
+        model: &'a ModelView,
+        chat: Id,
+        acting: Id,
+    ) -> BoxFuture<'a, Option<RunWebSearchPlan>> {
+        Box::pin(async move {
+            Some(
+                self.plan_run_web_search(state, provider, model, chat, acting)
+                    .await,
+            )
+        })
     }
 }
 

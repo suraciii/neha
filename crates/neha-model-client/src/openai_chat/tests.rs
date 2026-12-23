@@ -1282,6 +1282,93 @@ async fn deepseek_server_tool_calls_become_web_activity_not_client_tool_calls() 
 }
 
 #[tokio::test]
+async fn streaming_usage_keeps_search_counts_and_native_arrays_append() {
+    let stream = sse(&[
+        serde_json::json!({"choices": [{"delta": {
+            "content": "Answer",
+            "server_tool_calls": [{"id": "first"}],
+            "annotations": [{"type": "url_citation", "url": "https://example.com/first"}],
+        }}]}),
+        serde_json::json!({"choices": [{"delta": {
+            "server_tool_calls": [{"id": "second"}],
+            "annotations": [{"type": "url_citation", "url": "https://example.com/second"}],
+        }}]}),
+        serde_json::json!({"choices": [], "usage": {
+            "prompt_tokens": 3,
+            "completion_tokens": 2,
+            "web_search_requests": 2,
+        }}),
+        serde_json::json!({"choices": [], "usage": {
+            "prompt_tokens": 3,
+            "completion_tokens": 2,
+        }}),
+    ]);
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move || {
+            let stream = stream.clone();
+            async move { event_stream(format!("{stream}data: [DONE]\n\n")) }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let reply = client.chat(request(&base, "sk-test")).await.unwrap();
+
+    assert_eq!(reply.usage.web_search_requests, 2);
+    let continuation = reply.continuation.expect("native arrays keep state");
+    assert_eq!(
+        continuation.state["server_tool_calls"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        continuation.state["annotations"].as_array().unwrap().len(),
+        2
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn glm_top_level_web_search_results_become_taint_activity_and_usage() {
+    let stream = sse(&[serde_json::json!({
+        "choices": [{"delta": {"content": "Answer"}}],
+        "web_search": [{
+            "title": "Rust",
+            "link": "https://example.com/rust",
+            "content": "A systems language",
+            "media": "site",
+        }],
+    })]);
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move || {
+            let stream = stream.clone();
+            async move { event_stream(format!("{stream}data: [DONE]\n\n")) }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let reply = client.chat(request(&base, "sk-test")).await.unwrap();
+
+    assert_eq!(reply.usage.web_search_requests, 1);
+    assert_eq!(reply.web_activities.len(), 1);
+    assert_eq!(
+        reply.web_activities[0].kind,
+        neha::model::WebActivityKind::Search
+    );
+    assert_eq!(reply.web_activities[0].sources[0].title, "Rust");
+    assert_eq!(
+        reply.web_activities[0].sources[0].snippet.as_deref(),
+        Some("A systems language")
+    );
+    task.abort();
+}
+
+#[tokio::test]
 async fn qwen_search_info_sources_and_x_tools_usage_are_recorded() {
     use neha::model::NativeWebSearchSpec;
 

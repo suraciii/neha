@@ -1052,6 +1052,36 @@ public class NehaSpacePlugin extends Plugin {
         }
     }
 
+    /**
+     * Confirms with {@code rootOrigin} over HTTPS that {@code spaceOrigin} is
+     * an active Operator-configured custom Space domain on that deployment.
+     */
+    static boolean verifyCustomSpaceDomain(String rootOrigin, String spaceOrigin) {
+        if (!SpaceBootstrap.isCustomSpaceOrigin(spaceOrigin, rootOrigin)) return false;
+        String host = SpaceAddress.hostnameOf(spaceOrigin);
+        if (host == null || host.isEmpty()) return false;
+        String encoded;
+        try {
+            encoded = java.net.URLEncoder.encode(host, "UTF-8");
+        } catch (java.io.UnsupportedEncodingException ignored) {
+            return false;
+        }
+        HttpURLConnection connection = null;
+        try {
+            URL url = new URL(rootOrigin + "/api/host/space-domain?host=" + encoded);
+            connection = (HttpURLConnection) url.openConnection();
+            connection.setRequestMethod("GET");
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(CATALOG_TIMEOUT_MS);
+            connection.setReadTimeout(CATALOG_TIMEOUT_MS);
+            return connection.getResponseCode() == 204;
+        } catch (IOException | RuntimeException ignored) {
+            return false;
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
     /** Discovers and validates a Space's address mode and optional root origin. */
     static SpaceBootstrap fetchBootstrap(String origin) {
         if (origin == null) return null;
@@ -1059,7 +1089,13 @@ public class NehaSpacePlugin extends Plugin {
         if (result.networkError || result.status < 200 || result.status >= 300 || result.body == null) {
             return null;
         }
-        return SpaceBootstrap.parse(origin, result.body);
+        SpaceBootstrap direct = SpaceBootstrap.parse(origin, result.body);
+        if (direct != null) return direct;
+        String candidateRoot = SpaceBootstrap.extractCustomDomainRootCandidate(origin, result.body);
+        if (candidateRoot != null && verifyCustomSpaceDomain(candidateRoot, origin)) {
+            return SpaceBootstrap.of(origin, SpaceBootstrap.MODE_SUBDOMAIN, candidateRoot, true);
+        }
+        return null;
     }
 
     /**

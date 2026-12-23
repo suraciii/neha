@@ -2204,10 +2204,16 @@
      owns no Stop button. */
   .chat__jobline--activity {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-columns: minmax(0, 1fr);
     align-items: center;
     gap: 0 var(--gap-cluster);
     padding-top: 0;
+  }
+
+  /* A progress row that keeps its Stop adds the two trailing tracks; without
+     them the summary owns the row and leaves no empty space behind. */
+  .chat__jobline--activity:where(:has(> .chat__job-stop)) {
+    grid-template-columns: minmax(0, 1fr) auto auto;
   }
 
   .chat__jobline--activity > .activity {
@@ -2969,6 +2975,55 @@
     color: var(--ink-4);
   }
 
+  /* The single Chat's one round primary action keeps the same 36px ink circle
+     on its 40/44px target whether it offers Stop or Send. The two icons overlap
+     so swapping them never moves the rest of the composer. */
+  .btn.composer__send.composer__primary {
+    display: grid;
+    place-items: center;
+    padding: calc((var(--h-ctl-lg) - 36px) / 2);
+    background-clip: content-box;
+  }
+
+  .btn.composer__primary:active:not(:disabled) {
+    transform: none;
+  }
+
+  .composer__primary .composer__stop-icon,
+  .composer__primary .composer__send-icon {
+    grid-area: 1 / 1;
+    transition:
+      opacity var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
+  }
+
+  .composer__primary .composer__stop-icon {
+    width: 24px;
+    height: 24px;
+    fill: currentColor;
+  }
+
+  .composer__primary .composer__send-icon {
+    width: 20px;
+    height: 20px;
+  }
+
+  .composer__primary:not(.composer__stop) .composer__stop-icon {
+    opacity: 0;
+    transform: scale(0.74);
+  }
+
+  .composer__primary.composer__stop .composer__send-icon {
+    opacity: 0;
+    transform: scale(0.82) translateY(2px);
+  }
+
+  @media (forced-colors: active) {
+    .btn.composer__primary:not(:focus-visible) {
+      outline: 1px solid ButtonText;
+    }
+  }
+
   .composer__reply {
     display: flex;
     align-items: center;
@@ -3460,7 +3515,7 @@
       margin: 0;
     }
 
-    .btn.composer__send {
+    .btn.composer__send:not(.composer__primary) {
       width: var(--h-ctl-md);
       height: var(--h-ctl-md);
       min-height: var(--h-ctl-md);
@@ -3721,16 +3776,16 @@
     }
 
     .chat--single .composer__voice .icon,
-    .chat--single .composer__send:not(.composer__send--word) .icon {
+    .chat--single .composer__send:not(.composer__send--word, .composer__primary) .icon {
       width: 20px;
       height: 20px;
     }
 
-    .chat--single .btn.composer__send:not(.composer__send--word) {
+    .chat--single .btn.composer__send:not(.composer__send--word, .composer__primary) {
       padding: var(--sp-1);
     }
 
-    .chat--single .btn.composer__send:not(.composer__send--word):disabled {
+    .chat--single .btn.composer__send:not(.composer__send--word, .composer__primary):disabled {
       background: transparent;
       opacity: 0.55;
     }
@@ -3768,8 +3823,7 @@
       white-space: nowrap;
     }
 
-    /* Queue and Join can replace the arrow while the Bot is working. Keep
-       the label, without adding an empty draft row as soon as the Run starts. */
+    /* Keep Queue, Answer and Resend on one row with an empty draft. */
     .chat--single .composer .btn.composer__send.composer__send--word {
       padding-inline: var(--sp-2);
     }

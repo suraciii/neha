@@ -19,6 +19,7 @@ pub struct WebActivityCollector {
     calls: BTreeSet<String>,
     saw_search: bool,
     saw_fetch: bool,
+    result_search_count: u64,
 }
 
 impl WebActivityCollector {
@@ -46,7 +47,8 @@ impl WebActivityCollector {
                 match kind {
                     "server_tool_use" => self.server_tool_use(object),
                     "web_search_call" => self.web_search_call(object),
-                    "deepseek_web_search" | "deepseek_read_url" => self.web_search_call(object),
+                    "deepseek_web_search" => self.web_search_call(object),
+                    "deepseek_read_url" => self.deepseek_read_url(object),
                     "web_search_tool_result" => {
                         self.saw_search = true;
                         if let Some(content) = object.get("content") {
@@ -78,6 +80,11 @@ impl WebActivityCollector {
                         self.saw_search = true;
                         self.sources(Some(value));
                     }
+                }
+                if let Some(value) = object.get("web_search")
+                    && let Some(count) = self.glm_search_results(value)
+                {
+                    self.result_search_count = self.result_search_count.saturating_add(count);
                 }
                 if let Some(search_info) = object.get("search_info") {
                     self.search_info(search_info);
@@ -218,6 +225,65 @@ impl WebActivityCollector {
         self.sources(object.get("sources"));
     }
 
+    fn deepseek_read_url(&mut self, object: &serde_json::Map<String, Value>) {
+        self.saw_fetch = true;
+        let action = object.get("action");
+        let page = object.get("page");
+        let url = object
+            .get("url")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                action
+                    .and_then(|action| action.get("url"))
+                    .and_then(Value::as_str)
+            })
+            .or_else(|| {
+                page.and_then(|page| page.get("url"))
+                    .and_then(Value::as_str)
+            });
+        if let Some(url) = url {
+            let title = page
+                .and_then(|page| page.get("title"))
+                .and_then(Value::as_str);
+            self.fetch(url, title);
+        }
+    }
+
+    /// Recognizes Zhipu's top-level result array without treating an ordinary
+    /// `web_search` object or a typed provider tool result as that shape.
+    ///
+    /// A streaming endpoint can repeat the same array. Count a batch only when
+    /// it contributes at least one new valid source, so duplicates do not bill
+    /// extra searches.
+    fn glm_search_results(&mut self, value: &Value) -> Option<u64> {
+        let values = value.as_array()?;
+        if values.is_empty()
+            || !values.iter().all(|value| {
+                value
+                    .as_object()
+                    .is_some_and(|object| !object.contains_key("type"))
+            })
+            || !values.iter().any(|value| {
+                value.as_object().is_some_and(|object| {
+                    ["url", "href", "link"].iter().any(|key| {
+                        object
+                            .get(*key)
+                            .and_then(Value::as_str)
+                            .is_some_and(is_http_url)
+                    })
+                })
+            })
+        {
+            return None;
+        }
+        let new_source = values.iter().any(|value| {
+            source_from_value(value).is_some_and(|source| !self.search_urls.contains(&source.url))
+        });
+        self.saw_search = true;
+        self.sources(Some(value));
+        Some(u64::from(new_source))
+    }
+
     fn fetched_content(&mut self, content: &Value) {
         match content {
             Value::Array(values) => {
@@ -313,7 +379,9 @@ impl WebActivityCollector {
     /// The number of distinct identified search calls observed.
     #[must_use]
     pub fn search_call_count(&self) -> u64 {
-        u64::try_from(self.calls.len()).unwrap_or(u64::MAX)
+        u64::try_from(self.calls.len())
+            .unwrap_or(u64::MAX)
+            .max(self.result_search_count)
     }
 
     /// Finishes collection into the records the Run persists.
@@ -322,6 +390,14 @@ impl WebActivityCollector {
         let mut records = Vec::new();
         if self.saw_search || !self.search_sources.is_empty() || web_search_requests > 0 {
             records.push(WebActivityRecord::search(self.queries, self.search_sources));
+        }
+        if self.saw_fetch && self.fetches.is_empty() {
+            records.push(WebActivityRecord {
+                kind: neha::model::WebActivityKind::Fetch,
+                queries: Vec::new(),
+                url: None,
+                sources: Vec::new(),
+            });
         }
         records.extend(
             self.fetches
@@ -351,7 +427,7 @@ fn source_from_map(object: &serde_json::Map<String, Value>) -> Option<WebSource>
         .find_map(|key| object.get(*key).and_then(Value::as_str))
         .filter(|title| !title.is_empty())
         .unwrap_or(url);
-    let snippet = ["snippet", "summary", "description"]
+    let snippet = ["snippet", "summary", "content", "description"]
         .iter()
         .find_map(|key| object.get(*key).and_then(Value::as_str))
         .filter(|snippet| !snippet.is_empty())
@@ -365,7 +441,10 @@ pub fn count_search_calls(items: &[Value]) -> u64 {
     let mut seen = BTreeSet::new();
     let mut anonymous = 0_u64;
     for item in items {
-        if item.get("type").and_then(Value::as_str) != Some("web_search_call") {
+        if !matches!(
+            item.get("type").and_then(Value::as_str),
+            Some("web_search_call" | "deepseek_web_search")
+        ) {
             continue;
         }
         if matches!(

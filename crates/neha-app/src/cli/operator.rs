@@ -732,6 +732,11 @@ pub(super) enum SpaceCommand {
         /// The Space identifier or address.
         space: String,
     },
+    /// Set or clear a Space's custom HTTPS domain.
+    Domain {
+        #[command(subcommand)]
+        command: SpaceDomainCommand,
+    },
     /// Import a verified export archive as a new Space owned by --owner.
     Import {
         /// The exported `.tar.gz` archive, when not named with --file.
@@ -753,6 +758,29 @@ pub(super) enum SpaceCommand {
         /// The address prefix; leave it out to let the deployment choose.
         #[arg(long, value_name = "SLUG")]
         address: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum SpaceDomainCommand {
+    /// Assign a custom HTTPS hostname to one Space (replaces its built-in subdomain).
+    Set {
+        /// The Space identifier or address.
+        space: String,
+        /// The bare custom HTTPS hostname (for example `neha-travel.example.com`).
+        #[arg(value_name = "HOST")]
+        host: String,
+        /// Apply without asking for confirmation.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Clear a Space's custom domain so it returns to its built-in subdomain.
+    Clear {
+        /// The Space identifier or address.
+        space: String,
+        /// Apply without asking for confirmation.
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -860,6 +888,10 @@ async fn operator_system(credential: HostCredential, json_out: bool) -> Result<(
     println!("Workers enabled: {}", sys.workers_enabled);
     println!("Workers always on: {}", sys.workers_always_on);
     println!("Allow private endpoints: {}", sys.allow_private_endpoints);
+    println!(
+        "Allow custom space domains: {}",
+        sys.allow_custom_space_domains
+    );
     println!(
         "Outbound proxy configured: {}",
         sys.outbound_proxy_configured
@@ -1003,21 +1035,52 @@ async fn spaces(credential: HostCredential, json_out: bool) -> Result<()> {
         println!("No Spaces.");
         return Ok(());
     }
-    println!(
-        "{:<40} {:<24} {:<24} {:<30} {:<9} {:<27}",
-        "ID", "ADDRESS", "NAME", "OWNER EMAIL", "STATUS", "DELETED AT"
-    );
-    for space in spaces {
-        let deleted_at = space.deleted_at.map(instant).unwrap_or_default();
+    let show_domain = spaces.iter().any(|space| space.custom_host.is_some());
+    if show_domain {
+        println!(
+            "{:<40} {:<24} {:<30} {:<24} {:<30} {:<9} {:<27}",
+            "ID", "ADDRESS", "DOMAIN", "NAME", "OWNER EMAIL", "STATUS", "DELETED AT"
+        );
+    } else {
         println!(
             "{:<40} {:<24} {:<24} {:<30} {:<9} {:<27}",
-            space.id.to_string(),
-            escape_text(&space.address),
-            escape_text(&space.name),
-            escape_text(&space.owner_email),
-            escape_text(&space.status),
-            deleted_at
+            "ID", "ADDRESS", "NAME", "OWNER EMAIL", "STATUS", "DELETED AT"
         );
+    }
+    for space in spaces {
+        let deleted_at = space.deleted_at.map(instant).unwrap_or_default();
+        if show_domain {
+            let domain = space
+                .custom_host
+                .as_deref()
+                .or_else(|| {
+                    space.url.as_deref().and_then(|url| {
+                        url.strip_prefix("https://")
+                            .or_else(|| url.strip_prefix("http://"))
+                    })
+                })
+                .unwrap_or(&space.address);
+            println!(
+                "{:<40} {:<24} {:<30} {:<24} {:<30} {:<9} {:<27}",
+                space.id.to_string(),
+                escape_text(&space.address),
+                escape_text(domain),
+                escape_text(&space.name),
+                escape_text(&space.owner_email),
+                escape_text(&space.status),
+                deleted_at
+            );
+        } else {
+            println!(
+                "{:<40} {:<24} {:<24} {:<30} {:<9} {:<27}",
+                space.id.to_string(),
+                escape_text(&space.address),
+                escape_text(&space.name),
+                escape_text(&space.owner_email),
+                escape_text(&space.status),
+                deleted_at
+            );
+        }
     }
     Ok(())
 }
@@ -1053,6 +1116,44 @@ async fn space(credential: HostCredential, command: SpaceCommand) -> Result<()> 
         }
         SpaceCommand::Disable { space } => change_space_state(&credential, &space, true).await,
         SpaceCommand::Resume { space } => change_space_state(&credential, &space, false).await,
+        SpaceCommand::Domain { command } => space_domain(&credential, command).await,
+    }
+}
+
+async fn space_domain(credential: &HostCredential, command: SpaceDomainCommand) -> Result<()> {
+    match command {
+        SpaceDomainCommand::Set { space, host, yes } => {
+            let id = space_target(credential, &space).await?;
+            let action = format!(
+                "set custom domain of Space {} to {} (the old address will stop serving)",
+                escape_text(&space),
+                escape_text(&host)
+            );
+            confirm_destructive(yes, &action)?;
+            let updated = host::set_space_custom_domain(credential, &id, Some(&host)).await?;
+            println!(
+                "Updated Space {} ({}) to {}.",
+                escape_text(&updated.address),
+                updated.id,
+                escape_text(updated.custom_host.as_deref().unwrap_or(&host))
+            );
+            Ok(())
+        }
+        SpaceDomainCommand::Clear { space, yes } => {
+            let id = space_target(credential, &space).await?;
+            let action = format!(
+                "clear the custom domain of Space {} and return it to its built-in subdomain",
+                escape_text(&space)
+            );
+            confirm_destructive(yes, &action)?;
+            let updated = host::set_space_custom_domain(credential, &id, None).await?;
+            println!(
+                "Cleared custom domain on Space {} ({}).",
+                escape_text(&updated.address),
+                updated.id
+            );
+            Ok(())
+        }
     }
 }
 
@@ -1613,7 +1714,7 @@ fn print_web_search_view(view: &neha::surface::WebSearchConfigView, json_out: bo
         WebSearchProviderKind::Auto => "automatic",
         WebSearchProviderKind::DeepSeek => "DeepSeek Search",
         WebSearchProviderKind::Tavily => "Tavily",
-        WebSearchProviderKind::Brave => "Brave",
+        WebSearchProviderKind::Brave => "Brave Search",
         WebSearchProviderKind::Searxng => "SearXNG",
     };
     println!("Mode: {mode}");
@@ -3172,6 +3273,7 @@ mod tests {
             provider: WebSearchProviderKind::Searxng,
             base_url: Some("http://127.0.0.1:8080".to_owned()),
             has_api_key: false,
+            has_dedicated_key: false,
             price_per_1k_micro_usd: Some(0),
         };
         let price_only = update_web_search_config(&current, None, None, None, Some(25));

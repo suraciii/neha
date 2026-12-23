@@ -298,6 +298,7 @@ mod tests {
             provider,
             base_url: base_url.map(str::to_owned),
             has_api_key: false,
+            has_dedicated_key: false,
             price_per_1k_micro_usd: None,
         }
     }
