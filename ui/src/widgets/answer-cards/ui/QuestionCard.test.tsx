@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, within } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { QuestionDecision, QuestionView } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
@@ -48,6 +48,7 @@ interface ViewOptions {
   readOnly?: boolean;
   canAnswer?: boolean;
   embedded?: boolean;
+  direct?: boolean;
   initialDraft?: Partial<QuestionDraft>;
 }
 
@@ -87,12 +88,41 @@ function view(overrides: QuestionOverrides = {}, options: ViewOptions = {}) {
       readOnly={options.readOnly}
       canAnswer={options.canAnswer}
       embedded={options.embedded}
+      direct={options.direct}
       initialDraft={options.initialDraft}
       onDraftChange={onDraftChange}
       onDecide={decide}
     />
   ));
   return { ...screen, decide, onDraftChange };
+}
+
+// A Card whose page can take a decision over through `pending` and settle it
+// through the record, so a test can hold a send, refuse it, or land it.
+function tapView(overrides: QuestionOverrides = {}, options: ViewOptions = {}) {
+  const decide = vi.fn<(question: QuestionView, decision: QuestionDecision) => void>();
+  const onDraftChange = vi.fn<(draft: QuestionDraft) => void>();
+  const base = { ...question, ...overrides } as unknown as QuestionView;
+  const [pending, setPending] = createSignal(options.pending ?? false);
+  const [decision, setDecision] = createSignal<QuestionDecision | null>(base.decision);
+  const screen = render(() => (
+    <QuestionCard
+      question={{ ...base, decision: decision() }}
+      text={options.text ?? "Which environment?"}
+      viewer={options.viewer ?? "u1"}
+      actingName="Ada"
+      pending={pending()}
+      closed={options.closed}
+      readOnly={options.readOnly}
+      canAnswer={options.canAnswer}
+      embedded={options.embedded}
+      direct={options.direct ?? true}
+      initialDraft={options.initialDraft}
+      onDraftChange={onDraftChange}
+      onDecide={decide}
+    />
+  ));
+  return { ...screen, decide, onDraftChange, setPending, setDecision };
 }
 
 function button(screen: ReturnType<typeof view>, name: string) {
@@ -961,5 +991,217 @@ describe("QuestionCard embedded", () => {
     expect(screen.getByRole("textbox", { name: "Your answer" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Write answer" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Collapse" })).toBeNull();
+  });
+});
+
+describe("QuestionCard direct", () => {
+  it("answers a plain single choice on the row the User presses", () => {
+    const screen = tapView();
+    // Two rows and no words need no Send: the row is the answer.
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    expect(button(screen, "Write answer")).toBeTruthy();
+    expect(button(screen, "Skip")).toBeTruthy();
+
+    flush(() => fireEvent.click(button(screen, "Production")));
+    expect(screen.decide).toHaveBeenCalledTimes(1);
+    expect(decisionOf(screen)).toEqual({ kind: "answered", text: "Production", option: 1 });
+
+    // The record answers the Card, so nothing can be decided twice.
+    screen.setDecision({ kind: "answered", text: "Production", option: 1 });
+    flush();
+    expect(screen.container.querySelector(".question__answer")?.textContent).toBe("Production");
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.decide).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the two-step answer once the field is open or holds words", () => {
+    const screen = tapView();
+    flush(() => fireEvent.click(button(screen, "Write answer")));
+    expect(screen.getByRole("textbox", { name: "Your answer" })).toBeTruthy();
+
+    // The open field brings Send back, and a row press only chooses.
+    expect(button(screen, "Send").disabled).toBe(true);
+    flush(() => fireEvent.click(button(screen, "Staging")));
+    expect(button(screen, "Staging").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.decide).not.toHaveBeenCalled();
+
+    // The chosen row plus words send the same shape the two-step path always sent.
+    type(screen, "Use EU hosts");
+    flush(() => fireEvent.click(button(screen, "Send")));
+    expect(decisionOf(screen)).toEqual({
+      kind: "answered",
+      text: "Staging\nUse EU hosts",
+      option: 0,
+    });
+  });
+
+  it("never sends a row press while the field holds words", () => {
+    const screen = tapView();
+    flush(() => fireEvent.click(button(screen, "Write answer")));
+    type(screen, "Use EU hosts");
+
+    // Words keep the two-step answer even after the field folds away again.
+    expect(screen.queryByRole("button", { name: "Collapse" })).toBeNull();
+    flush(() => fireEvent.click(button(screen, "Production")));
+    expect(button(screen, "Production").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.decide).not.toHaveBeenCalled();
+    flush(() => fireEvent.click(button(screen, "Send")));
+    expect(decisionOf(screen)).toEqual({
+      kind: "answered",
+      text: "Production\nUse EU hosts",
+      option: 1,
+    });
+  });
+
+  it("clears the chosen row instead of deciding when the same row is pressed again", () => {
+    // A letter key only chooses, so the row is chosen when the Card still arms.
+    const screen = tapView();
+    pressKey("b");
+    expect(button(screen, "Production").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.decide).not.toHaveBeenCalled();
+    // A chosen row is a two-step answer again: Send stands beside it, so a
+    // keyboard choice always has a visible control that sends it.
+    expect(button(screen, "Send")).toBeTruthy();
+
+    // The chosen row again clears it: a press that undoes a choice never sends.
+    flush(() => fireEvent.click(button(screen, "Production")));
+    expect(button(screen, "Production").getAttribute("aria-pressed")).toBe("false");
+    expect(screen.decide).not.toHaveBeenCalled();
+  });
+
+  it("sends a keyboard choice from the Send that returns with it", () => {
+    const screen = tapView();
+    pressKey("a");
+    // A chosen row is the two-step path: pressing another row only chooses it.
+    flush(() => fireEvent.click(button(screen, "Production")));
+    expect(button(screen, "Production").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.decide).not.toHaveBeenCalled();
+
+    // Send is the one control that sends the chosen row.
+    flush(() => fireEvent.click(button(screen, "Send")));
+    expect(decisionOf(screen)).toEqual({ kind: "answered", text: "Production", option: 1 });
+  });
+
+  it("restores the one-tap answer when the chosen row is cleared", () => {
+    const screen = tapView();
+    pressKey("a");
+    expect(screen.queryByRole("button", { name: "Send" })).not.toBeNull();
+    // Clearing the choice returns the Card to its fresh one-tap shape.
+    flush(() => fireEvent.click(button(screen, "Staging")));
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    flush(() => fireEvent.click(button(screen, "Production")));
+    expect(decisionOf(screen)).toEqual({ kind: "answered", text: "Production", option: 1 });
+  });
+
+  it("never decides twice from rapid presses before the page reports them", () => {
+    // A page that takes its time: nothing here sets `pending` or the decision.
+    const screen = tapView();
+    const row = button(screen, "Staging");
+    flush(() => fireEvent.click(row));
+    flush(() => fireEvent.click(row));
+    flush(() => fireEvent.click(button(screen, "Production")));
+    expect(screen.decide).toHaveBeenCalledTimes(1);
+    expect(decisionOf(screen)).toEqual({ kind: "answered", text: "Staging", option: 0 });
+  });
+
+  it("keeps A–F choosing and leaves Cmd/Ctrl+Enter the only key that sends", () => {
+    const screen = tapView();
+    // A letter never decides, even where a press would: a stray key must not
+    // answer for the reader.
+    pressKey("a");
+    pressKey("b");
+    expect(button(screen, "Production").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.decide).not.toHaveBeenCalled();
+
+    pressKey("Enter", { ctrlKey: true });
+    expect(screen.decide).toHaveBeenCalledTimes(1);
+    expect(decisionOf(screen)).toEqual({ kind: "answered", text: "Production", option: 1 });
+  });
+
+  it("answers again when the page never takes the pressed decision", async () => {
+    vi.useFakeTimers();
+    try {
+      const screen = tapView();
+      flush(() => fireEvent.click(button(screen, "Staging")));
+      expect(screen.decide).toHaveBeenCalledTimes(1);
+      // A refused send releases the rows, so the Card is not left dead.
+      await vi.advanceTimersByTimeAsync(2_000);
+      flush(() => fireEvent.click(button(screen, "Production")));
+      expect(screen.decide).toHaveBeenCalledTimes(2);
+      expect(decisionOf(screen, 1)).toEqual({ kind: "answered", text: "Production", option: 1 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps Skip and the answer field working when a pressed decision is refused", () => {
+    const screen = tapView();
+    flush(() => fireEvent.click(button(screen, "Staging")));
+    expect(screen.decide).toHaveBeenCalledTimes(1);
+
+    // The page held the decision and then dropped it without a record: the
+    // Card is answerable again, and Skip never waited on the row press.
+    screen.setPending(true);
+    flush();
+    screen.setPending(false);
+    flush();
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    flush(() => fireEvent.click(button(screen, "Skip")));
+    expect(decisionOf(screen, 1)).toEqual({ kind: "skipped" });
+
+    // The rows answer again too, on a Card the page kept waiting.
+    const retried = tapView();
+    flush(() => fireEvent.click(button(retried, "Staging")));
+    retried.setPending(true);
+    flush();
+    retried.setPending(false);
+    flush();
+    flush(() => fireEvent.click(button(retried, "Production")));
+    expect(retried.decide).toHaveBeenCalledTimes(2);
+    expect(decisionOf(retried, 1)).toEqual({
+      kind: "answered",
+      text: "Production",
+      option: 1,
+    });
+  });
+
+  it("leaves every two-step form alone on Cards that never arm", () => {
+    // A Board request list, a Message history, and a Group stream pass no
+    // `direct`, so a row press only chooses and Send stays.
+    for (const options of [{}, { canAnswer: true, viewer: "u2" }] satisfies ViewOptions[]) {
+      const screen = view({}, options);
+      expect(screen.queryByRole("button", { name: "Send" })).not.toBeNull();
+      expect(button(screen, "Skip")).toBeTruthy();
+      flush(() => fireEvent.click(button(screen, "Staging")));
+      expect(button(screen, "Staging").getAttribute("aria-pressed")).toBe("true");
+      expect(screen.decide).not.toHaveBeenCalled();
+    }
+
+    // A Group Thread dock renders the same Card embedded, under its own label.
+    const dock = view({}, { text: "", embedded: true, direct: true });
+    expect(dock.queryByRole("button", { name: "Answer" })).not.toBeNull();
+    expect(dock.queryByRole("button", { name: "Skip" })).not.toBeNull();
+    flush(() => fireEvent.click(button(dock, "Staging")));
+    expect(button(dock, "Staging").getAttribute("aria-pressed")).toBe("true");
+    expect(dock.decide).not.toHaveBeenCalled();
+
+    // A short form answers with its own three controls.
+    const form = view({ input: formInput }, { text: "Plan the release", direct: true });
+    expect(form.queryByRole("button", { name: "Send" })).not.toBeNull();
+    expect(form.queryByRole("button", { name: "Skip" })).not.toBeNull();
+    expect(form.queryByRole("button", { name: "Add a note" })).not.toBeNull();
+
+    // A multi-select choice keeps Send: it gathers several rows and a note.
+    const multi = view({ input: multiInput }, { text: "Which regions?", direct: true });
+    expect(multi.queryByRole("button", { name: "Send" })).not.toBeNull();
+    flush(() => fireEvent.click(multi.getByRole("checkbox", { name: "EU" })));
+    expect(multi.decide).not.toHaveBeenCalled();
+  });
+
+  it("keeps the answer field's own render while a Card waits for someone else", () => {
+    const other = view({}, { viewer: "u2", direct: true });
+    expect(other.container.textContent).toContain("Waiting for Ada to answer");
+    expect(other.queryByRole("button")).toBeNull();
+    expect(other.queryByRole("textbox")).toBeNull();
   });
 });

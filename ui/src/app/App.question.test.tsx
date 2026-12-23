@@ -258,6 +258,11 @@ describe("App with Questions", () => {
     expect(input.placeholder).toBe("Answer Scout…");
     expect(element(view, ".composer__pending").textContent).toContain("answers");
     expect(view.getByRole("button", { name: "Skip" })).toBeTruthy();
+    // A one-to-one Chat decides a plain choice from the row: no Send waits
+    // beside it, though the typed composer answer above still works.
+    expect(
+      view.container.querySelector(".question .question__form button[type='submit']"),
+    ).toBeNull();
 
     flush(() => fireEvent.input(input, { target: { value: "Staging" } }));
     fireEvent.submit(element(view, "form.composer"));
@@ -268,6 +273,76 @@ describe("App with Questions", () => {
     expect(space.questionDecisions).toEqual([]);
     expect(view.container.querySelector(".question")).toBeTruthy();
     expect(view.getByRole("button", { name: "Skip" })).toBeTruthy();
+  });
+
+  it("decides a one-to-one Question from the row press", async () => {
+    ask();
+    const view = await openChat();
+    await waitFor(() => expect(view.container.querySelector(".question")).toBeTruthy());
+
+    // The 1:1 Card decides on the row press, with the decision the Send path
+    // would have sent, and the record then answers the Card.
+    fireEvent.click(view.getByRole("button", { name: "Staging" }));
+    await waitFor(() => expect(space.questionDecisions).toHaveLength(1));
+    expect(space.questionDecisions[0]).toEqual({
+      question: "q1",
+      decision: { kind: "answered", text: "Staging", option: 0 },
+    });
+    await waitFor(() => expect(element(view, ".question").textContent).toContain("Staging"));
+    expect(view.container.querySelector(".question form")).toBeNull();
+  });
+
+  it("keeps a Group Question's Send on a row press", async () => {
+    // A Group stream keeps the two-step answer: the same row press only picks
+    // it, because answering a Group speaks to every member.
+    space.groups = [
+      {
+        id: "g1",
+        owner: "u1",
+        name: "Launch",
+        created: "2026-01-01T00:00:00.000Z",
+        members: [
+          { member: { kind: "user", id: "u1" } },
+          { member: { kind: "bot", id: "b1" }, added_by: "u1" },
+        ],
+        status: "idle",
+        active_runs: [],
+      },
+    ];
+    space.questions = [{ ...question, chat: "g1", seq: "1" }];
+    space.groupMessages = [
+      {
+        id: "mq",
+        chat: "g1",
+        author: { kind: "bot", id: "b1" },
+        acting: "u1",
+        text: "Which environment?",
+        at: "2026-01-01T00:00:00.000Z",
+        seq: "1",
+        run: "rq",
+        file: null,
+        card: { kind: "question", input: question.input, question: "q1" },
+      } as Message,
+    ];
+    const view = await openChat();
+    fireEvent.click(rosterRow(view, "Launch"));
+    await waitFor(() => expect(element(view, ".question form")).not.toBeNull());
+
+    const option = view.container.querySelector<HTMLButtonElement>(".question__option");
+    if (!option) throw new Error("no Group Question option");
+    flush(() => fireEvent.click(option));
+    expect(option.getAttribute("aria-pressed")).toBe("true");
+    expect(space.questionDecisions).toEqual([]);
+    const send = view.container.querySelector<HTMLButtonElement>(
+      ".question .question__form button[type='submit']",
+    );
+    if (!send) throw new Error("no Group Question Send");
+    flush(() => fireEvent.click(send));
+    await waitFor(() => expect(space.questionDecisions).toHaveLength(1));
+    expect(space.questionDecisions[0]).toEqual({
+      question: "q1",
+      decision: { kind: "answered", text: "Staging", option: 0 },
+    });
   });
 
   it("waits for the expired event when a Question response races expiry", async () => {
