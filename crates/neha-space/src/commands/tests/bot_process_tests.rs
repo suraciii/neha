@@ -1930,7 +1930,7 @@ mod process_events {
         let home =
             crate::home::Home::open_with_ticket_directory(dir.path(), dir.path().join("tickets"))
                 .unwrap();
-        let running = crate::server::start(home, 0).await.unwrap();
+        let running = crate::space::start::start(home, 0).await.unwrap();
         let plane = running.server.plane.plane_holder();
         (dir, running, plane)
     }

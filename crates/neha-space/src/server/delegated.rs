@@ -553,7 +553,13 @@ impl SpaceServer {
         subject: &str,
         generation: i64,
     ) -> Result<(), ApiError> {
-        crate::commands::member_leave::remove(self, subject, generation).await
+        crate::commands::member_leave::remove(
+            &self.plane,
+            &self.shared_run_deps(),
+            subject,
+            generation,
+        )
+        .await
     }
 
     /// Creates the owner Membership a newly hosted Space starts with.

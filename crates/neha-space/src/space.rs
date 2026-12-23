@@ -1,4 +1,4 @@
-//! The running Space and its background task lifecycle.
+//! The running Space, its startup sequence, and its background task lifecycle.
 
 #[cfg(any(test, feature = "test-support"))]
 use std::future::Future;
@@ -7,7 +7,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+pub mod start;
 pub(crate) mod workers;
+
+pub use start::{
+    Startup, prepare_start, start, start_with_ui, start_with_ui_prepared, start_with_ui_public,
+};
+#[cfg(feature = "test-support")]
+pub use start::{start_with_clock, start_with_worker_config};
 
 use axum::Router;
 use neha::id::Id;
@@ -371,7 +378,7 @@ impl OpeningSpace {
             },
             cursor,
         ));
-        self.tasks.track(crate::commands::channel_outbound::spawn(
+        self.tasks.track(crate::server::channel_outbound::spawn(
             Arc::clone(&self.server),
             cursor,
         ));
@@ -385,8 +392,13 @@ impl OpeningSpace {
             .await?,
         );
         self.tasks.track(
-            crate::commands::standing_loop::spawn_with_halt(Arc::clone(&self.server), Some(halt))
-                .await?,
+            crate::commands::standing_loop::spawn_with_halt(
+                Arc::clone(&self.server.plane),
+                self.server.run_deps(),
+                self.server.subscribe_stopping(),
+                Some(halt),
+            )
+            .await?,
         );
         self.tasks
             .track(crate::commands::process_sessions_loop::spawn(
@@ -394,12 +406,13 @@ impl OpeningSpace {
                 self.server.subscribe_stopping(),
             ));
         self.tasks.track(crate::commands::retention_loop::spawn(
-            Arc::clone(&self.server),
+            Arc::clone(&self.server.plane),
+            self.server.event_retention_policy,
             self.server.subscribe_stopping(),
         ));
         self.tasks
             .track(crate::commands::computers::spawn_auto_update(
-                Arc::clone(&self.server),
+                Arc::clone(&self.server.plane),
                 self.server.subscribe_stopping(),
             ));
         if let Some(runtime) = self.server.worker_runtime.clone() {
@@ -891,7 +904,7 @@ impl Running {
             },
             push_cursor,
         ));
-        tasks.track(crate::commands::channel_outbound::spawn(
+        tasks.track(crate::server::channel_outbound::spawn(
             Arc::clone(&server),
             push_cursor,
         ));
@@ -909,7 +922,13 @@ impl Running {
             }
         };
         tasks.track(expiry_task);
-        let standing_task = match crate::commands::standing_loop::spawn(Arc::clone(&server)).await {
+        let standing_task = match crate::commands::standing_loop::spawn(
+            Arc::clone(&server.plane),
+            server.run_deps(),
+            server.subscribe_stopping(),
+        )
+        .await
+        {
             Ok(task) => task,
             Err(error) => {
                 tasks.abort_all();
@@ -924,11 +943,12 @@ impl Running {
             server.subscribe_stopping(),
         ));
         tasks.track(crate::commands::retention_loop::spawn(
-            Arc::clone(&server),
+            Arc::clone(&server.plane),
+            server.event_retention_policy,
             server.subscribe_stopping(),
         ));
         tasks.track(crate::commands::computers::spawn_auto_update(
-            Arc::clone(&server),
+            Arc::clone(&server.plane),
             server.subscribe_stopping(),
         ));
         if let Some(runtime) = server.worker_runtime.clone() {

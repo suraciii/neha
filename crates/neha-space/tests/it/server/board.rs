@@ -2431,7 +2431,7 @@ async fn board_results_never_reach_the_channel_while_answerable_waiting_cards_pa
         .expect("the Chat Run ends");
     let data: RunFinished = serde_json::from_value(finished.data.clone()).unwrap();
     assert_eq!(
-        neha_space::commands::channel_outbound::finished_run_for_test(server, &data).await,
+        neha_space::server::channel_outbound::finished_run_for_test(server, &data).await,
         Some((chat, bot))
     );
 
@@ -2447,7 +2447,7 @@ async fn board_results_never_reach_the_channel_while_answerable_waiting_cards_pa
         })
         .expect("the Board Task asks a Question");
     assert!(
-        neha_space::commands::channel_outbound::deliver_waiting_for_test(server, waiting).await,
+        neha_space::server::channel_outbound::deliver_waiting_for_test(server, waiting).await,
         "the waiting permission gate admits a Board Question for its answerable owner"
     );
 
@@ -2463,7 +2463,7 @@ async fn board_results_never_reach_the_channel_while_answerable_waiting_cards_pa
         })
         .expect("the Chat Run asks a Question");
     assert!(
-        neha_space::commands::channel_outbound::deliver_waiting_for_test(server, waiting).await,
+        neha_space::server::channel_outbound::deliver_waiting_for_test(server, waiting).await,
         "the gate admits a private Chat Question for its acting User"
     );
 
@@ -2476,7 +2476,7 @@ async fn board_results_never_reach_the_channel_while_answerable_waiting_cards_pa
         .expect("the cancelled Board Run ends");
     let data: RunFinished = serde_json::from_value(finished.data.clone()).unwrap();
     assert!(
-        neha_space::commands::channel_outbound::finished_run_for_test(server, &data)
+        neha_space::server::channel_outbound::finished_run_for_test(server, &data)
             .await
             .is_none(),
         "a Board Run's result never reaches the channel"

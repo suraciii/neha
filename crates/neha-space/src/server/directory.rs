@@ -10,9 +10,7 @@ use neha::id::Id;
 use serde::Deserialize;
 use std::sync::Arc;
 
-pub use crate::seam::{
-    SpaceDirectory, SpaceDirectoryError, SpaceTransferLock, UnavailableSpaceDirectory,
-};
+pub use crate::seam::{SpaceDirectory, SpaceDirectoryError, SpaceTransferLock};
 use crate::space_backend::DepartureImpact;
 pub use neha_space_api::directory::{
     ReceivedInvitationCount, SpaceDirectoryInvitation, SpaceDirectoryInvitationCreated,

@@ -26,7 +26,7 @@ pub(super) fn is_browser_authority(server: &SpaceServer, host: &str) -> bool {
     }
 }
 
-pub(super) fn public_url_from_env() -> Result<Option<String>, ServerError> {
+pub(crate) fn public_url_from_env() -> Result<Option<String>, ServerError> {
     let Some(value) = std::env::var_os("NEHA_PUBLIC_URL") else {
         return Ok(None);
     };
@@ -71,7 +71,7 @@ pub fn normalize_public_url(public_url: Option<String>) -> Result<Option<String>
 /// listens on a private address. Without a configured public origin there is
 /// no such proxy, so serving the private address would offer the Space in
 /// plaintext to everything that can reach it.
-pub(super) fn refuse_unencrypted_listener(
+pub(crate) fn refuse_unencrypted_listener(
     addr: SocketAddr,
     public_url: Option<&str>,
 ) -> Result<(), ServerError> {

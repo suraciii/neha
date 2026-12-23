@@ -24,7 +24,7 @@ use crate::secrets::Secrets;
 use crate::state::SharedRuntime;
 use crate::workers::WorkerRuntime;
 use neha_blob::blobs::Blobs;
-use neha_bot::automation::StandingControl;
+use neha_bot::automation::{StandingControl, StandingOps};
 use neha_bot::expiry::Expiry;
 use neha_bot::run::RunQueue;
 use neha_record_sql::store::ProjectedStore;
@@ -240,6 +240,21 @@ pub struct CommandPlane {
 }
 
 impl CommandPlane {
+    /// Builds the shared Standing Work operation seam.
+    pub(crate) fn standing_ops(&self) -> StandingOps<'_> {
+        StandingOps {
+            store: &self.store,
+            state: &self.state,
+            events: &self.events,
+            runs: &self.runs,
+            links: self.links.as_ref(),
+            expiry: &self.expiry,
+            control: &self.standing,
+            server: Some(self),
+            quota: Some(self),
+        }
+    }
+
     /// Builds the Bot-facing plane holder for this command plane.
     pub(crate) fn plane_holder(self: &Arc<Self>) -> Arc<neha_bot::ports::PlaneHolder> {
         crate::commands::bot_ports::plane_holder(self)

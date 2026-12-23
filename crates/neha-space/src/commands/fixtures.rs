@@ -57,7 +57,7 @@ impl TestSpace {
     pub(crate) async fn open() -> Self {
         Self::open_with(
             None,
-            Arc::new(crate::server::test_support::TestSessionAuthority),
+            Arc::new(crate::seam::test_support::TestSessionAuthority),
             None,
             None,
         )
@@ -76,7 +76,7 @@ impl TestSpace {
     pub(crate) async fn open_with_assist_timeout(timeout: std::time::Duration) -> Self {
         Self::open_with(
             None,
-            Arc::new(crate::server::test_support::TestSessionAuthority),
+            Arc::new(crate::seam::test_support::TestSessionAuthority),
             Some(timeout),
             None,
         )
@@ -91,7 +91,7 @@ impl TestSpace {
     ) -> Self {
         Self::open_with(
             None,
-            Arc::new(crate::server::test_support::TestSessionAuthority),
+            Arc::new(crate::seam::test_support::TestSessionAuthority),
             None,
             Some(delegated),
         )
@@ -106,7 +106,7 @@ impl TestSpace {
     ) -> Self {
         Self::open_with_parts(
             None,
-            Arc::new(crate::server::test_support::TestSessionAuthority),
+            Arc::new(crate::seam::test_support::TestSessionAuthority),
             None,
             None,
             directory,
@@ -126,7 +126,7 @@ impl TestSpace {
             authority,
             assist_timeout,
             delegated_models,
-            Arc::new(crate::server::test_support::TestSpaceDirectory),
+            Arc::new(crate::seam::test_support::TestSpaceDirectory),
             DeploymentMode::Local,
         )
         .await

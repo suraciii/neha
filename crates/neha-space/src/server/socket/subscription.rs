@@ -2886,7 +2886,7 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(directory.path()).unwrap();
-        let running = crate::server::start(home, 0).await.unwrap();
+        let running = crate::space::start::start(home, 0).await.unwrap();
         let signed_in = crate::server::test_support::sign_in(&running, "Ada").await;
         let account: crate::identity::Account =
             serde_json::from_value(signed_in["account"].clone()).unwrap();
@@ -2961,7 +2961,7 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(directory.path()).unwrap();
-        let running = crate::server::start(home, 0).await.unwrap();
+        let running = crate::space::start::start(home, 0).await.unwrap();
         let signed_in = crate::server::test_support::sign_in(&running, "Ada").await;
         let account: crate::identity::Account =
             serde_json::from_value(signed_in["account"].clone()).unwrap();
@@ -3111,7 +3111,7 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(directory.path()).unwrap();
-        let running = crate::server::start(home, 0).await.unwrap();
+        let running = crate::space::start::start(home, 0).await.unwrap();
         let signed_in = crate::server::test_support::sign_in(&running, "Ada").await;
         let token = signed_in["token"].as_str().unwrap().to_owned();
         let authenticated = crate::server::test_support::authenticated(&running, &token).await;
@@ -3245,7 +3245,7 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(directory.path()).unwrap();
-        let running = crate::server::start(home, 0).await.unwrap();
+        let running = crate::space::start::start(home, 0).await.unwrap();
         let signed_in_a = crate::server::test_support::sign_in(&running, "Ada").await;
         let signed_in_b = crate::server::test_support::sign_in(&running, "Bob").await;
         let account_a: crate::identity::Account =
@@ -3365,7 +3365,7 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(directory.path()).unwrap();
-        let running = crate::server::start(home, 0).await.unwrap();
+        let running = crate::space::start::start(home, 0).await.unwrap();
         let signed_in = crate::server::test_support::sign_in(&running, "Ada").await;
         let account: crate::identity::Account =
             serde_json::from_value(signed_in["account"].clone()).unwrap();
@@ -3468,7 +3468,7 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(directory.path()).unwrap();
-        let running = crate::server::start(home, 0).await.unwrap();
+        let running = crate::space::start::start(home, 0).await.unwrap();
         let signed_in = crate::server::test_support::sign_in(&running, "Ada").await;
         let account: crate::identity::Account =
             serde_json::from_value(signed_in["account"].clone()).unwrap();
@@ -3594,7 +3594,7 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(directory.path()).unwrap();
-        let running = crate::server::start(home, 0).await.unwrap();
+        let running = crate::space::start::start(home, 0).await.unwrap();
         let owner = Id::new();
         let member = Id::new();
         let computer = Id::new();

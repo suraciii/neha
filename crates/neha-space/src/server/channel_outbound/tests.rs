@@ -2438,7 +2438,7 @@ async fn a_silent_standing_work_run_sends_no_channel_message() {
 
     let directory = tempfile::tempdir().unwrap();
     let home = crate::home::Home::open(directory.path()).unwrap();
-    let running = crate::server::start_with_clock(
+    let running = crate::space::start::start_with_clock(
         home,
         0,
         std::sync::Arc::new(neha_record::clock::ManualClock::default()),

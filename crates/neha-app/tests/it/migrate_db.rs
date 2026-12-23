@@ -27,7 +27,7 @@ const PASSWORD: &str = "correct horse battery staple";
 #[ignore]
 async fn direct_space_server_child() {
     let home = std::env::var_os("NEHA_TEST_DIRECT_HOME").expect("the direct Space home");
-    let running = neha_space::server::start(Home::resolve(home).unwrap(), 0)
+    let running = neha_space::start(Home::resolve(home).unwrap(), 0)
         .await
         .expect("the direct Space server starts");
     println!("Neha is listening on {}", running.url());

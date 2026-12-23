@@ -20,7 +20,7 @@ use super::update_apply::{
     auto_update_decision,
 };
 use super::viewed_computer;
-use crate::server::SpaceServer;
+use crate::commands::plane::CommandPlane;
 use neha::computer::UpdateStage;
 use neha::id::Id;
 use neha::record::ComputerUpdatePolicy;
@@ -62,7 +62,7 @@ impl AutoUpdateClocks {
 
 /// Spawns the Auto update scheduler for one live Space.
 pub(crate) fn spawn(
-    server: Arc<SpaceServer>,
+    plane: Arc<CommandPlane>,
     mut stopping: broadcast::Receiver<()>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -77,10 +77,10 @@ pub(crate) fn spawn(
                 biased;
                 _ = stopping.recv() => break,
                 _ = ticker.tick() => {
-                    if server.is_closed() {
+                    if plane.is_closed() {
                         break;
                     }
-                    run_once(&server, &mut clocks, Instant::now()).await;
+                    run_once(&plane, &mut clocks, Instant::now()).await;
                 }
             }
         }
@@ -88,13 +88,13 @@ pub(crate) fn spawn(
 }
 
 /// The platform triple a Computer's channel reported, when one is up.
-fn platform_of(server: &SpaceServer, computer: Id) -> Option<String> {
-    server
+fn platform_of(plane: &CommandPlane, computer: Id) -> Option<String> {
+    plane
         .links
         .link(computer)
         .and_then(|channel| channel.target_triple().map(str::to_owned))
         .or_else(|| {
-            server
+            plane
                 .links
                 .maintenance_link(computer)
                 .and_then(|channel| channel.target_triple().map(str::to_owned))
@@ -108,8 +108,7 @@ fn platform_of(server: &SpaceServer, computer: Id) -> Option<String> {
 /// A Computer that stops being eligible leaves the debounce table, so a Run
 /// that starts, or a channel that drops, restarts the wait. A dispatch that is
 /// refused backs the Computer off instead of retrying every tick.
-pub(crate) async fn run_once(server: &SpaceServer, clocks: &mut AutoUpdateClocks, now: Instant) {
-    let plane = Arc::clone(&server.plane);
+pub(crate) async fn run_once(plane: &CommandPlane, clocks: &mut AutoUpdateClocks, now: Instant) {
     let (candidates, active_run) = {
         let Ok(state) = plane.state.read() else {
             return;
@@ -126,7 +125,7 @@ pub(crate) async fn run_once(server: &SpaceServer, clocks: &mut AutoUpdateClocks
                 viewed_computer(
                     computer,
                     &plane.runtime,
-                    &server.links,
+                    &plane.links,
                     &plane.ssh,
                     plane.worker_runtime.as_deref(),
                     plane.compute_meter.as_ref(),
@@ -141,7 +140,10 @@ pub(crate) async fn run_once(server: &SpaceServer, clocks: &mut AutoUpdateClocks
     }
     // One release read serves every candidate's platform question for this
     // pass; a Space with no distribution source answers false for all.
-    let release = server.computer_updates().manifest_response().await.ok();
+    let release = match plane.computer_updates.as_ref() {
+        Some(updates) => updates.manifest_response().await.ok(),
+        None => None,
+    };
     for view in candidates {
         let computer = view.id;
         if clocks
@@ -151,7 +153,7 @@ pub(crate) async fn run_once(server: &SpaceServer, clocks: &mut AutoUpdateClocks
         {
             continue;
         }
-        if let Some(tracked) = server.links.tracked_update(computer)
+        if let Some(tracked) = plane.links.tracked_update(computer)
             && tracked.is_settled()
             && matches!(
                 tracked.progress.stage,
@@ -176,7 +178,7 @@ pub(crate) async fn run_once(server: &SpaceServer, clocks: &mut AutoUpdateClocks
             })
         };
         let source_available = release.as_ref().is_some_and(|release| {
-            platform_of(server, computer)
+            platform_of(plane, computer)
                 .is_some_and(|triple| release.artifacts.contains_key(&format!("{triple}/cli")))
         });
         let decision = auto_update_decision(

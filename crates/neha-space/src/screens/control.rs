@@ -3087,7 +3087,8 @@ mod operation_tests {
     };
     use crate::home::Home;
     use crate::screens::ScreenEvent;
-    use crate::server::{start_with_clock, test_support::server_for_test};
+    use crate::server::test_support::server_for_test;
+    use crate::space::start::start_with_clock;
     use neha_record::clock::ManualClock;
 
     #[tokio::test]

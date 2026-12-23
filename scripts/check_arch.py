@@ -296,6 +296,17 @@ VALID_NEHA_SPACE_TIERS = frozenset({1, 2, 3})
 # cycles and keeping `board` and `vault` mutually isolated).
 ISOLATED_T3_MODULES = frozenset({"board", "vault"})
 
+# Forbidden sibling edges in the Tier 3 spine. `space`, `server`, and
+# `commands` form a strict DAG (`space -> server -> commands -> {board, vault}`);
+# the reverse directions are always rejected, with no allowlist.
+NEHA_SPACE_FORBIDDEN_T3_EDGES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("commands", "server"),
+        ("commands", "space"),
+        ("server", "space"),
+    }
+)
+
 # Shrinking ratchet of existing production upward edges in
 # `crates/neha-space/src/`. Never add new entries here; remove an entry in the
 # same PR that removes the edge (stale entries fail).
@@ -1451,6 +1462,16 @@ def check_neha_space_layering(
                 continue
             dst_tier = tiers[dst_mod]
             edge = (rel, dst_mod)
+
+            if (src_mod, dst_mod) in NEHA_SPACE_FORBIDDEN_T3_EDGES:
+                if edge not in reported_edges:
+                    reported_edges.add(edge)
+                    problems.append(
+                        f"{rel}:{lineno}: Tier 3 `{src_mod}` must not import `{dst_mod}` "
+                        f"(`{src_mod} -> {dst_mod}` is a forbidden Tier-3 spine edge; "
+                        "the spine is space -> server -> commands -> {board, vault})"
+                    )
+                continue
 
             if dst_mod == "board" and (
                 src_tier < 3 or src_mod in ISOLATED_T3_MODULES

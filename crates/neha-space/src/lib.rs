@@ -104,13 +104,13 @@ pub use neha_record_sql::store::{
     AppendRequest, AppendResult, EventPage, Projection, Store, StoreError,
 };
 pub use secrets::{Secrets, SecretsError};
-pub use server::{
-    SPACE_EXPORT_HOST_SCHEMA_VERSION, ServerError, SpaceServer, Startup, prepare_start, start,
+pub use server::{SPACE_EXPORT_HOST_SCHEMA_VERSION, ServerError, SpaceServer};
+pub use space::{
+    HostedSpace, OpeningSpace, Running, Startup, UnloadMode, UnloadOutcome, prepare_start, start,
     start_with_ui, start_with_ui_prepared, start_with_ui_public,
 };
 #[cfg(feature = "test-support")]
-pub use server::{start_with_clock, start_with_worker_config};
-pub use space::{HostedSpace, OpeningSpace, Running, UnloadMode, UnloadOutcome};
+pub use space::{start_with_clock, start_with_worker_config};
 
 /// What the integration tests need from inside the crate.
 #[cfg(feature = "test-support")]

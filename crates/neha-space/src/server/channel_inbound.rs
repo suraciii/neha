@@ -17,6 +17,7 @@ use neha::surface::{CommandCall, FileSummary, MessageSend, MessageSendResult};
 use neha_channel::telegram::{InlineKeyboard, parse_file_url};
 use neha_channel::{ChannelKind, InboundMedia, MediaKind};
 
+use super::SpaceServer;
 use super::channel_outbound as outbound;
 use crate::channel::batch::{
     parse_takeover_tag_token, parse_vault_tag_token, short_id_hex, takeover_tag, vault_tag,
@@ -29,7 +30,6 @@ use crate::channel::{
 use crate::commands::{FileUpload, Outcome};
 use crate::error::ApiError;
 use crate::identity::{Account, Session};
-use crate::server::SpaceServer;
 use neha_record::state::waits::{ActiveWait, WaitSlots};
 use neha_record::state::{ChatStatus, ContainerKind, State, StateAccess};
 
