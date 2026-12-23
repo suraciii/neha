@@ -95,6 +95,36 @@ pub(super) enum DeploymentCommand {
         #[arg(long, env = "NEHA_HOME")]
         data: Option<PathBuf>,
     },
+    /// Check deployment health, setup phase, and ordered next actions.
+    Doctor {
+        /// The Hosting root that contains host/; defaults to NEHA_HOME.
+        #[arg(long, env = "NEHA_HOME")]
+        data: Option<PathBuf>,
+        /// Local Space URL to probe; defaults to http://127.0.0.1:<NEHA_PORT|7337>.
+        #[arg(long)]
+        local_url: Option<String>,
+        /// Optional public HTTPS URL routed through a reverse proxy or load balancer.
+        #[arg(long)]
+        public_url: Option<String>,
+        /// Print structured JSON instead of a plain-text summary.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print the active one-time Setup URL for an uninitialized deployment.
+    SetupUrl {
+        /// The Hosting root that contains host/; defaults to NEHA_HOME.
+        #[arg(long, env = "NEHA_HOME")]
+        data: Option<PathBuf>,
+        /// Override the public origin used to format the Setup URL.
+        #[arg(long)]
+        origin: Option<String>,
+        /// Invalidate any existing unused setup token and issue a fresh one.
+        #[arg(long)]
+        rotate: bool,
+        /// Print structured JSON instead of a single URL line.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -182,6 +212,29 @@ pub(super) async fn run(command: DeploymentCommand) -> Result<()> {
         DeploymentCommand::ResetAuthenticator { account, data } => {
             reset_authenticator(&account, data.as_deref()).await
         }
+        DeploymentCommand::Doctor {
+            data,
+            local_url,
+            public_url,
+            json,
+        } => {
+            super::deployment_doctor::doctor(
+                data.as_deref(),
+                local_url.as_deref(),
+                public_url.as_deref(),
+                json,
+            )
+            .await
+        }
+        DeploymentCommand::SetupUrl {
+            data,
+            origin,
+            rotate,
+            json,
+        } => {
+            super::deployment_doctor::setup_url(data.as_deref(), origin.as_deref(), rotate, json)
+                .await
+        }
     }
 }
 
@@ -242,7 +295,7 @@ async fn reset_authenticator_in_postgres(url: &str, account: &str) -> Result<()>
 }
 
 /// Returns the PostgreSQL URL when this command targets a Cluster deployment.
-fn postgres_url() -> Result<Option<String>> {
+pub(super) fn postgres_url() -> Result<Option<String>> {
     let Ok(value) = std::env::var("NEHA_DATABASE_URL") else {
         return Ok(None);
     };
@@ -260,7 +313,7 @@ fn postgres_url() -> Result<Option<String>> {
 }
 
 /// Returns the SQLite Hosting root this recovery command operates on.
-fn offline_root(data: Option<&Path>) -> Result<PathBuf> {
+pub(super) fn offline_root(data: Option<&Path>) -> Result<PathBuf> {
     match data {
         Some(data) => Ok(absolute_normalized(data)?),
         None => bail!("pass --data <path> or set NEHA_HOME to the deployment's data directory"),
@@ -928,6 +981,11 @@ async fn invalidate_restored_credentials(root: &Path) -> Result<()> {
     neha_host::invalidate_restored_host_credentials(root)
         .await
         .context("cannot clear the restored Host credentials")?;
+    let _ = fs::remove_file(
+        root.join("host")
+            .join(neha_host::types::OPERATOR_TOKEN_FILE),
+    );
+    let _ = fs::remove_file(root.join("host").join(neha_host::types::SETUP_TOKEN_FILE));
     let spaces = root.join("spaces");
     let spaces_metadata = match fs::symlink_metadata(&spaces) {
         Ok(metadata) => metadata,

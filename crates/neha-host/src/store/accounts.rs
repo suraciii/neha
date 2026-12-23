@@ -186,6 +186,18 @@ impl HostStore {
         Ok(())
     }
 
+    /// Returns whether an unused, unexpired setup token currently exists.
+    pub async fn has_active_operator_token(&self) -> Result<bool, HostError> {
+        let mut read = self.begin_read().await?;
+        let mut exec = read.exec();
+        let now = Timestamp::now().as_microseconds();
+        let mut q = exec.sql();
+        q.push("SELECT 1 FROM operator_tokens WHERE used_at IS NULL AND expires_at > ")
+            .bind(now)
+            .push(" LIMIT 1");
+        Ok(exec.fetch_optional(q).await?.is_some())
+    }
+
     /// Returns whether a known operator token was spent or has expired.
     ///
     /// An unknown token is not reported here: setup reports it as invalid or

@@ -1,0 +1,59 @@
+# Neha
+
+> Neha is an open-source, self-hosted AI assistant whose Bots work on real computers, deliver interactive Cards and Pages across mobile and desktop, keep running while you are away, and pause for your approval whenever an action crosses a boundary.
+
+## What Neha is
+
+Neha is built for both everyday users and technical power users on infrastructure and model providers you control.
+
+- **Interactive Cards and Pages**: Bots respond with structured Cards in Chat and shareable versioned Pages side by side instead of long text walls.
+- **Real Computers with live control**: Bots run shells, files, browsers, native apps, and coding tools inside isolated Hosted Computers, on your own Local Computer, or over SSH—with live Screen viewing and instant human takeover.
+- **Always on with human guardrails**: Bots keep Memory across conversations, run scheduled Automations and command watchers, and pause for Approvals, Questions, or Credential requests when needed.
+- **Vault secret isolation**: Credentials stay outside model context, inject only into approved executions, and are scrubbed from model-visible output.
+- **Solo by default, team when needed**: Start in a one-to-one Chat with your Primary Bot, then expand to shared Groups, Boards, Tasks, and shared Bots without changing mental models.
+- **Full CLI parity and ownership**: Every UI capability works through the `neha` CLI, with zero telemetry and honest security boundaries.
+
+## Ways to run Neha
+
+- **Local on your own computer (Local Space)**: macOS or Windows Desktop installer (bundles the client, a Local Space, and a Local Computer daemon) or a Linux single-binary archive (`neha serve`). Pair an Android phone over Direct Access, a self-hosted Relay, Tailscale Serve, or a reverse proxy.
+- **Self-hosted server (Hosted Space)**: Docker Compose (with bundled HTTPS via Caddy, or layered with `deploy/compose.external-proxy.yml` behind an existing Caddy, Nginx, or load balancer), Linux single binary with systemd, multi-Space hosting (with optional per-Space custom HTTPS domains), or a multi-node Kubernetes Cluster.
+
+## Core context
+
+- [Product vision](specs/VISION.md): Why Neha exists, what a Bot is, and core product principles.
+- [Domain language](CONTEXT.md): Shared terminology across product, CLI, and docs.
+- [Security and threat model](SECURITY.md): Security boundaries, hardening checklist, and vulnerability reporting.
+
+## Guides
+
+### Install and get started
+
+- [Install Neha](docs/install.md): Compare Desktop, Android, Linux archive, Docker Compose, and source installation paths, download verification, privacy posture, and known limitations.
+- [Quick start](docs/quickstart.md): Complete initial setup, connect a model provider, and run your first Bot task.
+- [Use Neha Desktop](docs/desktop.md): Run a Local Space, manage a Local Computer, and configure Remote Access on macOS and Windows.
+- [Use Neha on Android](docs/android.md): Install the APK, pair by QR code or Direct Access, and enable UnifiedPush alerts.
+
+### Daily work and safety
+
+- [Chat in a Group](docs/groups.md): Shared threads, mentions, parallel Bots, and Group Approvals.
+- [Boards and Tasks](docs/boards.md): Four-lane Boards, Task threads, shared Canvas, and Library.
+- [Pages](docs/pages.md): Interactive reports, version history, and public read-only snapshots.
+- [Computers](docs/computer.md): Hosted, Local, and SSH Computers, working directories, and execution policies.
+- [Watch and control a Bot's Screen](docs/screen.md): Live Screen viewing, human takeover, and background processes.
+- [Approvals](docs/approvals.md): Review actions before execution, Auto review, and Ask/Allow rules.
+- [Vault](docs/vault.md): Keep secrets outside model context and answer Credential requests.
+- [Automations](docs/automations.md): Scheduled work, command watchers, and Firings.
+- [Skills](docs/skills.md): Reusable Bot workflows and bundled scripts.
+- [MCP servers](docs/mcp.md): Connect Model Context Protocol servers and grant tools to Bots.
+- [Chat channels](docs/channels.md): Connect WeChat and Telegram accounts.
+
+### Self-hosting, operations, and troubleshooting
+
+- [Run a Space in containers](docs/container.md): Docker Compose stack, macOS and external reverse-proxy or load-balancer overrides, `neha deployment doctor --json`, and `neha deployment setup-url`.
+- [Serve a Space on a domain](docs/deploying.md): Single-binary Linux server behind Caddy or Nginx under systemd.
+- [Host many Spaces on one deployment](docs/multi-space.md): Multi-Space mode, wildcard or per-Space custom HTTPS domains, and Space export/import.
+- [Operate a Neha Cluster](docs/cluster.md): Multi-node Kubernetes deployments, compute pools, and HA Supervisors.
+- [Storage](docs/storage.md): Local storage, S3-compatible object stores, PostgreSQL, and encryption keys.
+- [Upgrade a Space](docs/upgrading.md): Backup, verification, upgrades, rollbacks, and release channels.
+- [Diagnostics](docs/diagnostics.md): Structured logs, `neha deployment doctor --json`, `503 setup_required` handling, Prometheus metrics, and redacted support reports.
+- [All documentation](docs/README.md): Complete guide index.

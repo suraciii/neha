@@ -602,6 +602,32 @@ def test_localized_zh_cn_product_docs() -> None:
         assert "specs/topic/spec.md:3: write active prose in specs in English" in leak.stdout
 
 
+def test_llms_txt_links_and_product_doc_hygiene() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_fixture(root)
+        write(root, "docs/install.md", "# Install\n\n## Docker Compose\n\nRun Docker.\n")
+        write(
+            root,
+            "llms.txt",
+            "# Neha\n\n> Summary.\n\n## Guides\n\n"
+            "- [Install](docs/install.md#docker-compose): Good link.\n"
+            "- [Missing](docs/missing.md): Broken link.\n",
+        )
+        bad = run(root, "--strict", "--all")
+        assert bad.returncode == 1, bad.stdout
+        assert "llms.txt:8: missing link target docs/missing.md" in bad.stdout
+
+        write(
+            root,
+            "llms.txt",
+            "# Neha\n\n> Summary.\n\n## Guides\n\n"
+            "- [Install](docs/install.md#docker-compose): Good link.\n",
+        )
+        ok = run(root, "--strict", "--all")
+        assert ok.returncode == 0, ok.stdout + ok.stderr
+
+
 def main() -> int:
     tests = (
         test_clean,
@@ -625,6 +651,7 @@ def main() -> int:
         test_anti_code_cache_rules_and_strict_terms,
         test_product_doc_hygiene,
         test_localized_zh_cn_product_docs,
+        test_llms_txt_links_and_product_doc_hygiene,
     )
     for test in tests:
         test()

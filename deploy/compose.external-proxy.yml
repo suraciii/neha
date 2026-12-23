@@ -1,0 +1,27 @@
+# External reverse-proxy / load-balancer override for the Hosted Deployment:
+#
+#   docker compose -f compose.yml -f compose.external-proxy.yml up -d
+#
+# Use this override when an existing Caddy, Nginx, or upstream load balancer
+# already terminates HTTPS and owns ports 80/443 on the host. It disables the
+# bundled `caddy` service, publishes the Space listener on host loopback only
+# (`127.0.0.1:${NEHA_LISTEN_PORT:-7337}`), and requires NEHA_TRUSTED_PROXIES
+# in `.env` so forwarded client IPs and `X-Forwarded-Proto: https` are trusted.
+
+services:
+  caddy:
+    profiles:
+      - bundled-caddy
+
+  space:
+    depends_on: !override
+      init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      supervisor:
+        condition: service_started
+    ports:
+      - "127.0.0.1:${NEHA_LISTEN_PORT:-7337}:7337"
+    environment:
+      NEHA_TRUSTED_PROXIES: ${NEHA_TRUSTED_PROXIES:?set NEHA_TRUSTED_PROXIES in .env when using compose.external-proxy.yml}

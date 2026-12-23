@@ -29,6 +29,7 @@ def test_pure_docs_skips_code_builds() -> None:
         "README.md",
         "SECURITY.md",
         "CONTEXT.md",
+        "llms.txt",
         "docs/building.md",
         "specs/space/README.md",
         "eng/testing.md",

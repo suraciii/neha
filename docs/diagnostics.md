@@ -176,8 +176,16 @@ summary warning; review it before you paste it into an issue.
 
 ## Troubleshooting
 
+Run `neha deployment doctor --json` (add `--public-url https://<your-domain>` to
+probe through your reverse proxy or load balancer) before changing log levels or
+restarting containers. It reports the deployment `phase` (`unhealthy`,
+`awaiting_setup`, or `ready`), individual check results, and ordered
+`next_actions`.
+
 | Symptom | Check |
 | --- | --- |
+| `/api/*` returns `503` with `{"error": "setup_required"}` | expected while `phase` is `awaiting_setup`; run `neha deployment setup-url` and complete `/setup` in a browser instead of debugging the reverse proxy |
+| Setup link stopped working or was missed in logs | run `neha deployment setup-url` (reuses an unexpired token across restarts; pass `--rotate` to issue a new one) |
 | no logs at all | `NEHA_LOG` is `off` or higher than the event's level; a one-shot command defaults to `warn` |
 | logs are text | `NEHA_LOG_FORMAT=text` is set; unset it for JSON |
 | a start fails with no reason | read `space.start.failed` on stderr and the report it names under `<NEHA_HOME>/logs` |

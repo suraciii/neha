@@ -134,6 +134,12 @@ impl ControlPlane {
             .claim_local_operator(&token_hash, username, display_name, "", 1)
             .await?;
         let _ = std::fs::remove_file(self.config.root.join("host").join(OPERATOR_TOKEN_FILE));
+        let _ = std::fs::remove_file(
+            self.config
+                .root
+                .join("host")
+                .join(crate::types::SETUP_TOKEN_FILE),
+        );
         if self.single_origin() {
             self.space_control()?
                 .ensure_default_space_named(&account, space_name)

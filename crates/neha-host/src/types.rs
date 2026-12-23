@@ -109,8 +109,10 @@ pub(crate) const EMAIL_UNCONFIGURED: &str = "email delivery is not configured";
 /// The fixed refusal for email-only invitation registration on a Local deployment.
 pub(crate) const EMAIL_INVITATIONS_UNAVAILABLE: &str =
     "email invitation registration is unavailable for this deployment";
-/// The file the first Operator's token waits in.
+/// The file the first Operator's token waits in for multi-Space deployments.
 pub const OPERATOR_TOKEN_FILE: &str = "operator-token";
+/// The file the active one-time Setup token waits in for SingleOrigin deployments.
+pub const SETUP_TOKEN_FILE: &str = "setup-token";
 
 /// The request planes one Hosting listener serves.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

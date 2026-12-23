@@ -36,10 +36,13 @@ pub use control_plane::providers::{
     AdminWebSearchKeyRequest, AdminWebSearchTestResponse, AdminWebSearchUpdate,
 };
 pub use control_plane::recovery::{
-    RecoveredAccount, RecoveryError, recover_authenticator, recover_password,
+    RecoveredAccount, RecoveryError, SetupTokenKind, SetupTokenState, ensure_setup_token,
+    recover_authenticator, recover_password, resolve_setup_token,
 };
 #[cfg(feature = "postgres")]
-pub use control_plane::recovery::{recover_authenticator_postgres, recover_password_postgres};
+pub use control_plane::recovery::{
+    recover_authenticator_postgres, recover_password_postgres, resolve_setup_token_postgres,
+};
 pub use control_plane::routes::{
     AcceptInvitationResponse, AdminAccountView, AdminAccountsResponse, AdminCatalogResponse,
     AdminModelUpdatedResponse, AdminModelsResponse, AdminPreviewModelsResponse,

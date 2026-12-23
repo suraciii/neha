@@ -27,6 +27,7 @@ mod computer;
 mod connect;
 mod db;
 mod deployment;
+mod deployment_doctor;
 mod feature;
 mod guide;
 mod mcp;

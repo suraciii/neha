@@ -2925,26 +2925,32 @@ impl DeploymentRuntime {
     }
 
     async fn prepare_operator_token(&self) -> Result<Option<String>, HostingError> {
-        if self.cp.store.has_accounts().await? {
-            return Ok(None);
-        }
-        let token = match std::env::var("NEHA_OPERATOR_TOKEN") {
-            Ok(token) if !token.trim().is_empty() => token.trim().to_owned(),
-            _ => store::random_token(),
-        };
-        let hash = store::hash_token(&token);
-        let expires = Timestamp::now().as_microseconds()
-            + i64::try_from(OPERATOR_TOKEN_TTL.as_micros()).unwrap_or(86_400_000_000);
-        self.cp.store.create_operator_token(&hash, expires).await?;
-        if matches!(
+        let single_origin = matches!(
             self.cp.policy.address_mode,
             AddressMode::SingleOrigin { .. }
-        ) {
+        );
+        let kind = if single_origin {
+            neha_host::SetupTokenKind::SingleOrigin
+        } else {
+            neha_host::SetupTokenKind::MultiSpace
+        };
+        let explicit = std::env::var("NEHA_OPERATOR_TOKEN").ok();
+        let state = neha_host::ensure_setup_token(
+            &self.cp.store,
+            &self.cp.config.root,
+            kind,
+            explicit.as_deref(),
+            false,
+            true,
+        )
+        .await?;
+        let neha_host::SetupTokenState::Active { token, .. } = state else {
+            return Ok(None);
+        };
+        if single_origin {
             return Ok(Some(format!("{}/setup#{token}", self.cp.config.origin)));
         }
         let path = self.cp.config.root.join("host").join(OPERATOR_TOKEN_FILE);
-        let _ = std::fs::remove_file(&path);
-        key::write_private(&path, token.as_bytes())?;
         println!(
             "Operator setup: open {}/setup and use the one-time token in {}",
             self.cp.public_origin(),

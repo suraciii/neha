@@ -35,7 +35,13 @@
 
 ## 快速开始
 
-前往 [GitHub Releases](https://github.com/suraciii/neha/releases) 下载发布包、使用 Docker Compose 在服务器自托管部署，或直接从源码构建运行。
+前往 [GitHub Releases](https://github.com/suraciii/neha/releases) 下载发布包、使用 Docker Compose 在服务器自托管部署、从源码构建，或让你的 AI Agent 为你介绍 Neha。
+
+### 通过 AI Agent 了解 Neha
+
+将下面的提示词粘贴给你的 AI Agent：
+
+> 阅读 `https://raw.githubusercontent.com/suraciii/neha/main/llms.txt`，向我介绍 Neha。
 
 ### 桌面端与 Android
 
@@ -64,9 +70,11 @@ cd neha/deploy
 cp .env.example .env
 # 填写 NEHA_DOMAIN、NEHA_HOST_DATA_DIR、NEHA_SUPERVISOR_TOKEN 和 NEHA_POSTGRES_PASSWORD
 docker compose pull && docker compose up -d
+docker compose exec space neha deployment doctor --json
+docker compose exec space neha deployment setup-url
 ```
 
-然后执行 `docker compose logs space` 获取一次性初始化链接。完整部署路径、发布通道与 [Kubernetes 集群部署](docs/cluster.md) 见[安装指南](docs/zh-CN/install.md)。
+打开 `neha deployment setup-url` 返回的一次性初始化链接创建 Owner 账号并接入模型提供商。若宿主机已有其他反向代理或负载均衡占用 80/443 端口，请叠加 `deploy/compose.external-proxy.yml` 而非手改 `compose.yml`。完整部署路径、发布通道与 [Kubernetes 集群部署](docs/cluster.md) 见[安装指南](docs/zh-CN/install.md)。
 
 ### 从源码构建
 

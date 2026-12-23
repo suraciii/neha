@@ -882,6 +882,288 @@ async fn a_local_ticket_first_records_one_default_computer() {
     space.child.kill().await.expect("the test server stops");
 }
 
+#[tokio::test]
+async fn deployment_doctor_and_setup_url_guide_lifecycle_and_reuse_token_across_restarts() {
+    let directory = tempfile::tempdir().expect("a temporary home");
+    let user = directory.path().join("user");
+    std::fs::create_dir_all(&user).expect("the user config directory");
+
+    let spawn_serve = || {
+        Command::new(BIN)
+            .args(["serve", "--port", "0"])
+            .env_clear()
+            .env("NEHA_HOME", directory.path())
+            .env("HOME", &user)
+            .env("XDG_CONFIG_HOME", &user)
+            .env("LOCALAPPDATA", &user)
+            .env("APPDATA", &user)
+            .env("NEHA_DEPLOYMENT_MODE", "local")
+            .env("NEHA_BIND", "127.0.0.1")
+            .env("NEHA_WORKERS_DISABLED", "true")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("neha serve starts")
+    };
+
+    async fn read_setup_line(child: &mut tokio::process::Child) -> (String, String) {
+        let stderr = child.stderr.take().expect("stderr");
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(stderr).lines();
+            while reader.next_line().await.ok().flatten().is_some() {}
+        });
+        let mut lines = BufReader::new(child.stdout.take().expect("stdout")).lines();
+        let found = tokio::time::timeout(Duration::from_secs(10), async {
+            let mut address = None;
+            let mut setup = None;
+            while let Ok(Some(line)) = lines.next_line().await {
+                if let Some(found) = line.strip_prefix("Neha is listening on ") {
+                    address = Some(found.to_owned());
+                } else if let Some(found) = line.strip_prefix("Setup: ") {
+                    setup = Some(found.to_owned());
+                }
+                if let (Some(address), Some(setup)) = (&address, &setup) {
+                    return (address.clone(), setup.clone());
+                }
+            }
+            panic!("neha serve exited before printing Setup");
+        })
+        .await
+        .expect("neha serve becomes ready");
+        tokio::spawn(async move { while lines.next_line().await.ok().flatten().is_some() {} });
+        found
+    }
+
+    // First start: verify doctor reports awaiting_setup (exit 0) and setup-url matches.
+    let mut first = spawn_serve();
+    let (first_address, first_setup) = read_setup_line(&mut first).await;
+    let first_token = reqwest::Url::parse(&first_setup)
+        .expect("first setup URL")
+        .fragment()
+        .expect("first setup token")
+        .to_owned();
+
+    let doctor_pre = Command::new(BIN)
+        .args([
+            "deployment",
+            "doctor",
+            "--json",
+            "--data",
+            directory.path().to_str().unwrap(),
+            "--local-url",
+            &first_address,
+        ])
+        .env_clear()
+        .output()
+        .await
+        .expect("doctor runs before setup");
+    assert!(
+        doctor_pre.status.success(),
+        "awaiting_setup must exit 0:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&doctor_pre.stdout),
+        String::from_utf8_lossy(&doctor_pre.stderr)
+    );
+    let pre_stdout = String::from_utf8_lossy(&doctor_pre.stdout);
+    assert!(
+        !pre_stdout.contains(&first_token),
+        "neha deployment doctor must never leak the raw setup token"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(directory.path().join("host/setup-token"))
+            .expect("host/setup-token metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "host/setup-token must have mode 0600");
+    }
+    let pre_json: Value =
+        serde_json::from_slice(&doctor_pre.stdout).expect("doctor pre-setup JSON");
+    assert_eq!(pre_json["phase"], json!("awaiting_setup"));
+    assert_eq!(pre_json["healthy"], json!(true));
+    assert_eq!(pre_json["initialized"], json!(false));
+    let next_actions = pre_json["next_actions"]
+        .as_array()
+        .expect("next_actions array");
+    assert!(next_actions.iter().any(|action| {
+        action["actor"] == json!("human")
+            && action["stop_and_handoff"] == json!(true)
+            && action["command"] == json!("neha deployment setup-url")
+    }));
+
+    let setup_url_out = Command::new(BIN)
+        .args([
+            "deployment",
+            "setup-url",
+            "--json",
+            "--data",
+            directory.path().to_str().unwrap(),
+            "--origin",
+            &first_address,
+        ])
+        .env_clear()
+        .output()
+        .await
+        .expect("setup-url runs");
+    assert!(setup_url_out.status.success());
+    let setup_url_json: Value =
+        serde_json::from_slice(&setup_url_out.stdout).expect("setup-url JSON");
+    assert_eq!(setup_url_json["status"], json!("awaiting_setup"));
+    assert_eq!(setup_url_json["rotated"], json!(false));
+    assert_eq!(
+        setup_url_json["setup_url"],
+        json!(format!("{first_address}/setup#{first_token}"))
+    );
+
+    // Restart before setup: the unexpired token must be reused, not invalidated.
+    first.kill().await.expect("first server stops");
+    let _ = first.wait().await;
+
+    let mut second = spawn_serve();
+    let (second_address, second_setup) = read_setup_line(&mut second).await;
+    let second_token = reqwest::Url::parse(&second_setup)
+        .expect("second setup URL")
+        .fragment()
+        .expect("second setup token")
+        .to_owned();
+    assert_eq!(
+        second_token, first_token,
+        "restarting before setup must reuse the active unexpired setup token"
+    );
+
+    // Explicit --rotate replaces the token and the rotated token completes setup.
+    let rotated_out = Command::new(BIN)
+        .args([
+            "deployment",
+            "setup-url",
+            "--json",
+            "--rotate",
+            "--data",
+            directory.path().to_str().unwrap(),
+            "--origin",
+            &second_address,
+        ])
+        .env_clear()
+        .output()
+        .await
+        .expect("setup-url --rotate runs");
+    assert!(rotated_out.status.success());
+    let rotated_json: Value =
+        serde_json::from_slice(&rotated_out.stdout).expect("rotated setup-url JSON");
+    assert_eq!(rotated_json["rotated"], json!(true));
+    let rotated_url = rotated_json["setup_url"]
+        .as_str()
+        .expect("rotated setup_url");
+    let rotated_token = reqwest::Url::parse(rotated_url)
+        .expect("rotated URL")
+        .fragment()
+        .expect("rotated token")
+        .to_owned();
+    assert_ne!(rotated_token, first_token);
+
+    let second_origin = reqwest::Url::parse(&second_setup)
+        .expect("second setup URL")
+        .origin()
+        .ascii_serialization();
+    let second_host = reqwest::Url::parse(&second_setup)
+        .expect("second setup URL")
+        .authority()
+        .to_owned();
+    let client = reqwest::Client::new();
+    let setup_resp = client
+        .post(format!("{second_address}/api/host/setup"))
+        .header("host", &second_host)
+        .header("origin", &second_origin)
+        .json(&json!({
+            "token": rotated_token,
+            "username": "owner",
+            "display_name": "Owner",
+            "password": PASSWORD,
+        }))
+        .send()
+        .await
+        .expect("setup request succeeds");
+    assert!(
+        setup_resp.status().is_success(),
+        "setup failed with status {}: {}",
+        setup_resp.status(),
+        setup_resp.text().await.unwrap_or_default()
+    );
+
+    // After setup: doctor reports ready and setup-url reports already_initialized.
+    let doctor_post = Command::new(BIN)
+        .args([
+            "deployment",
+            "doctor",
+            "--json",
+            "--data",
+            directory.path().to_str().unwrap(),
+            "--local-url",
+            &second_address,
+        ])
+        .env_clear()
+        .output()
+        .await
+        .expect("doctor runs after setup");
+    assert!(doctor_post.status.success());
+    let post_json: Value =
+        serde_json::from_slice(&doctor_post.stdout).expect("doctor post-setup JSON");
+    assert_eq!(post_json["phase"], json!("ready"));
+    assert_eq!(post_json["healthy"], json!(true));
+    assert_eq!(post_json["initialized"], json!(true));
+
+    let setup_after = Command::new(BIN)
+        .args([
+            "deployment",
+            "setup-url",
+            "--json",
+            "--data",
+            directory.path().to_str().unwrap(),
+            "--origin",
+            &second_address,
+        ])
+        .env_clear()
+        .output()
+        .await
+        .expect("setup-url runs after setup");
+    assert!(setup_after.status.success());
+    let after_json: Value =
+        serde_json::from_slice(&setup_after.stdout).expect("setup-url after JSON");
+    assert_eq!(after_json["status"], json!("already_initialized"));
+
+    second.kill().await.expect("second server stops");
+    let _ = second.wait().await;
+
+    // Stopped server: doctor exits non-zero with unhealthy phase and agent fix action.
+    let doctor_down = Command::new(BIN)
+        .args([
+            "deployment",
+            "doctor",
+            "--json",
+            "--local-url",
+            &second_address,
+        ])
+        .env_clear()
+        .output()
+        .await
+        .expect("doctor runs against stopped server");
+    assert!(!doctor_down.status.success());
+    let down_json: Value =
+        serde_json::from_slice(&doctor_down.stdout).expect("doctor unhealthy JSON");
+    assert_eq!(down_json["phase"], json!("unhealthy"));
+    assert_eq!(down_json["healthy"], json!(false));
+    assert!(
+        down_json["next_actions"]
+            .as_array()
+            .expect("next_actions")
+            .iter()
+            .any(|action| action["actor"] == json!("agent"))
+    );
+}
+
 #[cfg(feature = "postgres")]
 struct LoopbackForwarder {
     tasks: Vec<tokio::task::JoinHandle<()>>,

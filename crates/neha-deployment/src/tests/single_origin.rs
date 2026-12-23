@@ -333,6 +333,10 @@ async fn single_origin_routes_pages_and_apis_and_shares_the_host_cookie_without_
             .join("host/operator-token")
             .exists()
     );
+    assert!(
+        fixture._directory.path().join("host/setup-token").is_file(),
+        "SingleOrigin persists its active setup token privately for restart reuse and `neha deployment setup-url`"
+    );
     assert_eq!(
         fixture._running.hosting.cp.space_origin("default"),
         fixture.origin
@@ -382,9 +386,32 @@ async fn single_origin_routes_pages_and_apis_and_shares_the_host_cookie_without_
             .and_then(|value| value.to_str().ok()),
         Some(bootstrap_csp.as_str())
     );
+    let api_me = fixture.get("/api/me", None).await;
+    assert_eq!(api_me.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let setup_required_body: Value = api_me
+        .json()
+        .await
+        .expect("pre-setup Space /api/* returns structured JSON");
+    assert_eq!(setup_required_body["error"], json!("setup_required"));
+    assert_eq!(setup_required_body["phase"], json!("awaiting_setup"));
+    assert_eq!(setup_required_body["healthy"], json!(true));
+    assert_eq!(setup_required_body["next_step"]["actor"], json!("human"));
     assert_eq!(
-        fixture.get("/api/me", None).await.status(),
-        StatusCode::SERVICE_UNAVAILABLE
+        setup_required_body["next_step"]["command"],
+        json!("neha deployment setup-url")
+    );
+    assert_eq!(
+        setup_required_body["next_step"]["status_endpoint"],
+        json!("/api/host/config")
+    );
+    let raw_token = reqwest::Url::parse(fixture._running.setup_url().expect("setup URL"))
+        .expect("setup URL")
+        .fragment()
+        .expect("token")
+        .to_owned();
+    assert!(
+        !setup_required_body.to_string().contains(&raw_token),
+        "pre-setup HTTP responses must never expose the one-time setup token"
     );
     assert_eq!(
         fixture.get("/assets/app.js", None).await.status(),
@@ -392,6 +419,10 @@ async fn single_origin_routes_pages_and_apis_and_shares_the_host_cookie_without_
     );
 
     let cookie = fixture.set_up(false).await;
+    assert!(
+        !fixture._directory.path().join("host/setup-token").exists(),
+        "setup completion removes host/setup-token"
+    );
     let config = fixture
         .get("/api/host/config", Some(&cookie))
         .await

@@ -602,6 +602,17 @@ class DeploymentLayoutTests(unittest.TestCase):
             )
         self.assertIn("target: supervisor", supervisor)
 
+    def test_compose_external_proxy_override_disables_bundled_caddy(self) -> None:
+        external = (ROOT / "compose.external-proxy.yml").read_text(encoding="utf-8")
+        caddy = service_block(external, "caddy")
+        space = service_block(external, "space")
+        self.assertIn("profiles:", caddy)
+        self.assertIn("- bundled-caddy", caddy)
+        self.assertIn("depends_on: !override", space)
+        self.assertNotIn("caddy:", space)
+        self.assertIn('"127.0.0.1:${NEHA_LISTEN_PORT:-7337}:7337"', space)
+        self.assertIn("NEHA_TRUSTED_PROXIES: ${NEHA_TRUSTED_PROXIES:?", space)
+
         env = (ROOT / ".env.example").read_text(encoding="utf-8")
         self.assertIn("NEHA_POSTGRES_PASSWORD=", env)
         self.assertIn("NEHA_IMAGE_REGISTRY=ghcr.io/suraciii", env)
