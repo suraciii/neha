@@ -4998,7 +4998,7 @@ async fn members_read_the_official_directory_and_the_admin_installs_context7() {
             .find(|entry| entry["name"] == json!(package.name))
             .unwrap();
         assert_eq!(entry["index"], json!(0));
-        assert_eq!(entry["version"], json!(package.version));
+        assert_eq!(entry["version"], json!(crate::builtin_plugins::VERSION));
         assert_eq!(entry["description"], json!(package.description));
         assert_eq!(entry["category"], json!(package.category));
         assert_eq!(entry["keywords"], json!(package.keywords));
@@ -5162,7 +5162,10 @@ async fn members_read_the_official_directory_and_the_admin_installs_context7() {
         .find(|entry| entry["name"] == json!("context7"))
         .unwrap();
     assert_eq!(entry["installed"], json!(true));
-    assert_eq!(entry["installed_version"], json!("1.0.0"));
+    assert_eq!(
+        entry["installed_version"],
+        json!(crate::builtin_plugins::VERSION)
+    );
     assert_eq!(entry["update_available"], json!(false));
 }
 
@@ -7449,4 +7452,1089 @@ async fn plugin_preview_refuses_existing_and_absent_directory_paths_uniformly_wh
     assert_eq!(existing_err.code(), ErrorCode::Forbidden);
     assert_eq!(absent_err.code(), ErrorCode::Forbidden);
     assert_eq!(existing_err.to_string(), absent_err.to_string());
+}
+
+/// Seeds one Space Owner and returns the Account it acts as.
+async fn sync_owner(space: &TestSpace, name: &str) -> Account {
+    let owner = account(true);
+    space
+        .record(
+            Id::new(),
+            "sync-owner",
+            vec![EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(owner.id),
+                json!({"display_name": name, "is_admin": true}),
+            )],
+            json!({}),
+        )
+        .await;
+    owner
+}
+
+/// Seeds one Bot on its own Computer and Chat.
+async fn sync_bot(space: &TestSpace, owner: Id) -> Id {
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    space
+        .record(
+            Id::new(),
+            "sync-bot",
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    bot
+}
+
+/// Seeds one installed built-in official package as an older release recorded it.
+#[allow(clippy::too_many_arguments)]
+async fn seed_builtin_record(
+    space: &TestSpace,
+    owner: Id,
+    name: &str,
+    version: &str,
+    digest: &str,
+    servers: &[(Id, &str, &str)],
+    skills: &[(Id, &str, &str, &str)],
+) -> Id {
+    let plugin = Id::new();
+    let mut drafts = vec![EventDraft::new(
+        EventKind::PluginInstalled,
+        Author::User(owner),
+        json!({
+            "plugin": plugin,
+            "name": name,
+            "version": version,
+            "digest": digest,
+            "source": crate::builtin_plugins::OFFICIAL,
+            "source_identity": crate::builtin_plugins::OFFICIAL,
+            "servers": servers.iter().map(|(server, _, _)| *server).collect::<Vec<_>>(),
+            "skills": skills.iter().map(|(skill, _, _, _)| *skill).collect::<Vec<_>>(),
+        }),
+    )];
+    for (server, server_name, url) in servers {
+        drafts.push(EventDraft::new(
+            EventKind::McpServerAdded,
+            Author::User(owner),
+            json!({
+                "server": server,
+                "name": server_name,
+                "url": url,
+                "scope": "space",
+                "by": owner,
+                "plugin": plugin,
+            }),
+        ));
+    }
+    for (skill, skill_name, description, body) in skills {
+        drafts.push(EventDraft::new(
+            EventKind::SkillAdded,
+            Author::User(owner),
+            json!({
+                "skill": skill,
+                "library": "space",
+                "name": skill_name,
+                "description": description,
+                "body": body,
+                "scripts": [],
+                "plugin": plugin,
+            }),
+        ));
+    }
+    space
+        .record(Id::new(), "seed-builtin", drafts, json!({}))
+        .await;
+    plugin
+}
+
+/// Enables a Bot for package components and leaves one Approval Rule on each.
+async fn bind_builtin_components(
+    space: &TestSpace,
+    owner: Id,
+    bot: Id,
+    servers: &[Id],
+    skills: &[Id],
+) -> Vec<Id> {
+    let mut drafts = Vec::new();
+    let mut rules = Vec::new();
+    for server in servers {
+        drafts.push(EventDraft::new(
+            EventKind::BotMcpEnabled,
+            Author::User(owner),
+            json!({"bot": bot, "server": server}),
+        ));
+        let rule = Id::new();
+        rules.push(rule);
+        drafts.push(
+            EventDraft::new(
+                EventKind::RuleAdded,
+                Author::User(owner),
+                json!({
+                    "rule": rule,
+                    "bot": bot,
+                    "user": owner,
+                    "effect": "allow",
+                    "tool": "search",
+                    "server": server,
+                }),
+            )
+            .acting(owner),
+        );
+    }
+    for skill in skills {
+        drafts.push(EventDraft::new(
+            EventKind::BotSkillEnabled,
+            Author::User(owner),
+            json!({"bot": bot, "skill": skill}),
+        ));
+        let rule = Id::new();
+        rules.push(rule);
+        drafts.push(
+            EventDraft::new(
+                EventKind::RuleAdded,
+                Author::User(owner),
+                json!({
+                    "rule": rule,
+                    "bot": bot,
+                    "user": owner,
+                    "effect": "allow",
+                    "tool": "run_skill_script",
+                    "skill": skill,
+                    "script": "run.sh",
+                }),
+            )
+            .acting(owner),
+        );
+    }
+    space
+        .record(Id::new(), "bind-builtin", drafts, json!({}))
+        .await;
+    rules
+}
+
+/// Returns the current embedded body of one built-in package's Skill.
+fn current_builtin_body(package: &str, skill: &str) -> String {
+    let entry = crate::builtin_plugins::find(package).expect("a built-in package");
+    let loaded = crate::plugins::validate(&crate::builtin_plugins::files(entry))
+        .expect("the built-in package validates");
+    loaded
+        .skills
+        .into_iter()
+        .find(|candidate| candidate.name == skill)
+        .expect("the built-in package carries the Skill")
+        .body
+}
+
+/// Returns one package row from a browse answer.
+fn browsed_package<'a>(browse: &'a Value, name: &str) -> &'a Value {
+    browse["packages"]
+        .as_array()
+        .expect("a browse page lists packages")
+        .iter()
+        .find(|entry| entry["name"] == json!(name))
+        .expect("the browse page names the package")
+}
+
+#[tokio::test]
+async fn builtin_sync_updates_an_installed_skill_package_and_keeps_bindings() {
+    let space = TestSpace::open().await;
+    let owner = sync_owner(&space, "Ada").await;
+    let bot = sync_bot(&space, owner.id).await;
+    let skill = Id::new();
+    let old_digest = "a".repeat(64);
+    let plugin = seed_builtin_record(
+        &space,
+        owner.id,
+        "coding",
+        "1.3.3",
+        &old_digest,
+        &[],
+        &[(skill, "coding", "Old coding skill.", "Old coding body.")],
+    )
+    .await;
+    let rules = bind_builtin_components(&space, owner.id, bot, &[], &[skill]).await;
+    let current_digest = crate::plugins::builtin_digest("coding").unwrap().to_owned();
+    let current_body = current_builtin_body("coding", "coding");
+    let context = space.context();
+
+    super::super::sync_builtin_plugins(&context).await;
+
+    {
+        let state = space.plane.state.read().unwrap();
+        let installed = state
+            .plugins
+            .iter()
+            .find(|view| view.plugin == plugin)
+            .expect("the package stays installed");
+        assert_eq!(installed.digest, current_digest);
+        assert_eq!(
+            installed.version.as_deref(),
+            Some(crate::builtin_plugins::VERSION)
+        );
+        assert_eq!(
+            installed.skills,
+            vec![skill],
+            "the Skill keeps its identity"
+        );
+        assert!(installed.enabled);
+        assert_eq!(
+            state
+                .skills
+                .iter()
+                .find(|candidate| candidate.id == skill)
+                .expect("the Skill stays recorded")
+                .body,
+            current_body,
+            "the Bot reads this release's Skill body"
+        );
+        assert!(state.bots.get(&bot).unwrap().skills.contains(&skill));
+        for rule in &rules {
+            assert!(
+                state.rules.iter().any(|candidate| candidate.rule == *rule),
+                "the Approval Rule stays recorded"
+            );
+        }
+    }
+    let browsed = super::super::plugin_browse(&context, &owner, false)
+        .await
+        .unwrap();
+    let coding = browsed_package(&browsed.result, "coding");
+    assert_eq!(coding["update_available"], json!(false));
+    assert_eq!(coding["version"], json!(crate::builtin_plugins::VERSION));
+    assert_eq!(
+        coding["installed_version"],
+        json!(crate::builtin_plugins::VERSION)
+    );
+}
+
+#[tokio::test]
+async fn builtin_sync_is_idempotent_and_keeps_a_disabled_package_disabled() {
+    let space = TestSpace::open().await;
+    let owner = sync_owner(&space, "Ada").await;
+    let skill = Id::new();
+    let old_digest = "a".repeat(64);
+    let plugin = seed_builtin_record(
+        &space,
+        owner.id,
+        "coding",
+        "1.3.3",
+        &old_digest,
+        &[],
+        &[(skill, "coding", "Old coding skill.", "Old coding body.")],
+    )
+    .await;
+    space
+        .record(
+            Id::new(),
+            "disable-builtin",
+            vec![EventDraft::new(
+                EventKind::PluginDisabled,
+                Author::User(owner.id),
+                json!({"plugin": plugin}),
+            )],
+            json!({}),
+        )
+        .await;
+    let current_digest = crate::plugins::builtin_digest("coding").unwrap().to_owned();
+    let current_body = current_builtin_body("coding", "coding");
+    let context = space.context();
+
+    super::super::sync_builtin_plugins(&context).await;
+    {
+        let state = space.plane.state.read().unwrap();
+        let installed = state
+            .plugins
+            .iter()
+            .find(|view| view.plugin == plugin)
+            .unwrap();
+        assert!(!installed.enabled, "the disabled package stays disabled");
+        assert_eq!(installed.digest, current_digest);
+        assert_eq!(
+            state
+                .skills
+                .iter()
+                .find(|candidate| candidate.id == skill)
+                .unwrap()
+                .body,
+            current_body
+        );
+    }
+    let synced_seq = space.plane.store.last_seq().await.unwrap();
+    super::super::sync_builtin_plugins(&context).await;
+    assert_eq!(
+        space.plane.store.last_seq().await.unwrap(),
+        synced_seq,
+        "a second sync writes no event"
+    );
+    assert!(!space.plane.state.read().unwrap().plugins[0].enabled);
+}
+
+#[tokio::test]
+async fn builtin_sync_keeps_a_server_identity_and_its_credential_when_the_endpoint_matches() {
+    let space = TestSpace::open().await;
+    let owner = sync_owner(&space, "Ada").await;
+    let bot = sync_bot(&space, owner.id).await;
+    let old_server = Id::new();
+    let old_skill = Id::new();
+    let old_digest = "a".repeat(64);
+    let plugin = seed_builtin_record(
+        &space,
+        owner.id,
+        "github",
+        "1.0.1",
+        &old_digest,
+        &[(
+            old_server,
+            "github-mcp",
+            "https://api.githubcopilot.com/mcp/",
+        )],
+        &[(old_skill, "github", "Old GitHub skill.", "Old GitHub body.")],
+    )
+    .await;
+    let rules = bind_builtin_components(&space, owner.id, bot, &[old_server], &[old_skill]).await;
+    space
+        .plane
+        .secrets
+        .store_mcp_credential(old_server, None, "old-token")
+        .await
+        .unwrap();
+    let current_digest = crate::plugins::builtin_digest("github").unwrap().to_owned();
+    let current_body = current_builtin_body("github", "github");
+    let context = space.context();
+
+    super::super::sync_builtin_plugins(&context).await;
+
+    {
+        let state = space.plane.state.read().unwrap();
+        let installed = state
+            .plugins
+            .iter()
+            .find(|view| view.plugin == plugin)
+            .unwrap();
+        assert_eq!(installed.digest, current_digest);
+        assert_eq!(installed.servers, vec![old_server]);
+        assert_eq!(installed.skills, vec![old_skill]);
+        assert_eq!(
+            state
+                .mcps
+                .iter()
+                .find(|server| server.server == old_server)
+                .unwrap()
+                .url
+                .as_deref(),
+            Some("https://api.githubcopilot.com/mcp/")
+        );
+        assert_eq!(
+            state
+                .skills
+                .iter()
+                .find(|candidate| candidate.id == old_skill)
+                .unwrap()
+                .body,
+            current_body
+        );
+        assert!(state.bots.get(&bot).unwrap().mcps.contains(&old_server));
+        assert!(state.bots.get(&bot).unwrap().skills.contains(&old_skill));
+        for rule in &rules {
+            assert!(state.rules.iter().any(|candidate| candidate.rule == *rule));
+        }
+    }
+    assert_eq!(
+        space
+            .plane
+            .secrets
+            .mcp_credential(old_server, None)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("old-token")
+    );
+}
+
+#[tokio::test]
+async fn builtin_sync_leaves_uninstalled_and_same_name_external_packages_alone() {
+    let space = TestSpace::open().await;
+    let owner = sync_owner(&space, "Ada").await;
+    let skill = Id::new();
+    let old_digest = "a".repeat(64);
+    let plugin = Id::new();
+    space
+        .record(
+            Id::new(),
+            "external-coding",
+            vec![
+                EventDraft::new(
+                    EventKind::PluginInstalled,
+                    Author::User(owner.id),
+                    json!({
+                        "plugin": plugin,
+                        "name": "coding",
+                        "version": "1.3.3",
+                        "digest": old_digest,
+                        "source": "https://index.example.com/packages/coding.tar.gz",
+                        "source_identity": "index:https://index.example.com",
+                        "servers": [],
+                        "skills": [skill],
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::SkillAdded,
+                    Author::User(owner.id),
+                    json!({
+                        "skill": skill,
+                        "library": "space",
+                        "name": "coding",
+                        "description": "External coding skill.",
+                        "body": "External coding body.",
+                        "scripts": [],
+                        "plugin": plugin,
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let context = space.context();
+    let before = space.plane.store.last_seq().await.unwrap();
+
+    super::super::sync_builtin_plugins(&context).await;
+
+    assert_eq!(space.plane.store.last_seq().await.unwrap(), before);
+    {
+        let state = space.plane.state.read().unwrap();
+        assert_eq!(state.plugins.len(), 1, "no built-in package is installed");
+        let installed = &state.plugins[0];
+        assert_eq!(installed.digest, old_digest);
+        assert_eq!(installed.version.as_deref(), Some("1.3.3"));
+        assert_eq!(
+            state
+                .skills
+                .iter()
+                .find(|candidate| candidate.id == skill)
+                .unwrap()
+                .body,
+            "External coding body."
+        );
+    }
+    let browsed = super::super::plugin_browse(&context, &owner, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        browsed_package(&browsed.result, "coding")["update_available"],
+        json!(false),
+        "a same-name external package never claims a built-in update"
+    );
+    assert_eq!(
+        browsed_package(&browsed.result, "office")["installed"],
+        json!(false),
+        "an uninstalled built-in package stays uninstalled"
+    );
+}
+
+#[tokio::test]
+async fn builtin_sync_never_downgrades_an_installed_version_newer_than_this_release() {
+    let space = TestSpace::open().await;
+    let owner = sync_owner(&space, "Ada").await;
+    let skill = Id::new();
+    let old_digest = "a".repeat(64);
+    let plugin = seed_builtin_record(
+        &space,
+        owner.id,
+        "coding",
+        "2099.1.0",
+        &old_digest,
+        &[],
+        &[(
+            skill,
+            "coding",
+            "Future coding skill.",
+            "Future coding body.",
+        )],
+    )
+    .await;
+    let context = space.context();
+    let before = space.plane.store.last_seq().await.unwrap();
+
+    super::super::sync_builtin_plugins(&context).await;
+
+    assert_eq!(
+        space.plane.store.last_seq().await.unwrap(),
+        before,
+        "an older binary writes nothing over a newer installed version"
+    );
+    {
+        let state = space.plane.state.read().unwrap();
+        let installed = state
+            .plugins
+            .iter()
+            .find(|view| view.plugin == plugin)
+            .unwrap();
+        assert_eq!(installed.digest, old_digest);
+        assert_eq!(installed.version.as_deref(), Some("2099.1.0"));
+        assert_eq!(
+            state
+                .skills
+                .iter()
+                .find(|candidate| candidate.id == skill)
+                .unwrap()
+                .body,
+            "Future coding body."
+        );
+    }
+    let browsed = super::super::plugin_browse(&context, &owner, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        browsed_package(&browsed.result, "coding")["update_available"],
+        json!(false)
+    );
+}
+
+#[tokio::test]
+async fn builtin_sync_skips_a_destructive_change_and_an_admin_can_update_manually() {
+    let space = TestSpace::open().await;
+    let owner = sync_owner(&space, "Ada").await;
+    let bot = sync_bot(&space, owner.id).await;
+    let old_server = Id::new();
+    let old_skill = Id::new();
+    let old_digest = "a".repeat(64);
+    let plugin = seed_builtin_record(
+        &space,
+        owner.id,
+        "github",
+        "1.0.1",
+        &old_digest,
+        &[(old_server, "github-mcp", "https://old.example.com/mcp")],
+        &[(old_skill, "github", "Old GitHub skill.", "Old GitHub body.")],
+    )
+    .await;
+    let rules = bind_builtin_components(&space, owner.id, bot, &[old_server], &[old_skill]).await;
+    space
+        .plane
+        .secrets
+        .store_mcp_credential(old_server, None, "old-token")
+        .await
+        .unwrap();
+    let context = space.context();
+    let before = space.plane.store.last_seq().await.unwrap();
+
+    super::super::sync_builtin_plugins(&context).await;
+
+    assert_eq!(
+        space.plane.store.last_seq().await.unwrap(),
+        before,
+        "a changed MCP endpoint is never applied automatically"
+    );
+    {
+        let state = space.plane.state.read().unwrap();
+        let installed = state
+            .plugins
+            .iter()
+            .find(|view| view.plugin == plugin)
+            .unwrap();
+        assert_eq!(installed.digest, old_digest);
+        assert_eq!(installed.version.as_deref(), Some("1.0.1"));
+        assert_eq!(
+            state
+                .mcps
+                .iter()
+                .find(|server| server.server == old_server)
+                .unwrap()
+                .url
+                .as_deref(),
+            Some("https://old.example.com/mcp")
+        );
+        assert!(state.bots.get(&bot).unwrap().mcps.contains(&old_server));
+        for rule in &rules {
+            assert!(state.rules.iter().any(|candidate| candidate.rule == *rule));
+        }
+    }
+    assert_eq!(
+        space
+            .plane
+            .secrets
+            .mcp_credential(old_server, None)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("old-token")
+    );
+    let browsed = super::super::plugin_browse(&context, &owner, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        browsed_package(&browsed.result, "github")["update_available"],
+        json!(true),
+        "a skipped sync falls back to a manual Update"
+    );
+
+    let current_digest = crate::plugins::builtin_digest("github").unwrap().to_owned();
+    let updated = super::super::plugin_install_index(
+        &context,
+        &owner,
+        Id::new(),
+        "manual-github-update".to_owned(),
+        crate::builtin_plugins::OFFICIAL.to_owned(),
+        "github".to_owned(),
+        current_digest.clone(),
+        crate::builtin_plugins::OFFICIAL.to_owned(),
+        Some(old_digest),
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated.result["digest"], json!(current_digest));
+    assert_eq!(
+        updated.result["version"],
+        json!(crate::builtin_plugins::VERSION)
+    );
+    let state = space.plane.state.read().unwrap();
+    let installed = state
+        .plugins
+        .iter()
+        .find(|view| view.plugin == plugin)
+        .unwrap();
+    assert_eq!(installed.digest, current_digest);
+    assert_eq!(
+        installed.version.as_deref(),
+        Some(crate::builtin_plugins::VERSION)
+    );
+}
+
+#[tokio::test]
+async fn builtin_sync_respects_the_deployment_plugin_policy() {
+    let mut space = TestSpace::open().await;
+    let owner = sync_owner(&space, "Ada").await;
+    let skill = Id::new();
+    let old_digest = "a".repeat(64);
+    let plugin = seed_builtin_record(
+        &space,
+        owner.id,
+        "coding",
+        "1.3.3",
+        &old_digest,
+        &[],
+        &[(skill, "coding", "Old coding skill.", "Old coding body.")],
+    )
+    .await;
+    space.set_plugins_config(PluginsConfig {
+        builtin_index: false,
+        ..PluginsConfig::default()
+    });
+    let context = space.context();
+    let before = space.plane.store.last_seq().await.unwrap();
+
+    super::super::sync_builtin_plugins(&context).await;
+
+    assert_eq!(
+        space.plane.store.last_seq().await.unwrap(),
+        before,
+        "a disabled built-in index skips synchronization"
+    );
+    space.set_plugins_config(PluginsConfig {
+        builtin_index: true,
+        hidden_builtins: vec!["coding".to_owned()],
+        ..PluginsConfig::default()
+    });
+    let context = space.context();
+    super::super::sync_builtin_plugins(&context).await;
+    assert_eq!(
+        space.plane.store.last_seq().await.unwrap(),
+        before,
+        "a hidden built-in package skips synchronization"
+    );
+    let state = space.plane.state.read().unwrap();
+    let installed = state
+        .plugins
+        .iter()
+        .find(|view| view.plugin == plugin)
+        .unwrap();
+    assert_eq!(installed.digest, old_digest);
+    assert_eq!(installed.version.as_deref(), Some("1.3.3"));
+}
+
+#[tokio::test]
+async fn builtin_sync_skips_a_space_with_no_admin() {
+    let space = TestSpace::open().await;
+    let member = account(false);
+    space
+        .record(
+            Id::new(),
+            "sync-member",
+            vec![EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(member.id),
+                json!({"display_name": "Eve", "is_admin": false}),
+            )],
+            json!({}),
+        )
+        .await;
+    let skill = Id::new();
+    let old_digest = "a".repeat(64);
+    let plugin = seed_builtin_record(
+        &space,
+        member.id,
+        "coding",
+        "1.3.3",
+        &old_digest,
+        &[],
+        &[(skill, "coding", "Old coding skill.", "Old coding body.")],
+    )
+    .await;
+    let context = space.context();
+    let before = space.plane.store.last_seq().await.unwrap();
+
+    super::super::sync_builtin_plugins(&context).await;
+
+    assert_eq!(space.plane.store.last_seq().await.unwrap(), before);
+    let state = space.plane.state.read().unwrap();
+    let installed = state
+        .plugins
+        .iter()
+        .find(|view| view.plugin == plugin)
+        .unwrap();
+    assert_eq!(installed.digest, old_digest);
+}
+
+#[tokio::test]
+async fn builtin_sync_skips_a_removed_skill_and_leaves_it_to_a_manual_update() {
+    let space = TestSpace::open().await;
+    let owner = sync_owner(&space, "Ada").await;
+    let skill = Id::new();
+    let removed = Id::new();
+    let old_digest = "a".repeat(64);
+    let plugin = seed_builtin_record(
+        &space,
+        owner.id,
+        "coding",
+        "1.3.3",
+        &old_digest,
+        &[],
+        &[
+            (skill, "coding", "Old coding skill.", "Old coding body."),
+            (removed, "obsolete", "Removed skill.", "Removed body."),
+        ],
+    )
+    .await;
+    let context = space.context();
+    let before = space.plane.store.last_seq().await.unwrap();
+
+    super::super::sync_builtin_plugins(&context).await;
+
+    assert_eq!(
+        space.plane.store.last_seq().await.unwrap(),
+        before,
+        "a removed Skill is never applied automatically"
+    );
+    {
+        let state = space.plane.state.read().unwrap();
+        let installed = state
+            .plugins
+            .iter()
+            .find(|view| view.plugin == plugin)
+            .unwrap();
+        assert_eq!(installed.digest, old_digest);
+        assert_eq!(installed.skills, vec![skill, removed]);
+    }
+    let browsed = super::super::plugin_browse(&context, &owner, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        browsed_package(&browsed.result, "coding")["update_available"],
+        json!(true),
+        "a skipped removal falls back to a manual Update"
+    );
+}
+
+#[tokio::test]
+async fn builtin_sync_adds_a_component_without_enabling_it_for_existing_bots() {
+    let space = TestSpace::open().await;
+    let owner = sync_owner(&space, "Ada").await;
+    let bot = sync_bot(&space, owner.id).await;
+    let old_digest = "a".repeat(64);
+    let plugin =
+        seed_builtin_record(&space, owner.id, "coding", "1.3.3", &old_digest, &[], &[]).await;
+    let current_digest = crate::plugins::builtin_digest("coding").unwrap().to_owned();
+    let context = space.context();
+
+    super::super::sync_builtin_plugins(&context).await;
+
+    {
+        let state = space.plane.state.read().unwrap();
+        let installed = state
+            .plugins
+            .iter()
+            .find(|view| view.plugin == plugin)
+            .unwrap();
+        assert_eq!(installed.digest, current_digest);
+        assert_eq!(installed.skills.len(), 1, "the new Skill joins the Space");
+        assert!(
+            state.bots.get(&bot).unwrap().skills.is_empty(),
+            "an existing Bot does not silently gain the new Skill"
+        );
+        assert!(state.bots.get(&bot).unwrap().mcps.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn builtin_sync_updates_an_old_record_without_a_version() {
+    let space = TestSpace::open().await;
+    let owner = sync_owner(&space, "Ada").await;
+    let skill = Id::new();
+    let old_digest = "a".repeat(64);
+    seed_builtin_record(
+        &space,
+        owner.id,
+        "coding",
+        "1.3.3",
+        &old_digest,
+        &[],
+        &[(skill, "coding", "Old coding skill.", "Old coding body.")],
+    )
+    .await;
+    space.plane.state.write().unwrap().plugins[0].version = None;
+    let context = space.context();
+
+    super::super::sync_builtin_plugins(&context).await;
+
+    let state = space.plane.state.read().unwrap();
+    let installed = &state.plugins[0];
+    assert_eq!(
+        installed.digest,
+        crate::plugins::builtin_digest("coding").unwrap()
+    );
+    assert_eq!(
+        installed.version.as_deref(),
+        Some(crate::builtin_plugins::VERSION)
+    );
+}
+
+#[tokio::test]
+async fn builtin_sync_reapplies_a_content_change_after_a_replayed_command() {
+    let space = TestSpace::open().await;
+    let owner = sync_owner(&space, "Ada").await;
+    let skill = Id::new();
+    let old_digest = "a".repeat(64);
+    let plugin = seed_builtin_record(
+        &space,
+        owner.id,
+        "coding",
+        "1.3.3",
+        &old_digest,
+        &[],
+        &[(skill, "coding", "Old coding skill.", "Old coding body.")],
+    )
+    .await;
+    let offered = crate::plugins::builtin_digest("coding").unwrap().to_owned();
+    let command_id = Id::from_deterministic(
+        0,
+        &[
+            &b"builtin-plugin-sync"[..],
+            plugin.as_uuid().as_bytes(),
+            offered.as_bytes(),
+        ],
+    );
+    let fingerprint = format!("builtin-plugin-sync:{plugin}:{offered}");
+    space
+        .plane
+        .store
+        .record_command_result(command_id, fingerprint, json!({"user": owner.id}))
+        .await
+        .unwrap();
+    let context = space.context();
+
+    super::super::sync_builtin_plugins(&context).await;
+
+    let state = space.plane.state.read().unwrap();
+    let installed = state
+        .plugins
+        .iter()
+        .find(|view| view.plugin == plugin)
+        .unwrap();
+    assert_eq!(
+        installed.digest, offered,
+        "an older transition's recorded answer does not hide current content"
+    );
+    assert_eq!(
+        state
+            .skills
+            .iter()
+            .find(|candidate| candidate.id == skill)
+            .unwrap()
+            .body,
+        current_builtin_body("coding", "coding")
+    );
+}
+
+#[tokio::test]
+async fn builtin_sync_acts_as_the_smallest_admin_when_no_owner_is_recorded() {
+    let space = TestSpace::open().await;
+    let small = Id::from_deterministic(10, &[b"admin-small"]);
+    let large = Id::from_deterministic(20, &[b"admin-large"]);
+    {
+        let mut state = space.plane.state.write().unwrap();
+        state.users.insert(
+            large,
+            neha_record::state::UserView {
+                id: large,
+                display_name: "Large".to_owned(),
+                role: neha::role::Role::Admin,
+                authenticator: false,
+            },
+        );
+        state.users.insert(
+            small,
+            neha_record::state::UserView {
+                id: small,
+                display_name: "Small".to_owned(),
+                role: neha::role::Role::Admin,
+                authenticator: false,
+            },
+        );
+    }
+    let skill = Id::new();
+    let old_digest = "a".repeat(64);
+    seed_builtin_record(
+        &space,
+        small,
+        "coding",
+        "1.3.3",
+        &old_digest,
+        &[],
+        &[(skill, "coding", "Old coding skill.", "Old coding body.")],
+    )
+    .await;
+    let context = space.context();
+
+    super::super::sync_builtin_plugins(&context).await;
+
+    let events = space
+        .plane
+        .store
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap()
+        .events;
+    let updated = events
+        .iter()
+        .find(|event| event.kind == EventKind::PluginUpdated)
+        .expect("the sync records a plugin update");
+    assert_eq!(updated.author, Author::User(small));
+}
+
+#[tokio::test]
+async fn a_manual_builtin_install_cannot_downgrade_a_newer_installed_version() {
+    let space = TestSpace::open().await;
+    let owner = sync_owner(&space, "Ada").await;
+    let skill = Id::new();
+    let old_digest = "a".repeat(64);
+    let plugin = seed_builtin_record(
+        &space,
+        owner.id,
+        "github",
+        "2099.1.0",
+        &old_digest,
+        &[],
+        &[(skill, "github", "Future skill.", "Future body.")],
+    )
+    .await;
+    let offered = crate::plugins::builtin_digest("github").unwrap().to_owned();
+    let context = space.context();
+
+    let error = refused(
+        super::super::plugin_install_index(
+            &context,
+            &owner,
+            Id::new(),
+            "unguarded-builtin-reinstall".to_owned(),
+            crate::builtin_plugins::OFFICIAL.to_owned(),
+            "github".to_owned(),
+            offered,
+            crate::builtin_plugins::OFFICIAL.to_owned(),
+            None,
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
+    let state = space.plane.state.read().unwrap();
+    let installed = state
+        .plugins
+        .iter()
+        .find(|view| view.plugin == plugin)
+        .unwrap();
+    assert_eq!(installed.digest, old_digest);
+    assert_eq!(installed.version.as_deref(), Some("2099.1.0"));
+}
+
+#[tokio::test]
+async fn builtin_sync_skips_a_removed_server_and_leaves_it_to_a_manual_update() {
+    let space = TestSpace::open().await;
+    let owner = sync_owner(&space, "Ada").await;
+    let skill = Id::new();
+    let server = Id::new();
+    let removed = Id::new();
+    let old_digest = "a".repeat(64);
+    let plugin = seed_builtin_record(
+        &space,
+        owner.id,
+        "github",
+        "1.0.1",
+        &old_digest,
+        &[
+            (server, "github-mcp", "https://api.githubcopilot.com/mcp/"),
+            (removed, "obsolete-mcp", "https://obsolete.example.com/mcp"),
+        ],
+        &[(skill, "github", "Old GitHub skill.", "Old GitHub body.")],
+    )
+    .await;
+    let context = space.context();
+    let before = space.plane.store.last_seq().await.unwrap();
+
+    super::super::sync_builtin_plugins(&context).await;
+
+    assert_eq!(
+        space.plane.store.last_seq().await.unwrap(),
+        before,
+        "a removed MCP server is never applied automatically"
+    );
+    {
+        let state = space.plane.state.read().unwrap();
+        let installed = state
+            .plugins
+            .iter()
+            .find(|view| view.plugin == plugin)
+            .unwrap();
+        assert_eq!(installed.digest, old_digest);
+        assert_eq!(installed.servers, vec![server, removed]);
+    }
+    let browsed = super::super::plugin_browse(&context, &owner, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        browsed_package(&browsed.result, "github")["update_available"],
+        json!(true)
+    );
 }

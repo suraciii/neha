@@ -1,5 +1,7 @@
 // The fake Space's command transport: one class answers every command by
 // name, delegating each domain slice to its own module.
+
+import { isNewerVersion } from "@/pages/library/model/version";
 import type {
   ActionStatus,
   Bot,
@@ -1228,13 +1230,18 @@ export class FakeCommands {
           indexes: space.browse.indexes.map((known) => ({ ...known })),
           packages: space.browse.packages.map((known) => {
             const installed = space.packages.find((pkg) => pkg.name === known.name);
+            const base = space.browse.indexes[known.index]?.url;
             return {
               ...known,
               installed: installed !== undefined,
               installed_version: installed?.version ?? null,
-              update_available: installed
-                ? known.update_available && installed.version !== known.version
-                : false,
+              update_available:
+                installed !== undefined &&
+                known.update_available &&
+                (base === "builtin://official"
+                  ? installed.digest !== previewFor(known, base).digest &&
+                    !isNewerVersion(installed.version, known.version)
+                  : installed.version !== known.version),
               keywords: [...known.keywords],
             };
           }),

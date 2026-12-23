@@ -682,6 +682,11 @@ impl DeploymentRuntime {
                 .await?;
             }
             self.refresh_invitations_on_open(space.id, server).await;
+            // Sync installed built-in plugins before the cursor and recovery:
+            // a resumed Run then sees this release's embedded Skills, and the
+            // push follower does not announce a silent upgrade. The sync never
+            // fails the open.
+            opening.sync_builtin_plugins().await;
             // Take the cursor before recovery: a Run this recovery fails must be
             // seen by the push follower too.
             let cursor = opening

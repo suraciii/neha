@@ -91,7 +91,10 @@ async fn browse_and_install_index_run_against_a_real_space() {
         "{browsed}"
     );
     assert!(
-        browsed.contains("  context7  1.0.0  Look up current library documentation"),
+        browsed.contains(&format!(
+            "  context7  {}  Look up current library documentation",
+            neha_space::builtin_plugins::VERSION
+        )),
         "{browsed}"
     );
     let refreshed = run(&home, &credential, &["plugin", "browse", "--refresh"]);
@@ -110,7 +113,13 @@ async fn browse_and_install_index_run_against_a_real_space() {
         &["plugin", "install-index", "builtin://official", "context7"],
     );
     assert!(installed.starts_with("Will install:\n"), "{installed}");
-    assert!(installed.contains("Package context7 1.0.0"), "{installed}");
+    assert!(
+        installed.contains(&format!(
+            "Package context7 {}",
+            neha_space::builtin_plugins::VERSION
+        )),
+        "{installed}"
+    );
     assert!(
         installed.contains("  server: context7-mcp (https://mcp.context7.com/mcp)"),
         "{installed}"
@@ -118,7 +127,13 @@ async fn browse_and_install_index_run_against_a_real_space() {
     assert!(installed.contains("Installed package "), "{installed}");
 
     let listed = run(&home, &credential, &["plugin", "list"]);
-    assert!(listed.contains("  context7  1.0.0  "), "{listed}");
+    assert!(
+        listed.contains(&format!(
+            "  context7  {}  ",
+            neha_space::builtin_plugins::VERSION
+        )),
+        "{listed}"
+    );
 
     // A same-version install-index is a reinstall, not an update: it keeps the
     // package id and records the same version again.

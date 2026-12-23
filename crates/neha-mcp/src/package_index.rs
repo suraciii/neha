@@ -20,7 +20,7 @@
 //! reported per index, and the other indexes still answer.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -35,7 +35,7 @@ use sha2::{Digest, Sha256};
 use crate::net::{apply_outbound_policy, endpoint_is_allowed, find_policy_error};
 use crate::plugins::{
     AssetMediaType, MAX_HOMEPAGE_BYTES, MAX_PACKAGE_ASSET_BYTES, asset_media_type_of,
-    check_http_server, normalize_plugin_name, safe_homepage, safe_icon,
+    check_http_server, digest, normalize_plugin_name, safe_homepage, safe_icon,
 };
 
 pub use neha::config::{MAX_INDEXES, base_key, parse_base};
@@ -1207,7 +1207,10 @@ pub struct InstalledPackage {
 /// name. An entry has an update only when the installed source identity is
 /// exactly this directory's identity and both versions parse as SemVer with the
 /// offered version newer. Old records without an identity never claim an
-/// update, and a same-version content change is not an update.
+/// update, and a same-version external content change is not an update. A
+/// built-in official entry instead reports the current Neha release version
+/// and claims an update when its embedded content digest changed and the
+/// installed version is not newer than this release.
 ///
 /// The built-in directory is identified by its own URI and reports
 /// `trusted: false`; a configured index reports `trusted: true` when its
@@ -1258,12 +1261,19 @@ pub async fn browse(
             let held = installed.iter().find(|held| held.name == package.name);
             let update_available = held.is_some_and(|held| {
                 held.source_identity.as_deref() == Some(crate::builtin_plugins::OFFICIAL)
-                    && newer_version(Some(package.version), held.version.as_deref())
+                    && builtin_digest(package.name).is_some_and(|digest| {
+                        builtin_update_needed(
+                            digest,
+                            Some(crate::builtin_plugins::VERSION),
+                            &held.digest,
+                            held.version.as_deref(),
+                        )
+                    })
             });
             packages.push(IndexEntryView {
                 index: position,
                 name: package.name.to_owned(),
-                version: Some(package.version.to_owned()),
+                version: Some(crate::builtin_plugins::VERSION.to_owned()),
                 description: Some(package.description.to_owned()),
                 category: Some(package.category.to_owned()),
                 keywords: package
@@ -1361,6 +1371,45 @@ pub fn newer_version(offered: Option<&str>, current: Option<&str>) -> bool {
         (Some(offered), Some(current)) => offered.cmp_precedence(&current).is_gt(),
         _ => false,
     }
+}
+
+/// Returns whether one built-in official package update should apply.
+///
+/// A built-in package ships inside the Neha binary and carries no version of
+/// its own: its content digest decides whether an installed copy is stale.
+/// The Neha release version stamps the record and is monotonic, so an older
+/// binary refuses to move a Space back to an older built-in package while a
+/// cluster rolls between releases; an equal version (a development build)
+/// still syncs on a changed digest.
+#[must_use]
+pub fn builtin_update_needed(
+    offered_digest: &str,
+    offered_version: Option<&str>,
+    installed_digest: &str,
+    installed_version: Option<&str>,
+) -> bool {
+    offered_digest != installed_digest && !newer_version(installed_version, offered_version)
+}
+
+/// Returns the content digest of one built-in official package.
+///
+/// The embedded bytes never change while this binary runs, so each digest is
+/// computed once across every browse and startup synchronization.
+#[must_use]
+pub fn builtin_digest(name: &str) -> Option<&'static str> {
+    static DIGESTS: LazyLock<BTreeMap<&'static str, String>> = LazyLock::new(|| {
+        crate::builtin_plugins::entries()
+            .iter()
+            .map(|package| {
+                (
+                    package.name,
+                    digest(&crate::builtin_plugins::files(package)),
+                )
+            })
+            .collect()
+    });
+
+    DIGESTS.get(name).map(String::as_str)
 }
 
 /// Returns at most `max_chars` characters of the text, cut at a character.

@@ -1,7 +1,6 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "linear",
-  "version": "1.0.1",
   "description": "Plan and track Linear issues and projects from Neha.",
   "author": { "name": "Neha" },
   "homepage": "https://linear.app/docs/mcp",

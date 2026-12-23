@@ -924,7 +924,15 @@ export function createLibrary(deps: LibraryDeps) {
         { index: base, name: entry.name },
         INDEX_PACKAGE_TIMEOUT_MS,
       );
-      if (!isNewerVersion(preview.version, installed.version)) {
+      // A built-in package ships in the binary and stamps the Neha release
+      // version, so changed content updates it unless the installed copy is
+      // from a newer release. An external index updates on a newer version.
+      const allowed =
+        base === "builtin://official"
+          ? preview.digest !== installed.digest &&
+            !isNewerVersion(installed.version, preview.version)
+          : isNewerVersion(preview.version, installed.version);
+      if (!allowed) {
         showError(t("plugins.update.notNewer"));
         return null;
       }

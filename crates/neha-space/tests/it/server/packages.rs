@@ -795,7 +795,10 @@ async fn the_builtin_github_package_records_its_lazy_auth_and_skill() {
     )
     .await;
     assert_eq!(preview["name"], json!("github"));
-    assert_eq!(preview["version"], json!("1.0.1"));
+    assert_eq!(
+        preview["version"],
+        json!(neha_space::builtin_plugins::VERSION)
+    );
     assert_eq!(preview["source"], json!(official));
     assert_eq!(preview["compatible"], json!(true));
     assert_eq!(preview["skipped"], json!([]));
@@ -2235,15 +2238,16 @@ async fn the_builtin_gmail_package_records_its_lazy_auth_declaration() {
         "the install records the lazy-auth declaration"
     );
 
-    // An installation from before this declaration has version 1.0.0 and no
-    // auth_required flag. The corrected 1.0.1 must update it in place, keeping
-    // the server id and Vault credential.
+    // An installation from an older release carries an older version, an
+    // older content digest, and no auth_required flag. This release's package
+    // must update it in place, keeping the server id and Vault credential.
     running
         .test_fields()
         .secrets
         .store_mcp_credential(server.server, None, "kept-token")
         .await
         .unwrap();
+    let old_digest = "a".repeat(64);
     {
         let mut state = running.test_fields().state.write().unwrap();
         let old = state
@@ -2252,6 +2256,7 @@ async fn the_builtin_gmail_package_records_its_lazy_auth_declaration() {
             .find(|view| view.plugin == plugin)
             .expect("the package is installed");
         old.version = Some("1.0.0".to_owned());
+        old.digest = old_digest.clone();
         let old_server = state
             .mcps
             .iter_mut()
@@ -2267,7 +2272,7 @@ async fn the_builtin_gmail_package_records_its_lazy_auth_declaration() {
             name: "gmail".to_owned(),
             expected_digest: preview["digest"].as_str().unwrap().to_owned(),
             expected_source: preview["source"].as_str().unwrap().to_owned(),
-            expected_installed_digest: Some(preview["digest"].as_str().unwrap().to_owned()),
+            expected_installed_digest: Some(old_digest),
         },
     )
     .await;
@@ -2283,7 +2288,10 @@ async fn the_builtin_gmail_package_records_its_lazy_auth_declaration() {
             .iter()
             .find(|view| view.plugin == plugin)
             .expect("the package is still installed");
-        assert_eq!(plugin.version.as_deref(), Some("1.0.1"));
+        assert_eq!(
+            plugin.version.as_deref(),
+            Some(neha_space::builtin_plugins::VERSION)
+        );
         assert_eq!(plugin.servers, vec![server.server]);
         let updated_server = state.mcp(server.server).unwrap();
         assert!(

@@ -126,6 +126,7 @@ pub use neha_record::locks::command_root;
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub(crate) use neha_record::locks::in_lock_order_root;
 pub use plane::CommandPlane;
+pub(crate) use plugins::sync_builtin_plugins;
 // The Bot command handlers use these Group and Computer helpers too; each
 // name stays owned by its private module.
 pub(crate) use chats::{

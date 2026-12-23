@@ -4,7 +4,14 @@ import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { indexEntry, indexPreview, oauthRedirectUri, space } from "@/test/fakeSpace";
+import {
+  browseView,
+  indexEntry,
+  indexPreview,
+  indexState,
+  oauthRedirectUri,
+  space,
+} from "@/test/fakeSpace";
 import {
   button,
   element,
@@ -31,11 +38,11 @@ function type(input: HTMLInputElement, value: string) {
   flush(() => fireEvent.input(input, { target: { value } }));
 }
 
-async function openDetails(view: View) {
+async function openDetails(view: View, name = "g1") {
   await openPlugins(view);
   click(element(view, '[data-plugins-tab-button="added"]'));
-  await waitFor(() => expect(element(view, '[data-package="g1"]')).toBeTruthy());
-  const manage = element<HTMLButtonElement>(view, '[data-package="g1"] .plugin-row__action');
+  await waitFor(() => expect(element(view, `[data-package="${name}"]`)).toBeTruthy());
+  const manage = element<HTMLButtonElement>(view, `[data-package="${name}"] .plugin-row__action`);
   await waitFor(() => expect(manage.disabled).toBe(false));
   click(manage);
   await waitFor(() => expect(view.baseElement.querySelector("[data-package-detail]")).toBeTruthy());
@@ -600,6 +607,95 @@ describe("installed package details", () => {
     );
     expect(space.asked).not.toContain("plugin_install_index");
     expect(view.baseElement.querySelector("[data-package-detail]")?.textContent).toContain("1.2.0");
+  });
+
+  it("updates an installed built-in package when only its content digest changed", async () => {
+    const oldDigest = `sha256:${"1".repeat(64)}`;
+    const preview = indexPreview(indexEntry({ index: 0, name: "coding", version: "1.0.0" }), {
+      source: "builtin://official",
+      version: "1.0.0",
+      author: "Neha",
+      servers: [],
+      skills: [{ skill: null, name: "coding", description: "Coding skill." }],
+      skipped: [],
+    });
+    space.browse = browseView(
+      [indexState({ url: "builtin://official" })],
+      [
+        indexEntry({
+          index: 0,
+          name: "coding",
+          version: "1.0.0",
+          installed: true,
+          installed_version: "1.0.0",
+          update_available: true,
+        }),
+      ],
+    );
+    space.indexPreviews["builtin://official coding"] = preview;
+    space.packages = [
+      ...space.packages,
+      {
+        plugin: "g2",
+        name: "coding",
+        version: "1.0.0",
+        commit: null,
+        digest: oldDigest,
+        source: "builtin://official",
+        enabled: true,
+        servers: [],
+        skills: [{ skill: "k2", name: "coding" }],
+      },
+    ];
+    space.skills = [
+      ...space.skills,
+      {
+        id: "k2",
+        name: "coding",
+        description: "Coding skill.",
+        body: "",
+        scripts: [],
+        references: [],
+        assets: [],
+        library: "space",
+        bot: null,
+        plugin: "g2",
+      },
+    ];
+    space.packageOrigins.g2 = "builtin://official";
+    const view = renderApp();
+    await openDetails(view, "g2");
+
+    click(button(view, "Update"));
+    await waitFor(() =>
+      expect(space.packages.find((pkg) => pkg.plugin === "g2")?.digest).toBe(preview.digest),
+    );
+    expect(space.frames.find((frame) => frame.name === "plugin_install_index")?.args).toEqual({
+      index: "builtin://official",
+      name: "coding",
+      expected_digest: preview.digest,
+      expected_source: "builtin://official",
+      expected_installed_digest: oldDigest,
+    });
+    await waitFor(() => expect(maybeButton(view, "Update")).toBeNull());
+    expect(view.baseElement.querySelector("[data-package-installed]")).toBeTruthy();
+  });
+
+  it("still rejects an external index update that offers the installed version", async () => {
+    space.indexPreviews["https://index.example.com reports"] = indexPreview(
+      indexEntry({ name: "reports", version: "1.3.0" }),
+      { version: "1.2.0" },
+    );
+    const view = renderApp();
+    await openDetails(view);
+
+    click(button(view, "Update"));
+    await waitFor(() =>
+      expect(view.baseElement.textContent).toContain(
+        "The index does not declare a newer plugin version.",
+      ),
+    );
+    expect(space.asked).not.toContain("plugin_install_index");
   });
 
   it("gives a changed server URL a new id and clears its credential and Bot binding", async () => {

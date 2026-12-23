@@ -1,7 +1,6 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "drawio",
-  "version": "1.0.0",
   "description": "Create and edit diagrams and whiteboards from Neha.",
   "author": { "name": "Neha" },
   "homepage": "https://www.drawio.com/",

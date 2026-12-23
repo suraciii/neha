@@ -1,7 +1,6 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "notion",
-  "version": "1.0.1",
   "description": "Search and work with Notion pages and databases from Neha.",
   "author": { "name": "Neha" },
   "homepage": "https://developers.notion.com/docs/mcp",

@@ -1846,6 +1846,7 @@ const app: Record<AppKey, string> = {
   "package.skills": "技能",
   "package.skipped": "已跳过",
   "package.source": "来源",
+  "package.version": "版本",
   "page.access.board": "已与看板共享",
   "page.access.boardNamed": "已与 {name} 共享",
   "page.access.group": "已与群组共享",

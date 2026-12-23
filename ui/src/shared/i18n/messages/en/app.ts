@@ -1938,6 +1938,7 @@ const app = {
   "package.skills": "Skills",
   "package.skipped": "Skipped",
   "package.source": "Source",
+  "package.version": "Version",
   "page.access.board": "Shared with a Board",
   "page.access.boardNamed": "Shared with {name}",
   "page.access.group": "Shared with a Group",
