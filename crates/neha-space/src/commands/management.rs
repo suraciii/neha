@@ -3591,7 +3591,10 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0]["name"], json!("Listed"));
         assert_eq!(listed[0]["update_status"], json!("update_available"));
-        assert_eq!(listed[0]["missing_capabilities"], json!(["remote_update"]));
+        assert_eq!(
+            listed[0]["missing_capabilities"],
+            json!(["remote_update", "document_engine"])
+        );
         assert_eq!(
             listed[0]["update_target_version"],
             json!(neha::build_info::APP_VERSION)

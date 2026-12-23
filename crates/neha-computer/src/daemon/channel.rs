@@ -3480,19 +3480,26 @@ async fn queue_answer(
         Ok(()) => true,
         Err(QueueError::Broken) => false,
         Err(QueueError::TooLarge) => {
-            let DeviceFrame::Result {
-                id,
-                picture: Some(_),
-                ..
-            } = answer
-            else {
-                return false;
-            };
-            let failed = DeviceFrame::Result {
-                id,
-                status: ActionStatus::Failed,
-                output: ToolOutput::full(PICTURE_NOT_SENT),
-                picture: None,
+            let failed = match answer {
+                DeviceFrame::Result {
+                    id,
+                    picture: Some(_),
+                    ..
+                } => DeviceFrame::Result {
+                    id,
+                    status: ActionStatus::Failed,
+                    output: ToolOutput::full(PICTURE_NOT_SENT),
+                    picture: None,
+                },
+                DeviceFrame::DocumentResult { id, pictures, .. } if !pictures.is_empty() => {
+                    DeviceFrame::DocumentResult {
+                        id,
+                        status: ActionStatus::Failed,
+                        output: ToolOutput::full(PICTURE_NOT_SENT),
+                        pictures: Vec::new(),
+                    }
+                }
+                _ => return false,
             };
             queue_frame(answers, outbound, &failed).await.is_ok()
         }
@@ -3854,6 +3861,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
             // away, so it can stop the child it owns.
             *current.lock().expect("current action lock") = Some(Arc::clone(&runtime));
             let span = action_span(traceparent.as_deref(), &bot);
+            let document_result = matches!(action, crate::WireAction::Document { .. });
             let result = {
                 use tracing::Instrument as _;
                 runtime
@@ -3861,7 +3869,14 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                     .instrument(span.clone())
                     .await
             };
-            let picture = runtime.take_picture().map(|picture| wire_picture(&picture));
+            let pictures = if document_result {
+                runtime.take_pictures().iter().map(wire_picture).collect()
+            } else {
+                Vec::new()
+            };
+            let picture = (!document_result)
+                .then(|| runtime.take_picture().map(|picture| wire_picture(&picture)))
+                .flatten();
             span.in_scope(|| activity.finish(Some(format!("{:?}", result.status))));
             *current.lock().expect("current action lock") = None;
             let status = result.status;
@@ -3869,11 +3884,20 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
             if let Some(note) = &fallback_note {
                 output.text = format!("{note}\n{}", output.text);
             }
-            DeviceFrame::Result {
-                id,
-                status,
-                output,
-                picture,
+            if document_result {
+                DeviceFrame::DocumentResult {
+                    id,
+                    status,
+                    output,
+                    pictures,
+                }
+            } else {
+                DeviceFrame::Result {
+                    id,
+                    status,
+                    output,
+                    picture,
+                }
             }
         }
         HostFrame::Read {
@@ -4418,6 +4442,46 @@ mod tests {
             answer,
             picture_not_sent(),
             "a picture the queue cannot hold must not look like a success"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_document_result_with_pictures_that_cannot_fit_the_answer_budget_is_reported_not_claimed()
+     {
+        let picture = WirePicture {
+            media_type: "image/jpeg".to_owned(),
+            bytes: "AAEC/w".to_owned(),
+            width: 1,
+            height: 1,
+            display_width: 1,
+            display_height: 1,
+        };
+        let with_pictures = DeviceFrame::DocumentResult {
+            id: 4,
+            status: ActionStatus::Succeeded,
+            output: ToolOutput::full(
+                "Rendered 2 image(s) of report.docx (2 total) at 144 DPI using libreoffice.",
+            ),
+            pictures: vec![picture.clone(), picture],
+        };
+        let failed = DeviceFrame::DocumentResult {
+            id: 4,
+            status: ActionStatus::Failed,
+            output: ToolOutput::full(PICTURE_NOT_SENT),
+            pictures: Vec::new(),
+        };
+        let with_pictures_size = serde_json::to_string(&with_pictures).unwrap().len();
+        let failed_size = serde_json::to_string(&failed).unwrap().len();
+        assert!(with_pictures_size > failed_size + 10);
+        let outbound = AtomicUsize::new(OUTBOUND_QUEUE_BYTES - failed_size - 10);
+        let (answers, mut queued) = mpsc::channel(4);
+
+        assert!(queue_answer(&answers, &outbound, with_pictures).await);
+        let (text, _) = queued.recv().await.expect("the fallback answer is queued");
+        let answer: DeviceFrame = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            answer, failed,
+            "rendered pages the queue cannot hold must not look like a success"
         );
     }
 

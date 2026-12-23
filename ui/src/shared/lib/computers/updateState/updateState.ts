@@ -70,6 +70,7 @@ export function computerFeatureLabel(feature: ComputerFeature): string {
     return t("computer.update.feature.workspaceManagement");
   }
   if (feature === "append_file") return t("computer.update.feature.appendFile");
+  if (feature === "document_engine") return t("computer.update.feature.documentEngine");
   return t("computer.update.feature.remoteUpdate");
 }
 
@@ -91,6 +92,7 @@ export function missingCapabilityExplanation(feature: ComputerFeature): string {
     return t("computer.update.missing.workspaceManagement");
   }
   if (feature === "append_file") return t("computer.update.missing.appendFile");
+  if (feature === "document_engine") return t("computer.update.missing.documentEngine");
   return t("computer.update.missing.remoteUpdate");
 }
 

@@ -961,7 +961,7 @@ describe("ComputerPanel one-click update", () => {
 
   it("names why a machine can only be updated by hand and copies only a command that works there", () => {
     const cases = [
-      ["package_manager", "installed by a package manager", false],
+      ["package_manager", "installed by the operating system's software manager", false],
       ["read_only_binary", "a folder its process cannot write", true],
       ["dev_build", "a development build", false],
       ["unsupported_platform", "has no self-update path", false],

@@ -1447,6 +1447,7 @@ const app: Record<AppKey, string> = {
   "computer.state.starting": "启动中",
   "computer.update.feature.appendFile": "追加文件",
   "computer.update.feature.computerMcp": "电脑 MCP",
+  "computer.update.feature.documentEngine": "文档工具",
   "computer.update.feature.remoteUpdate": "远程更新",
   "computer.update.feature.workspaceManagement": "修改工作目录",
   "computer.update.missing.factLabel": "更新前暂不可用",
@@ -1456,6 +1457,8 @@ const app: Record<AppKey, string> = {
     "这台电脑上的 Neha 暂不支持追加文件。更新这台电脑上的 Neha 后即可使用。",
   "computer.update.missing.computerMcp":
     "这台电脑上的 Neha 暂不支持电脑 MCP。更新这台电脑上的 Neha 后即可使用。",
+  "computer.update.missing.documentEngine":
+    "这台电脑上的 Neha 暂不支持文档工具。更新这台电脑上的 Neha 后即可使用。",
   "computer.update.missing.remoteUpdate":
     "这台电脑上的 Neha 暂不支持远程更新。更新这台电脑上的 Neha 后即可使用。",
   "computer.update.missing.workspaceManagement":
@@ -1498,7 +1501,7 @@ const app: Record<AppKey, string> = {
   "computer.update.outcome.timeout":
     "更新已开始。本页已在一分钟后停止跟随，请稍后查看这台电脑的状态。",
   "computer.update.manual.packageManager":
-    "这台电脑上的 Neha 由包管理器安装，需要通过该包管理器更新。",
+    "这台电脑上的 Neha 由操作系统的软件管理器安装，需要通过该软件管理器更新。",
   "computer.update.manual.readOnlyBinary":
     "这台电脑上的 Neha 位于其进程无法写入的目录，无法自行替换。",
   "computer.update.manual.devBuild": "这台电脑运行的是开发构建，需要由机主手动替换。",

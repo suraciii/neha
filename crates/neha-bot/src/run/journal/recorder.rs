@@ -58,6 +58,43 @@ fn retired_vault_refusal(tool: &str) -> Option<&'static str> {
     (tool == neha_loop::tools::DELETE_CREDENTIAL).then_some(DELETE_CREDENTIAL_REFUSAL)
 }
 
+/// Returns the refusal a document tool call records, when it cannot run.
+///
+/// Rendering needs a Model that reads images; every document tool needs a
+/// Local or Hosted engine. Both are decided before approval or dispatch.
+fn document_refusal(
+    tool: &str,
+    arguments: &Value,
+    reads_images: bool,
+    ssh: bool,
+) -> Option<String> {
+    if !neha::tool::is_document(tool) {
+        return None;
+    }
+    let input = arguments
+        .get("input")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if neha::tool::is_document_render(tool) && !reads_images {
+        return Some(format!(
+            "cannot render \"{input}\": the current Model does not accept images; skip visual rendering and verify structure with Python instead."
+        ));
+    }
+    if ssh {
+        let verb = if neha::tool::is_document_render(tool) {
+            "render"
+        } else if neha::tool::is_document_convert(tool) {
+            "convert"
+        } else {
+            "recalculate"
+        };
+        return Some(format!(
+            "cannot {verb} \"{input}\": the document engine is unavailable on an SSH Computer; use a Local or Hosted Computer, or verify structure with Python on that host instead."
+        ));
+    }
+    None
+}
+
 /// Records the steps and actions of one run.
 pub struct RunRecorder<'a> {
     pub log: RunLog<'a>,
@@ -1002,6 +1039,40 @@ impl Recorder for RunRecorder<'_> {
             return Ok(neha_loop::Authorization::Allow(
                 neha_loop::Dispatched::default(),
             ));
+        }
+        // Document tools need a vision Model for rendering and a Local or
+        // Hosted engine. Both refusals land before approval or a Computer is
+        // touched, so no engine work is spent on a render that cannot succeed.
+        if call.server.is_none() && neha::tool::is_document(&call.tool) {
+            let state = self
+                .log
+                .state()
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let ssh = state
+                .runs
+                .get(&self.log.run)
+                .and_then(|run| {
+                    let bot = state.bots.get(&run.bot)?;
+                    let computer = crate::computer_access::resolve_tool_target(
+                        &state,
+                        run,
+                        bot,
+                        &call.arguments,
+                    )
+                    .ok()?;
+                    let view = state.computers.get(&computer)?;
+                    Some(view.kind == "ssh")
+                })
+                .unwrap_or(false);
+            if let Some(refusal) = document_refusal(
+                &call.tool,
+                &call.arguments,
+                self.log.parts.capabilities.reads_images,
+                ssh,
+            ) {
+                return Ok(neha_loop::Authorization::Refuse(refusal));
+            }
         }
         if neha_loop::tools::is_space_management(&call.tool) {
             return self
@@ -2621,8 +2692,8 @@ mod tests {
 
     use super::{
         DELETE_CREDENTIAL_REFUSAL, ReasoningRedactor, WebFetchGate, WebUrlSecret,
-        apply_web_activity_taint, percent_decode_url, retired_vault_refusal, web_fetch_card_draft,
-        web_fetch_gate, web_fetch_url_secret, with_web_activities,
+        apply_web_activity_taint, document_refusal, percent_decode_url, retired_vault_refusal,
+        web_fetch_card_draft, web_fetch_gate, web_fetch_url_secret, with_web_activities,
     };
 
     #[test]
@@ -2640,6 +2711,33 @@ mod tests {
             None
         );
         assert_eq!(retired_vault_refusal("shell"), None);
+    }
+
+    #[test]
+    fn document_tools_refuse_a_non_vision_model_and_an_ssh_computer() {
+        let arguments = json!({"input": "报告.docx"});
+        assert_eq!(
+            document_refusal(neha::tool::DOCUMENT_RENDER, &arguments, false, false).as_deref(),
+            Some(
+                "cannot render \"报告.docx\": the current Model does not accept images; skip visual rendering and verify structure with Python instead."
+            )
+        );
+        assert_eq!(
+            document_refusal(neha::tool::DOCUMENT_RENDER, &arguments, true, false),
+            None
+        );
+        assert_eq!(
+            document_refusal(neha::tool::DOCUMENT_CONVERT, &arguments, false, false),
+            None
+        );
+        assert!(
+            document_refusal(neha::tool::DOCUMENT_CONVERT, &arguments, true, true)
+                .is_some_and(|refusal| refusal.contains("unavailable on an SSH Computer"))
+        );
+        assert_eq!(
+            document_refusal(neha_loop::tools::SHELL, &arguments, false, true),
+            None
+        );
     }
 
     #[test]

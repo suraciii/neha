@@ -1595,9 +1595,10 @@ where
                     ),
                     (false, false) => false,
                 };
-                // A picture the action made reaches the record beside its
-                // result and the next request beside the same result.
-                let mut picture = None;
+                // Pictures the action made reach the record beside its result
+                // and the next request beside the same result. A screen read
+                // makes one; a document render may make several.
+                let mut pictures: Vec<Picture> = Vec::new();
                 // A call the Space served may ask the run to wait: its result
                 // is recorded like any action's, and the run ends after it.
                 let mut aside = None;
@@ -1614,7 +1615,7 @@ where
                         let result = runtime
                             .execute_on(dispatched.computer, computer_action)
                             .await;
-                        picture = runtime.take_picture();
+                        pictures = runtime.take_pictures();
                         result
                     }
                     (None, false, Ok(tools::Call::Process(process_call))) => {
@@ -1636,7 +1637,7 @@ where
                             .await?;
                         aside = runtime.standing_aside();
                         if takes_picture {
-                            picture = runtime.take_picture();
+                            pictures = runtime.take_pictures();
                         }
                         result
                     }
@@ -1675,7 +1676,7 @@ where
                 let observation = tools::observes_screen_result(
                     &call.recorded.tool,
                     &effective_arguments,
-                    picture.is_some(),
+                    !pictures.is_empty(),
                 );
                 let clears_observation = tools::clears_observation(&call.recorded.tool);
                 let result = result.sanitize_nul();
@@ -1687,7 +1688,7 @@ where
                         result.status,
                         result.output.clone(),
                         result.error.clone(),
-                        picture.clone(),
+                        pictures.first().cloned(),
                         &skipped,
                     )
                     .await?;
@@ -1695,10 +1696,10 @@ where
                 // picture the record keeps, is the observation the handoff
                 // resume asked for. It clears the guard for the next Model
                 // decision, not for this reply's remaining calls.
-                messages.push(Message::tool_result_with_picture(
+                messages.push(Message::tool_result_with_pictures(
                     call.recorded.call,
                     tool_result_text(&result),
-                    picture,
+                    pictures,
                 ));
                 if observation
                     && call.recorded.server.is_none()

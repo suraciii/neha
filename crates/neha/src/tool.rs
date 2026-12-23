@@ -130,6 +130,14 @@ pub const ASK_USER: &str = "ask_user";
 pub const BOT_TEMPLATE_INSPECT: &str = "bot_template_inspect";
 /// The Record tool that validates, scans, and stages a Bot template draft Card.
 pub const BOT_TEMPLATE_STAGE: &str = "bot_template_stage";
+/// The on-demand tool that renders document pages as images.
+pub const DOCUMENT_RENDER: &str = "document_render";
+/// The on-demand tool that converts a document to another format.
+pub const DOCUMENT_CONVERT: &str = "document_convert";
+/// The on-demand tool that recalculates a workbook's formulas.
+pub const DOCUMENT_RECALCULATE: &str = "document_recalculate";
+/// The document tools, in the order they are offered.
+pub const DOCUMENT_NAMES: [&str; 3] = [DOCUMENT_RENDER, DOCUMENT_CONVERT, DOCUMENT_RECALCULATE];
 
 /// The MCP arguments a summary reads first, in priority order.
 pub const MCP_ARGUMENT_KEYS: &[&str] = &[
@@ -337,6 +345,33 @@ pub fn is_browser(name: &str) -> bool {
 #[must_use]
 pub fn is_web_tool(name: &str) -> bool {
     WEB_NAMES.contains(&name)
+}
+
+/// Returns whether a tool is one of the on-demand document tools.
+///
+/// All three run on a Computer, so each is a Computer tool: a lasting rule
+/// may name it, it enters the visible process view, and a handoff keeps it.
+#[must_use]
+pub fn is_document(name: &str) -> bool {
+    DOCUMENT_NAMES.contains(&name)
+}
+
+/// Returns whether a tool renders document pages as images.
+#[must_use]
+pub fn is_document_render(name: &str) -> bool {
+    name == DOCUMENT_RENDER
+}
+
+/// Returns whether a tool converts a document to another format.
+#[must_use]
+pub fn is_document_convert(name: &str) -> bool {
+    name == DOCUMENT_CONVERT
+}
+
+/// Returns whether a tool recalculates a workbook's formulas.
+#[must_use]
+pub fn is_document_recalculate(name: &str) -> bool {
+    name == DOCUMENT_RECALCULATE
 }
 
 /// Parses the arguments of a `plan` call into the whole list it writes.

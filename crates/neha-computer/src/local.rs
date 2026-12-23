@@ -27,6 +27,7 @@ use crate::picture::Picture;
 
 #[cfg(any(windows, test))]
 mod clixml;
+mod document_engine;
 mod fs;
 #[cfg(feature = "daemon")]
 pub(crate) use fs::normalize_dos_path;
@@ -147,8 +148,8 @@ pub struct LocalRuntime {
     /// the CLI by name, so the skill's commands run where a `neha` install
     /// is not on the fixed system PATH.
     cli_dir: Option<PathBuf>,
-    /// The picture the last action returned, until the loop takes it.
-    picture: std::sync::Mutex<Option<Picture>>,
+    /// The pictures the last action returned, until the loop takes them.
+    picture: std::sync::Mutex<Vec<Picture>>,
     /// The sessions this runtime serves, when the Space runs a Computer inside
     /// its own process. A daemon over a channel keeps its sessions in the
     /// channel's own manager instead.
@@ -280,7 +281,7 @@ impl LocalRuntime {
             env: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             secret_files: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
-            picture: std::sync::Mutex::new(None),
+            picture: std::sync::Mutex::new(Vec::new()),
             process_manager: None,
         })
     }
@@ -376,7 +377,7 @@ impl LocalRuntime {
             env: Arc::new(std::sync::Mutex::new(Vec::new())),
             secret_files: Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
-            picture: std::sync::Mutex::new(None),
+            picture: std::sync::Mutex::new(Vec::new()),
             process_manager: None,
         }
     }
@@ -702,7 +703,7 @@ impl LocalRuntime {
             env: Arc::new(std::sync::Mutex::new(env)),
             secret_files: Arc::new(std::sync::Mutex::new(secret_files)),
             cli_dir: self.cli_dir.clone(),
-            picture: std::sync::Mutex::new(None),
+            picture: std::sync::Mutex::new(Vec::new()),
             process_manager: None,
         })
     }
@@ -1239,6 +1240,7 @@ impl ComputerRuntime for LocalRuntime {
                     content,
                     arguments,
                 } => self.run_script(&name, &content, &arguments).await,
+                Action::Document { operation } => self.document(&operation).await,
             }
         }
     }
@@ -1247,7 +1249,14 @@ impl ComputerRuntime for LocalRuntime {
         self.picture
             .lock()
             .ok()
-            .and_then(|mut picture| picture.take())
+            .and_then(|mut pictures| (!pictures.is_empty()).then(|| pictures.remove(0)))
+    }
+
+    fn take_pictures(&self) -> Vec<Picture> {
+        self.picture
+            .lock()
+            .map(|mut pictures| std::mem::take(&mut *pictures))
+            .unwrap_or_default()
     }
 
     fn put_picture(&self, picture: Picture) {
@@ -1282,14 +1291,21 @@ impl LocalRuntime {
     /// Clears the one-action picture slot before another action starts.
     fn clear_picture(&self) {
         if let Ok(mut slot) = self.picture.lock() {
-            *slot = None;
+            slot.clear();
         }
     }
 
     /// Keeps the picture a successful image read produced for the loop.
     fn keep_picture(&self, picture: Picture) {
         if let Ok(mut slot) = self.picture.lock() {
-            *slot = Some(picture);
+            slot.push(picture);
+        }
+    }
+
+    /// Keeps every picture a document render produced for the loop.
+    fn keep_pictures(&self, pictures: Vec<Picture>) {
+        if let Ok(mut slot) = self.picture.lock() {
+            slot.extend(pictures);
         }
     }
 }

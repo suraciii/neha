@@ -805,7 +805,10 @@ mod tests {
 
     use neha_bot::run::journal::McpCatalog;
 
-    use super::{append_recorded_automation, mcp_not_connected_message, run_may_use_automation};
+    use super::{
+        append_recorded_automation, mcp_not_connected_message, run_may_use_automation,
+        run_may_use_document,
+    };
 
     #[test]
     fn a_401_names_the_sign_in_and_a_403_keeps_the_plain_refusal() {
@@ -985,6 +988,89 @@ mod tests {
         assert!(
             !run_may_use_automation(&subagent, Some(run)),
             "a Subagent never loads the Automation group"
+        );
+    }
+
+    #[test]
+    fn only_a_bot_that_sees_the_office_skill_may_load_document_tools() {
+        use neha::record::SkillLibrary;
+        use neha::seq::Seq;
+        use neha_record::state::{PluginView, SkillView};
+
+        let a_bot = |state: &mut State| {
+            let bot = crate::commands::fixtures::bot_view();
+            let id = bot.id;
+            state.bots.insert(id, bot);
+            id
+        };
+        // A Bot in a Space without the package sees the built-in office
+        // Skill, so it may load the document tools.
+        let mut plain = State::default();
+        let bot = a_bot(&mut plain);
+        let shared = SharedState::from_state(plain);
+        assert!(
+            shared.read().unwrap().offers_implicit_office_skill(bot),
+            "the built-in fallback is what this Bot sees"
+        );
+        assert!(
+            run_may_use_document(&shared, bot),
+            "the implicit office Skill grants the group"
+        );
+
+        // A disabled `office` package hides the fallback, so the group goes.
+        let mut state = State::default();
+        let bot = a_bot(&mut state);
+        state.plugins.push(PluginView {
+            plugin: Id::new(),
+            name: "office".to_owned(),
+            version: None,
+            digest: "a".repeat(64),
+            commit: None,
+            source: "builtin://official".to_owned(),
+            source_identity: None,
+            enabled: false,
+            servers: Vec::new(),
+            skills: Vec::new(),
+            mcp_outgoing_drafts: Default::default(),
+            mcp_outgoing_drafts_forced: false,
+            skipped: Vec::new(),
+            seq: Seq::from_i64(1).unwrap(),
+        });
+        let hidden = SharedState::from_state(state);
+        assert!(
+            !run_may_use_document(&hidden, bot),
+            "a disabled office package hides the fallback and the group"
+        );
+
+        // An enabled Skill named `office` shadows the fallback but still
+        // describes the same work, so the group stays with it.
+        let mut state = State::default();
+        let bot = a_bot(&mut state);
+        let skill = Id::new();
+        state.bots.get_mut(&bot).unwrap().skills.push(skill);
+        state.skills.push(SkillView {
+            id: skill,
+            library: SkillLibrary::Space,
+            bot: None,
+            name: "office".to_owned(),
+            description: "Custom office workflow.".to_owned(),
+            body: "Body.".to_owned(),
+            scripts: Vec::new(),
+            script_safety_history: Default::default(),
+            references: Vec::new(),
+            assets: Vec::new(),
+            by: Id::new(),
+            plugin: None,
+            seq: Seq::from_i64(1).unwrap(),
+        });
+        let enabled = SharedState::from_state(state);
+        assert!(
+            !enabled.read().unwrap().offers_implicit_office_skill(bot),
+            "the enabled Skill shadows the fallback"
+        );
+        assert!(
+            run_may_use_document(&enabled, bot),
+            "the enabled office Skill keeps the group"
         );
     }
 }
@@ -1368,6 +1454,13 @@ pub(crate) async fn discover_tools(
     if may_use_automation {
         catalog = catalog.with_automation_group();
     }
+    // The document tools serve the `office` Skill, so only a Bot that sees
+    // that Skill gets the group; every other Bot's catalog stays free of it,
+    // so a conversation that never touches Office pays no loader or schema
+    // token for it. A Subagent keeps the group (see `offer_subagent_tools`).
+    if run_may_use_document(state, bot) {
+        catalog = catalog.with_document_group();
+    }
     // A large MCP catalog is loaded on demand: the Run gets the loader and a
     // compact prompt catalog instead of every schema up front. A direct MCP
     // catalog stays in the offer; a built-in group always loads on demand, so
@@ -1617,6 +1710,28 @@ pub(crate) fn run_may_use_automation(
             .get(&run)
             .is_none_or(|view| view.subagent.is_none())
     })
+}
+
+/// Whether one Run's Bot may load the built-in `document` group.
+///
+/// The group serves the `office` Skill, so it follows exactly the Bots that
+/// see an `office` Skill in their prompt: one the Bot enabled (a package
+/// Skill named `office`), or the built-in read-only fallback, which a
+/// disabled `office` package hides. Every other Bot never learns the group
+/// exists: its catalog adds no group line, and `load_tools` stays absent
+/// unless something else needs it. The Run's lane plays no part, because a
+/// Subagent may deliver Office work under the same Skill.
+pub(crate) fn run_may_use_document(state: neha_record::state::StateRef<'_>, bot: Id) -> bool {
+    state
+        .read()
+        .map(|state| {
+            state
+                .skills_of(bot)
+                .iter()
+                .any(|skill| skill.name == "office")
+                || state.offers_implicit_office_skill(bot)
+        })
+        .unwrap_or(false)
 }
 
 /// Offers the Space-management schemas a legacy resumed Run still names.

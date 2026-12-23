@@ -2408,7 +2408,7 @@ mod wire_tests {
     #[test]
     fn the_channel_window_accepts_min_through_current() {
         assert_eq!(MIN_CHANNEL_VERSION, 27);
-        assert_eq!(CHANNEL_VERSION, 29);
+        assert_eq!(CHANNEL_VERSION, 30);
         assert_eq!(MAINTENANCE_PROTOCOL_MIN_VERSION, 29);
         for version in MIN_CHANNEL_VERSION..=CHANNEL_VERSION {
             assert_eq!(

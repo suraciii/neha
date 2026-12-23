@@ -1377,15 +1377,17 @@ pub(crate) fn existing_run_token(plane: &CommandPlane, run: Id) -> Option<String
 /// launder itself into a watched delivery through the anchor User Message. A
 /// Board Task defers settlement until its Subagents finish and deliver. A
 /// Subagent Run gets the ordinary work tools without the ones that address the
-/// User, hold the desktop, or govern the Bot.
+/// User, hold the desktop, or govern the Bot. The built-in `document` group
+/// stays: the `office` Skill routes delivery through Subagents, and its
+/// document tools are work tools rather than Space or Automation management.
 pub(crate) fn offer_subagent_tools(
     offered: &mut OfferedTools,
     subagent: Option<Id>,
     origin: neha::record::RunOrigin,
 ) {
     if subagent.is_some() {
-        // A Subagent never reaches a built-in group or any interactive UI
-        // surface (screen, browser, desktop app, or takeover).
+        // A Subagent never reaches the `neha` or `automation` group or any
+        // interactive UI surface (screen, browser, desktop app, or takeover).
         offered.mcp.remove_neha_group();
         offered.mcp.remove_automation_group();
         offered.screens = neha_bot::run::ScreenOffer::None;
@@ -1671,6 +1673,45 @@ mod tests {
                 .resolve(neha_loop::tools::AUTOMATION_CREATE)
                 .is_some(),
             "a main Run keeps the Automation group"
+        );
+    }
+
+    #[test]
+    fn a_subagent_keeps_the_document_group() {
+        // The `office` Skill delivers through Subagents too, so the document
+        // tools are work tools a Subagent keeps loading, unlike the `neha`
+        // and `automation` groups its lane strips.
+        let mut tools = offered();
+        tools.mcp = McpCatalog::default()
+            .with_automation_group()
+            .with_document_group();
+        tools.tools.push(neha_loop::tools::load_tools_spec());
+        // A schema the Bot's office work already loaded stays like every
+        // other work tool the offer names.
+        tools.tools.extend(neha_loop::tools::document_specs());
+        offer_subagent_tools(
+            &mut tools,
+            Some(Id::new()),
+            neha::record::RunOrigin::Subagent,
+        );
+
+        assert!(
+            !tools.mcp.has_automation_group(),
+            "the Subagent lane still strips the Automation group"
+        );
+        assert!(tools.mcp.has_document_group(), "the document group stays");
+        for name in neha_loop::tools::DOCUMENT_NAMES {
+            assert!(tools.mcp.resolve(name).is_some(), "a Subagent loads {name}");
+            assert!(
+                names(&tools).contains(&name),
+                "a Subagent keeps the {} schema it was offered: {:?}",
+                name,
+                names(&tools)
+            );
+        }
+        assert!(
+            names(&tools).contains(&neha_loop::tools::LOAD_TOOLS),
+            "a Subagent keeps the loader it was offered"
         );
     }
 
