@@ -202,6 +202,57 @@ describe("the menu panel", () => {
     expect(chosen).toHaveBeenCalledTimes(1);
   });
 
+  it("toggles a switch in place and keeps it in the keyboard walk", async () => {
+    const toggled = vi.fn();
+    const closed = vi.fn();
+    const [checked, setChecked] = createSignal(false);
+    const [busy, setBusy] = createSignal(false);
+    render(() => (
+      <MenuPanel open={true} label="Options" onClose={closed}>
+        <MenuItem label="Rename" />
+        <MenuItem
+          label="Board notifications"
+          toggle
+          checked={checked()}
+          ariaDisabled={busy()}
+          onSelect={() => {
+            setChecked(!checked());
+            toggled();
+          }}
+        />
+      </MenuPanel>
+    ));
+    await settle();
+    const item = document.querySelector<HTMLButtonElement>("[role='menuitemcheckbox']");
+    if (!item) throw new Error("no menu switch");
+    expect(item.textContent).toBe("Board notifications");
+    expect(item.getAttribute("aria-checked")).toBe("false");
+    expect(item.querySelector(".action-menu__switch")?.getAttribute("aria-hidden")).toBe("true");
+    expect(item.querySelector(".switch__track .switch__thumb")).toBeTruthy();
+    expect(item.querySelector(".switch__track")?.getAttribute("data-state")).toBe("off");
+
+    // Arrow keys reach the switch like any other enabled menu operation.
+    expect(activeLabel()).toBe("Rename");
+    fireEvent.keyDown(document.activeElement as Element, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(item);
+
+    flush(() => fireEvent.click(item));
+    expect(toggled).toHaveBeenCalledTimes(1);
+    expect(closed).not.toHaveBeenCalled();
+    expect(document.querySelector("[role='menu']")).toBeTruthy();
+    expect(item.getAttribute("aria-checked")).toBe("true");
+    expect(item.querySelector(".switch__track")?.getAttribute("data-state")).toBe("on");
+    expect(document.activeElement).toBe(item);
+
+    // A busy switch refuses its choice without dropping the keyboard.
+    flush(() => setBusy(true));
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+    expect(item.hasAttribute("disabled")).toBe(false);
+    flush(() => fireEvent.click(item));
+    expect(toggled).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(item);
+  });
+
   it("walks enabled radio choices beside ordinary menu items", async () => {
     render(() => (
       <MenuPanel open={true} label="Roles" onClose={() => undefined}>

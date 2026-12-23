@@ -42,8 +42,6 @@ describe("RosterBoardsSection", () => {
       <RosterBoardsSection
         boards={[]}
         archivedBoards={[archived]}
-        account={account}
-        attention={[]}
         showArchived={showArchived()}
         onShowArchived={setShowArchived}
         onBoard={onBoard}
@@ -66,8 +64,6 @@ describe("RosterBoardsSection", () => {
       <RosterBoardsSection
         boards={[]}
         archivedBoards={[]}
-        account={account}
-        attention={[]}
         showArchived={false}
         onShowArchived={() => {}}
       />
@@ -80,13 +76,39 @@ describe("RosterBoardsSection", () => {
       <RosterBoardsSection
         boards={[board("board1", "Launch Board")]}
         archivedBoards={[]}
-        account={account}
-        attention={[]}
         showArchived={false}
         onShowArchived={() => {}}
       />
     ));
     expect(view.getByText("Launch Board")).toBeTruthy();
     expect(view.container.querySelector(".roster__boards-filter")).toBeNull();
+  });
+
+  it("keeps the active Board name-only and gives unselected Boards their ordinary subline", () => {
+    const active = {
+      ...board("board1", "Launch Board"),
+      description: "Launch the new release",
+    };
+    const other = {
+      ...board("board2", "Research Board"),
+      description: "Interview notes and findings",
+    };
+    const view = render(() => (
+      <RosterBoardsSection
+        boards={[active, other]}
+        activeBoardId="board1"
+        showArchived={false}
+        onShowArchived={() => {}}
+      />
+    ));
+
+    const activeRow = view.container.querySelector<HTMLElement>('[data-board-row="board1"]');
+    const otherRow = view.container.querySelector<HTMLElement>('[data-board-row="board2"]');
+    expect(activeRow?.textContent).toBe("Launch Board");
+    expect(activeRow?.querySelector(".roster__preview, .roster__state")).toBeNull();
+    expect(otherRow?.textContent).toContain("Research Board");
+    expect(otherRow?.querySelector(".roster__preview")?.textContent).toBe(
+      "Interview notes and findings",
+    );
   });
 });

@@ -24,7 +24,8 @@ export function useMenu(): MenuContextValue {
 
 const ENABLED =
   "[role='menuitem']:not(:disabled):not([aria-disabled='true']), " +
-  "[role='menuitemradio']:not(:disabled):not([aria-disabled='true'])";
+  "[role='menuitemradio']:not(:disabled):not([aria-disabled='true']), " +
+  "[role='menuitemcheckbox']:not(:disabled):not([aria-disabled='true'])";
 
 function enabledItems(panel: HTMLElement | undefined): HTMLElement[] {
   return Array.from(panel?.querySelectorAll<HTMLElement>(ENABLED) ?? []);

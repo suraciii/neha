@@ -240,16 +240,34 @@ function tab(view: View, label: string): HTMLButtonElement {
   return found;
 }
 
+// Opens the Board head's More menu; the caller names the control it picks.
+async function openBoardMore(view: View): Promise<HTMLElement> {
+  const trigger = element<HTMLButtonElement>(view, ".board-view .page__actions .board-head__more");
+  flush(() => fireEvent.click(trigger));
+  return waitFor(() => {
+    const id = trigger.getAttribute("aria-controls");
+    const menu = id === null ? null : document.getElementById(id);
+    if (!menu) throw new Error("no Board More menu");
+    return menu;
+  });
+}
+
+// Opens the Board head's More menu and picks its waiting requests.
+async function boardRequestAction(view: View): Promise<void> {
+  const menu = await openBoardMore(view);
+  const request = within(menu).getByRole("menuitem", { name: /waiting on you/i });
+  flush(() => fireEvent.click(request));
+}
+
 // Opens the Board head's More menu and picks one of its lifecycle actions.
 async function boardAction(view: View, label: string): Promise<void> {
-  flush(() => fireEvent.click(element(view, ".board-view .page__actions [aria-haspopup='menu']")));
-  await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
-  const item = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
+  const menu = await openBoardMore(view);
+  const item = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
     (known) => known.textContent?.trim() === label,
   );
   if (!item) throw new Error(`no ${label} Board action`);
   flush(() => fireEvent.click(item));
-  await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+  await waitFor(() => expect(menu.isConnected).toBe(false));
 }
 
 function boardRowMenuLabels(panel: HTMLElement): string[] {
@@ -283,22 +301,22 @@ describe("a standalone Board", () => {
     expect(tab(view, "Canvas")).toBeTruthy();
     expect(tab(view, "Library")).toBeTruthy();
 
-    // The Board's own notification scope is the mute the overflow menu writes on mobile.
-    flush(() =>
-      fireEvent.click(element(view, '.board-view [aria-label="More actions for Launch Board"]')),
-    );
-    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
-    const muteItem = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
-      (known) => known.textContent?.includes("Mute notifications"),
-    );
-    expect(muteItem).toBeTruthy();
-    flush(() => fireEvent.click(muteItem!));
+    // The Board's own notification scope is the switch in its More menu.
+    const menu = await openBoardMore(view);
+    const notifications = menu.querySelector<HTMLButtonElement>("[data-board-menu-notifications]");
+    expect(notifications?.getAttribute("role")).toBe("menuitemcheckbox");
+    expect(notifications?.getAttribute("aria-checked")).toBe("true");
+    flush(() => fireEvent.click(notifications!));
     await waitFor(() =>
       expect(space.notificationMutes).toContainEqual({
         scope: { kind: "board", board: "board1" },
         muted: true,
       }),
     );
+    // The switch flips in place and stays in the open menu.
+    await waitFor(() => expect(notifications?.getAttribute("aria-checked")).toBe("false"));
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() => expect(menu.isConnected).toBe(false));
 
     // Back leaves the Board for the Chats view it was opened from.
     const back = element<HTMLButtonElement>(view, ".board-view .page__back");
@@ -2392,6 +2410,9 @@ describe("a standalone Board", () => {
         .find((row) => row.textContent?.includes("Sage"))
         ?.querySelector<HTMLInputElement>('input[role="switch"]');
     await waitFor(() => expect(sageSwitch()).toBeTruthy());
+    await waitFor(() =>
+      expect(within(dialog()).getByRole("button", { name: t("boards.save") })).toBeTruthy(),
+    );
     expect(sageSwitch()?.checked).toBe(false);
     space.refuse.board_update = undefined;
     flush(() => fireEvent.click(sageSwitch()!));
@@ -2441,11 +2462,16 @@ describe("a standalone Board", () => {
     const settingsName = settings.querySelector<HTMLInputElement>('input[name="settings_name"]')!;
     flush(() => fireEvent.input(settingsName, { target: { value: "Launch Delivery" } }));
     flush(() => fireEvent.submit(settings));
-    await waitFor(() => expect(space.boardUpdates.at(-1)?.name).toBe("Launch Delivery"));
+    await waitFor(() =>
+      expect(element(view, ".board-view .board-scope__label").textContent).toBe("Launch Delivery"),
+    );
     flush(() => fireEvent.click(button(view, "Close")));
-    await drain();
+    await waitFor(() => expect(settings.isConnected).toBe(false));
     await boardAction(view, "Delete Board");
-    flush(() => fireEvent.click(element(view, ".inline-confirm .btn--danger")));
+    const confirm = await waitFor(() =>
+      element<HTMLFieldSetElement>(view, ".board-view__confirm .inline-confirm"),
+    );
+    flush(() => fireEvent.click(within(confirm).getByRole("button", { name: "Delete Board" })));
     await waitFor(() => expect(space.boardDeletes).toHaveLength(1));
     await waitFor(() =>
       expect(
@@ -2553,21 +2579,7 @@ describe("a standalone Board", () => {
     expect(space.boardCreates.at(-1)?.claimants).toEqual([]);
   });
 
-  it("marks a Board that waits on the reader in the roster", async () => {
-    space.boards = [boardFixture()];
-    space.groupMessages = [messageFixture("m1", "Prep launch")];
-    space.groupThreads = space.groupMessages.map(threadFixture);
-    space.tasks = [taskFixture("t1", "m1", "ready")];
-    space.questions = [questionFixture()];
-    const view = renderApp();
-    await waitFor(() => expect(rosterRow(view, "Launch Board")).toBeTruthy());
-    await waitFor(() =>
-      expect(rosterRow(view, "Launch Board").textContent).toContain("Waiting on you"),
-    );
-    expect(rosterRow(view, "Launch Board").querySelector("[data-board-waiting=true]")).toBeTruthy();
-  });
-
-  it("shows a personal Board request in the roster, head, and Task, then opens its Task", async () => {
+  it("shows a personal Board request in the roster and Task, then opens its Task from More", async () => {
     space.boards = [boardFixture()];
     space.groupMessages = [messageFixture("m1", "Prep launch")];
     space.groupThreads = space.groupMessages.map(threadFixture);
@@ -2575,30 +2587,46 @@ describe("a standalone Board", () => {
     space.questions = [questionFixture()];
     const view = renderApp();
     await waitFor(() => expect(rosterRow(view, "Launch Board")).toBeTruthy());
-
-    // Two scopes: the Board row's own request count and the Space-wide inbox.
-    expect(element(view, ".roster__board-requests").textContent).toContain("1");
-    expect(element(view, '[data-board-requests="board1"]').textContent).toContain("1");
+    const inbox = await waitFor(() => element(view, "[data-attention-inbox]"));
+    expect(inbox.getAttribute("aria-label")).toBe("Waiting on you");
+    expect(inbox.textContent).toBe("");
+    expect(rosterRow(view, "Launch Board").textContent).not.toContain("Waiting on you");
+    expect(view.container.querySelector("[data-board-requests]")).toBeNull();
 
     flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
-    await waitFor(() => expect(element(view, "[data-board-request-callout]")).toBeTruthy());
-    const callout = element(view, "[data-board-request-callout]");
-    expect(callout.textContent).toContain("Waiting on you");
-    expect(callout.textContent).toContain("Which environment?");
-    // The reader's own request entry sits beside the Board title, and the
-    // description no longer repeats under the title.
-    expect(callout.closest(".page__title-row")).toBeTruthy();
+    await waitFor(() => expect(element(view, ".board-view .board-scope__label")).toBeTruthy());
+    // The header keeps only the Board and its tabs: no persistent request cue,
+    // no bell, and no description repeated under the title.
+    expect(view.container.querySelector("[data-board-request-callout]")).toBeNull();
     expect(view.container.querySelector(".board-view .page__sub")).toBeNull();
-    expect(element(view, '[data-task="t1"] .board-lanes__request').textContent).toContain(
-      "Waiting on you",
-    );
+    expect(
+      view.container.querySelector(
+        '.board-view [aria-label="Mute notifications"], .board-view [aria-label="Unmute notifications"]',
+      ),
+    ).toBeNull();
+    // One waiting Question still names its request on the Task.
+    await waitFor(() => expect(element(view, '[data-task="t1"]')).toBeTruthy());
+    const card = element(view, '[data-task="t1"]');
+    expect(card.textContent).toContain("Which environment?");
 
-    flush(() => fireEvent.click(callout));
-    await waitFor(() => expect(element(view, '[data-board-request="q1"]')).toBeTruthy());
-    flush(() => fireEvent.click(element(view, '[data-board-request="q1"]')));
+    const menu = await openBoardMore(view);
+    const request = within(menu).getByRole("menuitem", { name: "1 waiting on you" });
+    expect(request.textContent).toContain("1");
+    flush(() => fireEvent.click(request));
+    await waitFor(() => expect(taskDialog()).toBeTruthy());
+    // A single located request opens its Task directly, never the queue.
+    expect(document.querySelector(".board-view__request-list")).toBeNull();
     await waitFor(() =>
       expect(element(view, ".task-dialog__title").textContent).toBe("Prep launch"),
     );
+
+    // Closing the Task returns focus to its lane card.
+    const close = document.querySelector<HTMLButtonElement>(".task-dialog__close");
+    if (!close) throw new Error("no Close control on the Task card");
+    close.focus();
+    flush(() => fireEvent.click(close));
+    await waitFor(() => expect(document.querySelector(".task-dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(element(view, '[data-task="t1"]')));
   });
 
   it("opens the Space-wide Board inbox and lands on the named Board", async () => {
@@ -2608,8 +2636,8 @@ describe("a standalone Board", () => {
     space.tasks = [taskFixture("t1", "m1", "blocked", { active_run: "r1" })];
     space.questions = [questionFixture()];
     const view = renderApp();
-    await waitFor(() => expect(element(view, ".roster__board-requests")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, ".roster__board-requests")));
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
     await waitFor(() => expect(element(view, ".board-requests-sheet__board")).toBeTruthy());
     expect(element(view, ".board-requests-sheet__board").textContent).toBe("Launch Board");
     expect(element(view, ".board-requests-sheet__bucket--waiting").textContent).toContain(
@@ -2650,36 +2678,40 @@ describe("a standalone Board", () => {
   it("makes the Board request dialogs phone history steps", async () => {
     mobile();
     space.boards = [boardFixture()];
-    space.groupMessages = [messageFixture("m1", "Prep launch")];
+    space.groupMessages = [messageFixture("m1", "Prep launch"), messageFixture("m2", "Ship it")];
     space.groupThreads = space.groupMessages.map(threadFixture);
-    space.tasks = [taskFixture("t1", "m1", "blocked", { active_run: "r1" })];
-    space.questions = [questionFixture()];
+    space.tasks = [
+      taskFixture("t1", "m1", "blocked", { active_run: "r1" }),
+      taskFixture("t2", "m2", "blocked", { active_run: "r2" }),
+    ];
+    space.questions = [
+      questionFixture({ question: "q1", message: "m1", run: "r1" }),
+      questionFixture({ question: "q2", message: "m2", run: "r2" }),
+    ];
     const view = renderApp();
-    await waitFor(() => expect(element(view, ".roster__board-requests")).toBeTruthy());
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
 
     // The Space-wide inbox is a step over the Chats root, not the app's root.
-    flush(() => fireEvent.click(element(view, ".roster__board-requests")));
+    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
     await waitFor(() => expect(element(view, ".board-requests-sheet__board")).toBeTruthy());
     expect(history.state?.nehaDialog).toBe(true);
     history.back();
-    await waitFor(() =>
-      expect(view.container.querySelector(".board-requests-sheet__board")).toBeNull(),
-    );
+    await waitFor(() => expect(document.querySelector(".board-requests-sheet__board")).toBeNull());
 
     flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
-    await waitFor(() => expect(element(view, ".board-view__request-callout")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, ".board-view__request-callout")));
+    await waitFor(() => expect(element(view, ".board-view .board-scope__label")).toBeTruthy());
+    // Several requests open the Board queue from More instead of one Task.
+    await boardRequestAction(view);
     await waitFor(() => expect(element(view, '[data-board-request="q1"]')).toBeTruthy());
+    expect(element(view, '[data-board-request="q2"]')).toBeTruthy();
     expect(history.state?.nehaDialog).toBe(true);
     history.back();
-    await waitFor(() =>
-      expect(view.container.querySelector(".board-view__request-list")).toBeNull(),
-    );
+    await waitFor(() => expect(document.querySelector(".board-view__request-list")).toBeNull());
     expect(element(view, ".board-view__tabs")).toBeTruthy();
 
     // Answering from the queue replaces the dialog step, so Back returns to
     // the Board list rather than reopening the request list.
-    flush(() => fireEvent.click(element(view, ".board-view__request-callout")));
+    await boardRequestAction(view);
     await waitFor(() => expect(element(view, '[data-board-request="q1"]')).toBeTruthy());
     flush(() => fireEvent.click(element(view, '[data-board-request="q1"]')));
     await waitFor(() => expect(taskDialog()).toBeTruthy());
@@ -2702,8 +2734,8 @@ describe("a standalone Board", () => {
     space.tasks = [taskFixture("t1", "m1", "blocked", { active_run: "r1" })];
     space.questions = [questionFixture()];
     const view = renderApp();
-    await waitFor(() => expect(element(view, ".roster__board-requests")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, ".roster__board-requests")));
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
     await waitFor(() => expect(element(view, ".board-requests-sheet__board")).toBeTruthy());
     flush(() => fireEvent.click(element(view, '[data-board-request="q1"]')));
     await waitFor(() => expect(taskDialog()).toBeTruthy());
@@ -2777,13 +2809,17 @@ describe("a standalone Board", () => {
     space.boards = [boardFixture()];
     space.groupMessages = [root, asked];
     space.groupThreads = [threadFixture(root)];
+    // No matching active Run: the question's reply has to be located by its Thread.
     space.tasks = [taskFixture("t1", "m1", "blocked")];
-    space.questions = [questionFixture({ message: "m2" })];
+    space.questions = [
+      questionFixture({ question: "q1", message: "m2", run: "r1" }),
+      questionFixture({ question: "q2", message: "m1", run: "r2" }),
+    ];
     const view = renderApp();
     await waitFor(() => expect(rosterRow(view, "Launch Board")).toBeTruthy());
     flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
-    await waitFor(() => expect(element(view, "[data-board-request-callout]")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "[data-board-request-callout]")));
+    await waitFor(() => expect(element(view, ".board-view .board-scope__label")).toBeTruthy());
+    await boardRequestAction(view);
     await waitFor(() => expect(element(view, '[data-board-request="q1"]')).toBeTruthy());
 
     const fake = FakeCommands.current;
@@ -2791,16 +2827,24 @@ describe("a standalone Board", () => {
     const original = fake.command.bind(fake);
     let release!: () => void;
     let readStarted!: () => void;
+    let readDone!: () => void;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
     const started = new Promise<void>((resolve) => {
       readStarted = resolve;
     });
+    const done = new Promise<void>((resolve) => {
+      readDone = resolve;
+    });
     vi.spyOn(fake, "command").mockImplementation((async (...args: unknown[]) => {
-      if (args[0] === "conversation_read") {
+      const input = args[1] as { message?: string } | undefined;
+      if (args[0] === "conversation_read" && input?.message === "m2") {
         readStarted();
         await gate;
+        const result = await (original as (...call: unknown[]) => Promise<unknown>)(...args);
+        readDone();
+        return result;
       }
       return (original as (...call: unknown[]) => Promise<unknown>)(...args);
     }) as typeof fake.command);
@@ -2811,12 +2855,28 @@ describe("a standalone Board", () => {
       question: "q1",
       decision: { kind: "skipped" },
     });
-    await waitFor(() =>
-      expect(view.container.querySelector('[data-board-request="q1"]')).toBeNull(),
-    );
+    await waitFor(() => expect(document.querySelector('[data-board-request="q1"]')).toBeNull());
     release();
-    await waitFor(() => expect(element(view, ".board-view__request-empty")).toBeTruthy());
-    expect(view.container.querySelector(".board-thread")).toBeNull();
+    await done;
+    await drain();
+    expect(document.querySelector(".task-dialog")).toBeNull();
+    expect(element(view, '[data-board-request="q2"]')).toBeTruthy();
+  });
+
+  it("falls back to the Board request queue when a waiting request has no Task", async () => {
+    space.boards = [boardFixture()];
+    space.questions = [questionFixture({ message: "m1", run: "r1" })];
+    const view = await openBoard();
+    const menu = await openBoardMore(view);
+    const request = menu.querySelector<HTMLButtonElement>("[data-board-menu-request]");
+    expect(request?.getAttribute("aria-label")).toBe("1 waiting on you");
+    flush(() => fireEvent.click(request!));
+    await waitFor(() => expect(element(view, ".board-view__request-list")).toBeTruthy());
+    expect(element(view, '[data-board-request="q1"]')).toBeTruthy();
+    expect(element(view, ".board-view__request-notice").textContent).toContain(
+      "could not be located",
+    );
+    expect(document.querySelector(".task-dialog")).toBeNull();
   });
 
   it("opens a Board Message from Search while the Board list is still in flight", async () => {
@@ -2986,7 +3046,7 @@ describe("a standalone Board", () => {
     expect(element(view, ".board-view")).toBeTruthy();
   });
 
-  it("marks a Board whose Run waits for a takeover in the roster", async () => {
+  it("opens a Board Task whose Run waits for a takeover from the More menu", async () => {
     space.boards = [boardFixture()];
     space.extraBots = [space.otherBot];
     space.groupMessages = [messageFixture("m1", "Prep launch")];
@@ -3000,8 +3060,11 @@ describe("a standalone Board", () => {
     };
     const view = renderApp();
     await waitFor(() => expect(rosterRow(view, "Launch Board")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
+    await waitFor(() => expect(element(view, ".board-view .board-scope__label")).toBeTruthy());
+    await boardRequestAction(view);
     await waitFor(() =>
-      expect(rosterRow(view, "Launch Board").textContent).toContain("Waiting on you"),
+      expect(element(view, ".task-dialog__title").textContent).toBe("Prep launch"),
     );
   });
 
@@ -3143,15 +3206,24 @@ describe("a standalone Board", () => {
     );
   });
 
-  it("mutually disarms Archive and Delete on desktop and consolidates actions into overflow menu on mobile", async () => {
+  it("mutually disarms Archive and Delete on desktop and consolidates actions into the More menu on mobile", async () => {
     space.boards = [boardFixture()];
     const view = await openBoard();
+    // Notifications live in More, not as a direct bell in the header.
+    expect(
+      view.container.querySelector(
+        '.board-view [aria-label="Mute notifications"], .board-view [aria-label="Unmute notifications"]',
+      ),
+    ).toBeNull();
     // Both lifecycle actions live in More, with the danger Delete last.
-    flush(() =>
-      fireEvent.click(element(view, ".board-view .page__actions [aria-haspopup='menu']")),
-    );
-    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
-    const items = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+    const menu = await openBoardMore(view);
+    const notifications = menu.querySelector<HTMLButtonElement>("[data-board-menu-notifications]");
+    if (!notifications) throw new Error("no Board notifications switch");
+    expect(notifications.getAttribute("role")).toBe("menuitemcheckbox");
+    expect(notifications.getAttribute("aria-checked")).toBe("true");
+    // No request waits, so More offers no Waiting on you action.
+    expect(menu.querySelector("[data-board-menu-request]")).toBeNull();
+    const items = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
     expect(items.map((item) => item.textContent?.trim())).toEqual([
       "Board settings",
       "Archive",
@@ -3159,7 +3231,7 @@ describe("a standalone Board", () => {
     ]);
     expect(items[2]?.classList.contains("action-menu__item--danger")).toBe(true);
     flush(() => fireEvent.click(items[1]!));
-    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+    await waitFor(() => expect(menu.isConnected).toBe(false));
     await waitFor(() =>
       expect(view.container.querySelector(".board-view__confirm fieldset")).toBeTruthy(),
     );
@@ -3177,7 +3249,7 @@ describe("a standalone Board", () => {
     );
     expect(view.container.querySelectorAll(".board-view__confirm fieldset")).toHaveLength(1);
 
-    // On mobile, the header uses a single overflow ActionMenu rather than inline buttons.
+    // On mobile, the header keeps More and hides the inline actions.
     mobile();
     const mobileView = renderApp();
     await waitFor(() => expect(rosterRow(mobileView, "Launch Board")).toBeTruthy());
@@ -3185,12 +3257,71 @@ describe("a standalone Board", () => {
     await waitFor(() =>
       expect(element(mobileView, ".board-view .board-scope__label")).toBeTruthy(),
     );
-    expect(mobileView.container.querySelector(".board-view__actions")).toBeNull();
+    const mobileActions = element(mobileView, ".board-view__actions");
     expect(
-      mobileView.container.querySelector(
-        '.board-view [aria-label="More actions for Launch Board"]',
-      ),
+      mobileActions.querySelector('[aria-label="More actions for Launch Board"]'),
     ).toBeTruthy();
+    expect(mobileActions.querySelector('[aria-label="Board settings"]')).toBeNull();
+    expect(mobileActions.querySelector('[aria-label="Share"]')).toBeNull();
+    const mobileMenu = await openBoardMore(mobileView);
+    expect(mobileMenu.querySelector("[data-board-menu-notifications]")?.getAttribute("role")).toBe(
+      "menuitemcheckbox",
+    );
+    expect(mobileMenu.querySelector("[data-board-menu-request]")).toBeNull();
+    expect(
+      [...mobileMenu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].map((item) =>
+        item.textContent?.trim(),
+      ),
+    ).toEqual(["Share", "Board settings", "Archive", "Delete Board"]);
+  });
+
+  it("keeps the Board notification switch focused and requests available after a refused write", async () => {
+    space.boards = [boardFixture()];
+    space.groupMessages = [messageFixture("m1", "Prep launch")];
+    space.groupThreads = space.groupMessages.map(threadFixture);
+    space.tasks = [taskFixture("t1", "m1", "blocked", { active_run: "r1" })];
+    space.questions = [questionFixture()];
+    const view = await openBoard();
+    flush(() => fireEvent.click(tab(view, "Canvas")));
+    const menu = await openBoardMore(view);
+    const toggle = within(menu).getByRole("menuitemcheckbox", { name: "Board notifications" });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    toggle.focus();
+
+    // One in-flight write keeps the switch focusable but refuses another flip.
+    const release = space.holdCommand("notification_mute");
+    try {
+      flush(() => fireEvent.click(toggle));
+      await waitFor(() => expect(toggle.getAttribute("aria-disabled")).toBe("true"));
+      flush(() => fireEvent.click(toggle));
+    } finally {
+      release();
+      await drain();
+    }
+    await waitFor(() => expect(toggle.getAttribute("aria-disabled")).toBeNull());
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(document.activeElement).toBe(toggle);
+    expect(space.notificationMutes).toEqual([
+      { scope: { kind: "board", board: "board1" }, muted: true },
+    ]);
+
+    // A refused write rolls the switch back instead of claiming it changed.
+    space.refuse.notification_mute = new Error("the Space said no");
+    flush(() => fireEvent.click(toggle));
+    await waitFor(() =>
+      expect(element(view, ".board-view__banner").textContent).toBe(
+        "The notification setting could not be changed.",
+      ),
+    );
+    await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
+    expect(toggle.getAttribute("aria-disabled")).toBeNull();
+    expect(document.activeElement).toBe(toggle);
+    const request = within(menu).getByRole("menuitem", { name: "1 waiting on you" });
+    flush(() => fireEvent.click(request));
+    await waitFor(() => expect(taskDialog()).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".task-dialog__close")));
+    await waitFor(() => expect(document.activeElement).toBe(element(view, ".board-head__more")));
+    expect(tab(view, "Canvas").getAttribute("aria-selected")).toBe("true");
   });
 
   it("navigates BoardView tabs by keyboard and lists Boards by segmented choice", async () => {
@@ -3813,13 +3944,17 @@ describe("a standalone Board", () => {
   it("replaces the waiting sheet's phone step with a Board Task outcome card", async () => {
     mobile();
     space.boards = [boardFixture()];
-    space.groupMessages = [messageFixture("m1", "Prep launch")];
+    space.groupMessages = [messageFixture("m1", "Prep launch"), messageFixture("m2", "Fix login")];
     space.groupThreads = space.groupMessages.map(threadFixture);
-    space.tasks = [taskFixture("t1", "m1", "completed")];
+    space.tasks = [
+      taskFixture("t1", "m1", "completed"),
+      taskFixture("t2", "m2", "blocked", { active_run: "r2" }),
+    ];
+    space.questions = [questionFixture({ question: "q2", message: "m2", run: "r2" })];
     space.recentOutcomes = [taskOutcome()];
     const view = renderApp();
-    await waitFor(() => expect(element(view, ".roster__board-requests")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, ".roster__board-requests")));
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
     await waitFor(() => expect(document.querySelector("[data-completed-task=t1]")).toBeTruthy());
     expect(history.state?.nehaBoardInbox).toBe(true);
     const row = document.querySelector<HTMLElement>("[data-completed-task=t1]")!;

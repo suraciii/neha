@@ -126,11 +126,9 @@ interface RosterProps {
   // Chat holds one says what waits.
   attention: AttentionEntry[];
   // Local Computers the Space says need an update or have one available.
-  // Only UpdateRequired adds the compact attention entry while nothing else
-  // waits; UpdateAvailable stays quiet until the sheet is open.
+  // Only UpdateRequired can add the inbox entry on its own; UpdateAvailable
+  // stays quiet until the sheet is open.
   computerUpdates?: ComputerUpdateNotice[];
-  // How many recent unread Board Task outcomes the SPACE named for the User.
-  attentionOutcomeCount?: number;
   // The one shared action projection for the roster entry, the waiting sheet,
   // and the Primary Bot's digest card. When a caller only supplies the older
   // attention lists, the roster derives the same counts itself.
@@ -236,8 +234,7 @@ interface RosterProps {
   onBoardArchive?: (board: BoardView) => void;
   onBoardRestore?: (board: BoardView) => Promise<string | null>;
   onBoardDelete?: (board: BoardView) => void;
-  onBoardRequests?: (board?: BoardView) => void;
-  // Opens the Space-wide waiting sheet from the compact bar above the list.
+  // Opens the Space-wide waiting sheet from the quiet inbox in the head.
   onOpenAttention?: () => void;
   onAllTasks?: () => void;
   onAutomations?: () => void;
@@ -340,99 +337,30 @@ export default function Roster(props: RosterProps) {
       .filter((chat) => chat.bot_usable === false)
       .sort((left, right) => compareBotIds(left.id, right.id)),
   );
-  // One entry, three real counts: each group's own number, with the next
-  // action as a quiet secondary hint. A mixed total never stands in for
-  // waiting requests.
+  // The shared action projection, so the roster entry and the sheet agree on
+  // what waits.
   const attentionCounts = () => {
     const groups = props.attentionGroups;
     if (groups !== undefined) return groups.counts;
-    const projected = projectAttentionGroups({
+    return projectAttentionGroups({
       entries: props.attention,
       outcomes: [],
       boards: [...(props.boards ?? []), ...(props.archivedBoards ?? [])],
       groups: props.groups ?? [],
       account: props.account,
-    });
-    return {
-      waiting: projected.counts.waiting,
-      retryable: projected.counts.retryable,
-      progress: projected.counts.progress,
-      done: projected.counts.done + (props.attentionOutcomeCount ?? 0),
-    };
+    }).counts;
   };
-  const attentionSummary = () => {
-    const { waiting, retryable, progress, done } = attentionCounts();
-    const requiredUpdates = (props.computerUpdates ?? []).filter(
-      (notice) => notice.status === "update_required",
-    ).length;
-    const updateHint =
-      requiredUpdates > 0
-        ? t(
-            requiredUpdates === 1
-              ? "attention.roster.computerUpdates.one"
-              : "attention.roster.computerUpdates.other",
-            { count: requiredUpdates },
-          )
-        : null;
-    const progressLabel = (count: number) =>
-      t(count === 1 ? "attention.count.progress.one" : "attention.count.progress.other", { count });
-    if (waiting > 0) {
-      return {
-        primary: t("attention.roster.waiting", { count: waiting }),
-        hint:
-          retryable > 0
-            ? t("attention.roster.retryable", { count: retryable })
-            : done > 0
-              ? t("attention.count.done", { count: done })
-              : progress > 0
-                ? progressLabel(progress)
-                : updateHint,
-        badge: waiting,
-      };
-    }
-    if (retryable > 0) {
-      return {
-        primary: t("attention.roster.retryable", { count: retryable }),
-        hint:
-          done > 0
-            ? t("attention.count.done", { count: done })
-            : progress > 0
-              ? progressLabel(progress)
-              : updateHint,
-        badge: retryable,
-      };
-    }
-    if (done > 0) {
-      return {
-        primary: t("attention.roster.done"),
-        hint: progress > 0 ? progressLabel(progress) : updateHint,
-        badge: done,
-      };
-    }
-    if (progress > 0) {
-      return {
-        primary: t("attention.roster.progress"),
-        hint: updateHint,
-        badge: progress,
-      };
-    }
-    if (requiredUpdates > 0) {
-      return {
-        primary:
-          updateHint ?? t("attention.roster.computerUpdates.other", { count: requiredUpdates }),
-        hint: null,
-        badge: requiredUpdates,
-      };
-    }
-    return null;
-  };
+  // The inbox entry appears only for work the reader can act on: waiting
+  // requests, retries, and a required Computer update. Completed outcomes and
+  // routine progress stay in the digest and the sheet, never the roster.
   const attentionLabel = () => {
-    const summary = attentionSummary();
-    if (summary === null) return undefined;
-    const parts = [summary.primary];
-    if (summary.hint !== null) parts.push(summary.hint);
-    if (!summary.primary.includes(String(summary.badge))) parts.push(String(summary.badge));
-    return parts.join(", ");
+    const counts = attentionCounts();
+    if (counts.waiting > 0) return t("attention.section.waiting");
+    if (counts.retryable > 0) return t("attention.section.retryable");
+    const requiredUpdate = (props.computerUpdates ?? []).some(
+      (notice) => notice.status === "update_required",
+    );
+    return requiredUpdate ? t("attention.roster.computerUpdate") : null;
   };
   // The resident menus own their own open state, but the peek must wait while
   // any of them owns the keyboard. The count lets one menu close without
@@ -1185,6 +1113,18 @@ export default function Roster(props: RosterProps) {
             />
           )}
         </Show>
+        <Show when={attentionLabel()}>
+          {(label) => (
+            <IconButton
+              icon="inbox"
+              label={label()}
+              class="roster__inbox"
+              data-attention-inbox
+              ariaHasPopup="dialog"
+              onClick={() => props.onOpenAttention?.()}
+            />
+          )}
+        </Show>
         <button
           ref={setSearchButton}
           class="roster__search"
@@ -1274,27 +1214,6 @@ export default function Roster(props: RosterProps) {
             />
           </Show>
           <div class="roster__entries">
-            <Show when={attentionSummary()}>
-              {(summary) => (
-                <button
-                  class="roster__board-requests"
-                  type="button"
-                  data-board-requests
-                  data-attention-bar
-                  aria-label={attentionLabel()}
-                  onClick={() => (props.onOpenAttention ?? props.onBoardRequests)?.()}
-                >
-                  <Icon name="inbox" size="sm" />
-                  <span class="roster__board-requests-copy">
-                    <span class="roster__board-requests-main">{summary().primary}</span>
-                    <Show when={summary().hint}>
-                      <span class="roster__board-requests-hint">{summary().hint}</span>
-                    </Show>
-                  </span>
-                  <span class="roster__board-requests-count">{summary().badge}</span>
-                </button>
-              )}
-            </Show>
             <Show
               when={props.bots.length > 0}
               fallback={
@@ -1863,13 +1782,10 @@ export default function Roster(props: RosterProps) {
               archivedBoards={props.archivedBoards}
               boardSummaries={props.boardSummaries}
               activeBoardId={props.activeBoardId}
-              account={props.account}
-              attention={props.attention}
               onBoard={(board) => {
                 if (rowMenu() !== null) closeRowMenu(false);
                 props.onBoard?.(board);
               }}
-              onBoardRequests={props.onBoardRequests}
               showArchived={showArchivedBoards()}
               onShowArchived={setShowArchivedBoards}
               mobile={props.mobile}

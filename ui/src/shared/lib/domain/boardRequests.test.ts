@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import type { Account, AttentionEntry, BoardView, Message, TaskView } from "@/shared/api";
 import {
   attentionId,
-  boardRequestsByBoard,
   boardRequestsFor,
   locateBoardRequestTask,
   locateRequestTask,
@@ -111,16 +110,6 @@ describe("Board requests", () => {
         account,
       ),
     ).toEqual([]);
-  });
-
-  it("groups requests by their own Board", () => {
-    const grouped = boardRequestsByBoard(
-      [question(), { ...takeover(), conversationId: "board2" } as AttentionEntry],
-      [board(), board({ board: "board2", name: "Second" })],
-      account,
-    );
-    expect([...grouped.keys()]).toEqual(["board1", "board2"]);
-    expect(grouped.get("board2")?.[0]?.kind).toBe("takeover");
   });
 
   it("locates a Task from its Question Thread only with an explicit relation", () => {

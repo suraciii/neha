@@ -597,8 +597,14 @@ describe("AllTasksView", () => {
       view.container.querySelector('[data-task="t4"] .board-lanes__preview')?.textContent,
     ).toBe("Vault login");
     expect(
+      view.container.querySelector('[data-task="t4"] .board-lanes__request')?.textContent,
+    ).toContain("Waiting on you");
+    expect(
       view.container.querySelector('[data-task="t5"] .board-lanes__preview')?.textContent,
     ).toBe("Take over the screen");
+    expect(
+      view.container.querySelector('[data-task="t5"] .board-lanes__request')?.textContent,
+    ).toContain("Waiting on you");
 
     // A blocked Task with no linked request keeps the plain sentence; the
     // orphaned request is not guessed onto any card.

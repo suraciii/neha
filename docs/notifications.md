@@ -93,7 +93,7 @@ A User can mute Notifications within one scope.
 | --- | --- |
 | One Bot | **Notifications** in the Bot's settings, the roster row menu, or `neha notification mute --bot <bot>` |
 | One Group | The Group header or `neha notification mute --group <group>` |
-| One Board | `neha notification mute --board <board>` |
+| One Board | **… → Board notifications** on the Board or `neha notification mute --board <board>` |
 | The whole Space | Settings → Preferences → Notifications or `neha notification mute --space` |
 
 Use `neha notification list [--json]` to inspect active mutes and `neha notification unmute` with the same scope flag to turn notifications back on.

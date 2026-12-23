@@ -30,12 +30,19 @@
     padding: var(--sp-2) var(--sp-4);
   }
 
-  .roster__search {
+  /* Keep Search and New in place when the inbox appears. */
+  .roster__search,
+  .roster__inbox {
     margin-inline-start: auto;
   }
 
+  :where(.roster__inbox) + .roster__search {
+    margin-inline-start: 0;
+  }
+
   .roster__search,
-  .roster__new {
+  .roster__new,
+  .roster__inbox {
     display: grid;
     place-items: center;
     flex: none;
@@ -49,8 +56,9 @@
 
   .roster__search[aria-expanded="true"],
   .roster__new[aria-expanded="true"],
-  :where(html:not([data-touch])) :is(.roster__search, .roster__new):is(:hover, :active),
-  :is(.roster__search, .roster__new)[data-touch-press] {
+  :where(html:not([data-touch]))
+    :is(.roster__search, .roster__new, .roster__inbox):is(:hover, :active),
+  :is(.roster__search, .roster__new, .roster__inbox)[data-touch-press] {
     background: var(--sunken);
     color: var(--ink);
   }
@@ -965,11 +973,13 @@
     .roster__apps,
     .roster__new,
     .roster__search,
+    .roster__inbox,
     .roster__account {
       min-height: var(--h-ctl-lg);
     }
     .roster__search,
-    .roster__new {
+    .roster__new,
+    .roster__inbox {
       width: var(--h-ctl-lg);
       height: var(--h-ctl-lg);
       border-color: transparent;
@@ -977,6 +987,7 @@
     }
     .roster__search .icon,
     .roster__new .icon,
+    .roster__inbox .icon,
     .roster__apps-mark {
       width: 22px;
       height: 22px;
@@ -1120,110 +1131,15 @@
     position: relative;
   }
 
-  .roster__board-item .roster__row {
-    padding-inline-end: 52px;
-  }
-
-  .roster__board-item:has(> .roster__row-more) .roster__board-requests-count--row {
-    right: 40px;
-  }
-
-  .roster__board-item:has(> .roster__row-more):has(> .roster__board-requests-count--row)
-    .roster__row {
-    padding-inline-end: 80px;
-  }
-
-  .roster__board-requests {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    width: 100%;
-    min-height: var(--h-ctl-sm);
-    margin: 2px 0 6px;
-    padding: 0 10px;
-    border: 1px solid var(--line);
-    border-radius: var(--r-md);
-    background: var(--bg);
-    color: var(--ink-2);
-    font-size: var(--text-sm);
-    font-weight: 500;
-    text-align: start;
-  }
-
-  .roster__board-requests-copy {
-    display: flex;
-    flex: 1;
-    flex-direction: column;
-    align-items: flex-start;
-    min-width: 0;
-    line-height: 1.35;
-  }
-
-  .roster__board-requests-main {
-    max-width: 100%;
-    overflow-wrap: anywhere;
-  }
-
-  .roster__board-requests-hint {
-    max-width: 100%;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    font-weight: 400;
-    overflow-wrap: anywhere;
-  }
-
-  .roster__board-requests:hover:not(:disabled) {
-    border-color: var(--line-strong);
-    background: var(--accent-wash);
-    color: var(--ink);
-  }
-
-  .roster__board-requests .icon {
-    flex: none;
-    color: var(--ink-3);
-  }
-
-  .roster__board-requests-count {
-    display: inline-grid;
-    min-width: 20px;
-    height: 20px;
-    place-items: center;
-    margin-left: auto;
-    padding: 0 5px;
-    border-radius: var(--r-pill);
-    background: var(--ink);
-    color: var(--bg);
-    font-size: var(--text-sm);
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .roster__board-requests-count--row {
-    position: absolute;
-    top: 50%;
-    right: 8px;
-    display: grid;
-    width: var(--h-ctl-md);
-    min-width: var(--h-ctl-md);
-    height: var(--h-ctl-md);
-    padding: 0;
-    place-items: center;
-    margin: 0;
-    transform: translateY(-50%);
-    cursor: pointer;
-    border: 0;
-    border-radius: var(--r-pill);
-    background: transparent;
-    color: inherit;
-  }
-
-  .roster__board-requests-count--row:hover:not(:disabled) .roster__board-requests-count {
-    background: var(--ink-2);
+  /* The row menu floats at the top-right; the name reserves its room so the
+     two never share a pixel. Waiting requests stay in the sheet, not here. */
+  .roster__board-item:has(> .roster__row-more) .roster__row {
+    padding-inline-end: 40px;
   }
 
   @media (max-width: 900px) {
-    .roster__board-requests {
-      min-height: var(--h-ctl-md);
+    .roster__board-item:has(> .roster__row-more) .roster__row {
+      padding-inline-end: 48px;
     }
   }
 }
@@ -1268,7 +1184,8 @@
 
     .roster--collapsed .roster__expand,
     .roster--collapsed .roster__search,
-    .roster--collapsed .roster__new {
+    .roster--collapsed .roster__new,
+    .roster--collapsed .roster__inbox {
       display: grid;
       place-items: center;
       width: var(--h-ctl-md);
@@ -1280,10 +1197,15 @@
       color: var(--ink-2);
     }
 
+    .roster--collapsed .roster__inbox {
+      margin-inline-start: 0;
+    }
+
     :where(html:not([data-touch]))
       .roster--collapsed
-      :is(.roster__expand, .roster__search, .roster__new):is(:hover, :active),
-    .roster--collapsed :is(.roster__expand, .roster__search, .roster__new)[data-touch-press] {
+      :is(.roster__expand, .roster__search, .roster__new, .roster__inbox):is(:hover, :active),
+    .roster--collapsed
+      :is(.roster__expand, .roster__search, .roster__new, .roster__inbox)[data-touch-press] {
       background: var(--sunken);
       color: var(--ink);
     }
@@ -1367,35 +1289,6 @@
     .roster--collapsed .roster__row-more,
     .roster--collapsed .roster__group-heading {
       display: none;
-    }
-
-    .roster--collapsed .roster__board-requests {
-      justify-content: center;
-      width: 52px;
-      height: var(--h-head-page);
-      padding: 0;
-      position: relative;
-    }
-
-    .roster--collapsed .roster__board-requests > span:not(.roster__board-requests-count) {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      margin: -1px;
-      padding: 0;
-      overflow: hidden;
-      clip-path: inset(50%);
-      white-space: nowrap;
-      border: 0;
-    }
-
-    .roster--collapsed .roster__board-requests .roster__board-requests-count {
-      position: absolute;
-      top: 3px;
-      right: 3px;
-      min-width: 18px;
-      height: 18px;
-      padding: 0 4px;
     }
 
     .roster--collapsed .roster__foot {

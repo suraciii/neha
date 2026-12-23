@@ -143,6 +143,9 @@
     align-items: center;
     justify-content: flex-end;
     gap: var(--sp-2);
+    min-width: 0;
+    grid-area: actions;
+    padding-top: var(--sp-1);
   }
 
   .board-view__confirm {
@@ -170,37 +173,19 @@
     gap: var(--sp-1);
   }
 
-  /* One bar carries the Board's tabs and the current tab's own actions, so
-     the Tasks panel has no second heading or duplicate create entry. */
+  /* The active filter panel and its summary sit directly below the Board
+     head, above the task scroll port. */
   .board-view__bar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--sp-3);
-    row-gap: 0;
+    flex: none;
     padding: 0 var(--gutter-page);
-    border-bottom: 1px solid var(--line);
+    background: var(--bg);
   }
 
   .board-view__bar .task-filter {
-    flex: 1 0 100%;
     padding-bottom: var(--sp-2);
   }
 
-  .board-view__tabs {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .board-view__bar-actions {
-    display: flex;
-    flex: none;
-    align-items: center;
-    gap: var(--sp-2);
-    padding-block: var(--sp-2);
-  }
-
-  .board-view__bar-actions .board-lanes__filter-toggle.is-active,
+  .board-view__task-actions .board-lanes__filter-toggle.is-active,
   .all-tasks__actions .board-lanes__filter-toggle.is-active {
     border-color: var(--line-strong);
     background: var(--accent-soft);
@@ -426,18 +411,105 @@
     min-height: 0;
   }
 
-  /* The Board title keeps its full name on narrow screens; the reader's own
-     request entry sits beside a short name and moves to its own line when the
-     title is long or the row is crowded. */
-  .board-view .page__title-row {
-    flex-wrap: wrap;
+  /* The Board head is one line only while its title, tabs, and actions fit.
+     A narrow pane, a long name, or an extra action falls back to the same head
+     in two tidy rows. BoardView toggles the one-line class to measure the
+     natural widths, and keeps it only when the row fits. */
+  .board-view__head {
+    display: grid;
+    flex: none;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "identity actions"
+      "tabs task";
+    grid-template-rows: minmax(52px, auto) minmax(48px, auto);
     align-items: center;
-    gap: var(--sp-2) var(--sp-3);
+    column-gap: var(--sp-3);
+    padding: 0 var(--gutter-page);
+    border-bottom: 1px solid var(--line);
+    background: var(--bg);
   }
 
-  .board-view .page__title-row > .board-scope {
+  .board-view__identity {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    min-width: 0;
+    grid-area: identity;
+    padding-top: var(--sp-1);
+  }
+
+  .board-view__identity .board-scope {
     flex: 0 1 auto;
+    min-width: 0;
     max-width: 100%;
+  }
+
+  .board-view__identity .board-scope__trigger {
+    min-width: 0;
+    text-align: start;
+  }
+
+  .board-view__tabs {
+    grid-area: tabs;
+    min-width: 0;
+    padding-bottom: var(--sp-1);
+  }
+
+  .board-view__task-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+    min-width: 0;
+    grid-area: task;
+    padding-bottom: var(--sp-1);
+  }
+
+  .board-view__head.is-single {
+    grid-template-columns: max-content max-content minmax(0, 1fr) max-content max-content;
+    grid-template-areas: "identity tabs . actions task";
+    grid-template-rows: minmax(calc(var(--h-head-page) + var(--sp-1)), auto);
+    column-gap: var(--sp-2);
+  }
+
+  .board-view__head.is-single .board-view__identity,
+  .board-view__head.is-single .board-view__tabs,
+  .board-view__head.is-single .board-view__task-actions {
+    min-width: max-content;
+  }
+
+  .board-view__head.is-single .board-view__identity .board-scope {
+    max-width: none;
+  }
+
+  .board-view__head.is-single .board-view__tabs {
+    overflow: visible;
+  }
+
+  .board-view__head.is-single .board-view__identity,
+  .board-view__head.is-single .board-view__tabs,
+  .board-view__head.is-single .board-view__actions,
+  .board-view__head.is-single .board-view__task-actions {
+    padding-block: 0;
+  }
+
+  .board-view__head.is-single .board-view__identity::after {
+    content: "";
+    flex: none;
+    width: 1px;
+    height: 19px;
+    margin-inline-start: var(--sp-2);
+    background: var(--line-strong);
+  }
+
+  .board-view[data-tab="tasks"] .board-view__head.is-single .board-view__task-actions::before {
+    content: "";
+    flex: none;
+    width: 1px;
+    height: 18px;
+    margin-inline-end: var(--sp-2);
+    background: var(--line-strong);
   }
 
   .board-view .board-scope__label {
@@ -449,53 +521,16 @@
     text-wrap: pretty;
   }
 
-  .board-view__request-callout {
-    display: inline-flex;
-    align-items: center;
-    justify-content: flex-start;
-    gap: var(--sp-2);
-    min-width: 0;
-    max-width: 100%;
-    min-height: var(--h-ctl-md);
-    padding: 0 var(--sp-3);
-    border: 1px solid var(--line);
-    border-radius: var(--r-md);
-    background: var(--accent-wash);
-    color: var(--ink);
-    font-size: var(--text-sm);
+  .board-view__head.is-single .board-scope__label {
+    overflow: visible;
+    text-overflow: clip;
     white-space: nowrap;
+    overflow-wrap: normal;
+    text-wrap: nowrap;
   }
 
-  .board-view__request-callout:hover:not(:disabled) {
-    border-color: var(--line-strong);
-    background: var(--sunken);
-  }
-
-  .board-view__request-count {
-    flex: none;
-  }
-
-  .board-view__request-label {
-    font-weight: 500;
-  }
-
-  .board-view__request-label-short {
-    display: none;
-  }
-
-  .board-view__request-cue {
-    min-width: 0;
-    max-width: 260px;
-    overflow: hidden;
-    padding-left: var(--sp-2);
-    border-left: 1px solid var(--line-strong);
-    color: var(--ink-3);
-    text-overflow: ellipsis;
-  }
-
-  .board-view__request-go {
-    flex: none;
-    color: var(--ink-4);
+  .board-view__new-task-label {
+    white-space: nowrap;
   }
 
   /* Request rows inside the Board sheet are flat hairline rows, not a second
@@ -649,23 +684,6 @@
       min-height: 0;
     }
 
-    .board-view__request-label {
-      flex: none;
-    }
-  }
-
-  @media (max-width: 560px) {
-    .board-view__request-callout {
-      padding-inline: var(--sp-2);
-    }
-
-    .board-view__request-cue {
-      display: block;
-      max-width: min(52vw, 260px);
-    }
-  }
-
-  @media (max-width: 900px) {
     .page__back.board-head__back {
       border-radius: var(--r-pill);
       color: var(--ink-2);
@@ -680,24 +698,26 @@
     .icon-btn.board-head__more:hover:not(:disabled) {
       border-color: var(--line-strong);
     }
+
+    .board-view__new-task {
+      width: var(--h-ctl-md);
+      padding: 0;
+    }
+
+    .board-view__new-task-label {
+      display: none;
+    }
   }
 
-  @media (max-width: 360px) {
-    .board-view__request-callout {
-      gap: var(--sp-1);
-      padding-inline: var(--sp-1);
+  /* Give all three tabs room beside the two touch targets, including the
+     longer English labels at 320px. The button heights stay unchanged. */
+  @media (max-width: 560px) {
+    .board-view__head {
+      column-gap: var(--sp-1);
     }
 
-    .board-view__request-label-full {
-      display: none;
-    }
-
-    .board-view__request-label-short {
-      display: inline;
-    }
-
-    .board-view__request-go {
-      display: none;
+    .board-view__tabs .tab-pill {
+      padding-inline: var(--sp-2);
     }
   }
 }

@@ -47,12 +47,14 @@
       transform var(--dur-fast) var(--ease-soft);
   }
 
-  .switch__input:checked + .switch__track {
+  .switch__input:checked + .switch__track,
+  .switch__track[data-state="on"] {
     border-color: var(--ink);
     background: var(--ink);
   }
 
-  .switch__input:checked + .switch__track .switch__thumb {
+  .switch__input:checked + .switch__track .switch__thumb,
+  .switch__track[data-state="on"] .switch__thumb {
     background: var(--bg);
     transform: translateX(16px);
   }
