@@ -16,7 +16,8 @@ use neha::cluster::admission::AdmissionConfig;
 /// silently across engines.
 pub const API_VERSION: &str = "v1.45";
 
-/// The Docker API version used for Standalone host bind-mount mode.
+/// The oldest Docker API version prefix used for Standalone host bind-mount mode
+/// on Docker 24/25 daemons before dynamic version negotiation raises it.
 pub const BIND_API_VERSION: &str = "v1.43";
 
 /// The oldest Docker API version accepted for Local and shared-volume modes.
@@ -24,6 +25,13 @@ pub const MINIMUM_API_VERSION: (u32, u32) = (1, 45);
 
 /// The oldest Docker API version accepted for Standalone host bind-mount mode.
 pub const MINIMUM_BIND_API_VERSION: (u32, u32) = (1, 43);
+
+/// The preferred Docker API version when the daemon supports it.
+///
+/// Negotiation stays within `[max(mode_minimum, daemon.MinAPIVersion), daemon.ApiVersion]`
+/// so older Docker 24/25 host-bind engines keep working while Docker 29+
+/// (`MinAPIVersion >= 1.44`) automatically negotiates an accepted version.
+pub const PREFERRED_API_VERSION: (u32, u32) = (1, 45);
 
 /// The port the control API listens on by default.
 pub const DEFAULT_PORT: u16 = 8787;
@@ -290,6 +298,12 @@ impl StorageBackend {
                 MINIMUM_API_VERSION
             }
         }
+    }
+
+    /// The preferred Docker API version when the daemon supports it.
+    #[must_use]
+    pub const fn preferred_api_version(&self) -> (u32, u32) {
+        PREFERRED_API_VERSION
     }
 
     /// Validates storage backend settings before any socket or Docker call.

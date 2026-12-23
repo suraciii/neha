@@ -109,8 +109,26 @@ pub fn router(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
-async fn health() -> Response {
-    Json(json!({"ok": true})).into_response()
+async fn health(State(state): State<Arc<AppState>>) -> Response {
+    match state.supervisor.ping_docker().await {
+        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::supervisor",
+                event = "supervisor.healthz.failed",
+                error_message = %error,
+                "Docker daemon ping failed during healthz"
+            );
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "ok": false,
+                    "error": "Docker daemon is not reachable",
+                })),
+            )
+                .into_response()
+        }
+    }
 }
 
 async fn metrics() -> Response {
@@ -951,6 +969,59 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(body_text(response).await, r#"{"ok":true}"#);
+
+        // When Docker ping fails, /healthz reports 503 rather than a false 200.
+        struct FailingPingDocker;
+        impl Docker for FailingPingDocker {
+            fn call<'a>(
+                &'a self,
+                _request: DockerRequest,
+            ) -> BoxFuture<'a, Result<Value, DockerError>> {
+                Box::pin(async { Ok(Value::Null) })
+            }
+            fn stream<'a>(
+                &'a self,
+                _request: DockerRequest,
+            ) -> BoxFuture<'a, Result<(), DockerError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn ping<'a>(&'a self) -> BoxFuture<'a, Result<(), DockerError>> {
+                Box::pin(async { Err(DockerError::transport("daemon unreachable")) })
+            }
+        }
+        let unhealthy_supervisor = Arc::new(Supervisor::new(
+            Arc::new(FailingPingDocker),
+            Settings {
+                mode: RuntimeMode::Local,
+                image: "neha-worker:test".to_owned(),
+                pull_missing: false,
+                storage: crate::config::StorageBackend::PerComputerVolume {
+                    volume_prefix: "neha-local-ws".to_owned(),
+                },
+                network: "bridge".to_owned(),
+                egress: None,
+                extra_hosts: Vec::new(),
+                bridge_port: 8790,
+                space_url: None,
+                public_host: None,
+                resources: Resources::default(),
+                max_active: None,
+                max_queue: None,
+            },
+            Arc::new(std::sync::RwLock::new(None)),
+        ));
+        let unhealthy_app = router(Arc::new(AppState::new(unhealthy_supervisor, TOKEN)));
+        let unhealthy = unhealthy_app
+            .oneshot(
+                HttpRequest::builder()
+                    .uri("/healthz")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unhealthy.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body_text(unhealthy).await.contains(r#""ok":false"#));
 
         let response = app
             .clone()
