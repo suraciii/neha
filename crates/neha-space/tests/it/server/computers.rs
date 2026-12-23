@@ -3104,7 +3104,10 @@ async fn a_min_channel_version_computer_stays_online_with_a_bare_welcome() {
     );
     assert_eq!(
         info.missing_capabilities,
-        vec![neha_computer::ComputerFeature::RemoteUpdate]
+        vec![
+            neha_computer::ComputerFeature::RemoteUpdate,
+            neha_computer::ComputerFeature::DocumentEngine,
+        ]
     );
 
     device.close(None).await.unwrap();

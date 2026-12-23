@@ -106,6 +106,32 @@ impl neha_computer::ComputerRuntime for RedactingRuntime<'_> {
         }
     }
 
+    fn take_pictures(&self) -> Vec<neha_computer::Picture> {
+        let mut pictures = Vec::new();
+        if let Some(picture) = self
+            .mcp_picture
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+        {
+            pictures.push(picture);
+        }
+        let target = self.last.lock().ok().and_then(|last| *last);
+        match target {
+            Some(computer) if computer != self.computer => {
+                if let Some(runtime) = self.granted.lock().ok().and_then(|granted| {
+                    granted
+                        .get(&computer)
+                        .map(|(_, runtime)| Arc::clone(runtime))
+                }) {
+                    pictures.extend(runtime.take_pictures());
+                }
+            }
+            _ => pictures.extend(self.inner.take_pictures()),
+        }
+        pictures
+    }
+
     fn read_bytes(
         &self,
         path: &str,

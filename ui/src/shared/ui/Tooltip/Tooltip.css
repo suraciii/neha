@@ -9,6 +9,7 @@
   /* The popover already carries the floating elevation; the tooltip only
      swaps the surface to the ink inversion and tightens the padding. */
   .popover.tooltip-popover {
+    z-index: var(--z-tooltip);
     max-width: 280px;
     padding: var(--sp-2) var(--sp-3);
     border-radius: var(--r-sm);

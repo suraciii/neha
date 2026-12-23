@@ -186,7 +186,20 @@ describe("the roster's Space chip", () => {
     expect(chip(view).classList.contains("spacechip--compact")).toBe(true);
     // A reader hears the count in the bridge's one sentence.
     expect(chip(view).getAttribute("aria-label")).toBe("Spaces: Acme, 0 waiting in other Spaces");
-    expect(chip(view).getAttribute("title")).toBe("Spaces: Acme, 0 waiting in other Spaces");
+    expect(chip(view).getAttribute("title")).toBeNull();
+    vi.useFakeTimers();
+    try {
+      fireEvent.mouseEnter(chip(view));
+      vi.advanceTimersByTime(400);
+      flush();
+      expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
+        "Spaces: Acme, 0 waiting in other Spaces",
+      );
+      fireEvent.mouseLeave(chip(view));
+      flush();
+    } finally {
+      vi.useRealTimers();
+    }
     expect(chip(view).getAttribute("aria-haspopup")).toBe("menu");
     expect(chip(view).querySelector(".spacechip__count")).toBeNull();
 
@@ -196,7 +209,20 @@ describe("the roster's Space chip", () => {
       expect(chip(view).querySelector(".spacechip__count")?.textContent).toBe("3"),
     );
     expect(chip(view).getAttribute("aria-label")).toBe("Spaces: Acme, 3 waiting in other Spaces");
-    expect(chip(view).getAttribute("title")).toBe("Spaces: Acme, 3 waiting in other Spaces");
+    expect(chip(view).getAttribute("title")).toBeNull();
+    vi.useFakeTimers();
+    try {
+      fireEvent.mouseEnter(chip(view));
+      vi.advanceTimersByTime(400);
+      flush();
+      expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
+        "Spaces: Acme, 3 waiting in other Spaces",
+      );
+      fireEvent.mouseLeave(chip(view));
+      flush();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("takes a rename from the shell's attention channel", async () => {

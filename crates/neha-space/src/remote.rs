@@ -572,11 +572,12 @@ pub struct RemoteRuntime {
     /// each action: a multi-line Vault entry the User removes stops arriving
     /// at the next one.
     secret_files: Arc<std::sync::Mutex<Vec<(String, String)>>>,
-    /// The picture the last action returned, until the loop takes it.
+    /// The pictures the last action returned, until the loop takes them.
     ///
-    /// One slot: the loop takes the picture right after the action that made
-    /// it, before it runs another action.
-    picture: std::sync::Mutex<Option<Picture>>,
+    /// The loop takes them right after the action that made them, before it
+    /// runs another action. Most actions make at most one; a document render
+    /// may return several.
+    picture: std::sync::Mutex<Vec<Picture>>,
     /// Whether this Computer is a Hosted one billed by wake time.
     ///
     /// A Hosted background process carries its lifetime limit in the start
@@ -607,7 +608,7 @@ impl RemoteRuntime {
             once_read_grant: std::sync::Mutex::new(None),
             env: Arc::new(std::sync::Mutex::new(Vec::new())),
             secret_files: Arc::new(std::sync::Mutex::new(Vec::new())),
-            picture: std::sync::Mutex::new(None),
+            picture: std::sync::Mutex::new(Vec::new()),
             hosted: false,
         }
     }
@@ -648,7 +649,7 @@ impl RemoteRuntime {
             once_read_grant: std::sync::Mutex::new(None),
             env: Arc::new(std::sync::Mutex::new(Vec::new())),
             secret_files: Arc::new(std::sync::Mutex::new(Vec::new())),
-            picture: std::sync::Mutex::new(None),
+            picture: std::sync::Mutex::new(Vec::new()),
             hosted: false,
         }
     }
@@ -934,25 +935,28 @@ impl RemoteRuntime {
     /// behind. A picture this build cannot use is ignored, because the action
     /// itself still succeeded and its result must not be lost over a broken
     /// image.
-    async fn keep_picture(
+    async fn keep_pictures(
         &self,
         may_carry_picture: bool,
         status: ActionStatus,
-        picture: Option<PictureBytes>,
+        pictures: Vec<PictureBytes>,
     ) {
         // Validating the JPEG decodes the whole picture, which is CPU-bound;
         // keep it off the Tokio worker while the action's result is recorded.
-        let picture = match picture {
-            Some(picture) if may_carry_picture && status == ActionStatus::Succeeded => {
-                tokio::task::spawn_blocking(move || picture.into_picture())
-                    .await
-                    .ok()
-                    .flatten()
-            }
-            _ => None,
+        let pictures = if may_carry_picture && status == ActionStatus::Succeeded {
+            tokio::task::spawn_blocking(move || {
+                pictures
+                    .into_iter()
+                    .filter_map(|picture| picture.into_picture())
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .unwrap_or_default()
+        } else {
+            Vec::new()
         };
         if let Ok(mut slot) = self.picture.lock() {
-            *slot = picture;
+            *slot = pictures;
         }
     }
 }
@@ -984,6 +988,9 @@ impl RemoteRuntime {
                             ..
                         }
                 } | Action::ReadFile { .. }
+                    | Action::Document {
+                        operation: neha::computer::DocumentOperation::Render { .. }
+                    }
             );
             let id = self.next_id();
             let mut access = self.access.clone();
@@ -1023,6 +1030,18 @@ impl RemoteRuntime {
                     return ActionResult::failed(neha::computer::feature_unavailable_refusal(
                         &name,
                         neha::computer::ComputerFeature::AppendFile,
+                    ));
+                }
+                if matches!(&action, Action::Document { .. })
+                    && link.channel_version() < neha::computer::DOCUMENT_ENGINE_CHANNEL_VERSION
+                {
+                    let name = self
+                        .computer_name()
+                        .unwrap_or_else(|| "this Computer".to_owned());
+                    zeroize_action_secret(&mut action);
+                    return ActionResult::failed(neha::computer::feature_unavailable_refusal(
+                        &name,
+                        neha::computer::ComputerFeature::DocumentEngine,
                     ));
                 }
                 // Take a one-shot grant only once the bind passed: a failed
@@ -1072,25 +1091,28 @@ impl RemoteRuntime {
             // The picture belongs to the answer it arrived with, so no later
             // request can be credited with it. A cancelled or timed-out answer
             // carries none: its slot is cleared for the action that failed.
-            let (result, picture) = match answer {
+            let (result, pictures) = match answer {
                 Ok(RequestAttempt::Answered(Answer::ActionResult { result, picture })) => {
-                    (result, picture)
+                    (result, picture.into_iter().collect::<Vec<_>>())
+                }
+                Ok(RequestAttempt::Answered(Answer::DocumentResult { result, pictures })) => {
+                    (result, pictures)
                 }
                 Ok(RequestAttempt::Answered(Answer::Bytes(_))) => (
                     ActionResult::failed("the Computer answered an action with bytes"),
-                    None,
+                    Vec::new(),
                 ),
                 Ok(RequestAttempt::Answered(Answer::ScreenGeometryApplied { .. })) => (
                     ActionResult::failed(
                         "the Computer answered an action with a screen size answer",
                     ),
-                    None,
+                    Vec::new(),
                 ),
                 Ok(RequestAttempt::Answered(Answer::WorkspaceUpdated { .. })) => (
                     ActionResult::failed(
                         "the Computer answered an action with a working directory answer",
                     ),
-                    None,
+                    Vec::new(),
                 ),
                 Ok(
                     RequestAttempt::Answered(Answer::McpTools { .. })
@@ -1100,10 +1122,10 @@ impl RemoteRuntime {
                     ActionResult::failed(
                         "the Computer answered an action with a Computer MCP answer",
                     ),
-                    None,
+                    Vec::new(),
                 ),
                 Ok(RequestAttempt::Answered(Answer::Failed(message))) => {
-                    (ActionResult::failed(message), None)
+                    (ActionResult::failed(message), Vec::new())
                 }
                 Ok(RequestAttempt::Answered(Answer::Gone(message))) => (
                     ActionResult {
@@ -1112,7 +1134,7 @@ impl RemoteRuntime {
                         error: Some(message),
                         usage: Box::new(neha::usage::Usage::default()),
                     },
-                    None,
+                    Vec::new(),
                 ),
                 // No channel could take a frame that never left, so the
                 // action's outcome is unknown and it is not sent again.
@@ -1123,7 +1145,7 @@ impl RemoteRuntime {
                         error: Some(OFFLINE.to_owned()),
                         usage: Box::new(neha::usage::Usage::default()),
                     },
-                    None,
+                    Vec::new(),
                 ),
                 Err(_) => (
                     ActionResult {
@@ -1132,11 +1154,11 @@ impl RemoteRuntime {
                         error: Some("timed out".to_owned()),
                         usage: Box::new(neha::usage::Usage::default()),
                     },
-                    None,
+                    Vec::new(),
                 ),
             };
             zeroize_action_secret(&mut action);
-            self.keep_picture(may_carry_picture, result.status, picture)
+            self.keep_pictures(may_carry_picture, result.status, pictures)
                 .await;
             result
         }
@@ -1364,6 +1386,7 @@ impl RemoteRuntime {
         };
         match answer {
             Ok(RequestAttempt::Answered(Answer::ActionResult { result, .. })) => result,
+            Ok(RequestAttempt::Answered(Answer::DocumentResult { result, .. })) => result,
             Ok(RequestAttempt::Answered(Answer::Bytes(_))) => {
                 ActionResult::failed("the Computer answered a process call with bytes")
             }
@@ -1416,12 +1439,19 @@ impl ComputerRuntime for RemoteRuntime {
         self.picture
             .lock()
             .ok()
-            .and_then(|mut picture| picture.take())
+            .and_then(|mut pictures| (!pictures.is_empty()).then(|| pictures.remove(0)))
+    }
+
+    fn take_pictures(&self) -> Vec<Picture> {
+        self.picture
+            .lock()
+            .map(|mut pictures| std::mem::take(&mut *pictures))
+            .unwrap_or_default()
     }
 
     fn put_picture(&self, picture: Picture) {
         if let Ok(mut slot) = self.picture.lock() {
-            *slot = Some(picture);
+            *slot = vec![picture];
         }
     }
 
@@ -1467,6 +1497,11 @@ impl ComputerRuntime for RemoteRuntime {
             };
             match answer {
                 Ok(RequestAttempt::Answered(Answer::Bytes(bytes))) => Ok(bytes),
+                Ok(RequestAttempt::Answered(Answer::DocumentResult { .. })) => {
+                    Err(ByteError::Failed(
+                        "the Computer answered a File take with a document result".to_owned(),
+                    ))
+                }
                 Ok(RequestAttempt::Answered(Answer::ActionResult { .. })) => {
                     Err(ByteError::Failed(
                         "the Computer answered a File take with an action result".to_owned(),
@@ -1561,6 +1596,11 @@ impl ComputerRuntime for RemoteRuntime {
                 // A File delivery is acknowledged with no bytes back, or with
                 // a successful action result.
                 Ok(RequestAttempt::Answered(Answer::Bytes(_))) => Ok(()),
+                Ok(RequestAttempt::Answered(Answer::DocumentResult { .. })) => {
+                    Err(ByteError::Failed(
+                        "the Computer answered a File delivery with a document result".to_owned(),
+                    ))
+                }
                 Ok(RequestAttempt::Answered(Answer::ActionResult { result, .. }))
                     if result.status == ActionStatus::Succeeded =>
                 {

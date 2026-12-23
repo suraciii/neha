@@ -9,6 +9,7 @@ import Button from "@/shared/ui/Button";
 import Disclosure from "@/shared/ui/Disclosure";
 import Icon from "@/shared/ui/Icon";
 import StatePill from "@/shared/ui/StatePill";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import {
   botAccessSummary,
   packageHasEnableable,
@@ -776,21 +777,44 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
       </Show>
 
       <Show when={homepageAddress()}>
-        {(address) => (
-          <a
-            class="package-detail__homepage"
-            href={address()}
-            target="_blank"
-            rel="noopener noreferrer"
-            title={address()}
-          >
-            <span>{t("package.homepage")}</span>
-            <span class="package-detail__homepage-link">
-              {homepageLabel(address())}
-              <Icon name="external" size="sm" />
-            </span>
-          </a>
-        )}
+        {(address) => {
+          const [linkEl, setLinkEl] = createSignal<HTMLAnchorElement>();
+          const linkTip = useTooltip({
+            content: address,
+            anchor: linkEl,
+            describe: () => true,
+            keyboardFocusOnly: true,
+          });
+          return (
+            <>
+              <a
+                ref={setLinkEl}
+                class="package-detail__homepage"
+                href={address()}
+                target="_blank"
+                rel="noopener noreferrer"
+                onMouseEnter={linkTip.onMouseEnter}
+                onMouseLeave={linkTip.onMouseLeave}
+                onPointerDown={linkTip.onPointerDown}
+                onFocus={linkTip.onFocusIn}
+                onBlur={linkTip.onFocusOut}
+              >
+                <span>{t("package.homepage")}</span>
+                <span class="package-detail__homepage-link">
+                  {homepageLabel(address())}
+                  <Icon name="external" size="sm" />
+                </span>
+              </a>
+              <TooltipPopover
+                anchor={linkEl()}
+                open={linkTip.open()}
+                tooltipId={linkTip.tooltipId}
+                content={address()}
+                onClose={linkTip.hide}
+              />
+            </>
+          );
+        }}
       </Show>
 
       <Disclosure

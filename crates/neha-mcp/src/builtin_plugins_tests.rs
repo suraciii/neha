@@ -321,7 +321,7 @@ fn every_official_package_is_valid_embeddable_package_data() {
             coding_body = Some(skill.body.clone());
         } else if office {
             assert_eq!(package.category, "productivity");
-            assert_eq!(package.version, "1.1.0");
+            assert_eq!(package.version, "1.2.0");
             assert!(
                 !package_files.contains_key("mcp.json"),
                 "office carries no mcp.json"
@@ -352,9 +352,19 @@ fn every_official_package_is_valid_embeddable_package_data() {
             assert_eq!(skill.name, "office");
             assert_eq!(
                 skill.description,
-                "Create, read, edit, convert, or validate Word (.docx/.doc), PowerPoint \
-                 (.pptx/.ppt), Excel (.xlsx/.xls), and PDF files."
+                "Create, read, edit, convert, recalculate, or visually inspect Word \
+                 (.docx/.doc), PowerPoint (.pptx/.ppt), Excel (.xlsx/.xls), and PDF files."
             );
+            assert_eq!(
+                package.description, skill.description,
+                "the package and its Skill frontmatter carry the same description"
+            );
+            assert_eq!(
+                manifest["description"],
+                json!(skill.description),
+                "plugin.json carries the same description"
+            );
+            assert_eq!(manifest["version"], json!(package.version));
             assert!(skill.scripts.is_empty(), "office carries no scripts");
             assert!(skill.assets.is_empty());
             assert_eq!(
@@ -394,15 +404,6 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 "neha chat send --file",
                 "`plan`",
                 "soffice",
-                "pdftoppm",
-                "-env:UserInstallation=",
-                "--outdir",
-                "read_file",
-                "only if your current Model accepts images",
-                "non-vision Models skip the whole visual path",
-                "preview dir:",
-                "rm -rf \"$tmp\"",
-                "Remove-Item -Recurse -Force $tmp",
                 "Keep the original file",
                 "LibreOffice",
                 "Chromium",
@@ -412,12 +413,53 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 "PowerPoint.Application",
                 "skill(name: \"office\", reference: \"<file>\")",
                 "Draft-first",
+                "## 3. Visual inspection, conversion, and recalculation",
+                "Call `load_tools` with query `document` to enable `document_render`, `document_convert`, and `document_recalculate`:",
+                "- **Legacy formats** (`.doc`, `.ppt`, `.xls`, `.odt`, `.odp`, `.ods`): convert with `document_convert` to `.docx`/`.pptx`/`.xlsx` before reading or editing in Python.",
+                "- **Visual checks** (vision-capable Models only): call `document_render` on 1–2 dense slides or pages (max one fix round); fix only obvious clipping, overlap, or substituted fonts reported in `missingFonts`, then deliver.",
+                "- **Excel cached values**: call `document_recalculate` when formula results must display in viewers that do not recalculate.",
+                "- **PDF export**: call `document_convert` with `format: \"pdf\"`.",
+                "- If a `document_*` tool reports `unavailable`, fall back to Python structural validation and note the limitation — never install LibreOffice or substitute ad-hoc shell converters.",
             ] {
                 assert!(
                     skill.body.contains(needle),
                     "the office Skill covers {needle}"
                 );
             }
+            // The shell preview path (LibreOffice plus pdftoppm into a printed
+            // preview directory, read back with read_file) is gone: the
+            // document tools render instead.
+            for retired in [
+                "pdftoppm",
+                "-env:UserInstallation=",
+                "--outdir",
+                "--convert-to",
+                "read_file",
+                "preview dir:",
+                "rm -rf",
+                "Remove-Item",
+                "Get-Command",
+                "Visual check and conversion",
+            ] {
+                assert!(
+                    !skill.body.contains(retired),
+                    "the office Skill no longer carries the shell preview path: {retired}"
+                );
+            }
+            // The document tools live in section 3 alone, between the format
+            // reference and the delivery rule.
+            let section_3 = skill
+                .body
+                .find("## 3. Visual inspection, conversion, and recalculation")
+                .expect("section 3");
+            let section_4 = skill.body.find("## 4. Deliver").expect("section 4");
+            assert!(section_3 < section_4, "section 3 precedes section 4");
+            assert!(
+                skill.body[section_3..section_4].contains("document_recalculate")
+                    && !skill.body[..section_3].contains("document_")
+                    && !skill.body[section_4..].contains("document_"),
+                "the document tools live only in section 3"
+            );
             for delivery in [
                 "Main Chat on a Hosted or Local Computer: deliver with `neha chat send --file <path>`",
                 "Subagent or SSH Computer: never call `neha chat send`; save to the shared Workspace or host path and report the path in your final answer.",

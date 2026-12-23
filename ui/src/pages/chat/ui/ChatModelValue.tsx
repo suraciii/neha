@@ -15,6 +15,7 @@ import { t } from "@/shared/i18n";
 import { modelSourceLabel } from "@/shared/lib/models";
 import Icon from "@/shared/ui/Icon";
 import Popover from "@/shared/ui/Popover";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import { accepted, inUse, nearestLevel } from "../model/botPanel";
 import BotModelPicker, { type ModelPickerHandle } from "./BotModelPicker";
 
@@ -278,6 +279,15 @@ export default function ChatModelValue(props: {
     if (restore) queueMicrotask(() => readOnlyTrigger?.focus());
   }
 
+  const [readOnlyAnchor, setReadOnlyAnchor] = createSignal<HTMLButtonElement>();
+  const readOnlyTooltip = () => `${value()} — ${readOnlyHint()}`;
+  const readOnlyTip = useTooltip({
+    content: readOnlyTooltip,
+    anchor: readOnlyAnchor,
+    disabled: () => owner() || readOnlyOpen(),
+    keyboardFocusOnly: true,
+  });
+
   return (
     <div class="chat-model">
       <Show
@@ -285,14 +295,21 @@ export default function ChatModelValue(props: {
         fallback={
           <>
             <button
-              ref={readOnlyTrigger}
+              ref={(element) => {
+                readOnlyTrigger = element;
+                setReadOnlyAnchor(element);
+              }}
               class={`chat-model__value chat-model__value--readonly${compactReadOnly() ? " chat-model__value--compact" : ""}`}
               type="button"
               aria-haspopup="dialog"
               aria-expanded={readOnlyOpen() ? "true" : "false"}
               aria-controls={readOnlyOpen() ? readOnlyPanelId : undefined}
               aria-label={readOnlyName()}
-              title={`${value()} — ${readOnlyHint()}`}
+              onMouseEnter={readOnlyTip.onMouseEnter}
+              onMouseLeave={readOnlyTip.onMouseLeave}
+              onPointerDown={readOnlyTip.onPointerDown}
+              onFocus={readOnlyTip.onFocusIn}
+              onBlur={readOnlyTip.onFocusOut}
               onClick={() => setReadOnlyOpen((open) => !open)}
             >
               <Show
@@ -316,8 +333,15 @@ export default function ChatModelValue(props: {
                 )}
               </Show>
             </button>
+            <TooltipPopover
+              anchor={readOnlyAnchor()}
+              open={readOnlyTip.open()}
+              tooltipId={readOnlyTip.tooltipId}
+              content={readOnlyTooltip()}
+              onClose={readOnlyTip.hide}
+            />
             <Popover
-              anchor={readOnlyTrigger}
+              anchor={readOnlyAnchor()}
               open={readOnlyOpen()}
               onClose={closeReadOnly}
               align="start"

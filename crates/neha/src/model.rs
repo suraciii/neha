@@ -261,21 +261,32 @@ impl Message {
     }
 
     /// Builds a tool result Message that may carry one picture.
-    ///
-    /// A tool result still hands back at most one picture; the picture joins
-    /// the Message's picture list so a User turn can carry several.
     #[must_use]
     pub fn tool_result_with_picture(
         tool_call_id: impl Into<String>,
         content: impl Into<String>,
         picture: Option<Picture>,
     ) -> Self {
+        Self::tool_result_with_pictures(tool_call_id, content, picture.into_iter().collect())
+    }
+
+    /// Builds a tool result Message that may carry several pictures.
+    ///
+    /// A screen read carries one; a document render carries one picture per
+    /// rendered page or area. The pictures join the Message's picture list so
+    /// a vision Model reads them beside the result.
+    #[must_use]
+    pub fn tool_result_with_pictures(
+        tool_call_id: impl Into<String>,
+        content: impl Into<String>,
+        pictures: Vec<Picture>,
+    ) -> Self {
         Self {
             role: Role::Tool,
             content: Some(content.into()),
             tool_calls: Vec::new(),
             tool_call_id: Some(tool_call_id.into()),
-            pictures: picture.into_iter().collect(),
+            pictures,
         }
     }
 }

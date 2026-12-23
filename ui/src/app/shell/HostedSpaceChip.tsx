@@ -15,6 +15,7 @@ import Button from "@/shared/ui/Button";
 import { Input } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 
 export interface HostedSpaceChipProps {
   // The name the deployment directory gives the Space, or null until the read
@@ -34,12 +35,19 @@ export default function HostedSpaceChip(props: HostedSpaceChipProps) {
   const [draft, setDraft] = createSignal("");
   const [error, setError] = createSignal<string | null>(null);
   let menuPanel: HTMLDivElement | undefined;
-  let chip: HTMLButtonElement | undefined;
+  const [chip, setChip] = createSignal<HTMLButtonElement>();
   let field: HTMLInputElement | undefined;
 
   // The directory's name, or the host until its answer lands. The host is the
   // one fact this origin always knows.
   const name = () => props.name ?? browserLocation.hostname();
+  const tip = useTooltip({
+    content: name,
+    anchor: chip,
+    disabled: open,
+    describe: () => false,
+    keyboardFocusOnly: true,
+  });
   // The address line keeps the port a development deployment uses; production
   // serves each Space on its own hostname, where the two are equal.
   const host = () => browserLocation.host();
@@ -112,11 +120,15 @@ export default function HostedSpaceChip(props: HostedSpaceChipProps) {
       <button
         class="spacechip"
         type="button"
-        ref={chip}
+        ref={setChip}
         aria-haspopup="menu"
         aria-expanded={open() ? "true" : "false"}
         aria-label={t("spaces.chip.hostedAria", { label: name() })}
-        title={name()}
+        onMouseEnter={tip.onMouseEnter}
+        onMouseLeave={tip.onMouseLeave}
+        onPointerDown={tip.onPointerDown}
+        onFocus={tip.onFocusIn}
+        onBlur={tip.onFocusOut}
         onClick={openMenu}
       >
         <span class="spacemark spacemark--current" aria-hidden="true">
@@ -125,8 +137,15 @@ export default function HostedSpaceChip(props: HostedSpaceChipProps) {
         <span class="spacechip__label">{name()}</span>
         <Icon name="chevron-down" size="sm" class="spacechip__caret" />
       </button>
+      <TooltipPopover
+        anchor={chip()}
+        open={tip.open()}
+        tooltipId={tip.tooltipId}
+        content={name()}
+        onClose={tip.hide}
+      />
       <MenuPanel
-        anchor={chip}
+        anchor={chip()}
         open={open()}
         onClose={(reason) => {
           if (reason === "select") return;
@@ -211,7 +230,7 @@ export default function HostedSpaceChip(props: HostedSpaceChipProps) {
           label={t("spaces.hosted.settings")}
           onSelect={() => {
             closeMenu();
-            chip?.focus();
+            chip()?.focus();
             props.onSettings();
           }}
         />

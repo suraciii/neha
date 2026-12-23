@@ -1,9 +1,10 @@
 import type { JSX } from "@solidjs/web";
-import { Show } from "solid-js";
+import { createSignal, Show } from "solid-js";
 
 import { dataAttrs } from "@/shared/lib/interaction";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import Spinner from "@/shared/ui/Spinner";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import "./Button.css";
 
 // One text button for the whole client: primary, quiet, soft (low-noise tinted
@@ -115,19 +116,67 @@ function buttonContent(props: ButtonProps): JSX.Element {
 }
 
 export default function Button(props: ButtonProps) {
+  const [anchor, setAnchor] = createSignal<HTMLElement>();
   const busy = () => Boolean(props.loading || props.ariaBusy);
+  const tip = useTooltip({
+    content: () => props.title,
+    anchor,
+    disabled: () => pressBlocked(props) || Boolean(props.ariaExpanded),
+    describe: () => false,
+    keyboardFocusOnly: true,
+  });
 
   return (
-    <Show
-      when={props.href !== undefined}
-      fallback={
-        <button
+    <>
+      <Show
+        when={props.href !== undefined}
+        fallback={
+          <button
+            {...dataAttrs(props)}
+            ref={(element) => {
+              setAnchor(element);
+              props.ref?.(element);
+            }}
+            class={buttonClass(props)}
+            type={props.type ?? "button"}
+            form={props.form}
+            disabled={pressBlocked(props)}
+            hidden={props.hidden}
+            aria-label={props.ariaLabel}
+            aria-pressed={
+              props.ariaPressed === undefined ? undefined : props.ariaPressed ? "true" : "false"
+            }
+            aria-expanded={
+              props.ariaExpanded === undefined ? undefined : props.ariaExpanded ? "true" : "false"
+            }
+            aria-haspopup={props.ariaHasPopup}
+            aria-controls={props.ariaControls}
+            aria-describedby={props.ariaDescribedBy}
+            aria-busy={busy() ? "true" : undefined}
+            onMouseEnter={tip.onMouseEnter}
+            onMouseLeave={tip.onMouseLeave}
+            onPointerDown={tip.onPointerDown}
+            onFocus={tip.onFocusIn}
+            onBlur={tip.onFocusOut}
+            onClick={props.onClick}
+            onKeyDown={props.onKeyDown}
+          >
+            {buttonContent(props)}
+          </button>
+        }
+      >
+        {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: link-shaped toggle */}
+        <a
           {...dataAttrs(props)}
-          ref={(element) => props.ref?.(element)}
+          ref={(element) => {
+            setAnchor(element);
+            props.anchorRef?.(element);
+          }}
           class={buttonClass(props)}
-          type={props.type ?? "button"}
-          form={props.form}
-          disabled={pressBlocked(props)}
+          href={props.href}
+          target={props.target}
+          rel={props.rel}
+          download={props.download}
           hidden={props.hidden}
           aria-label={props.ariaLabel}
           aria-pressed={
@@ -140,48 +189,31 @@ export default function Button(props: ButtonProps) {
           aria-controls={props.ariaControls}
           aria-describedby={props.ariaDescribedBy}
           aria-busy={busy() ? "true" : undefined}
-          title={props.title}
-          onClick={props.onClick}
-          onKeyDown={props.onKeyDown}
+          aria-disabled={pressBlocked(props) ? "true" : undefined}
+          onMouseEnter={tip.onMouseEnter}
+          onMouseLeave={tip.onMouseLeave}
+          onPointerDown={tip.onPointerDown}
+          onFocus={tip.onFocusIn}
+          onBlur={tip.onFocusOut}
+          onClick={(event) => {
+            if (pressBlocked(props)) {
+              event.preventDefault();
+              return;
+            }
+            callClick(props, event);
+          }}
+          onKeyDown={(event) => callKeyDown(props, event)}
         >
           {buttonContent(props)}
-        </button>
-      }
-    >
-      {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: link-shaped toggle */}
-      <a
-        {...dataAttrs(props)}
-        ref={(element) => props.anchorRef?.(element)}
-        class={buttonClass(props)}
-        href={props.href}
-        target={props.target}
-        rel={props.rel}
-        download={props.download}
-        hidden={props.hidden}
-        aria-label={props.ariaLabel}
-        aria-pressed={
-          props.ariaPressed === undefined ? undefined : props.ariaPressed ? "true" : "false"
-        }
-        aria-expanded={
-          props.ariaExpanded === undefined ? undefined : props.ariaExpanded ? "true" : "false"
-        }
-        aria-haspopup={props.ariaHasPopup}
-        aria-controls={props.ariaControls}
-        aria-describedby={props.ariaDescribedBy}
-        aria-busy={busy() ? "true" : undefined}
-        aria-disabled={pressBlocked(props) ? "true" : undefined}
-        title={props.title}
-        onClick={(event) => {
-          if (pressBlocked(props)) {
-            event.preventDefault();
-            return;
-          }
-          callClick(props, event);
-        }}
-        onKeyDown={(event) => callKeyDown(props, event)}
-      >
-        {buttonContent(props)}
-      </a>
-    </Show>
+        </a>
+      </Show>
+      <TooltipPopover
+        anchor={anchor()}
+        open={tip.open()}
+        tooltipId={tip.tooltipId}
+        content={props.title}
+        onClose={tip.hide}
+      />
+    </>
   );
 }

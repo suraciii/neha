@@ -85,6 +85,11 @@
     --attention-line: #cfcfcf;
     --attention-ink: #ffffff;
 
+    --warning: #c24700;
+    --warning-soft: #fff5ed;
+    --warning-line: #fac89e;
+    --warning-bar: #dc5600;
+
     --danger: #b42318;
     --danger-soft: #fbe9e7;
     --danger-line: #f2c9c4;
@@ -145,6 +150,12 @@
     --text-title: 17px;
     --text-display: 23px;
 
+    /* Shared line-height scale across compact UI, prose, and CJK body copy. */
+    --lh-tight: 1.25;
+    --lh-snug: 1.4;
+    --lh-base: 1.5;
+    --lh-cjk: 1.6;
+
     --sp-1: 4px;
     --sp-2: 8px;
     --sp-3: 12px;
@@ -195,11 +206,12 @@
     --h-composer: 44px;
     --h-head-page: 52px;
 
-    /* Four stacking tiers, so no two overlay classes collide. */
+    /* Five stacking tiers, so tooltips always clear popovers and menus. */
     --z-sticky: 10;
     --z-overlay: 30;
     --z-dialog: 40;
     --z-portal: 120;
+    --z-tooltip: 140;
 
     /* The two content measures a management surface shares: one reading column
      for prose, forms, and details, and the wider measure for a list or a
@@ -274,6 +286,11 @@
     --attention-soft: #2a2a2a;
     --attention-line: #3f3f3f;
     --attention-ink: #0a0a0a;
+
+    --warning: #ff9f43;
+    --warning-soft: #2a180a;
+    --warning-line: #693710;
+    --warning-bar: #ff9838;
 
     --danger: #f97066;
     --danger-soft: #331a17;

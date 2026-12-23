@@ -118,6 +118,55 @@ pub fn validate_browser_url(url: &str) -> Result<String, String> {
     Ok(trimmed.to_owned())
 }
 
+/// One document operation a Bot asks its Computer to run.
+///
+/// The paths stay exactly as the Model wrote them: the Computer resolves the
+/// input under its read rules and writes the output under its write rules.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DocumentOperation {
+    /// Renders pages, slides, or worksheet areas as bounded images.
+    Render {
+        /// The input file path.
+        input: String,
+        /// The 1-based page or slide numbers to render.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pages: Option<Vec<u32>>,
+        /// The exact worksheet name to render.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sheet: Option<String>,
+        /// The A1 range inside `sheet`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        range: Option<String>,
+        /// The raster resolution in DPI.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dpi: Option<u32>,
+    },
+    /// Converts an Office or OpenDocument input to another format.
+    Convert {
+        /// The input file path.
+        input: String,
+        /// The target format.
+        format: String,
+        /// The destination path; absent keeps the input unchanged beside it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+        /// The exact worksheet name for a CSV export.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sheet: Option<String>,
+    },
+    /// Recalculates a workbook and saves it with refreshed cached values.
+    Recalculate {
+        /// The input workbook path.
+        input: String,
+        /// The output workbook format.
+        format: String,
+        /// The destination path; absent writes a recalculated copy beside it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+    },
+}
+
 /// One action a Bot asks its Computer to run.
 ///
 /// The channel's wire spelling is the Computer's own `WireAction`; this type's
@@ -173,6 +222,11 @@ pub enum Action {
         content: String,
         /// The arguments passed after the script path.
         arguments: Vec<String>,
+    },
+    /// Renders, converts, or recalculates a document on this Computer.
+    Document {
+        /// The document operation.
+        operation: DocumentOperation,
     },
 }
 
@@ -329,6 +383,15 @@ pub trait ComputerRuntime {
     /// previous screen picture and puts a changed picture back so the loop
     /// records and sends it. A runtime with no picture slot ignores it.
     fn put_picture(&self, _picture: Picture) {}
+
+    /// Takes every picture the last action returned, when it made any.
+    ///
+    /// Most actions make at most one picture; a document render may return
+    /// several. A runtime that keeps a single-picture slot answers with that
+    /// one, so a caller never has to know which kind of action produced it.
+    fn take_pictures(&self) -> Vec<Picture> {
+        self.take_picture().into_iter().collect()
+    }
 
     /// Reads a file's bytes from the workspace.
     ///
@@ -1519,7 +1582,9 @@ pub struct ProcessInfo {
 /// channel, and update capability and status reporting. Version 29 adds the
 /// remote update frames (`HostFrame::ApplyUpdate` and
 /// `DeviceFrame::UpdateProgress`) and the update engine; a Space must never
-/// send those frames to a Computer that speaks an older version.
+/// send those frames to a Computer that speaks an older version. Version 30
+/// adds `WireAction::Document` and `DeviceFrame::DocumentResult`; a Space must
+/// keep document actions away from a Computer that speaks an older version.
 ///
 /// Earlier versions, in order: 6 screen actions; 7 viewer control;
 /// 8 the held screen lease; 9 the screen control generation; 10 the target
@@ -1542,8 +1607,9 @@ pub struct ProcessInfo {
 /// `WorkspaceUpdated`, and `ensure_shared`); 26 `WireAction::AppendFile`;
 /// 27 owner-editable Computer MCP configuration (`HostFrame::McpConfigGet`/
 /// `McpConfigSet`, `DeviceFrame::McpConfig`, `McpInventoryUpdated`) and
-/// `HostFrame::RemoveEmptyBotDir`.
-pub const CHANNEL_VERSION: u32 = 29;
+/// `HostFrame::RemoveEmptyBotDir`; 29 the remote update protocol; 30
+/// `WireAction::Document`/`DeviceFrame::DocumentResult`.
+pub const CHANNEL_VERSION: u32 = 30;
 
 /// The oldest Computer channel version this Space accepts on a working channel.
 ///
@@ -1570,6 +1636,9 @@ pub const WORKSPACE_MANAGEMENT_CHANNEL_VERSION: u32 = 25;
 pub const APPEND_FILE_CHANNEL_VERSION: u32 = 26;
 /// The channel version that introduced the remote update protocol.
 pub const REMOTE_UPDATE_CHANNEL_VERSION: u32 = 29;
+/// The channel version that introduced document tools
+/// (`WireAction::Document` and `DeviceFrame::DocumentResult`).
+pub const DOCUMENT_ENGINE_CHANNEL_VERSION: u32 = 30;
 
 /// How a Local Computer's Neha compares with the connected Space's version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -1689,6 +1758,8 @@ pub enum ComputerFeature {
     AppendFile,
     /// Receiving a remote update from the Space.
     RemoteUpdate,
+    /// Rendering, converting, and recalculating documents.
+    DocumentEngine,
 }
 
 impl ComputerFeature {
@@ -1700,6 +1771,7 @@ impl ComputerFeature {
             Self::WorkspaceManagement => WORKSPACE_MANAGEMENT_CHANNEL_VERSION,
             Self::AppendFile => APPEND_FILE_CHANNEL_VERSION,
             Self::RemoteUpdate => REMOTE_UPDATE_CHANNEL_VERSION,
+            Self::DocumentEngine => DOCUMENT_ENGINE_CHANNEL_VERSION,
         }
     }
 
@@ -1711,6 +1783,7 @@ impl ComputerFeature {
             Self::WorkspaceManagement => "working-directory changes",
             Self::AppendFile => "appending files",
             Self::RemoteUpdate => "remote updates",
+            Self::DocumentEngine => "document tools",
         }
     }
 }
@@ -1725,6 +1798,7 @@ pub fn missing_features_for_version(version: u32) -> Vec<ComputerFeature> {
         ComputerFeature::WorkspaceManagement,
         ComputerFeature::AppendFile,
         ComputerFeature::RemoteUpdate,
+        ComputerFeature::DocumentEngine,
     ]
     .into_iter()
     .filter(|feature| version < feature.min_channel_version())
@@ -3168,13 +3242,24 @@ mod tests {
         );
         assert_eq!(
             super::missing_features_for_version(28),
-            vec![super::ComputerFeature::RemoteUpdate],
-            "a v28 Computer keeps every working feature and only lacks remote updates"
+            vec![
+                super::ComputerFeature::RemoteUpdate,
+                super::ComputerFeature::DocumentEngine,
+            ],
+            "a v28 Computer keeps every working feature and only lacks remote updates and document tools"
+        );
+        assert_eq!(
+            super::missing_features_for_version(29),
+            vec![super::ComputerFeature::DocumentEngine],
+            "a v29 Computer has remote updates and only lacks document tools"
         );
         assert_eq!(
             super::missing_features_for_version(27),
-            vec![super::ComputerFeature::RemoteUpdate],
-            "a v27 Computer keeps every working feature and only lacks remote updates"
+            vec![
+                super::ComputerFeature::RemoteUpdate,
+                super::ComputerFeature::DocumentEngine,
+            ],
+            "a v27 Computer keeps every working feature and only lacks remote updates and document tools"
         );
         assert_eq!(
             super::missing_features_for_version(22),
@@ -3183,12 +3268,14 @@ mod tests {
                 super::ComputerFeature::WorkspaceManagement,
                 super::ComputerFeature::AppendFile,
                 super::ComputerFeature::RemoteUpdate,
+                super::ComputerFeature::DocumentEngine,
             ]
         );
         assert_eq!(super::MIN_CHANNEL_VERSION, 27);
-        assert_eq!(super::CHANNEL_VERSION, 29);
+        assert_eq!(super::CHANNEL_VERSION, 30);
         assert_eq!(super::MAINTENANCE_PROTOCOL_MIN_VERSION, 29);
         assert_eq!(super::REMOTE_UPDATE_CHANNEL_VERSION, 29);
+        assert_eq!(super::DOCUMENT_ENGINE_CHANNEL_VERSION, 30);
         const {
             assert!(
                 super::MAINTENANCE_PROTOCOL_MIN_VERSION >= super::REMOTE_UPDATE_CHANNEL_VERSION,

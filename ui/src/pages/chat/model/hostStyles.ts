@@ -120,9 +120,9 @@ type StyleSource = { readonly token: string } | { readonly value: string };
 // Colors follow the neutral surface ladder (page ground, quiet panel, recessed
 // well) and the ink ladder (primary through ghost to disabled). The inverse
 // pair is the client's own primary-control contrast: `--ink` fills and `--bg`
-// reads on it. `info` takes the monochrome accent role, `warning` the
-// monochrome attention role, and `danger`/`success` their own status marks;
-// Neha keeps saturated hue for status marks only, so no new hue is invented.
+// reads on it. `info` takes the monochrome accent role, while `warning`,
+// `danger`, and `success` take Neha's three semantic status marks; Neha keeps
+// saturated hue for status marks only, so no new hue is invented.
 // `ghost` backgrounds and borders are transparent, as a ghost control draws no
 // fill and no edge. Borders walk Neha's three line steps from strong to soft.
 //
@@ -153,7 +153,7 @@ const STYLE_SOURCES: Record<McpUiStyleVariableKey, StyleSource> = {
   "--color-background-info": { token: "--accent-wash" },
   "--color-background-danger": { token: "--danger-soft" },
   "--color-background-success": { token: "--success-soft" },
-  "--color-background-warning": { token: "--attention-soft" },
+  "--color-background-warning": { token: "--warning-soft" },
   "--color-background-disabled": { token: "--sunken" },
   "--color-text-primary": { token: "--ink" },
   "--color-text-secondary": { token: "--ink-2" },
@@ -163,7 +163,7 @@ const STYLE_SOURCES: Record<McpUiStyleVariableKey, StyleSource> = {
   "--color-text-info": { token: "--accent" },
   "--color-text-danger": { token: "--danger" },
   "--color-text-success": { token: "--success" },
-  "--color-text-warning": { token: "--attention" },
+  "--color-text-warning": { token: "--warning" },
   "--color-text-disabled": { token: "--ink-time" },
   "--color-border-primary": { token: "--line-strong" },
   "--color-border-secondary": { token: "--line" },
@@ -173,7 +173,7 @@ const STYLE_SOURCES: Record<McpUiStyleVariableKey, StyleSource> = {
   "--color-border-info": { token: "--accent-line" },
   "--color-border-danger": { token: "--danger-line" },
   "--color-border-success": { token: "--success-line" },
-  "--color-border-warning": { token: "--attention-line" },
+  "--color-border-warning": { token: "--warning-line" },
   "--color-border-disabled": { token: "--line-soft" },
   "--color-ring-primary": { token: "--accent" },
   "--color-ring-secondary": { token: "--control-line" },
@@ -181,7 +181,7 @@ const STYLE_SOURCES: Record<McpUiStyleVariableKey, StyleSource> = {
   "--color-ring-info": { token: "--accent" },
   "--color-ring-danger": { token: "--danger" },
   "--color-ring-success": { token: "--success" },
-  "--color-ring-warning": { token: "--attention" },
+  "--color-ring-warning": { token: "--warning" },
   "--font-sans": { value: FONT_SANS },
   "--font-mono": { value: FONT_MONO },
   "--font-weight-normal": { value: "400" },

@@ -953,6 +953,8 @@ fn plan_approval_bound_with_taint(
                 | neha_loop::tools::PROCESS_START
                 | neha_loop::tools::TRANSFER_FILE
                 | neha_loop::tools::SHELL
+                | neha::tool::DOCUMENT_CONVERT
+                | neha::tool::DOCUMENT_RECALCULATE
         ) || (app_tool && !neha::tool::is_app_read(&call.tool));
         let tainted_mutation =
             changes_machine && (call.tool != neha_loop::tools::SHELL || !read_only_shell);

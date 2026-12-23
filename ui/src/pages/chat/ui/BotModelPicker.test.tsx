@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CatalogVendor, Model, Provider, ThinkingLevel } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
+import { resetTooltipModality } from "@/shared/ui/Tooltip";
 import BotModelPicker, { type ModelPickerHandle } from "./BotModelPicker";
 
 const vendors: CatalogVendor[] = [
@@ -224,10 +225,27 @@ function manyModels(count: number): Model[] {
 
 beforeEach(() => setLocale("en-US"));
 afterEach(() => {
+  resetTooltipModality();
   cleanup();
   forgetShortcutLayers();
   vi.restoreAllMocks();
 });
+
+function expectTooltip(target: HTMLElement | undefined, expected: string) {
+  if (!target) throw new Error("missing tooltip target");
+  expect(target.getAttribute("title")).toBeNull();
+  vi.useFakeTimers();
+  try {
+    fireEvent.mouseEnter(target);
+    vi.advanceTimersByTime(400);
+    flush();
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(expected);
+    fireEvent.mouseLeave(target);
+    flush();
+  } finally {
+    vi.useRealTimers();
+  }
+}
 
 describe("BotModelPicker", () => {
   it("opens without focusing search and groups usable Models by Provider accessibly", async () => {
@@ -263,7 +281,7 @@ describe("BotModelPicker", () => {
     ).toBe(true);
     expect(surface.textContent).not.toContain("200K");
     expect(surface.textContent).not.toContain("$3.00 / $15.00");
-    expect(rows[0]?.getAttribute("title")).toBe("Claude Sonnet 4 · Anthropic");
+    expectTooltip(rows[0], "Claude Sonnet 4 · Anthropic");
     expect(
       surface.querySelector(".bot-model__row .model-caps__mark[aria-label='Calls tools']"),
     ).toBeTruthy();
@@ -289,9 +307,9 @@ describe("BotModelPicker", () => {
     expect(rows.map((row) => row.querySelector(".bot-model__source")?.textContent ?? null)).toEqual(
       ["Anthropic", null, "gateway.internal.example"],
     );
-    expect(rows[0]?.getAttribute("title")).toBe("Atlas · Anthropic");
-    expect(rows[1]?.getAttribute("title")).toBe("Solo Model · Anthropic");
-    expect(rows[2]?.getAttribute("title")).toBe("Atlas · gateway.internal.example");
+    expectTooltip(rows[0], "Atlas · Anthropic");
+    expectTooltip(rows[1], "Solo Model · Anthropic");
+    expectTooltip(rows[2], "Atlas · gateway.internal.example");
 
     const west = rows[2];
     if (!west) throw new Error("no west Atlas row");
@@ -1068,7 +1086,7 @@ describe("BotModelPicker", () => {
     expect(button.getAttribute("aria-label")).toBe(
       "Model Follow default · Claude Sonnet 4. Change the Model",
     );
-    expect(button.getAttribute("title")).toBe("Follow default · Claude Sonnet 4");
+    expectTooltip(button, "Follow default · Claude Sonnet 4");
   });
 
   it("keeps an explicit thinking level visible on an inherited Model", async () => {
@@ -1171,7 +1189,7 @@ describe("BotModelPicker", () => {
       const button = trigger();
       expect(button.classList.contains("bot-model__trigger--compact")).toBe(true);
       expect(button.getAttribute("aria-label")).toBe("Model Solo Model. Change the Model");
-      expect(button.getAttribute("title")).toBe("Solo Model");
+      expectTooltip(button, "Solo Model");
       const surface = await open();
       expect(surface.textContent).toContain("Solo Model");
       // With one usable Model the Space default flag would only repeat it.

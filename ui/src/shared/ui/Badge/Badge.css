@@ -65,11 +65,15 @@
     color: var(--success);
   }
 
-  /* Warning stays in the neutral attention ink rather than borrowing danger. */
+  /* Warning uses the restrained crisp-orange semantic scale. */
   .badge--warning {
-    border-color: var(--attention-line);
-    background: var(--attention-soft);
-    color: var(--attention);
+    border-color: var(--warning-line);
+    background: var(--warning-soft);
+    color: var(--warning);
+  }
+
+  .badge--warning .badge__dot {
+    background: var(--warning-bar);
   }
 
   .badge--danger {

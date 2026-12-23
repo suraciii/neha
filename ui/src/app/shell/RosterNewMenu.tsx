@@ -2,6 +2,7 @@ import { createEffect, createSignal, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 
 export default function RosterNewMenu(props: {
   canCreateBot: boolean;
@@ -18,9 +19,16 @@ export default function RosterNewMenu(props: {
   onOpenChange?: (open: boolean) => void;
 }) {
   const [open, setOpen] = createSignal(false);
-  let trigger: HTMLButtonElement | undefined;
+  const [trigger, setTrigger] = createSignal<HTMLButtonElement>();
   const showsBotItem = () => props.canCreateBot || props.modelsLoaded === true;
   const hasActions = () => showsBotItem();
+  const tip = useTooltip({
+    content: () => t("roster.new"),
+    anchor: trigger,
+    disabled: () => open() || !hasActions() || props.naming,
+    describe: () => false,
+    keyboardFocusOnly: true,
+  });
 
   createEffect(
     () => ({ open: open(), onOpenChange: props.onOpenChange }),
@@ -49,19 +57,30 @@ export default function RosterNewMenu(props: {
           class="roster__new"
           type="button"
           ref={(element) => {
-            trigger = element;
+            setTrigger(element);
             props.onTrigger?.(element);
           }}
           aria-haspopup="menu"
           aria-expanded={open() ? "true" : "false"}
           aria-label={t("roster.new")}
-          title={t("roster.new")}
+          onMouseEnter={tip.onMouseEnter}
+          onMouseLeave={tip.onMouseLeave}
+          onPointerDown={tip.onPointerDown}
+          onFocus={tip.onFocusIn}
+          onBlur={tip.onFocusOut}
           onClick={() => setOpen(!open())}
         >
           <Icon name="plus" />
         </button>
+        <TooltipPopover
+          anchor={trigger()}
+          open={tip.open()}
+          tooltipId={tip.tooltipId}
+          content={t("roster.new")}
+          onClose={tip.hide}
+        />
         <MenuPanel
-          anchor={trigger}
+          anchor={trigger()}
           open={open()}
           label={t("roster.new")}
           onClose={() => setOpen(false)}

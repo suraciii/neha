@@ -6,6 +6,7 @@ import Button from "@/shared/ui/Button";
 import ColourPicker from "../../ColourPicker";
 import type { AvatarControlsProps } from "../../engine";
 import { botColourLabel } from "../../palette";
+import ShapeOptionButton from "../ShapeOptionButton";
 import type { GrokbotPicture } from "./GrokbotAvatar";
 import { GROKBOT_GAZES, GROKBOT_SHAPES, grokbotArt, nextGrokbotLook } from "./grokbotArt";
 
@@ -36,13 +37,10 @@ export default function GrokbotControls(props: AvatarControlsProps<GrokbotPictur
               const selected = () => props.picture.shape === shape;
               const label = () => t(GROKBOT_SHAPE_LABEL_KEYS[shape]);
               return (
-                <button
-                  class={`bpe__shape${selected() ? " is-selected" : ""}`}
-                  type="button"
+                <ShapeOptionButton
                   data-grokbot-shape-option={shape}
-                  aria-label={label()}
-                  title={label()}
-                  aria-pressed={selected() ? "true" : "false"}
+                  label={label()}
+                  selected={selected()}
                   disabled={props.disabled}
                   onClick={() => {
                     if (selected()) return;
@@ -61,7 +59,7 @@ export default function GrokbotControls(props: AvatarControlsProps<GrokbotPictur
                     aria-hidden="true"
                     innerHTML={grokbotArt(shape, props.picture.gaze).markup}
                   />
-                </button>
+                </ShapeOptionButton>
               );
             }}
           </For>

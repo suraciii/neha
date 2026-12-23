@@ -68,6 +68,7 @@ const {
 } = require("./local-computer");
 const { ensureAgentDesktop, MANIFEST } = require("./agent-desktop");
 const { ensureOfficeRuntime, MANIFEST: OFFICE_RUNTIME_MANIFEST } = require("./office-runtime");
+const { ensureOfficeEngine } = require("./office-engine");
 const logs = require("./logs");
 const updater = require("./updater");
 const { hidesOnClose, quitsWhenAllWindowsClosed, createLifecycle } = require("./lifecycle");
@@ -281,6 +282,7 @@ const lib = {
   MANIFEST,
   ensureOfficeRuntime,
   OFFICE_RUNTIME_MANIFEST,
+  ensureOfficeEngine,
   logs,
   updater,
   hidesOnClose,

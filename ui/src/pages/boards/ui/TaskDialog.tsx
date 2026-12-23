@@ -48,6 +48,7 @@ import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { type MenuCloseReason, MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import { LoadingState } from "@/shared/ui/Spinner";
 import StatePill, { type PillState } from "@/shared/ui/StatePill";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import { BackgroundProcessesPill } from "@/widgets/background-processes";
 import PageViewer from "@/widgets/page-viewer";
 import TaskFormSheet from "@/widgets/task-form-sheet";
@@ -56,6 +57,50 @@ import type { TaskDialogProps } from "../model/taskDialog";
 import { taskDraftKey, taskPermissions, taskTargetKey } from "../model/taskDialogData";
 import TaskThread from "./TaskThread";
 import "./TaskDialog.css";
+
+function TaskDictationButton(props: {
+  class: string;
+  icon: "x" | "check" | "mic";
+  label: string;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  const [anchor, setAnchor] = createSignal<HTMLButtonElement>();
+  const tip = useTooltip({
+    content: () => props.label,
+    anchor,
+    disabled: () => Boolean(props.disabled),
+    describe: () => false,
+    keyboardFocusOnly: true,
+  });
+
+  return (
+    <>
+      <button
+        ref={setAnchor}
+        class={props.class}
+        type="button"
+        aria-label={props.label}
+        disabled={props.disabled}
+        onMouseEnter={tip.onMouseEnter}
+        onMouseLeave={tip.onMouseLeave}
+        onPointerDown={tip.onPointerDown}
+        onFocus={tip.onFocusIn}
+        onBlur={tip.onFocusOut}
+        onClick={props.onClick}
+      >
+        <Icon name={props.icon} size="sm" />
+      </button>
+      <TooltipPopover
+        anchor={anchor()}
+        open={tip.open()}
+        tooltipId={tip.tooltipId}
+        content={props.label}
+        onClose={tip.hide}
+      />
+    </>
+  );
+}
 
 interface TrailEntry {
   target: TaskTarget;
@@ -1578,15 +1623,12 @@ export default function TaskDialog(props: TaskDialogProps) {
                 when={!dictating()}
                 fallback={
                   <div class="task-dialog__dictation">
-                    <button
+                    <TaskDictationButton
                       class="task-dialog__dictation-cancel"
-                      type="button"
-                      aria-label={t("chatActions.dictation.cancel")}
-                      title={t("chatActions.dictation.cancel")}
+                      icon="x"
+                      label={t("chatActions.dictation.cancel")}
                       onClick={() => void dictation.cancel()}
-                    >
-                      <Icon name="x" size="sm" />
-                    </button>
+                    />
                     <div class="task-dialog__dictation-body">
                       <Show
                         when={dictation.phase() === "transcribing"}
@@ -1621,15 +1663,12 @@ export default function TaskDialog(props: TaskDialogProps) {
                       </Show>
                     </div>
                     <Show when={dictation.phase() === "recording"}>
-                      <button
+                      <TaskDictationButton
                         class="task-dialog__dictation-done"
-                        type="button"
-                        aria-label={t("chatActions.dictation.done")}
-                        title={t("chatActions.dictation.done")}
+                        icon="check"
+                        label={t("chatActions.dictation.done")}
                         onClick={() => void dictation.stop()}
-                      >
-                        <Icon name="check" size="sm" />
-                      </button>
+                      />
                     </Show>
                   </div>
                 }
@@ -1659,16 +1698,13 @@ export default function TaskDialog(props: TaskDialogProps) {
                   onKeyDown={onReplyKeyDown}
                 />
                 <Show when={voiceSupported()}>
-                  <button
+                  <TaskDictationButton
                     class="task-dialog__mic"
-                    type="button"
-                    aria-label={t("chatActions.dictation.start")}
-                    title={t("chatActions.dictation.start")}
+                    icon="mic"
+                    label={t("chatActions.dictation.start")}
                     disabled={micDisabled()}
                     onClick={beginDictation}
-                  >
-                    <Icon name="mic" size="sm" />
-                  </button>
+                  />
                 </Show>
                 <IconButton
                   class="task-dialog__send"

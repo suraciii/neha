@@ -1,6 +1,7 @@
 import { createEffect, createSignal, onSettled } from "solid-js";
 import { t } from "@/shared/i18n";
 import { useReducedMotion } from "@/shared/lib/interaction";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import {
   paintWelcomeDie,
   WELCOME_DIE_CELL_PX,
@@ -476,26 +477,55 @@ export default function WelcomeDie(props: { active: boolean }) {
     },
   );
 
+  const [dieAnchor, setDieAnchor] = createSignal<HTMLButtonElement>();
+  const dieTip = useTooltip({
+    content: () => (canPress() ? label() : undefined),
+    anchor: dieAnchor,
+    disabled: () => !canPress(),
+    describe: () => false,
+    keyboardFocusOnly: true,
+  });
+
   return (
     <>
       <button
-        ref={buttonEl}
+        ref={(element) => {
+          buttonEl = element;
+          setDieAnchor(element);
+        }}
         type="button"
         class={`launcher__die${animating() ? " launcher__die--animating" : ""}`}
         data-motion={phase()}
         disabled={!canPress()}
         aria-hidden={!canPress() ? "true" : undefined}
         aria-label={canPress() ? label() : undefined}
-        title={canPress() ? label() : undefined}
         onClick={onActivate}
+        onMouseEnter={dieTip.onMouseEnter}
+        onMouseLeave={dieTip.onMouseLeave}
         onPointerEnter={() => warmTap()}
         onPointerLeave={() => releaseIdleTap()}
-        onPointerDown={() => warmTap()}
-        onFocus={() => warmTap()}
-        onBlur={() => queueMicrotask(releaseIdleTap)}
+        onPointerDown={() => {
+          dieTip.onPointerDown();
+          warmTap();
+        }}
+        onFocus={() => {
+          dieTip.onFocusIn();
+          warmTap();
+        }}
+        onBlur={() => {
+          dieTip.onFocusOut();
+          queueMicrotask(releaseIdleTap);
+        }}
       >
         <img src={WELCOME_DIE_REST_SRC} alt="" width="360" height="360" decoding="async" />
       </button>
+      <TooltipPopover
+        anchor={dieAnchor()}
+        open={dieTip.open()}
+        tooltipId={dieTip.tooltipId}
+        content={canPress() ? label() : undefined}
+        onClose={dieTip.hide}
+      />
       <canvas ref={canvasEl} class="launcher__die-layer" />
     </>
   );

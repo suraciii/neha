@@ -41,6 +41,7 @@ import Button from "@/shared/ui/Button";
 import CreditSupportLink from "@/shared/ui/CreditSupportLink";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import PageViewer from "@/widgets/page-viewer";
 import TaskFormSheet, { type TaskFormResult } from "@/widgets/task-form-sheet";
 import { isRequestClosed } from "../model/credentials";
@@ -165,6 +166,40 @@ function linkPhase(value: unknown): string | null {
 // the controllers below own the stream, composer, Group view, and shared status
 // projection for one mounted view. This component only wires those capabilities
 // together and holds the overlay state that more than one of them opens.
+function ThreadPeekButton(props: { label: string; tooltip: string; onClick: () => void }) {
+  const [anchor, setAnchor] = createSignal<HTMLButtonElement>();
+  const tip = useTooltip({
+    content: () => props.tooltip,
+    anchor,
+    describe: () => false,
+    keyboardFocusOnly: true,
+  });
+
+  return (
+    <>
+      <button
+        ref={setAnchor}
+        class="chat__thread-peek"
+        type="button"
+        aria-label={props.label}
+        onMouseEnter={tip.onMouseEnter}
+        onMouseLeave={tip.onMouseLeave}
+        onPointerDown={tip.onPointerDown}
+        onFocus={tip.onFocusIn}
+        onBlur={tip.onFocusOut}
+        onClick={props.onClick}
+      />
+      <TooltipPopover
+        anchor={anchor()}
+        open={tip.open()}
+        tooltipId={tip.tooltipId}
+        content={props.tooltip}
+        onClose={tip.hide}
+      />
+    </>
+  );
+}
+
 export default function ChatView(props: ChatViewProps) {
   const [membersOpen, setMembersOpen] = createSignal(false);
   const [groupAction, setGroupAction] = createSignal<GroupAction | null>(null);
@@ -1936,11 +1971,9 @@ export default function ChatView(props: ChatViewProps) {
       </div>
 
       <Show when={openedThread() !== null && !compactThread() && threadWide()}>
-        <button
-          class="chat__thread-peek"
-          type="button"
-          aria-label={t("group.thread.besideAria")}
-          title={t("group.thread.beside")}
+        <ThreadPeekButton
+          label={t("group.thread.besideAria")}
+          tooltip={t("group.thread.beside")}
           onClick={toggleThreadWide}
         />
       </Show>

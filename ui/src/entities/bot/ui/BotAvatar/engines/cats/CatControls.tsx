@@ -7,6 +7,7 @@ import ColourPicker from "../../ColourPicker";
 import type { AvatarControlsProps } from "../../engine";
 import { type BotColour, botColourLabel } from "../../palette";
 import type { BotState } from "../../types";
+import ShapeOptionButton from "../ShapeOptionButton";
 import { staticCatPose } from "./beats";
 import type { CatCoatsPicture, CatEarsPicture } from "./CatAvatar";
 import { CAT_COATS_IDS, CAT_EARS_IDS, type CatSeries, renderCatSvg } from "./paint";
@@ -86,13 +87,10 @@ function CatPickerGrid<T extends string>(props: {
                   uid: `${uidBase}-${index()}`,
                 });
               return (
-                <button
-                  class={`bpe__shape${selected() ? " is-selected" : ""}`}
-                  type="button"
+                <ShapeOptionButton
                   data-cat-option={id}
-                  aria-label={label()}
-                  title={label()}
-                  aria-pressed={selected() ? "true" : "false"}
+                  label={label()}
+                  selected={selected()}
                   disabled={props.disabled}
                   onClick={() => {
                     if (selected()) return;
@@ -104,7 +102,7 @@ function CatPickerGrid<T extends string>(props: {
                     aria-hidden="true"
                     innerHTML={iconMarkup()}
                   />
-                </button>
+                </ShapeOptionButton>
               );
             }}
           </For>

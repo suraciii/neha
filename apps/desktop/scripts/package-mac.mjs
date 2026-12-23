@@ -317,6 +317,7 @@ export function expectedMacResources(flavor = "stable") {
     "checksums-v1.4.0.txt",
     "manifest-v0.3.0-rc.3.json",
     "manifest-v1.json",
+    "office-engine/manifest-v1.json",
     "icon.png",
     "trayTemplate.png",
     "trayTemplate@2x.png",

@@ -61,6 +61,7 @@ import InlineConfirm from "@/shared/ui/InlineConfirm";
 import PageHeader from "@/shared/ui/PageHeader";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import SwitchControl from "@/shared/ui/Switch";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import type { MemorySave } from "../model/botPage";
 import {
   accepted,
@@ -131,6 +132,45 @@ function entrySection(
   // Local Deployment hides it and the Primary Bot is always the owner's own.
   if (requested === "share" && (soloLocal || primary || owner)) return "info";
   return requested;
+}
+
+function PictureEditButton(props: { label: string; disabled?: boolean; onClick: () => void }) {
+  const [anchor, setAnchor] = createSignal<HTMLButtonElement>();
+  const tip = useTooltip({
+    content: () => props.label,
+    anchor,
+    disabled: () => Boolean(props.disabled),
+    describe: () => false,
+    keyboardFocusOnly: true,
+  });
+
+  return (
+    <>
+      <button
+        ref={setAnchor}
+        class="bot-settings__edit-picture"
+        type="button"
+        data-bot-picture
+        aria-label={props.label}
+        disabled={props.disabled}
+        onMouseEnter={tip.onMouseEnter}
+        onMouseLeave={tip.onMouseLeave}
+        onPointerDown={tip.onPointerDown}
+        onFocus={tip.onFocusIn}
+        onBlur={tip.onFocusOut}
+        onClick={props.onClick}
+      >
+        <Icon name="edit" size="sm" />
+      </button>
+      <TooltipPopover
+        anchor={anchor()}
+        open={tip.open()}
+        tooltipId={tip.tooltipId}
+        content={props.label}
+        onClose={tip.hide}
+      />
+    </>
+  );
 }
 
 function channelName(kind: ChannelSummary["kind"]): string {
@@ -1380,17 +1420,11 @@ export default function BotPanel(props: BotPanelProps) {
                         {describePicture(bot().picture, bot().name)}
                       </span>
                       <Show when={isOwner()}>
-                        <button
-                          class="bot-settings__edit-picture"
-                          type="button"
-                          data-bot-picture
-                          aria-label={t("bot.settings.picture")}
-                          title={t("bot.settings.picture")}
+                        <PictureEditButton
+                          label={t("bot.settings.picture")}
                           disabled={props.busy}
                           onClick={() => setEditingPicture(true)}
-                        >
-                          <Icon name="edit" size="sm" />
-                        </button>
+                        />
                       </Show>
                     </div>
                     <Show

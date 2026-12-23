@@ -114,8 +114,9 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
     if (ctx.cleanupTask !== null) return ctx.cleanupTask;
     const generation = ++ctx.cleanupGeneration;
     const running = (async () => {
-      // Stop an in-flight office runtime install (it removes its staging
-      // directory) and wait for it alongside the driver task.
+      // Stop an in-flight office runtime or document engine install (it
+      // removes its staging directory) and wait for both alongside the driver
+      // task; they share `officeTask`.
       ctx.cancelOfficeRuntime?.();
       await Promise.all([ctx.stopAllLocalComputers(), ctx.driverTask, ctx.officeTask]);
       // A stopped transaction can still be inside its CLI writer or its

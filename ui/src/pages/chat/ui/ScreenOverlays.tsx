@@ -1,7 +1,8 @@
-import { Show } from "solid-js";
+import { createSignal, Show } from "solid-js";
 import type { ScreenIntent } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import IconButton from "@/shared/ui/IconButton";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import type { TouchMode } from "../model/trackpad";
 import {
   CURSOR_HOTSPOT_X,
@@ -10,6 +11,53 @@ import {
   LONG_PRESS_CIRCUMFERENCE,
   LONG_PRESS_RADIUS,
 } from "./screenSupport";
+
+function EdgeScrollButton(props: {
+  label: string;
+  onPointerDown: (event: PointerEvent) => void;
+  onPointerMove: (event: PointerEvent) => void;
+  onPointerUp: (event: PointerEvent) => void;
+  onPointerCancel: (event: PointerEvent) => void;
+  onKeyDown: (event: KeyboardEvent) => void;
+}) {
+  const [anchor, setAnchor] = createSignal<HTMLButtonElement>();
+  const tip = useTooltip({
+    content: () => props.label,
+    anchor,
+    describe: () => false,
+    keyboardFocusOnly: true,
+  });
+
+  return (
+    <>
+      <button
+        ref={setAnchor}
+        class="screen__edge-scroll"
+        type="button"
+        aria-label={props.label}
+        onMouseEnter={tip.onMouseEnter}
+        onMouseLeave={tip.onMouseLeave}
+        onPointerDown={(event) => {
+          tip.onPointerDown();
+          props.onPointerDown(event);
+        }}
+        onPointerMove={props.onPointerMove}
+        onPointerUp={props.onPointerUp}
+        onPointerCancel={props.onPointerCancel}
+        onFocus={tip.onFocusIn}
+        onBlur={tip.onFocusOut}
+        onKeyDown={props.onKeyDown}
+      />
+      <TooltipPopover
+        anchor={anchor()}
+        open={tip.open()}
+        tooltipId={tip.tooltipId}
+        content={props.label}
+        onClose={tip.hide}
+      />
+    </>
+  );
+}
 
 // The transient marks drawn over the picture: the virtual pointer, click
 // ripples, the long-press ring, the Bot's gesture caption and point ring, the
@@ -99,11 +147,8 @@ export default function ScreenOverlays(props: {
       <Show when={props.edgeScrollVisible}>
         {/* A 24px gesture strip, not a control: its pointer drags turn into
             wheel turns, so it stays a bare button with its own pointer keys. */}
-        <button
-          class="screen__edge-scroll"
-          type="button"
-          aria-label={t("screen.edgeScroll")}
-          title={t("screen.edgeScroll")}
+        <EdgeScrollButton
+          label={t("screen.edgeScroll")}
           onPointerDown={props.onEdgeScrollDown}
           onPointerMove={props.onEdgeScrollMove}
           onPointerUp={props.onEdgeScrollEnd}

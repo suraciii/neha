@@ -18,6 +18,7 @@ import SegmentedControl from "@/shared/ui/SegmentedControl";
 import { LoadingState } from "@/shared/ui/Spinner";
 import StatePill from "@/shared/ui/StatePill";
 import { TabPanel } from "@/shared/ui/TabBar";
+import Tooltip from "@/shared/ui/Tooltip";
 import VendorPicker from "@/shared/ui/VendorPicker";
 import type { AdminBillingController } from "../model/adminBillingActions";
 import type { AdminModelView, AdminPreviewModel, AdminUpdateModelInput } from "../model/hostTypes";
@@ -593,26 +594,28 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
                         </td>
                         <td data-label={t("console.admin.credits.col.actions")}>
                           <div class="host__billing-row-actions">
-                            <Button
-                              variant="quiet"
-                              disabled={props.busy || (!model.published && model.pricing === null)}
-                              title={
-                                !model.published && model.pricing === null
-                                  ? t("console.admin.models.priceHint")
-                                  : undefined
-                              }
-                              onClick={() =>
-                                void props.billing.updateModel(model.id, {
-                                  published: !model.published,
-                                })
-                              }
+                            <Tooltip
+                              content={t("console.admin.models.priceHint")}
+                              disabled={model.published || model.pricing !== null}
                             >
-                              {t(
-                                model.published
-                                  ? "console.admin.models.unpublish"
-                                  : "console.admin.models.publish",
-                              )}
-                            </Button>
+                              <Button
+                                variant="quiet"
+                                disabled={
+                                  props.busy || (!model.published && model.pricing === null)
+                                }
+                                onClick={() =>
+                                  void props.billing.updateModel(model.id, {
+                                    published: !model.published,
+                                  })
+                                }
+                              >
+                                {t(
+                                  model.published
+                                    ? "console.admin.models.unpublish"
+                                    : "console.admin.models.publish",
+                                )}
+                              </Button>
+                            </Tooltip>
                             <Show when={model.published && !model.is_default && model.tools}>
                               <Button
                                 variant="quiet"

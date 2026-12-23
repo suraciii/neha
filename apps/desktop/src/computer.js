@@ -7,6 +7,7 @@
 
 const { CHANNELS } = require("./ipc-channels");
 const { ensureDshCua, MANIFEST: DSH_CUA_MANIFEST, supportsDshCua } = require("./dsh-cua");
+const { MANIFEST: OFFICE_ENGINE_MANIFEST } = require("./office-engine");
 const { messages: desktopMessages } = require("./i18n");
 
 /** @typedef {{ key: string, home: string, configFile: string, workspace: string, daemon: any, pairing: any, watcher: any, retrying: boolean, credentialRejected: boolean, lastFailure: string | null, connect: any, pairingRequest: any, driverState: string | undefined, phase: string, status: string, activity: { until: number, timer?: any } | undefined, activeActions: number, pendingRestart: boolean, idleRestartTimer: any, restartTimer: any, restartAttempt: number, generation: number, restartRequested: boolean, [key: string]: any }} ComputerController */
@@ -23,17 +24,29 @@ function errorMessage(error) {
 }
 
 /**
- * Queues the managed office runtime install as its own non-blocking chain.
+ * Queues one managed office install (the runtime or the document engine) as
+ * its own non-blocking chain on `ctx.officeTask`.
  *
  * Pairing and daemon startup never await it, and the app control driver
  * install task is not extended by it. A failed install only logs and leaves
- * any existing environment alone. Once a new environment is published, every
+ * any existing installation alone. Once a new installation is published, every
  * live Local Computer daemon is asked to restart so its next Hello advertises
- * the managed office Python; a daemon running an Action or being watched waits
- * until it is idle instead of interrupting the work.
- * @param {{ ctx: ShellContext, app: import("electron").App, path: typeof import("node:path"), process: NodeJS.Process, ensure: typeof import("./office-runtime").ensureOfficeRuntime, manifest: string }} deps
+ * the managed tools; a daemon running an Action or being watched waits until
+ * it is idle instead of interrupting the work. The runtime and the engine share
+ * one chain, so a slow engine download never runs beside a runtime install.
+ * @param {{ ctx: ShellContext, app: import("electron").App, path: typeof import("node:path"), process: NodeJS.Process, ensure: typeof import("./office-runtime").ensureOfficeRuntime | typeof import("./office-engine").ensureOfficeEngine, manifest: string, directory?: string, resourcesDirectory?: string, failure?: string }} deps
  */
-function createOfficeRuntimeScheduler({ ctx, app, path, process: proc, ensure, manifest }) {
+function createOfficeRuntimeScheduler({
+  ctx,
+  app,
+  path,
+  process: proc,
+  ensure,
+  manifest,
+  directory = "office-runtime",
+  resourcesDirectory = "",
+  failure = "could not prepare the managed office runtime:",
+}) {
   if (!ctx.officeTask) ctx.officeTask = Promise.resolve();
   if (!Number.isFinite(ctx.officeTasksRunning)) ctx.officeTasksRunning = 0;
   let abort = new AbortController();
@@ -51,8 +64,12 @@ function createOfficeRuntimeScheduler({ ctx, app, path, process: proc, ensure, m
       try {
         if (ctx.quitting || signal.aborted) return;
         const manifestPath = app.isPackaged
-          ? path.join(proc.resourcesPath, manifest)
-          : path.join(ctx.REPO_ROOT, "eng", "office-runtime", manifest);
+          ? path.join(
+              proc.resourcesPath,
+              ...resourcesDirectory.split("/").filter(Boolean),
+              manifest,
+            )
+          : path.join(ctx.REPO_ROOT, "eng", directory, manifest);
         /** @type {any} */
         const locale = ctx.systemLocale?.();
         /** @type {any} */
@@ -73,7 +90,7 @@ function createOfficeRuntimeScheduler({ ctx, app, path, process: proc, ensure, m
         }
       } catch (error) {
         if (!signal.aborted && !ctx.quitting) {
-          ctx.log("could not prepare the managed office runtime:", errorMessage(error));
+          ctx.log(failure, errorMessage(error));
         }
       } finally {
         ctx.officeTasksRunning -= 1;
@@ -83,6 +100,21 @@ function createOfficeRuntimeScheduler({ ctx, app, path, process: proc, ensure, m
     ctx.officeTask = task;
   }
   return { schedule, cancel };
+}
+
+/**
+ * The managed document engine rides the runtime's chain; its manifest ships
+ * under `resources/office-engine/` so it never collides with the runtime's own
+ * `manifest-v1.json`.
+ * @param {Parameters<typeof createOfficeRuntimeScheduler>[0]} deps
+ */
+function createOfficeEngineScheduler(deps) {
+  return createOfficeRuntimeScheduler({
+    ...deps,
+    directory: "office-engine",
+    resourcesDirectory: "office-engine",
+    failure: "could not prepare the managed office engine:",
+  });
 }
 
 /**
@@ -146,6 +178,30 @@ function createComputer({ ctx, electron, lib }) {
     ensure: ensureOfficeRuntime,
     manifest: OFFICE_RUNTIME_MANIFEST,
   });
+  // The document engine shares the runtime's chain and switch. Its installer
+  // is injected by main.js like the runtime's; a caller that injects none
+  // simply never schedules it.
+  const { ensureOfficeEngine } = lib;
+  const officeEngine = ensureOfficeEngine
+    ? createOfficeEngineScheduler({
+        ctx,
+        app,
+        path,
+        process,
+        ensure: ensureOfficeEngine,
+        manifest: OFFICE_ENGINE_MANIFEST,
+      })
+    : undefined;
+  /** Queues the runtime install and then the engine install behind it. */
+  function scheduleOfficeInstalls() {
+    officeRuntime.schedule();
+    officeEngine?.schedule();
+  }
+  /** Cancels the in-flight runtime and engine installs with fresh signals. */
+  function cancelOfficeInstalls() {
+    officeRuntime.cancel();
+    officeEngine?.cancel();
+  }
   function resumeLocalComputer() {
     const controller = ctx.computerController(selection.LOCAL_KEY);
     if (controller.watcher || controller.daemon) return;
@@ -713,13 +769,13 @@ function createComputer({ ctx, electron, lib }) {
       .finally(() => {
         ctx.driverTasksRunning -= 1;
       });
-    // The office runtime is an independent background task: it starts after
-    // the driver install settles, but pairing, daemon startup, and the driver
-    // task itself never wait for it.
+    // The office runtime and document engine are independent background
+    // tasks: they start after the driver install settles, but pairing, daemon
+    // startup, and the driver task itself never wait for them.
     const driverTask = ctx.driverTask;
     void driverTask.then(
-      () => officeRuntime.schedule(),
-      () => officeRuntime.schedule(),
+      () => scheduleOfficeInstalls(),
+      () => scheduleOfficeInstalls(),
     );
   }
 
@@ -2092,8 +2148,9 @@ function createComputer({ ctx, electron, lib }) {
     if (!state.paired || state.error !== null) return false;
     cancelControllerRestart(controller);
     // Saved pairings start without installDriver, so every paired controller
-    // schedules the managed runtime before its daemon advertises the machine.
-    officeRuntime.schedule();
+    // schedules the managed runtime and engine before its daemon advertises
+    // the machine.
+    scheduleOfficeInstalls();
     ctx.runLocalComputer(controller, origin);
     return true;
   }
@@ -2184,7 +2241,7 @@ function createComputer({ ctx, electron, lib }) {
     aggregateComputerStatus,
     aggregateDriverState,
     beginLocalComputerPairing,
-    cancelOfficeRuntime: officeRuntime.cancel,
+    cancelOfficeRuntime: cancelOfficeInstalls,
     computerController,
     computerRestartDelay,
     computerSpaceVisibility,
@@ -2231,4 +2288,7 @@ function createComputer({ ctx, electron, lib }) {
   };
 }
 
-module.exports = Object.assign(createComputer, { createOfficeRuntimeScheduler });
+module.exports = Object.assign(createComputer, {
+  createOfficeRuntimeScheduler,
+  createOfficeEngineScheduler,
+});

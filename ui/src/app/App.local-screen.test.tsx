@@ -197,7 +197,21 @@ describe("Local Computer screen viewing", () => {
     expect(element(view, ".screen__control").textContent).toBe("You have the screen");
     // The control pill's tooltip carries the paused state now that the old
     // permanent hint paragraph is gone.
-    expect(element(view, ".screen__control").getAttribute("title")).toContain("the Bot is paused");
+    const controlPill = element<HTMLElement>(view, ".screen__control");
+    expect(controlPill.getAttribute("title")).toBeNull();
+    vi.useFakeTimers();
+    try {
+      fireEvent.mouseEnter(controlPill);
+      vi.advanceTimersByTime(400);
+      flush();
+      expect(document.querySelector('[role="tooltip"]')?.textContent).toContain(
+        "the Bot is paused",
+      );
+      fireEvent.mouseLeave(controlPill);
+      flush();
+    } finally {
+      vi.useRealTimers();
+    }
 
     fireEvent.click(action());
     expect(opened.screens[0]?.release).toHaveBeenCalledTimes(1);

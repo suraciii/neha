@@ -602,7 +602,7 @@ read_grants: Array<string>, };
 /**
  * One capability a Computer channel version may lack.
  */
-export type ComputerFeature = "computer_mcp" | "workspace_management" | "append_file" | "remote_update";
+export type ComputerFeature = "computer_mcp" | "workspace_management" | "append_file" | "remote_update" | "document_engine";
 
 /**
  * One Computer-local MCP server's complete configuration.

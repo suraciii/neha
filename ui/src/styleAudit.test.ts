@@ -6,6 +6,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { findRules, layerOf, readAllSheets } from "@/test/cssAudit";
+import { type JsxAttribute, jsxElements, readProduction } from "@/test/tsxAudit";
 
 const all = readAllSheets();
 
@@ -322,5 +323,111 @@ describe("the static style audit", () => {
       .filter(({ path }) => !importedPaths.has(resolve(srcRoot, path)))
       .map(({ path }) => path);
     expect(orphans).toEqual([]);
+  });
+
+  it("forbids native HTML title attributes on interactive controls and ratchets text overflows", () => {
+    // Only <iframe> legitimately uses the native HTML title attribute for
+    // frame naming. Every interactive control (native element, focusable
+    // container, click/key handler target, or interactive ARIA widget) must
+    // use the shared Tooltip primitive (never native title=); remaining
+    // truncated-text overflow titles are ratcheted at zero slack.
+    const INTERACTIVE_TAGS = new Set([
+      "button",
+      "a",
+      "input",
+      "select",
+      "textarea",
+      "label",
+      "summary",
+    ]);
+    const INTERACTIVE_ATTRS = new Set([
+      "tabindex",
+      "tabIndex",
+      "onClick",
+      "onKeyDown",
+      "onPointerDown",
+    ]);
+    const INTERACTIVE_ROLES = new Set([
+      "button",
+      "link",
+      "menuitem",
+      "menuitemcheckbox",
+      "menuitemradio",
+      "option",
+      "tab",
+      "checkbox",
+      "radio",
+      "switch",
+      "slider",
+      "separator",
+      "combobox",
+      "listbox",
+      "textbox",
+      "searchbox",
+      "spinbutton",
+      "treeitem",
+    ]);
+    const MAX_NON_INTERACTIVE_TITLES = 25;
+    const interactiveTitles: string[] = [];
+    const textOverflowTitles: string[] = [];
+    for (const file of readProduction(".tsx")) {
+      for (const element of jsxElements(file)) {
+        const isNative = /^[a-z]/.test(element.tag) && element.tag !== "iframe";
+        if (!isNative) continue;
+        const attrs = element.attributes.filter(
+          (attr): attr is JsxAttribute => !("spread" in attr),
+        );
+        if (!attrs.some((attr) => attr.name === "title")) continue;
+        const roleAttr = attrs.find((attr) => attr.name === "role");
+        const roleValue =
+          roleAttr && roleAttr.value.kind === "string" ? roleAttr.value.value : undefined;
+        const isInteractive =
+          INTERACTIVE_TAGS.has(element.tag) ||
+          attrs.some((attr) => INTERACTIVE_ATTRS.has(attr.name)) ||
+          (roleValue !== undefined && INTERACTIVE_ROLES.has(roleValue));
+        const entry = `${file.path} :: <${element.tag}>`;
+        if (isInteractive) interactiveTitles.push(entry);
+        else textOverflowTitles.push(entry);
+      }
+    }
+    expect(interactiveTitles, "interactive controls using native title=").toEqual([]);
+    expect(
+      textOverflowTitles.length,
+      `non-interactive native title= count (${textOverflowTitles.length})`,
+    ).toBeLessThanOrEqual(MAX_NON_INTERACTIVE_TITLES);
+  });
+
+  it("ratchets raw font-size and nonzero px spacing declarations outside tokens.css", () => {
+    // New stylesheets must draw type sizes from --text-* and spacing from
+    // --sp-* / --gap-* / --inset-* instead of adding raw px literals.
+    const MAX_RAW_FONT_SIZES = 47;
+    const MAX_RAW_SPACING_PX = 692;
+    const SPACING_PROP =
+      /^(?:gap|row-gap|column-gap|padding|margin)(?:-(?:top|right|bottom|left|inline|block|inline-start|inline-end|block-start|block-end))?$/;
+    const RAW_NONZERO_PX = /(?:^|[\s(,+-])(?:0?\.[1-9]\d*|[1-9]\d*(?:\.\d+)?)px\b/;
+    let rawFontSizes = 0;
+    let rawSpacingPx = 0;
+    for (const { path, root } of all) {
+      if (path === "shared/styles/tokens.css") continue;
+      root.walkDecls((declaration) => {
+        const value = declaration.value.trim();
+        if (
+          declaration.prop === "font-size" &&
+          !/^var\(--text-/.test(value) &&
+          !/^(?:inherit|initial|unset)$/.test(value)
+        ) {
+          rawFontSizes++;
+        }
+        if (SPACING_PROP.test(declaration.prop) && RAW_NONZERO_PX.test(value)) {
+          rawSpacingPx++;
+        }
+      });
+    }
+    expect(rawFontSizes, `raw font-size count (${rawFontSizes})`).toBeLessThanOrEqual(
+      MAX_RAW_FONT_SIZES,
+    );
+    expect(rawSpacingPx, `raw px spacing count (${rawSpacingPx})`).toBeLessThanOrEqual(
+      MAX_RAW_SPACING_PX,
+    );
   });
 });

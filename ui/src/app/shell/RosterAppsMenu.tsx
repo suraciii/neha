@@ -80,6 +80,9 @@ export default function RosterAppsMenu(props: {
         onClick={() => setOpen(!open())}
       >
         <Icon name="layers" class="roster__apps-mark" />
+        <span class="roster__apps-label" aria-hidden="true">
+          {t("roster.workspace")}
+        </span>
       </button>
       <TooltipPopover
         anchor={trigger()}

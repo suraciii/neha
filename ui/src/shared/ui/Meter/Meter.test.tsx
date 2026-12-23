@@ -46,6 +46,7 @@ describe("Meter", () => {
     const view = render(() => (
       <>
         <Meter label="Over" value={300} max={200} tone="danger" />
+        <Meter label="Low" value={86} max={100} tone="warning" />
         <Meter label="Under" value={-20} max={100} tone="success" />
         <Meter label="Empty" value={5} max={0} />
         <Meter label="Zero limit" value={10} max={0} zeroMax="full" />
@@ -56,14 +57,17 @@ describe("Meter", () => {
     expect(meters[0]?.className).toContain("meter--danger");
     expect(meters[0]?.getAttribute("aria-valuenow")).toBe("200");
     expect(fills[0]?.style.width).toBe("100%");
-    expect(meters[1]?.className).toContain("meter--success");
-    expect(meters[1]?.getAttribute("aria-valuenow")).toBe("0");
-    expect(fills[1]?.style.width).toBe("0%");
-    expect(meters[2]?.getAttribute("aria-valuemax")).toBe("100");
+    expect(meters[1]?.className).toContain("meter--warning");
+    expect(meters[1]?.getAttribute("aria-valuenow")).toBe("86");
+    expect(fills[1]?.style.width).toBe("86%");
+    expect(meters[2]?.className).toContain("meter--success");
     expect(meters[2]?.getAttribute("aria-valuenow")).toBe("0");
     expect(fills[2]?.style.width).toBe("0%");
     expect(meters[3]?.getAttribute("aria-valuemax")).toBe("100");
-    expect(meters[3]?.getAttribute("aria-valuenow")).toBe("100");
-    expect(fills[3]?.style.width).toBe("100%");
+    expect(meters[3]?.getAttribute("aria-valuenow")).toBe("0");
+    expect(fills[3]?.style.width).toBe("0%");
+    expect(meters[4]?.getAttribute("aria-valuemax")).toBe("100");
+    expect(meters[4]?.getAttribute("aria-valuenow")).toBe("100");
+    expect(fills[4]?.style.width).toBe("100%");
   });
 });

@@ -139,7 +139,7 @@
     align-items: flex-start;
     gap: var(--gap-cluster);
     margin: 0;
-    color: var(--attention);
+    color: var(--warning);
     font-size: var(--text-sm);
     line-height: 1.45;
   }
@@ -195,7 +195,7 @@
   }
 
   .bot-template-script-note--warn {
-    color: var(--attention);
+    color: var(--warning);
   }
 
   .bot-template-script-note .icon {
@@ -208,9 +208,9 @@
     gap: var(--gap-cluster);
     min-width: 0;
     padding: var(--sp-3);
-    border: 1px solid var(--attention-line);
+    border: 1px solid var(--warning-line);
     border-radius: var(--r-md);
-    background: var(--attention-soft);
+    background: var(--warning-soft);
   }
 
   .bot-template-warnings__group {

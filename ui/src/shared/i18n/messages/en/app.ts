@@ -1518,6 +1518,7 @@ const app = {
   "computer.state.starting": "Setting up",
   "computer.update.feature.appendFile": "appending files",
   "computer.update.feature.computerMcp": "Computer MCP",
+  "computer.update.feature.documentEngine": "document tools",
   "computer.update.feature.remoteUpdate": "remote updates",
   "computer.update.feature.workspaceManagement": "working-directory changes",
   "computer.update.missing.factLabel": "Unavailable until update",
@@ -1527,6 +1528,8 @@ const app = {
     "This computer's Neha cannot append to files yet. Update Neha on this computer to use it.",
   "computer.update.missing.computerMcp":
     "This computer's Neha does not support Computer MCP yet. Update Neha on this computer to use it.",
+  "computer.update.missing.documentEngine":
+    "This computer's Neha cannot render, convert, or recalculate documents yet. Update Neha on this computer to use it.",
   "computer.update.missing.remoteUpdate":
     "This computer's Neha cannot receive remote updates yet. Update Neha on this computer to use it.",
   "computer.update.missing.workspaceManagement":
@@ -1576,7 +1579,7 @@ const app = {
   "computer.update.outcome.timeout":
     "The update has started. This page stopped following it after a minute; check back later.",
   "computer.update.manual.packageManager":
-    "Neha on this computer was installed by a package manager, which has to update it.",
+    "Neha on this computer was installed by the operating system's software manager, which has to update it.",
   "computer.update.manual.readOnlyBinary":
     "Neha on this computer sits in a folder its process cannot write, so it cannot replace itself.",
   "computer.update.manual.devBuild":
@@ -2189,6 +2192,7 @@ const app = {
   "roster.signOut.failed": "Could not sign out. {reason}",
   "roster.start": "Start a Chat",
   "roster.startChat": "Start a Chat with {name}",
+  "roster.workspace": "Workspace",
   "roster.workspaceNav": "Workspace navigation",
   "runDetails.actionError": "The action details could not be loaded.",
   "runDetails.calls": "{count} calls",

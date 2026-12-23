@@ -3,12 +3,19 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Field } from "@/shared/ui/Field";
+import { resetTooltipModality } from "@/shared/ui/Tooltip";
 import PasswordInput from "./PasswordInput";
 
-afterEach(cleanup);
+afterEach(() => {
+  vi.useRealTimers();
+  resetTooltipModality();
+  cleanup();
+  document.body.replaceChildren();
+});
 
 describe("PasswordInput", () => {
   it("switches between password and text with an accessible toggle", () => {
+    vi.useFakeTimers();
     const view = render(() => (
       <PasswordInput showLabel="Show password" hideLabel="Hide password" placeholder="Password" />
     ));
@@ -19,8 +26,16 @@ describe("PasswordInput", () => {
     expect(field.id).not.toBe("");
     expect(toggle.getAttribute("aria-controls")).toBe(field.id);
     expect(toggle.getAttribute("aria-label")).toBe("Show password");
-    expect(toggle.getAttribute("title")).toBe("Show password");
+    expect(toggle.getAttribute("title")).toBeNull();
     expect(toggle.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-eye");
+
+    fireEvent.mouseEnter(toggle);
+    vi.advanceTimersByTime(350);
+    flush();
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe("Show password");
+    fireEvent.mouseLeave(toggle);
+    flush();
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
 
     fireEvent.click(toggle);
     flush();

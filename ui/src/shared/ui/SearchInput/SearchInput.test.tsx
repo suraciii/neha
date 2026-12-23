@@ -2,16 +2,32 @@ import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { resetTooltipModality } from "@/shared/ui/Tooltip";
 import SearchInput from "./SearchInput";
 
-afterEach(cleanup);
+afterEach(() => {
+  vi.useRealTimers();
+  resetTooltipModality();
+  cleanup();
+  document.body.replaceChildren();
+});
 
 describe("SearchInput", () => {
   it("uses the shared clear label unless the caller names it", () => {
+    vi.useFakeTimers();
     const view = render(() => <SearchInput value="hello" onInput={() => undefined} />);
     const clear = view.container.querySelector<HTMLButtonElement>(".search-input__clear");
     if (!clear) throw new Error("no clear control");
     expect(clear.getAttribute("aria-label")).toBe("Clear search");
+    expect(clear.getAttribute("title")).toBeNull();
+
+    fireEvent.mouseEnter(clear);
+    vi.advanceTimersByTime(350);
+    flush();
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe("Clear search");
+    fireEvent.mouseLeave(clear);
+    flush();
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
 
     const named = render(() => (
       <SearchInput value="hello" onInput={() => undefined} clearLabel="Clear the filter" />

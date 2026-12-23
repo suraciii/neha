@@ -5884,11 +5884,11 @@ mod tests {
         )
         .expect("utf-8 skill");
         assert!(
-            office_skill.contains("-env:UserInstallation=\"file://$tmp/lo\"")
-                && office_skill.contains("pdftoppm -png -r 120")
-                && office_skill.contains("preview dir:")
-                && office_skill.contains("rm -rf \"$tmp\""),
-            "office SKILL.md owns the isolated-profile preview command and cleans its temp directory"
+            office_skill.contains("Call `load_tools` with query `document`")
+                && office_skill.contains("document_render")
+                && office_skill.contains("document_convert")
+                && !office_skill.contains("pdftoppm -png"),
+            "office SKILL.md routes visual checks through the document tools instead of a shell preview command"
         );
         assert!(
             !text.contains("send File/Page") && !text.contains("Noto Sans CJK SC"),
