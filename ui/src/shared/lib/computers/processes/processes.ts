@@ -349,10 +349,87 @@ function flagValue(args: CommandToken[], names: readonly string[]): string | nul
   return null;
 }
 
+// The global options `codex` accepts before its `exec`/`resume` subcommand. A
+// value is consumed so a model, config pair, or directory is never mistaken
+// for the subcommand; the boolean options take no value.
+const CODEX_GLOBAL_VALUE_FLAGS = new Set([
+  "-a",
+  "--ask-for-approval",
+  "-s",
+  "--sandbox",
+  "-m",
+  "--model",
+  "-c",
+  "--config",
+  "-p",
+  "--profile",
+  "-C",
+  "--cd",
+]);
+const CODEX_GLOBAL_BOOLEAN_FLAGS = new Set([
+  "--full-auto",
+  "--dangerously-bypass-approvals-and-sandbox",
+  "--oss",
+  "--search",
+]);
+
+function codexResumeArgument(token: CommandToken | undefined): string | null {
+  if (token === undefined || isFlagBoundary(token)) return null;
+  // A word glued to a shell operator (`abc;rm`, `abc&&id`) is not a value the
+  // shell would pass through intact.
+  if (token.operatorAttached && !token.quoted) return null;
+  return token.value;
+}
+
+// The thread id of `codex [global flags] (exec) resume <id>`, or null when the
+// line is not that shape. Only the global options above are skipped; any other
+// token, a `--` boundary, or a shell separator stops the scan instead of
+// guessing which word is the id.
 function codexResumeId(args: CommandToken[]): string | null {
-  const first = args[0]?.value;
-  if (first === "resume") return args[1]?.value ?? null;
-  if (first === "exec" && args[1]?.value === "resume") return args[2]?.value ?? null;
+  let index = 0;
+  while (index < args.length) {
+    const token = args[index];
+    if (token === undefined || isFlagBoundary(token)) return null;
+    // A quoted word or a word glued to an operator cannot be a subcommand or
+    // a global option, and the grammar has no other place for a free word.
+    if (token.quoted || token.operatorAttached) return null;
+    const value = token.value;
+    if (CODEX_GLOBAL_BOOLEAN_FLAGS.has(value)) {
+      index += 1;
+      continue;
+    }
+    const equals = value.indexOf("=");
+    if (equals > 0 && CODEX_GLOBAL_VALUE_FLAGS.has(value.slice(0, equals))) {
+      index += 1;
+      continue;
+    }
+    if (CODEX_GLOBAL_VALUE_FLAGS.has(value)) {
+      const optionValue = args[index + 1];
+      if (
+        optionValue === undefined ||
+        isFlagBoundary(optionValue) ||
+        (optionValue.operatorAttached && !optionValue.quoted)
+      ) {
+        return null;
+      }
+      index += 2;
+      continue;
+    }
+    if (value === "resume") return codexResumeArgument(args[index + 1]);
+    if (value === "exec") {
+      const subcommand = args[index + 1];
+      if (
+        subcommand === undefined ||
+        subcommand.quoted ||
+        subcommand.operatorAttached ||
+        subcommand.value !== "resume"
+      ) {
+        return null;
+      }
+      return codexResumeArgument(args[index + 2]);
+    }
+    return null;
+  }
   return null;
 }
 

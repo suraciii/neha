@@ -14,6 +14,7 @@ Install after User confirmation.
   The default `bash` tool needs Git for Windows. For native PowerShell, set `"defaultTools": ["read", "powershell", "edit", "write"]` in `~/.pi/agent/settings.json`, or pass `--tools +powershell,-bash`.
 - Direct npm (Node `>=22.19.0`):
   `npm install -g --ignore-scripts @earendil-works/pi-coding-agent`
+- If several copies are on `PATH`, `which -a pi` (or `Get-Command -All pi` in PowerShell) lists them; follow the copy the User actually invokes.
 
 ## Auth and readiness
 
@@ -39,8 +40,12 @@ Resume in the same `cwd` with the same command and `--session-id <id>`. Staying 
 
 With `--mode json`, `pi` still exits `0` when the assistant `stopReason` is `"error"`, `"aborted"`, or `"length"`. Wait for `agent_settled` and verify the final `message_end` event's `stopReason`.
 
-`pi` has no built-in tool sandbox. `--approve` and `--no-approve` control only project-local extension and skill trust (`.pi/*`), not tool execution approval.
+`pi` has no built-in tool sandbox. `--approve` and `--no-approve` control only project-local extension and skill trust (`.pi/*`), not tool execution approval. When `pi` itself runs inside a container or Hosted Worker, rely on the container boundary; there is no OS sandbox of its own to nest.
+
+## Observe an existing session (read-only)
+
+- pi stores each session as plain JSONL at `~/.pi/agent/sessions/--<encoded-cwd>--/<timestamp>_<id>.jsonl`, where the directory name encodes the session's cwd. Read that file directly (its tail, for example) to follow a session the User started outside your run; leave credential and environment files (`.credentials.yaml`, `.env`, pi's auth store) untouched.
 
 ## Export an HTML report
 
-`pi --export <path-to-jsonl> <out.html>` needs the real session file path, such as `~/.pi/agent/sessions/--<encoded-cwd>--/<timestamp>_<id>.jsonl`. A bare session ID fails with File not found. Deliver the exported HTML with `neha page save`.
+`pi --export <path-to-jsonl> <out.html>` needs the real session file path, such as the one above. A bare session ID fails with File not found. Deliver the exported HTML with `neha page save`.

@@ -275,6 +275,62 @@ describe("coding agent detection", () => {
     });
   });
 
+  it("reads a codex resume id after its leading global options", () => {
+    for (const [command, id] of [
+      ["codex -a never exec resume codex-approval", "codex-approval"],
+      ["codex --sandbox workspace-write resume codex-sandbox", "codex-sandbox"],
+      ["codex -m gpt-5 --ask-for-approval=never -c k=v resume codex-combined", "codex-combined"],
+      [
+        "codex -p work -C /tmp -s read-only -a on-request -c k=v -m gpt-5 exec resume codex-short",
+        "codex-short",
+      ],
+      [
+        "codex --model gpt-5 --config k=v --profile work --cd /tmp --sandbox read-only resume codex-long",
+        "codex-long",
+      ],
+      ["codex --oss --search resume codex-boolean", "codex-boolean"],
+      [
+        "codex --full-auto --dangerously-bypass-approvals-and-sandbox exec resume codex-skip",
+        "codex-skip",
+      ],
+      ["C:\\tools\\codex.exe -a never exec resume codex-win", "codex-win"],
+    ] as const) {
+      expect(detectCodingAgent(item({ command })), command).toEqual({
+        tool: "Codex",
+        sessionId: id,
+        copyValue: `codex resume ${id}`,
+        copyKind: "resume",
+      });
+    }
+  });
+
+  it("refuses to guess a codex resume id across boundaries or operators", () => {
+    for (const command of [
+      "codex -- resume codex-after-boundary",
+      "codex -a never -- exec resume codex-after-boundary",
+      "codex resume -- codex-double-dash",
+      "codex -a",
+      "codex -a resume codex-missing",
+      "codex -a never exec",
+      "codex -a never exec review codex-review",
+      "codex --unknown resume codex-unknown",
+      "codex exec --json resume codex-not-first",
+      "codex resume abc;echo x",
+      "codex resume abc|cat",
+      "codex -a never resume abc&&id",
+      "codex -a never;resume abc",
+      "codex -a never&&resume abc",
+      "codex -a never resume --json",
+    ]) {
+      expect(detectCodingAgent(item({ command })), command).toEqual({
+        tool: "Codex",
+        sessionId: null,
+        copyValue: null,
+        copyKind: null,
+      });
+    }
+  });
+
   it("keeps the tool when no safe session flag is present", () => {
     expect(detectCodingAgent(item({ command: 'dsh --profile headless "fix"' }))).toEqual({
       tool: "dsh",
