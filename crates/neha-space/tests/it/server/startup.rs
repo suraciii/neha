@@ -446,6 +446,8 @@ async fn a_public_tls_proxy_uses_its_https_origin_and_secure_cookie() {
     assert!(csp.contains("worker-src 'self'"), "{csp}");
     assert!(csp.contains("img-src 'self' data: blob:"), "{csp}");
     assert!(csp.contains("media-src 'self' blob:"), "{csp}");
+    assert!(csp.contains("frame-src 'self' blob:"), "{csp}");
+    assert!(csp.contains("object-src 'self' blob:"), "{csp}");
 
     // A phone installs from the same origin; the worker and manifest must
     // revalidate, while a content-named asset never does.
@@ -1590,6 +1592,7 @@ async fn space_bootstrap_reports_unauthenticated_topology_for_single_origin_and_
             "deployment_mode": "local",
             "direct_invitations": false,
             "public_pages_enabled": false,
+            "document_preview": neha_computer::document_preview_available(),
             "root_origin": expected_origin,
         })
     );
@@ -1685,6 +1688,7 @@ async fn space_bootstrap_reports_unauthenticated_topology_for_single_origin_and_
             "deployment_mode": "local",
             "direct_invitations": false,
             "public_pages_enabled": false,
+            "document_preview": neha_computer::document_preview_available(),
             "root_origin": "https://remote.neha.test",
         })
     );
@@ -1703,6 +1707,7 @@ async fn space_bootstrap_reports_unauthenticated_topology_for_single_origin_and_
             "deployment_mode": "local",
             "direct_invitations": false,
             "public_pages_enabled": false,
+            "document_preview": neha_computer::document_preview_available(),
             "root_origin": "http://neha-dual.localhost:7337",
         })
     );
@@ -1784,6 +1789,7 @@ async fn space_bootstrap_reports_unauthenticated_topology_for_single_origin_and_
             "deployment_mode": "standalone",
             "direct_invitations": false,
             "public_pages_enabled": true,
+            "document_preview": neha_computer::document_preview_available(),
             "root_origin": "https://neha.example.com",
             "allow_private_endpoints": false,
         })

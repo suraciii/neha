@@ -6,6 +6,12 @@ import type { FileSummary } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/interaction";
 import { declValue, findFlatRules } from "@/test/cssAudit";
+import {
+  blobUrls,
+  convertedPdf,
+  forgetBlobUrls,
+  spaceConvertsDocuments,
+} from "@/test/documentPreview";
 import { fileOf } from "@/test/fakeSpace";
 import FileCard from "./FileCard";
 
@@ -15,10 +21,13 @@ function image(mediaType = "image/png"): FileSummary {
 
 const docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
-// The Space answers the Office preview's meta request with no substituted
-// font, so the cases reach the converted frame.
-function officeMeta(missingFonts: string[] = []) {
-  return vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ missingFonts }));
+// The Space answers the Office preview with the converted PDF and no
+// substituted font, so the cases reach the frame.
+function officePreview() {
+  return {
+    fetch: vi.spyOn(globalThis, "fetch").mockResolvedValue(convertedPdf()),
+    blobs: blobUrls(),
+  };
 }
 
 function renderCard(file: FileSummary | null = image()) {
@@ -56,6 +65,13 @@ function openLightbox(view: ReturnType<typeof renderCard>, keyboard = false): HT
 }
 
 beforeEach(() => setLocale("en-US"));
+
+// The Blob URL functions and the Space's document capability are module
+// state; every case leaves them as it found them.
+afterEach(() => {
+  forgetBlobUrls();
+  spaceConvertsDocuments(undefined);
+});
 
 afterEach(() => {
   cleanup();
@@ -129,22 +145,20 @@ describe("FileCard", () => {
     ["application/octet-stream", "budget.XLSX"],
     ["APPLICATION/VND.MS-EXCEL; charset=binary", "ledger"],
   ])("opens %s %s through the converted-document preview", async (mediaType, name) => {
-    const fetch = officeMeta();
+    const { blobs } = officePreview();
     const view = renderCard(fileOf({ name, media_type: mediaType, size: 2048 }));
     expect(view.container.querySelector("img")).toBeNull();
     const trigger = element<HTMLButtonElement>(view.container, ".file-card__open");
     expect(trigger.getAttribute("aria-label")).toBe(`View document ${name}`);
     fireEvent.click(trigger, { detail: 1 });
     const dialog = await waitFor(() => screen.getByRole("dialog"));
-    expect(fetch).toHaveBeenCalledWith("/api/files/f1/preview?meta=1", expect.anything());
     await waitFor(() =>
-      expect(element<HTMLIFrameElement>(dialog, "iframe").getAttribute("src")).toBe(
-        "/api/files/f1/preview",
-      ),
+      expect(element<HTMLIFrameElement>(dialog, "iframe").getAttribute("src")).toBe("blob:1"),
     );
     expect(dialog.querySelector(".pdf-preview__fonts")).toBeNull();
     // The converted preview never replaces the File's own download.
     expect(element<HTMLAnchorElement>(view.container, "a[download]").download).toBe(name);
+    expect(blobs.create).toHaveBeenCalledTimes(1);
   });
 
   it("keeps a download-only card while the File metadata is pending", () => {
@@ -570,7 +584,7 @@ describe("FileCard document rows", () => {
   });
 
   it("opens an Office document from its row into the converted-document preview", async () => {
-    officeMeta();
+    officePreview();
     const view = render(() => (
       <FileCard
         id="d2"
@@ -594,9 +608,7 @@ describe("FileCard document rows", () => {
     fireEvent.click(preview, { detail: 1 });
     const dialog = await waitFor(() => screen.getByRole("dialog"));
     await waitFor(() =>
-      expect(element<HTMLIFrameElement>(dialog, "iframe").getAttribute("src")).toBe(
-        "/api/files/d2/preview",
-      ),
+      expect(element<HTMLIFrameElement>(dialog, "iframe").getAttribute("src")).toBe("blob:1"),
     );
     expect(dialog.querySelector(".pdf-preview__fonts")).toBeNull();
   });
@@ -641,6 +653,88 @@ describe("FileCard document rows", () => {
     await waitFor(() => expect(shell.saveSpaceFileAs).toHaveBeenCalledWith("d3", "tool.sh"));
     // Dismissing the save dialog changes nothing and leaves no failure note.
     await waitFor(() => expect(view.container.querySelector('[role="status"]')).toBeNull());
+  });
+});
+
+describe("FileCard on a Space without a document engine", () => {
+  afterEach(() => {
+    cleanup();
+    forgetShortcutLayers();
+    Reflect.deleteProperty(window, "nehaDesktop");
+  });
+
+  const word = () => fileOf({ id: "f1", name: "plan.docx", media_type: docx, size: 2048 });
+
+  it("offers the download instead of a preview that must fail, on the card and the row", () => {
+    spaceConvertsDocuments(false);
+    const card = render(() => <FileCard id="f1" file={word()} />);
+    expect(card.container.querySelector(".file-card__open")).toBeNull();
+    const download = element<HTMLAnchorElement>(card.container, "a.file-card");
+    expect(download.getAttribute("href")).toBe("/api/files/f1");
+    expect(download.download).toBe("plan.docx");
+    expect(download.getAttribute("aria-label")).toBe("Download plan.docx");
+    cleanup();
+
+    const row = render(() => <FileCard id="f1" file={word()} variant="document-row" />);
+    expect(row.container.querySelector(".file-card-doc__open")).toBeNull();
+    const rowDownload = element<HTMLAnchorElement>(row.container, "a[download]");
+    expect(rowDownload.getAttribute("href")).toBe("/api/files/f1");
+    expect(rowDownload.download).toBe("plan.docx");
+    expect(element(row.container, ".file-card-doc__name").textContent).toBe("plan.docx");
+  });
+
+  it("keeps the desktop shell's Open and Save as, and offers no preview in the menu", async () => {
+    spaceConvertsDocuments(false);
+    const shell = {
+      openSpaces: () => {},
+      openSpaceFile: vi.fn(async () => ({ ok: true })),
+      saveSpaceFileAs: vi.fn(async () => ({ ok: true })),
+    };
+    Object.defineProperty(window, "nehaDesktop", { configurable: true, value: shell });
+    const view = render(() => <FileCard id="f1" file={word()} variant="row" />);
+    const open = element<HTMLButtonElement>(view.container, ".file-card-row__open--file");
+    expect(open.getAttribute("aria-label")).toBe("Open plan.docx");
+    expect(view.container.querySelector(".file-card-row__hint")).toBeNull();
+
+    fireEvent.click(open);
+    await waitFor(() => expect(shell.openSpaceFile).toHaveBeenCalledWith("f1", "plan.docx"));
+
+    flush(() =>
+      open.dispatchEvent(
+        new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }),
+      ),
+    );
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    const actions = [...document.querySelectorAll<HTMLElement>("[data-file-menu-action]")].map(
+      (item) => item.dataset.fileMenuAction,
+    );
+    expect(actions).toEqual(["open", "save"]);
+  });
+
+  it("still opens a PDF, and follows the Space's answer for an Office document", () => {
+    spaceConvertsDocuments(false);
+    const pdf = render(() => (
+      <FileCard
+        id="f1"
+        file={fileOf({ id: "f1", name: "report.pdf", media_type: "application/pdf" })}
+      />
+    ));
+    expect(element(pdf.container, ".file-card__open").getAttribute("aria-label")).toBe(
+      "View PDF report.pdf",
+    );
+    cleanup();
+
+    const view = render(() => <FileCard id="f1" file={word()} />);
+    expect(view.container.querySelector(".file-card__open")).toBeNull();
+    // A Space that predates the field keeps the reader; so does one with an engine.
+    flush(() => spaceConvertsDocuments(undefined));
+    expect(element(view.container, ".file-card__open").getAttribute("aria-label")).toBe(
+      "View document plan.docx",
+    );
+    flush(() => spaceConvertsDocuments(true));
+    expect(element(view.container, ".file-card__open").getAttribute("aria-label")).toBe(
+      "View document plan.docx",
+    );
   });
 });
 
@@ -770,7 +864,7 @@ describe("FileCard context menus", () => {
   });
 
   it("names an Office document's menu preview after the document reader", async () => {
-    officeMeta();
+    officePreview();
     const sheet = fileOf({
       id: "f1",
       name: "plan.pptx",
@@ -784,9 +878,7 @@ describe("FileCard context menus", () => {
     flush(() => fireEvent.click(menuItem("preview")));
     const dialog = await waitFor(() => screen.getByRole("dialog"));
     await waitFor(() =>
-      expect(element<HTMLIFrameElement>(dialog, "iframe").getAttribute("src")).toBe(
-        "/api/files/f1/preview",
-      ),
+      expect(element<HTMLIFrameElement>(dialog, "iframe").getAttribute("src")).toBe("blob:1"),
     );
   });
 

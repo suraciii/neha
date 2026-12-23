@@ -221,6 +221,10 @@ pub fn approval_summary(
             .get("url")
             .and_then(Value::as_str)
             .map(|url| url.trim().to_owned()),
+        neha::tool::DOCUMENT_RENDER => document_render_detail(arguments, cwd, style),
+        neha::tool::DOCUMENT_CONVERT | neha::tool::DOCUMENT_RECALCULATE => {
+            document_conversion_detail(arguments, cwd, style)
+        }
         neha::tool::BROWSER_ACT => {
             arguments
                 .get("actions")
@@ -279,6 +283,84 @@ pub fn approval_summary(
     }
 
     clip_summary(&text)
+}
+
+/// The input path a document call names, as the Computer will resolve it.
+///
+/// Like a file tool's path, a relative input or output resolves against the
+/// recorded working directory, so the card names the same target the daemon
+/// reads or writes.
+fn document_path(path: &str, cwd: Option<&str>, style: PathStyle) -> String {
+    resolve_action_path_for(path, cwd, style)
+        .or_else(|| action_path_for(path, style))
+        .unwrap_or_else(|| path.trim().to_owned())
+}
+
+/// The string one document argument names, when it is a non-blank string.
+fn document_field<'a>(arguments: &'a Value, name: &str) -> Option<&'a str> {
+    arguments
+        .get(name)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+/// What a `document_render` call shows: the input and the selection it
+/// renders, so a User approves exactly which pages of which file become
+/// pictures.
+fn document_render_detail(
+    arguments: &Value,
+    cwd: Option<&str>,
+    style: PathStyle,
+) -> Option<String> {
+    let input = document_path(document_field(arguments, "input")?, cwd, style);
+    let mut selection: Vec<String> = Vec::new();
+    if let Some(pages) = arguments.get("pages").and_then(Value::as_array) {
+        let pages: Vec<String> = pages
+            .iter()
+            .filter_map(|page| page.as_u64().map(|page| page.to_string()))
+            .collect();
+        if !pages.is_empty() {
+            selection.push(format!("pages {}", pages.join(", ")));
+        }
+    }
+    if let Some(sheet) = document_field(arguments, "sheet") {
+        match document_field(arguments, "range") {
+            Some(range) => selection.push(format!("sheet {sheet}, {range}")),
+            None => selection.push(format!("sheet {sheet}")),
+        }
+    }
+    if let Some(dpi) = arguments.get("dpi").and_then(Value::as_u64) {
+        selection.push(format!("{dpi} dpi"));
+    }
+    Some(if selection.is_empty() {
+        input
+    } else {
+        format!("{input} ({})", selection.join("; "))
+    })
+}
+
+/// What a `document_convert` or `document_recalculate` call shows: the input,
+/// the format it becomes, and the output it is written to when it names one.
+fn document_conversion_detail(
+    arguments: &Value,
+    cwd: Option<&str>,
+    style: PathStyle,
+) -> Option<String> {
+    let input = document_path(document_field(arguments, "input")?, cwd, style);
+    let format = document_field(arguments, "format")?;
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(sheet) = document_field(arguments, "sheet") {
+        parts.push(format!("sheet {sheet}"));
+    }
+    if let Some(output) = document_field(arguments, "output") {
+        parts.push(format!("output {}", document_path(output, cwd, style)));
+    }
+    Some(if parts.is_empty() {
+        format!("{input} to {format}")
+    } else {
+        format!("{input} to {format} ({})", parts.join("; "))
+    })
 }
 
 /// Summarizes one browser action for an approval card without any typed text.
@@ -441,6 +523,97 @@ mod tests {
         assert!(
             !hidden_approval_summary("shell", &Value::Null, PathStyle::Posix)
                 .contains("/home/ada/private")
+        );
+    }
+
+    #[test]
+    fn a_document_approval_summary_names_the_input_format_and_output() {
+        // A render shows which file becomes pictures and which pages of it.
+        assert_eq!(
+            approval_summary(
+                "document_render",
+                &json!({"input": "report.docx", "pages": [1, 3], "dpi": 200}),
+                Some("/home/ada/work"),
+                PathStyle::Posix
+            ),
+            "document_render: /home/ada/work/report.docx (pages 1, 3; 200 dpi) (in /home/ada/work)"
+        );
+        // A spreadsheet area names its sheet and range.
+        assert_eq!(
+            approval_summary(
+                "document_render",
+                &json!({"input": "book.xlsx", "sheet": "Summary", "range": "A1:H40"}),
+                Some("/home/ada/work"),
+                PathStyle::Posix
+            ),
+            "document_render: /home/ada/work/book.xlsx (sheet Summary, A1:H40) (in /home/ada/work)"
+        );
+        // A conversion shows the input, the format, and the destination it
+        // names; without one the file lands beside the input.
+        assert_eq!(
+            approval_summary(
+                "document_convert",
+                &json!({"input": "report.docx", "format": "pdf", "output": "out/report.pdf"}),
+                Some("/home/ada/work"),
+                PathStyle::Posix
+            ),
+            "document_convert: /home/ada/work/report.docx to pdf (output /home/ada/work/out/report.pdf) (in /home/ada/work)"
+        );
+        assert_eq!(
+            approval_summary(
+                "document_convert",
+                &json!({"input": "report.docx", "format": "pdf"}),
+                Some("/home/ada/work"),
+                PathStyle::Posix
+            ),
+            "document_convert: /home/ada/work/report.docx to pdf (in /home/ada/work)"
+        );
+        assert_eq!(
+            approval_summary(
+                "document_convert",
+                &json!({"input": "book.xlsx", "format": "csv", "sheet": "Summary"}),
+                None,
+                PathStyle::Posix
+            ),
+            "document_convert: book.xlsx to csv (sheet Summary)"
+        );
+        assert_eq!(
+            approval_summary(
+                "document_recalculate",
+                &json!({"input": "book.xlsx", "format": "xlsx", "output": "book-fixed.xlsx"}),
+                Some("/home/ada/work"),
+                PathStyle::Posix
+            ),
+            "document_recalculate: /home/ada/work/book.xlsx to xlsx (output /home/ada/work/book-fixed.xlsx) (in /home/ada/work)"
+        );
+        // A hidden card keeps a relative path untouched and names no directory.
+        assert_eq!(
+            hidden_approval_summary(
+                "document_recalculate",
+                &json!({"input": "book.xlsx", "format": "ods"}),
+                PathStyle::Posix
+            ),
+            "document_recalculate: book.xlsx to ods"
+        );
+        // A malformed or blank call approves a generic sentence, never a
+        // path the daemon would not resolve.
+        assert_eq!(
+            approval_summary(
+                "document_render",
+                &json!({"input": "  "}),
+                None,
+                PathStyle::Posix
+            ),
+            "document_render on this Computer"
+        );
+        assert_eq!(
+            approval_summary(
+                "document_convert",
+                &json!({"input": "report.docx", "format": 7}),
+                None,
+                PathStyle::Posix
+            ),
+            "document_convert on this Computer"
         );
     }
     #[test]

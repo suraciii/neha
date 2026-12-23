@@ -5,6 +5,7 @@
 import {
   ApiError,
   api,
+  applySpaceBootstrap,
   type DeploymentConfig,
   deploymentFromSpaceBootstrap,
   isLocalDeployment,
@@ -157,6 +158,7 @@ export async function bootApp(deps: EntryBootDeps): Promise<void> {
       }
     }
     setPublicPagesEnabled(spaceServesPublicPages(bootstrap));
+    applySpaceBootstrap(bootstrap);
 
     if (bootstrap !== null && bootstrap.address_mode === "subdomain") {
       const derived = deploymentFromSpaceBootstrap(bootstrap, location.origin);

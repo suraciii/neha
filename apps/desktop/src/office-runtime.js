@@ -23,6 +23,7 @@ const { promisify } = require("node:util");
 const zlib = require("node:zlib");
 
 const MANIFEST = "manifest-v1.json";
+const SITECUSTOMIZE = "sitecustomize.py";
 const RUNTIME_ROOT_ENV = "NEHA_OFFICE_RUNTIME_ROOT";
 /** @typedef {{ archive: string, url: string, sha256: string, size: number, format: string, binary: string, member: string }} OfficeArtifact */
 /** @typedef {{ schemaVersion: number, uv: { version: string, release: string, license: string, checksums: { url: string, sha256: string }, mirrorTemplate: string, artifacts: Record<string, OfficeArtifact> }, python: { version: string, installMirror: string }, pypi: { index: string, mirror: string }, packages: Array<{ name: string, version: string }> }} OfficeManifest */
@@ -907,108 +908,26 @@ function smokeImportArgs() {
   return ["-c", SMOKE_IMPORT];
 }
 
-function sitecustomizeSource() {
-  return `# Managed by Neha Desktop for the isolated office runtime.
-#
-# This file is imported automatically when this virtual environment starts.
-# It imports nothing heavy: a tiny import hook applies the chart defaults only
-# when a script imports matplotlib, so other commands pay no startup cost.
-# Every step is wrapped so a broken configuration never blocks Python.
-import os
+/**
+ * The `sitecustomize.py` shipped beside a runtime manifest: the one
+ * authoritative asset under `eng/office-runtime/` in a checkout and in the
+ * packaged `resources/` directory. `neha computer prepare-office` embeds the
+ * same file, so both installers give the environment identical chart defaults.
+ * @param {string} manifestPath
+ */
+function sitecustomizePathFor(manifestPath) {
+  return path.join(path.dirname(manifestPath), SITECUSTOMIZE);
+}
 
-_ENV_BACKEND = os.environ.get("MPLBACKEND")
-if not _ENV_BACKEND:
-    os.environ["MPLBACKEND"] = "Agg"
-
-_CJK_FONTS = (
-    "Microsoft YaHei",
-    "PingFang SC",
-    "Hiragino Sans GB",
-    "WenQuanYi Zen Hei",
-    "Noto Sans CJK SC",
-    "SimHei",
-    "DejaVu Sans",
-)
-
-
-def _configure_matplotlib(matplotlib):
-    try:
-        if not _ENV_BACKEND:
-            matplotlib.use("Agg", force=False)
-        rc = matplotlib.rcParams
-        if not _ENV_BACKEND:
-            rc["backend"] = "Agg"
-        rc["font.family"] = "sans-serif"
-        rc["font.sans-serif"] = list(_CJK_FONTS)
-        rc["axes.unicode_minus"] = False
-    except Exception:
-        pass
-
-
-class _ConfiguredMatplotlibLoader:
-    def __init__(self, loader):
-        self._loader = loader
-
-    def create_module(self, spec):
-        create = getattr(self._loader, "create_module", None)
-        return create(spec) if create is not None else None
-
-    def exec_module(self, module):
-        self._loader.exec_module(module)
-        try:
-            _configure_matplotlib(module)
-        except Exception:
-            pass
-
-    def __getattr__(self, name):
-        return getattr(self._loader, name)
-
-
-class _MatplotlibFinder:
-    def find_spec(self, fullname, path=None, target=None):
-        if fullname != "matplotlib":
-            return None
-        try:
-            import sys
-
-            for finder in tuple(sys.meta_path):
-                if finder is self:
-                    continue
-                find = getattr(finder, "find_spec", None)
-                if find is None:
-                    continue
-                spec = find(fullname, path, target)
-                if spec is not None:
-                    break
-            else:
-                return None
-            loader = spec.loader
-            if (
-                loader is not None
-                and hasattr(loader, "exec_module")
-                and not isinstance(loader, _ConfiguredMatplotlibLoader)
-            ):
-                spec.loader = _ConfiguredMatplotlibLoader(loader)
-            return spec
-        except Exception:
-            return None
-
-
-def _install():
-    import sys
-
-    if "matplotlib" in sys.modules:
-        _configure_matplotlib(sys.modules["matplotlib"])
-        return
-    if not any(isinstance(finder, _MatplotlibFinder) for finder in sys.meta_path):
-        sys.meta_path.insert(0, _MatplotlibFinder())
-
-
-try:
-    _install()
-except Exception:
-    pass
-`;
+/**
+ * @param {string} manifestPath
+ */
+async function readSitecustomize(manifestPath) {
+  try {
+    return await fs.readFile(sitecustomizePathFor(manifestPath), "utf8");
+  } catch {
+    throw new Error(`Office runtime ${SITECUSTOMIZE} is missing beside ${manifestPath}`);
+  }
 }
 
 /**
@@ -1227,8 +1146,10 @@ async function regularFileExists(file) {
  * @param {string} runtimeRoot
  * @param {string} digest
  * @param {string} platform
+ * @param {string} pythonVersion
+ * @param {string} sitecustomizeSource
  */
-async function fastPathReady(runtimeRoot, digest, platform) {
+async function fastPathReady(runtimeRoot, digest, platform, pythonVersion, sitecustomizeSource) {
   const uv = path.join(runtimeRoot, "bin", uvBinaryName(platform));
   const uvStat = await pathKind(uv);
   if (!uvStat || !uvStat.isFile()) return false;
@@ -1247,7 +1168,22 @@ async function fastPathReady(runtimeRoot, digest, platform) {
   }
   const expectedPython = pythonRelPathFor(platform);
   if (receipt.pythonRelPath !== expectedPython) return false;
-  return regularFileExists(path.join(officeDir, ...expectedPython.split("/")));
+  if (!(await regularFileExists(path.join(officeDir, ...expectedPython.split("/"))))) return false;
+  // An older runtime can carry a valid receipt but no chart defaults (or an
+  // outdated copy); require the installed file's exact current bytes so an
+  // upgrade rebuilds it instead of staying on the fast path.
+  const sitecustomize = path.join(
+    officeDir,
+    ...sitePackagesRelative(pythonVersion, platform).split("/"),
+    SITECUSTOMIZE,
+  );
+  try {
+    const stat = await fs.lstat(sitecustomize);
+    if (!stat.isFile() || stat.size !== Buffer.byteLength(sitecustomizeSource)) return false;
+    return (await fs.readFile(sitecustomize, "utf8")) === sitecustomizeSource;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -1354,7 +1290,12 @@ async function ensureOfficeRuntime(options = {}) {
   const manifestBytes = await fs.readFile(manifestPath);
   const manifest = parseManifest(manifestBytes);
   const digest = manifestDigest(manifestBytes);
-  if (await fastPathReady(runtimeRoot, digest, platform)) return { changed: false };
+  const sitecustomizeSource = await readSitecustomize(manifestPath);
+  if (
+    await fastPathReady(runtimeRoot, digest, platform, manifest.python.version, sitecustomizeSource)
+  ) {
+    return { changed: false };
+  }
   const artifact = manifest.uv.artifacts[`${platform}-${arch}`];
   if (!artifact) throw new Error(`No office runtime artifact for ${platform}-${arch}`);
   const pythonVersion = manifest.python.version;
@@ -1528,7 +1469,7 @@ async function ensureOfficeRuntime(options = {}) {
     if (!siteStat.isDirectory()) {
       throw new Error("Office runtime virtual environment has no site-packages directory");
     }
-    await fs.writeFile(path.join(siteDir, "sitecustomize.py"), sitecustomizeSource(), {
+    await fs.writeFile(path.join(siteDir, SITECUSTOMIZE), sitecustomizeSource, {
       mode: 0o600,
     });
 
@@ -1574,6 +1515,7 @@ module.exports = {
   MANIFEST,
   MAX_REDIRECTS,
   RUNTIME_ROOT_ENV,
+  SITECUSTOMIZE,
   SMOKE_IMPORT,
   ensureOfficeRuntime,
   supportsOfficeRuntime,
@@ -1593,7 +1535,7 @@ module.exports = {
   venvArgs,
   pipInstallArgs,
   smokeImportArgs,
-  sitecustomizeSource,
+  sitecustomizePathFor,
   uvBinaryName,
   pythonRelPathFor,
   sitePackagesRelative,

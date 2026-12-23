@@ -1029,13 +1029,36 @@ async function fastPathReady(engineRoot, digest, platform, artifact) {
   ) {
     return false;
   }
+  const prebuilds = await pathKind(path.join(engineRoot, PREBUILDS_FILE));
+  if (!prebuilds?.isFile() || prebuilds.size > MAX_PREBUILDS) return false;
   const executable = await pathKind(path.join(engineRoot, ...artifact.executable.split("/")));
   if (!executable?.isFile()) return false;
   if (platform !== "win32" && (executable.mode & 0o111) === 0) return false;
   const programDirectory = await pathKind(
     path.join(engineRoot, ...receipt.programDirectoryRelPath.split("/")),
   );
-  return programDirectory?.isDirectory() === true;
+  if (programDirectory?.isDirectory() !== true) return false;
+  // The fast path does not re-hash the tree, but every path it trusts must
+  // still resolve inside the verified engine root; a swapped symlink must not
+  // let a stale receipt vouch for a file outside it.
+  let engineReal;
+  let executableReal;
+  let programReal;
+  try {
+    [engineReal, executableReal, programReal] = await Promise.all([
+      fs.realpath(engineRoot),
+      fs.realpath(path.join(engineRoot, ...artifact.executable.split("/"))),
+      fs.realpath(path.join(engineRoot, ...receipt.programDirectoryRelPath.split("/"))),
+    ]);
+  } catch {
+    return false;
+  }
+  /**
+   * @param {string} parent
+   * @param {string} child
+   */
+  const within = (parent, child) => child === parent || child.startsWith(`${parent}${path.sep}`);
+  return within(engineReal, executableReal) && within(engineReal, programReal);
 }
 
 /**

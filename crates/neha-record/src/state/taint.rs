@@ -41,10 +41,11 @@ fn command_for_check(check: Id) -> Id {
 /// Returns whether one built-in tool reads the Run's own Computer.
 ///
 /// A shell, a managed process session, a file read, a skill's script, a
-/// screen, or an application observation carries text the machine produced.
-/// It still counts as the aggregate taint that durable Space writes respect,
-/// but it is never external: reading one's own machine does not make a later
-/// action on that same machine suspicious.
+/// screen, an application observation, or a document render, conversion, or
+/// recalculation carries text or pixels the machine produced from a file the
+/// Run did not write. It still counts as the aggregate taint that durable
+/// Space writes respect, but it is never external: reading one's own machine
+/// does not make a later action on that same machine suspicious.
 #[must_use]
 pub fn own_computer_read(tool: &str) -> bool {
     tool == neha::tool::SHELL
@@ -53,6 +54,9 @@ pub fn own_computer_read(tool: &str) -> bool {
         || tool == neha::tool::PROCESS_STOP
         || tool == neha::tool::READ_FILE
         || tool == neha::tool::RUN_SKILL_SCRIPT
+        // The document tools read a document on the machine: a rendered page
+        // is untrusted text exactly like a file read.
+        || neha::tool::is_document(tool)
         // Screen predicates include the Hosted browser tools; those read the
         // open web and are external wherever they run.
         || (neha::tool::is_screen(tool) && !neha::tool::is_browser(tool))
@@ -1199,6 +1203,38 @@ mod tests {
             "a declared external-read script is external even on its Home"
         );
         assert!(Axis::Tainted.action_taints(&state, &action, Some(home)));
+    }
+
+    #[test]
+    fn a_document_tool_read_taints_the_run_but_never_externally() {
+        let home = Id::new();
+        let state = space_state(home, "hosted");
+        for tool in neha::tool::DOCUMENT_NAMES {
+            assert!(
+                super::own_computer_read(tool),
+                "{tool} reads a document on the Run's own Computer"
+            );
+            let action: ActionView = serde_json::from_value(serde_json::json!({
+                "id": Id::new(),
+                "step": 1,
+                "tool": tool,
+                "arguments": {"path": "report.docx"},
+                "computer": home,
+                "status": "succeeded",
+                "output": "rendered 2 pages",
+                "truncated": false,
+                "omitted_bytes": 0,
+            }))
+            .expect("an action view");
+            assert!(
+                Axis::Tainted.action_taints(&state, &action, Some(home)),
+                "a {tool} answer carries document text the Run did not write"
+            );
+            assert!(
+                !Axis::External.action_taints(&state, &action, Some(home)),
+                "a {tool} read on the Home Computer is never external"
+            );
+        }
     }
 
     #[test]

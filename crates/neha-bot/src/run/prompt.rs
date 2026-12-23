@@ -1180,7 +1180,7 @@ fn local_computer_prompt(
     // tools the machine does not have.
     if let Some(python) = links.and_then(|links| links.local_office_python(home)) {
         text.push_str(&format!(
-            " Managed office Python (docx, pptx, openpyxl, pypdf, reportlab, PIL, matplotlib) \
+            " Managed office Python (docx, pptx, openpyxl, pandas, pypdf, reportlab, PIL, matplotlib) \
              is ready at `{}`; `NEHA_OFFICE_PYTHON` names that interpreter (PowerShell: `& $env:NEHA_OFFICE_PYTHON`), \
              and `uv` is on PATH.",
             prompt_line(&python)
@@ -1204,7 +1204,7 @@ fn hosted_computer_prompt(
         return None;
     }
     Some(
-        "\n\nHosted Worker: read-only root, no sudo/apt; preinstalled python3 (`NEHA_OFFICE_PYTHON`: docx, pptx, openpyxl, pypdf, reportlab, PIL, matplotlib, WenQuanYi Zen Hei TTF), uv, node/pnpm, pandoc, soffice, pdftotext/pdftoppm."
+        "\n\nHosted Worker: read-only root, no sudo/apt; preinstalled python3 (`NEHA_OFFICE_PYTHON`: docx, pptx, openpyxl, pandas, pypdf, reportlab, PIL, matplotlib, WenQuanYi Zen Hei TTF), uv, node/pnpm, pandoc, soffice, pdftotext/pdftoppm."
             .to_owned(),
     )
 }
@@ -5960,7 +5960,7 @@ mod tests {
         );
         assert_eq!(
             text,
-            "\n\nHosted Worker: read-only root, no sudo/apt; preinstalled python3 (`NEHA_OFFICE_PYTHON`: docx, pptx, openpyxl, pypdf, reportlab, PIL, matplotlib, WenQuanYi Zen Hei TTF), uv, node/pnpm, pandoc, soffice, pdftotext/pdftoppm.",
+            "\n\nHosted Worker: read-only root, no sudo/apt; preinstalled python3 (`NEHA_OFFICE_PYTHON`: docx, pptx, openpyxl, pandas, pypdf, reportlab, PIL, matplotlib, WenQuanYi Zen Hei TTF), uv, node/pnpm, pandoc, soffice, pdftotext/pdftoppm.",
             "the guide is one fixed environment-fact sentence"
         );
         for fact in [
@@ -5969,7 +5969,7 @@ mod tests {
             "no sudo/apt",
             "NEHA_OFFICE_PYTHON",
             "python3",
-            "docx, pptx, openpyxl, pypdf, reportlab, PIL, matplotlib",
+            "docx, pptx, openpyxl, pandas, pypdf, reportlab, PIL, matplotlib",
             "WenQuanYi Zen Hei TTF",
             "uv",
             "node/pnpm",
@@ -6348,7 +6348,7 @@ mod tests {
             Some(&links),
         );
         let expected = format!(
-            "Managed office Python (docx, pptx, openpyxl, pypdf, reportlab, PIL, matplotlib) \
+            "Managed office Python (docx, pptx, openpyxl, pandas, pypdf, reportlab, PIL, matplotlib) \
              is ready at `{python}`; `NEHA_OFFICE_PYTHON` names that interpreter (PowerShell: `& \
              $env:NEHA_OFFICE_PYTHON`), and `uv` is on PATH."
         );

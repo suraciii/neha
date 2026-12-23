@@ -1409,7 +1409,12 @@ pub(crate) fn offer_subagent_tools(
 /// Adds the multi-Computer offer when this Run may act on a granted Computer.
 ///
 /// A Run with no grant keeps exactly the schemas it always had, so a single
-/// Computer Bot pays no token and its prompt prefix does not move.
+/// Computer Bot pays no token and its prompt prefix does not move. A Run with
+/// a grant takes the optional `computer` argument on every direct Computer
+/// tool and on the document tools it may load, so a `document_render` it
+/// loads names its target the same way a `read_file` does. A resumed Run
+/// restores its loaded schemas from the same catalog after this offer, so the
+/// restored `document` schemas carry the argument too.
 pub(crate) fn offer_multi_computer_tools(
     offered: &mut OfferedTools,
     state: neha_record::state::StateRef<'_>,
@@ -1433,6 +1438,7 @@ pub(crate) fn offer_multi_computer_tools(
             neha_loop::tools::with_computer_parameter(tool);
         }
     }
+    offered.mcp.with_computer_parameter();
     offered
         .tools
         .extend(neha_loop::tools::multi_computer_specs());
@@ -1535,6 +1541,145 @@ mod tests {
             !names(&child).contains(&neha_loop::tools::PRESENT_CARD),
             "a Subagent never receives present_card"
         );
+    }
+
+    #[test]
+    fn a_granted_run_offers_and_restores_the_document_tools_with_the_computer_argument() {
+        use crate::commands::fixtures::{bot_view, private_chat, run_view};
+        use neha::record::{RecordedCall, RunReply};
+        use neha_record::entities::recorded_computer;
+        use neha_record::state::{SharedState, State, StateCollections as _};
+        use serde_json::json;
+
+        use super::offer_multi_computer_tools;
+
+        fn computer_argument(spec: &neha_loop::ToolSpec) -> Option<&serde_json::Value> {
+            spec.parameters.get("properties")?.get("computer")
+        }
+
+        /// A Run on its owner's private Chat that recorded one `load_tools`
+        /// answer for the document group, with `granted` extra Computers.
+        fn run_with_loaded_documents(granted: bool) -> (SharedState, Id, Id) {
+            let run = Id::new();
+            let bot = bot_view();
+            let mut view = run_view(None);
+            view.id = run;
+            view.bot = bot.id;
+            view.chat = bot.chat;
+            view.acting = bot.owner;
+            view.computer = Some(bot.computer);
+            let mut state = State::default();
+            state.bots.insert(bot.id, bot.clone());
+            state.runs.insert(run, view);
+            state.chats.insert(bot.chat, private_chat(&bot));
+            if granted {
+                for name in ["Laptop", "Studio"] {
+                    let computer = Id::new();
+                    let view = recorded_computer(
+                        computer,
+                        bot.owner,
+                        "local".to_owned(),
+                        "/home/ada".to_owned(),
+                        name.to_owned(),
+                        neha::record::ComputerSharing::Shared,
+                        false,
+                        None,
+                        None,
+                        None,
+                    )
+                    .expect("a granted Local Computer view");
+                    state.computers.insert(computer, view);
+                    state.computer_order.push(computer);
+                    state.insert_computer_grant((computer, bot.id));
+                }
+            }
+            state.replies.insert(
+                run,
+                vec![RunReply {
+                    run,
+                    step: 1,
+                    consumed_steers: Vec::new(),
+                    content: None,
+                    calls: vec![RecordedCall {
+                        call: "load-0".to_owned(),
+                        tool: neha_loop::tools::LOAD_TOOLS.to_owned(),
+                        server: None,
+                        model_name: None,
+                        arguments: json!({}),
+                        refused: None,
+                    }],
+                    usage: None,
+                    decision: None,
+                    consumed_deliveries: Vec::new(),
+                    web_activities: Vec::new(),
+                }],
+            );
+            state.memory_answers.insert(
+                (run, 1, "load-0".to_owned()),
+                json!({ "loaded": neha_loop::tools::DOCUMENT_NAMES }).to_string(),
+            );
+            (SharedState::from_state(state), run, bot.id)
+        }
+
+        fn offered_documents() -> OfferedTools {
+            let mut offered = offered();
+            offered.mcp = McpCatalog::default().with_document_group();
+            offered
+        }
+
+        // A Run with a granted Computer takes the argument on its direct file
+        // tools, on the loaded document tools, and on the same tools a resumed
+        // Run restores from its recorded answer.
+        let (state, run, bot) = run_with_loaded_documents(true);
+        let mut offered = offered_documents();
+        offer_multi_computer_tools(&mut offered, &state, run, bot);
+        assert!(names(&offered).contains(&neha_loop::tools::LIST_COMPUTERS));
+        let read_file = offered
+            .tools
+            .iter()
+            .find(|tool| tool.name == neha_loop::tools::READ_FILE)
+            .expect("read_file is a direct tool");
+        assert!(computer_argument(read_file).is_some());
+        for name in neha_loop::tools::DOCUMENT_NAMES {
+            assert!(
+                computer_argument(&offered.mcp.spec(name).expect("the document group")).is_some(),
+                "the catalog's {name} schema takes `computer`"
+            );
+        }
+        neha_bot::run::restore_loaded_tools(&state, run, &offered.mcp, &mut offered.tools);
+        for name in neha_loop::tools::DOCUMENT_NAMES {
+            let restored = offered
+                .tools
+                .iter()
+                .find(|tool| tool.name == name)
+                .unwrap_or_else(|| panic!("{name} is restored from the recorded answer"));
+            let argument = computer_argument(restored)
+                .unwrap_or_else(|| panic!("a restored {name} schema takes `computer`"));
+            assert_eq!(argument["type"], "string", "{argument}");
+        }
+
+        // A Run with no grant keeps the single-Computer schemas it always had.
+        let (state, run, bot) = run_with_loaded_documents(false);
+        let mut offered = offered_documents();
+        offer_multi_computer_tools(&mut offered, &state, run, bot);
+        assert!(!names(&offered).contains(&neha_loop::tools::LIST_COMPUTERS));
+        assert!(
+            computer_argument(&offered.mcp.spec(neha_loop::tools::DOCUMENT_RENDER).unwrap())
+                .is_none()
+        );
+        neha_bot::run::restore_loaded_tools(&state, run, &offered.mcp, &mut offered.tools);
+        for name in neha_loop::tools::DOCUMENT_NAMES {
+            let restored = offered
+                .tools
+                .iter()
+                .find(|tool| tool.name == name)
+                .unwrap_or_else(|| panic!("{name} is restored from the recorded answer"));
+            assert!(
+                computer_argument(restored).is_none(),
+                "a single-Computer Run never sees `computer`: {}",
+                restored.parameters
+            );
+        }
     }
 
     #[test]
