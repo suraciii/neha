@@ -5,11 +5,12 @@
 //! Leader loop, and the single-replica reconciliation spawn.
 
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kube::Client;
 use kube::api::Api;
+use neha::cluster::admission::WorkerAdmissionQueue;
 
 use crate::cache::ReflectorCache;
 use crate::config::Config;
@@ -59,6 +60,9 @@ impl Supervisor {
         let jobs = Api::namespaced(client.clone(), config.namespace());
         let config_maps = Api::namespaced(client.clone(), config.namespace());
         let leader = Arc::new(LeaderRuntime::new(client, &config));
+        let admission = Arc::new(Mutex::new(WorkerAdmissionQueue::new(
+            config.admission_config(),
+        )));
         Self {
             config,
             unix_clock,
@@ -68,6 +72,7 @@ impl Supervisor {
             jobs,
             config_maps,
             cache,
+            admission,
             locks: Arc::new(SpaceLocks::default()),
             leader,
         }
@@ -108,6 +113,7 @@ impl Supervisor {
     /// A promoted Standby calls this after it acquires the Lease so its first
     /// decision cannot be based on the previous Leader's stale watch view.
     pub async fn resync_cache(&self) {
+        self.clear_admission();
         self.cache.resync().await;
     }
 

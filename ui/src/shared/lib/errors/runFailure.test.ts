@@ -4,6 +4,7 @@ import {
   failureCodeOf,
   failureLooksLikeModel,
   failureLooksLikeOfflineComputer,
+  failureLooksLikeQueueExhausted,
   offlineFailureBelongsToComputer,
   quotaFailureKey,
   quotaFailureOf,
@@ -48,6 +49,24 @@ describe("failureLooksLikeModel", () => {
     ]) {
       expect(failureLooksLikeModel(failure), String(failure)).toBe(false);
     }
+  });
+});
+
+describe("failureLooksLikeQueueExhausted", () => {
+  it("matches only the fixed queue-exhausted failure sentence", () => {
+    expect(
+      failureLooksLikeQueueExhausted("the Hosted Computer is busy and could not start right now"),
+    ).toBe(true);
+    // Older records may keep the wrapped failure prefix.
+    expect(
+      failureLooksLikeQueueExhausted(
+        "I could not answer: the Hosted Computer is busy and could not start right now",
+      ),
+    ).toBe(true);
+    expect(failureLooksLikeQueueExhausted("the Hosted Computer is busy")).toBe(false);
+    expect(failureLooksLikeQueueExhausted("the shell exited with code 1")).toBe(false);
+    expect(failureLooksLikeQueueExhausted(null)).toBe(false);
+    expect(failureLooksLikeQueueExhausted(undefined)).toBe(false);
   });
 });
 

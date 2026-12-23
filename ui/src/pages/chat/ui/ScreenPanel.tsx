@@ -486,8 +486,26 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   const startingPhase = (): ScreenPhase | null => {
     const computer = props.computer;
     if (!computer || !computerOffersScreen(computer)) return null;
+    if (computer.queued === true) return "queued";
     return computer.asleep || computer.starting ? "waking" : "starting_desktop";
   };
+
+  // A Hosted Computer waiting for an active slot: the record says so while
+  // it queues, and the Space's phase frame may report the same wait.
+  const queuedNow = (): boolean =>
+    !readOnly() &&
+    props.computer?.restoring !== true &&
+    (props.computer?.queued === true || phase() === "queued");
+  // Leaving the queue clears a sticky queued phase so the note follows the
+  // record instead of keeping the queue words after the slot is free.
+  createEffect(
+    () => props.computer?.queued === true,
+    (queued) => {
+      if (!queued && untrack(() => phase()) === "queued") {
+        setPhase(untrack(startingPhase));
+      }
+    },
+  );
 
   // The canvas is the frame buffer's own; the panel adds the input adapter to
   // it, which is what makes a controlled screen interactive and every picture
@@ -1557,6 +1575,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
       // keeps its own note instead of the Hosted wakes.
       if (readOnly()) return t("screen.note.startingReadOnly");
       if (props.computer?.restoring === true) return t("screen.note.restoring");
+      if (queuedNow()) return t("screen.note.queued");
       if (phase() === "waking") return t("screen.note.waking");
       if (phase() === "starting_desktop") return t("screen.note.startingDesktop");
       if (phase() === "pulling_image") return t("screen.note.pullingImage");
@@ -1578,6 +1597,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
         immersive={props.immersive === true}
         title={title()}
         state={state()}
+        queued={queuedNow()}
         readOnly={readOnly()}
         controlled={controlled()}
         claiming={claiming()}

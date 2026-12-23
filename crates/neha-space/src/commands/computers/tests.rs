@@ -255,6 +255,37 @@ async fn viewed_computer_exposes_start_failed_only_when_asleep_after_failure() {
     );
 }
 
+/// A queued Worker keeps the legacy starting state an older client knows and
+/// adds the optional queued flag for newer clients.
+#[tokio::test]
+async fn viewed_computer_projects_the_queued_phase_for_older_clients() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = crate::home::Home::open(directory.path()).unwrap();
+    let secrets = Arc::new(crate::secrets::Secrets::for_test(&home).await.unwrap());
+    let ssh = neha_ssh::SshPool::new(secrets, neha_ssh::SshEgress::private_for_test());
+    let hosted = computer("hosted", "/workspace");
+    let runtime = crate::state::SharedRuntime::default();
+    let links = ComputerLinks::with_hosted_workers();
+    let worker = crate::workers::WorkerRuntime::new(crate::workers::WorkerConfig::for_test(
+        "http://127.0.0.1:9",
+        "secret",
+        false,
+        std::time::Duration::from_secs(1),
+    ))
+    .unwrap();
+
+    let asleep = viewed_computer(&hosted, &runtime, &links, &ssh, Some(&worker), None);
+    assert_eq!(asleep.queued, None);
+    assert!(!asleep.starting && asleep.asleep);
+
+    worker.set_phase(hosted.id, WorkerPhase::Queued);
+    let queued = viewed_computer(&hosted, &runtime, &links, &ssh, Some(&worker), None);
+    assert_eq!(queued.queued, Some(true));
+    assert!(queued.starting, "older clients only know the starting flag");
+    assert!(!queued.asleep);
+    assert_eq!(queued.start_failed, None);
+}
+
 #[tokio::test]
 async fn a_failed_computer_create_rolls_back_its_runtime_workspace() {
     let (space, account) = computer_space().await;

@@ -151,6 +151,8 @@ identifiers that connect it to the record, and no content.
 | `computer.action` | debug | `bot_id`, `phase`, and `status` when it finished | a Computer Action starts, finishes, or is cancelled |
 | `worker.operation` | debug or warn | `computer_id`, `operation`, `outcome` | one Supervisor request ends |
 | `worker.demand.wake` | debug | `computer_id`, `run_id`, `reason`, `outcome`, `wait_ms` | the first lazy Computer bind of a Run settles, including a hot channel that binds at `wait_ms = 0` |
+| `worker.demand.queue_rejected` | info | `computer_id`, `run_id`, `reason`, `error_message` | a lazy Computer bind ends because the Hosted Worker queue refused the start |
+| `worker.capacity.poll_failed` | debug | `error_message` | a Hosted Worker capacity poll failed and kept the previous pressure |
 | `push.delivery` | debug | `endpoint_host`, `status`, `outcome`, and `retry_ms` during backoff | one push delivery ends or is skipped during its in-memory cooldown |
 | `security.reject` | warn | `reason` | the Host/Origin guard refused a request |
 | `security.rate_limited` | warn | `operation`, `ip` | sign-in attempts were limited |
@@ -178,6 +180,8 @@ identifiers that connect it to the record, and no content.
 | `supervisor.stop` | info | `mode`, `reason` | a stop signal arrives |
 | `supervisor.start.failed` | error | `error_kind` | the Supervisor refuses its settings or cannot start |
 | `supervisor.docker` | info | `mode`, `docker`, `api_version`, `client_api`, `engine_version` | the Docker daemon answered at startup |
+| `supervisor.admission` | info | `mode`, `max_active` (0 means unlimited), `max_queue`, `max_active_source` (`configured`, `estimated`, or `unlimited`) | the Hosted Worker admission limits are effective |
+| `supervisor.workers.reconcile_failed` | warn | `error_message` | the Docker Supervisor could not reconcile its active Worker set and kept the previous one |
 | `supervisor.space.registered` | info | — | a Local Space registers its bridge origin |
 | `supervisor.epoch` | debug | `epoch` | the Space sends a fencing epoch |
 | `supervisor.image.pull` | info | `image` | the Worker image is missing and a pull starts |

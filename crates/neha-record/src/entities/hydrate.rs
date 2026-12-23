@@ -89,6 +89,7 @@ pub fn recorded_computer(
         // The record does not know a worker's runtime phase either.
         asleep: false,
         starting: false,
+        queued: None,
         start_failed: None,
         restoring: None,
         awake_since: None,

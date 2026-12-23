@@ -474,6 +474,19 @@ export function failureLooksLikeOfflineComputer(failure: string | null | undefin
 }
 
 /**
+ * The fixed English sentence the Space records when a queued Hosted Computer
+ * could not start. Queued timeouts carry no error code of their own, so the
+ * sentence is what tells the reader why the Run ended.
+ */
+export const QUEUE_EXHAUSTED_FAILURE = "the Hosted Computer is busy and could not start right now";
+
+/** Whether a Run failure is the fixed queue-exhausted sentence. */
+export function failureLooksLikeQueueExhausted(failure: string | null | undefined): boolean {
+  if (typeof failure !== "string") return false;
+  return failureSentence(failure.trim()) === QUEUE_EXHAUSTED_FAILURE;
+}
+
+/**
  * The Computer a failed Action names, or `null` when the record has no
  * Computer (an old action, which reads as Home). A Run with no failed Action
  * returns `undefined`: its Run-level error belongs to the Home.

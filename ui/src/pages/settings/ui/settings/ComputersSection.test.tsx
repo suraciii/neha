@@ -445,6 +445,28 @@ describe("ComputersSection confirmations", () => {
     expect(within(menu).getByRole("menuitem", { name: "Stop Restoring" })).toBeTruthy();
   });
 
+  it("shows a queued Hosted Computer as waiting in line", () => {
+    const view = renderSection({
+      computers: [
+        makeComputer({
+          id: "queued",
+          name: "Queued",
+          online: false,
+          asleep: false,
+          starting: true,
+          queued: true,
+        }),
+      ],
+      computersCapability: { ...capability, compute_supported: true },
+    });
+    const row = view.container.querySelector<HTMLElement>(".computers-row");
+    if (!row) throw new Error("no queued Computer row");
+    expect(row.textContent).toContain("Queued");
+    expect(row.querySelector(".computer-state")?.className).toContain("is-wait");
+    expect(row.textContent).not.toContain("Asleep");
+    expect(row.textContent).not.toContain("Setting up");
+  });
+
   it("shows the Default Computer first and offers only Wake and Stop in a worker-backed Space", () => {
     const awakeSince = new Date(Date.now() - 14 * 60_000).toISOString();
     const view = renderSection({

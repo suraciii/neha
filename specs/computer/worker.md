@@ -11,6 +11,7 @@ In Hosted Deployments, Bots need real Linux environments with files, browsers, a
 - **Archive before release**: A working directory is archived and verified before its volume is deleted. A failed archive or restore leaves the existing working directory intact or fails the wake closed, so storage savings never cost data.
 - **Background work is bounded**: A background process counts as active work while it runs, so scale-to-zero waits for it. Two limits bound it: a maximum lifetime, and an unwatched idle limit that ends a forgotten development server before it can bill without bound.
 - **Admission before waking**: Hosted Compute checks Deployment credit and Member quotas before starting a Worker and drains running Workers cleanly without destroying a working directory's files if budget runs out.
+- **Bounded active capacity with fair queueing**: A deployment can cap concurrently active Hosted Workers and first sleep hot-idle Workers, never active work or a watched Screen. When full, it queues interactive work ahead of unattended work and rotates fairly across owners.
 
 ## Principles
 

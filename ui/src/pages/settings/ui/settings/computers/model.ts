@@ -264,7 +264,7 @@ export function createComputersModel(inputs: ComputersModelInputs) {
     const workerBacked = computeSupported() && computer.kind === "hosted";
     const hosted = hostedWorkerState(computer, workerBacked || computerOffersScreen(computer));
     if (hosted === "awake") return "online";
-    if (hosted === "starting" || hosted === "restoring") return "wait";
+    if (hosted === "starting" || hosted === "restoring" || hosted === "queued") return "wait";
     if (hosted === "failed") return "error";
     if (hosted === "asleep") return "offline";
     return computer.online ? "online" : "offline";

@@ -1978,6 +1978,7 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         mcp_error: None,
         asleep: false,
         starting: false,
+        queued: None,
         start_failed: None,
         restoring: None,
         awake_since: None,

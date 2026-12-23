@@ -21,14 +21,14 @@ pub(crate) use neha_supervisor_client::{
     WARN_REPEAT_INTERVAL, build_http_client,
 };
 pub use neha_supervisor_client::{
-    CreateOutcome, ResetError, StartError, WorkerConfig, stop_space_workers,
+    CreateOutcome, ResetError, StartError, StartOutcome, WorkerConfig, stop_space_workers,
     workers_disabled_from_env,
 };
 pub use reset::WorkerResetLease;
 
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -36,6 +36,9 @@ use futures_util::future::BoxFuture;
 
 use neha::id::Id;
 use neha::time::Timestamp;
+use neha_supervisor_client::{
+    CapacityPressure, CapacitySnapshot, StartPriority, StartWorkerRequest,
+};
 
 use crate::state::SharedRuntime;
 use neha::diagnostics::scrub_error;
@@ -49,6 +52,13 @@ use neha_record_sql::store::archive::{WorkspaceArchiveRow, WorkspaceArchiveState
 /// Ten minutes covers a User who is reading the screen or about to connect;
 /// the idle timer then takes over again.
 const WAKE_HOLD: Duration = Duration::from_secs(10 * 60);
+
+/// The user-facing refusal when a Hosted Worker cannot start because the
+/// Supervisor's active slot queue is full or the wait for a slot ran out.
+///
+/// The UI matches this exact sentence to word the refusal and offer a retry.
+pub(crate) const QUEUE_EXHAUSTED_MESSAGE: &str =
+    "the Hosted Computer is busy and could not start right now";
 
 /// Test-only hook forcing one `ComputerReset` command settlement to fail so
 /// tests can verify settle-before-release and recovery settlement.
@@ -79,6 +89,9 @@ pub(crate) fn take_fail_reset_settle_for_test(command: Id) -> bool {
 pub enum WorkerPhase {
     /// No worker is running.
     Asleep,
+    /// The Supervisor accepted the Worker's start but has no active slot for
+    /// it yet; the Space polls again after the Supervisor's retry window.
+    Queued,
     /// A start was asked for and the channel is not up yet.
     Starting,
     /// The worker runs and its channel is up.
@@ -252,6 +265,19 @@ pub struct WorkerRuntime {
     /// Monotonic generation counter for [`Self::start_failure`], never reset
     /// on removal so clear-and-re-fail never collides with a prior generation.
     start_failure_generation: AtomicU64,
+    /// The Hosted Worker queue refused a start for each Computer. A waiting
+    /// Run bind or screen viewer ends at once with the stable queue refusal
+    /// instead of waiting out the attach window; the generation lets a wait
+    /// ignore a refusal recorded before its demand.
+    queue_rejected: Mutex<HashMap<Id, QueueRejected>>,
+    /// Monotonic generation counter for [`Self::queue_rejected`], never reset
+    /// on removal so clear-and-refuse never collides with a prior generation.
+    queue_rejected_generation: AtomicU64,
+    /// Bumped whenever a Computer's queue refusal is recorded or cleared.
+    queue_rejected_changes: tokio::sync::watch::Sender<u64>,
+    /// The Supervisor's latest Hosted Worker capacity pressure, shared by
+    /// this Space's workers. Zero is `normal`.
+    capacity_pressure: AtomicU8,
     /// When the Supervisor asked this Computer's next create to wait until.
     create_after: Mutex<HashMap<Id, Instant>>,
     /// Bumped on every image-pull state transition, so waiting viewers wake
@@ -385,6 +411,12 @@ struct PullFailure {
 
 /// One recorded Supervisor start failure and its monotonic generation.
 struct StartFailure {
+    message: String,
+    generation: u64,
+}
+
+/// One recorded Hosted Worker queue refusal and its monotonic generation.
+struct QueueRejected {
     message: String,
     generation: u64,
 }
@@ -536,6 +568,10 @@ impl WorkerRuntime {
             pull_failure: Mutex::new(HashMap::new()),
             start_failure: Mutex::new(HashMap::new()),
             start_failure_generation: AtomicU64::new(0),
+            queue_rejected: Mutex::new(HashMap::new()),
+            queue_rejected_generation: AtomicU64::new(0),
+            queue_rejected_changes: tokio::sync::watch::channel(0).0,
+            capacity_pressure: AtomicU8::new(0),
             create_after: Mutex::new(HashMap::new()),
             pull_changes: tokio::sync::watch::channel(0).0,
             start_failure_changes: tokio::sync::watch::channel(0).0,
@@ -1528,6 +1564,52 @@ impl WorkerRuntime {
         self.record_start_failure(computer, message);
     }
 
+    /// Records a Hosted Worker queue refusal for a lazy-bind test.
+    #[cfg(test)]
+    pub(crate) fn set_queue_rejected_for_test(&self, computer: Id, message: &str) {
+        self.record_queue_rejected(computer, message);
+    }
+
+    /// The Supervisor's latest Hosted Worker capacity pressure for this Space.
+    #[must_use]
+    pub fn capacity_pressure(&self) -> CapacityPressure {
+        match self.capacity_pressure.load(Ordering::SeqCst) {
+            1 => CapacityPressure::High,
+            2 => CapacityPressure::Full,
+            _ => CapacityPressure::Normal,
+        }
+    }
+
+    /// Records the Supervisor's latest Hosted Worker capacity pressure.
+    pub fn set_capacity_pressure(&self, pressure: CapacityPressure) {
+        let encoded = match pressure {
+            CapacityPressure::Normal => 0,
+            CapacityPressure::High => 1,
+            CapacityPressure::Full => 2,
+        };
+        self.capacity_pressure.store(encoded, Ordering::SeqCst);
+    }
+
+    /// Reads the Supervisor's live Hosted Worker capacity once and records its
+    /// pressure.
+    ///
+    /// An older Supervisor without the capacity route answers `None`, which
+    /// reads as normal pressure. A failed read leaves the previous pressure
+    /// untouched instead of flapping back to normal.
+    pub(crate) async fn poll_capacity(&self) -> Result<Option<CapacitySnapshot>, String> {
+        match self.client.capacity().await {
+            Ok(Some(snapshot)) => {
+                self.set_capacity_pressure(snapshot.pressure);
+                Ok(Some(snapshot))
+            }
+            Ok(None) => {
+                self.set_capacity_pressure(CapacityPressure::Normal);
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// Whether the Supervisor is pulling this Computer's Worker image.
     #[must_use]
     pub(crate) fn pulling(&self, computer: Id) -> bool {
@@ -1630,6 +1712,71 @@ impl WorkerRuntime {
         }
     }
 
+    /// The generation of the latest recorded queue refusal for this Computer,
+    /// if one is present.
+    #[must_use]
+    pub(crate) fn queue_rejected_generation(&self, computer: Id) -> Option<u64> {
+        self.queue_rejected
+            .lock()
+            .ok()
+            .and_then(|rejected| rejected.get(&computer).map(|entry| entry.generation))
+    }
+
+    /// The latest Hosted Worker queue refusal for this Computer and its
+    /// monotonic generation, when one occurred.
+    #[must_use]
+    pub(crate) fn queue_rejected(&self, computer: Id) -> Option<(String, u64)> {
+        self.queue_rejected.lock().ok().and_then(|rejected| {
+            rejected
+                .get(&computer)
+                .map(|entry| (entry.message.clone(), entry.generation))
+        })
+    }
+
+    /// Returns a receiver that ticks whenever a Computer's queue refusal is
+    /// recorded or cleared.
+    pub(crate) fn queue_rejected_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.queue_rejected_changes.subscribe()
+    }
+
+    /// Wakes every waiter observing queue-refusal transitions.
+    fn notify_queue_rejected_change(&self) {
+        self.queue_rejected_changes
+            .send_modify(|version| *version = version.wrapping_add(1));
+    }
+
+    /// Records a scrubbed Supervisor queue refusal for one Computer and wakes
+    /// waiting Hosted binds and screen viewers.
+    pub(super) fn record_queue_rejected(&self, computer: Id, message: &str) {
+        let generation = self
+            .queue_rejected_generation
+            .fetch_add(1, Ordering::SeqCst)
+            .wrapping_add(1);
+        if let Ok(mut rejected) = self.queue_rejected.lock() {
+            rejected.insert(
+                computer,
+                QueueRejected {
+                    message: scrub_error(message),
+                    generation,
+                },
+            );
+        }
+        self.notify_queue_rejected_change();
+    }
+
+    /// Clears a recorded queue refusal once a Worker starts, is created, or
+    /// connects.
+    pub(super) fn clear_queue_rejected(&self, computer: Id) {
+        let removed = self
+            .queue_rejected
+            .lock()
+            .map(|mut rejected| rejected.remove(&computer).is_some())
+            .unwrap_or(false);
+        if removed {
+            self.notify_queue_rejected_change();
+        }
+    }
+
     /// Clears recorded start and image-pull failures without emitting a client
     /// view invalidation, so callers that also transition `phase` can coalesce
     /// both updates into one `ComputerChanged` notification.
@@ -1649,6 +1796,14 @@ impl WorkerRuntime {
             .unwrap_or(false);
         if removed_pull {
             self.notify_pull_change();
+        }
+        let removed_queue = self
+            .queue_rejected
+            .lock()
+            .map(|mut rejected| rejected.remove(&computer).is_some())
+            .unwrap_or(false);
+        if removed_queue {
+            self.notify_queue_rejected_change();
         }
         removed_start || removed_pull
     }
@@ -1673,6 +1828,7 @@ impl WorkerRuntime {
             self.notify_start_failure_change();
             self.notify_link_change(computer);
         }
+        self.clear_queue_rejected(computer);
     }
 
     /// When the Supervisor asked this Computer's next create to wait until.
@@ -1845,6 +2001,30 @@ impl WorkerRuntime {
         }
     }
 
+    /// Takes a manual Wake's hold whose window capacity pressure shortened,
+    /// returning when the hold began.
+    ///
+    /// Only the manager calls this while pressure is `high` or `full`. The
+    /// hold's recorded natural deadline is still respected by
+    /// [`Self::take_expired_hold`]; this additional check lets pressure release
+    /// an otherwise still-live hold early.
+    pub(crate) fn take_pressure_expired_hold(
+        &self,
+        computer: Id,
+        now: Instant,
+        limit: Duration,
+    ) -> Option<Instant> {
+        let mut held = self.held_until.lock().ok()?;
+        let expired = held
+            .get(&computer)
+            .is_some_and(|hold| now >= hold.started + limit);
+        if expired {
+            held.remove(&computer).map(|hold| hold.started)
+        } else {
+            None
+        }
+    }
+
     /// Holds this Desktop awake for ten minutes without work.
     ///
     /// The hold itself is the Wake's demand: it keeps the Worker up for its
@@ -1929,8 +2109,24 @@ impl WorkerRuntime {
     }
 
     /// Starts a worker without a manual hold; the manager's tick uses it.
-    pub(super) async fn start(&self, computer: Id) -> Result<(), StartError> {
-        self.client.start(computer, self.epoch()).await
+    ///
+    /// The request names the demand's priority, fairness group, and queue
+    /// time so the Supervisor can order waiting Hosted Workers fairly.
+    pub(super) async fn start(
+        &self,
+        computer: Id,
+        priority: StartPriority,
+        fair_key: Option<&str>,
+        queued_since_ms: Option<u64>,
+    ) -> Result<StartOutcome, StartError> {
+        let request = StartWorkerRequest {
+            priority,
+            fair_key: fair_key.map(str::to_owned),
+            queued_since_ms,
+        };
+        self.client
+            .start_with(computer, self.epoch(), &request)
+            .await
     }
 
     /// Holds a Desktop awake because a User asked, and marks it starting.
@@ -2028,6 +2224,7 @@ impl WorkerRuntime {
             self.forget_resets(computer);
             self.forget_image_pull(computer);
             self.clear_start_failure(computer);
+            self.clear_queue_rejected(computer);
             self.reconciled(computer);
             if let Ok(mut runtime) = runtime.lock() {
                 runtime.end_reset(computer);

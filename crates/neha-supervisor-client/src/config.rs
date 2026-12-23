@@ -5,6 +5,8 @@
 
 use std::time::Duration;
 
+use neha::cluster::CapacityPressure;
+
 /// The default interval at which a billed Worker session settles Hosted
 /// Compute usage.
 pub const DEFAULT_COMPUTE_SETTLE_INTERVAL: Duration = Duration::from_secs(60);
@@ -570,6 +572,8 @@ pub enum StartError {
     /// The container no longer exists (`404 Not Found`), so the manager can
     /// self-heal by recreating and starting it once before reporting failure.
     MissingContainer(String),
+    /// The Supervisor's Hosted Worker queue is full; the demand cannot wait.
+    CapacityExhausted(String),
     /// Every other Supervisor error.
     Failed(String),
 }
@@ -577,13 +581,36 @@ pub enum StartError {
 impl StartError {
     pub fn message(&self) -> &str {
         match self {
-            Self::MissingContainer(message) | Self::Failed(message) => message,
+            Self::MissingContainer(message)
+            | Self::CapacityExhausted(message)
+            | Self::Failed(message) => message,
         }
     }
 
     pub fn into_message(self) -> String {
         match self {
-            Self::MissingContainer(message) | Self::Failed(message) => message,
+            Self::MissingContainer(message)
+            | Self::CapacityExhausted(message)
+            | Self::Failed(message) => message,
         }
     }
+}
+
+/// What one Supervisor `start` request did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StartOutcome {
+    /// The Worker was started, or was already running.
+    Started {
+        /// The capacity pressure the Supervisor reported with the answer.
+        pressure: Option<CapacityPressure>,
+    },
+    /// No active slot is free; the Space waits and asks again.
+    Queued {
+        /// How long the Space should wait before asking again.
+        retry_after: Duration,
+        /// The Supervisor's capacity pressure.
+        pressure: CapacityPressure,
+        /// Why the Worker waits: `capacity_limit` or `cluster_capacity`.
+        reason: Option<String>,
+    },
 }

@@ -386,6 +386,26 @@ impl ReflectorCache {
             .collect()
     }
 
+    /// Returns a snapshot of every cached Pod when both reflectors are synced.
+    ///
+    /// Capacity observation reads the stored Pods directly, without consulting
+    /// the claim index or writing to the cache. An unsynced or stopped cache
+    /// returns `None` so callers never mistake a partial list for capacity.
+    pub(crate) fn synced_pods(&self) -> Option<Vec<Pod>> {
+        let inner = self.inner.lock().expect("the Supervisor cache");
+        let view = inner.view.as_ref()?;
+        if view.ready.load(Ordering::Acquire) != READY {
+            return None;
+        }
+        Some(
+            view.pods
+                .state()
+                .into_iter()
+                .map(|pod| pod.as_ref().clone())
+                .collect(),
+        )
+    }
+
     fn view(&self) -> Option<Arc<CacheView>> {
         self.inner
             .lock()

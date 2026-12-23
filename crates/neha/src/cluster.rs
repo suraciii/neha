@@ -19,6 +19,8 @@ use sha2::Sha256;
 use subtle::ConstantTimeEq as _;
 use uuid::Uuid;
 
+pub mod admission;
+
 /// The HTTP header that carries one Gateway signature.
 pub const GATEWAY_SIGNATURE_HEADER: &str = "x-neha-gateway-signature";
 
@@ -36,6 +38,12 @@ pub const EPOCH_HEADER: &str = "x-neha-epoch";
 
 /// The HTTP header a misdirected Pod uses to name the Space's current Owner address.
 pub const OWNER_ADDR_HEADER: &str = "x-neha-owner-addr";
+
+/// The HTTP header a Supervisor uses to report its Hosted Worker capacity pressure.
+pub const CAPACITY_PRESSURE_HEADER: &str = "x-neha-capacity-pressure";
+
+/// The stable `code` a Supervisor body carries when the Hosted Worker queue is full.
+pub const CAPACITY_EXHAUSTED_CODE: &str = "capacity_exhausted";
 
 /// The shortest valid Space address, in ASCII bytes.
 pub const SPACE_ADDRESS_MIN: usize = 3;
@@ -440,6 +448,140 @@ pub struct CreateWorkerRequest {
 pub struct CreateWorkerResponse {
     /// The Worker resource name.
     pub container: String,
+}
+
+/// How much a Hosted Worker start deserves a free capacity slot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartPriority {
+    /// P0: a User's interactive Run, a manual Wake, or a watched screen.
+    #[default]
+    Interactive,
+    /// P1: a silent Watcher check, `always_on` startup, or other unattended work.
+    Unattended,
+}
+
+impl StartPriority {
+    /// Returns the stable spelling this priority carries on the wire.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Interactive => "interactive",
+            Self::Unattended => "unattended",
+        }
+    }
+}
+
+/// How close a Supervisor is to its active Worker capacity.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CapacityPressure {
+    /// Capacity is available and no Worker is waiting.
+    #[default]
+    Normal,
+    /// No Worker is waiting, but active Workers reached the high watermark.
+    High,
+    /// A Worker is waiting, the limit is reached, or the cluster cannot schedule.
+    Full,
+}
+
+impl CapacityPressure {
+    /// Returns the stable spelling this pressure carries on the wire.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::High => "high",
+            Self::Full => "full",
+        }
+    }
+
+    /// Parses a pressure header value, refusing anything outside the protocol.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "normal" => Some(Self::Normal),
+            "high" => Some(Self::High),
+            "full" => Some(Self::Full),
+            _ => None,
+        }
+    }
+}
+
+/// The optional body of `POST /v1/workers/{computer}/start`.
+///
+/// A Space sends one to tell the Supervisor it understands queued answers and
+/// which priority and fairness group its demand belongs to. An older Space
+/// sends no body; the Supervisor keeps its legacy answer.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartWorkerRequest {
+    /// The demand priority; absent reads as interactive.
+    #[serde(default)]
+    pub priority: StartPriority,
+    /// The fairness group used to rotate queued Workers, usually the Computer's
+    /// owner. Absent treats the Worker as its own group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fair_key: Option<String>,
+    /// When the Space first saw this demand queue, in Unix milliseconds.
+    ///
+    /// The Supervisor clamps it to the last fifteen minutes and only uses it
+    /// to approximate queue order when a new Leader rebuilds the queue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued_since_ms: Option<u64>,
+}
+
+/// The longest accepted `fair_key`, in bytes.
+pub const MAX_FAIR_KEY_BYTES: usize = 128;
+
+impl StartWorkerRequest {
+    /// Validates the optional client-supplied fields.
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(fair_key) = &self.fair_key
+            && (fair_key.is_empty()
+                || fair_key.len() > MAX_FAIR_KEY_BYTES
+                || fair_key.chars().any(char::is_control))
+        {
+            return Err(format!(
+                "fair_key must be a non-empty string of at most {MAX_FAIR_KEY_BYTES} bytes without control characters"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The status a queued `POST /v1/workers/{computer}/start` reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartWorkerStatus {
+    /// No capacity slot is free; retry after `retry_after_ms`.
+    Queued,
+}
+
+/// The body of a `202 Accepted` start answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartWorkerResponse {
+    /// The answer status.
+    pub status: StartWorkerStatus,
+    /// How long the Space should wait before asking again.
+    pub retry_after_ms: u64,
+    /// The Supervisor's capacity pressure at the time of the answer.
+    pub pressure: CapacityPressure,
+    /// Why the Worker waits: `capacity_limit` or `cluster_capacity`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// One Supervisor's live Hosted Worker capacity.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CapacitySnapshot {
+    /// Workers observed active (running, starting, or pending).
+    pub active: usize,
+    /// The configured active Worker limit, when the deployment sets one.
+    pub limit: Option<usize>,
+    /// Workers waiting for a slot.
+    pub queued: usize,
+    /// The pressure derived from the active count, queue, and cluster state.
+    pub pressure: CapacityPressure,
 }
 
 /// The observed state of a Computer's reset Job.

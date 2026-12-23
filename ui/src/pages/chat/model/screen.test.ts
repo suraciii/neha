@@ -215,8 +215,10 @@ describe("one Bot's screen", () => {
   it("reports the startup phases it knows and ignores the rest", () => {
     const { phases, controls, errors, transport } = open();
     // The Space names the wait before the picture: waking the Computer,
-    // starting its desktop, and pulling the runtime image the desktop needs.
+    // queueing for a slot, starting its desktop, and pulling the runtime image
+    // the desktop needs.
     transport().receive('{"type":"phase","phase":"waking"}');
+    transport().receive('{"type":"phase","phase":"queued"}');
     transport().receive('{"type":"phase","phase":"starting_desktop"}');
     transport().receive('{"type":"phase","phase":"pulling_image"}');
     // A phase this client does not know yet, a frame with no phase, and a
@@ -224,7 +226,7 @@ describe("one Bot's screen", () => {
     transport().receive('{"type":"phase","phase":"compacting"}');
     transport().receive('{"type":"phase"}');
     transport().receive('{"type":"phase","phase":7}');
-    expect(phases).toEqual(["waking", "starting_desktop", "pulling_image"]);
+    expect(phases).toEqual(["waking", "queued", "starting_desktop", "pulling_image"]);
     // A phase is not a control answer and not an error.
     expect(controls).toEqual([]);
     expect(errors).toEqual([]);

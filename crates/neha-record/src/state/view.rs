@@ -468,6 +468,15 @@ pub struct ComputerView {
     /// Whether a worker-backed Desktop is starting.
     #[serde(default)]
     pub starting: bool,
+    /// Whether a worker-backed Desktop is waiting for an active Hosted Worker
+    /// slot before it can start.
+    ///
+    /// `Some(true)` only while the Supervisor answered `Queued`; every other
+    /// state omits the field so an older client keeps showing the ordinary
+    /// starting state without any change to its wire contract.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub queued: Option<bool>,
     /// Whether the most recent Worker start attempt for this Hosted Computer
     /// failed; cleared when a new start begins or the Worker comes online.
     #[serde(default, skip_serializing_if = "Option::is_none")]

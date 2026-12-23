@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 
 use neha::diagnostics::scrub_error;
 use neha::id::Id;
+use neha::time::Timestamp;
+use neha_supervisor_client::{CapacityPressure, StartOutcome, StartPriority};
 
 use crate::server::SpaceServer;
 use neha_record::state::RunStatus;
@@ -25,6 +27,130 @@ use crate::workers::{
 };
 
 pub(crate) mod archive;
+
+/// How often the manager reads the Supervisor's capacity while this Space has
+/// an idle online Worker that could be released under pressure.
+const PRESSURE_POLL_INTERVAL: Duration = Duration::from_secs(4);
+/// The interactive idle window under `high` capacity pressure.
+const HIGH_IDLE: Duration = Duration::from_secs(60);
+/// The interactive idle window under `full` capacity pressure.
+const FULL_IDLE: Duration = Duration::from_secs(15);
+/// The manual Wake hold under `high` capacity pressure.
+const HIGH_WAKE_HOLD: Duration = Duration::from_secs(60);
+/// The manual Wake hold under `full` capacity pressure.
+const FULL_WAKE_HOLD: Duration = Duration::ZERO;
+const QUEUE_POLL_JITTER_MAX_MS: u64 = 300;
+const PRESSURE_POLL_JITTER_MAX_MS: u64 = 1000;
+const IDLE_GRACE_JITTER_MAX_MS: u64 = 3000;
+
+/// A deterministic 64-bit hash of one string, used only to spread jitter.
+fn hash_seed(seed: &str) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in seed.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// A deterministic 0..=`max_ms` jitter derived from `seed`.
+///
+/// Test builds keep every jitter at zero so manager timing assertions stay
+/// exact; production spreads Computers apart so a pressure pass cannot stop
+/// several Workers at the same instant.
+fn deterministic_jitter(seed: &str, max_ms: u64) -> Duration {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        let _ = (seed, max_ms);
+        Duration::ZERO
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    {
+        Duration::from_millis(hash_seed(seed) % (max_ms.saturating_add(1)))
+    }
+}
+
+/// The jitter added after one queued Worker's Supervisor retry window.
+fn queue_poll_jitter(computer: Id) -> Duration {
+    deterministic_jitter(&computer.to_string(), QUEUE_POLL_JITTER_MAX_MS)
+}
+
+/// The per-Computer grace added to pressure-driven idle thresholds.
+fn idle_grace(computer: Id) -> Duration {
+    deterministic_jitter(&format!("idle-{computer}"), IDLE_GRACE_JITTER_MAX_MS)
+}
+
+/// How often the manager polls capacity for this Space.
+fn pressure_poll_interval(server: &SpaceServer) -> Duration {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        let _ = (
+            server,
+            PRESSURE_POLL_INTERVAL,
+            PRESSURE_POLL_JITTER_MAX_MS,
+            hash_seed("jitter"),
+        );
+        Duration::ZERO
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    {
+        PRESSURE_POLL_INTERVAL + deterministic_jitter(&server.space_id, PRESSURE_POLL_JITTER_MAX_MS)
+    }
+}
+
+/// The idle windows one Computer uses under the current capacity pressure.
+///
+/// Normal pressure keeps the configured windows. High and full tighten them
+/// (never loosening a shorter configured window) and add the per-Computer
+/// grace jitter so pressured Spaces do not release their Workers in lockstep.
+fn effective_idle_windows(
+    idle: Duration,
+    watcher_idle: Duration,
+    pressure: CapacityPressure,
+    computer: Id,
+) -> (Duration, Duration) {
+    let grace = idle_grace(computer);
+    match pressure {
+        CapacityPressure::Normal => (idle, watcher_idle),
+        CapacityPressure::High => (
+            idle.min(HIGH_IDLE).saturating_add(grace),
+            watcher_idle.min(Duration::ZERO).saturating_add(grace),
+        ),
+        CapacityPressure::Full => (
+            idle.min(FULL_IDLE).saturating_add(grace),
+            watcher_idle.min(Duration::ZERO).saturating_add(grace),
+        ),
+    }
+}
+
+/// How capacity pressure shortens a manual Wake's hold.
+///
+/// Normal pressure keeps the natural ten-minute hold (`None`); high releases
+/// it after a minute and full releases it immediately. Only the manager
+/// applies this when no interactive work or screen viewer protects the hold.
+fn pressure_hold_limit(pressure: CapacityPressure) -> Option<Duration> {
+    match pressure {
+        CapacityPressure::Normal => None,
+        CapacityPressure::High => Some(HIGH_WAKE_HOLD),
+        CapacityPressure::Full => Some(FULL_WAKE_HOLD),
+    }
+}
+
+/// Reads the wall clock in Unix milliseconds.
+fn unix_millis_now() -> u64 {
+    u64::try_from(Timestamp::now().as_microseconds()).unwrap_or(0) / 1000
+}
+
+/// Returns the owner of one Hosted Computer, when the record still holds it.
+fn computer_owner(server: &SpaceServer, computer: Id) -> Option<Id> {
+    server
+        .state
+        .read()
+        .ok()?
+        .computers
+        .get(&computer)
+        .map(|view| view.owner)
+}
 
 /// Starts the background lifecycle manager for one worker-backed Space.
 pub(super) fn spawn(
@@ -199,6 +325,7 @@ pub(super) fn spawn(
                             flight.store(false, Ordering::SeqCst);
                         });
                     }
+                    poll_pressure_if_due(&server, &runtime, &config, &mut state).await;
                     pass = Some(PassTrigger::Interval);
                     None
                 }
@@ -391,9 +518,35 @@ struct ManagerState {
     /// flight, so their follow-up pass runs immediately even if the in-flight
     /// task finished with an error.
     pending_backoff_reset: HashSet<Id>,
+    /// Computers whose current wake cycle already succeeded at `ensure`
+    /// (`POST /v1/workers`): a queued poll repeats `start` without re-creating
+    /// the Worker on every retry.
+    ensured: HashSet<Id>,
+    /// When a queued Computer's next Supervisor `start` poll is due.
+    next_queue_poll: HashMap<Id, Instant>,
+    /// When each queued Computer first received `202 Queued`, in Unix ms.
+    queued_since: HashMap<Id, u64>,
+    /// Computers whose queue reason was `cluster_capacity`, so cancelling
+    /// their demand must stop the Pending Pod it created.
+    queued_cluster: HashSet<Id>,
+    /// A cancelled queue's stop failed once and is still owed before the next
+    /// fresh wake; retried after its error backoff.
+    queue_pending_cleanup: HashSet<Id>,
+    /// The last capacity poll attempt, for the four-second floor.
+    last_pressure_poll: Option<Instant>,
+    /// The one Computer a single pass may reclaim under high/full pressure.
+    pressure_permit: Option<Id>,
 }
 
 impl ManagerState {
+    /// Whether this Computer has any queue bookkeeping the manager still owes.
+    fn queue_active(&self, computer: Id) -> bool {
+        self.next_queue_poll.contains_key(&computer)
+            || self.queued_since.contains_key(&computer)
+            || self.queued_cluster.contains(&computer)
+            || self.queue_pending_cleanup.contains(&computer)
+    }
+
     /// Clears error backoff for explicit Space-wide or per-Computer demand
     /// triggers, remembering resets for Computers currently in flight.
     fn clear_error_backoff(&mut self, all: bool, computers: &HashSet<Id>) {
@@ -433,6 +586,20 @@ impl ManagerState {
         let respect_error_backoff = trigger != PassTrigger::Initial;
         let resetting = resetting_computers(manager.server, manager.runtime);
         let computers = snapshot(manager.server);
+        let pressure = manager.runtime.capacity_pressure();
+        self.pressure_permit = if !manager.config.always_on
+            && matches!(pressure, CapacityPressure::High | CapacityPressure::Full)
+        {
+            self.select_pressure_candidate(
+                manager,
+                &computers,
+                &resetting,
+                respect_error_backoff,
+                pressure,
+            )
+        } else {
+            None
+        };
         // A reset owns the Computer's lifecycle decision until it completes,
         // and reconcile_reset wakes demand when it does, so a debt recorded
         // for a now-resetting Computer must not schedule another pass against
@@ -472,6 +639,80 @@ impl ManagerState {
                 respect_error_backoff,
             );
         }
+        // The permit belongs to this pass only; a later pass selects again.
+        self.pressure_permit = None;
+    }
+
+    /// Selects the one Computer this pressure pass may reclaim.
+    ///
+    /// Only a hot-idle provisioned Worker that is not protected by active work
+    /// or a live manual hold qualifies. The most idle Computer wins and an
+    /// already in-flight or stopped/queued Computer is never chosen, so the
+    /// permit is spent only on a tick that may actually stop a Worker.
+    fn select_pressure_candidate(
+        &self,
+        manager: &ManagerSpawn<'_>,
+        computers: &[(Id, String)],
+        resetting: &[Id],
+        respect_error_backoff: bool,
+        pressure: CapacityPressure,
+    ) -> Option<Id> {
+        let now = Instant::now();
+        let config = manager.config;
+        let runtime = manager.runtime;
+        let server = manager.server;
+        let mut best: Option<(Duration, Id)> = None;
+        for (computer, _) in computers {
+            let computer = *computer;
+            if resetting.contains(&computer)
+                || self.in_flight.contains(&computer)
+                || self.stopped.contains(&computer)
+                || !(self.provisioned.contains(&computer) || self.running.contains(&computer))
+                || self.queue_active(computer)
+                || runtime.phase(computer) == WorkerPhase::Queued
+                || runtime.is_draining(computer)
+            {
+                continue;
+            }
+            if respect_error_backoff
+                && !server.links.online(computer)
+                && self
+                    .error_backoff
+                    .get(&computer)
+                    .is_some_and(|backoff| now < backoff.retry_after)
+            {
+                continue;
+            }
+            if active_now(server, runtime, computer) {
+                continue;
+            }
+            let hold_still_live = runtime.held(computer)
+                && runtime.hold_started(computer).is_some_and(|started| {
+                    pressure_hold_limit(pressure).is_none_or(|limit| now < started + limit)
+                });
+            if hold_still_live {
+                continue;
+            }
+            let last_interactive = runtime.last_interactive_activity(computer);
+            let last_work = self
+                .last_work_active
+                .get(&computer)
+                .copied()
+                .flatten()
+                .max(last_interactive);
+            let (idle, watcher_idle) =
+                effective_idle_windows(config.idle, config.watcher_idle, pressure, computer);
+            if !is_worker_idle(now, last_work, last_interactive, idle, watcher_idle) {
+                continue;
+            }
+            let age = last_work.map_or(Duration::MAX, |last| now.saturating_duration_since(last));
+            if best.as_ref().is_none_or(|(best_age, best_computer)| {
+                age > *best_age || (age == *best_age && computer < *best_computer)
+            }) {
+                best = Some((age, computer));
+            }
+        }
+        best.map(|(_, computer)| computer)
     }
 
     /// Spawns one Computer's lifecycle task from the manager's current state.
@@ -488,6 +729,25 @@ impl ManagerState {
         respect_error_backoff: bool,
     ) -> bool {
         let now = Instant::now();
+        // A queued Worker poll obeys the Supervisor's retry window; an
+        // unrelated link event must not ask again early. A stop or cancel
+        // already moved the phase away from `queued`, so its cleanup is not
+        // held back by a stale deadline.
+        // A queued Worker waits out the Supervisor's retry window only while
+        // demand still exists: a released Run, cancelled watch, or Stop must
+        // be observed at once so the queue is cleared and a Pending Pod can
+        // be stopped without waiting for the poll deadline.
+        if manager.runtime.phase(computer) == WorkerPhase::Queued
+            && self
+                .next_queue_poll
+                .get(&computer)
+                .is_some_and(|retry_at| now < *retry_at)
+            && (manager.config.always_on
+                || manager.runtime.held(computer)
+                || active_now(manager.server, manager.runtime, computer))
+        {
+            return false;
+        }
         if respect_error_backoff
             && !manager.server.links.online(computer)
             && self
@@ -508,6 +768,11 @@ impl ManagerState {
         let stopped = self.stopped.contains(&computer);
         let last_work_active = self.last_work_active.get(&computer).copied().flatten();
         let last_start = self.last_start.get(&computer).copied();
+        let ensured = self.ensured.contains(&computer);
+        let queue_active = self.queue_active(computer);
+        let queued_cluster = self.queued_cluster.contains(&computer);
+        let queued_since_ms = self.queued_since.get(&computer).copied();
+        let pressure_evict = self.pressure_permit == Some(computer);
         let always_on = manager.config.always_on;
         let idle = manager.config.idle;
         let watcher_idle = manager.config.watcher_idle;
@@ -552,6 +817,11 @@ impl ManagerState {
                 always_on,
                 idle,
                 watcher_idle,
+                ensured,
+                queue_active,
+                queued_cluster,
+                queued_since_ms,
+                pressure_evict,
             };
             let mut outcome = run_computer_tick(server, Arc::clone(&runtime), tick).await;
             // Publish the phase while the lifecycle lock is still held. A
@@ -655,6 +925,14 @@ impl ManagerState {
         self.error_backoff.remove(&computer);
         self.pending_pass.remove(&computer);
         self.pending_backoff_reset.remove(&computer);
+        self.ensured.remove(&computer);
+        self.next_queue_poll.remove(&computer);
+        self.queued_since.remove(&computer);
+        self.queued_cluster.remove(&computer);
+        self.queue_pending_cleanup.remove(&computer);
+        if self.pressure_permit == Some(computer) {
+            self.pressure_permit = None;
+        }
     }
 
     /// Applies one Computer task's decision to the manager's state.
@@ -712,6 +990,47 @@ impl ManagerState {
             self.warned.remove(&computer);
             self.error_backoff.remove(&computer);
         }
+        if outcome.ensured {
+            self.ensured.insert(computer);
+        } else {
+            self.ensured.remove(&computer);
+        }
+        match outcome.queue {
+            QueueChange::None => {}
+            QueueChange::Queued {
+                retry_after,
+                cluster,
+            } => {
+                let now = Instant::now();
+                self.next_queue_poll.insert(
+                    computer,
+                    now + retry_after.saturating_add(queue_poll_jitter(computer)),
+                );
+                self.queued_since
+                    .entry(computer)
+                    .or_insert_with(unix_millis_now);
+                if cluster {
+                    self.queued_cluster.insert(computer);
+                }
+                self.queue_pending_cleanup.remove(&computer);
+            }
+            QueueChange::Clear => {
+                self.next_queue_poll.remove(&computer);
+                self.queued_since.remove(&computer);
+                self.queued_cluster.remove(&computer);
+                self.queue_pending_cleanup.remove(&computer);
+            }
+            QueueChange::Cancelled { pending_cleanup } => {
+                self.next_queue_poll.remove(&computer);
+                self.queued_since.remove(&computer);
+                if pending_cleanup {
+                    self.queue_pending_cleanup.insert(computer);
+                } else {
+                    self.queued_cluster.remove(&computer);
+                    self.queue_pending_cleanup.remove(&computer);
+                }
+            }
+        }
         server
             .workers_running
             .store(self.running.len() as u64, Ordering::Relaxed);
@@ -755,6 +1074,34 @@ struct ComputerTick {
     idle: Duration,
     /// The idle window a Worker that only a silent Watcher check woke keeps.
     watcher_idle: Duration,
+    /// Whether this wake cycle already ensured its Worker container.
+    ensured: bool,
+    /// Whether the manager holds any queue bookkeeping for this Computer.
+    queue_active: bool,
+    /// Whether the Supervisor queued this Computer for cluster capacity, so a
+    /// cancelled demand must stop the Pending Pod it created.
+    queued_cluster: bool,
+    /// When this Computer's wait in the Supervisor queue began, in Unix ms.
+    queued_since_ms: Option<u64>,
+    /// Whether this pass chose this Computer as its one pressure eviction.
+    pressure_evict: bool,
+}
+
+/// What one tick changes in the manager's queue bookkeeping.
+#[derive(Clone, Copy, Debug, Default)]
+enum QueueChange {
+    #[default]
+    None,
+    /// The Supervisor queued the start; poll again after `retry_after`.
+    Queued {
+        retry_after: Duration,
+        cluster: bool,
+    },
+    /// The wait for a slot ended (started, failed, or was rejected).
+    Clear,
+    /// The demand ended while queued. When the Pending-Pod cleanup stop fails,
+    /// `pending_cleanup` keeps the owe for the next pass.
+    Cancelled { pending_cleanup: bool },
 }
 
 /// What one Computer's reconcile tick decided, applied by the manager loop.
@@ -780,6 +1127,10 @@ struct ComputerTickOutcome {
     /// A reset owns this Computer, so this task made no Supervisor call and
     /// the manager must apply nothing.
     skipped: bool,
+    /// Whether this wake cycle's ensure/create succeeded.
+    ensured: bool,
+    /// The queue bookkeeping change this tick decided.
+    queue: QueueChange,
 }
 
 impl ComputerTickOutcome {
@@ -796,6 +1147,8 @@ impl ComputerTickOutcome {
             error: None,
             gone: true,
             skipped: false,
+            ensured: false,
+            queue: QueueChange::None,
         }
     }
 
@@ -813,6 +1166,8 @@ impl ComputerTickOutcome {
             error: None,
             gone: false,
             skipped: true,
+            ensured: false,
+            queue: QueueChange::None,
         }
     }
 }
@@ -894,6 +1249,8 @@ fn refused_outcome(
         error: None,
         gone: false,
         skipped: false,
+        ensured: false,
+        queue: QueueChange::Clear,
     }
 }
 
@@ -936,6 +1293,8 @@ async fn drain_computer_tick(
             error: None,
             gone: false,
             skipped: false,
+            ensured: false,
+            queue: QueueChange::Clear,
         };
     }
     // The Supervisor accepted a stop but the channel is still winding down.
@@ -953,6 +1312,8 @@ async fn drain_computer_tick(
             error: None,
             gone: false,
             skipped: false,
+            ensured: false,
+            queue: QueueChange::Clear,
         };
     }
     if !running && !server.links.online(computer) {
@@ -976,6 +1337,8 @@ async fn drain_computer_tick(
             error: None,
             gone: false,
             skipped: false,
+            ensured: false,
+            queue: QueueChange::Clear,
         };
     }
     match supervised(computer, "stop", runtime.stop_worker(computer)).await {
@@ -1003,6 +1366,8 @@ async fn drain_computer_tick(
                 error: None,
                 gone: false,
                 skipped: false,
+                ensured: false,
+                queue: QueueChange::Clear,
             }
         }
         Err(failure) => ComputerTickOutcome {
@@ -1016,7 +1381,92 @@ async fn drain_computer_tick(
             error: Some(failure),
             gone: false,
             skipped: false,
+            ensured: false,
+            queue: QueueChange::None,
         },
+    }
+}
+
+/// One start attempt's classified result for the manager's tick.
+enum StartAttempt {
+    Started {
+        pressure: Option<CapacityPressure>,
+    },
+    Queued {
+        retry_after: Duration,
+        pressure: CapacityPressure,
+        reason: Option<String>,
+    },
+    MissingContainer(String),
+    CapacityExhausted(String),
+    Failed(String),
+}
+
+/// Reads the Supervisor's capacity at the bounded poll cadence while this
+/// Space has at least one idle online Hosted Worker that pressure could free.
+///
+/// The poll runs only when the deployment does not keep Desktops always on.
+/// An older Supervisor without the capacity route reads as normal pressure; a
+/// failed read keeps the last recorded pressure instead of flapping back.
+async fn poll_pressure_if_due(
+    server: &SpaceServer,
+    runtime: &WorkerRuntime,
+    config: &WorkerConfig,
+    state: &mut ManagerState,
+) {
+    if config.always_on {
+        return;
+    }
+    let now = Instant::now();
+    if let Some(last) = state.last_pressure_poll
+        && now < last + pressure_poll_interval(server)
+    {
+        return;
+    }
+    let idle_online = snapshot(server).into_iter().any(|(computer, _)| {
+        server.links.online(computer) && !active_now(server, runtime, computer)
+    });
+    if !idle_online {
+        return;
+    }
+    state.last_pressure_poll = Some(now);
+    if let Err(error) = runtime.poll_capacity().await {
+        tracing::debug!(
+            target: "neha::worker",
+            event = "worker.capacity.poll_failed",
+            error_message = scrub_error(&error).as_str(),
+            "a Hosted Worker capacity poll failed; keeping the previous pressure"
+        );
+    }
+}
+
+/// Asks the Supervisor once to start one Worker, recording the operation.
+async fn start_attempt(
+    runtime: &WorkerRuntime,
+    computer: Id,
+    priority: StartPriority,
+    fair_key: Option<&str>,
+    queued_since_ms: Option<u64>,
+) -> StartAttempt {
+    match supervised_start(
+        computer,
+        runtime.start(computer, priority, fair_key, queued_since_ms),
+    )
+    .await
+    {
+        Ok(StartOutcome::Started { pressure }) => StartAttempt::Started { pressure },
+        Ok(StartOutcome::Queued {
+            retry_after,
+            pressure,
+            reason,
+        }) => StartAttempt::Queued {
+            retry_after,
+            pressure,
+            reason,
+        },
+        Err(StartError::MissingContainer(message)) => StartAttempt::MissingContainer(message),
+        Err(StartError::CapacityExhausted(message)) => StartAttempt::CapacityExhausted(message),
+        Err(StartError::Failed(message)) => StartAttempt::Failed(message),
     }
 }
 
@@ -1050,6 +1500,8 @@ async fn run_computer_tick(
             error: None,
             gone: false,
             skipped: false,
+            ensured: tick.ensured && !tick.reconcile_pending,
+            queue: QueueChange::None,
         };
     }
     // The archive lifecycle owns a Computer that is archiving, archived, or
@@ -1074,7 +1526,17 @@ async fn run_computer_tick(
         always_on,
         idle,
         watcher_idle,
+        ensured: ensured_before,
+        queue_active,
+        queued_cluster,
+        queued_since_ms,
+        pressure_evict,
     } = tick;
+    let pressure = runtime.capacity_pressure();
+    let pressure_active = matches!(pressure, CapacityPressure::High | CapacityPressure::Full);
+    let (effective_idle, effective_watcher_idle) =
+        effective_idle_windows(idle, watcher_idle, pressure, computer);
+    let mut ensured = ensured_before && !reconcile_pending && !stopped;
     // Interactive work can arrive and finish between two manager passes (a
     // 50ms command, a screen look, a background process registration): its
     // recorded time is part of the work clock even when no tick saw `active`,
@@ -1086,8 +1548,16 @@ async fn run_computer_tick(
     // must not extend the run past the hold, even when a quiet Watcher check
     // ran during it. Clearing the interactive time persists the reset in the
     // runtime, so the old mark is not absorbed again on the next pass and a
-    // failed stop retries immediately.
-    if let Some(started) = runtime.take_expired_hold(computer, now) {
+    // failed stop retries immediately. Capacity pressure shortens the hold
+    // while no interactive work or screen viewer protects it.
+    let mut ended_hold = runtime.take_expired_hold(computer, now);
+    if ended_hold.is_none()
+        && let Some(limit) = pressure_hold_limit(pressure)
+        && !active_now(&server, &runtime, computer)
+    {
+        ended_hold = runtime.take_pressure_expired_hold(computer, now, limit);
+    }
+    if let Some(started) = ended_hold {
         held = false;
         if last_interactive_active.is_none_or(|last| last < started) {
             runtime.clear_interactive_activity_before(computer, started);
@@ -1102,6 +1572,7 @@ async fn run_computer_tick(
     let mut start_attempted = None;
     let mut error = None;
     let mut waiting_pull = false;
+    let mut queue = QueueChange::None;
     // A stop outside the manager records the reconcile mark but leaves the
     // manager's `running` and `last_start` from before it. This tick must not
     // treat the Worker as still up: a channel that has not dropped yet would
@@ -1115,6 +1586,52 @@ async fn run_computer_tick(
     let create_held = runtime
         .create_after(computer)
         .is_some_and(|after| now < after);
+
+    // Demand that ends while the Worker still waits for a Supervisor slot
+    // leaves no reason to keep polling. Clear the queue state at once, settle
+    // Asleep, and release any Pending Pod the Supervisor created for cluster
+    // capacity; a User's Stop already stopped it, so only an owed cleanup
+    // after a failed stop retries.
+    let queue_state = queue_active || runtime.phase(computer) == WorkerPhase::Queued;
+    if !demand && queue_state {
+        let already_stopped = reconcile_pending && runtime.phase(computer) == WorkerPhase::Asleep;
+        let mut pending_cleanup = false;
+        if (running || queued_cluster) && !already_stopped {
+            match supervised(computer, "stop", runtime.stop_worker(computer)).await {
+                Ok(()) => {
+                    running = false;
+                    stopped = true;
+                    ensured = false;
+                    archive::note_stop(&server, &runtime, computer).await;
+                }
+                Err(failure) => {
+                    error = Some(failure);
+                    pending_cleanup = true;
+                }
+            }
+        } else if already_stopped {
+            running = false;
+            stopped = true;
+            ensured = false;
+        } else {
+            ensured = false;
+        }
+        return ComputerTickOutcome {
+            computer,
+            provisioned,
+            running,
+            stopped,
+            last_work_active,
+            phase: Some(WorkerPhase::Asleep),
+            start_attempted: None,
+            error,
+            gone: false,
+            skipped: false,
+            ensured,
+            queue: QueueChange::Cancelled { pending_cleanup },
+        };
+    }
+
     // Hosted Compute revoked this Computer's eligibility. It takes no new
     // Worker, and the one it still has stops once its last Action finished or
     // the grace window ended.
@@ -1168,6 +1685,8 @@ async fn run_computer_tick(
                 error,
                 gone: false,
                 skipped: false,
+                ensured: false,
+                queue: QueueChange::None,
             };
         }
         if create_held {
@@ -1189,6 +1708,8 @@ async fn run_computer_tick(
                 error,
                 gone: false,
                 skipped: false,
+                ensured: false,
+                queue: QueueChange::None,
             };
         }
         // A refused create must not ask the Supervisor at all: the Worker
@@ -1219,13 +1740,13 @@ async fn run_computer_tick(
                     Ok(CreateOutcome::Created) => {
                         provisioned = true;
                         created_now = true;
+                        ensured = true;
                         runtime.clear_start_failure(computer);
                         // A create makes the stopped container current: the
                         // stop's reconcile mark is settled here too, or the
                         // next tick would force a start against a Worker this
                         // create just started and send a second `/start`.
                         runtime.reconciled(computer);
-                        archive::note_awake(&server, &runtime, computer).await;
                     }
                     Ok(CreateOutcome::ImagePulling { .. }) => {
                         // The Worker image is downloading. Reporting no error
@@ -1270,6 +1791,8 @@ async fn run_computer_tick(
                 error,
                 gone: false,
                 skipped: false,
+                ensured: false,
+                queue: QueueChange::None,
             };
         }
     }
@@ -1298,8 +1821,9 @@ async fn run_computer_tick(
         // A stop can come from the manager, a User, or an Admin; `stop` marks
         // the Computer either way. The mark survives a Wake that sets the
         // phase to starting, so the next start always compares the container
-        // with the current image and resources.
-        let ensure_needed = !created_now && (reconcile_pending || !running);
+        // with the current image and resources. A Worker whose wake cycle
+        // already ensured it skips this step on every queued retry.
+        let ensure_needed = !created_now && !ensured && (reconcile_pending || !running);
         if ensure_needed && let Some(refusal) = compute_admission(&server, &runtime, computer).await
         {
             refuse_compute_start(&runtime, computer, refusal);
@@ -1312,13 +1836,14 @@ async fn run_computer_tick(
                 last_work_active,
             );
         }
-        let mut ensured = true;
+        let mut ensure_ready = true;
         if ensure_needed && create_held {
             // The image pull this ensure is waiting on is still running. The
             // container may be replaced when it lands, so starting the old one
             // now would put the wrong image back in service.
             waiting_pull = true;
             ensured = false;
+            ensure_ready = false;
         } else if ensure_needed {
             if !server.links.online(computer) {
                 runtime.set_phase(computer, WorkerPhase::Starting);
@@ -1335,22 +1860,25 @@ async fn run_computer_tick(
                         Ok(CreateOutcome::Created) => {
                             runtime.clear_start_failure(computer);
                             runtime.reconciled(computer);
-                            archive::note_awake(&server, &runtime, computer).await;
+                            ensured = true;
                         }
                         Ok(CreateOutcome::ImagePulling { .. }) => {
                             // The image is downloading again; the next pass
                             // creates or checks the container when it lands.
                             waiting_pull = true;
                             ensured = false;
+                            ensure_ready = false;
                         }
                         Ok(CreateOutcome::PullFailed(failure)) => {
                             error = Some(failure);
                             ensured = false;
+                            ensure_ready = false;
                         }
                         Err(failure) => {
                             runtime.record_start_failure(computer, &failure);
                             error = Some(failure);
                             ensured = false;
+                            ensure_ready = false;
                         }
                     }
                 }
@@ -1358,10 +1886,11 @@ async fn run_computer_tick(
                     runtime.record_start_failure(computer, &failure);
                     error = Some(failure);
                     ensured = false;
+                    ensure_ready = false;
                 }
             }
         }
-        if !ensured {
+        if !ensure_ready {
             phase = Some(if waiting_pull && demand {
                 WorkerPhase::Starting
             } else {
@@ -1375,6 +1904,7 @@ async fn run_computer_tick(
                 // needs. The phase still follows the channel every tick.
                 runtime.clear_wake_failures(computer);
                 phase = Some(WorkerPhase::Awake);
+                queue = QueueChange::Clear;
             } else if !running
                 || last_start
                     .is_none_or(|attempt| now.duration_since(attempt) >= START_RETRY_BACKOFF)
@@ -1393,98 +1923,143 @@ async fn run_computer_tick(
                 // A first start, a recovery after a failed start, or a
                 // container that died outside this manager is healed here. A
                 // Worker that is still connecting is not asked every tick.
-                if !server.links.online(computer) {
+                if !online && runtime.phase(computer) != WorkerPhase::Queued {
                     runtime.set_phase(computer, WorkerPhase::Starting);
                 }
+                let interactive = live_interactive_demand(&server, &runtime, computer)
+                    || held
+                    || runtime.held(computer);
+                let priority = if interactive {
+                    StartPriority::Interactive
+                } else {
+                    StartPriority::Unattended
+                };
+                let fair_key = computer_owner(&server, computer).map(|owner| owner.to_string());
                 start_attempted = Some(now);
-                match supervised_start(computer, runtime.start(computer)).await {
-                    Ok(()) => {
-                        runtime.clear_wake_failures(computer);
-                        running = true;
-                        phase = Some(if server.links.online(computer) {
-                            WorkerPhase::Awake
-                        } else {
-                            WorkerPhase::Starting
-                        });
-                        archive::note_awake(&server, &runtime, computer).await;
-                    }
-                    Err(StartError::MissingContainer(_)) => {
-                        // The container was removed outside this manager (e.g.
-                        // Docker prune or Pod eviction). Self-heal inline once
-                        // before reporting a start failure so waiting Runs are
-                        // not aborted on a recoverable 404.
-                        let recreated = match token_for(&server, computer).await {
-                            Ok(token) => {
-                                supervised_create(
-                                    computer,
-                                    "create",
-                                    runtime.create(computer, &workspace, &token),
-                                )
-                                .await
+                let mut heal = true;
+                loop {
+                    match start_attempt(
+                        &runtime,
+                        computer,
+                        priority,
+                        fair_key.as_deref(),
+                        queued_since_ms,
+                    )
+                    .await
+                    {
+                        StartAttempt::Started { pressure: reported } => {
+                            if let Some(reported) = reported {
+                                runtime.set_capacity_pressure(reported);
                             }
-                            Err(failure) => Err(failure),
-                        };
-                        match recreated {
-                            Ok(CreateOutcome::Created) => {
-                                runtime.reconciled(computer);
-                                match supervised_start(computer, runtime.start(computer)).await {
-                                    Ok(()) => {
-                                        runtime.clear_wake_failures(computer);
-                                        provisioned = true;
-                                        running = true;
-                                        phase = Some(if server.links.online(computer) {
-                                            WorkerPhase::Awake
-                                        } else {
-                                            WorkerPhase::Starting
-                                        });
-                                        archive::note_awake(&server, &runtime, computer).await;
-                                    }
-                                    Err(failure) => {
-                                        let failure = failure.into_message();
-                                        runtime.record_start_failure(computer, &failure);
-                                        phase = Some(WorkerPhase::Asleep);
-                                        provisioned = false;
-                                        running = false;
-                                        stopped = false;
-                                        error = Some(failure);
-                                    }
+                            runtime.clear_wake_failures(computer);
+                            running = true;
+                            stopped = false;
+                            ensured = true;
+                            phase = Some(if server.links.online(computer) {
+                                WorkerPhase::Awake
+                            } else {
+                                WorkerPhase::Starting
+                            });
+                            queue = QueueChange::Clear;
+                            archive::note_awake(&server, &runtime, computer).await;
+                            break;
+                        }
+                        StartAttempt::Queued {
+                            retry_after,
+                            pressure: reported,
+                            reason,
+                        } => {
+                            runtime.set_capacity_pressure(reported);
+                            running = false;
+                            stopped = false;
+                            phase = Some(WorkerPhase::Queued);
+                            queue = QueueChange::Queued {
+                                retry_after,
+                                cluster: reason.as_deref() == Some("cluster_capacity"),
+                            };
+                            break;
+                        }
+                        StartAttempt::CapacityExhausted(message) => {
+                            runtime.record_queue_rejected(computer, &message);
+                            running = false;
+                            stopped = false;
+                            phase = Some(WorkerPhase::Asleep);
+                            queue = QueueChange::Clear;
+                            break;
+                        }
+                        StartAttempt::MissingContainer(_) if heal => {
+                            // The container was removed outside this manager
+                            // (e.g. Docker prune or Pod eviction). Self-heal
+                            // inline once before reporting a start failure so
+                            // waiting Runs are not aborted on a recoverable 404.
+                            heal = false;
+                            let recreated = match token_for(&server, computer).await {
+                                Ok(token) => {
+                                    supervised_create(
+                                        computer,
+                                        "create",
+                                        runtime.create(computer, &workspace, &token),
+                                    )
+                                    .await
+                                }
+                                Err(failure) => Err(failure),
+                            };
+                            match recreated {
+                                Ok(CreateOutcome::Created) => {
+                                    runtime.clear_start_failure(computer);
+                                    runtime.reconciled(computer);
+                                    provisioned = true;
+                                    ensured = true;
+                                    continue;
+                                }
+                                Ok(CreateOutcome::ImagePulling { .. }) => {
+                                    waiting_pull = true;
+                                    provisioned = false;
+                                    running = false;
+                                    ensured = false;
+                                    phase = Some(if demand {
+                                        WorkerPhase::Starting
+                                    } else {
+                                        WorkerPhase::Asleep
+                                    });
+                                    queue = QueueChange::Clear;
+                                    break;
+                                }
+                                Ok(CreateOutcome::PullFailed(failure)) => {
+                                    provisioned = false;
+                                    running = false;
+                                    ensured = false;
+                                    phase = Some(WorkerPhase::Asleep);
+                                    error = Some(failure);
+                                    queue = QueueChange::Clear;
+                                    break;
+                                }
+                                Err(failure) => {
+                                    runtime.record_start_failure(computer, &failure);
+                                    provisioned = false;
+                                    running = false;
+                                    stopped = false;
+                                    ensured = false;
+                                    phase = Some(WorkerPhase::Asleep);
+                                    error = Some(failure);
+                                    queue = QueueChange::Clear;
+                                    break;
                                 }
                             }
-                            Ok(CreateOutcome::ImagePulling { .. }) => {
-                                waiting_pull = true;
-                                provisioned = false;
-                                running = false;
-                                phase = Some(if demand {
-                                    WorkerPhase::Starting
-                                } else {
-                                    WorkerPhase::Asleep
-                                });
-                            }
-                            Ok(CreateOutcome::PullFailed(failure)) => {
-                                provisioned = false;
-                                running = false;
-                                phase = Some(WorkerPhase::Asleep);
-                                error = Some(failure);
-                            }
-                            Err(failure) => {
-                                runtime.record_start_failure(computer, &failure);
-                                provisioned = false;
-                                running = false;
-                                stopped = false;
-                                phase = Some(WorkerPhase::Asleep);
-                                error = Some(failure);
-                            }
                         }
-                    }
-                    Err(StartError::Failed(failure)) => {
-                        runtime.record_start_failure(computer, &failure);
-                        phase = Some(WorkerPhase::Asleep);
-                        // Forget the provisioning so a future tick reconciles
-                        // the container with the Supervisor before starting.
-                        provisioned = false;
-                        running = false;
-                        stopped = false;
-                        error = Some(failure);
+                        StartAttempt::MissingContainer(message) | StartAttempt::Failed(message) => {
+                            runtime.record_start_failure(computer, &message);
+                            phase = Some(WorkerPhase::Asleep);
+                            // Forget the provisioning so a future tick reconciles
+                            // the container with the Supervisor before starting.
+                            provisioned = false;
+                            running = false;
+                            stopped = false;
+                            ensured = false;
+                            error = Some(message);
+                            queue = QueueChange::Clear;
+                            break;
+                        }
                     }
                 }
             } else {
@@ -1493,12 +2068,13 @@ async fn run_computer_tick(
         }
     } else if !stopped
         && (provisioned || running)
+        && (!pressure_active || pressure_evict)
         && is_worker_idle(
             now,
             last_work_active,
             last_interactive_active,
-            idle,
-            watcher_idle,
+            effective_idle,
+            effective_watcher_idle,
         )
     {
         // Demand or interactive work may have appeared after this pass read
@@ -1521,8 +2097,8 @@ async fn run_computer_tick(
             now,
             last_work_active,
             last_interactive_active,
-            idle,
-            watcher_idle,
+            effective_idle,
+            effective_watcher_idle,
         ) {
             // The idle path must not end a manual hold: a Wake that lands
             // while this Supervisor call is in flight still has to wake the
@@ -1531,7 +2107,12 @@ async fn run_computer_tick(
                 Ok(()) => {
                     stopped = true;
                     running = false;
+                    ensured = false;
+                    queue = QueueChange::Clear;
                     archive::note_stop(&server, &runtime, computer).await;
+                    if pressure_active {
+                        crate::metrics::install().worker_pressure_eviction();
+                    }
                 }
                 Err(failure) => {
                     // A failed stop leaves the container in place. Removing
@@ -1547,8 +2128,9 @@ async fn run_computer_tick(
 
     // A created Worker with no demand is not a starting Desktop, and a failed
     // first create is not one either: settle the phase instead of leaving the
-    // Starting mark a pull made earlier.
-    if !running {
+    // Starting mark a pull made earlier. A queued Worker keeps its queue phase
+    // until its next poll answers.
+    if !running && phase != Some(WorkerPhase::Queued) {
         phase = Some(if waiting_pull && demand {
             WorkerPhase::Starting
         } else {
@@ -1567,6 +2149,8 @@ async fn run_computer_tick(
         error,
         gone: false,
         skipped: false,
+        ensured,
+        queue,
     }
 }
 
@@ -1763,9 +2347,9 @@ where
 }
 
 /// Runs one Supervisor `start` request inside a span and records its outcome.
-async fn supervised_start<F>(computer: Id, future: F) -> Result<(), StartError>
+async fn supervised_start<F>(computer: Id, future: F) -> Result<StartOutcome, StartError>
 where
-    F: std::future::Future<Output = Result<(), StartError>>,
+    F: std::future::Future<Output = Result<StartOutcome, StartError>>,
 {
     use tracing::Instrument as _;
 

@@ -95,3 +95,31 @@ fn a_bad_mode_or_missing_token_refuses_with_a_json_diagnostic_and_exit_two() {
         assert_eq!(event["error_kind"], "configuration", "{arguments:?}");
     }
 }
+
+#[test]
+fn invalid_worker_limit_settings_refuse_startup_with_a_clear_error() {
+    for (variable, value) in [
+        ("NEHA_MAX_ACTIVE_WORKERS", "0"),
+        ("NEHA_MAX_ACTIVE_WORKERS", "lots"),
+        ("NEHA_MAX_QUEUE_SIZE", "0"),
+        ("NEHA_MAX_QUEUE_SIZE", "-1"),
+    ] {
+        let output = run(command()
+            .env("NEHA_LOG_FORMAT", "json")
+            .env(variable, value)
+            .args(["--token", "secret"]));
+        assert_eq!(output.status.code(), Some(2), "{variable}={value}");
+        let text = stderr(&output);
+        assert!(
+            text.contains(&format!("{variable} must be a positive integer")),
+            "{variable}={value}: {text}"
+        );
+        let event = refusal_event(&output);
+        assert_eq!(event["service"], "neha-supervisor", "{variable}={value}");
+        assert_eq!(
+            event["event"], "supervisor.start.failed",
+            "{variable}={value}"
+        );
+        assert_eq!(event["error_kind"], "configuration", "{variable}={value}");
+    }
+}

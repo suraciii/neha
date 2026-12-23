@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::{HeaderMap, Request, StatusCode};
 use http_body_util::BodyExt as _;
 use k8s_openapi::ByteString;
 use neha_supervisor_k8s::http::TaskRegistry;
@@ -58,6 +58,19 @@ impl TestApp {
             .with_space_url("http://neha-gateway.neha-system.svc.cluster.local")
             .with_public_host(public_host);
         Self::from_config(config, budget, capacity)
+    }
+
+    fn with_capacity_limits(max_active: usize, max_queue: Option<usize>) -> Self {
+        let mut config = Config::new("neha-workers", TOKEN)
+            .with_worker_image("worker:test")
+            .with_runtime_class("kata")
+            .with_space_url("http://neha-gateway.neha-system.svc.cluster.local")
+            .with_public_host("neha.test")
+            .with_max_active(max_active);
+        if let Some(max_queue) = max_queue {
+            config = config.with_max_queue(max_queue);
+        }
+        Self::from_config(config, REQUEST_BUDGET, 64)
     }
 
     fn with_intent_window_seconds(seconds: u64) -> Self {
@@ -221,6 +234,20 @@ impl TestApp {
         epoch: Option<u64>,
         authorized: bool,
     ) -> (StatusCode, Value) {
+        let (status, _, value) = self
+            .call_with_headers(method, uri, body, epoch, authorized)
+            .await;
+        (status, value)
+    }
+
+    async fn call_with_headers(
+        &self,
+        method: &str,
+        uri: &str,
+        body: Option<Value>,
+        epoch: Option<u64>,
+        authorized: bool,
+    ) -> (StatusCode, HeaderMap, Value) {
         let mut builder = Request::builder().method(method).uri(uri);
         if authorized {
             builder = builder.header("authorization", format!("Bearer {TOKEN}"));
@@ -242,6 +269,7 @@ impl TestApp {
             .await
             .expect("Supervisor response");
         let status = response.status();
+        let headers = response.headers().clone();
         let bytes = response
             .into_body()
             .collect()
@@ -256,7 +284,7 @@ impl TestApp {
         if status == StatusCode::BAD_GATEWAY {
             eprintln!("Supervisor backend error: {value}");
         }
-        (status, value)
+        (status, headers, value)
     }
 }
 
@@ -522,6 +550,53 @@ async fn settle() {
     for _ in 0..50 {
         tokio::task::yield_now().await;
     }
+}
+
+async fn wait_for_supervisor(
+    app: &TestApp,
+    what: &str,
+    mut ready: impl FnMut(&Supervisor) -> bool,
+) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if ready(&app.supervisor) {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
+fn seed_worker_pod(
+    mock: &MockK8s,
+    computer: &str,
+    name: &str,
+    labels: Value,
+    status: Option<Value>,
+    terminating: bool,
+) {
+    let mut metadata = json!({ "name": name, "labels": labels });
+    if terminating {
+        metadata["deletionTimestamp"] = json!("2026-12-05T00:00:00Z");
+    }
+    let mut pod = json!({
+        "metadata": metadata,
+        "spec": {
+            "containers": [{ "name": "worker", "image": "worker:test" }],
+            "restartPolicy": "Never",
+            "volumes": [{
+                "name": "workspace",
+                "persistentVolumeClaim": { "claimName": pvc_name(computer) },
+            }],
+        },
+    });
+    if let Some(status) = status {
+        pod["status"] = status;
+    }
+    mock.seed("pods", pod);
 }
 
 fn reflector_requests(app: &TestApp, resource: &str) -> (usize, usize) {
@@ -9029,4 +9104,690 @@ async fn reconcile_treats_an_empty_space_label_as_no_space_without_deadlock() {
         app.mock.list("secrets").is_empty(),
         "orphan transfer Secrets with missing or empty Space labels are removed"
     );
+}
+
+#[tokio::test]
+async fn capacity_limits_queue_a_start_over_the_active_limit_and_resume_after_stop() {
+    let app = TestApp::with_capacity_limits(1, None);
+    for computer in [COMPUTER, COMPUTER_2] {
+        assert_eq!(
+            app.call(
+                "POST",
+                "/v1/workers",
+                Some(worker_body(computer, None)),
+                Some(1),
+                true,
+            )
+            .await
+            .0,
+            StatusCode::CREATED
+        );
+    }
+    let (status, _, snapshot) = app
+        .call_with_headers("GET", "/v1/capacity", None, None, true)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        snapshot,
+        json!({ "active": 0, "limit": 1, "queued": 0, "pressure": "normal" }),
+        "the capacity route needs no X-Neha-Epoch and reports the synced cache"
+    );
+    assert_eq!(
+        app.call("GET", "/v1/capacity", None, None, false).await.0,
+        StatusCode::UNAUTHORIZED,
+        "capacity stays behind the shared Bearer token"
+    );
+
+    let invalid = app
+        .call(
+            "POST",
+            &worker_uri(COMPUTER, "start"),
+            Some(json!({ "fair_key": "" })),
+            Some(2),
+            true,
+        )
+        .await;
+    assert_eq!(invalid.0, StatusCode::BAD_REQUEST);
+    assert!(
+        app.mock.get("pods", &pod_name(COMPUTER)).is_none(),
+        "an invalid start request must not create a Pod or queue entry"
+    );
+    assert_eq!(
+        app.call(
+            "POST",
+            &worker_uri(COMPUTER, "start"),
+            Some(json!([1, 2])),
+            Some(2),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    let (status, headers, _) = app
+        .call_with_headers("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(
+        headers.contains_key("x-neha-capacity-pressure"),
+        "a started answer carries its pressure header"
+    );
+    wait_for_supervisor(&app, "the first Worker Pod active", |supervisor| {
+        supervisor.observed_active() == 1
+    })
+    .await;
+    assert_eq!(
+        app.call("GET", "/v1/capacity", None, None, true).await.1,
+        json!({ "active": 1, "limit": 1, "queued": 0, "pressure": "full" })
+    );
+
+    let (status, headers, body) = app
+        .call_with_headers(
+            "POST",
+            &worker_uri(COMPUTER_2, "start"),
+            Some(json!({ "priority": "interactive", "fair_key": "owner-a" })),
+            Some(2),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(
+        body,
+        json!({
+            "status": "queued",
+            "retry_after_ms": 2000,
+            "pressure": "full",
+            "reason": "capacity_limit",
+        })
+    );
+    assert_eq!(
+        headers
+            .get("x-neha-capacity-pressure")
+            .and_then(|value| value.to_str().ok()),
+        Some("full")
+    );
+    assert!(
+        app.mock.get("pods", &pod_name(COMPUTER_2)).is_none(),
+        "a queued start must not create a Pod"
+    );
+    assert_eq!(
+        app.call("GET", "/v1/capacity", None, None, true).await.1,
+        json!({ "active": 1, "limit": 1, "queued": 1, "pressure": "full" })
+    );
+
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "stop"), None, Some(3), true,)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(app.mock.get("pods", &pod_name(COMPUTER)).is_none());
+    wait_for_supervisor(&app, "the stopped Worker Pod gone", |supervisor| {
+        supervisor.observed_active() == 0
+    })
+    .await;
+    let (status, headers, _) = app
+        .call_with_headers(
+            "POST",
+            &worker_uri(COMPUTER_2, "start"),
+            Some(json!({ "priority": "interactive", "fair_key": "owner-a" })),
+            Some(3),
+            true,
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "the next poll claims the promoted slot"
+    );
+    assert!(headers.contains_key("x-neha-capacity-pressure"));
+    assert!(app.mock.get("pods", &pod_name(COMPUTER_2)).is_some());
+    wait_for_supervisor(&app, "the second Worker Pod active", |supervisor| {
+        supervisor.observed_active() == 1
+    })
+    .await;
+    assert_eq!(
+        app.call("GET", "/v1/capacity", None, None, true).await.1,
+        json!({ "active": 1, "limit": 1, "queued": 0, "pressure": "full" })
+    );
+}
+
+#[tokio::test]
+async fn a_legacy_start_at_the_active_limit_answers_retryable_503() {
+    let app = TestApp::with_capacity_limits(1, None);
+    for computer in [COMPUTER, COMPUTER_2] {
+        assert_eq!(
+            app.call(
+                "POST",
+                "/v1/workers",
+                Some(worker_body(computer, None)),
+                Some(1),
+                true,
+            )
+            .await
+            .0,
+            StatusCode::CREATED
+        );
+    }
+    assert_eq!(
+        app.call(
+            "POST",
+            &worker_uri(COMPUTER, "start"),
+            Some(json!({})),
+            Some(2),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    wait_for_supervisor(&app, "the active Worker Pod", |supervisor| {
+        supervisor.observed_active() == 1
+    })
+    .await;
+
+    let (status, headers, body) = app
+        .call_with_headers(
+            "POST",
+            &worker_uri(COMPUTER_2, "start"),
+            None,
+            Some(2),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        headers
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok()),
+        Some("2")
+    );
+    assert!(
+        body.get("code").is_none(),
+        "a legacy queued answer must not use the capacity_exhausted code: {body}"
+    );
+    assert!(body["error"].is_string(), "{body}");
+    assert!(
+        app.mock.get("pods", &pod_name(COMPUTER_2)).is_none(),
+        "a legacy 503 must not create a Pod"
+    );
+
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "stop"), None, Some(3), true,)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    wait_for_supervisor(&app, "the active slot freed", |supervisor| {
+        supervisor.observed_active() == 0
+    })
+    .await;
+    assert_eq!(
+        app.call(
+            "POST",
+            &worker_uri(COMPUTER_2, "start"),
+            None,
+            Some(3),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT,
+        "a legacy client's retry succeeds once a slot is free"
+    );
+    assert!(app.mock.get("pods", &pod_name(COMPUTER_2)).is_some());
+}
+
+#[tokio::test]
+async fn a_full_queue_answers_capacity_exhausted_without_creating_a_pod() {
+    let app = TestApp::with_capacity_limits(1, Some(1));
+    for computer in [COMPUTER, COMPUTER_2, COMPUTER_3] {
+        assert_eq!(
+            app.call(
+                "POST",
+                "/v1/workers",
+                Some(worker_body(computer, None)),
+                Some(1),
+                true,
+            )
+            .await
+            .0,
+            StatusCode::CREATED
+        );
+    }
+    assert_eq!(
+        app.call(
+            "POST",
+            &worker_uri(COMPUTER, "start"),
+            Some(json!({})),
+            Some(2),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    wait_for_supervisor(&app, "the active Worker Pod", |supervisor| {
+        supervisor.observed_active() == 1
+    })
+    .await;
+    assert_eq!(
+        app.call(
+            "POST",
+            &worker_uri(COMPUTER_2, "start"),
+            Some(json!({ "fair_key": "owner-a" })),
+            Some(2),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::ACCEPTED,
+        "the configured one-entry queue accepts the first waiter"
+    );
+
+    for body in [Some(json!({ "fair_key": "owner-b" })), None] {
+        let (status, response) = app
+            .call(
+                "POST",
+                &worker_uri(COMPUTER_3, "start"),
+                body.clone(),
+                Some(3),
+                true,
+            )
+            .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response,
+            json!({
+                "code": "capacity_exhausted",
+                "error": "hosted compute queue is full",
+            }),
+            "both clients receive the stable exhausted code"
+        );
+    }
+    assert!(
+        app.mock.get("pods", &pod_name(COMPUTER_3)).is_none(),
+        "a full queue must not create a Pod"
+    );
+    assert_eq!(
+        app.call("GET", "/v1/capacity", None, None, true).await.1,
+        json!({ "active": 1, "limit": 1, "queued": 1, "pressure": "full" })
+    );
+}
+
+#[tokio::test]
+async fn capacity_counts_only_nonterminal_managed_worker_pods() {
+    let app = TestApp::with_capacity_limits(5, None);
+    let space = SPACE;
+    seed_worker_pod(
+        &app.mock,
+        COMPUTER,
+        &pod_name(COMPUTER),
+        labels_in(space, COMPUTER),
+        Some(json!({ "phase": "Running" })),
+        false,
+    );
+    seed_worker_pod(
+        &app.mock,
+        COMPUTER_2,
+        &pod_name(COMPUTER_2),
+        labels_in(space, COMPUTER_2),
+        Some(json!({ "phase": "Pending" })),
+        false,
+    );
+    seed_worker_pod(
+        &app.mock,
+        COMPUTER_3,
+        &pod_name(COMPUTER_3),
+        labels_in(space, COMPUTER_3),
+        None,
+        false,
+    );
+    seed_worker_pod(
+        &app.mock,
+        COMPUTER_4,
+        &pod_name(COMPUTER_4),
+        labels_in(space, COMPUTER_4),
+        Some(json!({ "phase": "Running" })),
+        true,
+    );
+    for (seed, phase) in [(900, "Succeeded"), (901, "Failed")] {
+        let computer = computer_id(seed);
+        seed_worker_pod(
+            &app.mock,
+            &computer,
+            &pod_name(&computer),
+            labels_in(space, &computer),
+            Some(json!({ "phase": phase })),
+            false,
+        );
+    }
+    let reset_child = computer_id(902);
+    seed_worker_pod(
+        &app.mock,
+        &reset_child,
+        &format!("neha-clean-{reset_child}-g1-abcde"),
+        labels_in(space, &reset_child),
+        Some(json!({ "phase": "Running" })),
+        false,
+    );
+    let transfer = computer_id(903);
+    let mut transfer_labels = labels_in(space, &transfer);
+    transfer_labels["neha.role"] = json!("transfer");
+    seed_worker_pod(
+        &app.mock,
+        &transfer,
+        &format!("neha-archive-{transfer}-g1-abcde"),
+        transfer_labels,
+        Some(json!({ "phase": "Running" })),
+        false,
+    );
+    seed_worker_pod(
+        &app.mock,
+        &computer_id(904),
+        "foreign-pod",
+        json!({}),
+        Some(json!({ "phase": "Running" })),
+        false,
+    );
+
+    assert_eq!(
+        app.supervisor.observed_active(),
+        0,
+        "an unsynced cache reports no active capacity"
+    );
+    assert_eq!(
+        app.supervisor.capacity_snapshot().active,
+        0,
+        "an unsynced cache never invents active Workers"
+    );
+
+    app.supervisor.resync_cache().await;
+    let snapshot = app.call("GET", "/v1/capacity", None, None, true).await.1;
+    assert_eq!(
+        snapshot,
+        json!({ "active": 4, "limit": 5, "queued": 0, "pressure": "high" }),
+        "only non-terminal canonical Worker Pods count; terminal, reset-child, transfer, and foreign Pods do not"
+    );
+
+    let fifth = computer_id(905);
+    seed_worker_pod(
+        &app.mock,
+        &fifth,
+        &pod_name(&fifth),
+        labels_in(space, &fifth),
+        Some(json!({ "phase": "Running" })),
+        false,
+    );
+    wait_for_supervisor(&app, "the fifth active Pod", |supervisor| {
+        supervisor.observed_active() == 5
+    })
+    .await;
+    assert_eq!(
+        app.supervisor.capacity_snapshot().pressure,
+        neha::cluster::CapacityPressure::Full
+    );
+
+    app.mock.update_status(
+        "pods",
+        &pod_name(COMPUTER_4),
+        json!({ "phase": "Succeeded" }),
+    );
+    wait_for_supervisor(
+        &app,
+        "the terminating terminal Pod to stop counting",
+        |supervisor| supervisor.observed_active() == 4,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_unschedulable_pending_worker_pod_queues_capable_clients() {
+    let app = TestApp::new();
+    assert_eq!(
+        app.call(
+            "POST",
+            "/v1/workers",
+            Some(worker_body(COMPUTER, None)),
+            Some(1),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        app.call(
+            "POST",
+            &worker_uri(COMPUTER, "start"),
+            Some(json!({})),
+            Some(2),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    wait_for_supervisor(&app, "the first Worker Pod active", |supervisor| {
+        supervisor.observed_active() == 1
+    })
+    .await;
+    let pod_creates = || {
+        app.mock
+            .requests()
+            .iter()
+            .filter(|request| request.method == "POST" && request.path.ends_with("/pods"))
+            .count()
+    };
+    assert_eq!(pod_creates(), 1);
+
+    app.mock.update_status(
+        "pods",
+        &pod_name(COMPUTER),
+        json!({
+            "phase": "Pending",
+            "conditions": [
+                { "type": "PodScheduled", "status": "False", "reason": "Unschedulable" },
+            ],
+        }),
+    );
+    wait_for_supervisor(&app, "the unschedulable Pod observation", |supervisor| {
+        supervisor.cluster_unschedulable()
+    })
+    .await;
+    assert_eq!(
+        app.call("GET", "/v1/capacity", None, None, true).await.1,
+        json!({ "active": 1, "limit": null, "queued": 0, "pressure": "full" })
+    );
+
+    let (status, headers, body) = app
+        .call_with_headers(
+            "POST",
+            &worker_uri(COMPUTER, "start"),
+            Some(json!({ "priority": "interactive", "fair_key": "owner-a" })),
+            Some(3),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(
+        body,
+        json!({
+            "status": "queued",
+            "retry_after_ms": 3000,
+            "pressure": "full",
+            "reason": "cluster_capacity",
+        })
+    );
+    assert_eq!(
+        headers
+            .get("x-neha-capacity-pressure")
+            .and_then(|value| value.to_str().ok()),
+        Some("full")
+    );
+    assert_eq!(
+        pod_creates(),
+        1,
+        "the unschedulable Pod is kept for the autoscaler and not recreated"
+    );
+    assert_eq!(
+        app.mock.get("pods", &pod_name(COMPUTER)).unwrap()["status"]["phase"],
+        json!("Pending")
+    );
+
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(4), true,)
+            .await
+            .0,
+        StatusCode::NO_CONTENT,
+        "a legacy client still adopts the existing Pod"
+    );
+    assert_eq!(pod_creates(), 1);
+
+    app.mock.update_status(
+        "pods",
+        &pod_name(COMPUTER),
+        json!({
+            "phase": "Pending",
+            "conditions": [
+                { "type": "PodScheduled", "status": "False", "reason": "SchedulingGated" },
+            ],
+        }),
+    );
+    wait_for_supervisor(&app, "the gated Pod observation", |supervisor| {
+        !supervisor.cluster_unschedulable()
+    })
+    .await;
+    assert_eq!(
+        app.call(
+            "POST",
+            &worker_uri(COMPUTER, "start"),
+            Some(json!({})),
+            Some(5),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT,
+        "only reason=Unschedulable queues a capable client"
+    );
+}
+
+#[tokio::test]
+async fn resync_clears_the_admission_queue_and_the_next_poll_rebuilds_it() {
+    let app = TestApp::with_capacity_limits(1, None);
+    for computer in [COMPUTER, COMPUTER_2] {
+        assert_eq!(
+            app.call(
+                "POST",
+                "/v1/workers",
+                Some(worker_body(computer, None)),
+                Some(1),
+                true,
+            )
+            .await
+            .0,
+            StatusCode::CREATED
+        );
+    }
+    assert_eq!(
+        app.call(
+            "POST",
+            &worker_uri(COMPUTER, "start"),
+            Some(json!({})),
+            Some(2),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    wait_for_supervisor(&app, "the active Worker Pod", |supervisor| {
+        supervisor.observed_active() == 1
+    })
+    .await;
+    assert_eq!(
+        app.call(
+            "POST",
+            &worker_uri(COMPUTER_2, "start"),
+            Some(json!({ "fair_key": "owner-a" })),
+            Some(2),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        app.call("GET", "/v1/capacity", None, None, true).await.1,
+        json!({ "active": 1, "limit": 1, "queued": 1, "pressure": "full" })
+    );
+
+    app.supervisor.resync_cache().await;
+    assert_eq!(
+        app.call("GET", "/v1/capacity", None, None, true).await.1,
+        json!({ "active": 1, "limit": 1, "queued": 0, "pressure": "full" }),
+        "a resync forgets the previous Leader's queue and reservations"
+    );
+
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("the Unix epoch precedes now")
+        .as_millis()
+        .try_into()
+        .unwrap_or(u64::MAX);
+    let (status, body) = app
+        .call(
+            "POST",
+            &worker_uri(COMPUTER_2, "start"),
+            Some(json!({
+                "priority": "interactive",
+                "fair_key": "owner-a",
+                "queued_since_ms": now_ms.saturating_sub(4_000),
+            })),
+            Some(3),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(body["reason"], json!("capacity_limit"));
+    assert_eq!(
+        app.call("GET", "/v1/capacity", None, None, true).await.1,
+        json!({ "active": 1, "limit": 1, "queued": 1, "pressure": "full" }),
+        "the waiting Space rebuilds its queue entry on the next poll"
+    );
+}
+
+#[test]
+fn startup_rejects_invalid_capacity_environment_values() {
+    for (name, value) in [
+        ("NEHA_MAX_ACTIVE_WORKERS", "0"),
+        ("NEHA_MAX_ACTIVE_WORKERS", "not-a-number"),
+        ("NEHA_MAX_QUEUE_SIZE", "0"),
+        ("NEHA_MAX_QUEUE_SIZE", "-3"),
+    ] {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_neha-supervisor-k8s"));
+        command
+            .env("NEHA_SUPERVISOR_TOKEN", "token")
+            .env("NEHA_WORKER_IMAGE", "worker:test")
+            .env(
+                "NEHA_SPACE_URL",
+                "http://neha-gateway.neha-system.svc.cluster.local",
+            )
+            .env_remove("NEHA_MAX_ACTIVE_WORKERS")
+            .env_remove("NEHA_MAX_QUEUE_SIZE")
+            .env(name, value);
+        let output = command.output().expect("the Supervisor binary runs");
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{name}={value} must refuse startup"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(name) && stderr.contains(value),
+            "{name}={value}: {stderr}"
+        );
+    }
 }

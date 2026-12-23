@@ -272,6 +272,8 @@ fn outcome(
         error,
         gone: false,
         skipped: false,
+        ensured: false,
+        queue: super::QueueChange::None,
     }
 }
 

@@ -155,6 +155,7 @@ pub(crate) async fn computer_add(
         mcp_error: None,
         asleep: false,
         starting: false,
+        queued: None,
         start_failed: None,
         restoring: None,
         // A record does not bill time and does not drain; the view overlay

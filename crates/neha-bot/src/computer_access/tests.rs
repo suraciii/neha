@@ -135,6 +135,7 @@ fn computer(state: &mut State, owner: Id, name: &str) -> Id {
             mcp_error: None,
             asleep: false,
             starting: false,
+            queued: None,
             start_failed: None,
             restoring: None,
             awake_since: None,

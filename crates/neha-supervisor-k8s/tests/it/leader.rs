@@ -55,11 +55,21 @@ async fn prepare_replica(
     clock: Option<Arc<AtomicI64>>,
     budget: Duration,
 ) -> PreparedReplica {
+    prepare_replica_with_max_active(mock, id, clock, budget, None).await
+}
+
+async fn prepare_replica_with_max_active(
+    mock: &MockK8s,
+    id: &'static str,
+    clock: Option<Arc<AtomicI64>>,
+    budget: Duration,
+    max_active: Option<usize>,
+) -> PreparedReplica {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind the Supervisor listener");
     let addr = listener.local_addr().expect("the listener has an address");
-    let config = Config::new("neha-workers", TOKEN)
+    let mut config = Config::new("neha-workers", TOKEN)
         .with_worker_image("worker:test")
         .with_runtime_class("kata")
         .with_space_url("http://neha-gateway.neha-system.svc.cluster.local")
@@ -67,6 +77,9 @@ async fn prepare_replica(
         .with_leader_election(id, addr)
         .with_leader_timing(LEASE_TTL, RENEW_INTERVAL, WATCHDOG)
         .with_leader_request_timeout(LEASE_REQUEST_TIMEOUT);
+    if let Some(max_active) = max_active {
+        config = config.with_max_active(max_active);
+    }
     let supervisor = Arc::new(match clock {
         Some(clock) => Supervisor::with_unix_clock(
             mock.client(),
@@ -98,6 +111,15 @@ async fn prepare_replica(
 
 impl Replica {
     async fn spawn(mock: &MockK8s, id: &'static str, clock: Option<Arc<AtomicI64>>) -> Self {
+        Self::spawn_with_max_active(mock, id, clock, None).await
+    }
+
+    async fn spawn_with_max_active(
+        mock: &MockK8s,
+        id: &'static str,
+        clock: Option<Arc<AtomicI64>>,
+        max_active: Option<usize>,
+    ) -> Self {
         let PreparedReplica {
             id,
             addr,
@@ -105,7 +127,7 @@ impl Replica {
             supervisor,
             app,
             registry: _,
-        } = prepare_replica(mock, id, clock, REQUEST_BUDGET).await;
+        } = prepare_replica_with_max_active(mock, id, clock, REQUEST_BUDGET, max_active).await;
         let server = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
@@ -310,6 +332,46 @@ async fn wait_for_standby_forwarding(
         assert!(
             tokio::time::Instant::now() < deadline,
             "the Standby never forwarded a request to the Leader"
+        );
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+}
+
+async fn wait_for_capacity(
+    client: &reqwest::Client,
+    addr: SocketAddr,
+    what: &str,
+    ready: impl Fn(&Value) -> bool,
+) -> Value {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let response = send(
+            client,
+            Method::GET,
+            addr,
+            "/v1/capacity",
+            Traffic::authorized(None),
+            None,
+        )
+        .await;
+        let status = response.status();
+        if status == StatusCode::OK {
+            let text = response
+                .text()
+                .await
+                .expect("the capacity body is readable");
+            let body: Value = serde_json::from_str(&text).expect("capacity JSON");
+            if ready(&body) {
+                return body;
+            }
+        } else if status == StatusCode::SERVICE_UNAVAILABLE {
+            assert_eq!(retry_after(&response), Some("1"));
+        } else {
+            panic!("unexpected capacity status {status}");
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
         );
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
@@ -591,6 +653,141 @@ async fn two_replicas_are_ready_and_a_standby_forwards_to_the_leader() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    tasks_a.shutdown(a.supervisor.leader()).await;
+    tasks_b.shutdown(b.supervisor.leader()).await;
+}
+
+#[tokio::test]
+async fn a_standby_forwards_capacity_and_a_queued_start_body_to_the_leader() {
+    let mock = MockK8s::new();
+    seed_lease(&mock);
+    let a = Replica::spawn_with_max_active(&mock, "supervisor-a", None, Some(1)).await;
+    let b = Replica::spawn_with_max_active(&mock, "supervisor-b", None, Some(1)).await;
+    let tasks_a = a.supervisor.start_leader();
+    let tasks_b = b.supervisor.start_leader();
+    let a_is_leader = wait_for_leader(&a, &b).await;
+    let (leader, standby) = if a_is_leader { (&a, &b) } else { (&b, &a) };
+    let client = reqwest::Client::new();
+    let snapshot = wait_for_capacity(
+        &client,
+        standby.addr,
+        "the Standby capacity forward",
+        |body| body == &json!({ "active": 0, "limit": 1, "queued": 0, "pressure": "normal" }),
+    )
+    .await;
+    assert_eq!(
+        snapshot,
+        json!({ "active": 0, "limit": 1, "queued": 0, "pressure": "normal" })
+    );
+    let unauthorized = send(
+        &client,
+        Method::GET,
+        leader.addr,
+        "/v1/capacity",
+        Traffic::default(),
+        None,
+    )
+    .await;
+    assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+
+    for computer in [COMPUTER, COMPUTER_2] {
+        let created = send(
+            &client,
+            Method::POST,
+            leader.addr,
+            "/v1/workers",
+            Traffic::authorized(Some(1)),
+            Some(worker_body(computer)),
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+    }
+    let started = send(
+        &client,
+        Method::POST,
+        leader.addr,
+        &format!("/v1/workers/{COMPUTER}/start?space_id={SPACE}"),
+        Traffic::authorized(Some(2)),
+        Some(json!({ "priority": "interactive", "fair_key": "owner-a" })),
+    )
+    .await;
+    assert_eq!(started.status(), StatusCode::NO_CONTENT);
+    wait_for_capacity(&client, leader.addr, "the active Worker Pod", |body| {
+        body == &json!({ "active": 1, "limit": 1, "queued": 0, "pressure": "full" })
+    })
+    .await;
+
+    let queued = send(
+        &client,
+        Method::POST,
+        standby.addr,
+        &format!("/v1/workers/{COMPUTER_2}/start?space_id={SPACE}"),
+        Traffic::authorized(Some(2)),
+        Some(json!({
+            "priority": "unattended",
+            "fair_key": "owner-b",
+            "queued_since_ms": 1_700_000_000_000_u64,
+        })),
+    )
+    .await;
+    assert_eq!(queued.status(), StatusCode::ACCEPTED);
+    assert_eq!(
+        queued
+            .headers()
+            .get("x-neha-capacity-pressure")
+            .and_then(|value| value.to_str().ok()),
+        Some("full")
+    );
+    let text = queued
+        .text()
+        .await
+        .expect("the queued response body is readable");
+    let body: Value = serde_json::from_str(&text).expect("the queued response is JSON");
+    assert_eq!(
+        body,
+        json!({
+            "status": "queued",
+            "retry_after_ms": 2000,
+            "pressure": "full",
+            "reason": "capacity_limit",
+        }),
+        "a forwarded body makes the Leader answer a queue-capable 202, not a legacy 503"
+    );
+    assert!(mock.get("pods", &pod_name(COMPUTER_2)).is_none());
+    assert_eq!(
+        wait_for_capacity(&client, standby.addr, "the queued capacity", |body| {
+            body["active"] == json!(1) && body["queued"] == json!(1)
+        })
+        .await,
+        json!({ "active": 1, "limit": 1, "queued": 1, "pressure": "full" })
+    );
+
+    let stopped = send(
+        &client,
+        Method::POST,
+        standby.addr,
+        &format!("/v1/workers/{COMPUTER}/stop?space_id={SPACE}"),
+        Traffic::authorized(Some(3)),
+        None,
+    )
+    .await;
+    assert_eq!(stopped.status(), StatusCode::NO_CONTENT);
+    wait_for_capacity(&client, standby.addr, "the stopped Worker", |body| {
+        body["active"] == json!(0)
+    })
+    .await;
+    let resumed = send(
+        &client,
+        Method::POST,
+        standby.addr,
+        &format!("/v1/workers/{COMPUTER_2}/start?space_id={SPACE}"),
+        Traffic::authorized(Some(3)),
+        Some(json!({ "priority": "unattended", "fair_key": "owner-b" })),
+    )
+    .await;
+    assert_eq!(resumed.status(), StatusCode::NO_CONTENT);
+    assert!(mock.get("pods", &pod_name(COMPUTER_2)).is_some());
 
     tasks_a.shutdown(a.supervisor.leader()).await;
     tasks_b.shutdown(b.supervisor.leader()).await;

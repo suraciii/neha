@@ -3,6 +3,7 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use neha::cluster::admission::AdmissionConfig;
 use url::Url;
 
 /// Deployment upper bound for an apiserver request to finish after acceptance.
@@ -20,6 +21,10 @@ pub(crate) const LEADER_ELECTION_ENV: &str = "NEHA_SUPERVISOR_LEADER_ELECTION";
 pub(crate) const POD_ADDR_ENV: &str = "NEHA_POD_ADDR";
 /// The environment variable that names this Pod.
 pub(crate) const POD_ID_ENV: &str = "NEHA_POD_ID";
+/// The environment variable that caps concurrently active Hosted Workers.
+pub(crate) const MAX_ACTIVE_WORKERS_ENV: &str = "NEHA_MAX_ACTIVE_WORKERS";
+/// The environment variable that caps queued Hosted Worker starts.
+pub(crate) const MAX_QUEUE_SIZE_ENV: &str = "NEHA_MAX_QUEUE_SIZE";
 /// The environment variable that names the Pod's own namespace.
 pub(crate) const POD_NAMESPACE_ENV: &str = "POD_NAMESPACE";
 /// The environment variable that configures an explicit HTTP(S) egress proxy
@@ -74,6 +79,8 @@ pub struct Config {
     storage_class: Option<String>,
     bind: SocketAddr,
     max_inflight: usize,
+    max_active_workers: Option<usize>,
+    max_queue_size: Option<usize>,
     intent_window_seconds: u64,
     intent_preparation_budget: Duration,
     worker_storage_size: String,
@@ -101,6 +108,8 @@ impl Config {
     /// supplies the deployment domain used to validate hosted public Hosts.
     /// `NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS` is optional; when set it must be
     /// a positive number of seconds and is forwarded to every Worker.
+    /// `NEHA_MAX_ACTIVE_WORKERS` and `NEHA_MAX_QUEUE_SIZE` are optional
+    /// positive whole numbers; zero or a non-number refuses startup.
     /// `NEHA_WORKER_EGRESS_PROXY` and `NEHA_WORKER_NO_PROXY` are optional Worker
     /// proxy settings; blank means unset, and a malformed value refuses startup.
     pub fn from_env() -> Result<Self, String> {
@@ -134,6 +143,8 @@ impl Config {
         if max_inflight > tokio::sync::Semaphore::MAX_PERMITS {
             return Err("NEHA_SUPERVISOR_MAX_INFLIGHT exceeds the supported limit".to_owned());
         }
+        let max_active_workers = env_optional_positive_usize(MAX_ACTIVE_WORKERS_ENV)?;
+        let max_queue_size = env_optional_positive_usize(MAX_QUEUE_SIZE_ENV)?;
         let intent_window_seconds = std::env::var("NEHA_SUPERVISOR_INTENT_WINDOW_SECONDS")
             .unwrap_or_else(|_| "60".to_owned())
             .parse::<u64>()
@@ -207,6 +218,8 @@ impl Config {
             storage_class: optional("NEHA_WORKER_STORAGE_CLASS")?,
             bind,
             max_inflight,
+            max_active_workers,
+            max_queue_size,
             intent_window_seconds,
             intent_preparation_budget: Duration::from_secs(INTENT_PREPARATION_BUDGET_SECS),
             worker_storage_size,
@@ -247,6 +260,8 @@ impl Config {
                 .parse()
                 .expect("loopback with port zero parses"),
             max_inflight: 64,
+            max_active_workers: None,
+            max_queue_size: None,
             intent_window_seconds: 60,
             intent_preparation_budget: Duration::from_secs(INTENT_PREPARATION_BUDGET_SECS),
             worker_storage_size: DEFAULT_WORKER_STORAGE_SIZE.to_owned(),
@@ -346,6 +361,33 @@ impl Config {
     #[must_use]
     pub fn max_inflight(&self) -> usize {
         self.max_inflight
+    }
+
+    /// Returns the configured active Hosted Worker limit.
+    ///
+    /// `None` follows the cluster's scheduling capacity instead of a fixed
+    /// Supervisor cap.
+    #[must_use]
+    pub fn max_active_workers(&self) -> Option<usize> {
+        self.max_active_workers
+    }
+
+    /// Returns the configured Hosted Worker queue size, when set explicitly.
+    ///
+    /// Without an explicit value, the admission queue defaults to twice
+    /// [`Self::max_active_workers`] with a floor of 16.
+    #[must_use]
+    pub fn max_queue_size(&self) -> Option<usize> {
+        self.max_queue_size
+    }
+
+    /// Returns the admission configuration this Supervisor starts with.
+    pub(crate) fn admission_config(&self) -> AdmissionConfig {
+        let mut admission = AdmissionConfig::new(self.max_active_workers);
+        if let Some(max_queue) = self.max_queue_size {
+            admission.max_queue = max_queue;
+        }
+        admission
     }
 
     /// Returns how long an unresolved write intent fences conflicting operations.
@@ -464,6 +506,20 @@ impl Config {
     #[must_use]
     pub fn with_intent_preparation_budget(mut self, budget: Duration) -> Self {
         self.intent_preparation_budget = budget;
+        self
+    }
+
+    /// Sets the active Hosted Worker limit for embedded tests.
+    #[must_use]
+    pub fn with_max_active(mut self, max_active: usize) -> Self {
+        self.max_active_workers = Some(max_active);
+        self
+    }
+
+    /// Sets the Hosted Worker queue size for embedded tests.
+    #[must_use]
+    pub fn with_max_queue(mut self, max_queue: usize) -> Self {
+        self.max_queue_size = Some(max_queue);
         self
     }
 
@@ -592,6 +648,24 @@ fn optional(name: &str) -> Result<Option<String>, String> {
         Ok(_) | Err(std::env::VarError::NotPresent) => Ok(None),
         Err(std::env::VarError::NotUnicode(_)) => Err(format!("{name} is not UTF-8")),
     }
+}
+
+/// Reads one optional positive whole-number environment variable.
+fn env_optional_positive_usize(name: &str) -> Result<Option<usize>, String> {
+    match std::env::var(name) {
+        Ok(raw) => parse_positive_usize(name, &raw).map(Some),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(format!("{name} is not UTF-8")),
+    }
+}
+
+/// Parses one positive whole number, refusing zero and non-numbers.
+fn parse_positive_usize(name: &str, raw: &str) -> Result<usize, String> {
+    raw.trim()
+        .parse::<usize>()
+        .ok()
+        .filter(|value| *value > 0)
+        .ok_or_else(|| format!("{name} must be a positive whole number, not {raw:?}"))
 }
 
 /// Reads one positive Kubernetes resource quantity, or its default.
@@ -1367,5 +1441,62 @@ mod tests {
         for bad in ["", "supervisor 0", "a@b", "supervisor\n"] {
             assert!(!valid_pod_id(bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn capacity_limits_are_optional_positive_whole_numbers() {
+        assert_eq!(
+            parse_positive_usize(MAX_ACTIVE_WORKERS_ENV, "1").unwrap(),
+            1
+        );
+        assert_eq!(
+            parse_positive_usize(MAX_QUEUE_SIZE_ENV, " 16 ").unwrap(),
+            16
+        );
+        let max = usize::MAX.to_string();
+        assert_eq!(
+            parse_positive_usize(MAX_QUEUE_SIZE_ENV, &max).unwrap(),
+            usize::MAX
+        );
+        for raw in ["", "0", "00", "-1", "1.5", "abc", "18446744073709551616"] {
+            let error = parse_positive_usize(MAX_ACTIVE_WORKERS_ENV, raw).unwrap_err();
+            assert!(error.contains(MAX_ACTIVE_WORKERS_ENV), "{raw:?}: {error}");
+            assert!(error.contains(raw), "{raw:?}: {error}");
+        }
+        // An absent environment variable leaves the default unlimited.
+        assert_eq!(
+            env_optional_positive_usize("NEHA_TEST_SUPERVISOR_ABSENT_CAPACITY_LIMIT")
+                .expect("an absent variable is optional"),
+            None
+        );
+    }
+
+    #[test]
+    fn admission_defaults_to_the_cluster_and_honours_explicit_limits() {
+        let config = Config::new("neha-workers", "token");
+        assert_eq!(config.max_active_workers(), None);
+        assert_eq!(config.max_queue_size(), None);
+        let admission = config.admission_config();
+        assert_eq!(admission.max_active, None);
+        assert_eq!(admission.max_queue, 0);
+
+        let admission = Config::new("neha-workers", "token")
+            .with_max_active(3)
+            .admission_config();
+        assert_eq!(admission.max_active, Some(3));
+        assert_eq!(admission.max_queue, 16);
+
+        let admission = Config::new("neha-workers", "token")
+            .with_max_active(10)
+            .admission_config();
+        assert_eq!(admission.max_active, Some(10));
+        assert_eq!(admission.max_queue, 20);
+
+        let admission = Config::new("neha-workers", "token")
+            .with_max_active(2)
+            .with_max_queue(1)
+            .admission_config();
+        assert_eq!(admission.max_active, Some(2));
+        assert_eq!(admission.max_queue, 1);
     }
 }

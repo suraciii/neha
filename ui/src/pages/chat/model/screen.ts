@@ -6,12 +6,18 @@ import type { ControlEvent } from "./input";
 export type ScreenState = "starting" | "live" | "failed" | "closed";
 
 // The stage the Space reports while a screen has no picture yet: waking its
-// Computer, starting that Computer's desktop, or pulling the runtime image the
-// desktop first needs. An older Space reports none of these, so a phase is only
-// ever an extra detail about the wait.
-export type ScreenPhase = "waking" | "starting_desktop" | "pulling_image";
+// Computer, waiting for an active Hosted Worker slot, starting that Computer's
+// desktop, or pulling the runtime image the desktop first needs. An older
+// Space reports none of these, so a phase is only ever an extra detail about
+// the wait.
+export type ScreenPhase = "waking" | "queued" | "starting_desktop" | "pulling_image";
 
-const SCREEN_PHASES: readonly ScreenPhase[] = ["waking", "starting_desktop", "pulling_image"];
+const SCREEN_PHASES: readonly ScreenPhase[] = [
+  "waking",
+  "queued",
+  "starting_desktop",
+  "pulling_image",
+];
 
 function screenPhase(value: unknown): ScreenPhase | null {
   return typeof value === "string" && (SCREEN_PHASES as readonly string[]).includes(value)

@@ -7,6 +7,8 @@
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Component, Path, PathBuf};
 
+use neha::cluster::admission::AdmissionConfig;
+
 /// The Docker API version used for per-Computer and shared named-volume modes.
 ///
 /// Named-volume `VolumeOptions.Subpath` mounts require Docker Engine 26.0
@@ -60,6 +62,13 @@ pub fn default_image() -> String {
     format!("ghcr.io/suraciii/neha-worker:{}", env!("CARGO_PKG_VERSION"))
 }
 
+/// The fewest active Workers Standalone mode estimates when memory is tight
+/// or the host memory cannot be read.
+pub const MIN_ESTIMATED_MAX_ACTIVE_WORKERS: usize = 2;
+
+/// The bytes in one `/proc/meminfo` `kB` unit.
+const MEMINFO_UNIT_BYTES: u64 = 1024;
+
 /// Which deployment topology the Docker Supervisor serves.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum RuntimeMode {
@@ -95,6 +104,105 @@ impl RuntimeMode {
             Self::Standalone => "standalone",
         }
     }
+}
+
+/// Where the effective active Worker ceiling came from.
+///
+/// Operators read this at startup beside the resolved limits, so an estimated
+/// Standalone ceiling is never mistaken for a configured one.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MaxActiveSource {
+    /// An Operator set `NEHA_MAX_ACTIVE_WORKERS`.
+    Configured,
+    /// Standalone mode estimated a conservative ceiling from host memory.
+    Estimated,
+    /// Local mode left the ceiling unset, so no hard limit applies.
+    Unlimited,
+}
+
+impl MaxActiveSource {
+    /// The canonical spelling the startup log carries.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Configured => "configured",
+            Self::Estimated => "estimated",
+            Self::Unlimited => "unlimited",
+        }
+    }
+}
+
+/// The Hosted Worker admission limits a configuration resolves to.
+///
+/// Resolution is separate from [`Config`] itself because Standalone mode
+/// estimates an unset active ceiling from the host's memory at startup.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AdmissionSettings {
+    /// The resolved active Worker ceiling, if one applies.
+    pub max_active: Option<usize>,
+    /// The resolved queue size derived from `max_active` unless configured.
+    pub max_queue: usize,
+    /// How `max_active` was chosen.
+    pub max_active_source: MaxActiveSource,
+}
+
+/// Parses an optional positive integer Worker limit.
+///
+/// `NEHA_MAX_ACTIVE_WORKERS` and `NEHA_MAX_QUEUE_SIZE` accept a positive
+/// whole number; `None` keeps the mode's default. Zero, negative, fractional,
+/// empty, and non-numeric values are refused with the setting's name so a
+/// startup refusal names the offending value.
+pub fn parse_worker_limit(value: Option<&str>, name: &str) -> Result<Option<usize>, ConfigError> {
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    raw.trim()
+        .parse::<usize>()
+        .ok()
+        .filter(|limit| *limit > 0)
+        .map(Some)
+        .ok_or_else(|| {
+            ConfigError::Invalid(format!("{name} must be a positive integer, not {raw:?}"))
+        })
+}
+
+/// Estimates a conservative active Worker ceiling from host memory.
+///
+/// Standalone mode leaves headroom for the host's own services and other
+/// containers: `floor(host_memory * 0.75 / worker_memory)`, with a floor of
+/// [`MIN_ESTIMATED_MAX_ACTIVE_WORKERS`] so a small deployment can still serve
+/// two Computers.
+#[must_use]
+pub fn estimate_max_active_workers(host_memory_bytes: u64, worker_memory_bytes: u64) -> usize {
+    if worker_memory_bytes == 0 {
+        return MIN_ESTIMATED_MAX_ACTIVE_WORKERS;
+    }
+    let capacity = (u128::from(host_memory_bytes) * 3 / 4) / u128::from(worker_memory_bytes);
+    usize::try_from(capacity)
+        .unwrap_or(usize::MAX)
+        .max(MIN_ESTIMATED_MAX_ACTIVE_WORKERS)
+}
+
+/// Reads total host memory from `/proc/meminfo` in bytes.
+///
+/// `None` when the file does not exist or has no readable `MemTotal` line;
+/// the caller then falls back to [`MIN_ESTIMATED_MAX_ACTIVE_WORKERS`].
+fn host_memory_bytes() -> Option<u64> {
+    let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
+    parse_mem_total_bytes(&meminfo)
+}
+
+/// Parses `MemTotal` from a `/proc/meminfo` document into bytes.
+fn parse_mem_total_bytes(meminfo: &str) -> Option<u64> {
+    let line = meminfo
+        .lines()
+        .find_map(|line| line.trim_start().strip_prefix("MemTotal:"))?;
+    let mut fields = line.split_whitespace();
+    let kilobytes = fields.next()?.parse::<u64>().ok()?;
+    if fields.next() != Some("kB") {
+        return None;
+    }
+    kilobytes.checked_mul(MEMINFO_UNIT_BYTES)
 }
 
 /// Which Docker network a Standalone Worker joins.
@@ -537,6 +645,16 @@ pub struct Config {
     pub standalone: StandaloneConfig,
     /// The resources every Worker receives.
     pub resources: Resources,
+    /// The optional active Hosted Worker ceiling (`NEHA_MAX_ACTIVE_WORKERS`).
+    ///
+    /// `None` keeps the mode's default: Local mode stays unlimited while
+    /// Standalone mode estimates a ceiling from host memory.
+    pub max_active_workers: Option<usize>,
+    /// The optional queue size (`NEHA_MAX_QUEUE_SIZE`).
+    ///
+    /// `None` derives the queue from the active ceiling with
+    /// [`AdmissionConfig::new`]'s rule.
+    pub max_queue_size: Option<usize>,
     /// The Docker endpoint; `None` probes the daemon's well-known sockets.
     pub docker_host: Option<String>,
 }
@@ -557,6 +675,8 @@ impl Default for Config {
             network: DEFAULT_NETWORK.to_owned(),
             standalone: StandaloneConfig::default(),
             resources: Resources::default(),
+            max_active_workers: None,
+            max_queue_size: None,
             docker_host: None,
         }
     }
@@ -636,7 +756,60 @@ impl Config {
                 "the Worker resource limits must be positive".to_owned(),
             ));
         }
+        if self.max_active_workers == Some(0) {
+            return Err(ConfigError::Invalid(
+                "NEHA_MAX_ACTIVE_WORKERS must be a positive integer".to_owned(),
+            ));
+        }
+        if self.max_queue_size == Some(0) {
+            return Err(ConfigError::Invalid(
+                "NEHA_MAX_QUEUE_SIZE must be a positive integer".to_owned(),
+            ));
+        }
         Ok(self)
+    }
+
+    /// Resolves the Hosted Worker admission limits this configuration gives.
+    ///
+    /// Local mode leaves an unset ceiling unlimited. Standalone mode estimates
+    /// one from the host's memory and the configured Worker memory limit, with
+    /// a floor of two when the host memory cannot be read. An explicit
+    /// `NEHA_MAX_ACTIVE_WORKERS` always wins.
+    #[must_use]
+    pub fn admission_settings(&self) -> AdmissionSettings {
+        self.admission_settings_with_host_memory(host_memory_bytes())
+    }
+
+    /// Resolves admission limits with an explicit host memory reading.
+    fn admission_settings_with_host_memory(
+        &self,
+        host_memory_bytes: Option<u64>,
+    ) -> AdmissionSettings {
+        let (max_active, max_active_source) = match self.max_active_workers {
+            Some(limit) => (Some(limit), MaxActiveSource::Configured),
+            None => match self.mode {
+                RuntimeMode::Local => (None, MaxActiveSource::Unlimited),
+                RuntimeMode::Standalone => {
+                    let estimated =
+                        host_memory_bytes.map_or(MIN_ESTIMATED_MAX_ACTIVE_WORKERS, |host_memory| {
+                            estimate_max_active_workers(
+                                host_memory,
+                                u64::try_from(self.resources.memory_bytes).unwrap_or(0),
+                            )
+                        });
+                    (Some(estimated), MaxActiveSource::Estimated)
+                }
+            },
+        };
+        let mut admission = AdmissionConfig::new(max_active);
+        if let Some(max_queue) = self.max_queue_size {
+            admission.max_queue = max_queue;
+        }
+        AdmissionSettings {
+            max_active,
+            max_queue: admission.max_queue,
+            max_active_source,
+        }
     }
 }
 
@@ -827,5 +1000,137 @@ mod tests {
         for name in ["", "-x", ".x", "a/b", "a b", "é"] {
             assert!(!is_docker_name(name), "{name} is not a Docker name");
         }
+    }
+
+    #[test]
+    fn worker_limits_are_optional_positive_integers() {
+        assert_eq!(
+            parse_worker_limit(None, "NEHA_MAX_ACTIVE_WORKERS").unwrap(),
+            None
+        );
+        assert_eq!(
+            parse_worker_limit(Some(" 4 "), "NEHA_MAX_ACTIVE_WORKERS").unwrap(),
+            Some(4)
+        );
+        for raw in ["", "0", "-1", "1.5", "abc", "18446744073709551616"] {
+            let error = parse_worker_limit(Some(raw), "NEHA_MAX_ACTIVE_WORKERS").unwrap_err();
+            let message = error.to_string();
+            assert!(message.contains("NEHA_MAX_ACTIVE_WORKERS"), "{message}");
+            assert!(message.contains("positive integer"), "{message}");
+        }
+    }
+
+    #[test]
+    fn zero_worker_limits_are_refused_before_startup() {
+        for (max_active_workers, max_queue_size) in
+            [(Some(0), None), (None, Some(0)), (Some(0), Some(0))]
+        {
+            let config = Config {
+                token: "secret".to_owned(),
+                max_active_workers,
+                max_queue_size,
+                ..Config::default()
+            };
+            let message = config.validate().unwrap_err().to_string();
+            let expected = if max_active_workers == Some(0) {
+                "NEHA_MAX_ACTIVE_WORKERS"
+            } else {
+                "NEHA_MAX_QUEUE_SIZE"
+            };
+            assert!(message.contains(expected), "{message}");
+        }
+    }
+
+    #[test]
+    fn standalone_estimates_a_ceiling_from_host_memory() {
+        // 16 GiB host, 2 GiB Worker: floor(16 * 0.75 / 2) = 6.
+        assert_eq!(
+            estimate_max_active_workers(16 * 1024 * 1024 * 1024, 2 * 1024 * 1024 * 1024),
+            6
+        );
+        // 10 GiB host, 3 GiB Worker: floor(7.5 / 3) = 2.
+        assert_eq!(
+            estimate_max_active_workers(10 * 1024 * 1024 * 1024, 3 * 1024 * 1024 * 1024),
+            2
+        );
+        // A tiny host still allows two Workers.
+        assert_eq!(
+            estimate_max_active_workers(1024 * 1024 * 1024, 2 * 1024 * 1024 * 1024),
+            2
+        );
+        assert_eq!(estimate_max_active_workers(1024 * 1024 * 1024, 0), 2);
+        assert_eq!(
+            parse_mem_total_bytes("MemTotal:       16384000 kB\nMemFree: 1 kB\n"),
+            Some(16_777_216_000)
+        );
+        assert_eq!(parse_mem_total_bytes("MemFree: 1 kB\n"), None);
+        assert_eq!(parse_mem_total_bytes("MemTotal: 100 MB\n"), None);
+        assert_eq!(parse_mem_total_bytes("MemTotal: not-a-number kB\n"), None);
+    }
+
+    #[test]
+    fn admission_defaults_follow_the_mode_and_operator_overrides() {
+        let local = Config {
+            mode: RuntimeMode::Local,
+            token: "secret".to_owned(),
+            ..Config::default()
+        };
+        assert_eq!(
+            local.admission_settings_with_host_memory(Some(16 * 1024 * 1024 * 1024)),
+            AdmissionSettings {
+                max_active: None,
+                max_queue: 0,
+                max_active_source: MaxActiveSource::Unlimited,
+            }
+        );
+
+        let standalone = Config {
+            mode: RuntimeMode::Standalone,
+            token: "secret".to_owned(),
+            ..Config::default()
+        };
+        // 16 GiB host and the default 2 GiB Worker allow 6 active Workers.
+        let estimated =
+            standalone.admission_settings_with_host_memory(Some(16 * 1024 * 1024 * 1024));
+        assert_eq!(
+            estimated,
+            AdmissionSettings {
+                max_active: Some(6),
+                max_queue: 16,
+                max_active_source: MaxActiveSource::Estimated,
+            }
+        );
+        // Without a readable /proc/meminfo the conservative floor is two.
+        let fallback = standalone.admission_settings_with_host_memory(None);
+        assert_eq!(fallback.max_active, Some(2));
+        assert_eq!(fallback.max_queue, 16);
+        assert_eq!(fallback.max_active_source, MaxActiveSource::Estimated);
+
+        // An explicit Operator limit overrides the estimation and queue default.
+        let configured = Config {
+            max_active_workers: Some(3),
+            max_queue_size: Some(5),
+            ..standalone.clone()
+        };
+        assert_eq!(
+            configured.admission_settings_with_host_memory(Some(16 * 1024 * 1024 * 1024)),
+            AdmissionSettings {
+                max_active: Some(3),
+                max_queue: 5,
+                max_active_source: MaxActiveSource::Configured,
+            }
+        );
+        let local_configured = Config {
+            max_active_workers: Some(2),
+            ..local
+        };
+        assert_eq!(
+            local_configured.admission_settings_with_host_memory(None),
+            AdmissionSettings {
+                max_active: Some(2),
+                max_queue: 16,
+                max_active_source: MaxActiveSource::Configured,
+            }
+        );
     }
 }

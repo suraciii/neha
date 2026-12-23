@@ -156,6 +156,7 @@ export default function ChatPage(props: ChatPageProps) {
     onOpenChannels,
     onAutomations,
     onOpenComputers,
+    onOpenComputerSettings,
     peopleEvents,
     onOpenAction,
     onGroupSettings,
@@ -787,6 +788,8 @@ export default function ChatPage(props: ChatPageProps) {
                 onOpenPlan={!retiring() && currentPlan() ? openPlanPeek : undefined}
                 onOpenPlugins={onOpenPlugins}
                 onOpenModelsSettings={onOpenModelsSettings}
+                onOpenComputerSettings={onOpenComputerSettings}
+                onOpenComputers={onOpenComputers}
                 onOpenPersonalModelsSettings={onOpenPersonalModelsSettings}
                 onOpenApprovalsSettings={onOpenApprovalsSettings}
                 onOpenChannels={onOpenChannels}

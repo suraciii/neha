@@ -25,7 +25,9 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router, extract::Path};
 use futures_util::FutureExt as _;
 use neha::cluster::{
-    CreateWorkerRequest, PublicHostError, ResetAcceptedResponse, SpaceWorkersQuery, WorkerQuery,
+    CAPACITY_PRESSURE_HEADER, CapacityPressure, CreateWorkerRequest, PublicHostError,
+    ResetAcceptedResponse, SpaceWorkersQuery, StartWorkerRequest, StartWorkerResponse,
+    StartWorkerStatus, WorkerQuery,
 };
 use serde::de::DeserializeOwned;
 use serde_json::json;
@@ -36,7 +38,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::Error;
 use crate::leader::{FORWARDED_HEADER, FORWARDED_VALUE, LeaderTarget, LeaderTasks};
-use crate::supervisor::{REQUEST_BUDGET, Supervisor};
+use crate::supervisor::{REQUEST_BUDGET, StartWorkerOutcome, Supervisor};
 use crate::transfer::{
     ArchiveRequest, ArchiveStatusResponse, RestoreRequest, RestoreStatusResponse,
     TransferAcceptedResponse,
@@ -373,6 +375,7 @@ pub async fn serve_with_shutdown(
 /// Builds the Supervisor HTTP router.
 pub fn router(state: Arc<AppState>) -> Router {
     let protected = Router::new()
+        .route("/v1/capacity", get(capacity))
         .route("/v1/workers", post(create_worker))
         .route("/v1/workers/{computer}/start", post(start_worker))
         .route("/v1/workers/{computer}/stop", post(stop_worker))
@@ -395,9 +398,15 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .layer(from_fn_with_state(Arc::clone(&state), route_to_leader))
         .layer(from_fn_with_state(Arc::clone(&state), authorize));
+    // Metrics are local to each replica so an Operator can scrape a Standby
+    // too; they keep the same Bearer protection as the control API.
+    let local = Router::new()
+        .route("/metrics", get(metrics))
+        .layer(from_fn_with_state(Arc::clone(&state), authorize));
     Router::new()
         .route("/healthz", get(health))
         .route("/readyz", get(readiness))
+        .merge(local)
         .merge(protected)
         .with_state(state)
 }
@@ -414,6 +423,38 @@ async fn readiness(State(state): State<Arc<AppState>>) -> Response {
         StatusCode::SERVICE_UNAVAILABLE
     };
     (status, Json(json!({ "ok": ready }))).into_response()
+}
+
+async fn capacity(State(state): State<Arc<AppState>>) -> Response {
+    Json(state.supervisor.capacity_snapshot()).into_response()
+}
+
+async fn metrics() -> Response {
+    match neha_telemetry::metrics::install().render() {
+        Ok(body) => {
+            let mut response = body.into_response();
+            response.headers_mut().insert(
+                axum::http::header::CONTENT_TYPE,
+                axum::http::header::HeaderValue::from_static(
+                    "text/plain; version=0.0.4; charset=utf-8",
+                ),
+            );
+            response
+        }
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the Supervisor metrics could not be rendered",
+        )
+            .into_response(),
+    }
+}
+
+fn with_pressure(mut response: Response, pressure: CapacityPressure) -> Response {
+    response.headers_mut().insert(
+        axum::http::header::HeaderName::from_static(CAPACITY_PRESSURE_HEADER),
+        axum::http::header::HeaderValue::from_static(pressure.as_str()),
+    );
+    response
 }
 
 /// Refuses new work while draining and routes Standby requests to the Leader.
@@ -723,6 +764,7 @@ async fn start_worker(
     headers: HeaderMap,
     Path(computer): Path<String>,
     query: Result<Query<WorkerQuery>, axum::extract::rejection::QueryRejection>,
+    body: Bytes,
 ) -> Result<Response, Error> {
     let epoch = request_epoch(&headers)?;
     let computer = identifier(&computer, "computer")?;
@@ -732,21 +774,57 @@ async fn start_worker(
         .as_deref()
         .map(|value| identifier(value, "space_id"))
         .transpose()?;
+    let request = if body.is_empty() {
+        None
+    } else {
+        let request: StartWorkerRequest = request_body(&body)?;
+        request.validate().map_err(Error::BadRequest)?;
+        Some(request)
+    };
     let supervisor = Arc::clone(&state.supervisor);
-    spawn_operation(
-        &state,
-        "start",
-        format!(
-            "computer={computer} space={}",
-            space_id.as_deref().unwrap_or("-")
-        ),
-        async move {
-            supervisor
-                .start_worker(&computer, space_id.as_deref(), epoch)
-                .await?;
-            Ok(StatusCode::NO_CONTENT.into_response())
-        },
-    )
+    let location = format!(
+        "computer={computer} space={}",
+        space_id.as_deref().unwrap_or("-")
+    );
+    spawn_operation(&state, "start", location, async move {
+        let outcome = supervisor
+            .start_worker_with(&computer, space_id.as_deref(), epoch, request.as_ref())
+            .await?;
+        match outcome {
+            StartWorkerOutcome::Started => {
+                let pressure = supervisor.capacity_snapshot().pressure;
+                Ok(with_pressure(
+                    StatusCode::NO_CONTENT.into_response(),
+                    pressure,
+                ))
+            }
+            StartWorkerOutcome::Queued {
+                retry_after,
+                reason,
+                pressure,
+            } => {
+                if request.is_some() {
+                    let retry_after_ms = u64::try_from(retry_after.as_millis()).unwrap_or(u64::MAX);
+                    let body = StartWorkerResponse {
+                        status: StartWorkerStatus::Queued,
+                        retry_after_ms,
+                        pressure,
+                        reason: Some(reason),
+                    };
+                    let response = (StatusCode::ACCEPTED, Json(body)).into_response();
+                    Ok(with_pressure(response, pressure))
+                } else {
+                    let response = (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        [(axum::http::header::RETRY_AFTER, "2")],
+                        Json(json!({ "error": "hosted compute is at capacity; retry" })),
+                    )
+                        .into_response();
+                    Ok(with_pressure(response, pressure))
+                }
+            }
+        }
+    })
     .await
 }
 

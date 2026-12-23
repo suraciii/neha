@@ -498,6 +498,20 @@ async fn serve_viewer(
             end_session(&server, &session).await;
             return;
         }
+        LinkWait::QueueExhausted => {
+            // The Hosted Worker queue refused the start or the wait for a
+            // slot ran out: say the Desktop is busy instead of reporting the
+            // Computer as merely offline after the attach limit.
+            log_viewer_refused(bot, computer, is_local, "queue_exhausted", wait_started);
+            let text = serde_json::json!({
+                "error": crate::workers::QUEUE_EXHAUSTED_MESSAGE,
+                "code": "queue_exhausted",
+            })
+            .to_string();
+            let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
+            end_session(&server, &session).await;
+            return;
+        }
         LinkWait::Unavailable => {
             if server.is_closed() && server.pod_draining() {
                 // The Space closed for a drain while this watch still waits for
@@ -1574,8 +1588,9 @@ async fn wait_for_link(
     // an offline viewer would hold the Space through the whole attach limit.
     let mut stopping = server.subscribe_stopping();
     let worker_runtime = server.worker_runtime.clone();
-    // Subscribe to pull transitions before the first state read: a transition
-    // between the read and the wait would otherwise be missed.
+    // Subscribe to pull, drain, and queue-refusal transitions before the first
+    // state read: a transition between the read and the wait would otherwise
+    // be missed.
     let mut pull_changes = worker_runtime
         .as_ref()
         .map(|runtime| runtime.pull_changes());
@@ -1584,6 +1599,12 @@ async fn wait_for_link(
     let mut drain_changes = worker_runtime
         .as_ref()
         .map(|runtime| runtime.drain_changes());
+    let mut queue_rejected_changes = worker_runtime
+        .as_ref()
+        .map(|runtime| runtime.queue_rejected_changes());
+    let queue_rejected_generation = worker_runtime
+        .as_ref()
+        .and_then(|runtime| runtime.queue_rejected_generation(computer));
     let started = tokio::time::Instant::now();
     // A restoring Workspace gets the relaxed five-minute restore budget, an
     // archiving one the archive timeout plus the restore budget; every
@@ -1594,6 +1615,7 @@ async fn wait_for_link(
         .map_or(limit, |budget| budget.max(limit));
     let mut window = WaitWindow::new(started, attach, pull_limit);
     let mut told_pulling = false;
+    let mut told_queued = false;
     loop {
         if let Some(runtime) = &worker_runtime
             && let Some(drain) = runtime.drain(computer)
@@ -1619,8 +1641,17 @@ async fn wait_for_link(
                 );
                 return LinkWait::PullFailed;
             }
+            // A queue refusal recorded after this watch opened ends the wait
+            // at once with the stable busy message instead of waiting out the
+            // attach or queue budget.
+            if let Some((_message, generation)) = runtime.queue_rejected(computer)
+                && Some(generation) != queue_rejected_generation
+            {
+                return LinkWait::QueueExhausted;
+            }
             let pulling = runtime.pulling(computer);
-            window.observe(pulling, tokio::time::Instant::now());
+            let queued = runtime.phase(computer) == crate::workers::WorkerPhase::Queued;
+            window.observe(pulling, queued, tokio::time::Instant::now());
             if pulling && !told_pulling {
                 if write_viewer(sink, Message::Text(screen_phase("pulling_image").into()))
                     .await
@@ -1630,10 +1661,36 @@ async fn wait_for_link(
                 }
                 told_pulling = true;
             }
+            if queued && !told_queued {
+                if write_viewer(sink, Message::Text(screen_phase("queued").into()))
+                    .await
+                    .is_err()
+                {
+                    return LinkWait::Unavailable;
+                }
+                told_queued = true;
+            } else if !queued && told_queued {
+                // The Worker left the queue: the panel goes back to the
+                // ordinary waking state while the attach window runs.
+                if write_viewer(sink, Message::Text(screen_phase("waking").into()))
+                    .await
+                    .is_err()
+                {
+                    return LinkWait::Unavailable;
+                }
+                told_queued = false;
+            }
         }
         let deadline = window.deadline();
-        if server.is_closed() || *cancelled.borrow() || tokio::time::Instant::now() >= deadline {
+        if server.is_closed() || *cancelled.borrow() {
             return LinkWait::Unavailable;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return if window.is_queued() {
+                LinkWait::QueueExhausted
+            } else {
+                LinkWait::Unavailable
+            };
         }
         tokio::select! {
             _ = cancelled.changed() => return LinkWait::Unavailable,
@@ -1655,6 +1712,8 @@ async fn wait_for_link(
             _ = wait_pull_change(&mut pull_changes) => {}
             // A drain change re-reads the reason at the top of the loop.
             _ = wait_drain_change(&mut drain_changes) => {}
+            // A queue refusal ends the wait with the busy message.
+            _ = wait_queue_rejected_change(&mut queue_rejected_changes) => {}
             // The viewer may close the panel while the Computer is offline:
             // read its half of the socket so the watch does not outlive it.
             // Frames it sent first are buffered for the watch loop.
@@ -1675,12 +1734,21 @@ async fn wait_for_link(
             },
             () = tokio::time::sleep_until(deadline) => {
                 // A transition can land together with the deadline; re-read
-                // the pull state before ending a wait it just extended.
+                // the pull and queue state before ending a wait it just
+                // extended. Leaving the queue starts the full attach window.
                 if let Some(runtime) = &worker_runtime {
-                    window.observe(runtime.pulling(computer), tokio::time::Instant::now());
+                    window.observe(
+                        runtime.pulling(computer),
+                        runtime.phase(computer) == crate::workers::WorkerPhase::Queued,
+                        tokio::time::Instant::now(),
+                    );
                 }
                 if tokio::time::Instant::now() >= window.deadline() {
-                    return LinkWait::Unavailable;
+                    return if window.is_queued() {
+                        LinkWait::QueueExhausted
+                    } else {
+                        LinkWait::Unavailable
+                    };
                 }
             }
         }
@@ -1707,6 +1775,16 @@ async fn wait_drain_change(changes: &mut Option<tokio::sync::watch::Receiver<u64
     }
 }
 
+/// Resolves when any queue-refusal transition is recorded.
+async fn wait_queue_rejected_change(changes: &mut Option<tokio::sync::watch::Receiver<u64>>) {
+    match changes {
+        Some(changes) => {
+            let _ = changes.changed().await;
+        }
+        None => std::future::pending::<()>().await,
+    }
+}
+
 /// How one viewer's wait for its Computer's channel ended.
 enum LinkWait {
     /// The channel is there.
@@ -1717,6 +1795,9 @@ enum LinkWait {
     Removed,
     /// The Worker image pull failed before the channel could come.
     PullFailed,
+    /// The Hosted Worker queue refused the start or the wait for a slot ran
+    /// out.
+    QueueExhausted,
     /// The channel did not come: a timeout, a stop, or a cancelled session.
     Unavailable,
 }
@@ -2143,7 +2224,7 @@ mod tests {
         let started = tokio::time::Instant::now();
         let mut window = WaitWindow::new(started, attach, pull_limit);
 
-        window.observe(true, tokio::time::Instant::now());
+        window.observe(true, false, tokio::time::Instant::now());
         tokio::time::advance(attach + std::time::Duration::from_secs(1)).await;
         assert!(
             tokio::time::Instant::now() < window.deadline(),
@@ -2153,7 +2234,7 @@ mod tests {
         // The pull finishes with no link yet: the ordinary attach window
         // starts from that moment, not from the wait's start.
         let finished = tokio::time::Instant::now();
-        window.observe(false, finished);
+        window.observe(false, false, finished);
         assert_eq!(
             window.deadline(),
             finished + attach,
@@ -2169,9 +2250,9 @@ mod tests {
         let pull_limit = std::time::Duration::from_secs(600);
         let started = tokio::time::Instant::now();
         let mut window = WaitWindow::new(started, attach, pull_limit);
-        window.observe(true, started);
+        window.observe(true, false, started);
         tokio::time::advance(pull_limit - std::time::Duration::from_secs(10)).await;
-        window.observe(false, tokio::time::Instant::now());
+        window.observe(false, false, tokio::time::Instant::now());
         assert_eq!(
             window.deadline(),
             started + pull_limit,
@@ -2184,7 +2265,7 @@ mod tests {
         let attach = std::time::Duration::from_secs(30);
         let started = tokio::time::Instant::now();
         let mut window = WaitWindow::new(started, attach, std::time::Duration::from_secs(600));
-        window.observe(false, started);
+        window.observe(false, false, started);
         assert_eq!(window.deadline(), started + attach);
     }
 

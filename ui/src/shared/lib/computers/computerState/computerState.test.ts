@@ -45,4 +45,19 @@ describe("hostedWorkerState", () => {
     // A restore can be reported while the phase flags still read asleep.
     expect(hostedWorkerState({ ...hosted, asleep: true, restoring: true }, true)).toBe("restoring");
   });
+
+  it("names a queued Hosted Worker apart from Setting up and restoring", () => {
+    const queued = { ...hosted, starting: true, queued: true };
+    expect(hostedWorkerState(queued)).toBe("queued");
+    expect(hostedWorkerState(queued, true)).toBe("queued");
+    // The queue flag alone identifies a worker-backed Computer, and it wins
+    // over the `starting` flag an older client reads as Setting up.
+    expect(hostedWorkerState({ ...hosted, queued: true })).toBe("queued");
+    // A Workspace restore still completes before the queue.
+    expect(hostedWorkerState({ ...queued, restoring: true }, true)).toBe("restoring");
+    expect(hostedWorkerStateLabel("queued")).toBe("Queued");
+
+    flush(() => setLocale("zh-CN"));
+    expect(hostedWorkerStateLabel("queued")).toBe("排队中");
+  });
 });

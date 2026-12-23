@@ -2233,6 +2233,25 @@ describe("ComputerPanel Computer targets", () => {
   });
 });
 
+describe("ComputerPanel Hosted queue state", () => {
+  it("names a queued Hosted Computer instead of Setting up or offline", () => {
+    const panel = view({
+      kind: "hosted",
+      space: true,
+      online: false,
+      asleep: false,
+      starting: true,
+      queued: true,
+    });
+    const row = machineRow(panel.container, "p1");
+    expect(row.querySelector(".computer__machine-state")?.textContent).toContain(
+      t("computer.state.queued"),
+    );
+    expect(row.textContent).not.toContain(t("computer.state.starting"));
+    expect(row.textContent).not.toContain(t("chat.offline"));
+  });
+});
+
 describe("ComputerPanel SSH Computers", () => {
   function statusWord(container: HTMLElement): string | undefined {
     return [...container.querySelectorAll(".computer__facts .computer__fact")]

@@ -4,28 +4,36 @@
 //! Each operation runs against one observed Worker and leaves its PVC unless the
 //! caller explicitly deletes it.
 
+use std::collections::BTreeSet;
+use std::time::Duration;
+
 use k8s_openapi::api::batch::v1::Job;
 use k8s_openapi::api::core::v1::{PersistentVolumeClaim, Pod, Secret};
 use kube::api::{ListParams, PostParams};
 use kube::{Resource, ResourceExt};
-use neha::cluster::{CreateWorkerRequest, CreateWorkerResponse, ResetState};
+use neha::cluster::admission::{AdmitDecision, WorkerKey};
+use neha::cluster::{
+    CapacityPressure, CreateWorkerRequest, CreateWorkerResponse, ResetState, StartPriority,
+    StartWorkerRequest,
+};
 
 use crate::error::Error;
 use crate::transfer::{self, TransferState};
 
 use super::api::{backend_error, delete_observed_retry, ensure_same_uid, is_conflict};
+use super::capacity::{InFlightGuard, StartWorkerOutcome, queued_since_instant};
 use super::naming::{
     computer_from_name, computer_selector, config_map_name, pod_name, pvc_name, reset_job_name,
     secret_name, space_selector,
 };
 use super::observed::{
     active_job_conflict, config_map_epoch, ensure_epoch_not_regressed, is_owned_worker_job,
-    job_is_active, job_is_complete, job_is_failed, log_pod_takeover, managed_role,
-    pod_owned_by_any, pod_takeoverable, pod_uses_pvc, pvc_epoch, pvc_has_transfer_label,
-    pvc_reset_generation, pvc_space, terminal_job_uids, validate_managed_job_identity,
-    validate_optional_owner, validate_pod_owner, validate_pvc_owner, validate_secret_owner,
-    validate_secret_role, validate_space_config_map, validate_worker_metadata, worker_computer,
-    worker_space,
+    job_is_active, job_is_complete, job_is_failed, log_pod_takeover, managed_role, pod_is_terminal,
+    pod_is_unschedulable, pod_owned_by_any, pod_takeoverable, pod_uses_pvc, pvc_epoch,
+    pvc_has_transfer_label, pvc_reset_generation, pvc_space, terminal_job_uids,
+    validate_managed_job_identity, validate_optional_owner, validate_pod_owner, validate_pvc_owner,
+    validate_secret_owner, validate_secret_role, validate_space_config_map,
+    validate_worker_metadata, worker_computer, worker_space,
 };
 use super::{
     IMAGE_ANNOTATION, ManagedRole, PUBLIC_HOST_ANNOTATION, PURGED_DATA_KEY,
@@ -85,9 +93,26 @@ impl Supervisor {
         computer: &str,
         space_id: Option<&str>,
         epoch: u64,
-    ) -> Result<(), Error> {
-        self.run_live(Box::pin(self.start_worker_live(computer, space_id, epoch)))
+    ) -> Result<StartWorkerOutcome, Error> {
+        self.start_worker_with(computer, space_id, epoch, None)
             .await
+    }
+
+    /// Starts a Worker with an optional queue-capable client request.
+    ///
+    /// A `request` body lets a full active limit or an unschedulable existing
+    /// Pod answer `Queued` instead of the legacy adopt-only path.
+    pub async fn start_worker_with(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+        epoch: u64,
+        request: Option<&StartWorkerRequest>,
+    ) -> Result<StartWorkerOutcome, Error> {
+        self.run_live(Box::pin(
+            self.start_worker_live(computer, space_id, epoch, request),
+        ))
+        .await
     }
 
     async fn start_worker_live(
@@ -95,7 +120,8 @@ impl Supervisor {
         computer: &str,
         space_id: Option<&str>,
         epoch: u64,
-    ) -> Result<(), Error> {
+        request: Option<&StartWorkerRequest>,
+    ) -> Result<StartWorkerOutcome, Error> {
         let request_started = tokio::time::Instant::now();
         self.assert_live()?;
         self.wait_cache_before_mutation().await?;
@@ -243,6 +269,8 @@ impl Supervisor {
             .cloned()
             .or_else(|| self.config.public_host().map(str::to_owned));
 
+        let key = WorkerKey::new(actual_space.as_deref(), computer);
+        let mut replace_pod = None;
         match self
             .pods
             .get_opt(&pod_name(computer))
@@ -255,22 +283,61 @@ impl Supervisor {
             Some(pod) => {
                 validate_pod_owner(&pod, computer, actual_space.as_deref())?;
                 if pod_takeoverable(&pod, &image) && pod_uses_pvc(&pod, &pvc_name(computer)) {
+                    self.mark_worker_active(actual_space.as_deref(), computer);
+                    if pod_is_unschedulable(&pod) && request.is_some() {
+                        return Ok(StartWorkerOutcome::Queued {
+                            retry_after: Duration::from_secs(3),
+                            reason: "cluster_capacity".to_owned(),
+                            pressure: CapacityPressure::Full,
+                        });
+                    }
                     log_pod_takeover(&pod, computer, &image);
-                    return Ok(());
+                    return Ok(StartWorkerOutcome::Started);
                 }
-                self.delete_pod_and_wait(
-                    computer,
-                    actual_space.as_deref(),
-                    epoch,
-                    &pvc,
-                    &pod,
-                    request_started,
-                )
-                .await?;
+                replace_pod = Some(pod);
             }
             None => {}
         }
 
+        let already_active = replace_pod
+            .as_ref()
+            .is_some_and(|pod| !pod_is_terminal(pod));
+        let priority = request.map_or(StartPriority::Interactive, |request| request.priority);
+        let fair_key = request.and_then(|request| request.fair_key.as_deref());
+        let queued_since =
+            request.and_then(|request| queued_since_instant(request.queued_since_ms));
+        match self.try_start_admission(
+            key.clone(),
+            already_active,
+            priority,
+            fair_key,
+            queued_since,
+        ) {
+            AdmitDecision::Allow => {}
+            AdmitDecision::Queued {
+                retry_after,
+                pressure,
+            } => {
+                return Ok(StartWorkerOutcome::Queued {
+                    retry_after,
+                    reason: "capacity_limit".to_owned(),
+                    pressure,
+                });
+            }
+            AdmitDecision::QueueFull { .. } => return Err(Error::CapacityExhausted),
+        }
+        let _in_flight = InFlightGuard::new(self, key);
+        if let Some(pod) = replace_pod {
+            self.delete_pod_and_wait(
+                computer,
+                actual_space.as_deref(),
+                epoch,
+                &pvc,
+                &pod,
+                request_started,
+            )
+            .await?;
+        }
         self.verify_worker_epoch(computer, actual_space.as_deref(), epoch, &pvc)
             .await?;
         let pod = self.worker_pod(
@@ -287,7 +354,6 @@ impl Supervisor {
             Ok(_) => {
                 self.clear_pvc_intent(computer, &pvc, START_INTENT_ANNOTATION)
                     .await?;
-                Ok(())
             }
             Err(error) if is_conflict(&error) => {
                 let existing = self
@@ -302,18 +368,27 @@ impl Supervisor {
                 if pod_takeoverable(&existing, &image)
                     && pod_uses_pvc(&existing, &pvc_name(computer))
                 {
+                    if pod_is_unschedulable(&existing) && request.is_some() {
+                        self.clear_pvc_intent(computer, &pvc, START_INTENT_ANNOTATION)
+                            .await?;
+                        return Ok(StartWorkerOutcome::Queued {
+                            retry_after: Duration::from_secs(3),
+                            reason: "cluster_capacity".to_owned(),
+                            pressure: CapacityPressure::Full,
+                        });
+                    }
                     log_pod_takeover(&existing, computer, &image);
                     self.clear_pvc_intent(computer, &pvc, START_INTENT_ANNOTATION)
                         .await?;
-                    Ok(())
                 } else {
-                    Err(Error::Conflict(
+                    return Err(Error::Conflict(
                         "the Worker Pod changed during startup".to_owned(),
-                    ))
+                    ));
                 }
             }
-            Err(error) => Err(backend_error(error)),
+            Err(error) => return Err(backend_error(error)),
         }
+        Ok(StartWorkerOutcome::Started)
     }
 
     /// Stops a Worker Pod while preserving its PVC and durable epoch.
@@ -348,11 +423,13 @@ impl Supervisor {
                     // delayed stop, so fencing first would turn a harmless
                     // retry into a conflict.
                     if self.space_is_purged(space_id).await? {
+                        self.release_worker_capacity(Some(space_id), computer);
                         return Ok(());
                     }
                     self.reject_purged_worker(computer, Some(space_id)).await?;
                     self.check_space_epoch_if_present(space_id, epoch).await?;
                 }
+                self.release_worker_capacity(space_id, computer);
                 return Err(Error::NotFound("the Worker does not exist".to_owned()));
             }
             Err(error) => return Err(error),
@@ -396,6 +473,7 @@ impl Supervisor {
             self.clear_pvc_intent(computer, &pvc, START_INTENT_ANNOTATION)
                 .await?;
         }
+        self.release_worker_capacity(actual_space.as_deref(), computer);
         Ok(())
     }
 
@@ -527,8 +605,10 @@ impl Supervisor {
             if let Some(space_id) = space_id
                 && self.space_is_purged(space_id).await?
             {
+                self.release_worker_capacity(Some(space_id), computer);
                 return Ok(());
             }
+            self.release_worker_capacity(space_id, computer);
             return Err(Error::NotFound("the Worker does not exist".to_owned()));
         }
 
@@ -693,6 +773,7 @@ impl Supervisor {
             )
             .await?;
         }
+        self.release_worker_capacity(actual_space.as_deref(), computer);
         Ok(())
     }
 
@@ -812,6 +893,19 @@ impl Supervisor {
             validate_worker_metadata(job.meta(), &computer, Some(space_id))?;
         }
         self.ensure_space_epoch(space_id, epoch).await?;
+        let mut computers = BTreeSet::new();
+        for pvc in &original_pvcs {
+            computers.insert(computer_from_name(pvc.name_any().as_str())?);
+        }
+        for pod in &pods {
+            computers.insert(worker_computer(pod.meta())?);
+        }
+        for secret in &secrets {
+            computers.insert(worker_computer(secret.meta())?);
+        }
+        for job in &jobs {
+            computers.insert(worker_computer(job.meta())?);
+        }
         let mut durable_pvcs = original_pvcs;
         for pvc in &mut durable_pvcs {
             let computer = computer_from_name(pvc.name_any().as_str())?;
@@ -899,6 +993,9 @@ impl Supervisor {
                 )
                 .await?;
             }
+        }
+        for computer in computers {
+            self.release_worker_capacity(Some(space_id), &computer);
         }
         Ok(())
     }

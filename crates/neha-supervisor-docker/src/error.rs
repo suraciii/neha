@@ -40,6 +40,9 @@ pub enum Error {
     /// The Worker image pull failed; the create reports its recorded failure.
     #[error("{0}")]
     ImagePullFailed(String),
+    /// The Hosted Worker queue is full and refused the start.
+    #[error("hosted compute queue is full")]
+    CapacityExhausted,
     /// Docker rejected an operation.
     #[error("{0}")]
     Docker(String),
@@ -60,6 +63,7 @@ impl Error {
             Self::Unregistered => StatusCode::SERVICE_UNAVAILABLE,
             Self::ImagePulling => StatusCode::SERVICE_UNAVAILABLE,
             Self::ImagePullFailed(_) => StatusCode::BAD_GATEWAY,
+            Self::CapacityExhausted => StatusCode::SERVICE_UNAVAILABLE,
             Self::Docker(_) => StatusCode::BAD_GATEWAY,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -101,6 +105,14 @@ impl IntoResponse for Error {
                 axum::Json(json!({
                     "error": error.to_string(),
                     "code": "image_pull_failed",
+                })),
+            )
+                .into_response(),
+            error @ Self::CapacityExhausted => (
+                status,
+                axum::Json(json!({
+                    "error": error.to_string(),
+                    "code": neha::cluster::CAPACITY_EXHAUSTED_CODE,
                 })),
             )
                 .into_response(),
@@ -160,6 +172,10 @@ mod tests {
             StatusCode::BAD_GATEWAY
         );
         assert_eq!(
+            Error::CapacityExhausted.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
             Error::Docker("x".to_owned()).status(),
             StatusCode::BAD_GATEWAY
         );
@@ -213,6 +229,24 @@ mod tests {
             serde_json::json!({
                 "error": "registry unreachable",
                 "code": "image_pull_failed",
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_full_queue_answers_503_with_the_capacity_exhausted_code() {
+        let response = Error::CapacityExhausted.into_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers().get(RETRY_AFTER), None);
+        let bytes = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "error": "hosted compute queue is full",
+                "code": "capacity_exhausted",
             })
         );
     }

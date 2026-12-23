@@ -2,14 +2,14 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use k8s_openapi::api::batch::v1::Job;
-use k8s_openapi::api::core::v1::{EnvVar, ResourceRequirements};
+use k8s_openapi::api::core::v1::{EnvVar, Pod, ResourceRequirements};
 
 use super::SpaceLocks;
 use super::manifests::{
     cleanup_resource_requirements, transfer_resource_requirements, worker_environment,
     worker_no_proxy, worker_resource_requirements,
 };
-use super::observed::observed_restore_state;
+use super::observed::{is_managed_worker_pod, observed_restore_state, pod_is_unschedulable};
 use crate::config::{Config, WORKER_ORPHAN_DISCONNECT_ENV};
 use crate::transfer::TransferState;
 
@@ -327,4 +327,131 @@ fn observed_restore_state_follows_the_restore_decision_table() {
         observed_restore_state(None, None, false, false),
         TransferState::Complete
     );
+}
+
+fn pod_with(
+    status: serde_json::Value,
+    metadata: serde_json::Value,
+    spec: serde_json::Value,
+) -> Pod {
+    serde_json::from_value(serde_json::json!({
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": metadata,
+        "spec": spec,
+        "status": status,
+    }))
+    .expect("a valid Pod")
+}
+
+fn minimal_pod_spec() -> serde_json::Value {
+    serde_json::json!({
+        "containers": [{ "name": "worker", "image": "worker:test" }],
+        "restartPolicy": "Never",
+    })
+}
+
+#[test]
+fn only_a_pending_pod_scheduled_false_unschedulable_is_unschedulable() {
+    let unschedulable = serde_json::json!({
+        "phase": "Pending",
+        "conditions": [
+            { "type": "Initialized", "status": "True" },
+            { "type": "PodScheduled", "status": "False", "reason": "Unschedulable" },
+        ],
+    });
+    assert!(pod_is_unschedulable(&pod_with(
+        unschedulable,
+        serde_json::json!({ "name": "pod-a" }),
+        minimal_pod_spec(),
+    )));
+    for status in [
+        serde_json::json!({ "phase": "Pending" }),
+        serde_json::json!({
+            "phase": "Pending",
+            "conditions": [{ "type": "PodScheduled", "status": "True" }],
+        }),
+        serde_json::json!({
+            "phase": "Pending",
+            "conditions": [{ "type": "PodScheduled", "status": "False", "reason": "SchedulingGated" }],
+        }),
+        serde_json::json!({
+            "phase": "Pending",
+            "conditions": [{ "type": "PodScheduled", "status": "False" }],
+        }),
+        serde_json::json!({
+            "phase": "Running",
+            "conditions": [{ "type": "PodScheduled", "status": "False", "reason": "Unschedulable" }],
+        }),
+        serde_json::json!({
+            "phase": "Pending",
+            "conditions": [{ "type": "PodReady", "status": "False", "reason": "Unschedulable" }],
+        }),
+    ] {
+        assert!(
+            !pod_is_unschedulable(&pod_with(
+                status,
+                serde_json::json!({ "name": "pod-a" }),
+                minimal_pod_spec(),
+            )),
+            "unexpected unschedulable Pod"
+        );
+    }
+}
+
+#[test]
+fn managed_worker_pods_need_the_worker_role_labels_and_canonical_name() {
+    const COMPUTER: &str = "01a22191-0000-7000-8000-000000000000";
+    let worker_labels = serde_json::json!({
+        "neha.worker": "1",
+        "neha.computer": COMPUTER,
+        "neha.space_id": "01a22190-0000-7000-8000-000000000000",
+    });
+    let worker = |name: &str, labels: serde_json::Value, role: Option<&str>| {
+        let mut metadata = serde_json::json!({ "name": name, "labels": labels });
+        if let Some(role) = role {
+            metadata["labels"]["neha.role"] = serde_json::json!(role);
+        }
+        pod_with(
+            serde_json::json!({ "phase": "Running" }),
+            metadata,
+            minimal_pod_spec(),
+        )
+    };
+    let canonical_name = format!("neha-worker-{COMPUTER}");
+    assert!(is_managed_worker_pod(&worker(
+        &canonical_name,
+        worker_labels.clone(),
+        None,
+    )));
+    assert!(is_managed_worker_pod(&worker(
+        &canonical_name,
+        worker_labels.clone(),
+        Some("worker"),
+    )));
+    assert!(!is_managed_worker_pod(&worker(
+        &canonical_name,
+        worker_labels.clone(),
+        Some("transfer"),
+    )));
+    assert!(!is_managed_worker_pod(&worker(
+        &format!("neha-clean-{COMPUTER}-g1-abcde"),
+        worker_labels.clone(),
+        None,
+    )));
+    assert!(!is_managed_worker_pod(&worker(
+        &canonical_name,
+        serde_json::json!({ "neha.computer": COMPUTER }),
+        None,
+    )));
+    assert!(!is_managed_worker_pod(&worker(
+        &format!("neha-worker-{COMPUTER}-x"),
+        worker_labels.clone(),
+        None,
+    )));
+    assert!(!is_managed_worker_pod(&worker(
+        "neha-worker-not-a-uuid",
+        serde_json::json!({ "neha.worker": "1", "neha.computer": "not-a-uuid" }),
+        None,
+    )));
 }

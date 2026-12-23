@@ -8,11 +8,11 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::bridge::{BridgeState, LocalSpace};
-use crate::config::{Config, ConfigError, EgressMode, RuntimeMode};
+use crate::config::{AdmissionSettings, Config, ConfigError, EgressMode, RuntimeMode};
 use crate::docker::{ConnectedDocker, Docker, DockerError, DockerRequest, encode_component};
 use crate::http::{AppState, router as supervisor_router};
 use crate::platform::{self, Platform, gateway_from_network};
-use crate::supervisor::{Settings, Supervisor};
+use crate::supervisor::{ACTIVE_RECONCILE_INTERVAL, Settings, Supervisor};
 
 /// A Supervisor that is listening.
 pub struct Running {
@@ -111,6 +111,16 @@ impl From<DockerError> for StartupError {
 /// degraded mode.
 pub async fn start(config: Config) -> Result<Running, StartupError> {
     let config = config.validate()?;
+    let admission = config.admission_settings();
+    tracing::info!(
+        target: "neha::supervisor",
+        event = "supervisor.admission",
+        mode = config.mode.as_str(),
+        max_active = admission.max_active.unwrap_or(0),
+        max_queue = admission.max_queue,
+        max_active_source = admission.max_active_source.as_str(),
+        "the Hosted Worker admission limits are effective"
+    );
     let home = home_directory();
     let api_version = config.storage.api_version();
     let min_api = config.storage.minimum_api_version();
@@ -135,14 +145,15 @@ pub async fn start(config: Config) -> Result<Running, StartupError> {
     let client = Arc::new(client);
 
     match config.mode {
-        RuntimeMode::Local => start_local(config, client).await,
-        RuntimeMode::Standalone => start_standalone(config, client).await,
+        RuntimeMode::Local => start_local(config, client, admission).await,
+        RuntimeMode::Standalone => start_standalone(config, client, admission).await,
     }
 }
 
 async fn start_local(
     config: Config,
     client: Arc<crate::docker::HttpDocker>,
+    admission: AdmissionSettings,
 ) -> Result<Running, StartupError> {
     let platform = platform::current();
     let (gateway, created_network) = match platform {
@@ -187,12 +198,17 @@ async fn start_local(
         space_url: None,
         public_host: None,
         resources: config.resources,
+        max_active: admission.max_active,
+        max_queue: Some(admission.max_queue),
     };
     let supervisor = Arc::new(Supervisor::new(
         client.clone(),
         settings,
         Arc::clone(&registration),
     ));
+    // The active Worker set starts from what Docker already runs, so a
+    // restarting Supervisor counts pre-existing Workers before serving.
+    supervisor.sync_active_workers().await;
     let bridge = BridgeState::new(registration)
         .map_err(|error| StartupError(format!("the bridge client cannot be built: {error}")))?;
     let bridge = Arc::new(bridge);
@@ -202,7 +218,15 @@ async fn start_local(
     )));
 
     let (shutdown, _) = watch::channel(false);
-    let mut tasks = Vec::with_capacity(2);
+    let mut tasks = Vec::with_capacity(3);
+    let reconcile_supervisor = Arc::clone(&supervisor);
+    let reconcile_shutdown = shutdown.subscribe();
+    let reconcile_task = tokio::spawn(async move {
+        reconcile_supervisor
+            .reconcile_active_workers(reconcile_shutdown, ACTIVE_RECONCILE_INTERVAL)
+            .await;
+    });
+    tasks.push(reconcile_task);
     let supervisor_shutdown = shutdown.subscribe();
     let http_task = tokio::spawn(async move {
         if let Err(error) = axum::serve(supervisor_listener, http)
@@ -260,6 +284,7 @@ async fn start_local(
 async fn start_standalone(
     config: Config,
     client: Arc<crate::docker::HttpDocker>,
+    admission: AdmissionSettings,
 ) -> Result<Running, StartupError> {
     let supervisor_listener = tokio::net::TcpListener::bind(config.bind)
         .await
@@ -290,18 +315,28 @@ async fn start_standalone(
         space_url: Some(config.standalone.space_url),
         public_host: config.standalone.public_host,
         resources: config.resources,
+        max_active: admission.max_active,
+        max_queue: Some(admission.max_queue),
     };
     let supervisor = Arc::new(Supervisor::new(
         client.clone(),
         settings,
         Arc::new(RwLock::new(None)),
     ));
+    supervisor.sync_active_workers().await;
     let http = supervisor_router(Arc::new(AppState::new(
         Arc::clone(&supervisor),
         config.token,
     )));
 
     let (shutdown, _) = watch::channel(false);
+    let reconcile_supervisor = Arc::clone(&supervisor);
+    let reconcile_shutdown = shutdown.subscribe();
+    let reconcile_task = tokio::spawn(async move {
+        reconcile_supervisor
+            .reconcile_active_workers(reconcile_shutdown, ACTIVE_RECONCILE_INTERVAL)
+            .await;
+    });
     let supervisor_shutdown = shutdown.subscribe();
     let http_task = tokio::spawn(async move {
         if let Err(error) = axum::serve(supervisor_listener, http)
@@ -333,7 +368,7 @@ async fn start_standalone(
         supervisor,
         created_network: None,
         shutdown,
-        tasks: vec![http_task],
+        tasks: vec![http_task, reconcile_task],
     })
 }
 
@@ -476,10 +511,112 @@ mod tests {
         server.abort();
 
         let calls = recorded.lock().unwrap();
-        assert_eq!(
-            *calls,
-            vec![("GET".to_owned(), "/version".to_owned())],
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert_eq!(calls[0], ("GET".to_owned(), "/version".to_owned()));
+        assert_eq!(calls[1].0, "GET");
+        assert!(calls[1].1.contains("/containers/json"), "{calls:?}");
+        assert!(
+            calls.iter().all(|(method, path)| {
+                path == "/version" || (method == "GET" && path.contains("/containers/json"))
+            }),
             "Standalone startup/shutdown must not create or delete networks or stop Workers: {calls:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn startup_scans_active_workers_before_serving() {
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let calls = Arc::clone(&recorded);
+        let app = Router::new().fallback(any(move |request: Request| {
+            let calls = Arc::clone(&calls);
+            async move {
+                let path = request.uri().path().to_owned();
+                calls.lock().unwrap().push(path.clone());
+                if path == "/version" {
+                    (
+                        StatusCode::OK,
+                        Json(json!({"ApiVersion": "1.43", "Version": "24.0.9"})),
+                    )
+                } else if path.ends_with("/containers/json") {
+                    (
+                        StatusCode::OK,
+                        Json(json!([
+                            {
+                                "Id": "one",
+                                "State": "running",
+                                "Labels": {
+                                    "neha.worker": "1",
+                                    "neha.computer": "01a22339-d491-72c4-96c4-aa076e308e2e",
+                                },
+                            },
+                            {
+                                "Id": "two",
+                                "State": "created",
+                                "Labels": {
+                                    "neha.worker": "1",
+                                    "neha.computer": "01a22339-d491-72c4-96c4-aa076e308e2d",
+                                },
+                            },
+                            {
+                                "Id": "three",
+                                "State": "exited",
+                                "Labels": {
+                                    "neha.worker": "1",
+                                    "neha.computer": "01a22339-d491-72c4-96c4-aa076e308e2c",
+                                },
+                            },
+                            {
+                                "Id": "local",
+                                "State": "running",
+                                "Labels": {
+                                    "neha.worker": "1",
+                                    "neha.local.supervisor": "1",
+                                    "neha.computer": "01a22339-d491-72c4-96c4-aa076e308e2f",
+                                },
+                            },
+                        ])),
+                    )
+                } else {
+                    (StatusCode::NOT_FOUND, Json(json!({"message": "not found"})))
+                }
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let docker_addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let workspaces = tempfile::TempDir::new().unwrap();
+        let spaces = tempfile::TempDir::new().unwrap();
+        let host_data = tempfile::TempDir::new().unwrap();
+        let config = Config {
+            mode: RuntimeMode::Standalone,
+            token: "secret".to_owned(),
+            bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+            image: DEFAULT_STANDALONE_IMAGE.to_owned(),
+            pull_missing: false,
+            storage: StorageBackend::HostBind {
+                host_data_dir: host_data.path().to_path_buf(),
+                workspaces_dir: workspaces.path().to_path_buf(),
+                spaces_dir: spaces.path().to_path_buf(),
+            },
+            docker_host: Some(format!("http://{docker_addr}")),
+            ..Config::default()
+        };
+
+        let running = start(config).await.unwrap();
+        // Running Workers are active; created and exited Workers and
+        // Local-owned containers are not part of this deployment's active set.
+        assert_eq!(running.supervisor.observed_active(), 1);
+        assert!(running.supervisor.capacity_snapshot().limit.is_some());
+        running.shutdown().await;
+        server.abort();
+        assert!(
+            recorded
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|path| path.ends_with("/containers/json")),
+            "startup lists Docker's containers before serving"
         );
     }
 

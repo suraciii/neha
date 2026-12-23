@@ -213,6 +213,10 @@ they stay deployment configuration and never become Worker input.
 | `NEHA_WORKER_MEMORY_REQUEST` | `512Mi` | Worker memory request |
 | `NEHA_WORKER_MEMORY_LIMIT` | `2Gi` | Worker memory limit |
 | `NEHA_WORKER_EPHEMERAL_STORAGE_LIMIT` | `1Gi` | Worker ephemeral-storage limit |
+| `NEHA_MAX_ACTIVE_WORKERS` | unlimited | Optional cap on concurrently active Worker Pods; a wake over the cap waits in the Supervisor's queue instead of creating another Pod |
+| `NEHA_MAX_QUEUE_SIZE` | twice the active cap, at least 16 | Optional cap on waiting wakes; a wake refused by a full queue reports the Hosted Computer as busy |
+
+With an active cap, a start over the cap answers `202 Accepted` with a retry window and waits in the Supervisor's queue; a full queue answers `503` with `capacity_exhausted`. A Pending Worker Pod that Kubernetes reports `PodScheduled=False, Reason=Unschedulable` counts toward the limit and makes `GET /v1/capacity` report `full`, so Space runtimes first sleep hot-idle Workers (never active work or a watched Screen) before the wake continues. The Supervisor's `GET /metrics` (Bearer token) reports `neha_supervisor_workers_active`, `neha_supervisor_workers_limit`, `neha_supervisor_queue_depth{priority}`, `neha_supervisor_queue_wait_seconds`, and `neha_supervisor_queue_rejections_total`; the Space reports `neha_space_worker_pressure_evictions_total` on its own metrics endpoint.
 
 The Supervisor refuses to start when a value is not a positive Kubernetes
 quantity, when a request exceeds its own limit, or when a value is outside the

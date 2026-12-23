@@ -39,6 +39,8 @@ const ACTION_BUCKETS: &[f64] = &[
 const WAKE_BUCKETS: &[f64] = &[
     0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0,
 ];
+/// The Hosted Worker queue wait histogram's fixed boundaries, in seconds.
+const QUEUE_WAIT_BUCKETS: &[f64] = &[0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0];
 
 static METRICS: OnceLock<Metrics> = OnceLock::new();
 static PROVIDER: OnceLock<SdkMeterProvider> = OnceLock::new();
@@ -301,6 +303,31 @@ pub fn install() -> &'static Metrics {
                 .u64_counter("neha_cluster_lease_fences_total")
                 .with_description("Space leases rejected by database fencing")
                 .build(),
+            supervisor_workers_active: meter
+                .u64_gauge("neha_supervisor_workers_active")
+                .with_description("Active Hosted Workers observed by the Supervisor")
+                .build(),
+            supervisor_workers_limit: meter
+                .u64_gauge("neha_supervisor_workers_limit")
+                .with_description("Configured Hosted Worker active limit; zero means unlimited")
+                .build(),
+            supervisor_queue_depth: meter
+                .u64_gauge("neha_supervisor_queue_depth")
+                .with_description("Hosted Workers waiting for a slot, by priority")
+                .build(),
+            supervisor_queue_wait: meter
+                .f64_histogram("neha_supervisor_queue_wait_seconds")
+                .with_description("Time a queued Hosted Worker waited for a slot")
+                .with_boundaries(QUEUE_WAIT_BUCKETS.to_vec())
+                .build(),
+            supervisor_queue_rejections: meter
+                .u64_counter("neha_supervisor_queue_rejections_total")
+                .with_description("Hosted Worker starts refused by a full queue")
+                .build(),
+            worker_pressure_evictions: meter
+                .u64_counter("neha_space_worker_pressure_evictions_total")
+                .with_description("Hot-idle Hosted Workers stopped under capacity pressure")
+                .build(),
         }
     })
 }
@@ -390,6 +417,18 @@ pub struct Metrics {
     pub cluster_lease_releases: Counter<u64>,
     /// Lease writes rejected by fencing.
     pub cluster_lease_fences: Counter<u64>,
+    /// Active Hosted Workers observed by the Supervisor.
+    pub supervisor_workers_active: Gauge<u64>,
+    /// The configured Hosted Worker active limit; zero means unlimited.
+    pub supervisor_workers_limit: Gauge<u64>,
+    /// Hosted Workers waiting for a slot, by priority.
+    pub supervisor_queue_depth: Gauge<u64>,
+    /// Time a queued Hosted Worker waited for a slot.
+    pub supervisor_queue_wait: Histogram<f64>,
+    /// Hosted Worker starts refused by a full queue.
+    pub supervisor_queue_rejections: Counter<u64>,
+    /// Hot-idle Hosted Workers stopped under capacity pressure.
+    pub worker_pressure_evictions: Counter<u64>,
 }
 
 /// The only statuses the tool-failure counter accepts.
@@ -551,6 +590,42 @@ impl Metrics {
     /// Records verified archive bytes of one completed Workspace archive.
     pub fn workspace_archive_bytes(&self, bytes: u64) {
         self.workspace_archive_bytes.add(bytes, &[]);
+    }
+
+    /// Records the Supervisor's live Hosted Worker capacity.
+    pub fn supervisor_capacity(
+        &self,
+        active: usize,
+        limit: Option<usize>,
+        interactive: usize,
+        unattended: usize,
+    ) {
+        self.supervisor_workers_active.record(active as u64, &[]);
+        self.supervisor_workers_limit
+            .record(limit.unwrap_or(0) as u64, &[]);
+        self.supervisor_queue_depth.record(
+            interactive as u64,
+            &[KeyValue::new("priority", "interactive")],
+        );
+        self.supervisor_queue_depth.record(
+            unattended as u64,
+            &[KeyValue::new("priority", "unattended")],
+        );
+    }
+
+    /// Records one Hosted Worker's wait for a slot.
+    pub fn supervisor_queue_wait(&self, seconds: f64) {
+        self.supervisor_queue_wait.record(seconds, &[]);
+    }
+
+    /// Records one Hosted Worker start refused by a full queue.
+    pub fn supervisor_queue_rejection(&self) {
+        self.supervisor_queue_rejections.add(1, &[]);
+    }
+
+    /// Records one hot-idle Hosted Worker stopped under capacity pressure.
+    pub fn worker_pressure_eviction(&self) {
+        self.worker_pressure_evictions.add(1, &[]);
     }
 
     /// Records one record error.
@@ -745,6 +820,8 @@ fn wake_failure_reason(reason: &str) -> &'static str {
         "pod_draining" => "pod_draining",
         "stopped" => "stopped",
         "no_worker" => "no_worker",
+        "queue_rejected" => "queue_rejected",
+        "queue_timeout" => "queue_timeout",
         _ => "other",
     }
 }
@@ -810,6 +887,27 @@ mod tests {
         );
         assert!(!output.contains("server-chosen-name"));
         assert!(!output.contains("reason="));
+    }
+
+    #[test]
+    fn supervisor_capacity_and_pressure_metrics_render() {
+        let metrics = install();
+        metrics.supervisor_capacity(3, Some(4), 1, 2);
+        metrics.supervisor_queue_wait(12.5);
+        metrics.supervisor_queue_rejection();
+        metrics.worker_pressure_eviction();
+        let output = String::from_utf8(metrics.render().expect("the metrics registry")).unwrap();
+        for expected in [
+            "neha_supervisor_workers_active 3",
+            "neha_supervisor_workers_limit 4",
+            "neha_supervisor_queue_depth{priority=\"interactive\"} 1",
+            "neha_supervisor_queue_depth{priority=\"unattended\"} 2",
+            "neha_supervisor_queue_wait_seconds",
+            "neha_supervisor_queue_rejections_total",
+            "neha_space_worker_pressure_evictions_total",
+        ] {
+            assert!(output.contains(expected), "missing {expected} in {output}");
+        }
     }
 
     #[test]

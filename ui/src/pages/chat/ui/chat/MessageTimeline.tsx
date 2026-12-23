@@ -174,6 +174,8 @@ type MessageTimelineProps = Pick<
   | "onOpenPlan"
   | "onOpenPlugins"
   | "onOpenModelsSettings"
+  | "onOpenComputerSettings"
+  | "onOpenComputers"
   | "onOpenApprovalsSettings"
   | "featureFlags"
   | "onOpenChannels"
@@ -1270,6 +1272,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
           }
         }}
         computers={props.computers}
+        viewerId={props.account.id}
+        botOwner={bot()?.owner}
+        onOpenComputerSettings={props.onOpenComputerSettings}
+        onOpenComputers={props.onOpenComputers}
         homeComputer={homeId()}
         homeComputerView={
           props.group
