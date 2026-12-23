@@ -452,21 +452,35 @@ pub(super) fn rejects_native_fields(
     };
     let lower = body.to_ascii_lowercase();
     let strategy = capability_for(request).strategy;
-    let markers: &[&str] = match strategy {
-        NativeSearchStrategy::TopLevel => &["enable_search"],
-        NativeSearchStrategy::ServerTools => match request
-            .vendor
-            .unwrap_or_default()
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "deepseek" => &["deepseek_web_search", "deepseek_read_url"],
-            "openai" => &["web_search", "max_tool_calls"],
-            "anthropic" => &["web_search_20250305", "web_search", "max_uses"],
-            "zhipuai" | "zai" => &["web_search"],
-            _ => &[],
-        },
-        NativeSearchStrategy::SeparateApi | NativeSearchStrategy::Unsupported => &[],
+    let markers: Vec<String> = match strategy {
+        NativeSearchStrategy::TopLevel => {
+            if native_top_level_enabled(request) {
+                vec!["enable_search".to_owned()]
+            } else {
+                Vec::new()
+            }
+        }
+        NativeSearchStrategy::ServerTools => {
+            // Match only the native tool values this request actually sent
+            // (`deepseek_web_search`, `web_search`, ...), not the generic
+            // `tools` path: a malformed MCP/function tool schema also reports
+            // `tools.0... expected ...` and must not block native search.
+            let mut markers: Vec<String> = native_tools(request)
+                .iter()
+                .flat_map(|tool| {
+                    ["type", "name"]
+                        .into_iter()
+                        .filter_map(|key| tool.get(key).and_then(Value::as_str))
+                })
+                .filter(|value| !matches!(*value, "function" | "custom" | "tool"))
+                .map(str::to_owned)
+                .collect();
+            if native_max_tool_calls(request).is_some() {
+                markers.push("max_tool_calls".to_owned());
+            }
+            markers
+        }
+        NativeSearchStrategy::SeparateApi | NativeSearchStrategy::Unsupported => Vec::new(),
     };
     if !markers.iter().any(|marker| lower.contains(marker)) {
         return false;
@@ -484,6 +498,10 @@ pub(super) fn rejects_native_fields(
             "cannot be used",
             "can't be used",
             "not allowed",
+            "unknown variant",
+            "expected",
+            "invalid_value",
+            "input should be",
         ]
         .iter()
         .any(|phrase| lower.contains(phrase))
@@ -535,6 +553,8 @@ pub enum WebError {
         status: u16,
         /// A short Provider-supplied detail.
         detail: String,
+        /// The Provider's requested delay, clamped to the cool down cap.
+        retry_after: Option<Duration>,
     },
     /// The Provider response did not fit the expected API.
     #[error("the web Provider returned an invalid response")]
@@ -669,15 +689,25 @@ pub(super) async fn successful_json(
 ) -> Result<Value, WebError> {
     let status = response.status();
     if !status.is_success() {
+        let retry_after = if status.as_u16() == 429 || status.is_server_error() {
+            cooldown::retry_after(response.headers())
+        } else {
+            None
+        };
         let bytes = fetch::read_body_limit(response).await?;
         let body = String::from_utf8_lossy(&bytes).into_owned();
-        return Err(http_error(status, &body, api_key));
+        return Err(http_error(status, &body, api_key, retry_after));
     }
     let bytes = fetch::read_body_limit(response).await?;
     serde_json::from_slice(&bytes).map_err(|_| WebError::Protocol)
 }
 
-pub(super) fn http_error(status: reqwest::StatusCode, body: &str, api_key: &str) -> WebError {
+pub(super) fn http_error(
+    status: reqwest::StatusCode,
+    body: &str,
+    api_key: &str,
+    retry_after: Option<Duration>,
+) -> WebError {
     let detail = serde_json::from_str::<Value>(body)
         .ok()
         .map(|value| crate::provider_error(&value, "").trim().to_owned())
@@ -692,6 +722,7 @@ pub(super) fn http_error(status: reqwest::StatusCode, body: &str, api_key: &str)
         } else {
             detail
         }),
+        retry_after,
     }
 }
 

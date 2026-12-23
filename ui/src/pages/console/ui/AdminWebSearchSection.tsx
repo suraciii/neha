@@ -6,13 +6,14 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import type {
   StoredWebSearchConfig,
+  WebSearchMode,
   WebSearchProviderKind,
   WebSearchTestResult,
 } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import {
-  formatMicroUsd,
+  formatUsdRate,
   MICRO_USD_PER_USD,
   microUsdToInput,
   parseUsdInputToMicroUsd,
@@ -37,6 +38,20 @@ const PROVIDER_CHOICES: WebSearchProviderKind[] = [
   "brave",
   "searxng",
 ];
+
+const MODE_CHOICES: WebSearchMode[] = ["auto", "prefer_native", "off"];
+
+const MODE_LABEL: Record<WebSearchMode, MessageKey> = {
+  auto: "console.admin.webSearch.mode.auto",
+  prefer_native: "console.admin.webSearch.mode.preferNative",
+  off: "console.admin.webSearch.mode.off",
+};
+
+const MODE_HINT: Record<WebSearchMode, MessageKey> = {
+  auto: "console.admin.webSearch.mode.auto.hint",
+  prefer_native: "console.admin.webSearch.mode.preferNative.hint",
+  off: "console.admin.webSearch.mode.off.hint",
+};
 
 const PROVIDER_LABEL: Record<WebSearchProviderKind, MessageKey> = {
   auto: "console.admin.webSearch.provider.auto",
@@ -71,6 +86,7 @@ function validateBaseUrl(raw: string): string | null {
 }
 
 export default function AdminWebSearchSection(props: AdminWebSearchSectionProps) {
+  const [mode, setMode] = createSignal<WebSearchMode>("auto");
   const [provider, setProvider] = createSignal<WebSearchProviderKind>("auto");
   const [baseUrl, setBaseUrl] = createSignal("");
   const [priceInput, setPriceInput] = createSignal("");
@@ -101,6 +117,7 @@ export default function AdminWebSearchSection(props: AdminWebSearchSectionProps)
     () => view(),
     (current) => {
       if (current === null) return;
+      setMode(current.mode);
       setProvider(current.provider);
       setBaseUrl(current.base_url ?? "");
       setPriceInput(
@@ -149,25 +166,28 @@ export default function AdminWebSearchSection(props: AdminWebSearchSectionProps)
   const keyHint = () => {
     const current = view();
     if (current === null) return "";
-    if (!keyed()) {
-      return provider() === "auto"
-        ? t("console.admin.webSearch.key.hint.auto")
-        : t("console.admin.webSearch.key.hint.notNeeded");
-    }
     if (current.provider !== provider()) return t("console.admin.webSearch.key.hint.saveFirst");
     if (!current.has_api_key) return t("console.admin.webSearch.key.hint.none");
-    return current.provider === "deepseek"
-      ? t("console.admin.webSearch.key.hint.available")
-      : t("console.admin.webSearch.key.hint.saved");
+    if (!current.has_dedicated_key && current.provider === "deepseek") {
+      return t("console.admin.webSearch.key.hint.reused");
+    }
+    return t("console.admin.webSearch.key.hint.saved");
   };
   const keyStatus = () => {
     const current = view();
     if (current === null || !keyed() || current.provider !== provider()) return null;
     if (!current.has_api_key) return t("console.admin.webSearch.key.status.missing");
-    return current.provider === "deepseek"
-      ? t("console.admin.webSearch.key.status.available")
-      : t("console.admin.webSearch.key.status.saved");
+    if (!current.has_dedicated_key && current.provider === "deepseek") {
+      return t("console.admin.webSearch.key.status.reused");
+    }
+    return t("console.admin.webSearch.key.status.saved");
   };
+
+  function chooseMode(next: WebSearchMode) {
+    if (next === mode()) return;
+    setMode(next);
+    resetTest();
+  }
 
   function chooseProvider(next: WebSearchProviderKind) {
     if (next === provider()) return;
@@ -184,6 +204,19 @@ export default function AdminWebSearchSection(props: AdminWebSearchSectionProps)
     if (current === null || props.busy) return;
     setBaseUrlError(null);
     setPriceError(null);
+    // Off is the only change: keep the saved backend so the Operator can turn
+    // search back on without re-entering the price, Base URL, or key.
+    if (mode() === "off") {
+      await props.billing.updateWebSearch({
+        mode: "off",
+        provider: current.provider,
+        ...(current.base_url === undefined ? {} : { base_url: current.base_url }),
+        ...(current.price_per_1k_micro_usd === undefined
+          ? {}
+          : { price_per_1k_micro_usd: current.price_per_1k_micro_usd }),
+      });
+      return;
+    }
     let baseUrlValue: string | undefined;
     if (provider() === "searxng") {
       const invalid = validateBaseUrl(baseUrl());
@@ -203,7 +236,7 @@ export default function AdminWebSearchSection(props: AdminWebSearchSectionProps)
       price = parsed;
     }
     const config: StoredWebSearchConfig = {
-      mode: current.mode,
+      mode: mode(),
       provider: provider(),
       ...(baseUrlValue === undefined ? {} : { base_url: baseUrlValue }),
       ...(price === undefined ? {} : { price_per_1k_micro_usd: price }),
@@ -232,6 +265,13 @@ export default function AdminWebSearchSection(props: AdminWebSearchSectionProps)
 
   async function runTest() {
     if (testing() || props.busy) return;
+    const saved = view();
+    if (saved !== null && saved.mode === "off") {
+      setTestState("error");
+      setTestResult(null);
+      setTestError(t("console.admin.webSearch.test.off"));
+      return;
+    }
     const generation = ++testGeneration;
     setTesting(true);
     setTestState("idle");
@@ -276,84 +316,103 @@ export default function AdminWebSearchSection(props: AdminWebSearchSectionProps)
       <Show when={view()}>
         {(current) => (
           <>
-            <form class="host__billing-form" onSubmit={(event) => void saveConfig(event)}>
+            <form
+              id="deployment-web-search-form"
+              class="host__billing-form"
+              onSubmit={(event) => void saveConfig(event)}
+            >
               <div class="host__billing-grid">
-                <Field
-                  label={t("console.admin.webSearch.provider")}
-                  hint={t(`console.admin.webSearch.provider.${provider()}.hint`)}
-                >
+                <Field label={t("console.admin.webSearch.mode")} hint={t(MODE_HINT[mode()])}>
                   <Select
-                    name="deployment_web_search_provider"
-                    value={provider()}
+                    name="deployment_web_search_mode"
+                    value={mode()}
                     disabled={props.busy}
-                    onChange={(event) =>
-                      chooseProvider(event.currentTarget.value as WebSearchProviderKind)
-                    }
+                    onChange={(event) => chooseMode(event.currentTarget.value as WebSearchMode)}
                   >
-                    <For each={PROVIDER_CHOICES}>
-                      {(choice) => <option value={choice}>{t(PROVIDER_LABEL[choice])}</option>}
+                    <For each={MODE_CHOICES}>
+                      {(choice) => <option value={choice}>{t(MODE_LABEL[choice])}</option>}
                     </For>
                   </Select>
                 </Field>
-                <Show when={provider() === "searxng"}>
+                <Show when={mode() !== "off"}>
                   <Field
-                    label={t("console.admin.webSearch.baseUrl")}
-                    hint={t("console.admin.webSearch.baseUrl.hint")}
-                    error={baseUrlError() ?? undefined}
+                    label={t("console.admin.webSearch.provider")}
+                    hint={t(`console.admin.webSearch.provider.${provider()}.hint`)}
                   >
-                    <Input
-                      type="url"
-                      name="deployment_web_search_base_url"
-                      placeholder={t("console.admin.webSearch.baseUrl.placeholder")}
-                      value={baseUrl()}
-                      autocomplete="off"
-                      spellcheck={false}
+                    <Select
+                      name="deployment_web_search_provider"
+                      value={provider()}
                       disabled={props.busy}
-                      onInput={(event) => {
-                        setBaseUrl(event.currentTarget.value);
-                        if (baseUrlError() !== null) setBaseUrlError(null);
-                      }}
-                    />
+                      onChange={(event) =>
+                        chooseProvider(event.currentTarget.value as WebSearchProviderKind)
+                      }
+                    >
+                      <For each={PROVIDER_CHOICES}>
+                        {(choice) => <option value={choice}>{t(PROVIDER_LABEL[choice])}</option>}
+                      </For>
+                    </Select>
                   </Field>
-                </Show>
-                <Show when={provider() !== "auto"}>
-                  <Field
-                    label={t("console.admin.webSearch.price")}
-                    hint={t("console.admin.webSearch.price.hint")}
-                    error={priceError() ?? undefined}
-                  >
-                    <Input
-                      class="host__num"
-                      type="text"
-                      name="deployment_web_search_price_usd"
-                      inputmode="decimal"
-                      value={priceInput()}
-                      disabled={props.busy}
-                      onInput={(event) => {
-                        setPriceInput(event.currentTarget.value);
-                        if (priceError() !== null) setPriceError(null);
-                      }}
-                    />
-                  </Field>
+                  <Show when={provider() === "searxng"}>
+                    <Field
+                      label={t("console.admin.webSearch.baseUrl")}
+                      hint={t("console.admin.webSearch.baseUrl.hint")}
+                      error={baseUrlError() ?? undefined}
+                    >
+                      <Input
+                        type="url"
+                        name="deployment_web_search_base_url"
+                        placeholder={t("console.admin.webSearch.baseUrl.placeholder")}
+                        value={baseUrl()}
+                        autocomplete="off"
+                        spellcheck={false}
+                        disabled={props.busy}
+                        onInput={(event) => {
+                          setBaseUrl(event.currentTarget.value);
+                          if (baseUrlError() !== null) setBaseUrlError(null);
+                        }}
+                      />
+                    </Field>
+                  </Show>
+                  <Show when={provider() !== "auto"}>
+                    <Field
+                      label={t("console.admin.webSearch.price")}
+                      hint={t("console.admin.webSearch.price.hint")}
+                      error={priceError() ?? undefined}
+                    >
+                      <Input
+                        class="host__num"
+                        type="text"
+                        name="deployment_web_search_price_usd"
+                        inputmode="decimal"
+                        value={priceInput()}
+                        disabled={props.busy}
+                        onInput={(event) => {
+                          setPriceInput(event.currentTarget.value);
+                          if (priceError() !== null) setPriceError(null);
+                        }}
+                      />
+                    </Field>
+                  </Show>
                 </Show>
               </div>
-              <Show when={draftMatchesSaved() && current().price_per_1k_micro_usd !== undefined}>
+              <Show
+                when={
+                  mode() !== "off" &&
+                  draftMatchesSaved() &&
+                  current().price_per_1k_micro_usd !== undefined
+                }
+              >
                 <p class="host__muted">
                   {current().price_per_1k_micro_usd === 0
                     ? t("console.admin.webSearch.price.free")
                     : t("console.admin.webSearch.price.current", {
-                        price: formatMicroUsd(current().price_per_1k_micro_usd ?? 0),
+                        price: formatUsdRate(current().price_per_1k_micro_usd ?? 0),
                       })}
                 </p>
               </Show>
-              <div class="host__billing-actions">
-                <Button variant="primary" type="submit" disabled={props.busy}>
-                  {t("console.admin.webSearch.save")}
-                </Button>
-              </div>
             </form>
 
-            <Show when={keyed()}>
+            <Show when={mode() !== "off" && keyed()}>
               <form class="host__billing-form" onSubmit={(event) => void saveKey(event)}>
                 <div class="host__billing-grid">
                   <Field label={savedKeyLabel()} hint={keyHint()}>
@@ -382,7 +441,7 @@ export default function AdminWebSearchSection(props: AdminWebSearchSectionProps)
                   >
                     {t("console.admin.webSearch.key.save")}
                   </Button>
-                  <Show when={draftMatchesSaved() && current().has_api_key}>
+                  <Show when={draftMatchesSaved() && current().has_dedicated_key}>
                     <InlineConfirm
                       armed={armedClearKey()}
                       label={t("console.admin.webSearch.key.clear")}
@@ -398,13 +457,19 @@ export default function AdminWebSearchSection(props: AdminWebSearchSectionProps)
                 </div>
               </form>
             </Show>
-            <Show when={!keyed()}>
-              <p class="host__muted">{keyHint()}</p>
-            </Show>
 
-            <div class="host__billing-actions">
+            <div class="host__billing-actions host__web-search-actions">
+              <Button
+                variant="primary"
+                type="submit"
+                form="deployment-web-search-form"
+                disabled={props.busy}
+              >
+                {t("console.admin.webSearch.save")}
+              </Button>
               <Button
                 variant="quiet"
+                type="button"
                 loading={testing()}
                 disabled={props.busy || testing()}
                 onClick={() => void runTest()}

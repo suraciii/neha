@@ -1,4 +1,4 @@
-//! DeepSeek's model-independent Search and Fetch API.
+//! DeepSeek's model-independent Search API.
 
 use neha::model::WebActivityRecord;
 use serde_json::{Value, json};
@@ -12,28 +12,13 @@ use crate::ModelClient;
 pub enum DeepSeekTool {
     /// Find web pages for a query.
     Search,
-    /// Read one web page as Markdown.
-    Fetch,
-}
-
-/// A page returned by DeepSeek's Fetch API.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DeepSeekFetch {
-    /// The page title, when the Provider supplied one.
-    pub title: String,
-    /// The page Markdown.
-    pub content: String,
-    /// The activity to persist for taint and source display.
-    pub activity: WebActivityRecord,
-    /// Successful billable API requests (`0` when no content was returned).
-    pub billable_requests: u64,
 }
 
 /// Builds a Tools API URL without duplicating a configured `/v1` suffix.
 ///
 /// The API is HTTPS-only and refuses embedded credentials. Both
 /// `https://api.deepseek.com` and `https://api.deepseek.com/v1` produce
-/// `https://api.deepseek.com/v1/tools/{search,fetch}`.
+/// `https://api.deepseek.com/v1/tools/search`.
 pub fn deepseek_tools_url(base_url: &str, tool: DeepSeekTool) -> Result<String, WebError> {
     let parsed = validate_https_base(base_url)?;
     let base = base_url
@@ -57,7 +42,6 @@ impl DeepSeekTool {
     fn as_str(self) -> &'static str {
         match self {
             Self::Search => "search",
-            Self::Fetch => "fetch",
         }
     }
 }
@@ -130,53 +114,6 @@ fn search_result_item(value: &Value) -> Option<WebSearchResultItem> {
             .and_then(Value::as_str)
             .filter(|summary| !summary.is_empty())
             .map(|summary| summary.chars().take(4_000).collect()),
-    })
-}
-
-/// Reads one page through DeepSeek's independent Fetch API.
-pub async fn fetch(
-    client: &ModelClient,
-    base_url: &str,
-    api_key: &str,
-    url: &str,
-) -> Result<DeepSeekFetch, WebError> {
-    super::fetch::validate_fetch_url(url, false)?;
-    let endpoint = deepseek_tools_url(base_url, DeepSeekTool::Fetch)?;
-    ensure_api_host_allowed(client, &endpoint).await?;
-    let response = client
-        .post_web_api(&endpoint)?
-        .bearer_auth(api_key)
-        .json(&json!({"url": url}))
-        .send()
-        .await
-        .map_err(transport_error)?;
-    let value = successful_json(response, api_key).await?;
-    let title = value
-        .get("title")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let content = value
-        .get("content")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    if content.trim().is_empty() {
-        return Err(WebError::Empty);
-    }
-    let activity = WebActivityRecord::fetch(
-        url,
-        vec![neha::model::WebSource::new(
-            if title.is_empty() { url } else { &title },
-            url,
-            None,
-        )],
-    );
-    Ok(DeepSeekFetch {
-        title,
-        content,
-        activity,
-        billable_requests: 1,
     })
 }
 

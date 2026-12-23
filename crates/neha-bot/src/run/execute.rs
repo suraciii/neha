@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 use crate::error::BotError;
 use crate::ports::{
     BotBlobPort, BotComputerPort, BotHost, BotLinksPort, BotModelPort, PrivateModelCall,
+    RunWebSearchRefresh,
 };
 use crate::runtime::SharedRuntime;
 use neha::diagnostics::scrub_error;
@@ -1813,6 +1814,12 @@ pub async fn execute_run<R: RunActionRuntime>(
         tainted: taint.tainted,
         external_taint: taint.external,
         instruction: InstructionState::default(),
+        web_search: Some(RunWebSearchRefresh {
+            provider: pending.provider.clone(),
+            model: pending.model.clone(),
+            chat: pending.chat.id(),
+            acting: pending.acting,
+        }),
     };
     // The Space's web routing decided which built-in web tools this Run may
     // call; only those stay in the Run's tool table. The catalog behind the

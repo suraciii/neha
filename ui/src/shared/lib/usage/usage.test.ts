@@ -12,9 +12,11 @@ import {
   formatModelRate,
   formatRunCost,
   formatSignedMicroUsd,
+  formatUsdRate,
   hasUsage,
   modelProviderId,
   modelSourceLabels,
+  pricingIsFree,
   usageEntityNames,
   usageFrom,
 } from "./usage";
@@ -63,6 +65,20 @@ describe("formatHourlyRate", () => {
   it("does not round a chargeable rate down to free", () => {
     expect(formatHourlyRate(1, "en-US")).toBe("<$0.0001/hr");
     expect(formatHourlyRate(0, "en-US")).toBe("$0.00/hr");
+  });
+});
+
+describe("formatUsdRate", () => {
+  it("keeps configured per-unit rates in USD in both languages", () => {
+    expect(formatUsdRate(500_000)).toBe("$0.50");
+    expect(formatUsdRate(1_500_000)).toBe("$1.50");
+    expect(formatUsdRate(5_000)).toBe("$0.005");
+    expect(formatUsdRate(100)).toBe("$0.0001");
+    expect(formatUsdRate(1)).toBe("<$0.0001");
+    expect(formatUsdRate(0)).toBe("$0.00");
+    flush(() => setLocale("zh-CN"));
+    expect(formatUsdRate(500_000)).toBe("$0.50");
+    expect(formatUsdRate(0)).toBe("$0.00");
   });
 });
 
@@ -220,6 +236,17 @@ describe("configured rates", () => {
       "$3.00 / $15.00 · $15.00/1M chars",
     );
     expect(formatModelRate({ input: 0, output: 0, tts_per_million_chars: 0 })).toBe("$0");
+  });
+
+  it("counts a web search rate as priced and names its unit", () => {
+    const search = { input: 0, output: 0, web_search_per_1k: 750_000 };
+    expect(pricingIsFree(search)).toBe(false);
+    expect(formatModelRate(search)).toBe("$0.75/1k searches");
+    expect(
+      formatModelRate({ input: 3_000_000, output: 15_000_000, web_search_per_1k: 10_000_000 }),
+    ).toBe("$3.00 / $15.00 · $10.00/1k searches");
+    expect(pricingIsFree({ input: 0, output: 0, web_search_per_1k: 0 })).toBe(true);
+    expect(formatModelRate({ input: 0, output: 0, web_search_per_1k: 0 })).toBe("$0");
   });
 });
 

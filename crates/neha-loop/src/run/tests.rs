@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 use super::{
     Authorization, BudgetExceeded, Compaction, CompactionMode, Dispatched, FailureSignature,
     LoopError, QuestionAnswer, RecordedCall, Recorder, Resume, RunOutcome, RunRequest, Runtime,
-    Steer, VaultAnswer, Waiting, WaitingApproval, WaitingCredential, Yield, call_id,
-    context_threshold, failure_target, retain_tokens, run,
+    Steer, VaultAnswer, Waiting, WaitingApproval, WaitingCredential, WebSearchStepPlan, Yield,
+    call_id, context_threshold, failure_target, retain_tokens, run,
 };
 use crate::model::{
     Continuation, Message, Model, ModelFailure, ModelReply, ModelRequest, NativeWebSearchSpec,
@@ -734,6 +734,11 @@ struct TestRecorder {
     stops: VecDeque<bool>,
     /// The answers `draining` returns, in order; `false` once it runs out.
     drains: VecDeque<bool>,
+    /// The web tool plans the loop asks for, in step order; `None` once it
+    /// runs out.
+    web_search_plans: VecDeque<Option<WebSearchStepPlan>>,
+    /// How many times the loop asked for a web tool plan.
+    web_search_plan_calls: usize,
     /// Whether the Run budget is already exhausted.
     over_budget: bool,
     /// The Action limit the fake recorder enforces after each dispatch.
@@ -821,6 +826,11 @@ impl Recorder for TestRecorder {
 
     async fn one_shot_note(&mut self) -> Result<Option<String>, LoopError> {
         Ok(self.one_shot_notes.pop_front().flatten())
+    }
+
+    async fn web_search_plan(&mut self) -> Result<Option<WebSearchStepPlan>, LoopError> {
+        self.web_search_plan_calls += 1;
+        Ok(self.web_search_plans.pop_front().flatten())
     }
 
     async fn step(
@@ -6076,5 +6086,156 @@ async fn a_resumed_step_counts_only_the_calls_it_serves() {
     assert_eq!(
         usage.web_search_requests, 1,
         "the replayed search's usage is not counted twice"
+    );
+}
+
+fn web_plan(
+    native_web_search: Option<NativeWebSearchSpec>,
+    offer_web_search: bool,
+    offer_web_fetch: bool,
+) -> WebSearchStepPlan {
+    WebSearchStepPlan {
+        native_web_search,
+        offer_web_search,
+        offer_web_fetch,
+    }
+}
+
+fn tool_names(tools: &[ToolSpec]) -> Vec<String> {
+    tools.iter().map(|tool| tool.name.clone()).collect()
+}
+
+#[tokio::test]
+async fn a_step_web_search_plan_swaps_only_the_web_tools_between_requests() {
+    let native = NativeWebSearchSpec {
+        enable_search: true,
+        enable_fetch: true,
+        max_uses: 6,
+    };
+    let model = FakeModel::with(vec![
+        call_reply("shell", json!({"command": "true"})),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        web_search_plans: VecDeque::from([
+            Some(web_plan(None, true, true)),
+            Some(web_plan(Some(native), false, true)),
+        ]),
+        ..TestRecorder::default()
+    };
+    let initial: Vec<ToolSpec> = tools::specs()
+        .into_iter()
+        .filter(|spec| spec.name == tools::SHELL || spec.name == tools::READ_FILE)
+        .collect();
+    let request = RunRequest::new("system", Vec::new(), 100)
+        .with_tools(initial)
+        .with_native_web_search(None);
+
+    let outcome = run(&runtime, &model, &mut recorder, request).await.unwrap();
+
+    assert!(matches!(
+        outcome,
+        RunOutcome::Reply {
+            succeeded: true,
+            ..
+        }
+    ));
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].native_web_search, None);
+    assert_eq!(
+        tool_names(&requests[0].tools),
+        ["shell", "read_file", "web_search", "web_fetch"],
+        "the first step's plan adds the built-in web tools"
+    );
+    assert_eq!(requests[1].native_web_search, Some(native));
+    assert_eq!(
+        tool_names(&requests[1].tools),
+        ["shell", "read_file", "web_fetch"],
+        "the second step's plan removes web_search and keeps the rest in order"
+    );
+    assert_eq!(
+        recorder.web_search_plan_calls, 2,
+        "every Model step asks for its web plan"
+    );
+}
+
+#[tokio::test]
+async fn an_unchanged_step_web_search_plan_keeps_the_tool_order() {
+    let model = FakeModel::with(vec![
+        call_reply("shell", json!({"command": "true"})),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        web_search_plans: VecDeque::from([
+            Some(web_plan(None, true, true)),
+            Some(web_plan(None, true, true)),
+        ]),
+        ..TestRecorder::default()
+    };
+    let mut initial = tools::specs();
+    initial.push(ToolSpec {
+        name: "marker".to_owned(),
+        description: "A tool a later load appended after the web tools.".to_owned(),
+        parameters: json!({"type": "object"}),
+    });
+    let expected: Vec<String> = initial.iter().map(|tool| tool.name.clone()).collect();
+    let request = RunRequest::new("system", Vec::new(), 100).with_tools(initial);
+
+    let outcome = run(&runtime, &model, &mut recorder, request).await.unwrap();
+
+    assert!(matches!(
+        outcome,
+        RunOutcome::Reply {
+            succeeded: true,
+            ..
+        }
+    ));
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(tool_names(&requests[0].tools), expected);
+    assert_eq!(
+        tool_names(&requests[1].tools),
+        expected,
+        "an unchanged plan touches no tool and keeps the cached prefix order"
+    );
+}
+
+#[tokio::test]
+async fn a_resumed_step_uses_the_refreshed_web_tools() {
+    let approved_action = Id::new();
+    let calls = vec![recorded("call-1", "web_search", json!({"query": "news"}))];
+    let model = FakeModel::with(vec![reply("done")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        web_search_plans: VecDeque::from([Some(web_plan(None, true, true))]),
+        ..TestRecorder::default()
+    };
+    let initial: Vec<ToolSpec> = tools::specs()
+        .into_iter()
+        .filter(|spec| spec.name != tools::WEB_SEARCH && spec.name != tools::WEB_FETCH)
+        .collect();
+    let request = RunRequest::new("system", Vec::new(), 100)
+        .with_tools(initial)
+        .with_resume(resume(calls, 0, approved_action));
+
+    let (text, _usage, succeeded) =
+        reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert_eq!(
+        runtime.served.lock().unwrap().len(),
+        1,
+        "the resumed step's recorded web_search is offered by the refreshed plan"
+    );
+    assert!(matches!(
+        runtime.served.lock().unwrap().first(),
+        Some(SpaceCall::WebSearch { query }) if query == "news"
+    ));
+    assert_eq!(
+        recorder.web_search_plan_calls, 2,
+        "the resumed step refreshes its tools too, before the next request"
     );
 }

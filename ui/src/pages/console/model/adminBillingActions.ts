@@ -320,7 +320,9 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     let added = false;
     await deps.withBusy(async () => {
       await call<AdminProviderCreatedResponse>("POST", "/api/host/admin/providers", input);
-      await loadAdminModels();
+      // The Web search view reflects whether a DeepSeek Provider is available
+      // for Automatic reuse, so it must refresh with the Provider list.
+      await Promise.all([loadAdminModels(), loadAdminWebSearch()]);
       deps.setNotice(t("console.admin.models.providerConnect"));
       added = true;
     });
@@ -352,7 +354,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     await deps.withBusy(async () => {
       await call("DELETE", `/api/host/admin/providers/${encodeURIComponent(provider.id)}`);
       setArmedRemoveProvider(null);
-      await loadAdminModels();
+      await Promise.all([loadAdminModels(), loadAdminWebSearch()]);
       deps.setNotice(provider.name);
     });
   }
