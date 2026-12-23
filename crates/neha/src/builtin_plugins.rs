@@ -367,8 +367,8 @@ static PACKAGES: LazyLock<[BuiltinPackage; 12]> = LazyLock::new(|| {
         ),
         package(
             "office",
-            "1.0.1",
-            "Use whenever a task needs a Word, PowerPoint, Excel, or PDF file created, read, edited, converted, or validated, then deliver the finished file in chat.",
+            "1.1.0",
+            "Create, read, edit, convert, or validate Word (.docx/.doc), PowerPoint (.pptx/.ppt), Excel (.xlsx/.xls), and PDF files.",
             "productivity",
             &[
                 "office",

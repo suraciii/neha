@@ -1,25 +1,26 @@
-# PowerPoint decks
+# PowerPoint decks (`.pptx`)
 
-Use `python-pptx` for new decks and for in-place edits of an existing `.pptx`. Build 16:9 and size text for the worst-case renderer, because PowerPoint and LibreOffice wrap Chinese lines a little differently.
+Use `python-pptx` for `.pptx` creation and in-place edits. `python-pptx` cannot measure rendered text height, and PowerPoint vs LibreOffice wrap CJK lines slightly differently, so size conservatively.
 
 ## 16:9 layout and overflow limits
 
-- Set the slide size explicitly; the default template is 4:3: `prs.slide_width = Inches(13.333)` and `prs.slide_height = Inches(7.5)`.
-- Keep a safe margin of 0.6 in left/right and 0.5 in top/bottom; never let a text box touch the slide edge.
-- Use one idea per slide. Typical limits: 4–6 bullets, each at most 24–30 Chinese characters or about 50–60 English characters; a title at most 18–24 Chinese characters or 35–40 English characters.
-- Font sizes: cover title 36–44 pt, content title 28–32 pt, body 18–20 pt, footnotes 12–14 pt; keep content at 14 pt or larger. Turn on wrapping with `text_frame.word_wrap = True` and leave 20–25% of vertical room, because PowerPoint's shrink-on-overflow is not reproduced reliably by LibreOffice.
-- Leave 25–30% of each slide empty. Place an image on one side and keep the accompanying text box within about 45% of the slide width, never behind the image.
-- Keep tables to 4–5 columns and 6–8 rows, with 12–14 pt text and a shaded header row.
-- Estimate fit before saving: a CJK line holds about `box_width_in * 72 / font_pt` characters (Latin about twice that), each line takes `font_pt * 1.25 / 72` inches, and the total must fit inside the box height.
+- Set widescreen 16:9 explicitly (the default template is 4:3): `prs.slide_width = Inches(13.333)` and `prs.slide_height = Inches(7.5)`.
+- Keep safe margins: `0.6 in` left/right, `0.5 in` top/bottom; never let a text box touch the slide edge.
+- One idea per slide, leaving 25–30% whitespace:
+  - Titles: cover 36–44 pt, content 28–32 pt, <= 18–24 Chinese chars (~35–40 English chars).
+  - Body: 18–20 pt (never below 14 pt for main text), 4–6 bullets, <= 24–30 Chinese chars (~50–60 English chars) per bullet.
+  - Footnotes: 12–14 pt. Tables: <= 4–5 columns, <= 6–8 rows, 12–14 pt text with shaded header row.
+  - Side-by-side image + text: keep the text box within ~45% of slide width and never behind the image.
+- Enable `text_frame.word_wrap = True` and leave 20–25% vertical headroom (LibreOffice does not reliably reproduce PowerPoint's shrink-on-overflow).
+- Pre-check fit before saving: a CJK line holds ~`box_width_in * 72 / font_pt` characters (Latin ~2x), each line needs ~`font_pt * 1.25 / 72` inches, and total lines must fit inside the box height.
 
-## Chinese fonts
+## Chinese fonts (`a:ea`)
 
-Pick a font the target platform carries: `Microsoft YaHei` on Windows, `PingFang SC` (fallback `Hiragino Sans GB`) on macOS, and `Noto Sans CJK SC` or `WenQuanYi Zen Hei` on Linux and Hosted Workers. Use one CJK family and one Latin family across the deck.
-
-`run.font.name` sets only the Latin typeface, so set the East Asian slot on the run as well:
+Pick one CJK family per target platform (`Microsoft YaHei` on Windows, `PingFang SC` on macOS, `WenQuanYi Zen Hei` or `Noto Sans CJK SC` on Linux/Workers). `run.font.name` sets only `a:latin`; insert `a:ea` right after `a:latin` to keep DrawingML element order valid:
 
 ```python
 from pptx.oxml.ns import qn
+from pptx.util import Pt
 
 def set_font(run, name, size_pt):
     run.font.name = name
@@ -28,14 +29,18 @@ def set_font(run, name, size_pt):
     ea = rpr.find(qn("a:ea"))
     if ea is None:
         ea = rpr.makeelement(qn("a:ea"), {})
-        rpr.append(ea)
+        latin = rpr.find(qn("a:latin"))
+        if latin is not None:
+            latin.addnext(ea)
+        else:
+            rpr.append(ea)
     ea.set("typeface", name)
 ```
 
-Call it for titles, body runs, table cells, and chart labels. Avoid fonts that exist on only one OS; when the deck will open elsewhere, choose the family by platform and keep the conservative sizes above.
+Call `set_font` on titles, body runs, table cells, and chart labels.
 
-## Build, edit, and validate
+## Edit and validate
 
-- Read the source once, extract its structure, then generate the whole deck in one script instead of building slide by slide across turns.
-- Reopen with `Presentation(path)` and assert: slide count, a non-empty title on every slide, no `[placeholder]` or `Lorem ipsum`, text frames whose estimated height fits, and the intended font names.
-- Edit an existing deck with `Presentation(path)`, find the shape by its text, and update the paragraph in place. Keep the slide masters, layouts, images, and speaker notes; change extra runs instead of recreating the whole shape.
+- Edit an existing `.pptx` with `Presentation(path)` and save to a new path unless asked to replace the original (convert legacy `.ppt` via `soffice` first). Locate shapes by text and update existing runs in place to keep masters, layouts, images, and speaker notes intact.
+- Reopen with `Presentation(saved)` and assert slide count, non-empty title per slide, estimated text-frame fit, intended font names, and zero placeholders (`[TITLE]`, `Lorem ipsum`, empty slides).
+- When `soffice`, `pdftoppm`, and a vision-capable Model are all available, render 1–2 dense slides once using the isolated-profile command in `SKILL.md` to catch clipping or overlap.

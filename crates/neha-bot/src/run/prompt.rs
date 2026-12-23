@@ -1088,21 +1088,21 @@ fn local_computer_prompt(
     if let Some(python) = links.and_then(|links| links.local_office_python(home)) {
         text.push_str(&format!(
             " Managed office Python (docx, pptx, openpyxl, pypdf, reportlab, PIL, matplotlib) \
-             is ready at `{}`; `NEHA_OFFICE_PYTHON` points to it, and `uv` is on PATH.",
+             is ready at `{}`; `NEHA_OFFICE_PYTHON` names that interpreter (PowerShell: `& $env:NEHA_OFFICE_PYTHON`), \
+             and `uv` is on PATH.",
             prompt_line(&python)
         ));
     }
     Some(text)
 }
 
-/// The concise guide to the fixed toolchain a Worker-shaped Hosted Computer
-/// image provides.
+/// The one-sentence guide to the fixed toolchain a Worker-shaped Hosted
+/// Computer image provides.
 ///
-/// It states only container-level facts owned by `deploy/space.Dockerfile`
-/// (read-only root filesystem, preinstalled runtimes/converters/fonts, and the
-/// headless LibreOffice temporary profile flag). Document preview workflows
-/// live in the `office` Skill so non-Office Runs do not carry preview commands
-/// and both never drift apart.
+/// It states only facts the Worker image owns (`deploy/space.Dockerfile`): the
+/// read-only root filesystem and preinstalled office libraries and converters.
+/// It never mentions live availability or the owner's directories, and stays
+/// out of every other Computer kind.
 fn hosted_computer_prompt(
     computer: &ComputerView,
     links: Option<&dyn BotLinksPort>,
@@ -1111,10 +1111,7 @@ fn hosted_computer_prompt(
         return None;
     }
     Some(
-        "\n\nHosted Worker: read-only root filesystem (no sudo/apt); preinstalled python3 \
-         (docx/pptx/openpyxl/pypdf/reportlab/matplotlib, WenQuanYi Zen Hei TTF), uv, node/pnpm, \
-         pandoc, pdftotext/pdftoppm, and soffice. Pass `-env:UserInstallation=file:///tmp/lo-$$` \
-         to headless soffice and remove `/tmp/lo-$$` afterward."
+        "\n\nHosted Worker: read-only root, no sudo/apt; preinstalled python3 (`NEHA_OFFICE_PYTHON`: docx, pptx, openpyxl, pypdf, reportlab, PIL, matplotlib, WenQuanYi Zen Hei TTF), uv, node/pnpm, pandoc, soffice, pdftotext/pdftoppm."
             .to_owned(),
     )
 }
@@ -5843,34 +5840,37 @@ mod tests {
         let text = super::hosted_computer_prompt(computer, Some(&worker_links(true)))
             .expect("a Worker-shaped Hosted Computer reads the toolchain guide");
         assert!(
-            text.len() <= 480,
-            "the guide stays within 480 bytes: {}",
+            text.len() <= 260,
+            "the guide stays within 260 bytes: {}",
             text.len()
         );
         assert_eq!(
-            text.split(". ").count(),
-            2,
-            "the guide is two sentences: {text}"
+            text,
+            "\n\nHosted Worker: read-only root, no sudo/apt; preinstalled python3 (`NEHA_OFFICE_PYTHON`: docx, pptx, openpyxl, pypdf, reportlab, PIL, matplotlib, WenQuanYi Zen Hei TTF), uv, node/pnpm, pandoc, soffice, pdftotext/pdftoppm.",
+            "the guide is one fixed environment-fact sentence"
         );
         for fact in [
             "Hosted Worker",
             "read-only root",
             "no sudo/apt",
+            "NEHA_OFFICE_PYTHON",
             "python3",
-            "docx/pptx/openpyxl/pypdf/reportlab/matplotlib",
-            "WenQuanYi Zen Hei",
+            "docx, pptx, openpyxl, pypdf, reportlab, PIL, matplotlib",
+            "WenQuanYi Zen Hei TTF",
             "uv",
             "node/pnpm",
             "pandoc",
-            "pdftotext/pdftoppm",
             "soffice",
-            "-env:UserInstallation=file:///tmp/lo-$$",
-            "/tmp/lo-$$",
+            "pdftotext/pdftoppm",
         ] {
             assert!(text.contains(fact), "the guide states {fact:?}: {text}");
         }
         assert!(
-            !text.contains("./_preview") && !text.contains("mkdir -p"),
+            !text.contains("./_preview")
+                && !text.contains("mkdir -p")
+                && !text.contains("pdftoppm -png")
+                && !text.contains("read_file")
+                && !text.contains("--convert-to pdf"),
             "preview workflow stays owned by the office Skill instead of every Worker Run: {text}"
         );
         let office_skill = std::str::from_utf8(
@@ -5884,10 +5884,11 @@ mod tests {
         )
         .expect("utf-8 skill");
         assert!(
-            office_skill.contains("-env:UserInstallation=file:///tmp/lo-$$")
-                && office_skill.contains("pdftoppm -png -r 150")
-                && office_skill.contains("./_preview"),
-            "office SKILL.md owns the full preview command with the read-only container profile flag"
+            office_skill.contains("-env:UserInstallation=\"file://$tmp/lo\"")
+                && office_skill.contains("pdftoppm -png -r 120")
+                && office_skill.contains("preview dir:")
+                && office_skill.contains("rm -rf \"$tmp\""),
+            "office SKILL.md owns the isolated-profile preview command and cleans its temp directory"
         );
         assert!(
             !text.contains("send File/Page") && !text.contains("Noto Sans CJK SC"),
@@ -6234,7 +6235,8 @@ mod tests {
         );
         let expected = format!(
             "Managed office Python (docx, pptx, openpyxl, pypdf, reportlab, PIL, matplotlib) \
-             is ready at `{python}`; `NEHA_OFFICE_PYTHON` points to it, and `uv` is on PATH."
+             is ready at `{python}`; `NEHA_OFFICE_PYTHON` names that interpreter (PowerShell: `& \
+             $env:NEHA_OFFICE_PYTHON`), and `uv` is on PATH."
         );
         assert!(
             prompt.contains(&expected),

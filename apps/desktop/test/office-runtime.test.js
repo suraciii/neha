@@ -1736,6 +1736,7 @@ test("sitecustomize configures matplotlib lazily and the smoke command imports a
     "Microsoft YaHei",
     "PingFang SC",
     "Hiragino Sans GB",
+    "WenQuanYi Zen Hei",
     "Noto Sans CJK SC",
     "SimHei",
     "DejaVu Sans",
