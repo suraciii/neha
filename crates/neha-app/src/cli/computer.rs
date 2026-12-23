@@ -121,6 +121,9 @@ pub(super) enum ComputerCommand {
     /// Capture a frame on each request from the Local viewer.
     #[command(hide = true)]
     CaptureScreen,
+    /// Run the interactive desktop Point-and-Chat accessibility picker helper.
+    #[command(hide = true)]
+    PickDesktop,
     /// Start this machine's daemon with its saved pairings.
     ///
     /// Without --space every paired Space is served. NEHA_DESKTOP_SPACE_URL,
@@ -579,7 +582,9 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
         },
         ComputerCommand::Unpair { space } => computer_runtime::unpair(&space)?,
         ComputerCommand::Worker => neha_computer::daemon::worker().await?,
-        ComputerCommand::ProbeScreen | ComputerCommand::CaptureScreen => {
+        ComputerCommand::ProbeScreen
+        | ComputerCommand::CaptureScreen
+        | ComputerCommand::PickDesktop => {
             unreachable!("synchronous helper")
         }
         ComputerCommand::Add { code } => {

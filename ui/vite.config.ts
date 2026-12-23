@@ -60,6 +60,7 @@ export default defineConfig({
         console: fileURLToPath(new URL("./console.html", import.meta.url)),
         companionOrb: fileURLToPath(new URL("./companion-orb.html", import.meta.url)),
         companionBar: fileURLToPath(new URL("./companion-bar.html", import.meta.url)),
+        companionPicker: fileURLToPath(new URL("./companion-picker.html", import.meta.url)),
       },
     },
   },

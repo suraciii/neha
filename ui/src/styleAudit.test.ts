@@ -165,6 +165,7 @@ describe("the static style audit", () => {
       "spaces",
       "companion-orb",
       "companion-bar",
+      "companion-picker",
     ]) {
       const source = readFileSync(resolve(process.cwd(), "src/app", `${entry}.tsx`), "utf8");
       const foundation = source.indexOf('import "@/shared/styles/base.css";');

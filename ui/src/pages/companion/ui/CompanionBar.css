@@ -44,10 +44,35 @@
     box-shadow: var(--elev-card);
   }
 
+  .companion-bar__thumb {
+    width: var(--h-badge);
+    aspect-ratio: 1;
+    border-radius: var(--r-sm);
+    object-fit: cover;
+    flex: none;
+  }
+
   .companion-bar__chip-name {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .companion-bar__notice {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gap-cluster);
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--r-lg);
+    background: var(--card-surface);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    box-shadow: var(--elev-card);
+  }
+
+  .companion-bar__notice-text {
+    min-width: 0;
   }
 
   .companion-bar__pill {

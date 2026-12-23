@@ -602,7 +602,9 @@ export interface ShellContext {
   companionStateView?: () => Record<string, unknown>;
   destroyCompanion?: () => void;
   forgetCompanionSnapshot?: (spaceKey: string) => void;
-  handleCompanionAction?: (action: unknown) => Record<string, unknown>;
+  handleCompanionAction?: (
+    action: unknown,
+  ) => Record<string, unknown> | Promise<Record<string, unknown>>;
   isCompanionPage?: (sender: unknown) => boolean;
   openCompanionBar?: () => void;
   setCompanionSettings?: (patch: unknown) => Record<string, unknown>;

@@ -123,6 +123,8 @@ export default function CompanionBar() {
   });
 
   const bots = createMemo(() => state()?.bots ?? []);
+  const contexts = createMemo(() => state()?.contexts ?? []);
+  const pickerState = createMemo(() => state()?.picker ?? null);
   const activeBot = createMemo(() => {
     const list = bots();
     if (list.length === 0) return null;
@@ -137,10 +139,52 @@ export default function CompanionBar() {
     return reply;
   });
 
+  const pickerNotice = createMemo(
+    (): {
+      text: string;
+      settingsKind?: "accessibility" | "screenRecording";
+    } | null => {
+      const picker = pickerState();
+      if (!picker) return null;
+      if (picker.error === "password_protected") {
+        return { text: t("companion.bar.pickerPassword") };
+      }
+      if (picker.error === "screen_recording_denied") {
+        return {
+          text: t("companion.bar.pickerScreenRecording"),
+          settingsKind: state()?.platform === "darwin" ? "screenRecording" : undefined,
+        };
+      }
+      if (picker.error === "capture_failed") {
+        return { text: t("companion.bar.pickerCaptureFailed") };
+      }
+      if (
+        state()?.platform === "darwin" &&
+        picker.active &&
+        picker.permissions.supported &&
+        !picker.permissions.accessibility
+      ) {
+        return {
+          text: t("companion.bar.pickerAccessibility"),
+          settingsKind: "accessibility",
+        };
+      }
+      return null;
+    },
+  );
+
   createEffect(
-    () => [attachment(), menuOpen(), spaceMenuOpen(), visibleReply()] as const,
+    () =>
+      [
+        attachment(),
+        contexts().length,
+        pickerNotice(),
+        menuOpen(),
+        spaceMenuOpen(),
+        visibleReply(),
+      ] as const,
     () => {
-      // Re-measure when chips, menus, or the reply card expand/collapse.
+      // Re-measure when chips, notices, menus, or the reply card expand/collapse.
       queueMicrotask(() => syncWindowHeight());
     },
   );
@@ -168,7 +212,10 @@ export default function CompanionBar() {
     const bot = activeBot();
     const text = (inputRef?.value ?? draft()).trim();
     const file = attachment();
-    if (!bridge || !bot || (text === "" && !file) || sending()) return;
+    const selectedContexts = contexts();
+    if (!bridge || !bot || (text === "" && !file && selectedContexts.length === 0) || sending()) {
+      return;
+    }
     const requestId = `cmp-${Date.now()}`;
     setSending(true);
     setDismissedRequestId(null);
@@ -181,11 +228,20 @@ export default function CompanionBar() {
         botId: bot.id,
         text,
         attachment: file,
+        contexts: selectedContexts,
         requestId,
       });
-      if (!res?.ok) setSending(false);
+      if (!res?.ok) {
+        setSending(false);
+        setDraft(text);
+        if (inputRef) inputRef.value = text;
+        if (file) setAttachment(file);
+      }
     } catch {
       setSending(false);
+      setDraft(text);
+      if (inputRef) inputRef.value = text;
+      if (file) setAttachment(file);
     }
   }
 
@@ -224,26 +280,66 @@ export default function CompanionBar() {
   });
 
   const canSend = createMemo(
-    () => Boolean(activeBot()) && (draft().trim() !== "" || attachment() !== null) && !sending(),
+    () =>
+      Boolean(activeBot()) &&
+      (draft().trim() !== "" || attachment() !== null || contexts().length > 0) &&
+      !sending(),
   );
 
   return (
     <main class="companion-bar">
       <div class="companion-bar__shell" ref={shellRef}>
-        <Show when={attachment()}>
-          {(att) => (
-            <div class="companion-bar__chips">
-              <span class="companion-bar__chip">
-                <Icon name="image" size="sm" />
-                <span class="companion-bar__chip-name">{att().name}</span>
-                <IconButton
-                  icon="x"
-                  label={t("companion.bar.attachRemove")}
-                  onClick={() => setAttachment(null)}
-                />
-              </span>
-            </div>
-          )}
+        <Show when={contexts().length > 0 || attachment() !== null}>
+          <div class="companion-bar__chips">
+            <For each={contexts()}>
+              {(chip) => (
+                <span class="companion-bar__chip">
+                  <Show
+                    when={
+                      chip.image &&
+                      (chip.image.mediaType === "image/png" ||
+                        chip.image.mediaType === "image/jpeg" ||
+                        chip.image.mediaType === "image/webp")
+                        ? chip.image
+                        : null
+                    }
+                    fallback={<Icon name="pointer" size="sm" />}
+                  >
+                    {(img) => (
+                      <img
+                        class="companion-bar__thumb"
+                        src={`data:${img().mediaType};base64,${img().base64}`}
+                        alt=""
+                      />
+                    )}
+                  </Show>
+                  <span class="companion-bar__chip-name">
+                    {chip.appName && chip.label && chip.label !== chip.appName
+                      ? `${chip.appName} · ${chip.label}`
+                      : chip.label || chip.windowTitle || chip.appName}
+                  </span>
+                  <IconButton
+                    icon="x"
+                    label={t("companion.bar.contextRemove")}
+                    onClick={() => void bridge?.act({ type: "pickerRemoveContext", id: chip.id })}
+                  />
+                </span>
+              )}
+            </For>
+            <Show when={attachment()}>
+              {(att) => (
+                <span class="companion-bar__chip">
+                  <Icon name="image" size="sm" />
+                  <span class="companion-bar__chip-name">{att().name}</span>
+                  <IconButton
+                    icon="x"
+                    label={t("companion.bar.attachRemove")}
+                    onClick={() => setAttachment(null)}
+                  />
+                </span>
+              )}
+            </Show>
+          </div>
         </Show>
 
         <div class="companion-bar__pill">
@@ -280,6 +376,15 @@ export default function CompanionBar() {
           />
 
           <div class="companion-bar__actions">
+            <Show when={pickerState()?.permissions.supported !== false}>
+              <IconButton
+                icon="pointer"
+                label={t("companion.bar.pickerToggle")}
+                variant={pickerState()?.active ? "soft" : "ghost"}
+                ariaPressed={pickerState()?.active === true}
+                onClick={() => void bridge?.act({ type: "pickerToggle" })}
+              />
+            </Show>
             <Show when={canSend()}>
               <IconButton
                 icon="send"
@@ -311,6 +416,24 @@ export default function CompanionBar() {
             </Show>
           </div>
         </div>
+
+        <Show when={pickerNotice()}>
+          {(notice) => (
+            <div class="companion-bar__notice" role="status">
+              <span class="companion-bar__notice-text">{notice().text}</span>
+              <Show when={notice().settingsKind}>
+                {(kind) => (
+                  <Button
+                    size="sm"
+                    onClick={() => void bridge?.act({ type: "pickerOpenSettings", kind: kind() })}
+                  >
+                    {t("companion.bar.pickerOpenSettings")}
+                  </Button>
+                )}
+              </Show>
+            </div>
+          )}
+        </Show>
 
         <Show when={state()?.multiSpace && state()?.spaceLabel}>
           <div class="companion-bar__meta">

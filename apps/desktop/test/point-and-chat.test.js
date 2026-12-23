@@ -1,0 +1,328 @@
+const assert = require("node:assert/strict");
+const { EventEmitter } = require("node:events");
+const { test } = require("node:test");
+
+const {
+  MACOS_ACCESSIBILITY_SETTINGS_URL,
+  MACOS_SCREEN_RECORDING_SETTINGS_URL,
+  MAX_CONTEXT_CHIPS,
+  appendContextChip,
+  createPickerClient,
+  createPointAndChatController,
+  dipPointToNative,
+  dipRectToNative,
+  nativeRectToDip,
+  normalizeHitTarget,
+  sanitizeContextChips,
+} = require("../src/point-and-chat");
+
+test("coordinate helpers convert DIP <-> physical only on Windows", () => {
+  const fakeScreen = {
+    dipToScreenPoint: ({ x, y }) => ({ x: x * 2, y: y * 2 }),
+    dipToScreenRect: (_w, r) => ({
+      x: r.x * 2,
+      y: r.y * 2,
+      width: r.width * 2,
+      height: r.height * 2,
+    }),
+    screenToDipRect: (_w, r) => ({
+      x: r.x / 2,
+      y: r.y / 2,
+      width: r.width / 2,
+      height: r.height / 2,
+    }),
+  };
+
+  assert.deepEqual(dipPointToNative({ x: 100, y: 50 }, "darwin", fakeScreen), { x: 100, y: 50 });
+  assert.deepEqual(dipPointToNative({ x: 100, y: 50 }, "win32", fakeScreen), { x: 200, y: 100 });
+  assert.deepEqual(dipRectToNative({ x: 10, y: 20, width: 30, height: 40 }, "win32", fakeScreen), {
+    x: 20,
+    y: 40,
+    width: 60,
+    height: 80,
+  });
+  assert.deepEqual(nativeRectToDip({ x: 20, y: 40, width: 60, height: 80 }, "win32", fakeScreen), {
+    x: 10,
+    y: 20,
+    width: 30,
+    height: 40,
+  });
+});
+
+test("normalizeHitTarget redacts password fields and converts bounds", () => {
+  const pw = normalizeHitTarget(
+    {
+      pid: 42,
+      app_name: "Google Chrome",
+      window_title: "Sign in",
+      role: "securetextfield",
+      label: "secret-should-hide",
+      url: "https://example.test/login",
+      text_preview: "hunter2",
+      bounds: { x: 100, y: 200, width: 220, height: 32 },
+      is_password: true,
+      level: 0,
+      max_level: 2,
+    },
+    "darwin",
+    undefined,
+  );
+  assert.equal(pw?.isPassword, true);
+  assert.equal(pw?.label, "Protected input");
+  assert.equal(pw?.textPreview, "");
+  assert.equal(pw?.url, null);
+});
+
+test("appendContextChip deduplicates same bounds and caps at MAX_CONTEXT_CHIPS", () => {
+  let chips = [];
+  for (let i = 1; i <= 6; i += 1) {
+    chips = appendContextChip(chips, {
+      id: `c${i}`,
+      appName: "VS Code",
+      bounds: { x: i * 100, y: 20, width: 80, height: 40 },
+    });
+  }
+  assert.equal(chips.length, MAX_CONTEXT_CHIPS);
+  assert.deepEqual(
+    chips.map((c) => c.id),
+    ["c3", "c4", "c5", "c6"],
+  );
+
+  // Clicking the exact same spot updates in place instead of adding a duplicate.
+  chips = appendContextChip(chips, {
+    id: "c6-updated",
+    appName: "VS Code",
+    bounds: { x: 601, y: 20, width: 80, height: 40 },
+  });
+  assert.equal(chips.length, MAX_CONTEXT_CHIPS);
+  assert.equal(chips.at(-1)?.id, "c6-updated");
+
+  const sanitized = sanitizeContextChips([
+    {
+      id: "ctx-1",
+      appName: "Chrome",
+      windowTitle: "Docs",
+      role: "article",
+      label: "Section",
+      textPreview: "Hello world",
+      bounds: { x: 10, y: 10, width: 200, height: 100 },
+      image: { name: "ctx.png", mediaType: "image/png", base64: "AAAA", width: 200, height: 100 },
+    },
+    { id: "", bounds: { x: 0, y: 0, width: 0, height: 0 } },
+  ]);
+  assert.equal(sanitized.length, 1);
+  assert.equal(sanitized[0].image?.mediaType, "image/png");
+});
+
+test("createPickerClient exchanges JSONL frames over stdio and stops cleanly", async () => {
+  const written = [];
+  const fakeChild = Object.assign(new EventEmitter(), {
+    pid: 9876,
+    killed: false,
+    exitCode: null,
+    signalCode: null,
+    stdout: new EventEmitter(),
+    stderr: new EventEmitter(),
+    stdin: {
+      destroyed: false,
+      write(chunk) {
+        written.push(String(chunk));
+        const req = JSON.parse(String(chunk));
+        if (req.cmd === "permissions") {
+          fakeChild.stdout.emit(
+            "data",
+            `${JSON.stringify({ id: req.id, ok: true, result: { supported: true, accessibility: true, screen_recording: true } })}\n`,
+          );
+        } else if (req.cmd === "hit_test") {
+          fakeChild.stdout.emit(
+            "data",
+            `${JSON.stringify({ id: req.id, ok: true, result: { pid: 55, app_name: "Chrome", window_title: "Tab", role: "article", label: "Post", text_preview: "Hi", bounds: { x: 1, y: 2, width: 300, height: 120 }, is_password: false, level: req.level, max_level: 2 } })}\n`,
+          );
+        }
+      },
+      end() {
+        this.destroyed = true;
+      },
+    },
+    kill() {
+      this.killed = true;
+      this.exitCode = 0;
+      this.emit("exit", 0);
+    },
+  });
+
+  const client = createPickerClient({
+    binaryPath: () => "/usr/local/bin/neha",
+    cliInvocation: (bin, args) => ({ command: bin, args, env: {} }),
+    spawn: () => fakeChild,
+  });
+
+  const perms = await client.permissions();
+  assert.deepEqual(perms, { supported: true, accessibility: true, screen_recording: true });
+  const hit = await client.hitTest({ x: 100, y: 200, excludePids: [11], level: 1 });
+  assert.equal(hit.app_name, "Chrome");
+  assert.equal(hit.level, 1);
+  assert.equal(client.pid(), 9876);
+
+  client.stop();
+  assert.equal(
+    written.some((line) => line.includes('"cmd":"shutdown"')),
+    true,
+  );
+});
+
+test("createPointAndChatController steps hierarchy, attaches chips, blocks password fields, and opens macOS settings", async () => {
+  const openedUrls = [];
+  const createdWindows = [];
+  let stateChanges = 0;
+
+  class FakeOverlayWindow {
+    constructor(opts) {
+      this.opts = opts;
+      this.bounds = { x: opts.x, y: opts.y, width: opts.width, height: opts.height };
+      this.visible = false;
+      this.destroyed = false;
+      this.contentProtected = false;
+      this.webContents = {
+        isDestroyed: () => this.destroyed,
+        send: () => {},
+        on: (ev, cb) => {
+          if (ev === "did-finish-load") this.onFinish = cb;
+        },
+        setWindowOpenHandler: () => {},
+      };
+      createdWindows.push(this);
+    }
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces() {}
+    setContentProtection(val) {
+      this.contentProtected = val;
+    }
+    setBounds(b) {
+      this.bounds = b;
+    }
+    loadURL() {
+      this.onFinish?.();
+      return Promise.resolve();
+    }
+    showInactive() {
+      this.visible = true;
+    }
+    hide() {
+      this.visible = false;
+    }
+    destroy() {
+      this.destroyed = true;
+    }
+    isDestroyed() {
+      return this.destroyed;
+    }
+    on() {}
+  }
+
+  let nextHitPassword = false;
+  const fakeClient = {
+    pid: () => 4321,
+    permissions: async () => ({ supported: true, accessibility: true, screen_recording: true }),
+    hitTest: async ({ level }) => ({
+      pid: 777,
+      app_name: "Visual Studio Code",
+      window_title: "ProfitTicketOrderMap.cs",
+      role: level === 0 ? "code" : "document",
+      label: level === 0 ? "Build()" : "Editor",
+      url: null,
+      text_preview: nextHitPassword ? "secret" : "public void Build()",
+      bounds: { x: 400, y: 120, width: 520, height: 260 },
+      is_password: nextHitPassword,
+      level,
+      max_level: 2,
+    }),
+    captureRegion: async () => ({
+      media_type: "image/png",
+      width: 520,
+      height: 260,
+      base64: "iVBORw0KGgo=",
+    }),
+    stop: () => {},
+  };
+
+  const controller = createPointAndChatController({
+    ctx: /** @type {any} */ ({ quitting: false, log: () => {} }),
+    electron: /** @type {any} */ ({
+      app: { getAppMetrics: () => [{ pid: 1001 }] },
+      BrowserWindow: FakeOverlayWindow,
+      screen: {
+        getAllDisplays: () => [{ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 } }],
+      },
+      shell: {
+        openExternal: (url) => {
+          openedUrls.push(url);
+          return Promise.resolve();
+        },
+      },
+    }),
+    lib: /** @type {any} */ ({
+      path: require("node:path"),
+      process: { platform: "darwin", pid: 1000, env: {} },
+      spawn: () => {
+        throw new Error("should use injected client");
+      },
+      cliInvocation: (b, a) => ({ command: b, args: a, env: {} }),
+      setTimeout,
+      clearTimeout,
+    }),
+    isSupported: () => true,
+    companionPageUrl: (file) => `neha://ui/${file}`,
+    lockCompanionNavigation: () => {},
+    onStateChange: () => {
+      stateChanges += 1;
+    },
+    onBeforeBarTop: () => {},
+    pickerClient: fakeClient,
+  });
+
+  controller.start();
+  assert.equal(controller.isActive(), true);
+  assert.equal(createdWindows.length, 1);
+  assert.equal(createdWindows[0].contentProtected, true);
+
+  controller.hover({ x: 500, y: 200 });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(controller.stateView().picker.target?.appName, "Visual Studio Code");
+  assert.equal(controller.stateView().picker.target?.level, 0);
+
+  await controller.stepLevel(1, { x: 500, y: 200 });
+  assert.equal(controller.stateView().picker.target?.level, 1);
+  assert.equal(controller.stateView().picker.target?.role, "document");
+
+  const picked = await controller.selectAt({ x: 500, y: 200 });
+  assert.equal(picked.ok, true);
+  assert.equal(controller.stateView().contexts.length, 1);
+  assert.equal(controller.stateView().contexts[0].image?.mediaType, "image/png");
+  assert.equal(controller.stateView().contexts[0].textPreview, "public void Build()");
+
+  // Password fields must be blocked completely (neither text nor pixels captured).
+  nextHitPassword = true;
+  await controller.stepLevel(-1, { x: 500, y: 200 });
+  const blocked = await controller.selectAt({ x: 500, y: 200 });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.code, "password_protected");
+  assert.equal(controller.stateView().contexts.length, 1);
+
+  // Removing context chip and opening macOS System Settings allowlist.
+  const chipId = controller.stateView().contexts[0].id;
+  controller.removeContext(chipId);
+  assert.equal(controller.stateView().contexts.length, 0);
+
+  controller.openPermissionSettings("accessibility");
+  controller.openPermissionSettings("screenRecording");
+  assert.deepEqual(openedUrls, [
+    MACOS_ACCESSIBILITY_SETTINGS_URL,
+    MACOS_SCREEN_RECORDING_SETTINGS_URL,
+  ]);
+  assert.ok(stateChanges > 0);
+
+  controller.destroy();
+  assert.equal(controller.isActive(), false);
+  assert.equal(createdWindows[0].destroyed, true);
+});

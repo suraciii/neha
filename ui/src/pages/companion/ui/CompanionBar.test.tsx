@@ -129,4 +129,81 @@ describe("CompanionBar", () => {
     fireEvent.keyDown(input, { key: "Escape" });
     expect(actions).toContainEqual({ type: "closeBar" });
   });
+
+  it("renders Point-and-Chat context chips, sends with chips, and shows permission prompts", async () => {
+    const actions: CompanionAction[] = [];
+    const bridge: CompanionBridge = {
+      getState: vi.fn(async () =>
+        sampleState({
+          picker: {
+            active: true,
+            permissions: { supported: true, accessibility: false, screenRecording: false },
+            target: null,
+            capturing: false,
+            error: "screen_recording_denied",
+          },
+          contexts: [
+            {
+              id: "ctx-1",
+              appName: "Google Chrome",
+              windowTitle: "Build Log",
+              role: "article",
+              label: "Error card",
+              url: "https://ci.example.test/runs/1",
+              textPreview: "exit status 1",
+              bounds: { x: 10, y: 20, width: 300, height: 120 },
+              image: {
+                name: "point-context-1.png",
+                mediaType: "image/png",
+                base64: "iVBORw0KGgo=",
+                width: 300,
+                height: 120,
+              },
+            },
+          ],
+        }),
+      ),
+      onState: () => () => {},
+      act: vi.fn(async (action) => {
+        actions.push(action);
+        return { ok: true };
+      }),
+      getPreferences: async () => null,
+      onPreferencesChanged: () => () => {},
+      platform: "darwin",
+    };
+    window.nehaCompanion = bridge;
+
+    const view = render(() => <CompanionBar />);
+    await waitFor(() =>
+      expect(view.container.querySelector(".companion-bar__chip-name")?.textContent).toBe(
+        "Google Chrome · Error card",
+      ),
+    );
+    expect(view.container.querySelector(".companion-bar__thumb")).toBeTruthy();
+
+    // Clicking Open System Settings triggers the allowlisted macOS settings action.
+    const settingsBtn = view.container.querySelector<HTMLButtonElement>(
+      ".companion-bar__notice button",
+    );
+    if (!settingsBtn) throw new Error("missing settings button");
+    fireEvent.click(settingsBtn);
+    expect(actions).toContainEqual({ type: "pickerOpenSettings", kind: "screenRecording" });
+
+    // Send is enabled even with empty draft when a Point-and-Chat chip is attached.
+    const sendBtn = view.container.querySelector<HTMLButtonElement>(".companion-bar__send");
+    if (!sendBtn) throw new Error("missing send button");
+    fireEvent.click(sendBtn);
+    await waitFor(() =>
+      expect(
+        actions.some(
+          (a) =>
+            a.type === "sendMessage" &&
+            Array.isArray(a.contexts) &&
+            a.contexts.length === 1 &&
+            a.contexts[0]?.id === "ctx-1",
+        ),
+      ).toBe(true),
+    );
+  });
 });

@@ -59,6 +59,61 @@ export interface CompanionSpaceOption {
   active: boolean;
 }
 
+export interface CompanionRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface CompanionPickerPermissions {
+  supported: boolean;
+  accessibility: boolean;
+  screenRecording: boolean;
+}
+
+export interface CompanionPickerTarget {
+  pid: number;
+  appName: string;
+  windowTitle: string;
+  role: string;
+  label: string;
+  url: string | null;
+  textPreview: string;
+  bounds: CompanionRect;
+  isPassword: boolean;
+  level: number;
+  maxLevel: number;
+}
+
+export interface CompanionPickerState {
+  active: boolean;
+  permissions: CompanionPickerPermissions;
+  target: CompanionPickerTarget | null;
+  capturing: boolean;
+  error: string | null;
+}
+
+export interface CompanionContextImage {
+  name: string;
+  mediaType: string;
+  base64: string;
+  width: number;
+  height: number;
+}
+
+export interface CompanionContextChip {
+  id: string;
+  appName: string;
+  windowTitle: string;
+  role: string;
+  label: string;
+  url: string | null;
+  textPreview: string;
+  bounds: CompanionRect;
+  image: CompanionContextImage | null;
+}
+
 export interface CompanionState {
   activeSpaceKey: string | null;
   spaceLabel: string;
@@ -69,6 +124,8 @@ export interface CompanionState {
   activeBotId: string | null;
   reply: CompanionReply | null;
   voice: CompanionVoice | null;
+  picker?: CompanionPickerState;
+  contexts?: CompanionContextChip[];
   settings: CompanionSettings;
   platform: string;
   locale: string;
@@ -92,8 +149,18 @@ export type CompanionAction =
       botId?: string;
       text: string;
       attachment?: CompanionAttachment | null;
+      contexts?: CompanionContextChip[];
       requestId?: string;
     }
+  | { type: "pickerStart" }
+  | { type: "pickerStop"; keepContexts?: boolean }
+  | { type: "pickerToggle" }
+  | { type: "pickerHover"; x: number; y: number }
+  | { type: "pickerStep"; delta: number; x?: number; y?: number }
+  | { type: "pickerSelect"; x?: number; y?: number }
+  | { type: "pickerSelectRect"; bounds: CompanionRect }
+  | { type: "pickerRemoveContext"; id: string }
+  | { type: "pickerOpenSettings"; kind: "accessibility" | "screenRecording" }
   | { type: "openChat"; botId: string; chatId?: string | null; messageId?: string | null }
   | { type: "startVoice"; botId?: string }
   | { type: "startDictation"; botId?: string }
@@ -117,6 +184,7 @@ export type CompanionCommand =
       botId: string;
       text: string;
       attachment?: CompanionAttachment | null;
+      contexts?: CompanionContextChip[];
       requestId: string;
     }
   | { type: "openChat"; botId: string; chatId?: string | null; messageId?: string | null }

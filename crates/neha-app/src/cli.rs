@@ -414,7 +414,7 @@ pub fn run() -> Result<()> {
     let cli = Cli::parse();
     // These synchronous, disposable helpers need neither the daemon's command
     // future (larger than a Windows main thread's stack) nor a Tokio runtime.
-    use computer::ComputerCommand::{CaptureScreen, ProbeScreen};
+    use computer::ComputerCommand::{CaptureScreen, PickDesktop, ProbeScreen};
     use neha_computer::screen_backend::LocalScreen;
     match cli.command {
         Top::Computer {
@@ -428,6 +428,9 @@ pub fn run() -> Result<()> {
         Top::Computer {
             command: CaptureScreen,
         } => Ok(LocalScreen::from_environment().capture_requested_pictures()?),
+        Top::Computer {
+            command: PickDesktop,
+        } => Ok(neha_computer::desktop_picker::run_stdio()?),
         // The guides are compiled in, so this needs neither runtime.
         Top::Guide(command) => guide::run(command),
         _ => run_command(cli),
