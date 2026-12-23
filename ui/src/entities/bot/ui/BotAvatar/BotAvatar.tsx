@@ -15,12 +15,20 @@ import "./BotAvatar.css";
 export default function BotAvatar(props: BotAvatarProps) {
   const state = () => props.state ?? "idle";
   const size = () => props.size ?? "md";
+  const surface = () => props.surface ?? "app";
   const reducedMotion = useReducedMotion();
   const resolved = createMemo(() => resolvePicture(props.picture, props.name, props.engines));
   const colour = () => pictureColour(resolved().picture);
 
   const classes = () =>
-    ["bav", `bav--${size()}`, `bav--${state()}`, colour() ? `bav-c--${colour()}` : "", props.class]
+    [
+      "bav",
+      `bav--${size()}`,
+      `bav--${state()}`,
+      surface() === "desktop-orb" ? "bav--desktop-orb" : "",
+      colour() ? `bav-c--${colour()}` : "",
+      props.class,
+    ]
       .filter((part) => part)
       .join(" ");
 
@@ -30,7 +38,12 @@ export default function BotAvatar(props: BotAvatarProps) {
     (state() === "waiting" || state() === "unread" || state() === "blocked");
 
   return (
-    <div class={classes()} data-avatar-engine={resolved().engine.id} aria-hidden="true">
+    <div
+      class={classes()}
+      data-avatar-engine={resolved().engine.id}
+      data-avatar-surface={surface() === "desktop-orb" ? "desktop-orb" : undefined}
+      aria-hidden="true"
+    >
       <Dynamic
         component={resolved().engine.Render}
         picture={resolved().picture}

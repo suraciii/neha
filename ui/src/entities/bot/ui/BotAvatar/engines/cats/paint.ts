@@ -419,7 +419,9 @@ export interface CatRenderOptions {
 
 /**
  * Renders one frame of a Neha Cat (Series A or B, character 1..8) at `pose`.
- * Returns a complete inline SVG string in the canonical `-25 -30 306 306` viewBox.
+ * Returns a complete inline SVG string in the canonical `0 0 256 256` viewBox
+ * matching the other vector avatar engines; `.bav__cat` uses `overflow: visible`
+ * so ears and paws breathe cleanly during motion without shrinking resting size.
  */
 export function renderCatSvg(
   series: CatSeries,
@@ -583,7 +585,7 @@ export function renderCatSvg(
   const stateAttr = options.state ? ` data-cat-state="${options.state}"` : "";
   const animAttr = options.animating ? ` data-cat-animating="true"` : "";
   return (
-    `<svg xmlns="http://www.w3.org/2000/svg" class="bav__cat" data-cat-series="${series}" data-cat-id="${catId}"${stateAttr}${animAttr} viewBox="-25 -30 306 306" aria-hidden="true">` +
+    `<svg xmlns="http://www.w3.org/2000/svg" class="bav__cat" data-cat-series="${series}" data-cat-id="${catId}"${stateAttr}${animAttr} viewBox="0 0 256 256" aria-hidden="true">` +
     bodyContent +
     `</svg>`
   );

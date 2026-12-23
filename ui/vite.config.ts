@@ -58,6 +58,8 @@ export default defineConfig({
         desktop: fileURLToPath(new URL("./desktop.html", import.meta.url)),
         spaces: fileURLToPath(new URL("./spaces.html", import.meta.url)),
         console: fileURLToPath(new URL("./console.html", import.meta.url)),
+        companionOrb: fileURLToPath(new URL("./companion-orb.html", import.meta.url)),
+        companionBar: fileURLToPath(new URL("./companion-bar.html", import.meta.url)),
       },
     },
   },

@@ -595,7 +595,7 @@ describe("BotAvatar", () => {
         state: "waiting",
       });
       const svg = host.querySelector("svg");
-      expect(svg?.getAttribute("viewBox")).toBe("-25 -30 306 306");
+      expect(svg?.getAttribute("viewBox")).toBe("0 0 256 256");
       expect(svg?.getAttribute("data-cat-series")).toBe("A");
       expect(svg?.getAttribute("data-cat-id")).toBe(catId);
       expect(svg?.querySelector("mask")?.getAttribute("id")).toBe(`test-a-${idx}-cut`);
@@ -610,7 +610,7 @@ describe("BotAvatar", () => {
         state: "working",
       });
       const svg = host.querySelector("svg");
-      expect(svg?.getAttribute("viewBox")).toBe("-25 -30 306 306");
+      expect(svg?.getAttribute("viewBox")).toBe("0 0 256 256");
       expect(svg?.getAttribute("data-cat-series")).toBe("B");
       expect(svg?.getAttribute("data-cat-id")).toBe(catId);
       expect(svg?.querySelectorAll("[data-cat-feet]")).toHaveLength(2);
@@ -923,5 +923,39 @@ describe("BotAvatar", () => {
       expect(xlImg?.getAttribute("srcset")).toBeNull();
       xl.unmount();
     }
+  });
+
+  it("adapts built-in avatar engines for the transparent desktop-orb surface", () => {
+    const view = render(() => (
+      <>
+        <BotAvatar
+          name="Neha"
+          picture={{ engine: "gummy", material: "raspberry" }}
+          surface="desktop-orb"
+          state="waiting"
+        />
+        <BotAvatar
+          name="Shadow"
+          picture={{ engine: "grokbot", shape: "blob", gaze: "up", colour: "black" }}
+          surface="desktop-orb"
+          state="idle"
+        />
+        <BotAvatar
+          name="Pixel"
+          picture={{ engine: "pixel_guild", companion: "owl", variant: "a" }}
+          surface="desktop-orb"
+          state="working"
+        />
+      </>
+    ));
+    const avatars = Array.from(view.container.querySelectorAll(".bav"));
+    expect(avatars).toHaveLength(3);
+    for (const el of avatars) {
+      expect(el.className).toContain("bav--desktop-orb");
+      expect(el.getAttribute("data-avatar-surface")).toBe("desktop-orb");
+    }
+    expect(avatars[0]?.querySelector(".bav__dot")).toBeTruthy();
+    expect(avatars[1]?.className).toContain("bav-c--black");
+    expect(avatars[2]?.getAttribute("data-avatar-engine")).toBe("pixel_guild");
   });
 });

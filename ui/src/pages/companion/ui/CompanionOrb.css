@@ -1,0 +1,72 @@
+@layer pages {
+  html.companion-page,
+  html.companion-page body {
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    overflow: hidden;
+  }
+
+  .companion-orb {
+    display: grid;
+    place-items: center;
+    width: 100vw;
+    height: 100vh;
+    user-select: none;
+  }
+
+  .companion-orb__btn {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: var(--h-head-page);
+    height: var(--h-head-page);
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-pill);
+    background: transparent;
+    cursor: pointer;
+    transition:
+      transform var(--dur-fast) var(--ease-soft),
+      background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  .companion-orb__btn:hover {
+    background: var(--ink-hover);
+    transform: scale(1.04);
+  }
+
+  .companion-orb__btn.is-dragging {
+    cursor: grabbing;
+    background: var(--ink-hover);
+    transform: scale(1.06);
+  }
+
+  .companion-orb__btn:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
+  .companion-orb__btn.is-working {
+    animation: companion-orb-breathe var(--dur-pulse) var(--ease-soft) infinite;
+  }
+
+  @keyframes companion-orb-breathe {
+    0%,
+    100% {
+      transform: scale(1);
+    }
+
+    50% {
+      transform: scale(1.03);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .companion-orb__btn,
+    .companion-orb__btn.is-working {
+      animation: none;
+      transition: none;
+    }
+  }
+}

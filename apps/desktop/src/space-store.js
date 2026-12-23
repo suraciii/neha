@@ -345,6 +345,7 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
       if (typeof view.webContents?.send !== "function") continue;
       view.webContents.send(CHANNELS.preferencesChanged, payload);
     }
+    ctx.broadcastCompanionPreferences?.(payload);
   }
 
   /**
@@ -393,6 +394,7 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
     ctx.refreshSpaceLists?.();
     ctx.installMenu();
     ctx.broadcastPreferencesChanged?.();
+    ctx.broadcastCompanionState?.();
     return { ok: true, locale: ctx.effectiveLocale() };
   }
 
@@ -896,6 +898,8 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
     ctx.installMenu();
     ctx.pushAttention();
     ctx.refreshPicker();
+    ctx.forgetCompanionSnapshot?.(key);
+    ctx.broadcastCompanionState?.();
     return { ok: true };
   }
 
@@ -917,6 +921,7 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
     }
     ctx.installMenu();
     ctx.refreshPicker();
+    ctx.broadcastCompanionState?.();
     return { ok: true };
   }
 

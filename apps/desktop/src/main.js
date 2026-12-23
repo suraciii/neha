@@ -10,6 +10,7 @@ const {
   app,
   BrowserWindow,
   dialog,
+  globalShortcut,
   ipcMain,
   Menu,
   net,
@@ -18,6 +19,7 @@ const {
   powerMonitor,
   powerSaveBlocker,
   protocol,
+  screen,
   session,
   shell,
   systemPreferences,
@@ -215,12 +217,14 @@ const createComputer = require("./computer");
 const createRemoteLogin = require("./remote-login");
 const createDesktopLink = require("./desktop-link");
 const createIpc = require("./ipc");
+const { createCompanionShell } = require("./companion");
 const { createSpaceMonitor } = require("./space-monitor");
 
 const electron = {
   app,
   BrowserWindow,
   dialog,
+  globalShortcut,
   ipcMain,
   Menu,
   net,
@@ -229,6 +233,7 @@ const electron = {
   powerMonitor,
   powerSaveBlocker,
   protocol,
+  screen,
   session,
   shell,
   systemPreferences,
@@ -316,6 +321,7 @@ const computer = createComputer({ ctx, electron, lib });
 const remoteLogin = createRemoteLogin({ ctx, electron, lib });
 const desktopLink = createDesktopLink({ ctx, electron, lib });
 const ipc = createIpc({ ctx, electron, lib });
+const companion = createCompanionShell({ ctx, electron, lib });
 const spaceStore = createSpaceStore({ ctx, electron, lib });
 const tray = createTrayShell({ ctx, electron, lib });
 const deepLink = createDeepLink({ ctx, electron, lib });
@@ -334,6 +340,7 @@ Object.assign(
   remoteLogin,
   desktopLink,
   ipc,
+  companion,
   spaceStore,
   tray,
   deepLink,

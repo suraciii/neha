@@ -11,4 +11,23 @@
   .settings-notifications__device .detail-row {
     padding-block: var(--sp-3);
   }
+
+  .companion-shortcut-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gap-cluster);
+  }
+
+  .companion-shortcut-key {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--h-pill-bar);
+    padding: 0 var(--sp-2);
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    color: var(--ink);
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+  }
 }

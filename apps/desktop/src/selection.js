@@ -24,7 +24,8 @@ const LOCAL_KEY = "local";
  * @typedef {{ version: 1, peerOrigin: string, stateFile: string, cookieName?: string | null, spaceId?: string, spaceAddress?: string, spaceName?: string }} DirectEntry
  * @typedef {{ url: string, label?: string, name?: string, addressMode?: "single_origin" | "subdomain", rootOrigin?: string, customDomain?: boolean, catalog?: boolean, localComputer?: boolean, direct?: DirectEntry }} RemoteEntry
  * @typedef {{ localComputer?: boolean }} LocalEntry
- * @typedef {{ local: LocalEntry | null, remotes: RemoteEntry[], dismissed: string[], roots: string[], last: string | null, quitOnClose: boolean, keepRunningNoticeSeen: boolean, locale: "en-US" | "zh-CN" | null, timeZone: string | null, remoteAccess: RemoteAccessConfig }} Model
+ * @typedef {{ orbVisible: boolean, shortcut: string | null, orbPosition: { x: number, y: number } | null, lastBotBySpace: Record<string, string> }} CompanionConfig
+ * @typedef {{ local: LocalEntry | null, remotes: RemoteEntry[], dismissed: string[], roots: string[], last: string | null, quitOnClose: boolean, keepRunningNoticeSeen: boolean, locale: "en-US" | "zh-CN" | null, timeZone: string | null, remoteAccess: RemoteAccessConfig, companion: CompanionConfig }} Model
  * @typedef {{ activeKey?: string | null, waiting?: Record<string, any>, online?: Record<string, any>, thisComputer?: Record<string, any>, computerOnline?: Record<string, any>, localLabel?: string, localHost?: string }} SpaceListState
  */
 
@@ -49,6 +50,198 @@ const REMOTE_ACCESS_DEFAULTS = Object.freeze({
   directRelayUrl: "",
   directCaSha256: "",
 });
+/**
+ * Default desktop companion settings.
+ *
+ * The floating orb starts enabled on supported platforms so a first-time User
+ * can reach their Bots immediately (and hide it from the desktop menu at any
+ * time). `shortcut: null` selects the platform default accelerator; `""`
+ * disables the global shortcut explicitly.
+ *
+ * @type {Readonly<CompanionConfig>}
+ */
+const COMPANION_DEFAULTS = Object.freeze({
+  orbVisible: true,
+  shortcut: null,
+  orbPosition: null,
+  lastBotBySpace: Object.freeze({}),
+});
+const COMPANION_MODIFIER_MAP = new Map([
+  ["commandorcontrol", "CommandOrControl"],
+  ["cmdorctrl", "CommandOrControl"],
+  ["command", "Command"],
+  ["cmd", "Command"],
+  ["control", "Control"],
+  ["ctrl", "Control"],
+  ["alt", "Alt"],
+  ["option", "Alt"],
+  ["shift", "Shift"],
+  ["super", "Super"],
+  ["meta", "Super"],
+]);
+const COMPANION_MODIFIER_ORDER = [
+  "CommandOrControl",
+  "Command",
+  "Control",
+  "Alt",
+  "Shift",
+  "Super",
+];
+const COMPANION_SPECIAL_KEYS = new Map([
+  ["space", "Space"],
+  ["tab", "Tab"],
+  ["enter", "Enter"],
+  ["return", "Return"],
+  ["backspace", "Backspace"],
+  ["delete", "Delete"],
+  ["insert", "Insert"],
+  ["home", "Home"],
+  ["end", "End"],
+  ["pageup", "PageUp"],
+  ["pagedown", "PageDown"],
+  ["up", "Up"],
+  ["down", "Down"],
+  ["left", "Left"],
+  ["right", "Right"],
+  ["plus", "Plus"],
+]);
+const COMPANION_PUNCTUATION_KEY = /^[.,/;'\[\]\\\-=`]$/;
+const MAX_COMPANION_BOT_MEMORY = 32;
+const FORBIDDEN_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+/** @param {unknown} key */
+function isSafeCompanionSpaceKey(key) {
+  return (
+    typeof key === "string" &&
+    key.trim() !== "" &&
+    key.length <= 256 &&
+    !FORBIDDEN_OBJECT_KEYS.has(key)
+  );
+}
+
+/**
+ * The default global shortcut accelerator for one platform.
+ * @param {string} platform
+ * @returns {string}
+ */
+function defaultCompanionShortcut(platform) {
+  return platform === "darwin" ? "Alt+Space" : "Control+Alt+Q";
+}
+
+/**
+ * Normalizes a global shortcut accelerator string.
+ *
+ * Returns `""` when explicitly disabled, a canonical Electron accelerator
+ * requiring at least one modifier plus one non-modifier key, or `null` when
+ * the value is invalid.
+ *
+ * @param {unknown} value
+ * @returns {string | null}
+ */
+function normalizeCompanionShortcut(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (trimmed === "") return "";
+  if (trimmed.length > 64) return null;
+  const parts = trimmed.split("+").map((part) => part.trim());
+  if (parts.length < 2 || parts.some((part) => part === "")) return null;
+  const modifiers = new Set();
+  /** @type {string | null} */
+  let key = null;
+  for (const part of parts) {
+    const lower = part.toLowerCase();
+    const mod = COMPANION_MODIFIER_MAP.get(lower);
+    if (mod) {
+      modifiers.add(mod);
+      continue;
+    }
+    if (key !== null) return null;
+    if (/^[a-z0-9]$/i.test(part)) {
+      key = part.toUpperCase();
+    } else if (/^f([1-9]|1[0-9]|2[0-4])$/i.test(part)) {
+      key = part.toUpperCase();
+    } else if (COMPANION_SPECIAL_KEYS.has(lower)) {
+      key = COMPANION_SPECIAL_KEYS.get(lower) ?? null;
+    } else if (COMPANION_PUNCTUATION_KEY.test(part)) {
+      key = part;
+    } else {
+      return null;
+    }
+  }
+  if (modifiers.size === 0 || key === null) return null;
+  const ordered = COMPANION_MODIFIER_ORDER.filter((mod) => modifiers.has(mod));
+  return [...ordered, key].join("+");
+}
+
+/** @returns {CompanionConfig} */
+function emptyCompanion() {
+  return {
+    orbVisible: COMPANION_DEFAULTS.orbVisible,
+    shortcut: COMPANION_DEFAULTS.shortcut,
+    orbPosition: COMPANION_DEFAULTS.orbPosition,
+    lastBotBySpace: {},
+  };
+}
+
+/**
+ * @param {unknown} raw
+ * @returns {CompanionConfig}
+ */
+function readCompanion(raw) {
+  const base = emptyCompanion();
+  if (!raw || typeof raw !== "object") return base;
+  const obj = /** @type {Record<string, unknown>} */ (raw);
+  if (typeof obj.orbVisible === "boolean") base.orbVisible = obj.orbVisible;
+  if (obj.shortcut === null) {
+    base.shortcut = null;
+  } else if (typeof obj.shortcut === "string") {
+    const normalized = normalizeCompanionShortcut(obj.shortcut);
+    if (normalized !== null) base.shortcut = normalized;
+  }
+  if (obj.orbPosition && typeof obj.orbPosition === "object") {
+    const pos = /** @type {Record<string, unknown>} */ (obj.orbPosition);
+    if (
+      typeof pos.x === "number" &&
+      Number.isFinite(pos.x) &&
+      typeof pos.y === "number" &&
+      Number.isFinite(pos.y)
+    ) {
+      base.orbPosition = { x: Math.round(pos.x), y: Math.round(pos.y) };
+    }
+  }
+  if (
+    obj.lastBotBySpace &&
+    typeof obj.lastBotBySpace === "object" &&
+    !Array.isArray(obj.lastBotBySpace)
+  ) {
+    const entries = Object.entries(/** @type {Record<string, unknown>} */ (obj.lastBotBySpace));
+    for (const [key, botId] of entries.slice(0, MAX_COMPANION_BOT_MEMORY)) {
+      if (
+        isSafeCompanionSpaceKey(key) &&
+        typeof botId === "string" &&
+        botId.trim() !== "" &&
+        botId.length <= 128
+      ) {
+        base.lastBotBySpace[key] = botId.trim();
+      }
+    }
+  }
+  return base;
+}
+
+/**
+ * @param {CompanionConfig | null | undefined} companion
+ * @returns {boolean}
+ */
+function isDefaultCompanion(companion) {
+  if (!companion) return true;
+  return (
+    companion.orbVisible === COMPANION_DEFAULTS.orbVisible &&
+    companion.shortcut === COMPANION_DEFAULTS.shortcut &&
+    companion.orbPosition === null &&
+    Object.keys(companion.lastBotBySpace ?? {}).length === 0
+  );
+}
 /** The smallest and largest fixed port Remote Access may listen on. */
 const REMOTE_ACCESS_PORT_MIN = 1024;
 const REMOTE_ACCESS_PORT_MAX = 65535;
@@ -822,6 +1015,7 @@ function emptyModel() {
     locale: null,
     timeZone: null,
     remoteAccess: emptyRemoteAccess(),
+    companion: emptyCompanion(),
   };
 }
 
@@ -1575,6 +1769,7 @@ function readV3(body) {
   model.keepRunningNoticeSeen = body.keepRunningNoticeSeen === true;
   model.locale = validLocale(body.locale);
   model.timeZone = validTimeZone(body.timeZone);
+  model.companion = readCompanion(body.companion);
   const dismissed = new Set(model.dismissed);
   if (Array.isArray(body.dismissed)) {
     for (const value of body.dismissed) {
@@ -1721,6 +1916,20 @@ function serialize(model) {
   if (model.keepRunningNoticeSeen === true) body.keepRunningNoticeSeen = true;
   if (validLocale(model.locale) !== null) body.locale = model.locale;
   if (validTimeZone(model.timeZone) !== null) body.timeZone = model.timeZone;
+  const companion = readCompanion(model.companion);
+  if (!isDefaultCompanion(companion)) {
+    /** @type {Record<string, unknown>} */
+    const savedCompanion = {};
+    if (companion.orbVisible !== COMPANION_DEFAULTS.orbVisible) {
+      savedCompanion.orbVisible = companion.orbVisible;
+    }
+    if (companion.shortcut !== null) savedCompanion.shortcut = companion.shortcut;
+    if (companion.orbPosition !== null) savedCompanion.orbPosition = companion.orbPosition;
+    if (Object.keys(companion.lastBotBySpace).length > 0) {
+      savedCompanion.lastBotBySpace = companion.lastBotBySpace;
+    }
+    body.companion = savedCompanion;
+  }
   body.remoteAccess = readRemoteAccess(model.remoteAccess);
   if (model.local) {
     body.local = {
@@ -1793,6 +2002,79 @@ function setTimeZone(model, value) {
   const safe = validTimeZone(value);
   if (safe === null) return model;
   return { ...model, timeZone: safe };
+}
+
+/**
+ * Updates desktop companion settings on the saved model.
+ * @param {Model} model
+ * @param {{ orbVisible?: unknown, shortcut?: unknown, orbPosition?: unknown }} patch
+ * @returns {Model}
+ */
+function setCompanion(model, patch) {
+  const current = readCompanion(model.companion);
+  if (!patch || typeof patch !== "object") return model;
+  const next = {
+    orbVisible: current.orbVisible,
+    shortcut: current.shortcut,
+    orbPosition: current.orbPosition ? { ...current.orbPosition } : null,
+    lastBotBySpace: { ...current.lastBotBySpace },
+  };
+  if (typeof patch.orbVisible === "boolean") next.orbVisible = patch.orbVisible;
+  if (patch.shortcut === null) {
+    next.shortcut = null;
+  } else if (typeof patch.shortcut === "string") {
+    const normalized = normalizeCompanionShortcut(patch.shortcut);
+    if (normalized !== null) next.shortcut = normalized;
+  }
+  if (patch.orbPosition === null) {
+    next.orbPosition = null;
+  } else if (patch.orbPosition && typeof patch.orbPosition === "object") {
+    const pos = /** @type {Record<string, unknown>} */ (patch.orbPosition);
+    if (
+      typeof pos.x === "number" &&
+      Number.isFinite(pos.x) &&
+      typeof pos.y === "number" &&
+      Number.isFinite(pos.y)
+    ) {
+      next.orbPosition = { x: Math.round(pos.x), y: Math.round(pos.y) };
+    }
+  }
+  return { ...model, companion: next };
+}
+
+/**
+ * Remembers the last Bot selected in the desktop companion for one Space.
+ * @param {Model} model
+ * @param {string} key
+ * @param {string} botId
+ * @returns {Model}
+ */
+function setCompanionLastBot(model, key, botId) {
+  if (
+    !isSafeCompanionSpaceKey(key) ||
+    typeof botId !== "string" ||
+    botId.trim() === "" ||
+    botId.trim().length > 128
+  ) {
+    return model;
+  }
+  const current = readCompanion(model.companion);
+  const trimmedBot = botId.trim();
+  if (current.lastBotBySpace[key] === trimmedBot) return model;
+  const entries = Object.entries(current.lastBotBySpace).filter(([existing]) => existing !== key);
+  entries.push([key, trimmedBot]);
+  /** @type {Record<string, string>} */
+  const bounded = {};
+  for (const [entryKey, entryBot] of entries.slice(-MAX_COMPANION_BOT_MEMORY)) {
+    if (isSafeCompanionSpaceKey(entryKey)) bounded[entryKey] = entryBot;
+  }
+  return {
+    ...model,
+    companion: {
+      ...current,
+      lastBotBySpace: bounded,
+    },
+  };
 }
 
 /**
@@ -1933,7 +2215,17 @@ function withoutRemote(model, key) {
   const remotes = model.remotes.filter((entry) => originKey(entry.url) !== key);
   const last = model.last === key ? null : model.last;
   const dismissed = [...(model.dismissed ?? []).filter((value) => value !== key), key];
-  return { ...model, remotes, dismissed, last };
+  const currentCompanion = readCompanion(model.companion);
+  let companion = currentCompanion;
+  if (Object.hasOwn(currentCompanion.lastBotBySpace, key)) {
+    /** @type {Record<string, string>} */
+    const nextBots = {};
+    for (const [entryKey, entryBot] of Object.entries(currentCompanion.lastBotBySpace)) {
+      if (entryKey !== key) nextBots[entryKey] = entryBot;
+    }
+    companion = { ...currentCompanion, lastBotBySpace: nextBots };
+  }
+  return { ...model, remotes, dismissed, last, companion };
 }
 
 /** Records whether one saved Space is also paired as a Local Computer here.
@@ -2317,6 +2609,7 @@ function catalogRoots(model) {
 
 module.exports = {
   LOCAL_KEY,
+  COMPANION_DEFAULTS,
   REMOTE_ACCESS_DEFAULTS,
   addressOf,
   canonicalRootLogin,
@@ -2325,6 +2618,8 @@ module.exports = {
   classifySpaceInput,
   customHandoffCandidate,
   customSpaceOriginsForRoot,
+  defaultCompanionShortcut,
+  emptyCompanion,
   emptyModel,
   emptyRemoteAccess,
   evictionVictim,
@@ -2335,6 +2630,7 @@ module.exports = {
   isLoopbackHost,
   isSingleOriginRoot,
   isSpaceToRootTarget,
+  normalizeCompanionShortcut,
   normalizeExternalOrigin,
   normalizeDirectCaSha256,
   normalizeDirectRelayUrl,
@@ -2342,6 +2638,7 @@ module.exports = {
   nextAfterRemoval,
   normalizeRemoteUrl,
   originKey,
+  readCompanion,
   readRemoteAccess,
   isSpaceCookie,
   isHostCookie,
@@ -2359,6 +2656,8 @@ module.exports = {
   rootNavigationAllowed,
   rootReturnAllowed,
   serialize,
+  setCompanion,
+  setCompanionLastBot,
   setLocale,
   setTimeZone,
   setQuitOnClose,

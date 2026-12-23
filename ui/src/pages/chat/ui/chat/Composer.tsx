@@ -33,6 +33,7 @@ import {
   type VoiceSessionWaitKind,
   voiceSessionMode,
 } from "@/shared/audio";
+import { COMPANION_START_DICTATION_EVENT, COMPANION_START_VOICE_EVENT } from "@/shared/desktop";
 import { type MessageKey, t } from "@/shared/i18n";
 import { modelFieldSource } from "@/shared/lib/domain";
 import { isFeatureEnabled } from "@/shared/lib/flags";
@@ -670,11 +671,25 @@ export default function Composer(props: ComposerProps) {
     void dictation.cancel();
     stopVoiceDock();
   };
+  const onCompanionStartVoice = (event: Event) => {
+    const botId = (event as CustomEvent<{ botId?: string }>).detail?.botId;
+    if (botId && props.bot?.id !== botId) return;
+    openVoiceDock();
+  };
+  const onCompanionStartDictation = (event: Event) => {
+    const botId = (event as CustomEvent<{ botId?: string }>).detail?.botId;
+    if (botId && props.bot?.id !== botId) return;
+    if (!micDisabled() && voiceSupported() && !dictating()) {
+      void dictation.start();
+    }
+  };
   const onVisibilityChange = () => {
     if (document.hidden) onWindowHidden();
   };
   document.addEventListener("visibilitychange", onVisibilityChange);
   window.addEventListener("neha:window-hidden", onWindowHidden);
+  window.addEventListener(COMPANION_START_VOICE_EVENT, onCompanionStartVoice);
+  window.addEventListener(COMPANION_START_DICTATION_EVENT, onCompanionStartDictation);
 
   // Any other draft change (a send, a suggestion, a restored failure) retires
   // the one-shot Restore offer; a matching insertion keeps it.
@@ -740,6 +755,8 @@ export default function Composer(props: ComposerProps) {
   onCleanup(() => {
     document.removeEventListener("visibilitychange", onVisibilityChange);
     window.removeEventListener("neha:window-hidden", onWindowHidden);
+    window.removeEventListener(COMPANION_START_VOICE_EVENT, onCompanionStartVoice);
+    window.removeEventListener(COMPANION_START_DICTATION_EVENT, onCompanionStartDictation);
     detachPressListeners();
     if (press?.timer !== undefined) clearTimeout(press.timer);
     if (suppressClickTimer !== undefined) clearTimeout(suppressClickTimer);

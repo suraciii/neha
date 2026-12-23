@@ -1963,6 +1963,7 @@ function createWindows({ ctx, electron, lib }) {
     entry.lastUsed = Date.now();
     ctx.rootActive = false;
     ctx.activeKey = key;
+    ctx.broadcastCompanionState?.();
     if (!retryingError) {
       clearLoadError();
       ctx.attach(view);

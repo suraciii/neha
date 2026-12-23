@@ -131,20 +131,49 @@
     background: var(--danger);
   }
 
-  /* Cat avatars reserve motion headroom inside their -25 -30 306 306 viewBox,
-   * so compact status dots tuck inward to stay anchored to the silhouette (and
-   * drop down with the flattened ears when blocked). */
-
-  .bav[data-avatar-engine="cat_ears"] .bav__dot,
-  .bav[data-avatar-engine="cat_coats"] .bav__dot {
-    top: 12%;
-    right: 8%;
-  }
+  /* Blocked cat avatars flatten their ears, so their status dot drops slightly
+   * to stay anchored to the silhouette. */
 
   .bav--blocked[data-avatar-engine="cat_ears"] .bav__dot,
   .bav--blocked[data-avatar-engine="cat_coats"] .bav__dot {
-    top: 26%;
-    right: 6%;
+    top: 14%;
+    right: 2%;
+  }
+
+  /* Desktop floating companion surface: sits directly over arbitrary wallpapers
+   * and application windows. Bare-floating engines use contour shadows and keep
+   * ink-black coats dark regardless of app theme; crisp 32×32 pixel sprites sit
+   * at integer 1:1 scale inside a calm paper-and-ink circular badge. */
+
+  .bav--desktop-orb {
+    --bav-size: 48px;
+    --bav-dot: 9px;
+  }
+
+  .bav--desktop-orb.bav-c--black {
+    --bav-fill: var(--orb-black-fill);
+    --bav-eye: var(--orb-black-eye);
+  }
+
+  .bav--desktop-orb:not([data-avatar-engine="pixel_guild"]) .bav__art {
+    filter: var(--orb-contour);
+  }
+
+  .bav--desktop-orb[data-avatar-engine="pixel_guild"] {
+    border-radius: var(--r-pill);
+    background: var(--card-surface);
+    box-shadow: var(--elev-card);
+  }
+
+  .bav--desktop-orb[data-avatar-engine="pixel_guild"] .bav__art {
+    width: 32px;
+    height: 32px;
+  }
+
+  .bav--desktop-orb .bav__dot {
+    top: 0;
+    right: 0;
+    box-shadow: var(--elev-orb-dot);
   }
 
   /* The gummy d20 engine: six translucent studio-rendered materials. */
@@ -185,16 +214,14 @@
   }
 
   /* The Neha Cats engines (Series A silhouettes and Series B illustrated coats).
-   * Rendered in the canonical -25 -30 306 306 motion viewBox so ears and paws
-   * breathe naturally without clipping. */
+   * Rendered in the canonical 0 0 256 256 viewBox to match the optical scale of
+   * dice, grokbot, and gummy; overflow stays visible so ears and paws breathe
+   * naturally during motion without shrinking resting silhouettes. */
 
   .bav__cat {
     display: block;
     width: 100%;
     height: 100%;
-  }
-
-  .bav--xl .bav__cat {
     overflow: visible;
   }
 

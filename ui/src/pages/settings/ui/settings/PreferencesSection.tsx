@@ -15,6 +15,12 @@ import {
   voiceSessionMode,
 } from "@/shared/audio";
 import {
+  acceleratorFromKeyEvent,
+  type CompanionSettings,
+  formatAccelerator,
+  spacePageBridge,
+} from "@/shared/desktop";
+import {
   type Locale,
   type LocalePreference,
   localePreference,
@@ -76,7 +82,7 @@ function nativeLabel(value: Locale): string {
   return SUPPORTED_LOCALES.find((item) => item.value === value)?.nativeLabel ?? value;
 }
 
-export type PreferencesFocusAnchor = "notifications" | "space-labs" | "labs";
+export type PreferencesFocusAnchor = "notifications" | "space-labs" | "labs" | "companion";
 
 export interface PreferencesSectionProps {
   shown: boolean;
@@ -120,12 +126,101 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
   const [sendingOpen, setSendingOpen] = createSignal(false);
   const [polish, setPolish] = createSignal(dictationPolishEnabled());
   const [voiceMode, setVoiceMode] = createSignal<VoiceSessionMode>(voiceSessionMode());
+  const [companion, setCompanion] = createSignal<CompanionSettings | null>(null);
+  const [companionBusy, setCompanionBusy] = createSignal(false);
+  const [recordingShortcut, setRecordingShortcut] = createSignal(false);
+  const [shortcutFeedback, setShortcutFeedback] = createSignal<MessageKey | null>(null);
   const {
     busy: notificationsBusy,
     setBusy: setNotificationsBusy,
     error: notificationsError,
     setError: setNotificationsError,
   } = props.notificationsState;
+
+  createEffect(
+    () => props.shown,
+    (shown) => {
+      if (!shown) {
+        setSendingOpen(false);
+        setRecordingShortcut(false);
+        setShortcutFeedback(null);
+        return;
+      }
+      const bridge = spacePageBridge();
+      if (!bridge || typeof bridge.getCompanionSettings !== "function") return;
+      let active = true;
+      void bridge
+        .getCompanionSettings()
+        .then((settings) => {
+          if (active && settings) setCompanion(settings);
+        })
+        .catch(() => {});
+      const stop = bridge.onCompanionSettingsChanged?.((next) => {
+        if (active) setCompanion(next);
+      });
+      return () => {
+        active = false;
+        stop?.();
+      };
+    },
+  );
+
+  async function saveCompanion(patch: {
+    orbVisible?: boolean;
+    shortcut?: string | null;
+    resetShortcut?: boolean;
+  }) {
+    const bridge = spacePageBridge();
+    if (!bridge || typeof bridge.setCompanionSettings !== "function" || companionBusy()) return;
+    const previous = companion();
+    if (typeof patch.orbVisible === "boolean" && previous) {
+      setCompanion({ ...previous, orbVisible: patch.orbVisible });
+    }
+    setCompanionBusy(true);
+    setShortcutFeedback(null);
+    try {
+      const res = await bridge.setCompanionSettings(patch);
+      if (res?.settings) {
+        setCompanion(res.settings);
+      } else if (!res?.ok && previous) {
+        setCompanion(previous);
+      }
+      if (!res?.ok && res?.code === "invalid_shortcut") {
+        setShortcutFeedback("settings.companion.shortcut.invalid");
+      }
+    } catch {
+      if (previous) setCompanion(previous);
+    } finally {
+      setCompanionBusy(false);
+    }
+  }
+
+  createEffect(
+    () => recordingShortcut(),
+    (recording) => {
+      if (!recording || typeof window === "undefined") return;
+      const onKeyDown = (event: KeyboardEvent) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.key === "Escape") {
+          setRecordingShortcut(false);
+          setShortcutFeedback(null);
+          return;
+        }
+        const accel = acceleratorFromKeyEvent(event);
+        if (!accel) {
+          if (!["Control", "Alt", "Shift", "Meta", "AltGraph"].includes(event.key)) {
+            setShortcutFeedback("settings.companion.shortcut.invalid");
+          }
+          return;
+        }
+        setRecordingShortcut(false);
+        void saveCompanion({ shortcut: accel });
+      };
+      window.addEventListener("keydown", onKeyDown, true);
+      return () => window.removeEventListener("keydown", onKeyDown, true);
+    },
+  );
   function changePolish(enabled: boolean) {
     setDictationPolishEnabled(enabled);
     setPolish(enabled);
@@ -134,12 +229,6 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
     setVoiceSessionMode(mode);
     setVoiceMode(mode);
   }
-  createEffect(
-    () => props.shown,
-    (shown) => {
-      if (!shown) setSendingOpen(false);
-    },
-  );
 
   // The desktop shell keeps language and time zone in its own file, away from
   // any Space origin, so the page states that scope only when it is running in
@@ -556,6 +645,89 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
           <p class="settings-group__note">{t("settings.preferences.display.note")}</p>
           <div class="rows">{appearanceRow()}</div>
         </div>
+        <Show when={companion()?.supported ? companion() : null}>
+          {(settings) => (
+            <div class="settings-group" data-preferences-anchor="companion">
+              <h3 class="settings-group__title">{t("settings.companion.title")}</h3>
+              <p class="settings-group__note">{t("settings.companion.note")}</p>
+              <div class="rows">
+                <SwitchRow
+                  label={t("settings.companion.orb")}
+                  note={t("settings.companion.orb.note")}
+                  name="companion_orb"
+                  checked={settings().orbVisible}
+                  status=""
+                  disabled={companionBusy()}
+                  onChange={(enabled) => void saveCompanion({ orbVisible: enabled })}
+                />
+                <DetailRow
+                  label={t("settings.companion.shortcut")}
+                  note={t("settings.companion.shortcut.note")}
+                  class="detail-row--inline"
+                >
+                  <div class="companion-shortcut-controls">
+                    <span class="companion-shortcut-key">
+                      {recordingShortcut()
+                        ? t("settings.companion.shortcut.recording")
+                        : settings().effectiveShortcut
+                          ? formatAccelerator(settings().effectiveShortcut)
+                          : t("settings.companion.shortcut.off")}
+                    </span>
+                    <Button
+                      variant="quiet"
+                      size="sm"
+                      disabled={companionBusy()}
+                      onClick={() => {
+                        setShortcutFeedback(null);
+                        setRecordingShortcut((on) => !on);
+                      }}
+                    >
+                      {recordingShortcut()
+                        ? t("settings.companion.shortcut.cancel")
+                        : t("settings.companion.shortcut.change")}
+                    </Button>
+                    <Show when={settings().effectiveShortcut !== ""}>
+                      <Button
+                        variant="quiet"
+                        size="sm"
+                        disabled={companionBusy()}
+                        onClick={() => {
+                          setRecordingShortcut(false);
+                          void saveCompanion({ shortcut: "" });
+                        }}
+                      >
+                        {t("settings.companion.shortcut.clear")}
+                      </Button>
+                    </Show>
+                    <Show when={settings().shortcut !== null}>
+                      <Button
+                        variant="quiet"
+                        size="sm"
+                        disabled={companionBusy()}
+                        onClick={() => {
+                          setRecordingShortcut(false);
+                          void saveCompanion({ resetShortcut: true });
+                        }}
+                      >
+                        {t("settings.companion.shortcut.reset")}
+                      </Button>
+                    </Show>
+                  </div>
+                </DetailRow>
+              </div>
+              <Show when={shortcutFeedback()}>
+                {(key) => (
+                  <p class="field__error" role="alert">
+                    {t(key())}
+                  </p>
+                )}
+              </Show>
+              <Show when={settings().shortcutError === "conflict"}>
+                <Banner tone="warning">{t("settings.companion.shortcut.conflict")}</Banner>
+              </Show>
+            </div>
+          )}
+        </Show>
         {notificationsGroup()}
         {syncedGroup()}
         {voiceGroup()}
@@ -573,10 +745,8 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
 
   function scrollToAnchor(anchor: PreferencesFocusAnchor): boolean {
     if (!section) return false;
-    if (anchor === "notifications") {
-      const target = section.querySelector<HTMLElement>(
-        '[data-preferences-anchor="notifications"]',
-      );
+    if (anchor === "notifications" || anchor === "companion") {
+      const target = section.querySelector<HTMLElement>(`[data-preferences-anchor="${anchor}"]`);
       if (!target) return false;
       target.scrollIntoView?.({ block: "start" });
       return true;

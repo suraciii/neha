@@ -3983,6 +3983,22 @@ const app = {
   "plugins.bots.noneOwned": "No Bots yet",
   "plugins.bots.noneHint": "Create a Bot, then come back to enable this plugin for it.",
   "plugins.bots.search": "Search Bots",
+  "settings.companion.title": "Desktop companion",
+  "settings.companion.note": "Reach your Bots from any window without switching away.",
+  "settings.companion.orb": "Show floating Bot on desktop",
+  "settings.companion.orb.note": "Click to ask quickly, or right-click to switch Bots and hide.",
+  "settings.companion.shortcut": "Quick Ask shortcut",
+  "settings.companion.shortcut.note": "Opens Quick Ask from anywhere on this computer.",
+  "settings.companion.shortcut.off": "Off",
+  "settings.companion.shortcut.change": "Change",
+  "settings.companion.shortcut.recording": "Press keys…",
+  "settings.companion.shortcut.cancel": "Cancel",
+  "settings.companion.shortcut.reset": "Reset",
+  "settings.companion.shortcut.clear": "Turn off",
+  "settings.companion.shortcut.conflict":
+    "That shortcut is already used by another app. Choose a different key combination.",
+  "settings.companion.shortcut.invalid":
+    "Include at least one modifier key, such as Option, Alt, Ctrl, or Command.",
   "plugins.bots.noMatch": "No matching Bots",
 } as const;
 

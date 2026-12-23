@@ -1,0 +1,1092 @@
+// Desktop companion shell: the optional floating Bot orb, unified Quick Ask
+// composer bar, and single configurable global shortcut.
+//
+// Like tray.js and menu.js, pure rules (clamping, shortcut status, snapshot
+// sanitization, and orb context-menu templates) stay Electron-free so unit
+// tests verify them directly without spawning GUI windows.
+
+const { CHANNELS } = require("./ipc-channels");
+const { messages: desktopMessages, normalizeLocale } = require("./i18n");
+
+const ORB_WINDOW_SIZE = 80;
+const ORB_EDGE_MARGIN = 24;
+const ORB_BOTTOM_MARGIN = 96;
+const ORB_SNAP_THRESHOLD = 18;
+
+const BAR_WIDTH = 580;
+const BAR_MIN_HEIGHT = 84;
+const BAR_MAX_HEIGHT = 520;
+
+const MAX_SNAPSHOT_BOTS = 64;
+const MAX_MESSAGE_CHARS = 32_000;
+const MAX_REPLY_CHARS = 32_000;
+const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024;
+const INLINE_MENU_BOT_LIMIT = 8;
+
+const VALID_BOT_STATES = new Set([
+  "idle",
+  "working",
+  "waiting",
+  "blocked",
+  "thinking",
+  "done",
+  "unread",
+]);
+const VALID_REPLY_STATUSES = new Set([
+  "idle",
+  "sending",
+  "working",
+  "streaming",
+  "waiting",
+  "done",
+  "error",
+]);
+const VALID_PENDING_KINDS = new Set(["approval", "question", "credential", "takeover"]);
+
+/**
+ * Whether this platform and launch mode run the desktop companion surface.
+ *
+ * Matches the tray/keepalive boundary in specs/client/desktop.md: macOS and
+ * Windows support the floating orb and global shortcut; Linux and the
+ * headless screenshot harness skip them cleanly.
+ *
+ * @param {string} platform
+ * @param {boolean | string | undefined} capture
+ * @returns {boolean}
+ */
+function companionSupported(platform, capture) {
+  return (platform === "darwin" || platform === "win32") && !capture;
+}
+
+/**
+ * Default landing position for the floating orb inside a display workArea.
+ * @param {{ x: number, y: number, width: number, height: number }} workArea
+ * @param {number} [size]
+ */
+function defaultOrbPosition(workArea, size = ORB_WINDOW_SIZE) {
+  return {
+    x: Math.round(workArea.x + Math.max(ORB_EDGE_MARGIN, workArea.width - size - ORB_EDGE_MARGIN)),
+    y: Math.round(
+      workArea.y + Math.max(ORB_EDGE_MARGIN, workArea.height - size - ORB_BOTTOM_MARGIN),
+    ),
+  };
+}
+
+/**
+ * Clamps a floating orb position to the display workArea and optionally snaps
+ * to the left or right screen edge when dropped nearby.
+ *
+ * @param {{ x: number, y: number } | null | undefined} position
+ * @param {{ x: number, y: number, width: number, height: number }} workArea
+ * @param {{ size?: number, snap?: boolean }} [options]
+ */
+function clampOrbPosition(position, workArea, options = {}) {
+  const size = options.size ?? ORB_WINDOW_SIZE;
+  if (!position || !Number.isFinite(position.x) || !Number.isFinite(position.y)) {
+    return defaultOrbPosition(workArea, size);
+  }
+  const minX = workArea.x;
+  const maxX = Math.max(minX, workArea.x + workArea.width - size);
+  const minY = workArea.y;
+  const maxY = Math.max(minY, workArea.y + workArea.height - size);
+  let x = Math.round(Math.min(maxX, Math.max(minX, position.x)));
+  const y = Math.round(Math.min(maxY, Math.max(minY, position.y)));
+  if (options.snap === true) {
+    if (x - minX <= ORB_SNAP_THRESHOLD) x = minX + 8;
+    else if (maxX - x <= ORB_SNAP_THRESHOLD) x = Math.max(minX, maxX - 8);
+  }
+  return { x, y };
+}
+
+/**
+ * Positions the Quick Ask bar calmly in the upper-middle band of the active
+ * display, clamped so it never leaves the visible workArea.
+ *
+ * @param {{
+ *   workArea: { x: number, y: number, width: number, height: number },
+ *   barWidth?: number,
+ *   barHeight?: number,
+ * }} options
+ */
+function computeBarBounds({ workArea, barWidth = BAR_WIDTH, barHeight = BAR_MIN_HEIGHT }) {
+  const width = Math.min(barWidth, Math.max(320, workArea.width - 32));
+  const height = Math.max(BAR_MIN_HEIGHT, Math.min(BAR_MAX_HEIGHT, Math.round(barHeight)));
+  const x = Math.round(workArea.x + (workArea.width - width) / 2);
+  const preferredY = Math.round(workArea.y + Math.min(220, workArea.height * 0.24));
+  const maxY = Math.max(workArea.y + 16, workArea.y + workArea.height - height - 16);
+  const y = Math.max(workArea.y + 16, Math.min(maxY, preferredY));
+  return { x, y, width, height };
+}
+
+/**
+ * Validates and bounds one Bot avatar picture object pushed from a Space view.
+ * @param {unknown} raw
+ */
+function sanitizePicture(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const pic = /** @type {Record<string, unknown>} */ (raw);
+  if (typeof pic.engine !== "string" || pic.engine.length > 32) return null;
+  /** @type {Record<string, unknown>} */
+  const clean = { engine: pic.engine };
+  for (const field of ["material", "colour", "shape", "gaze", "cat", "companion", "variant"]) {
+    if (typeof pic[field] === "string" && pic[field].length <= 32) {
+      clean[field] = pic[field];
+    }
+  }
+  if (
+    typeof pic.value === "number" &&
+    Number.isInteger(pic.value) &&
+    pic.value >= 1 &&
+    pic.value <= 20
+  ) {
+    clean.value = pic.value;
+  }
+  return clean;
+}
+
+/**
+ * Validates and bounds one Space's companion snapshot so an untrusted or buggy
+ * page cannot inject huge payloads or malformed structures into companion UI.
+ *
+ * @param {unknown} raw
+ */
+function sanitizeCompanionSnapshot(raw) {
+  if (!raw || typeof raw !== "object") {
+    return { signedIn: false, bots: [], reply: null, voice: null };
+  }
+  const src = /** @type {Record<string, unknown>} */ (raw);
+  const signedIn = src.signedIn === true;
+  /** @type {Array<{ id: string, name: string, picture: Record<string, unknown> | null, state: string, waiting: number, primary: boolean, chatId: string | null }>} */
+  const bots = [];
+  if (Array.isArray(src.bots)) {
+    for (const item of src.bots.slice(0, MAX_SNAPSHOT_BOTS)) {
+      if (!item || typeof item !== "object") continue;
+      const b = /** @type {Record<string, unknown>} */ (item);
+      if (typeof b.id !== "string" || b.id.trim() === "" || b.id.length > 128) continue;
+      const name =
+        typeof b.name === "string" && b.name.trim() !== "" ? b.name.trim().slice(0, 120) : "Bot";
+      const state = typeof b.state === "string" && VALID_BOT_STATES.has(b.state) ? b.state : "idle";
+      const waiting =
+        typeof b.waiting === "number" && Number.isFinite(b.waiting) && b.waiting > 0
+          ? Math.min(999, Math.trunc(b.waiting))
+          : 0;
+      const chatId =
+        typeof b.chatId === "string" && b.chatId.trim() !== "" && b.chatId.length <= 128
+          ? b.chatId.trim()
+          : null;
+      bots.push({
+        id: b.id.trim(),
+        name,
+        picture: sanitizePicture(b.picture),
+        state,
+        waiting,
+        primary: b.primary === true,
+        chatId,
+      });
+    }
+  }
+  // Keep Primary Bot first, preserving Space order for the rest.
+  bots.sort((a, b) => (a.primary === b.primary ? 0 : a.primary ? -1 : 1));
+
+  let reply = null;
+  if (src.reply && typeof src.reply === "object") {
+    const r = /** @type {Record<string, unknown>} */ (src.reply);
+    const status =
+      typeof r.status === "string" && VALID_REPLY_STATUSES.has(r.status) ? r.status : "idle";
+    if (status !== "idle") {
+      reply = {
+        requestId:
+          typeof r.requestId === "string" && r.requestId.length <= 128 ? r.requestId : null,
+        botId: typeof r.botId === "string" && r.botId.length <= 128 ? r.botId : null,
+        chatId: typeof r.chatId === "string" && r.chatId.length <= 128 ? r.chatId : null,
+        messageId:
+          typeof r.messageId === "string" && r.messageId.length <= 128 ? r.messageId : null,
+        status,
+        text: typeof r.text === "string" ? r.text.slice(0, MAX_REPLY_CHARS) : "",
+        activity: typeof r.activity === "string" ? r.activity.slice(0, 240) : null,
+        pendingKind:
+          typeof r.pendingKind === "string" && VALID_PENDING_KINDS.has(r.pendingKind)
+            ? r.pendingKind
+            : null,
+        error: typeof r.error === "string" ? r.error.slice(0, 400) : null,
+      };
+    }
+  }
+
+  let voice = null;
+  if (src.voice && typeof src.voice === "object") {
+    const v = /** @type {Record<string, unknown>} */ (src.voice);
+    voice = {
+      active: v.active === true,
+      botId: typeof v.botId === "string" && v.botId.length <= 128 ? v.botId : null,
+      phase: typeof v.phase === "string" && v.phase.length <= 32 ? v.phase : "idle",
+      muted: v.muted === true,
+      canVoice: v.canVoice === true,
+      canDictate: v.canDictate === true,
+    };
+  }
+
+  return { signedIn, bots, reply, voice };
+}
+
+/**
+ * Picks which Bot the companion focuses for a Space: saved choice if still
+ * present, otherwise the Primary Bot, otherwise the first readable Bot.
+ *
+ * @param {Array<{ id: string, primary?: boolean }>} bots
+ * @param {string | null | undefined} savedBotId
+ * @returns {string | null}
+ */
+function resolveSelectedBotId(bots, savedBotId) {
+  if (!Array.isArray(bots) || bots.length === 0) return null;
+  if (typeof savedBotId === "string" && bots.some((b) => b.id === savedBotId)) {
+    return savedBotId;
+  }
+  const primary = bots.find((b) => b.primary === true);
+  return (primary ?? bots[0]).id;
+}
+
+/**
+ * Pure Electron Menu template for right-clicking the floating desktop orb.
+ *
+ * @param {{
+ *   locale?: unknown,
+ *   appName?: string,
+ *   shortcutLabel?: string,
+ *   bots?: Array<{ id: string, name: string }>,
+ *   activeBotId?: string | null,
+ *   canVoice?: boolean,
+ *   onQuickAsk?: () => void,
+ *   onStartVoice?: () => void,
+ *   onSelectBot?: (botId: string) => void,
+ *   onOpenSettings?: () => void,
+ *   onOpenNeha?: () => void,
+ *   onHideOrb?: () => void,
+ * }} options
+ * @returns {import("electron").MenuItemConstructorOptions[]}
+ */
+function buildOrbContextMenuTemplate({
+  locale = "en-US",
+  appName = "Neha",
+  shortcutLabel = "",
+  bots = [],
+  activeBotId = null,
+  canVoice = true,
+  onQuickAsk,
+  onStartVoice,
+  onSelectBot,
+  onOpenSettings,
+  onOpenNeha,
+  onHideOrb,
+}) {
+  const copy = desktopMessages(normalizeLocale(locale), appName);
+  /** @type {import("electron").MenuItemConstructorOptions[]} */
+  const items = [
+    {
+      label: copy.companionQuickAsk,
+      ...(shortcutLabel ? { accelerator: shortcutLabel } : {}),
+      click: onQuickAsk,
+    },
+    {
+      label: copy.companionStartVoice,
+      enabled: canVoice && bots.length > 0,
+      click: onStartVoice,
+    },
+  ];
+
+  if (bots.length > 0) {
+    items.push({ type: "separator" });
+    const inlineBots = bots.slice(0, INLINE_MENU_BOT_LIMIT);
+    const overflowBots = bots.slice(INLINE_MENU_BOT_LIMIT);
+    for (const bot of inlineBots) {
+      items.push({
+        label: bot.name,
+        type: "checkbox",
+        checked: bot.id === activeBotId,
+        click: () => onSelectBot?.(bot.id),
+      });
+    }
+    if (overflowBots.length > 0) {
+      items.push({
+        label: copy.companionMoreBots,
+        submenu: overflowBots.map((bot) => ({
+          label: bot.name,
+          type: "checkbox",
+          checked: bot.id === activeBotId,
+          click: () => onSelectBot?.(bot.id),
+        })),
+      });
+    }
+  }
+
+  items.push(
+    { type: "separator" },
+    { label: copy.companionSettings, click: onOpenSettings },
+    { label: copy.openNeha, click: onOpenNeha },
+    { label: copy.companionHideFromDesktop, click: onHideOrb },
+  );
+
+  return items;
+}
+
+/**
+ * Validates one optional pasted image attachment from the Quick Ask bar.
+ * @param {unknown} raw
+ */
+function sanitizeAttachment(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const att = /** @type {Record<string, unknown>} */ (raw);
+  if (typeof att.name !== "string" || att.name.trim() === "" || att.name.length > 120) return null;
+  if (typeof att.mediaType !== "string" || !att.mediaType.startsWith("image/")) return null;
+  if (typeof att.base64 !== "string" || att.base64.length === 0) return null;
+  const approxBytes = Math.floor((att.base64.length * 3) / 4);
+  if (approxBytes > MAX_ATTACHMENT_BYTES) return null;
+  return {
+    name: att.name.trim(),
+    mediaType: att.mediaType.slice(0, 64),
+    base64: att.base64,
+  };
+}
+
+/**
+ * The shell's desktop companion domain module.
+ *
+ * @param {import("./shell-context").ShellDeps} deps
+ */
+function createCompanionShell({ ctx, electron, lib }) {
+  const { BrowserWindow, Menu, globalShortcut, screen } = electron;
+  const { path, process, selection, URL } = lib;
+
+  /** @type {import("electron").BrowserWindow | null} */
+  let orbWindow = null;
+  let orbLoaded = false;
+  /** @type {import("electron").BrowserWindow | null} */
+  let barWindow = null;
+  /** @type {string | null} */
+  let registeredShortcut = null;
+  /** @type {"conflict" | null} */
+  let shortcutError = null;
+  /** @type {Map<string, ReturnType<typeof sanitizeCompanionSnapshot>>} */
+  const snapshots = new Map();
+  let barHeight = BAR_MIN_HEIGHT;
+
+  function isSupported() {
+    return companionSupported(process.platform, process.env.NEHA_DESKTOP_CAPTURE);
+  }
+
+  function companionConfig() {
+    return selection.readCompanion(ctx.model?.companion);
+  }
+
+  function effectiveShortcut() {
+    const config = companionConfig();
+    if (config.shortcut === "") return "";
+    return config.shortcut ?? selection.defaultCompanionShortcut(process.platform);
+  }
+
+  function companionSettingsView() {
+    const config = companionConfig();
+    const defaultShortcut = selection.defaultCompanionShortcut(process.platform);
+    const activeShortcut = effectiveShortcut();
+    return {
+      supported: isSupported(),
+      orbVisible: config.orbVisible,
+      shortcut: config.shortcut,
+      defaultShortcut,
+      effectiveShortcut: activeShortcut,
+      shortcutRegistered: activeShortcut !== "" && registeredShortcut === activeShortcut,
+      shortcutError,
+    };
+  }
+
+  function activeSpaceKey() {
+    if (ctx.activeKey && ctx.activeKey !== ctx.LAUNCHER_KEY && ctx.spaces.has(ctx.activeKey)) {
+      return ctx.activeKey;
+    }
+    const last = ctx.model?.last;
+    if (typeof last === "string" && ctx.spaces.has(last)) return last;
+    const first = ctx.spaces.keys().next();
+    return first.done ? null : first.value;
+  }
+
+  function activeSpaceEntry() {
+    const key = activeSpaceKey();
+    return key ? (ctx.spaces.get(key) ?? null) : null;
+  }
+
+  function companionStateView() {
+    const key = activeSpaceKey();
+    const snapshot = (key ? snapshots.get(key) : null) ?? {
+      signedIn: false,
+      bots: [],
+      reply: null,
+      voice: null,
+    };
+    const config = companionConfig();
+    const savedBotId = key ? config.lastBotBySpace[key] : null;
+    const activeBotId = resolveSelectedBotId(snapshot.bots, savedBotId);
+    const savedSpaces = selection.spaceEntries(ctx.model ?? selection.emptyModel(), {
+      activeKey: key,
+      localLabel: desktopMessages(ctx.effectiveLocale()).menuThisComputer,
+    });
+    return {
+      activeSpaceKey: key,
+      spaceLabel: key ? ctx.labelFor(key) : "",
+      multiSpace: savedSpaces.length > 1,
+      spaces: savedSpaces.map((entry) => ({
+        key: entry.key,
+        label: entry.label,
+        active: entry.key === key,
+      })),
+      signedIn: snapshot.signedIn,
+      bots: snapshot.bots,
+      activeBotId,
+      reply: snapshot.reply,
+      voice: snapshot.voice,
+      settings: companionSettingsView(),
+      platform: process.platform,
+      locale: ctx.effectiveLocale(),
+    };
+  }
+
+  /** @param {unknown} sender */
+  function isCompanionPage(sender) {
+    if (orbWindow && !orbWindow.isDestroyed?.() && orbWindow.webContents === sender) return true;
+    if (barWindow && !barWindow.isDestroyed?.() && barWindow.webContents === sender) return true;
+    return false;
+  }
+
+  function broadcastCompanionState() {
+    const payload = companionStateView();
+    for (const win of [orbWindow, barWindow]) {
+      if (!win || win.isDestroyed?.()) continue;
+      if (!win.webContents || win.webContents.isDestroyed?.()) continue;
+      if (typeof win.webContents.send !== "function") continue;
+      win.webContents.send(CHANNELS.companionChanged, payload);
+    }
+  }
+
+  /** @param {unknown} payload */
+  function broadcastCompanionPreferences(payload) {
+    for (const win of [orbWindow, barWindow]) {
+      if (!win || win.isDestroyed?.()) continue;
+      if (!win.webContents || win.webContents.isDestroyed?.()) continue;
+      if (typeof win.webContents.send !== "function") continue;
+      win.webContents.send(CHANNELS.preferencesChanged, payload);
+    }
+  }
+
+  /** @param {string} spaceKey */
+  function forgetCompanionSnapshot(spaceKey) {
+    if (typeof spaceKey !== "string" || spaceKey === "") return;
+    if (snapshots.delete(spaceKey)) {
+      broadcastCompanionState();
+    }
+  }
+
+  /**
+   * Locks a companion window to its single bundled `neha://ui/<fileName>`
+   * document and denies all popups, redirects, and drop-to-navigate attempts.
+   * @param {import("electron").BrowserWindow} win
+   * @param {string} fileName
+   */
+  function lockCompanionNavigation(win, fileName) {
+    const wc = win.webContents;
+    if (!wc) return;
+    const expectedPath = `/${fileName}`;
+    /** @param {unknown} targetUrl */
+    const allowedUrl = (targetUrl) => {
+      if (typeof targetUrl !== "string") return false;
+      try {
+        const parsed = new URL(targetUrl);
+        return (
+          parsed.protocol === `${ctx.UI_SCHEME}:` &&
+          parsed.hostname === "ui" &&
+          parsed.pathname === expectedPath
+        );
+      } catch {
+        return false;
+      }
+    };
+    if (typeof wc.setWindowOpenHandler === "function") {
+      wc.setWindowOpenHandler(() => ({ action: "deny" }));
+    }
+    if (typeof wc.on === "function") {
+      wc.on("will-navigate", (event, url) => {
+        if (!allowedUrl(url)) event.preventDefault();
+      });
+      wc.on("will-redirect", (event, url) => {
+        if (!allowedUrl(url)) event.preventDefault();
+      });
+    }
+  }
+
+  function broadcastCompanionSettings() {
+    const payload = companionSettingsView();
+    const views = [
+      ctx.launcherView,
+      ctx.pickerView,
+      ...[...ctx.spaces.values()].map((entry) => entry.view),
+    ];
+    for (const view of views) {
+      if (!view || view.webContents?.isDestroyed?.()) continue;
+      view.webContents.send(CHANNELS.companionSettingsChanged, payload);
+    }
+    broadcastCompanionState();
+  }
+
+  function primaryWorkArea() {
+    if (screen && typeof screen.getPrimaryDisplay === "function") {
+      return screen.getPrimaryDisplay().workArea;
+    }
+    return { x: 0, y: 0, width: 1440, height: 900 };
+  }
+
+  function cursorWorkArea() {
+    if (
+      screen &&
+      typeof screen.getCursorScreenPoint === "function" &&
+      typeof screen.getDisplayNearestPoint === "function"
+    ) {
+      return screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+    }
+    return primaryWorkArea();
+  }
+
+  /** @param {{ x: number, y: number } | null | undefined} point */
+  function displayWorkAreaFor(point) {
+    if (point && screen && typeof screen.getDisplayNearestPoint === "function") {
+      return screen.getDisplayNearestPoint(point).workArea;
+    }
+    return primaryWorkArea();
+  }
+
+  /** @param {string} fileName */
+  function companionPageUrl(fileName) {
+    const url = new URL(`${ctx.UI_SCHEME}://ui/${fileName}`);
+    url.searchParams.set("locale", ctx.effectiveLocale());
+    return url.toString();
+  }
+
+  function ensureOrbWindow() {
+    if (!isSupported() || typeof BrowserWindow !== "function") return null;
+    if (orbWindow && !orbWindow.isDestroyed()) return orbWindow;
+    const savedPos = companionConfig().orbPosition;
+    const workArea = displayWorkAreaFor(savedPos);
+    const pos = clampOrbPosition(savedPos, workArea, { size: ORB_WINDOW_SIZE });
+    const win = new BrowserWindow({
+      x: pos.x,
+      y: pos.y,
+      width: ORB_WINDOW_SIZE,
+      height: ORB_WINDOW_SIZE,
+      frame: false,
+      transparent: true,
+      hasShadow: false,
+      resizable: false,
+      maximizable: false,
+      minimizable: false,
+      fullscreenable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      focusable: false,
+      show: false,
+      webPreferences: {
+        preload: path.join(__dirname, "preload.js"),
+        additionalArguments: ["--neha-companion"],
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        backgroundThrottling: false,
+      },
+    });
+    if (typeof win.setAlwaysOnTop === "function") {
+      win.setAlwaysOnTop(true, "floating");
+    }
+    if (typeof win.setVisibleOnAllWorkspaces === "function") {
+      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    }
+    lockCompanionNavigation(win, "companion-orb.html");
+    if (typeof win.on === "function") {
+      win.on("closed", () => {
+        if (orbWindow === win) {
+          orbWindow = null;
+          orbLoaded = false;
+        }
+      });
+    }
+    if (typeof win.webContents?.on === "function") {
+      win.webContents.on("did-finish-load", () => {
+        if (orbWindow === win) orbLoaded = true;
+        broadcastCompanionState();
+        if (companionConfig().orbVisible && !ctx.quitting && !win.isDestroyed?.()) {
+          if (typeof win.showInactive === "function") win.showInactive();
+          else if (typeof win.show === "function") win.show();
+        }
+      });
+    }
+    orbWindow = win;
+    orbLoaded = false;
+    if (typeof win.loadURL === "function") {
+      void win.loadURL(companionPageUrl("companion-orb.html")).catch((error) => {
+        ctx.log("cannot load desktop companion orb:", error?.message || String(error));
+      });
+    }
+    return win;
+  }
+
+  function ensureBarWindow() {
+    if (!isSupported() || typeof BrowserWindow !== "function") return null;
+    if (barWindow && !barWindow.isDestroyed()) return barWindow;
+    const bounds = computeBarBounds({ workArea: cursorWorkArea(), barHeight });
+    const win = new BrowserWindow({
+      x: bounds.x,
+      y: bounds.y,
+      width: bounds.width,
+      height: bounds.height,
+      frame: false,
+      transparent: true,
+      hasShadow: false,
+      resizable: false,
+      maximizable: false,
+      minimizable: false,
+      fullscreenable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      show: false,
+      webPreferences: {
+        preload: path.join(__dirname, "preload.js"),
+        additionalArguments: ["--neha-companion"],
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        backgroundThrottling: false,
+      },
+    });
+    if (typeof win.setAlwaysOnTop === "function") {
+      win.setAlwaysOnTop(true, "floating");
+    }
+    if (typeof win.setVisibleOnAllWorkspaces === "function") {
+      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    }
+    lockCompanionNavigation(win, "companion-bar.html");
+    if (typeof win.on === "function") {
+      win.on("blur", () => {
+        // Dismiss calmly on click outside without interrupting any active Bot Run.
+        if (barWindow === win && !win.isDestroyed() && win.isVisible()) {
+          win.hide();
+        }
+      });
+      win.on("closed", () => {
+        if (barWindow === win) barWindow = null;
+      });
+    }
+    if (typeof win.webContents?.on === "function") {
+      win.webContents.on("did-finish-load", () => {
+        broadcastCompanionState();
+      });
+    }
+    barWindow = win;
+    if (typeof win.loadURL === "function") {
+      void win.loadURL(companionPageUrl("companion-bar.html")).catch((error) => {
+        ctx.log("cannot load desktop companion bar:", error?.message || String(error));
+      });
+    }
+    return win;
+  }
+
+  function syncGlobalShortcut() {
+    if (!isSupported() || !globalShortcut) return;
+    const desired = effectiveShortcut();
+    if (registeredShortcut && registeredShortcut !== desired) {
+      try {
+        globalShortcut.unregister(registeredShortcut);
+      } catch {
+        // Unregistering an already-released accelerator is harmless.
+      }
+      registeredShortcut = null;
+    }
+    if (desired === "") {
+      shortcutError = null;
+      return;
+    }
+    if (registeredShortcut === desired) {
+      shortcutError = null;
+      return;
+    }
+    try {
+      const ok = globalShortcut.register(desired, () => {
+        toggleCompanionBar();
+      });
+      if (ok) {
+        registeredShortcut = desired;
+        shortcutError = null;
+      } else {
+        registeredShortcut = null;
+        shortcutError = "conflict";
+        ctx.log("desktop companion shortcut is already in use:", desired);
+      }
+    } catch (error) {
+      registeredShortcut = null;
+      shortcutError = "conflict";
+      ctx.log(
+        "cannot register desktop companion shortcut:",
+        /** @type {{ message?: string }} */ (error)?.message || String(error),
+      );
+    }
+  }
+
+  function syncCompanionOrb() {
+    if (!isSupported()) return;
+    const visible = companionConfig().orbVisible === true && !ctx.quitting;
+    if (visible) {
+      const win = ensureOrbWindow();
+      // Wait for did-finish-load on first creation so a blank frame never flashes.
+      if (win && orbLoaded && !win.isDestroyed?.() && !win.isVisible?.()) {
+        if (typeof win.showInactive === "function") win.showInactive();
+        else if (typeof win.show === "function") win.show();
+      }
+    } else if (orbWindow && !orbWindow.isDestroyed?.()) {
+      orbWindow.hide?.();
+    }
+  }
+
+  function syncCompanion() {
+    if (!isSupported()) return;
+    syncGlobalShortcut();
+    syncCompanionOrb();
+    broadcastCompanionState();
+  }
+
+  function openCompanionBar() {
+    if (!isSupported()) return;
+    const win = ensureBarWindow();
+    if (!win || win.isDestroyed()) return;
+    const bounds = computeBarBounds({ workArea: cursorWorkArea(), barHeight });
+    if (typeof win.setBounds === "function") {
+      win.setBounds(bounds);
+    }
+    broadcastCompanionState();
+    win.show();
+    if (typeof win.focus === "function") win.focus();
+  }
+
+  function closeCompanionBar() {
+    if (!barWindow || barWindow.isDestroyed()) return;
+    barWindow.hide();
+  }
+
+  function toggleCompanionBar() {
+    if (barWindow && !barWindow.isDestroyed() && barWindow.isVisible()) {
+      closeCompanionBar();
+      return;
+    }
+    openCompanionBar();
+  }
+
+  /**
+   * Updates companion preferences and synchronizes shortcut, orb, tray, and UI.
+   * @param {unknown} rawPatch
+   */
+  function setCompanionSettings(rawPatch) {
+    if (!rawPatch || typeof rawPatch !== "object") {
+      return { ok: false, settings: companionSettingsView() };
+    }
+    const patch = /** @type {Record<string, unknown>} */ (rawPatch);
+    /** @type {{ orbVisible?: boolean, shortcut?: string | null, orbPosition?: { x: number, y: number } | null }} */
+    const nextPatch = {};
+    if (typeof patch.orbVisible === "boolean") {
+      nextPatch.orbVisible = patch.orbVisible;
+    }
+    if (patch.resetShortcut === true) {
+      nextPatch.shortcut = null;
+    } else if (patch.shortcut !== undefined) {
+      if (patch.shortcut === null) {
+        nextPatch.shortcut = null;
+      } else {
+        const normalized = selection.normalizeCompanionShortcut(patch.shortcut);
+        if (normalized === null) {
+          return { ok: false, code: "invalid_shortcut", settings: companionSettingsView() };
+        }
+        nextPatch.shortcut = normalized;
+      }
+    }
+    ctx.writeModel(selection.setCompanion(ctx.model, nextPatch));
+    syncGlobalShortcut();
+    syncCompanionOrb();
+    ctx.installMenu?.();
+    broadcastCompanionSettings();
+    return { ok: true, settings: companionSettingsView() };
+  }
+
+  /**
+   * @param {string} spaceKey
+   * @param {unknown} rawSnapshot
+   */
+  function updateCompanionSnapshot(spaceKey, rawSnapshot) {
+    if (typeof spaceKey !== "string" || spaceKey === "") return;
+    snapshots.set(spaceKey, sanitizeCompanionSnapshot(rawSnapshot));
+    if (spaceKey === activeSpaceKey()) {
+      broadcastCompanionState();
+    }
+  }
+
+  /** @param {Record<string, unknown>} command */
+  function dispatchToActiveSpace(command) {
+    const entry = activeSpaceEntry();
+    if (!entry?.view || entry.view.webContents?.isDestroyed?.()) {
+      return false;
+    }
+    entry.view.webContents.send(CHANNELS.companionCommand, command);
+    return true;
+  }
+
+  function openOrbContextMenu() {
+    if (!orbWindow || orbWindow.isDestroyed() || typeof Menu?.buildFromTemplate !== "function") {
+      return;
+    }
+    const state = companionStateView();
+    const template = buildOrbContextMenuTemplate({
+      locale: ctx.effectiveLocale(),
+      appName: ctx.appIdentity?.productName ?? "Neha",
+      shortcutLabel: state.settings.effectiveShortcut,
+      bots: state.bots,
+      activeBotId: state.activeBotId,
+      canVoice: state.voice?.canVoice !== false,
+      onQuickAsk: () => openCompanionBar(),
+      onStartVoice: () => {
+        if (!state.activeBotId) return;
+        dispatchToActiveSpace({ type: "startVoice", botId: state.activeBotId });
+        ctx.showMainWindow();
+      },
+      onSelectBot: (botId) => {
+        if (state.activeSpaceKey) {
+          ctx.writeModel(selection.setCompanionLastBot(ctx.model, state.activeSpaceKey, botId));
+          broadcastCompanionState();
+        }
+      },
+      onOpenSettings: () => {
+        ctx.showMainWindow();
+        dispatchToActiveSpace({ type: "openSettings" });
+      },
+      onOpenNeha: () => ctx.showMainWindow(),
+      onHideOrb: () => setCompanionSettings({ orbVisible: false }),
+    });
+    Menu.buildFromTemplate(template).popup({ window: orbWindow });
+  }
+
+  /** @param {unknown} rawAction */
+  function handleCompanionAction(rawAction) {
+    if (!rawAction || typeof rawAction !== "object") return { ok: false };
+    const action = /** @type {Record<string, unknown>} */ (rawAction);
+    const type = action.type;
+
+    if (type === "openBar") {
+      openCompanionBar();
+      return { ok: true };
+    }
+    if (type === "closeBar") {
+      closeCompanionBar();
+      return { ok: true };
+    }
+    if (type === "openOrbMenu") {
+      openOrbContextMenu();
+      return { ok: true };
+    }
+    if (type === "moveOrb" || type === "saveOrbPosition") {
+      const dx = typeof action.dx === "number" && Number.isFinite(action.dx) ? action.dx : 0;
+      const dy = typeof action.dy === "number" && Number.isFinite(action.dy) ? action.dy : 0;
+      if (!orbWindow || orbWindow.isDestroyed()) return { ok: false };
+      const current = orbWindow.getBounds();
+      const candidate = { x: current.x + dx, y: current.y + dy };
+      const workArea = displayWorkAreaFor(candidate);
+      const clamped = clampOrbPosition(candidate, workArea, {
+        size: ORB_WINDOW_SIZE,
+        snap: type === "saveOrbPosition",
+      });
+      orbWindow.setBounds({
+        x: clamped.x,
+        y: clamped.y,
+        width: ORB_WINDOW_SIZE,
+        height: ORB_WINDOW_SIZE,
+      });
+      if (type === "saveOrbPosition") {
+        ctx.writeModel(selection.setCompanion(ctx.model, { orbPosition: clamped }));
+      }
+      return { ok: true, position: clamped };
+    }
+    /** @param {unknown} rawId */
+    const boundedId = (rawId) => {
+      if (typeof rawId !== "string") return "";
+      const trimmed = rawId.trim();
+      return trimmed.length > 0 && trimmed.length <= 128 ? trimmed : "";
+    };
+
+    if (type === "selectBot") {
+      const botId = boundedId(action.botId);
+      const key = activeSpaceKey();
+      if (!botId || !key) return { ok: false };
+      ctx.writeModel(selection.setCompanionLastBot(ctx.model, key, botId));
+      broadcastCompanionState();
+      return { ok: true };
+    }
+    if (type === "sendMessage") {
+      const text = typeof action.text === "string" ? action.text.slice(0, MAX_MESSAGE_CHARS) : "";
+      const attachment = sanitizeAttachment(action.attachment);
+      if (text.trim() === "" && !attachment) return { ok: false };
+      const state = companionStateView();
+      const botId = boundedId(action.botId) || state.activeBotId;
+      if (!botId) return { ok: false };
+      if (state.activeSpaceKey) {
+        ctx.writeModel(selection.setCompanionLastBot(ctx.model, state.activeSpaceKey, botId));
+      }
+      const requestId =
+        typeof action.requestId === "string" && action.requestId.length <= 128
+          ? action.requestId
+          : `cmp-${Date.now()}`;
+      const ok = dispatchToActiveSpace({
+        type: "send",
+        botId,
+        text,
+        attachment,
+        requestId,
+      });
+      broadcastCompanionState();
+      return { ok, requestId };
+    }
+    if (type === "openChat") {
+      const botId = boundedId(action.botId);
+      const chatId = boundedId(action.chatId) || null;
+      const messageId = boundedId(action.messageId) || null;
+      closeCompanionBar();
+      ctx.showMainWindow();
+      dispatchToActiveSpace({ type: "openChat", botId, chatId, messageId });
+      return { ok: true };
+    }
+    if (type === "startVoice") {
+      const state = companionStateView();
+      const botId = boundedId(action.botId) || state.activeBotId;
+      if (!botId) return { ok: false };
+      closeCompanionBar();
+      ctx.showMainWindow();
+      dispatchToActiveSpace({ type: "startVoice", botId });
+      return { ok: true };
+    }
+    if (type === "startDictation") {
+      const state = companionStateView();
+      const botId = boundedId(action.botId) || state.activeBotId;
+      if (!botId) return { ok: false };
+      closeCompanionBar();
+      ctx.showMainWindow();
+      dispatchToActiveSpace({ type: "startDictation", botId });
+      return { ok: true };
+    }
+    if (type === "stopVoice") {
+      dispatchToActiveSpace({ type: "stopVoice" });
+      return { ok: true };
+    }
+    if (type === "openMain") {
+      closeCompanionBar();
+      ctx.showMainWindow();
+      return { ok: true };
+    }
+    if (type === "openSettings") {
+      closeCompanionBar();
+      ctx.showMainWindow();
+      dispatchToActiveSpace({ type: "openSettings" });
+      return { ok: true };
+    }
+    if (type === "hideOrb") {
+      return setCompanionSettings({ orbVisible: false });
+    }
+    if (type === "resizeBar") {
+      const nextHeight =
+        typeof action.height === "number" && Number.isFinite(action.height)
+          ? Math.max(BAR_MIN_HEIGHT, Math.min(BAR_MAX_HEIGHT, Math.round(action.height)))
+          : BAR_MIN_HEIGHT;
+      barHeight = nextHeight;
+      if (barWindow && !barWindow.isDestroyed()) {
+        const current = barWindow.getBounds();
+        const workArea = displayWorkAreaFor(current);
+        const maxY = Math.max(workArea.y + 16, workArea.y + workArea.height - barHeight - 16);
+        barWindow.setBounds({
+          x: current.x,
+          y: Math.min(current.y, maxY),
+          width: current.width,
+          height: barHeight,
+        });
+      }
+      return { ok: true };
+    }
+    if (type === "switchSpace") {
+      const key = typeof action.key === "string" ? action.key : "";
+      if (!key) return { ok: false };
+      // Only switch to an already-saved Space: a Hosted-only shell must never
+      // auto-start a Local Space through companion Space switching.
+      const saved =
+        key === selection.LOCAL_KEY
+          ? ctx.model?.local != null
+          : selection.addressOf(ctx.model, key) !== null;
+      if (!saved) return { ok: false };
+      void ctx
+        .showSpace(key)
+        .then(() => broadcastCompanionState())
+        .catch(() => {});
+      return { ok: true };
+    }
+
+    return { ok: false };
+  }
+
+  function destroyCompanion() {
+    if (registeredShortcut && globalShortcut) {
+      try {
+        globalShortcut.unregister(registeredShortcut);
+      } catch {
+        // Ignore teardown errors.
+      }
+      registeredShortcut = null;
+    }
+    if (barWindow && !barWindow.isDestroyed?.()) {
+      barWindow.destroy?.();
+    }
+    barWindow = null;
+    if (orbWindow && !orbWindow.isDestroyed?.()) {
+      orbWindow.destroy?.();
+    }
+    orbWindow = null;
+    orbLoaded = false;
+  }
+
+  return {
+    broadcastCompanionPreferences,
+    broadcastCompanionSettings,
+    broadcastCompanionState,
+    closeCompanionBar,
+    companionSettingsView,
+    companionStateView,
+    destroyCompanion,
+    forgetCompanionSnapshot,
+    handleCompanionAction,
+    isCompanionPage,
+    openCompanionBar,
+    setCompanionSettings,
+    syncCompanion,
+    toggleCompanionBar,
+    updateCompanionSnapshot,
+  };
+}
+
+module.exports = {
+  BAR_MAX_HEIGHT,
+  BAR_MIN_HEIGHT,
+  BAR_WIDTH,
+  ORB_WINDOW_SIZE,
+  buildOrbContextMenuTemplate,
+  clampOrbPosition,
+  companionSupported,
+  computeBarBounds,
+  createCompanionShell,
+  defaultOrbPosition,
+  resolveSelectedBotId,
+  sanitizeCompanionSnapshot,
+};

@@ -242,6 +242,15 @@
      fixed so a scanner sees the same contrast in either palette. */
     --qr-ground: #fff;
     --qr-modules: #0a0a0a;
+
+    /* The floating desktop companion sits over arbitrary wallpapers and windows
+     whose luminance does not follow the client's theme. Keep ink-black coats
+     true black and lift silhouettes with contour drop shadows instead of a
+     surface-matched cutout ring. */
+    --orb-black-fill: #0a0a0a;
+    --orb-black-eye: #ffffff;
+    --orb-contour: drop-shadow(0 1px 2px rgb(0 0 0 / 28%)) drop-shadow(0 4px 10px rgb(0 0 0 / 22%));
+    --elev-orb-dot: 0 0 0 1.5px rgb(255 255 255 / 92%), 0 1px 4px rgb(0 0 0 / 35%);
   }
 
   /* The dark palette sits behind the same semantic names, so every component
@@ -352,6 +361,11 @@
 
     --qr-ground: #fff;
     --qr-modules: #0a0a0a;
+
+    --orb-black-fill: #0a0a0a;
+    --orb-black-eye: #ffffff;
+    --orb-contour: drop-shadow(0 1px 2px rgb(0 0 0 / 34%)) drop-shadow(0 4px 12px rgb(0 0 0 / 30%));
+    --elev-orb-dot: 0 0 0 1.5px rgb(10 10 10 / 88%), 0 1px 4px rgb(0 0 0 / 45%);
   }
 
   @media (max-width: 900px) {

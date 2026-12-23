@@ -158,7 +158,14 @@ describe("the static style audit", () => {
   it("loads the shared foundation before each entry's own sheets", () => {
     // The layer declaration has to be parsed before any page rule, and the
     // small entries must not pull the signed-in shell's composition.
-    for (const entry of ["index", "console", "desktop", "spaces"]) {
+    for (const entry of [
+      "index",
+      "console",
+      "desktop",
+      "spaces",
+      "companion-orb",
+      "companion-bar",
+    ]) {
       const source = readFileSync(resolve(process.cwd(), "src/app", `${entry}.tsx`), "utf8");
       const foundation = source.indexOf('import "@/shared/styles/base.css";');
       expect(foundation, entry).toBeGreaterThanOrEqual(0);

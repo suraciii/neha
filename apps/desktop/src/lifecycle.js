@@ -248,6 +248,7 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
       app.on("will-quit", () => {
         // The shutdown path always releases the sleep blocker, even when a start
         // or stop already ended the Space unexpectedly.
+        ctx.destroyCompanion?.();
         ctx.sleepBlocker.release();
         ctx.tray?.destroy();
         ctx.tray = null;
@@ -337,6 +338,7 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
           // arrived during startup replaces it instead of racing it.
           ctx.markDesktopLinkReady();
           ctx.handleDeepLinkArgv(process.argv);
+          ctx.syncCompanion?.();
         })
         .catch(ctx.fail);
     }
