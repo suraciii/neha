@@ -39,6 +39,12 @@ screen lists every Space saved on this device and marks the active one. Tap a
 Space to open it or choose **Add a Space** to connect another. Back from the
 list leaves the app.
 
+A Hosted deployment's root address—the domain without a Space's subdomain, such
+as `https://neha.example.com`—is the Account's entry point rather than a Space.
+Pasting it opens that deployment's Console inside the app and saves nothing:
+sign in, then choose **Open** beside a Space in Your Spaces, and the app opens
+that Space instead of handing it to the browser.
+
 Open the menu beside a Space, choose **Remove this Space** and confirm **Remove**.
 This forgets the Space locally and signs this device out when a hosted Space
 answers. For a direct Space it removes the saved

@@ -134,43 +134,32 @@ final class SpaceBootstrap {
      */
     static String extractCustomDomainRootCandidate(String spaceOrigin, String json) {
         String normalizedSpace = parseOrigin(spaceOrigin);
-        if (normalizedSpace == null || json == null) return null;
-        try {
-            Json parser = new Json(json);
-            parser.expect('{');
-            String addressMode = null;
-            String rootOrigin = null;
-            boolean seenAddressMode = false;
-            boolean seenRootOrigin = false;
-            parser.whitespace();
-            if (!parser.consume('}')) {
-                do {
-                    String key = parser.string();
-                    parser.expect(':');
-                    if ("address_mode".equals(key)) {
-                        if (seenAddressMode) return null;
-                        seenAddressMode = true;
-                        addressMode = parser.string();
-                    } else if ("root_origin".equals(key)) {
-                        if (seenRootOrigin) return null;
-                        seenRootOrigin = true;
-                        rootOrigin = parser.nullableString();
-                    } else {
-                        parser.skipValue(0);
-                    }
-                } while (parser.consume(','));
-                parser.expect('}');
-            }
-            parser.finish();
-            if (!MODE_SUBDOMAIN.equals(addressMode)) return null;
-            String normalizedRoot = normalizeRootOrigin(rootOrigin);
-            if (normalizedRoot == null || !isCustomSpaceOrigin(normalizedSpace, normalizedRoot)) {
-                return null;
-            }
-            return normalizedRoot;
-        } catch (IllegalArgumentException invalid) {
+        if (normalizedSpace == null) return null;
+        Topology topology = readTopology(json);
+        if (topology == null || !MODE_SUBDOMAIN.equals(topology.addressMode)) return null;
+        String normalizedRoot = normalizeRootOrigin(topology.rootOrigin);
+        if (normalizedRoot == null || !isCustomSpaceOrigin(normalizedSpace, normalizedRoot)) {
             return null;
         }
+        return normalizedRoot;
+    }
+
+    /**
+     * The normalized deployment root when {@code origin} is itself the root of a
+     * Subdomain deployment, judged by its {@code /api/host/config} answer.
+     *
+     * <p>A deployment root is the Account's entry point, not a Space: it serves
+     * the bridge-less Console and answers no Space bootstrap of its own. Only a
+     * {@code subdomain} answer that names {@code origin} as its own root
+     * qualifies, so a Space subdomain beneath some root never does.
+     */
+    static String deploymentRoot(String origin, String hostConfigJson) {
+        String normalizedOrigin = normalizeRootOrigin(origin);
+        if (normalizedOrigin == null) return null;
+        Topology topology = readTopology(hostConfigJson);
+        if (topology == null || !MODE_SUBDOMAIN.equals(topology.addressMode)) return null;
+        String normalizedRoot = normalizeRootOrigin(topology.rootOrigin);
+        return normalizedOrigin.equals(normalizedRoot) ? normalizedRoot : null;
     }
 
     /**
@@ -225,7 +214,32 @@ final class SpaceBootstrap {
      * origins return {@code null}.
      */
     static SpaceBootstrap parse(String spaceOrigin, String json) {
-        if (parseOrigin(spaceOrigin) == null || json == null) return null;
+        if (parseOrigin(spaceOrigin) == null) return null;
+        Topology topology = readTopology(json);
+        if (topology == null) return null;
+        return of(spaceOrigin, topology.addressMode, topology.rootOrigin);
+    }
+
+    /** The two addressing fields a bootstrap or host-config answer carries. */
+    private static final class Topology {
+
+        private final String addressMode;
+        private final String rootOrigin;
+
+        Topology(String addressMode, String rootOrigin) {
+            this.addressMode = addressMode;
+            this.rootOrigin = rootOrigin;
+        }
+    }
+
+    /**
+     * Reads {@code address_mode} and {@code root_origin} from one JSON answer.
+     *
+     * <p>A duplicate or mistyped field is a malformed answer, never a later
+     * value that overwrites an earlier one.
+     */
+    private static Topology readTopology(String json) {
+        if (json == null) return null;
         try {
             Json parser = new Json(json);
             parser.expect('{');
@@ -253,7 +267,7 @@ final class SpaceBootstrap {
                 parser.expect('}');
             }
             parser.finish();
-            return of(spaceOrigin, addressMode, rootOrigin);
+            return new Topology(addressMode, rootOrigin);
         } catch (IllegalArgumentException invalid) {
             return null;
         }
@@ -399,6 +413,32 @@ final class SpaceBootstrap {
         return isConsolePath(path)
             || "/space-invite".equals(path)
             || "/invite".equals(path)
+            || "/device".equals(path);
+    }
+
+    /**
+     * Whether {@code url} could name a deployment root, judged without knowing
+     * any origin.
+     *
+     * <p>A shell that must probe an unknown address uses this to spend the probe
+     * only where a root is plausible: a bare origin is how a root is usually
+     * shared, and every other candidate is one of the root's own entry pages.
+     * Ordinary Space pages keep their immediate handling instead of waiting on a
+     * probe that cannot change their meaning.
+     */
+    static boolean mayNameDeploymentRoot(String url) {
+        if (url == null) return false;
+        URI uri = parseUri(url.trim());
+        if (uri == null) return false;
+        String path = normalizePath(uri.getRawPath());
+        if (path == null) return false;
+        return "/".equals(path)
+            || isConsolePath(path)
+            || "/space-invite".equals(path)
+            || "/invite".equals(path)
+            || "/setup".equals(path)
+            || "/login".equals(path)
+            || "/reset".equals(path)
             || "/device".equals(path);
     }
 

@@ -513,6 +513,19 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
                     prepareSpaceLoad(url);
                     new Thread(
                         () -> {
+                            // A deployment root saved by an earlier release is
+                            // the Account's entry point, not a Space: its
+                            // Console belongs in the bridge-less root overlay,
+                            // where opening a Space completes in the app.
+                            String rootOrigin = NehaSpacePlugin.fetchDeploymentRoot(nextOrigin);
+                            if (rootOrigin != null) {
+                                new SpaceStore(MainActivity.this).forget(nextOrigin);
+                                runOnUiThread(() -> {
+                                    if (isFinishing() || isDestroyed()) return;
+                                    openDeploymentRoot(rootOrigin);
+                                });
+                                return;
+                            }
                             SpaceBootstrap bootstrap = NehaSpacePlugin.fetchBootstrap(nextOrigin);
                             if (bootstrap != null) {
                                 new SpaceStore(MainActivity.this).setBootstrap(nextOrigin, bootstrap);
@@ -531,6 +544,24 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             }
             loadSpaceInWebView(url, null);
         });
+    }
+
+    /**
+     * Opens a deployment root's Console in the root overlay and leaves the Space
+     * surface, since no Space is being shown.
+     */
+    void openDeploymentRoot(String rootOrigin) {
+        String normalizedRoot = SpaceBootstrap.normalizeRootOrigin(rootOrigin);
+        if (normalizedRoot == null) {
+            showChooser();
+            return;
+        }
+        // No Space is being shown: settle any in-flight Space load so its
+        // pending callbacks cannot reveal a page behind the Console.
+        openGeneration++;
+        leaveSpace();
+        lastRequested = null;
+        openRoot(normalizedRoot, normalizedRoot + "/console/spaces");
     }
 
     /**
@@ -849,6 +880,34 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             openSpace(link.url());
             return;
         }
+        // Only a Console entry path can name a deployment root. Any other
+        // unknown address keeps the immediate confirmation below instead of
+        // waiting on a probe that would leave the dialog late.
+        if (!SpaceBootstrap.mayNameDeploymentRoot(link.url())) {
+            confirmDeepLinkOpen(link);
+            return;
+        }
+        // A deployment root is the Account's entry point, not a Space: a shared
+        // link to one opens its Console in the root overlay and saves nothing.
+        new Thread(
+            () -> {
+                String rootOrigin = NehaSpacePlugin.fetchDeploymentRoot(link.origin());
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (rootOrigin != null) {
+                        openDeploymentRoot(rootOrigin);
+                    } else {
+                        confirmDeepLinkOpen(link);
+                    }
+                });
+            },
+            "neha-deeplink-root"
+        ).start();
+    }
+
+    private void confirmDeepLinkOpen(DeepLink link) {
+        SpaceStore store = new SpaceStore(this);
+        SpaceList list = store.spaces();
         if (list.hasHostnameConflict(link.origin())) {
             showErrorNotice(R.string.error_hostname_conflict);
             return;
