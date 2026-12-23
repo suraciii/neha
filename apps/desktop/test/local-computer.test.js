@@ -11,11 +11,13 @@ const { exposeMain } = require("./support/main-harness");
 
 const {
   CREDENTIAL_REJECTED,
+  DESKTOP_UPDATE_EVENT,
   UNREADABLE_PAIRINGS,
   applyPairing,
   detectedMachineName,
   isLocalComputerAction,
   localComputerConnectFailure,
+  localComputerDesktopUpdate,
   localComputerId,
   localComputerStatus,
   machineName,
@@ -24,6 +26,7 @@ const {
   prefetchPairings,
   randomSecret,
   readPairings,
+  redactLocalComputerLogLine,
   refreshPairing,
   removePairing,
   startRemotePairing,
@@ -1088,4 +1091,111 @@ test("machineName falls back to Computer only when no real name is detected", ()
     "pluto",
     "a real detected name is returned as-is",
   );
+});
+
+test("a daemon's Desktop update request is recognized field by field and nothing else is", () => {
+  const record = (fields) =>
+    JSON.stringify({
+      service: "neha-computer",
+      target: "neha::computer",
+      event: "computer.update.desktop",
+      ...fields,
+    });
+  const request = localComputerDesktopUpdate(
+    record({
+      request_id: "update-1",
+      target_version: "2027.1.1",
+      manifest_path: "/api/computer/update/manifest",
+      expected_sha256: "ab".repeat(32),
+      space_url: "https://space.example",
+      desktop_feed_ticket: "ticket-1",
+    }),
+  );
+  assert.deepEqual(request, {
+    request_id: "update-1",
+    target_version: "2027.1.1",
+    manifest_path: "/api/computer/update/manifest",
+    expected_sha256: "ab".repeat(32),
+    space_url: "https://space.example",
+    desktop_feed_ticket: "ticket-1",
+  });
+  assert.equal(DESKTOP_UPDATE_EVENT, "computer.update.desktop");
+
+  // Without a ticket, digest, or Space origin the request still reaches the
+  // shell, which applies its own fallback and refusal rules.
+  assert.deepEqual(
+    localComputerDesktopUpdate(
+      record({ request_id: "u", target_version: "1", manifest_path: "/m" }),
+    ),
+    {
+      request_id: "u",
+      target_version: "1",
+      manifest_path: "/m",
+      expected_sha256: null,
+      space_url: null,
+      desktop_feed_ticket: null,
+    },
+  );
+
+  // A record from another service or target, or without the request's identity,
+  // is not an update request.
+  for (const line of [
+    JSON.stringify({
+      service: "neha-space",
+      target: "neha::computer",
+      event: DESKTOP_UPDATE_EVENT,
+      request_id: "u",
+      target_version: "1",
+      manifest_path: "/m",
+    }),
+    JSON.stringify({
+      service: "neha-computer",
+      target: "neha::computer::status",
+      event: DESKTOP_UPDATE_EVENT,
+      request_id: "u",
+      target_version: "1",
+      manifest_path: "/m",
+    }),
+    record({ request_id: "", target_version: "1", manifest_path: "/m" }),
+    record({ request_id: "u", target_version: "", manifest_path: "/m" }),
+    record({
+      request_id: "u",
+      target_version: "1",
+      manifest_path: "https://evil.example/manifest",
+    }),
+    record({ request_id: "u", target_version: "1", manifest_path: "//evil.example/manifest" }),
+    record({ request_id: "u", target_version: "1", manifest_path: "manifest" }),
+    record({ request_id: 7, target_version: "1", manifest_path: "/m" }),
+    "not json",
+  ]) {
+    assert.equal(localComputerDesktopUpdate(line), null, line);
+  }
+  // The Computer's own token never appears in the record the shell reads.
+  const update = /** @type {Record<string, unknown>} */ (
+    localComputerDesktopUpdate(
+      record({
+        request_id: "u",
+        target_version: "1",
+        manifest_path: "/m",
+        token: "never expose this",
+      }),
+    )
+  );
+  assert.equal("token" in update, false);
+  assert.equal(JSON.stringify(update).includes("never expose this"), false);
+});
+
+test("a Desktop feed ticket is redacted before daemon output reaches a log", () => {
+  const line = JSON.stringify({
+    service: "neha-computer",
+    target: "neha::computer",
+    event: DESKTOP_UPDATE_EVENT,
+    request_id: "update-1",
+    desktop_feed_ticket: "short-lived-ticket",
+  });
+  const safe = redactLocalComputerLogLine(line);
+  assert.equal(safe.includes("short-lived-ticket"), false);
+  assert.equal(JSON.parse(safe).desktop_feed_ticket, "[redacted]");
+  assert.equal(line.includes("short-lived-ticket"), true, "the input is not mutated");
+  assert.equal(redactLocalComputerLogLine("not json"), "not json");
 });

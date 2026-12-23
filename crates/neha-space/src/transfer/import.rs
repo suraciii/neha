@@ -2136,7 +2136,7 @@ fn build_computer_row(
             ),
             "sharing" => Cell::Text("shared".to_owned()),
             "is_space" => Cell::Int(1),
-            "ssh_json" | "execution_policy" | "screen_geometry" => Cell::Null,
+            "ssh_json" | "execution_policy" | "screen_geometry" | "update_policy" => Cell::Null,
             other => {
                 return Err(database_error(format!(
                     "target table computers column {other} has no import value"

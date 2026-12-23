@@ -181,9 +181,14 @@ function scopeText(scope: ApprovalScope | string): string {
   if ("screen" in scope) return t("approval.scope.screen");
   if ("app_control" in scope) return t("approval.scope.appControl");
   if ("local_computer" in scope) return t("approval.scope.localComputer");
+  if ("computer_update" in scope) return t("approval.scope.computerUpdate");
   if ("read_grant" in scope)
     return t("approval.scope.readGrant", { folder: escapeControls(scope.read_grant.folder) });
   return t("approval.scope.grant", { folder: escapeControls(scope.grant.folder) });
+}
+
+function isComputerUpdateScope(scope: unknown): boolean {
+  return typeof scope === "object" && scope !== null && "computer_update" in scope;
 }
 
 // Whether the card still takes an answer: it waits, and its offer has not
@@ -491,11 +496,13 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     scope() !== null &&
     ((props.approval.reason !== "grant" && props.approval.reason !== "read_grant") ||
       props.canLasting !== false);
+  const computerUpdate = () => isComputerUpdateScope(props.approval.lasting_scope);
 
   // The lasting answer names the machine it covers, so a reader never takes it
   // for one that reaches another Computer. The first-use card words its own
   // lasting choice below, so this covers the other reasons.
   const lastingLabel = () => {
+    if (computerUpdate()) return t("chat.approval.alwaysAllowComputerUpdate");
     const name = onHome() && !targetIsSsh() ? null : targetName();
     if (props.approval.reason === "read_grant") {
       return name === null
@@ -540,6 +547,11 @@ export default function ApprovalCard(props: ApprovalCardProps) {
           }
           return t("approval.outcome.firstUseOnce");
         }
+      }
+      if (computerUpdate()) {
+        return props.approval.decidedLasting === true
+          ? t("approval.outcome.computerUpdateAuto")
+          : t("approval.outcome.computerUpdateOnce");
       }
       return t("approval.outcome.allowed");
     }
@@ -725,7 +737,9 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                       >
                         {props.approval.reason === "read_grant"
                           ? t("chat.approval.allowReadOnce")
-                          : t("chat.approval.allowOnce")}
+                          : computerUpdate()
+                            ? t("chat.approval.updateComputer")
+                            : t("chat.approval.allowOnce")}
                       </Button>
                       <Show when={lastingOffered()}>
                         <Button

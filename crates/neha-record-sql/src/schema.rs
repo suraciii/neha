@@ -4,18 +4,19 @@
 //! tables. A home keeps it at a fixed name; the schema version lives inside
 //! the database and is upgraded in place.
 //!
-//! The fresh baseline is the schema 65 layout folded into one canonical DDL
-//! list. Only the additive schema 66 web-search columns and schema 67 lookup
-//! indexes upgrade an existing database; anything older than the oldest
-//! supported baseline (schema 65) is refused instead of half-upgraded.
+//! The fresh baseline is the schema 66 layout folded into one canonical DDL
+//! list. Only the additive schema 67 lookup indexes and schema 68
+//! `computers.update_policy` upgrade an existing database; anything older than
+//! the oldest supported baseline (schema 66) is refused instead of
+//! half-upgraded.
 
 use sqlx::{Connection, SqliteConnection};
 
 pub use neha::schema::{
     BOT_TEMPLATE_LINKS_SCHEMA_VERSION, COMPUTE_POOLS_SPACE_SCHEMA_VERSION,
-    DIGEST_WATERMARKS_SCHEMA_VERSION, EVENT_RETENTION_SCHEMA_VERSION, P2P_PEERS_SCHEMA_VERSION,
-    SCHEMA_VERSION, SchemaError, build_schema_version, parse_schema_build_label,
-    schema_build_label,
+    COMPUTER_UPDATE_POLICY_SCHEMA_VERSION, DIGEST_WATERMARKS_SCHEMA_VERSION,
+    EVENT_RETENTION_SCHEMA_VERSION, P2P_PEERS_SCHEMA_VERSION, SCHEMA_VERSION, SchemaError,
+    build_schema_version, parse_schema_build_label, schema_build_label,
 };
 
 /// Maps a SQL backend failure into the pure schema error, preserving
@@ -372,6 +373,7 @@ pub const REQUIRED_AUXILIARY_COLUMNS: &[(&str, &[&str])] = &[
         ],
     ),
     ("bots", &["starter_prompts_json"]),
+    ("computers", &["update_policy"]),
 ];
 
 /// Every static index in the folded schema 65 baseline plus the additive
@@ -525,16 +527,16 @@ pub const V38_PROJECTION_TABLES: [&str; 1] = ["file_scopes"];
 /// The oldest Space schema the current build upgrades in place.
 const OLDEST_SUPPORTED_SCHEMA_VERSION: i64 = SCHEMA_VERSION - 2;
 
-/// The single fresh baseline: the complete schema 65 layout, in creation order.
+/// The single fresh baseline: the complete schema 66 layout, in creation order.
 ///
 /// The schema 62 `runs_active_bot_chat` index, the schema 63
 /// `digest_watermarks` preference table, the schema 64 `p2p_peers` auxiliary
 /// table, and the schema 65 `bot_template_links` projection table and
-/// `bots.starter_prompts_json` column are folded in here. The additive schema
-/// 66 web-search columns and schema 67 lookup indexes are applied by the
-/// migration steps after this baseline, so a version-0 database reaches the
-/// current schema through the same upgrade path as a schema 65 database.
-const BASELINE_V65_STATEMENTS: &[&str] = &[
+/// `bots.starter_prompts_json` column and the schema 66 web-search columns are
+/// folded in here. The additive schema 67 lookup indexes and schema 68 update
+/// policy are applied after this baseline, so a version-0 database reaches the
+/// current schema through the same upgrade path as a schema 66 database.
+const BASELINE_V66_STATEMENTS: &[&str] = &[
     "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     "CREATE TABLE events (seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, class TEXT NOT NULL, version INTEGER NOT NULL, at INTEGER NOT NULL, author TEXT NOT NULL, acting TEXT, command TEXT, data TEXT NOT NULL)",
     "CREATE TABLE commands (command_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, first_seq INTEGER NOT NULL, last_seq INTEGER NOT NULL, result TEXT, created_at INTEGER NOT NULL DEFAULT 0)",
@@ -560,7 +562,7 @@ const BASELINE_V65_STATEMENTS: &[&str] = &[
     "CREATE INDEX files_chat_seq ON files(chat_id, seq DESC)",
     "CREATE INDEX files_author_seq ON files(author, seq DESC)",
     "CREATE INDEX files_sha256 ON files(sha256)",
-    "CREATE TABLE runs (run_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, bot_id TEXT NOT NULL, acting_id TEXT NOT NULL, command_id TEXT NOT NULL, message_id TEXT NOT NULL, origin TEXT NOT NULL, quiet INTEGER NOT NULL, standing_work_id TEXT, standing_scheduled_at BIGINT, status TEXT NOT NULL, started_at BIGINT, standing_command TEXT, standing_interval BIGINT, standing_generation BIGINT, standing_manual INTEGER NOT NULL DEFAULT 0, started_seq BIGINT, seq BIGINT NOT NULL, usage_seq BIGINT NOT NULL, reply_id TEXT, error TEXT, approval_id TEXT, vault_request_id TEXT, question_id TEXT, cwd TEXT, cwd_writable INTEGER NOT NULL, computer_id TEXT, access_json TEXT, usage_uncached_input BIGINT NOT NULL, usage_cache_read BIGINT NOT NULL, usage_cache_write BIGINT NOT NULL, usage_output BIGINT NOT NULL, usage_reasoning BIGINT NOT NULL, steps_json TEXT NOT NULL, plan_json TEXT NOT NULL, waiting_json TEXT, subagent TEXT, subagent_title TEXT, subagent_parent TEXT, input TEXT, result TEXT, delivered INTEGER NOT NULL DEFAULT 0, tainted INTEGER, finished_at BIGINT, PRIMARY KEY (run_id))",
+    "CREATE TABLE runs (run_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, bot_id TEXT NOT NULL, acting_id TEXT NOT NULL, command_id TEXT NOT NULL, message_id TEXT NOT NULL, origin TEXT NOT NULL, quiet INTEGER NOT NULL, standing_work_id TEXT, standing_scheduled_at BIGINT, status TEXT NOT NULL, started_at BIGINT, standing_command TEXT, standing_interval BIGINT, standing_generation BIGINT, standing_manual INTEGER NOT NULL DEFAULT 0, started_seq BIGINT, seq BIGINT NOT NULL, usage_seq BIGINT NOT NULL, reply_id TEXT, error TEXT, approval_id TEXT, vault_request_id TEXT, question_id TEXT, cwd TEXT, cwd_writable INTEGER NOT NULL, computer_id TEXT, access_json TEXT, usage_uncached_input BIGINT NOT NULL, usage_cache_read BIGINT NOT NULL, usage_cache_write BIGINT NOT NULL, usage_output BIGINT NOT NULL, usage_reasoning BIGINT NOT NULL, steps_json TEXT NOT NULL, plan_json TEXT NOT NULL, waiting_json TEXT, subagent TEXT, subagent_title TEXT, subagent_parent TEXT, input TEXT, result TEXT, delivered INTEGER NOT NULL DEFAULT 0, tainted INTEGER, finished_at BIGINT, usage_web_search_requests BIGINT NOT NULL DEFAULT 0, PRIMARY KEY (run_id))",
     "CREATE INDEX runs_bot_started ON runs(bot_id, started_at)",
     "CREATE INDEX runs_chat_seq ON runs(chat_id, seq DESC)",
     "CREATE INDEX runs_status_started ON runs(status, started_at)",
@@ -597,7 +599,7 @@ const BASELINE_V65_STATEMENTS: &[&str] = &[
     "CREATE TABLE run_metadata (run TEXT NOT NULL, model_name TEXT NOT NULL, thinking_level TEXT, PRIMARY KEY (run))",
     "CREATE TABLE file_scopes (chat_id TEXT NOT NULL, file_id TEXT NOT NULL, name TEXT NOT NULL, name_folded TEXT NOT NULL, media_type TEXT NOT NULL, sha256 TEXT NOT NULL, size BIGINT NOT NULL, author TEXT NOT NULL, acting_id TEXT, at BIGINT NOT NULL, seq BIGINT NOT NULL, PRIMARY KEY (chat_id, file_id))",
     "CREATE INDEX file_scopes_file ON file_scopes(file_id)",
-    "CREATE TABLE usage_records (id TEXT NOT NULL, idempotency_key TEXT NOT NULL, created_at BIGINT NOT NULL, month_key TEXT NOT NULL, day_key TEXT NOT NULL, acting_user_id TEXT NOT NULL, bot_id TEXT, bot_name TEXT, run_id TEXT, call_kind TEXT NOT NULL, provider_scope TEXT NOT NULL, provider_id TEXT NOT NULL, provider_name TEXT NOT NULL, model_name TEXT NOT NULL, uncached_input BIGINT NOT NULL, cache_read BIGINT NOT NULL, cache_write BIGINT NOT NULL, output BIGINT NOT NULL, reasoning BIGINT NOT NULL, cost_micro_usd BIGINT NOT NULL, cache_savings_micro_usd BIGINT NOT NULL, pricing_status TEXT NOT NULL, deployment_synced INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (id))",
+    "CREATE TABLE usage_records (id TEXT NOT NULL, idempotency_key TEXT NOT NULL, created_at BIGINT NOT NULL, month_key TEXT NOT NULL, day_key TEXT NOT NULL, acting_user_id TEXT NOT NULL, bot_id TEXT, bot_name TEXT, run_id TEXT, call_kind TEXT NOT NULL, provider_scope TEXT NOT NULL, provider_id TEXT NOT NULL, provider_name TEXT NOT NULL, model_name TEXT NOT NULL, uncached_input BIGINT NOT NULL, cache_read BIGINT NOT NULL, cache_write BIGINT NOT NULL, output BIGINT NOT NULL, reasoning BIGINT NOT NULL, cost_micro_usd BIGINT NOT NULL, cache_savings_micro_usd BIGINT NOT NULL, pricing_status TEXT NOT NULL, deployment_synced INTEGER NOT NULL DEFAULT 1, web_search_requests BIGINT NOT NULL DEFAULT 0, PRIMARY KEY (id))",
     "CREATE UNIQUE INDEX usage_records_idempotency ON usage_records(idempotency_key)",
     "CREATE INDEX usage_records_month_user_scope ON usage_records(month_key, acting_user_id, provider_scope)",
     "CREATE INDEX usage_records_user_created ON usage_records(acting_user_id, created_at DESC)",
@@ -675,7 +677,7 @@ const BASELINE_V65_STATEMENTS: &[&str] = &[
     "CREATE INDEX standing_works_bot ON standing_works(bot_id)",
     "CREATE INDEX standing_works_conversation ON standing_works(conversation_id)",
     "CREATE INDEX standing_works_next_due ON standing_works(next_due ASC) WHERE paused = 0 AND done = 0 AND next_due IS NOT NULL",
-    "CREATE TABLE space_settings (singleton TEXT PRIMARY KEY, default_thinking TEXT, review_model_id TEXT, welcome_bot_setting INTEGER, standing_work_paused INTEGER NOT NULL, allow_personal_providers_setting INTEGER, desktop_quotas_json TEXT, user_order_json TEXT NOT NULL, computer_order_json TEXT NOT NULL, group_order_json TEXT NOT NULL, updated_seq BIGINT NOT NULL)",
+    "CREATE TABLE space_settings (singleton TEXT PRIMARY KEY, default_thinking TEXT, review_model_id TEXT, welcome_bot_setting INTEGER, standing_work_paused INTEGER NOT NULL, allow_personal_providers_setting INTEGER, desktop_quotas_json TEXT, user_order_json TEXT NOT NULL, computer_order_json TEXT NOT NULL, group_order_json TEXT NOT NULL, updated_seq BIGINT NOT NULL, web_search_json TEXT)",
     "CREATE TABLE space_users (user_id TEXT PRIMARY KEY, display_name TEXT NOT NULL, role TEXT NOT NULL, authenticator INTEGER NOT NULL, updated_seq BIGINT NOT NULL)",
     "CREATE TABLE providers (provider_id TEXT PRIMARY KEY, protocol TEXT NOT NULL, base_url TEXT NOT NULL, vendor TEXT, metadata_vendor TEXT, discovery_mode TEXT, owner_id TEXT, scope TEXT NOT NULL, name TEXT, enabled INTEGER)",
     "CREATE TABLE models (model_id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, name TEXT NOT NULL, context_limit BIGINT NOT NULL, max_output BIGINT NOT NULL, reads_images INTEGER NOT NULL, thinks INTEGER NOT NULL, tools INTEGER NOT NULL, thinking_json TEXT, thinking_levels_json TEXT NOT NULL, source_json TEXT, overrides_json TEXT, display_name TEXT, status TEXT, release_date TEXT, metadata_unavailable INTEGER, field_sources_json TEXT, pricing_json TEXT, scope TEXT NOT NULL, is_default INTEGER NOT NULL)",
@@ -693,7 +695,7 @@ const BASELINE_V65_STATEMENTS: &[&str] = &[
     "CREATE TABLE vault_entries (entry_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, label TEXT NOT NULL, hint TEXT NOT NULL, bots_json TEXT NOT NULL, template TEXT, schema_json TEXT, values_json TEXT, ephemeral_run_id TEXT, sealed_id TEXT, seq BIGINT NOT NULL, ordinal INTEGER NOT NULL, last_used_at BIGINT, last_used_by_bot_id TEXT)",
     "CREATE INDEX vault_entries_ordinal ON vault_entries(ordinal ASC)",
     "CREATE INDEX vault_entries_owner ON vault_entries(owner_id)",
-    "CREATE TABLE user_preferences (user_id TEXT PRIMARY KEY, in_flight_mode TEXT, approval_mode TEXT, primary_bot_id TEXT, primary_bot_initialized INTEGER NOT NULL DEFAULT 0)",
+    "CREATE TABLE user_preferences (user_id TEXT PRIMARY KEY, in_flight_mode TEXT, approval_mode TEXT, primary_bot_id TEXT, primary_bot_initialized INTEGER NOT NULL DEFAULT 0, web_search_json TEXT)",
     "CREATE TABLE notification_mutes (user_id TEXT NOT NULL, scope_json TEXT NOT NULL, muted INTEGER NOT NULL, PRIMARY KEY(user_id, scope_json))",
     "CREATE TABLE first_use_consents (bot_id TEXT NOT NULL, user_id TEXT NOT NULL, computer_id TEXT NOT NULL, PRIMARY KEY(bot_id, user_id, computer_id))",
     "CREATE TABLE script_run_consents (bot_id TEXT NOT NULL, user_id TEXT NOT NULL, skill_id TEXT NOT NULL, script TEXT NOT NULL, PRIMARY KEY(bot_id, user_id, skill_id, script))",
@@ -793,10 +795,19 @@ pub const VERSION_SIXTY_SEVEN_STATEMENTS: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS usage_records_bot_created ON usage_records(bot_id, created_at DESC)",
 ];
 
-/// The statements for each schema version after the schema 65 baseline, in
+/// Version 68 adds the nullable `computers.update_policy` column: a Local
+/// Computer's owner choosing whether the Space may update the machine without
+/// asking. `NULL` reads as `Ask`, so a writer that never names the column stays
+/// compatible and no row needs rewriting.
+pub const VERSION_SIXTY_EIGHT_STATEMENTS: &[&str] =
+    &["ALTER TABLE computers ADD COLUMN update_policy TEXT"];
+
+/// The statements for each schema version after the schema 66 baseline, in
 /// upgrade order.
-const MIGRATIONS: [&[&str]; (SCHEMA_VERSION - OLDEST_SUPPORTED_SCHEMA_VERSION) as usize] =
-    [VERSION_SIXTY_SIX_STATEMENTS, VERSION_SIXTY_SEVEN_STATEMENTS];
+const MIGRATIONS: [&[&str]; (SCHEMA_VERSION - OLDEST_SUPPORTED_SCHEMA_VERSION) as usize] = [
+    VERSION_SIXTY_SEVEN_STATEMENTS,
+    VERSION_SIXTY_EIGHT_STATEMENTS,
+];
 
 async fn read_version_and_gate(
     connection: &mut SqliteConnection,
@@ -822,9 +833,9 @@ async fn read_version_and_gate(
     Ok((version, stored_min_reader_version))
 }
 
-/// Verifies that a current schema-67 SQLite Space carries every required
+/// Verifies that a current schema-68 SQLite Space carries every required
 /// auxiliary table, column, and index. Older schema versions are allowed to
-/// lack the additive schema 65/66/67 objects and are upgraded by [`migrate`], so
+/// lack the additive schema 67/68 objects and are upgraded by [`migrate`], so
 /// the check is a no-op unless `PRAGMA user_version` is already current.
 pub(crate) async fn verify_current_sqlite_catalog(
     connection: &mut SqliteConnection,
@@ -936,8 +947,8 @@ async fn record_current_reader(
 /// Creates or upgrades the Space database.
 ///
 /// A current database that already records its reader gate opens without a
-/// write transaction. A version 0 database receives `BASELINE_V65_STATEMENTS`
-/// and then the additive migration steps; schema 65 and schema 66 databases
+/// write transaction. A version 0 database receives `BASELINE_V66_STATEMENTS`
+/// and then the additive migration steps; schema 66 and schema 67 databases
 /// receive only the additive steps they are missing. A database older than
 /// `OLDEST_SUPPORTED_SCHEMA_VERSION` is refused.
 pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
@@ -975,7 +986,7 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
         .await
         .map_err(crate::schema::schema_database)?;
     if version == 0 {
-        for statement in BASELINE_V65_STATEMENTS {
+        for statement in BASELINE_V66_STATEMENTS {
             sqlx::query(sqlx::AssertSqlSafe(*statement))
                 .execute(&mut *transaction)
                 .await

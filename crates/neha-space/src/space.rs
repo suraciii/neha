@@ -397,6 +397,11 @@ impl OpeningSpace {
             Arc::clone(&self.server),
             self.server.subscribe_stopping(),
         ));
+        self.tasks
+            .track(crate::commands::computers::spawn_auto_update(
+                Arc::clone(&self.server),
+                self.server.subscribe_stopping(),
+            ));
         if let Some(runtime) = self.server.worker_runtime.clone() {
             self.tasks
                 .track(self::workers::spawn(Arc::clone(&self.server), runtime));
@@ -919,6 +924,10 @@ impl Running {
             server.subscribe_stopping(),
         ));
         tasks.track(crate::commands::retention_loop::spawn(
+            Arc::clone(&server),
+            server.subscribe_stopping(),
+        ));
+        tasks.track(crate::commands::computers::spawn_auto_update(
             Arc::clone(&server),
             server.subscribe_stopping(),
         ));

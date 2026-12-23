@@ -50,6 +50,7 @@ mod spaces;
 mod standing_work;
 mod subagents;
 mod supervisor;
+mod update;
 mod usage;
 mod vault;
 mod web_search;
@@ -403,6 +404,8 @@ enum Top {
         #[command(subcommand)]
         command: plugin::PluginCommand,
     },
+    /// Update Neha on this machine through a paired Space.
+    Update(#[command(flatten)] update::Update),
 }
 
 /// Runs the `neha` command line from this process's arguments.
@@ -460,6 +463,7 @@ async fn run_command_inner(cli: Cli) -> Result<()> {
             | Top::Computer {
                 command: computer::ComputerCommand::Run { .. } | computer::ComputerCommand::Worker,
             }
+            | Top::Update(_)
     ) && let Err(error) = crate::direct::bootstrap_saved_credential().await
     {
         eprintln!("direct access is not available: {error:#}");
@@ -547,6 +551,7 @@ async fn run_command_inner(cli: Cli) -> Result<()> {
         Top::Mcp { command } => mcp::run(command).await,
         Top::Vault { command } => vault::run(command).await,
         Top::Plugin { command } => plugin::run(command).await,
+        Top::Update(command) => update::run(command).await,
     };
     diag::shutdown();
     result.map_err(client::selected_space_failure)
@@ -939,9 +944,12 @@ fn scope_text(scope: &neha_space::commands::responses::ApprovalScopeDisplay) -> 
             ApprovalScope::Grant { folder } => Some(format!("writes under {folder}")),
             ApprovalScope::ReadGrant { folder } => Some(format!("reads under {folder}")),
             ApprovalScope::Legacy(said) => (!said.is_empty()).then(|| said.clone()),
-            // A screen or app-control scope has no sentence in this build, as
-            // it never had one: no Always allow is offered for it.
-            ApprovalScope::Screen {} | ApprovalScope::AppControl { .. } => None,
+            // A screen, app-control, or Computer-update scope has no sentence
+            // in this build: no Always allow is offered for it (a Computer
+            // update is approved per request by its owner).
+            ApprovalScope::Screen {}
+            | ApprovalScope::AppControl { .. }
+            | ApprovalScope::ComputerUpdate { .. } => None,
         },
     }
 }

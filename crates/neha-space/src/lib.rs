@@ -43,6 +43,7 @@ pub mod channel;
 pub mod compute_meter;
 pub(crate) mod computer;
 pub mod computer_link;
+pub mod computer_updates;
 pub(crate) mod fanout;
 pub mod mcp {
     pub use neha_mcp::mcp::*;

@@ -1339,6 +1339,8 @@ export class FakeCommands {
           | "computer_grant_add"
           | "computer_grant_remove"
           | "computer_permission_request"
+          | "computer_apply_update"
+          | "computer_set_update_policy"
           | "conversation_list"
           | "mcp_sign_in_finish"
           | "model_reset"

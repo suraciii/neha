@@ -734,6 +734,7 @@ mod standing_work {
                     supports_full_access: true,
                     supports_cwd: true,
                     execution_policy: None,
+                    update_policy: None,
                     path_style: Default::default(),
                     sandboxed: None,
                     granted_bots: Vec::new(),
@@ -745,6 +746,7 @@ mod standing_work {
                     update_target_build_id: None,
                     update_capability: None,
                     missing_capabilities: None,
+                    update_progress: None,
                 },
             );
             let (events, _) = tokio::sync::broadcast::channel(64);
@@ -2130,6 +2132,7 @@ mod process_events {
             supports_full_access: true,
             supports_cwd: true,
             execution_policy: None,
+            update_policy: None,
             path_style: neha::folder::PathStyle::Posix,
             sandboxed: Some(true),
             granted_bots: Vec::new(),
@@ -2141,6 +2144,7 @@ mod process_events {
             update_target_build_id: None,
             update_capability: None,
             missing_capabilities: None,
+            update_progress: None,
         }
     }
 

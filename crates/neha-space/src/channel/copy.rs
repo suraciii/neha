@@ -721,6 +721,7 @@ pub(crate) fn scope_text(locale: ChannelLocale, scope: &ApprovalScope) -> String
             ApprovalScope::Screen {} => "这个 Bot 屏幕上的所有动作".to_owned(),
             ApprovalScope::LocalComputer { .. } => "你在这台本地电脑上的所有 Bot".to_owned(),
             ApprovalScope::AppControl { .. } => "这台本地电脑的应用控制".to_owned(),
+            ApprovalScope::ComputerUpdate { .. } => "以后自动更新这台本地电脑".to_owned(),
             ApprovalScope::Grant { folder } => format!("写入 {folder}"),
             ApprovalScope::ReadGrant { folder } => format!("读取 {folder} 下的文件"),
             ApprovalScope::Legacy(said) => said.clone(),
@@ -741,6 +742,9 @@ pub(crate) fn scope_text(locale: ChannelLocale, scope: &ApprovalScope) -> String
                 "all your Bots on this local computer".to_owned()
             }
             ApprovalScope::AppControl { .. } => "app control on this local computer".to_owned(),
+            ApprovalScope::ComputerUpdate { .. } => {
+                "automatic updates of this local computer from now on".to_owned()
+            }
             ApprovalScope::Grant { folder } => format!("writing to {folder}"),
             ApprovalScope::ReadGrant { folder } => format!("reading files in {folder}"),
             ApprovalScope::Legacy(said) => said.clone(),

@@ -120,6 +120,9 @@ function defaults(overrides: Partial<Props> = {}): Props {
     onShare: async () => true,
     onReset: async () => true,
     onSetExecutionPolicy: async () => true,
+    onSetComputerUpdatePolicy: async () => true,
+    onApplyComputerUpdate: async () => null,
+    onReadComputer: async () => null,
     onSetWorkspace: async () => ({ ok: true }),
     onGetMcpConfig: async () => ({ servers: [] }),
     onSetMcpConfig: async () => ({ servers: [] }),
@@ -324,6 +327,7 @@ beforeEach(() => setLocale("en-US"));
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   localStorage.clear();
   Reflect.deleteProperty(navigator, "clipboard");
   Reflect.deleteProperty(window, "nehaDesktop");
@@ -1911,11 +1915,96 @@ describe("Computer update state details", () => {
     );
     expect(detail.textContent).toContain("Update Neha on that computer, then reconnect it.");
     expect(detail.textContent).toContain(
-      "Automatic updates are unavailable for this installation.",
+      "The Neha on this computer is too old to receive updates from the Space. Replace it by hand with the current release, then reconnect it.",
     );
+    expect(detail.querySelector(".computer-update-controls__manual")).toBeNull();
     // The target version is internal state, never shown to the reader.
     expect(detail.textContent).not.toContain("2099.12.99");
     expect(detail.textContent).not.toContain("build-secret-424242");
+  });
+
+  it("starts a one-click update from Settings and follows each reported stage", async () => {
+    vi.useFakeTimers();
+    const available = makeComputer({
+      id: "c1",
+      kind: "local",
+      name: "Studio",
+      screen: false,
+      online: true,
+      update_status: "update_available",
+      update_target_version: "2099.12.99",
+      update_capability: { kind: "one_click" },
+      update_policy: "ask",
+    });
+    const onApplyComputerUpdate = vi.fn(async () => ({
+      ...available,
+      update_status: "updating" as const,
+      update_progress: { stage: "queued" as const },
+    }));
+    const onReadComputer = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ...available,
+        update_status: "updating",
+        update_progress: { stage: "downloading", progress_pct: 42 },
+      })
+      .mockResolvedValueOnce({ ...available, update_status: "up_to_date" });
+    const view = renderSection({
+      computers: [available],
+      onApplyComputerUpdate,
+      onReadComputer,
+    });
+    const detail = openDetail(view, "Studio");
+    press(within(detail).getByRole("button", { name: "Update" }));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onApplyComputerUpdate).toHaveBeenCalledWith("c1");
+    expect(detail.querySelector(".computer-update-controls__progress")?.textContent).toBe(
+      "Waiting to start the update.",
+    );
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(onReadComputer).toHaveBeenCalledWith("c1");
+    expect(detail.querySelector(".computer-update-controls__progress")?.textContent).toBe(
+      "Downloading the update. 42%",
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(detail.textContent).toContain("Neha on this computer is up to date.");
+    expect(detail.textContent).not.toContain("2099.12.99");
+    expect(onReadComputer).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports a refused update-policy write and keeps the recorded choice", async () => {
+    const available = makeComputer({
+      kind: "local",
+      name: "Studio",
+      screen: false,
+      online: true,
+      update_status: "update_available",
+      update_capability: { kind: "one_click" },
+      update_policy: "ask",
+    });
+    const onSetComputerUpdatePolicy = vi.fn(async () => false);
+    const view = renderSection({
+      computers: [available],
+      onSetComputerUpdatePolicy,
+    });
+    const detail = openDetail(view, "Studio");
+    press(within(detail).getByRole("button", { name: "Update automatically" }));
+    await waitFor(() =>
+      expect(onSetComputerUpdatePolicy).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "c1" }),
+        "auto",
+      ),
+    );
+    await waitFor(() =>
+      expect(detail.textContent).toContain("The update policy could not be changed."),
+    );
+    expect(
+      [...detail.querySelectorAll<HTMLButtonElement>(".segmented__item")].find(
+        (button) => button.getAttribute("aria-pressed") === "true",
+      )?.textContent,
+    ).toBe("Ask me first");
   });
 
   it("explains a Space older than the Local Computer without offering CLI commands", async () => {
@@ -2036,9 +2125,35 @@ describe("Computer update state details", () => {
     if (!detail) throw new Error("no detail");
     expect(detail.textContent).not.toContain("neha computer run");
     expect(detail.textContent).toContain("Needs update");
+    expect(within(detail).queryByRole("button", { name: "Update" })).toBeNull();
     expect(detail.textContent).toContain(
-      "This computer is managed by the Neha Desktop app. Check for updates from the Neha menu in your menu bar or system tray.",
+      "This computer is managed by the Neha Desktop app. Check for updates from the Neha menu in your menu bar or system tray. Download and restart progress stays in the Desktop app.",
     );
+  });
+
+  it("keeps the Desktop handoff visible after the Computer returns to its normal status", () => {
+    const view = renderSection({
+      computers: [
+        makeComputer({
+          kind: "local",
+          name: "Studio",
+          screen: false,
+          online: true,
+          update_status: "up_to_date",
+          update_capability: { kind: "desktop_app" },
+          update_progress: {
+            stage: "installing",
+            message: "the update was handed to the Desktop shell; check the app for its outcome",
+          },
+        }),
+      ],
+    });
+    const detail = openDetail(view, "Studio");
+    expect(detail.textContent).toContain(
+      "The update was handed to the Desktop app. Check the app for its outcome.",
+    );
+    expect(detail.textContent).not.toContain("Neha on this computer is up to date.");
+    expect(within(detail).queryByRole("button", { name: "Update" })).toBeNull();
   });
 });
 

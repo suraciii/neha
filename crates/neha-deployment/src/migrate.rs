@@ -692,7 +692,7 @@ async fn verify_target_versions(
                 && host_minimum == Some(HOST_SCHEMA_VERSION - 2)));
     require(space_supported && host_supported, || {
         format!(
-            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with baseline and schema 63/64/65/66 objects, and Host {}/{} or expanded {}/{} or {}/{} with Host schema 15, 16, 17, and 18 objects; run migrate-schema --expand before migration",
+            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with baseline and schema 63/64/65/66/67/68 objects, and Host {}/{} or expanded {}/{} or {}/{} with Host schema 15, 16, 17, and 18 objects; run migrate-schema --expand before migration",
             space_version,
             version_label(space_minimum),
             host_version,
@@ -1826,6 +1826,7 @@ mod tests {
             "missing-v64",
             "missing-v65",
             "missing-v66",
+            "missing-v68",
             "missing-starter-prompts-column",
             "missing-finished-at",
             "token-nonunique",
@@ -2058,6 +2059,17 @@ mod tests {
                             .unwrap();
                     }
                 }
+                "missing-v68" => {
+                    sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+                        .bind(SCHEMA_VERSION - 1)
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                    sqlx::query("ALTER TABLE computers DROP COLUMN update_policy")
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                }
                 "missing-starter-prompts-column" => {
                     sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
                         .bind(SCHEMA_VERSION - 1)
@@ -2157,11 +2169,12 @@ mod tests {
                     | "missing-v64"
                     | "missing-v65"
                     | "missing-v66"
+                    | "missing-v68"
                     | "missing-starter-prompts-column"
             ) {
                 assert!(
                     message.contains("migrate-schema --expand")
-                        && message.contains("schema 63/64/65/66 objects"),
+                        && message.contains("schema 63/64/65/66/67/68 objects"),
                     "{case}: {error}"
                 );
             }
@@ -3011,6 +3024,7 @@ mod tests {
             "ALTER TABLE messages DROP COLUMN bot_id".to_owned(),
             "DROP TABLE IF EXISTS page_public_links".to_owned(),
             "ALTER TABLE messages DROP COLUMN files_json".to_owned(),
+            "ALTER TABLE computers DROP COLUMN update_policy".to_owned(),
         ] {
             sqlx::query(sqlx::AssertSqlSafe(statement))
                 .execute(&mut source)
@@ -4123,7 +4137,8 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn certified_v65_source_copies_directly_into_v67_and_resumes_on_expanded_66_target() {
+    async fn certified_v66_source_without_update_policy_copies_into_v68_and_resumes_on_expanded_67_target()
+     {
         let Some(url) = neha_record_sql::postgres::test_database_url() else {
             return;
         };
@@ -4131,31 +4146,41 @@ mod tests {
         let seed = seed_space(&directory.path().join("home"), Id::new()).await;
         append_rich_migration_corpus(&seed).await;
 
-        // Rewind the certified SQLite source cleanly to schema 65 (without the
-        // additive schema 66 web-search columns) while keeping its trust
+        // Rewind the certified SQLite source cleanly to schema 66 (without the
+        // additive schema 67 indexes or schema 68 update policy) while keeping its trust
         // markers certified so migration copies rows directly without
         // rebuilding projections.
         let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
         let mut source = open_sqlite_rw(&database).await;
-        for statement in [
-            "ALTER TABLE space_settings DROP COLUMN web_search_json",
-            "ALTER TABLE user_preferences DROP COLUMN web_search_json",
-            "ALTER TABLE runs DROP COLUMN usage_web_search_requests",
-            "ALTER TABLE usage_records DROP COLUMN web_search_requests",
+        for index in [
+            "approvals_bot",
+            "compactions_bot",
+            "library_pins_item",
+            "library_pins_scope",
+            "background_processes_owner_key",
+            "p2p_peers_owner",
+            "usage_records_bot_created",
         ] {
-            sqlx::query(statement).execute(&mut source).await.unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX {index}")))
+                .execute(&mut source)
+                .await
+                .unwrap();
         }
-        sqlx::query("PRAGMA user_version = 65")
+        sqlx::query("ALTER TABLE computers DROP COLUMN update_policy")
             .execute(&mut source)
             .await
             .unwrap();
-        sqlx::query("UPDATE meta SET value = '65' WHERE key = 'min_reader_version'")
+        sqlx::query("PRAGMA user_version = 66")
+            .execute(&mut source)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE meta SET value = '66' WHERE key = 'min_reader_version'")
             .execute(&mut source)
             .await
             .unwrap();
         source.close().await.unwrap();
 
-        // 1. Direct copy + atomic `--resume` on a contracted 67/67 target.
+        // 1. Direct copy + atomic `--resume` on a contracted 68/68 target.
         let target = TestTarget::fresh(&url).await;
         let migrated = run_migration(&seed.root, &target, false, false)
             .await
@@ -4169,13 +4194,13 @@ mod tests {
                 .fetch_one(&target.admin)
                 .await
                 .unwrap();
-        assert!(msg_count > 0, "v65 messages must copy into v67 messages");
+        assert!(msg_count > 0, "v66 messages must copy into v68 messages");
         let run_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM runs WHERE space_id = $1")
             .bind(*seed.space.as_uuid())
             .fetch_one(&target.admin)
             .await
             .unwrap();
-        assert!(run_count > 0, "v65 runs must copy into v67 runs");
+        assert!(run_count > 0, "v66 runs must copy into v68 runs");
         run_migration(&seed.root, &target, false, true)
             .await
             .unwrap();
@@ -4195,7 +4220,7 @@ mod tests {
                 .unwrap();
         assert_eq!(
             watermark_count, 0,
-            "the schema 65 source starts with no digest watermark rows"
+            "the schema 66 source starts with no digest watermark rows"
         );
         let peer_count: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM p2p_peers WHERE space_id = $1")
@@ -4205,7 +4230,7 @@ mod tests {
                 .unwrap();
         assert_eq!(
             peer_count, 0,
-            "the schema 65 source has no P2P peer rows to copy"
+            "the schema 66 source has no P2P peer rows to copy"
         );
         let link_count: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM bot_template_links WHERE space_id = $1")
@@ -4215,7 +4240,7 @@ mod tests {
                 .unwrap();
         assert_eq!(
             link_count, 0,
-            "the schema 65 source has no template link rows to copy"
+            "the schema 66 source has no template link rows to copy"
         );
         let prompt_rows: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM bots \
@@ -4227,9 +4252,9 @@ mod tests {
         .unwrap();
         assert_eq!(prompt_rows, 0, "seeded Bots copy without starter prompts");
 
-        // 2. Direct copy + `--resume` onto an expanded 66/66 PostgreSQL target
-        //    (schema 67 indexes present while the physical version and reader
-        //    gate stay at 66, matching the pinned N-1 baseline).
+        // 2. Direct copy + `--resume` onto an expanded 67/67 PostgreSQL target
+        //    (schema 68 update policy present while the physical version and
+        //    reader gate stay at 67, matching the pinned N-1 baseline).
         target.reset().await;
         let mut admin_conn = target.admin.acquire().await.unwrap();
         let expanded_space = SCHEMA_VERSION - 1;
@@ -4275,7 +4300,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn certified_v65_source_with_auxiliary_rows_copies_into_v67() {
+    async fn certified_v66_source_with_auxiliary_rows_copies_into_v68() {
         let Some(url) = neha_record_sql::postgres::test_database_url() else {
             return;
         };
@@ -4284,19 +4309,29 @@ mod tests {
         append_rich_migration_corpus(&seed).await;
         materialize_sqlite_projections(&seed.root, seed.space).await;
 
-        // A certified schema 65 source predates the schema 66 web-search
-        // columns, while its schema 63/64/65 auxiliary and template-link rows
+        // A certified schema 66 source predates the schema 67 indexes and
+        // schema 68 update policy, while its auxiliary and template-link rows
         // must migrate faithfully.
         let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
         let mut source = open_sqlite_rw(&database).await;
-        for statement in [
-            "ALTER TABLE space_settings DROP COLUMN web_search_json",
-            "ALTER TABLE user_preferences DROP COLUMN web_search_json",
-            "ALTER TABLE runs DROP COLUMN usage_web_search_requests",
-            "ALTER TABLE usage_records DROP COLUMN web_search_requests",
+        for index in [
+            "approvals_bot",
+            "compactions_bot",
+            "library_pins_item",
+            "library_pins_scope",
+            "background_processes_owner_key",
+            "p2p_peers_owner",
+            "usage_records_bot_created",
         ] {
-            sqlx::query(statement).execute(&mut source).await.unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX {index}")))
+                .execute(&mut source)
+                .await
+                .unwrap();
         }
+        sqlx::query("ALTER TABLE computers DROP COLUMN update_policy")
+            .execute(&mut source)
+            .await
+            .unwrap();
         sqlx::query(
             "INSERT INTO digest_watermarks (user_id, seen_seq, seen_at) VALUES (?, 3, 100)",
         )
@@ -4326,11 +4361,11 @@ mod tests {
             .await
             .unwrap();
         assert!(source_bots > 0, "the seed corpus carries a Bot row");
-        sqlx::query("PRAGMA user_version = 65")
+        sqlx::query("PRAGMA user_version = 66")
             .execute(&mut source)
             .await
             .unwrap();
-        sqlx::query("UPDATE meta SET value = '65' WHERE key = 'min_reader_version'")
+        sqlx::query("UPDATE meta SET value = '66' WHERE key = 'min_reader_version'")
             .execute(&mut source)
             .await
             .unwrap();
@@ -4345,7 +4380,7 @@ mod tests {
             .fetch_one(&target.admin)
             .await
             .unwrap();
-        assert_eq!(bots, source_bots, "schema 65 Bots copy into schema 67");
+        assert_eq!(bots, source_bots, "schema 66 Bots copy into schema 68");
         let prompt_rows: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM bots \
              WHERE space_id = $1 AND starter_prompts_json IS NOT NULL",

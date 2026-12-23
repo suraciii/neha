@@ -61,6 +61,37 @@ pub struct ReleaseArtifact {
     pub size: u64,
 }
 
+/// Where a Space obtained the release it distributes to Computers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateSourceKind {
+    /// The official upstream release, verified with the official key.
+    Official,
+    /// An operator-managed releases directory, verified with its configured key.
+    Operator,
+    /// The Space's own executable, trusted explicitly by the Computer owner.
+    SelfBinary,
+}
+
+/// The JSON envelope served by `GET /api/computer/update/manifest`.
+///
+/// The signature covers only [`ReleaseManifest`]'s canonical bytes. The
+/// download map is transport data: each value is a same-origin relative path
+/// to the artifact for that manifest key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateManifestResponse {
+    /// Which source served this release.
+    pub source_kind: UpdateSourceKind,
+    /// The signed release manifest.
+    pub manifest: ReleaseManifest,
+    /// The base64url Ed25519 signature over the manifest, absent only for
+    /// [`UpdateSourceKind::SelfBinary`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
+    /// Same-origin relative download paths keyed by `"{target}/{kind}"`.
+    pub artifacts: BTreeMap<String, String>,
+}
+
 /// A malformed manifest, artifact reference, or signature.
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum ManifestError {

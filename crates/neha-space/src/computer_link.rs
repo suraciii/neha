@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long automatic discovery skips a Computer MCP server after a failure.
 ///
@@ -63,6 +63,7 @@ pub(crate) fn valid_office_python(path: &str) -> bool {
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use neha::computer::REMOTE_UPDATE_CHANNEL_VERSION;
 use neha::id::Id;
 use neha::record::ScreenGeometry;
 use neha_computer::channel::{
@@ -72,7 +73,7 @@ use neha_computer::channel::{
 };
 use neha_computer::{
     Action, ActionResult, ActionStatus, ComputerFeature, ComputerUpdateCapability,
-    ComputerUpdateStatus, UpdateUnavailableReason,
+    ComputerUpdateProgress, ComputerUpdateStatus, UpdateStage, UpdateUnavailableReason,
 };
 #[cfg(feature = "test-support")]
 use tokio::sync::Notify;
@@ -376,6 +377,8 @@ pub(crate) struct HelloMetadata {
     pub app_version: Option<String>,
     /// The build identifier the daemon was built with, when it has one.
     pub build_id: Option<String>,
+    /// The platform triple the daemon runs on, when it reported one.
+    pub target_triple: Option<String>,
     /// How the Computer says it can receive an update.
     pub update_capability: Option<ComputerUpdateCapability>,
 }
@@ -400,7 +403,72 @@ pub struct ComputerUpdateInfo {
     pub capability: Option<ComputerUpdateCapability>,
     /// Capabilities the Computer's channel version does not carry.
     pub missing_capabilities: Vec<ComputerFeature>,
+    /// The latest stage of the remote update the Computer is applying or last
+    /// applied, when one is worth showing: in flight, or ended in a rollback
+    /// or failure. A successful update leaves no trace here.
+    pub progress: Option<ComputerUpdateProgress>,
 }
+
+/// Whether an update stage ends the Computer's report.
+fn terminal_stage(stage: UpdateStage) -> bool {
+    matches!(
+        stage,
+        UpdateStage::Succeeded | UpdateStage::RolledBack | UpdateStage::Failed
+    )
+}
+
+/// One remote update the Space dispatched to a Local Computer, tracked across
+/// its links until the Computer reports a terminal stage.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TrackedUpdate {
+    /// The request id the Computer reports progress under.
+    pub request_id: String,
+    /// The version the update installs.
+    pub target_version: String,
+    /// The build the update installs, when the release names one.
+    pub target_build_id: Option<String>,
+    /// When the Space dispatched the update.
+    pub started_at: Instant,
+    /// When the Computer last reported a new stage or progress value.
+    pub last_progress_at: Instant,
+    /// The latest stage the Computer reported; `Queued` until it answers.
+    pub progress: ComputerUpdateProgress,
+    /// Whether the daemon handed this update to the Desktop shell.
+    pub desktop_app: bool,
+    /// Whether the Space stopped waiting for the Desktop shell to report back.
+    pub handed_off: bool,
+}
+
+impl TrackedUpdate {
+    /// Whether the Computer has reported the update's outcome.
+    pub(crate) fn is_settled(&self) -> bool {
+        terminal_stage(self.progress.stage) || self.handed_off
+    }
+}
+
+/// Why the Space could not send an update to a Computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UpdateDispatchRefusal {
+    /// No working or maintenance channel is up.
+    Offline,
+    /// The channel speaks a protocol that cannot decode an update frame.
+    DaemonTooOld,
+    /// The frame was not an `ApplyUpdate`.
+    NotAnUpdate,
+    /// Another update is already in flight for this Computer.
+    InFlight,
+}
+
+/// How long the Space waits without a new progress report before it records an
+/// update as failed.
+///
+/// The daemon may spend ten minutes polling the manifest, ten minutes polling
+/// the artifact, ten minutes waiting for idle, and fifteen minutes downloading
+/// its body before it restarts and completes the handshake. Sixty minutes from
+/// the last report covers that roughly 45-minute worst-case path with margin.
+/// A temporary disconnect alone never settles an update: only this reporting
+/// deadline does.
+pub(crate) const UPDATE_REPORT_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
 /// The structured refusal recorded for a Computer that could not connect.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -477,6 +545,12 @@ impl MaintenanceLink {
     #[must_use]
     pub fn build_id(&self) -> Option<&str> {
         self.metadata.build_id.as_deref()
+    }
+
+    /// Returns the platform triple this Computer reported, when it did.
+    #[must_use]
+    pub fn target_triple(&self) -> Option<&str> {
+        self.metadata.target_triple.as_deref()
     }
 
     /// Returns how this Computer said it could receive an update.
@@ -558,6 +632,7 @@ fn full_update_info(metadata: &HelloMetadata, version: u32) -> ComputerUpdateInf
             metadata.update_capability.clone(),
         )),
         missing_capabilities: neha_computer::missing_features_for_version(version),
+        progress: None,
     }
 }
 
@@ -573,6 +648,7 @@ fn update_required_info(metadata: &HelloMetadata, version: u32) -> ComputerUpdat
             metadata.update_capability.clone(),
         )),
         missing_capabilities: neha_computer::missing_features_for_version(version),
+        progress: None,
     }
 }
 
@@ -583,6 +659,7 @@ fn rejection_update_info(rejection: &ComputerRejection) -> ComputerUpdateInfo {
             &HelloMetadata {
                 app_version: rejection.app_version.clone(),
                 build_id: rejection.build_id.clone(),
+                target_triple: None,
                 update_capability: rejection.update_capability.clone(),
             },
             rejection.channel_version,
@@ -595,6 +672,7 @@ fn rejection_update_info(rejection: &ComputerRejection) -> ComputerUpdateInfo {
             target_build_id: None,
             capability: None,
             missing_capabilities: Vec::new(),
+            progress: None,
         },
     }
 }
@@ -1218,6 +1296,12 @@ impl ComputerLink {
     #[must_use]
     pub fn build_id(&self) -> Option<&str> {
         self.metadata.build_id.as_deref()
+    }
+
+    /// Returns the platform triple this Computer reported, when it did.
+    #[must_use]
+    pub fn target_triple(&self) -> Option<&str> {
+        self.metadata.target_triple.as_deref()
     }
 
     /// Returns how the Computer said it could receive an update.
@@ -1986,6 +2070,7 @@ pub fn answer(frame: DeviceFrame) -> Option<(u64, Answer)> {
         | DeviceFrame::ProcessWatchFired { .. }
         | DeviceFrame::ProcessSync { .. }
         | DeviceFrame::McpInventoryUpdated { .. }
+        | DeviceFrame::UpdateProgress { .. }
         | DeviceFrame::Hello { .. }
         | DeviceFrame::Permissions { .. }
         | DeviceFrame::Pong => None,
@@ -2123,6 +2208,13 @@ pub struct ComputerLinks {
     last_rejection: Mutex<HashMap<Id, ComputerRejection>>,
     /// The update targets whose `UpdateRequired` push was already delivered.
     update_notices: Mutex<UpdateNotices>,
+    /// The remote update each Local Computer is applying or last applied, by
+    /// Computer.
+    ///
+    /// Kept beside the links rather than on them, because an update restarts
+    /// the daemon: the outcome arrives on the replacement channel, and a
+    /// rollback or failure must stay visible on the old version's channel.
+    updates: Mutex<HashMap<Id, TrackedUpdate>>,
 }
 
 /// The most distinct update targets remembered for push deduplication.
@@ -2211,6 +2303,7 @@ impl ComputerLinks {
             maintenance_links: Mutex::new(HashMap::new()),
             last_rejection: Mutex::new(HashMap::new()),
             update_notices: Mutex::new(UpdateNotices::default()),
+            updates: Mutex::new(HashMap::new()),
         }
     }
 
@@ -2674,17 +2767,47 @@ impl ComputerLinks {
     /// details.
     #[must_use]
     pub fn update_info(&self, computer: Id) -> Option<ComputerUpdateInfo> {
-        if let Some(link) = self.link(computer) {
-            return Some(full_update_info(&link.metadata, link.channel_version()));
+        let channel = if let Some(link) = self.link(computer) {
+            Some(full_update_info(&link.metadata, link.channel_version()))
+        } else if let Some(link) = self.maintenance_link(computer) {
+            Some(update_required_info(&link.metadata, link.channel_version()))
+        } else {
+            self.last_rejection
+                .lock()
+                .expect("computer rejection lock")
+                .get(&computer)
+                .map(rejection_update_info)
+        };
+        // The update in flight or just ended overlays the channel's version
+        // facts: a Computer replacing itself is updating, whatever version it
+        // last greeted with, and a rollback or failure stays visible on the
+        // version it came back as — or on no channel at all.
+        let Some(tracked) = self.tracked_update(computer) else {
+            return channel;
+        };
+        let mut info = channel.unwrap_or(ComputerUpdateInfo {
+            status: ComputerUpdateStatus::UpdateAvailable,
+            target_version: Some(tracked.target_version.clone()),
+            target_build_id: tracked.target_build_id.clone(),
+            capability: None,
+            missing_capabilities: Vec::new(),
+            progress: None,
+        });
+        if tracked.is_settled() {
+            if matches!(
+                tracked.progress.stage,
+                UpdateStage::RolledBack | UpdateStage::Failed
+            ) || tracked.handed_off
+            {
+                info.progress = Some(tracked.progress);
+            }
+        } else {
+            info.status = ComputerUpdateStatus::Updating;
+            info.target_version = Some(tracked.target_version.clone());
+            info.target_build_id = tracked.target_build_id.clone();
+            info.progress = Some(tracked.progress);
         }
-        if let Some(link) = self.maintenance_link(computer) {
-            return Some(update_required_info(&link.metadata, link.channel_version()));
-        }
-        self.last_rejection
-            .lock()
-            .expect("computer rejection lock")
-            .get(&computer)
-            .map(rejection_update_info)
+        Some(info)
     }
 
     /// Claims the one push for a Computer that is currently blocked on an
@@ -2715,6 +2838,234 @@ impl ComputerLinks {
             Some((target_version, target_build_id))
         } else {
             None
+        }
+    }
+
+    /// Sends one remote update on the Computer's working or maintenance
+    /// channel and starts tracking it.
+    ///
+    /// A working link carries the update when the Computer is online; a
+    /// maintenance link carries it when the Computer is blocked on one. Both
+    /// must speak the remote update protocol, since an older daemon could
+    /// not decode the frame. The frame travels as a notice the channel must
+    /// not drop: a Computer that stopped reading loses its channel instead of
+    /// silently never hearing the update.
+    pub(crate) fn dispatch_update(
+        &self,
+        computer: Id,
+        frame: HostFrame,
+    ) -> Result<(), UpdateDispatchRefusal> {
+        let (request_id, target_version, target_build_id) = match &frame {
+            HostFrame::ApplyUpdate {
+                request_id,
+                target_version,
+                target_build_id,
+                ..
+            } => (
+                request_id.clone(),
+                target_version.clone(),
+                target_build_id.clone(),
+            ),
+            _ => return Err(UpdateDispatchRefusal::NotAnUpdate),
+        };
+        // The version is checked before anything leaves: a daemon that could
+        // not decode the frame must never receive it.
+        let (version, send, desktop_app): (u32, Box<dyn FnOnce(HostFrame) -> bool + Send>, bool) =
+            if let Some(link) = self.link(computer) {
+                let desktop_app = matches!(
+                    link.metadata.update_capability,
+                    Some(ComputerUpdateCapability::DesktopApp)
+                );
+                (
+                    link.channel_version(),
+                    Box::new(move |frame| link.notify_reliably(frame)),
+                    desktop_app,
+                )
+            } else if let Some(link) = self.maintenance_link(computer) {
+                let desktop_app = matches!(
+                    link.metadata.update_capability,
+                    Some(ComputerUpdateCapability::DesktopApp)
+                );
+                (
+                    link.channel_version(),
+                    Box::new(move |frame| link.notify(frame)),
+                    desktop_app,
+                )
+            } else {
+                return Err(UpdateDispatchRefusal::Offline);
+            };
+        if version < REMOTE_UPDATE_CHANNEL_VERSION {
+            return Err(UpdateDispatchRefusal::DaemonTooOld);
+        }
+        // Reserve the request before sending. The lock is the per-Computer CAS
+        // that makes the status check in `apply_update` and this dispatch one
+        // atomic decision, even when an owner command races Auto. A settled
+        // trace may be replaced; a live one may not.
+        let previous = {
+            let mut updates = self.updates.lock().expect("computer updates lock");
+            if updates
+                .get(&computer)
+                .is_some_and(|tracked| !tracked.is_settled())
+            {
+                return Err(UpdateDispatchRefusal::InFlight);
+            }
+            let now = Instant::now();
+            updates.insert(
+                computer,
+                TrackedUpdate {
+                    request_id: request_id.clone(),
+                    target_version,
+                    target_build_id,
+                    started_at: now,
+                    last_progress_at: now,
+                    progress: ComputerUpdateProgress {
+                        stage: UpdateStage::Queued,
+                        progress_pct: None,
+                        message: None,
+                    },
+                    desktop_app,
+                    handed_off: false,
+                },
+            )
+        };
+        if !send(frame) {
+            let mut updates = self.updates.lock().expect("computer updates lock");
+            if updates
+                .get(&computer)
+                .is_some_and(|tracked| tracked.request_id == request_id)
+            {
+                if let Some(previous) = previous {
+                    updates.insert(computer, previous);
+                } else {
+                    updates.remove(&computer);
+                }
+            }
+            return Err(UpdateDispatchRefusal::Offline);
+        }
+        self.notify_change(computer);
+        Ok(())
+    }
+
+    /// Records the stage a Computer reported for its update.
+    ///
+    /// A report for the tracked request moves it. A report for a request
+    /// this Space is not tracking — one dispatched before a Space restart,
+    /// or sent by hand from the CLI — is kept only when it says the update
+    /// rolled back or failed, so the owner still learns why their machine is
+    /// on its old version. Returns whether the Computer's view changed.
+    pub(crate) fn report_update_progress(
+        &self,
+        computer: Id,
+        request_id: &str,
+        progress: ComputerUpdateProgress,
+    ) -> bool {
+        let mut updates = self.updates.lock().expect("computer updates lock");
+        match updates.get_mut(&computer) {
+            Some(tracked) if tracked.request_id == request_id => {
+                if tracked.progress == progress && !tracked.handed_off {
+                    return false;
+                }
+                tracked.handed_off = false;
+                tracked.progress = progress;
+                tracked.last_progress_at = Instant::now();
+            }
+            Some(_other) => return false,
+            None => {
+                if !matches!(
+                    progress.stage,
+                    UpdateStage::RolledBack | UpdateStage::Failed
+                ) {
+                    return false;
+                }
+                let (target_version, target_build_id) = space_target();
+                updates.insert(
+                    computer,
+                    TrackedUpdate {
+                        request_id: request_id.to_owned(),
+                        target_version,
+                        target_build_id,
+                        started_at: Instant::now(),
+                        last_progress_at: Instant::now(),
+                        progress,
+                        desktop_app: false,
+                        handed_off: false,
+                    },
+                );
+            }
+        }
+        drop(updates);
+        self.notify_change(computer);
+        true
+    }
+
+    /// The remote update a Computer is applying or last applied.
+    ///
+    /// Reading also settles an update whose daemon stopped reporting for
+    /// [`UPDATE_REPORT_TIMEOUT`]. A temporary disconnect does not settle it:
+    /// the engine may still be working through its bounded warmup, idle, and
+    /// download path before it reconnects.
+    pub(crate) fn tracked_update(&self, computer: Id) -> Option<TrackedUpdate> {
+        let settled_now = {
+            let mut updates = self.updates.lock().expect("computer updates lock");
+            match updates.get_mut(&computer) {
+                Some(tracked)
+                    if !tracked.is_settled()
+                        && tracked.last_progress_at.elapsed() >= UPDATE_REPORT_TIMEOUT =>
+                {
+                    let never_reported = tracked.progress.stage == UpdateStage::Queued;
+                    if tracked.desktop_app {
+                        tracked.handed_off = true;
+                        tracked.progress.message = Some(
+                            "the update was handed to the Desktop shell; check the app for its outcome"
+                                .to_owned(),
+                        );
+                    } else {
+                        tracked.progress = ComputerUpdateProgress {
+                            stage: UpdateStage::Failed,
+                            progress_pct: None,
+                            message: Some(if never_reported {
+                                "the Computer did not acknowledge the update before the reporting deadline".to_owned()
+                            } else {
+                                "the Computer did not report the update outcome before the reporting deadline".to_owned()
+                            }),
+                        };
+                    }
+                    true
+                }
+                _ => false,
+            }
+        };
+        if settled_now {
+            self.notify_change(computer);
+        }
+        self.updates
+            .lock()
+            .expect("computer updates lock")
+            .get(&computer)
+            .cloned()
+    }
+
+    /// Reconciles a tracked update with the channel a Computer just opened.
+    ///
+    /// A Computer greeting at the target version finished its update, so the
+    /// trace goes. One greeting at its old version after saying it was
+    /// restarting came back as it was: that is a rollback, whether or not the
+    /// daemon reports it, and the trace stays for its owner.
+    fn reconcile_update_on_connect(&self, computer: Id, info: &ComputerUpdateInfo) {
+        let mut updates = self.updates.lock().expect("computer updates lock");
+        let Some(tracked) = updates.get_mut(&computer) else {
+            return;
+        };
+        if info.status == ComputerUpdateStatus::UpToDate {
+            updates.remove(&computer);
+        } else if !tracked.is_settled() && tracked.progress.stage == UpdateStage::Restarting {
+            tracked.progress = ComputerUpdateProgress {
+                stage: UpdateStage::RolledBack,
+                progress_pct: None,
+                message: Some(
+                    "the Computer reconnected on its previous version after restarting".to_owned(),
+                ),
+            };
         }
     }
 
@@ -2874,6 +3225,10 @@ impl ComputerLinks {
             .lock()
             .expect("computer rejection lock")
             .remove(&computer);
+        self.reconcile_update_on_connect(
+            computer,
+            &full_update_info(&link.metadata, link.channel_version()),
+        );
         self.notify_channel_change(computer);
         link
     }
@@ -2953,6 +3308,10 @@ impl ComputerLinks {
             .lock()
             .expect("computer update notices lock")
             .remove_computer(computer);
+        self.updates
+            .lock()
+            .expect("computer updates lock")
+            .remove(&computer);
     }
 
     /// Removes every channel and capability the Computer had.
@@ -3040,7 +3399,8 @@ mod tests {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use neha::id::Id;
     use neha_computer::channel::{
-        CHANNEL_VERSION, ComputerMcpServerConfig, DeviceFrame, HostFrame, WirePicture,
+        CHANNEL_VERSION, ComputerMcpServerConfig, DeviceFrame, HostFrame,
+        MAINTENANCE_PROTOCOL_MIN_VERSION, WirePicture,
     };
     use neha_computer::{Action, ActionStatus, ToolOutput};
     use tokio::sync::mpsc;
@@ -3050,11 +3410,13 @@ mod tests {
     use super::{
         AccessCapabilities, Answer, ComputerLink, ComputerLinks, ComputerRejection, FRAME_QUEUE,
         HelloMetadata, MAX_MCP_ERROR_BYTES, MAX_OFFICE_PYTHON_BYTES, MAX_UPDATE_NOTICES, OFFLINE,
-        RequestAttempt, ScreenDeclaration, UpdateNoticeKey, UpdateNotices, answer,
-        bounded_mcp_error, workspace_path_style,
+        RequestAttempt, ScreenDeclaration, TrackedUpdate, UPDATE_REPORT_TIMEOUT,
+        UpdateDispatchRefusal, UpdateNoticeKey, UpdateNotices, answer, bounded_mcp_error,
+        workspace_path_style,
     };
     use neha_computer::{
-        ComputerFeature, ComputerUpdateCapability, ComputerUpdateStatus, UpdateUnavailableReason,
+        ComputerFeature, ComputerUpdateCapability, ComputerUpdateProgress, ComputerUpdateStatus,
+        UpdateStage, UpdateUnavailableReason,
     };
 
     fn connected() -> (
@@ -4229,6 +4591,7 @@ mod tests {
         HelloMetadata {
             app_version: app_version.map(str::to_owned),
             build_id: build_id.map(str::to_owned),
+            target_triple: None,
             update_capability,
         }
     }
@@ -4334,7 +4697,7 @@ mod tests {
         let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
         let refused = links.register_maintenance(
             computer,
-            28,
+            MAINTENANCE_PROTOCOL_MIN_VERSION,
             metadata(None, None, Some(ComputerUpdateCapability::OneClick)),
             frames,
         );
@@ -4356,7 +4719,7 @@ mod tests {
         let first = links
             .register_maintenance(
                 computer,
-                28,
+                MAINTENANCE_PROTOCOL_MIN_VERSION,
                 metadata(None, None, Some(ComputerUpdateCapability::OneClick)),
                 frames,
             )
@@ -4381,7 +4744,7 @@ mod tests {
         let second = links
             .register_maintenance(
                 computer,
-                28,
+                MAINTENANCE_PROTOCOL_MIN_VERSION,
                 metadata(None, None, Some(ComputerUpdateCapability::DesktopApp)),
                 frames,
             )
@@ -4495,7 +4858,7 @@ mod tests {
         let maintenance = links
             .register_maintenance(
                 computer,
-                28,
+                MAINTENANCE_PROTOCOL_MIN_VERSION,
                 metadata(None, None, Some(ComputerUpdateCapability::OneClick)),
                 frames,
             )
@@ -4518,7 +4881,7 @@ mod tests {
         let maintenance = links
             .register_maintenance(
                 computer,
-                28,
+                MAINTENANCE_PROTOCOL_MIN_VERSION,
                 metadata(None, None, Some(ComputerUpdateCapability::OneClick)),
                 frames,
             )
@@ -4551,7 +4914,7 @@ mod tests {
         let maintenance = links
             .register_maintenance(
                 computer,
-                28,
+                MAINTENANCE_PROTOCOL_MIN_VERSION,
                 metadata(None, None, Some(ComputerUpdateCapability::OneClick)),
                 frames,
             )
@@ -4578,7 +4941,7 @@ mod tests {
         links
             .register_maintenance(
                 computer,
-                28,
+                MAINTENANCE_PROTOCOL_MIN_VERSION,
                 metadata(None, None, Some(ComputerUpdateCapability::OneClick)),
                 frames,
             )
@@ -4614,6 +4977,428 @@ mod tests {
         assert!(
             notices.claim(key(MAX_UPDATE_NOTICES)),
             "removal forgets every key for the Computer"
+        );
+    }
+
+    fn apply_update_frame(request_id: &str) -> HostFrame {
+        HostFrame::ApplyUpdate {
+            request_id: request_id.to_owned(),
+            target_version: "2026.12.1".to_owned(),
+            target_build_id: Some("build-a".to_owned()),
+            manifest_path: "/api/computer/update/manifest".to_owned(),
+            expected_sha256: Some("abc".to_owned()),
+            desktop_feed_ticket: None,
+        }
+    }
+
+    fn progress(stage: UpdateStage, message: Option<&str>) -> ComputerUpdateProgress {
+        ComputerUpdateProgress {
+            stage,
+            progress_pct: None,
+            message: message.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_second_dispatch_is_refused_until_the_first_update_settles() {
+        let links = ComputerLinks::new();
+        let computer = Id::new();
+        let (_link, mut outgoing) = connect_full(
+            &links,
+            computer,
+            CHANNEL_VERSION,
+            metadata(
+                Some("2026.11.1"),
+                None,
+                Some(ComputerUpdateCapability::OneClick),
+            ),
+        );
+
+        links
+            .dispatch_update(computer, apply_update_frame("update-1"))
+            .expect("the first dispatch is admitted");
+        assert_eq!(
+            links.dispatch_update(computer, apply_update_frame("update-2")),
+            Err(UpdateDispatchRefusal::InFlight)
+        );
+        assert!(matches!(
+            outgoing.try_recv(),
+            Ok(HostFrame::ApplyUpdate { request_id, .. }) if request_id == "update-1"
+        ));
+        assert!(outgoing.try_recv().is_err(), "only one frame was sent");
+
+        links.report_update_progress(
+            computer,
+            "update-1",
+            progress(UpdateStage::Failed, Some("digest mismatch")),
+        );
+        links
+            .dispatch_update(computer, apply_update_frame("update-3"))
+            .expect("a settled failure admits a fresh request");
+        assert!(matches!(
+            outgoing.try_recv(),
+            Ok(HostFrame::ApplyUpdate { request_id, .. }) if request_id == "update-3"
+        ));
+    }
+
+    #[test]
+    fn a_failed_send_rolls_back_the_tracked_reservation() {
+        let links = ComputerLinks::new();
+        let computer = Id::new();
+        let (_link, outgoing) = connect_full(
+            &links,
+            computer,
+            CHANNEL_VERSION,
+            metadata(
+                Some("2026.11.1"),
+                None,
+                Some(ComputerUpdateCapability::OneClick),
+            ),
+        );
+        drop(outgoing);
+
+        assert_eq!(
+            links.dispatch_update(computer, apply_update_frame("update-1")),
+            Err(UpdateDispatchRefusal::Offline)
+        );
+        assert!(
+            links.tracked_update(computer).is_none(),
+            "a frame that never left the Space reserves no in-flight update"
+        );
+    }
+
+    #[test]
+    fn report_deadline_outlives_the_engine_and_uses_the_last_progress() {
+        assert!(
+            UPDATE_REPORT_TIMEOUT >= std::time::Duration::from_secs(60 * 60),
+            "the engine may legally spend about 45 minutes before restarting"
+        );
+        let links = ComputerLinks::new();
+        let computer = Id::new();
+        let now = std::time::Instant::now();
+        links.updates.lock().unwrap().insert(
+            computer,
+            TrackedUpdate {
+                request_id: "update-1".to_owned(),
+                target_version: "2026.12.1".to_owned(),
+                target_build_id: Some("build-a".to_owned()),
+                started_at: now - std::time::Duration::from_secs(55 * 60),
+                last_progress_at: now - std::time::Duration::from_secs(50 * 60),
+                progress: progress(UpdateStage::Downloading, None),
+                desktop_app: false,
+                handed_off: false,
+            },
+        );
+
+        assert!(
+            !links.tracked_update(computer).unwrap().is_settled(),
+            "a temporary disconnect and a 50-minute-old report are not failure"
+        );
+        links
+            .updates
+            .lock()
+            .unwrap()
+            .get_mut(&computer)
+            .unwrap()
+            .last_progress_at = now - UPDATE_REPORT_TIMEOUT - std::time::Duration::from_secs(1);
+        let tracked = links.tracked_update(computer).unwrap();
+        assert!(tracked.is_settled());
+        assert_eq!(tracked.progress.stage, UpdateStage::Failed);
+        assert!(
+            tracked
+                .progress
+                .message
+                .as_deref()
+                .is_some_and(|message| { message.contains("reporting deadline") }),
+            "the refusal names the reporting deadline, not a guessed disconnect"
+        );
+    }
+
+    #[test]
+    fn a_desktop_handoff_timeout_is_not_a_failed_update() {
+        let links = ComputerLinks::new();
+        let computer = Id::new();
+        let (_link, _outgoing) = connect_full(
+            &links,
+            computer,
+            CHANNEL_VERSION,
+            metadata(None, None, Some(ComputerUpdateCapability::DesktopApp)),
+        );
+        links
+            .dispatch_update(computer, apply_update_frame("desktop-1"))
+            .unwrap();
+        links.report_update_progress(
+            computer,
+            "desktop-1",
+            progress(UpdateStage::Installing, None),
+        );
+        links
+            .updates
+            .lock()
+            .unwrap()
+            .get_mut(&computer)
+            .unwrap()
+            .last_progress_at =
+            std::time::Instant::now() - UPDATE_REPORT_TIMEOUT - std::time::Duration::from_secs(1);
+
+        let tracked = links.tracked_update(computer).unwrap();
+        assert!(tracked.handed_off, "the Desktop shell owns the outcome");
+        assert_eq!(tracked.progress.stage, UpdateStage::Installing);
+        assert!(
+            tracked
+                .progress
+                .message
+                .as_deref()
+                .is_some_and(|message| { message.contains("Desktop shell") }),
+            "the owner is told where to check the outcome"
+        );
+        let info = links.update_info(computer).unwrap();
+        assert_ne!(info.status, ComputerUpdateStatus::Updating);
+        assert!(info.progress.is_some(), "the handoff notice stays visible");
+
+        assert!(links.report_update_progress(
+            computer,
+            "desktop-1",
+            progress(UpdateStage::Succeeded, None),
+        ));
+        assert!(
+            !links.tracked_update(computer).unwrap().handed_off,
+            "a late Desktop report resumes ordinary terminal handling"
+        );
+    }
+
+    #[test]
+    fn a_dispatched_update_follows_its_progress_on_a_working_link() {
+        let links = ComputerLinks::new();
+        let computer = Id::new();
+        let (_link, mut outgoing) = connect_full(
+            &links,
+            computer,
+            CHANNEL_VERSION,
+            metadata(
+                Some("2026.11.1"),
+                None,
+                Some(ComputerUpdateCapability::OneClick),
+            ),
+        );
+        assert_eq!(
+            links.update_info(computer).expect("online").status,
+            ComputerUpdateStatus::UpdateAvailable
+        );
+
+        links
+            .dispatch_update(computer, apply_update_frame("update-1"))
+            .expect("a v29 working link carries the update");
+        assert!(matches!(
+            outgoing.try_recv(),
+            Ok(HostFrame::ApplyUpdate { .. })
+        ));
+        let info = links.update_info(computer).expect("online");
+        assert_eq!(info.status, ComputerUpdateStatus::Updating);
+        assert_eq!(info.target_version.as_deref(), Some("2026.12.1"));
+        assert_eq!(info.progress, Some(progress(UpdateStage::Queued, None)));
+
+        assert!(
+            links.report_update_progress(
+                computer,
+                "update-1",
+                progress(UpdateStage::Downloading, None)
+            ),
+            "a new stage changes the view"
+        );
+        assert!(
+            !links.report_update_progress(
+                computer,
+                "update-1",
+                progress(UpdateStage::Downloading, None)
+            ),
+            "a repeated stage changes nothing"
+        );
+        assert!(
+            !links.report_update_progress(computer, "other", progress(UpdateStage::Failed, None)),
+            "a report for another request is ignored"
+        );
+        assert_eq!(
+            links.update_info(computer).expect("online").progress,
+            Some(progress(UpdateStage::Downloading, None))
+        );
+
+        links.report_update_progress(
+            computer,
+            "update-1",
+            progress(UpdateStage::Failed, Some("digest mismatch")),
+        );
+        let info = links.update_info(computer).expect("online");
+        assert_eq!(
+            info.status,
+            ComputerUpdateStatus::UpdateAvailable,
+            "a failed update leaves the Computer behind, not updating"
+        );
+        assert_eq!(
+            info.progress,
+            Some(progress(UpdateStage::Failed, Some("digest mismatch"))),
+            "the owner sees why it failed"
+        );
+    }
+
+    #[test]
+    fn a_maintenance_link_carries_an_update_but_a_legacy_or_offline_daemon_is_refused() {
+        let links = ComputerLinks::new();
+        let computer = Id::new();
+        let (frames, mut outgoing) = mpsc::channel(FRAME_QUEUE);
+        links
+            .register_maintenance(computer, CHANNEL_VERSION, HelloMetadata::default(), frames)
+            .expect("registers");
+        links
+            .dispatch_update(computer, apply_update_frame("update-1"))
+            .expect("a maintenance link carries the update");
+        assert!(matches!(
+            outgoing.try_recv(),
+            Ok(HostFrame::ApplyUpdate { .. })
+        ));
+        assert_eq!(
+            links.update_info(computer).expect("maintenance").status,
+            ComputerUpdateStatus::Updating
+        );
+
+        // A version 28 daemon cannot decode the frame: nothing is sent and
+        // the Computer stays as it was.
+        let legacy = Id::new();
+        let (_link, mut legacy_outgoing) = connect_full(
+            &links,
+            legacy,
+            28,
+            metadata(
+                Some("2026.11.1"),
+                None,
+                Some(ComputerUpdateCapability::OneClick),
+            ),
+        );
+        assert_eq!(
+            links.dispatch_update(legacy, apply_update_frame("update-2")),
+            Err(UpdateDispatchRefusal::DaemonTooOld)
+        );
+        assert!(legacy_outgoing.try_recv().is_err(), "nothing was sent");
+        assert_eq!(
+            links.update_info(legacy).expect("online").status,
+            ComputerUpdateStatus::UpdateAvailable
+        );
+
+        let offline = Id::new();
+        assert_eq!(
+            links.dispatch_update(offline, apply_update_frame("update-3")),
+            Err(UpdateDispatchRefusal::Offline)
+        );
+    }
+
+    #[test]
+    fn an_update_leaves_a_restarting_computer_updating_until_it_reports() {
+        let links = ComputerLinks::new();
+        let computer = Id::new();
+        let (link, _outgoing) = connect_full(
+            &links,
+            computer,
+            CHANNEL_VERSION,
+            metadata(
+                Some("2026.11.1"),
+                None,
+                Some(ComputerUpdateCapability::OneClick),
+            ),
+        );
+        links
+            .dispatch_update(computer, apply_update_frame("update-1"))
+            .unwrap();
+        links.report_update_progress(
+            computer,
+            "update-1",
+            progress(UpdateStage::Restarting, None),
+        );
+
+        // The daemon replaces itself: the old channel goes, the new one
+        // greets at the target version, and the trace clears.
+        assert!(links.disconnect(&link));
+        assert_eq!(
+            links.update_info(computer).expect("still tracked").status,
+            ComputerUpdateStatus::Updating,
+            "a restarting update waits for the replacement channel"
+        );
+        let (_new, _outgoing) = connect_full(
+            &links,
+            computer,
+            CHANNEL_VERSION,
+            metadata(
+                Some("2026.12.1"),
+                Some("build-a"),
+                Some(ComputerUpdateCapability::OneClick),
+            ),
+        );
+        let info = links.update_info(computer).expect("online");
+        assert_eq!(info.status, ComputerUpdateStatus::UpToDate);
+        assert_eq!(info.progress, None, "a success leaves no trace");
+        assert!(
+            !links.report_update_progress(
+                computer,
+                "update-1",
+                progress(UpdateStage::Succeeded, None)
+            ),
+            "the late success report for the cleared request changes nothing"
+        );
+    }
+
+    #[test]
+    fn a_rolled_back_update_stays_visible_on_the_old_version() {
+        let links = ComputerLinks::new();
+        let computer = Id::new();
+        let (link, _outgoing) = connect_full(
+            &links,
+            computer,
+            CHANNEL_VERSION,
+            metadata(
+                Some("2026.11.1"),
+                None,
+                Some(ComputerUpdateCapability::OneClick),
+            ),
+        );
+        links
+            .dispatch_update(computer, apply_update_frame("update-1"))
+            .unwrap();
+        links.report_update_progress(
+            computer,
+            "update-1",
+            progress(UpdateStage::Restarting, None),
+        );
+        assert!(links.disconnect(&link));
+
+        // The new executable never came back; the old one reconnected.
+        let (_old, _outgoing) = connect_full(
+            &links,
+            computer,
+            CHANNEL_VERSION,
+            metadata(
+                Some("2026.11.1"),
+                None,
+                Some(ComputerUpdateCapability::OneClick),
+            ),
+        );
+        let info = links.update_info(computer).expect("online");
+        assert_eq!(info.status, ComputerUpdateStatus::UpdateAvailable);
+        assert_eq!(
+            info.progress.map(|progress| progress.stage),
+            Some(UpdateStage::RolledBack),
+            "the owner learns the machine came back on its old version"
+        );
+        // The daemon's own report lands afterwards and refines the trace.
+        assert!(links.report_update_progress(
+            computer,
+            "update-1",
+            progress(UpdateStage::RolledBack, Some("handshake timed out"))
+        ));
+        assert_eq!(
+            links.update_info(computer).expect("online").progress,
+            Some(progress(
+                UpdateStage::RolledBack,
+                Some("handshake timed out")
+            ))
         );
     }
 }

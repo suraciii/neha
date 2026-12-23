@@ -68,6 +68,7 @@ const BUILT_IN_TOOLS: Record<string, MessageKey> = {
   space_grant_computer: "tool.spaceGrantComputer",
   space_ungrant_computer: "tool.spaceUngrantComputer",
   space_move_bot: "tool.spaceMoveBot",
+  space_update_computer: "tool.spaceUpdateComputer",
   space_attention_summary: "tool.spaceAttentionSummary",
   space_list_members: "tool.spaceListMembers",
   space_create_invite: "tool.spaceCreateInvite",

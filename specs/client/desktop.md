@@ -12,13 +12,14 @@ Installing Neha on a laptop lets someone start chatting on their computer with o
 - **Background keepalive**: Neha keeps the Local Space and every Space this computer serves online, marking each as **This computer**. The macOS menu bar, Windows tray, and application menu show read-only status; Linux has no tray, and Quit takes this computer offline.
 - **Close hides with a notice**: On macOS and Windows, closing the window hides Neha with a one-time keep-running notice unless quit-on-close is enabled. Closing the window on Linux—and explicit quit on every platform—cleanly stops the Local Space and every Local Computer daemon.
 - **Per-Space Local Computer isolation**: Hosted Spaces never auto-start a Local Space. Each Space this computer serves owns its own credential, controller, and sibling working directory, so switching or removing one never affects another.
+- **Space-requested Desktop updates**: A Space asks a Desktop-managed Computer through its daemon only after verifying a Desktop artifact, with a short-lived ticket bound to the expected package digest. The Computer credential never reaches Electron; the ticket never enters logs, and installation is offered only after SHA-256, while a missing outcome stays a Desktop handoff outside Space progress.
 
 ## Principles
 
 - **No silent privilege actions**: The shell MUST NEVER silently create an Account, sign in to a remote Account, pair another Space, or install an update on close. Starting the personal Local Space explicitly MAY complete its single-User passwordless initialization and local Session; Bots still run only under the owner's execution policy.
 - **Narrow local folder access**: The shell MUST authorize folder picking, working-directory opening, and dropped-folder verification only for a Local Space or a paired Space, from the saved pairing. File open and Save As MUST use only the active Space's origin, reveal executables instead of opening them, and give Multi-Space roots or foreign pages no folder or native dialog.
 - **System browser for remote sign-in**: Cross-origin sign-in and invitation handoffs open in the system browser rather than inside a Space view. Host cookies and pairing tokens stay strictly out of renderers.
-- **Safe, explicit updates**: Updates come only from official GitHub Releases, require explicit User confirmation, stop running Local Computers first, and atomically back up local Space databases before replacing the app.
+- **Safe, explicit updates**: Updates come only from official GitHub Releases or a paired Space's verified feed. The shell stops running Local Computers and backs up local Space databases before replacement; installing the downloaded app still requires the User's restart.
 - **Native desktop notices**: Desktop uses OS notifications honoring Mutes and omitting work content rather than Web Push.
 
 ## Gaps

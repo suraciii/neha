@@ -1326,10 +1326,11 @@ fn task_plan_parses_whole_or_not_at_all_and_binds_its_call() {
 fn the_renamed_tools_have_no_old_aliases() {
     assert_eq!(
         NAMES.len(),
-        84,
+        85,
         "the built-in vocabulary plus space_list_members, space_create_invite, \
          present_action, present_card, library_search, task_plan, bot_template_inspect, \
-         and bot_template_stage leaves 84 built-in slots after delete_credential is retired"
+         space_update_computer, and bot_template_stage leaves 85 built-in slots after \
+         delete_credential is retired"
     );
     let declared: Vec<_> = specs().into_iter().chain(automation_specs()).collect();
     for name in [BOT_TEMPLATE_INSPECT, BOT_TEMPLATE_STAGE] {

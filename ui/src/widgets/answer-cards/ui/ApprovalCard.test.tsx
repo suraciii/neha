@@ -592,6 +592,31 @@ describe("ApprovalCard", () => {
     ]);
   });
 
+  it("offers the owner automatic updates as the lasting Computer update answer", () => {
+    const update: Approval = {
+      ...byRule,
+      tool: "space_update_computer",
+      summary: 'Update Computer "My MacBook"',
+      reason: "space_management",
+      computer: "c2",
+      lasting_scope: { computer_update: { computer: "c2" } },
+    };
+    const view = card(update, false, true, computers);
+    expect(element(view.container, ".approval__scope").textContent).toBe(
+      "Always allow covers: updating this Local Computer",
+    );
+    expect(buttons(view.container).map((button) => button.textContent)).toEqual([
+      "Update this computer",
+      "Update automatically from now on",
+      "Deny",
+    ]);
+
+    const decided = card({ ...update, decided: true, decidedLasting: true });
+    expect(decided.container.querySelector(".approval__outcome")?.textContent).toContain(
+      "automatic updates are on",
+    );
+  });
+
   it("offers a shared User no lasting folder grant", () => {
     // A grant widens the owner's machine access for later runs, so only the
     // owner may answer Always allow; the acting User allows this action once.

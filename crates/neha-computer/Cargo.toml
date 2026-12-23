@@ -26,6 +26,7 @@ daemon = [
     "dep:flate2",
     "dep:futures-util",
     "dep:json-subscriber",
+    "dep:neha-crypto",
     "dep:opentelemetry",
     "dep:opentelemetry_sdk",
     "dep:rand",
@@ -46,6 +47,9 @@ flate2 = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
 json-subscriber = { workspace = true, features = ["tracing-opentelemetry-0-34"], optional = true }
 neha = { path = "../neha" }
+# The self-update engine verifies release manifests with the shared Ed25519
+# module; nothing else in this crate needs the crypto crate.
+neha-crypto = { path = "../neha-crypto", optional = true }
 neha-sandbox = { path = "../neha-sandbox" }
 opentelemetry = { workspace = true, optional = true }
 opentelemetry_sdk = { workspace = true, optional = true }

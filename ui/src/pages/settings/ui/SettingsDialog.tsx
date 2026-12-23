@@ -19,6 +19,7 @@ import type {
   ComputerSshCreate,
   ComputerSshProbe,
   ComputerSshUpdate,
+  ComputerUpdatePolicy,
   CreatedSpaceInvitation,
   DepartureImpact,
   DeploymentConfig,
@@ -304,6 +305,12 @@ export interface SettingsDialogActions {
   onReset: (computer: string) => Promise<boolean>;
   /** From createSettings().setComputerExecutionPolicy. */
   onSetExecutionPolicy: (computer: Computer, policy: LocalExecutionPolicy) => Promise<boolean>;
+  /** From createSettings().setComputerUpdatePolicy. */
+  onSetComputerUpdatePolicy: (computer: Computer, policy: ComputerUpdatePolicy) => Promise<boolean>;
+  /** From createSettings().applyComputerUpdate; null when the Space refused. */
+  onApplyComputerUpdate: (computer: string) => Promise<Computer | null>;
+  /** From createSettings().readComputer, for a page that follows an update. */
+  onReadComputer: (computer: string) => Promise<Computer | null>;
   /** From createSettings().setComputerWorkspace. */
   onSetWorkspace: (computer: Computer, workspace: string) => Promise<WriteOutcome>;
   /** From createSettings().getComputerMcpConfig. */
@@ -1257,6 +1264,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 onShare={props.actions.onShare}
                 onReset={props.actions.onReset}
                 onSetExecutionPolicy={props.actions.onSetExecutionPolicy}
+                onSetComputerUpdatePolicy={props.actions.onSetComputerUpdatePolicy}
+                onApplyComputerUpdate={props.actions.onApplyComputerUpdate}
+                onReadComputer={props.actions.onReadComputer}
                 onSetWorkspace={props.actions.onSetWorkspace}
                 onGetMcpConfig={props.actions.onGetMcpConfig}
                 onSetMcpConfig={props.actions.onSetMcpConfig}

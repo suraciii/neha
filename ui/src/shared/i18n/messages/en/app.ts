@@ -23,6 +23,8 @@ const app = {
   "approval.headline.readFiles": "Allow {name} to read files on your computer?",
   "approval.manageSettings": "Manage approval settings",
   "approval.outcome.allowed": "Action approved",
+  "approval.outcome.computerUpdateAuto": "Update started · automatic updates are on",
+  "approval.outcome.computerUpdateOnce": "Update started",
   "approval.outcome.denied": "Action denied",
   "approval.outcome.expired": "Approval expired",
   "approval.outcome.firstUseAllBots": "Allowed · all your Bots can use this computer",
@@ -35,6 +37,7 @@ const app = {
   "approval.scope.files": 'files under "{path}"',
   "approval.scope.grant": "writes under {folder}",
   "approval.scope.localComputer": "every Bot of yours on this Local Computer",
+  "approval.scope.computerUpdate": "updating this Local Computer",
   "approval.scope.readGrant": "reads under {folder}",
   "approval.scope.root": "files in the working directory root",
   "approval.scope.screen": "every action on this Bot's screen",
@@ -1043,8 +1046,10 @@ const app = {
   "chat.activity.workingTool": "{tool}…",
   "chat.activity.workingToolTarget": "{tool} · {target}…",
   "chat.approval.allowOnce": "Allow once",
+  "chat.approval.updateComputer": "Update this computer",
   "chat.approval.allowReadOnce": "Allow this read",
   "chat.approval.alwaysAllow": "Always allow",
+  "chat.approval.alwaysAllowComputerUpdate": "Update automatically from now on",
   "chat.approval.allowAllBots": "Allow all my Bots",
   "chat.approval.allowAllBotsOn": "Allow all Bots on {computer}",
   "chat.approval.alwaysAllowRead": "Always allow reading",
@@ -1538,11 +1543,9 @@ const app = {
   "computer.update.section.availableMissingIntro":
     "After this computer updates, these features will be available:",
   "computer.update.section.desktopElsewhere":
-    "This computer updates through the Neha Desktop app on that machine.",
+    "This computer updates through the Neha Desktop app on that machine. Download and restart progress stays in that app.",
   "computer.update.section.desktopGuidance":
-    "This computer is managed by the Neha Desktop app. Check for updates from the Neha menu in your menu bar or system tray.",
-  "computer.update.section.manualGuidance":
-    "Automatic updates are unavailable for this installation. Update Neha on that computer yourself.",
+    "This computer is managed by the Neha Desktop app. Check for updates from the Neha menu in your menu bar or system tray. Download and restart progress stays in the Desktop app.",
   "computer.update.section.title": "Computer update",
   "computer.update.guidance.spaceOutdated": "Update this Space, then reconnect that computer.",
   "computer.update.guidance.updateRequired": "Update Neha on that computer, then reconnect it.",
@@ -1551,6 +1554,48 @@ const app = {
   "computer.update.status.updateAvailable": "Update available",
   "computer.update.status.updateRequired": "Needs update",
   "computer.update.status.updating": "Updating",
+  "computer.update.apply": "Update",
+  "computer.update.starting": "Starting the update…",
+  "computer.update.startFailed": "The update could not be started.",
+  "computer.update.progress.queued": "Waiting to start the update.",
+  "computer.update.progress.waitingForIdle":
+    "Waiting for the work running on this computer to finish.",
+  "computer.update.progress.downloading": "Downloading the update.",
+  "computer.update.progress.verifying": "Checking the downloaded update.",
+  "computer.update.progress.installing": "Installing the update.",
+  "computer.update.progress.restarting": "Restarting Neha on this computer.",
+  "computer.update.progress.withPercent": "{stage} {pct}%",
+  "computer.update.outcome.succeeded": "Neha on this computer is up to date.",
+  "computer.update.outcome.rolledBack":
+    "The update was rolled back. The previous Neha is running again on this computer.",
+  "computer.update.outcome.failed": "The update failed. Neha on this computer was not replaced.",
+  "computer.update.outcome.handedOff":
+    "The update was handed to the Desktop app. Check the app for its outcome.",
+  "computer.update.outcome.unfinished":
+    "The update stopped before it finished. This computer still needs the update.",
+  "computer.update.outcome.timeout":
+    "The update has started. This page stopped following it after a minute; check back later.",
+  "computer.update.manual.packageManager":
+    "Neha on this computer was installed by a package manager, which has to update it.",
+  "computer.update.manual.readOnlyBinary":
+    "Neha on this computer sits in a folder its process cannot write, so it cannot replace itself.",
+  "computer.update.manual.devBuild":
+    "This computer runs a development build, which its owner replaces by hand.",
+  "computer.update.manual.unsupportedPlatform":
+    "This computer's platform has no self-update path. Update Neha on it by hand.",
+  "computer.update.manual.legacyDaemon":
+    "The Neha on this computer is too old to receive updates from the Space. Replace it by hand with the current release, then reconnect it.",
+  "computer.update.manual.commandHint":
+    "Make the folder containing Neha writable, stop the Neha process if it is running, then run this command. The CLI also refuses while the folder is read-only.",
+  "computer.update.manual.copyLabel": "Copy update command",
+  "computer.update.policy.title": "Update policy",
+  "computer.update.policy.hint": "How this computer takes Neha updates from this Space.",
+  "computer.update.policy.ask": "Ask me first",
+  "computer.update.policy.askHint": "You start each update yourself.",
+  "computer.update.policy.auto": "Update automatically",
+  "computer.update.policy.autoHint":
+    "The Space updates this computer when it is idle and no Bot is working.",
+  "computer.update.policy.failed": "The update policy could not be changed.",
   "computer.recent.title": "Last run",
   "computer.work.onComputer": "Working on {computer}…",
   "computer.work.title": "Current work",
@@ -2769,6 +2814,7 @@ const app = {
   "settings.computers.policy.hint":
     "This choice covers every Bot that acts for you on this computer.",
   "settings.computers.policy.saved": "Execution policy saved",
+  "settings.computers.updatePolicy.saved": "Update policy saved",
   "settings.computers.policy.title": "Execution policy",
   "settings.computers.quotas.change": "Change limits",
   "settings.computers.quotas.compute.free": "Free",
@@ -3580,6 +3626,7 @@ const app = {
   "tool.spaceUpdateBoard": "Update Board",
   "tool.spaceUpdateBot": "Update Bot",
   "tool.spaceUpdateGroup": "Update Group",
+  "tool.spaceUpdateComputer": "Update Computer",
   "tool.taskCreate": "Create task",
   "tool.taskFail": "Fail task",
   "tool.taskList": "List tasks",

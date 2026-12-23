@@ -30,6 +30,7 @@ use crate::{ActionStatus, DeviceFrame, HostFrame, ToolOutput};
 use super::channel::{
     CancelTracker, OUTBOUND_QUEUE_BYTES, release_bytes, request_workspace, within_byte_budget,
 };
+use super::work::WorkGuard;
 
 /// Everything one spawned process task needs from its channel.
 pub(super) struct ProcessContext {
@@ -203,7 +204,21 @@ impl Served {
 ///
 /// Returns false when a refusal could not be queued, so the reader can end
 /// the channel instead of leaving the Space waiting forever.
+#[cfg(test)]
 pub(super) fn spawn(context: ProcessContext, frame: HostFrame) -> bool {
+    spawn_inner(context, frame, None)
+}
+
+/// Serves one process frame while holding the daemon's in-flight work guard.
+pub(super) fn spawn_counted(
+    context: ProcessContext,
+    frame: HostFrame,
+    work: Option<WorkGuard>,
+) -> bool {
+    spawn_inner(context, frame, work)
+}
+
+fn spawn_inner(context: ProcessContext, frame: HostFrame, work: Option<WorkGuard>) -> bool {
     // A Run's end is a notice, not a request: there is nothing to answer, and
     // ending the sessions must not wait for their exits.
     if let HostFrame::ProcessStopRun { bot, run } = &frame {
@@ -273,6 +288,7 @@ pub(super) fn spawn(context: ProcessContext, frame: HostFrame) -> bool {
     let tasks = Arc::clone(&context.tasks);
     let task = tokio::spawn(async move {
         let _permit = permit;
+        let _work = work;
         // Subscribe before any work: a stop or disconnect that already
         // happened must be seen here, and one that lands while the start waits
         // wakes this task.

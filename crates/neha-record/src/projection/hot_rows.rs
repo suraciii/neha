@@ -117,6 +117,7 @@ pub struct ComputerRow {
     pub ssh_json: Option<String>,
     pub execution_policy: Option<String>,
     pub screen_geometry: Option<String>,
+    pub update_policy: Option<String>,
 }
 projection_row!(
     ComputerRow,
@@ -132,7 +133,8 @@ projection_row!(
         is_space,
         ssh_json,
         execution_policy,
-        screen_geometry
+        screen_geometry,
+        update_policy
     ]
 );
 
@@ -153,6 +155,7 @@ impl ComputerRow {
             ssh_json: view.ssh.as_ref().map(encode_json).transpose()?,
             execution_policy: view.execution_policy.as_ref().map(scalar_str).transpose()?,
             screen_geometry: view.screen_geometry.as_ref().map(scalar_str).transpose()?,
+            update_policy: view.update_policy.as_ref().map(scalar_str).transpose()?,
         })
     }
 }

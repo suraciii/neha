@@ -1847,6 +1847,7 @@ mod tests {
                     computer: "01890a5d-ac96-774b-bcce-b302099a8057".to_owned(),
                     token: "machine-token".to_owned(),
                     workspace: std::env::temp_dir(),
+                    trust_space_builds: false,
                     direct: None,
                     bridge: None,
                 })

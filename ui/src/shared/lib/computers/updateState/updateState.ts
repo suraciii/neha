@@ -6,7 +6,11 @@ import type {
   Computer,
   ComputerFeature,
   ComputerUpdateNotice,
+  ComputerUpdatePolicy,
+  ComputerUpdateProgress,
   ComputerUpdateStatus,
+  UpdateStage,
+  UpdateUnavailableReason,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 
@@ -100,6 +104,189 @@ export function computerUpdateReason(
   if (status === "space_outdated") return t("computer.update.reason.spaceOutdated");
   if (status === "updating") return t("computer.update.reason.updating");
   return null;
+}
+
+// Whether an update stage ends the Computer's report.
+export function isTerminalUpdateStage(stage: UpdateStage): boolean {
+  return stage === "succeeded" || stage === "rolled_back" || stage === "failed";
+}
+
+// What one in-flight stage is doing, in the reader's language, with the
+// percentage the Computer reported when it sent one. Only an in-flight stage
+// is named here; a terminal one is an outcome, not progress.
+export function computerUpdateProgressText(
+  progress: ComputerUpdateProgress | null | undefined,
+): string | null {
+  if (progress === null || progress === undefined || isTerminalUpdateStage(progress.stage)) {
+    return null;
+  }
+  const stage = computerUpdateStageLabel(progress.stage);
+  const pct = progress.progress_pct;
+  return typeof pct === "number"
+    ? t("computer.update.progress.withPercent", { stage, pct })
+    : stage;
+}
+
+// The word for one stage, in the reader's language.
+export function computerUpdateStageLabel(stage: UpdateStage): string {
+  switch (stage) {
+    case "queued":
+      return t("computer.update.progress.queued");
+    case "waiting_for_idle":
+      return t("computer.update.progress.waitingForIdle");
+    case "downloading":
+      return t("computer.update.progress.downloading");
+    case "verifying":
+      return t("computer.update.progress.verifying");
+    case "installing":
+      return t("computer.update.progress.installing");
+    case "restarting":
+      return t("computer.update.progress.restarting");
+    case "succeeded":
+      return t("computer.update.outcome.succeeded");
+    case "rolled_back":
+      return t("computer.update.outcome.rolledBack");
+    case "failed":
+      return t("computer.update.outcome.failed");
+  }
+}
+
+// The Space words a failure in a sentence the daemon chose. The daemon already
+// scrubs paths and URLs before it reports; this is the client's own restraint,
+// so a message that slipped through is still shown short and without a host
+// path or address.
+const MAX_UPDATE_MESSAGE_CHARS = 200;
+const MESSAGE_PATH_OR_URL =
+  /(?:[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'`]+|(?<![\w.-])\/[^\s"'`)\]}]+|~\/[^\s"'`]+|[A-Za-z]:\\[^\s"'`]+)/g;
+
+export function sanitizeComputerUpdateMessage(raw: string | null | undefined): string | null {
+  const text = raw?.trim();
+  if (text === undefined || text === "") return null;
+  const cleaned = text
+    .replace(/\p{Cc}+/gu, " ")
+    .replace(MESSAGE_PATH_OR_URL, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  if (cleaned === "") return null;
+  return cleaned.length > MAX_UPDATE_MESSAGE_CHARS
+    ? `${cleaned.slice(0, MAX_UPDATE_MESSAGE_CHARS)}…`
+    : cleaned;
+}
+
+// The detail a terminal failure or rollback carried, when it carried one.
+export function computerUpdateMessage(
+  progress: ComputerUpdateProgress | null | undefined,
+): string | null {
+  if (progress === null || progress === undefined || !isTerminalUpdateStage(progress.stage)) {
+    return null;
+  }
+  return sanitizeComputerUpdateMessage(progress.message);
+}
+
+// A view's update outcome, when its own facts settle one: a reported terminal
+// stage, or an update that is no longer in flight. A Computer the Space reads
+// as current counts as updated; one that trails the Space again without a
+// reported failure, or went offline, did not finish; one still updating has
+// no outcome yet.
+export type ComputerUpdateOutcome =
+  "succeeded" | "rolled_back" | "failed" | "handed_off" | "unfinished" | "timeout";
+
+// The Space clears a Desktop update's in-flight state after its reporting
+// budget, but keeps the last Installing progress and a handoff message. The
+// Computer's normal connection state is authoritative again; this is not a
+// successful install or a failed one.
+export function computerUpdateHandedOff(
+  computer: Pick<Computer, "update_status" | "update_capability" | "update_progress">,
+): boolean {
+  return (
+    computer.update_capability?.kind === "desktop_app" &&
+    computer.update_progress?.stage === "installing" &&
+    computer.update_status !== "updating"
+  );
+}
+
+export function computerUpdateOutcomeOf(
+  computer: Pick<Computer, "update_status" | "update_capability" | "update_progress">,
+): Exclude<ComputerUpdateOutcome, "timeout"> | null {
+  if (computerUpdateHandedOff(computer)) return "handed_off";
+  const stage = computer.update_progress?.stage;
+  if (stage === "succeeded") return "succeeded";
+  if (stage === "rolled_back") return "rolled_back";
+  if (stage === "failed") return "failed";
+  if (computer.update_status === "updating") return null;
+  if (computer.update_status === "up_to_date") return "succeeded";
+  return "unfinished";
+}
+
+// Whether a Local Computer's owner may start its update from here: the
+// machine is theirs, it is Local and online, an update waits for it, and its
+// daemon can replace itself. A Desktop-managed or manual-only machine has no
+// one-click path, so it never shows the control.
+export function canApplyComputerUpdate(
+  computer: Pick<
+    Computer,
+    "kind" | "owner" | "online" | "update_status" | "update_capability" | "update_progress"
+  >,
+  accountId: string,
+): boolean {
+  if (computer.kind !== "local" || computer.owner !== accountId) return false;
+  if (computer.online !== true) return false;
+  if (
+    computer.update_status !== "update_available" &&
+    computer.update_status !== "update_required"
+  ) {
+    return false;
+  }
+  // An update the Space still tracks leaves no room for a second one.
+  if (computer.update_progress && !isTerminalUpdateStage(computer.update_progress.stage)) {
+    return false;
+  }
+  return computer.update_capability?.kind === "one_click";
+}
+
+// Whether a Local Computer's owner chooses how the Space updates it. The
+// choice only means something for a daemon that can replace itself.
+export function canEditComputerUpdatePolicy(
+  computer: Pick<Computer, "kind" | "owner" | "update_capability">,
+  accountId: string,
+): boolean {
+  return (
+    computer.kind === "local" &&
+    computer.owner === accountId &&
+    computer.update_capability?.kind === "one_click"
+  );
+}
+
+// The policy in effect. A record written before the choice existed, and a
+// reader the Space did not show it to, both read as the default: ask first.
+export function effectiveComputerUpdatePolicy(
+  computer: Pick<Computer, "update_policy">,
+): ComputerUpdatePolicy {
+  return computer.update_policy === "auto" ? "auto" : "ask";
+}
+
+// Why a Local Computer can only be updated by hand, in the reader's language.
+export function computerManualOnlyReason(reason: UpdateUnavailableReason): string {
+  switch (reason) {
+    case "package_manager":
+      return t("computer.update.manual.packageManager");
+    case "read_only_binary":
+      return t("computer.update.manual.readOnlyBinary");
+    case "dev_build":
+      return t("computer.update.manual.devBuild");
+    case "unsupported_platform":
+      return t("computer.update.manual.unsupportedPlatform");
+    case "legacy_daemon":
+      return t("computer.update.manual.legacyDaemon");
+  }
+}
+
+// The command that updates this installation by hand, when one exists on the
+// machine. Only a daemon that already knows it cannot replace itself ships
+// the update command; one too old to receive a remote update ships none, and a
+// package manager owns its own.
+export function computerManualUpdateCommand(reason: UpdateUnavailableReason): string | null {
+  return reason === "read_only_binary" ? "neha update" : null;
 }
 
 // The soft hint for an online Computer with an update available, naming the

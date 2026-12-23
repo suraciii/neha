@@ -1,16 +1,17 @@
 use super::{
     APP_CARD_KIND, APP_CARD_PERMISSION_CLIPBOARD_WRITE, ActionFinished, ActionStatus, Author,
-    BotAccess, BotUpdated, CardData, ComputerKind, ComputerSharing, ComputerUpdated, EventData,
-    EventDataError, EventDraft, EventKind, FileAdded, FileError, GroupCanvasSaved, Handoff,
-    MAX_APP_CONTEXT_ENTRY_BYTES, MAX_CARD_CSP_BYTES, MAX_CARD_PERMISSIONS, MAX_CARD_VALUE_BYTES,
-    MAX_DESCRIPTION_CHARS, MAX_GROUP_CANVAS_BYTES, MAX_HANDOFF_HOPS, MAX_INSTRUCTIONS_BYTES,
-    MAX_MESSAGE_FILES, MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES, MAX_PLUGIN_SKIPPED_LINE_BYTES,
-    MAX_PLUGIN_SKIPPED_LINES, MAX_PLUGIN_SOURCE_IDENTITY_BYTES, MAX_RESUME_INSTRUCTION_BYTES,
-    MAX_TAKEOVER_TEXT_BYTES, MemoryAdded, MessageAdded, PAGE_CARD_KIND, PluginInstalled,
-    PluginReported, QUESTION_CARD_KIND, QuestionDecision, QuestionInput, RetiredField, RunAccess,
-    RunResumeReason, RunResumed, RunStep, RunWaitReason, RunWaiting, ScreenGeometry, SkillAdded,
-    SkillFile, SkillLibrary, SkillScript, SkillUpdated, SkippedCall, SpaceReviewModel,
-    TakeoverAnswer, TaskState, VaultRequested, VaultSaved, VaultUpdated,
+    BotAccess, BotUpdated, CardData, ComputerKind, ComputerSharing, ComputerUpdatePolicy,
+    ComputerUpdated, EventData, EventDataError, EventDraft, EventKind, FileAdded, FileError,
+    GroupCanvasSaved, Handoff, MAX_APP_CONTEXT_ENTRY_BYTES, MAX_CARD_CSP_BYTES,
+    MAX_CARD_PERMISSIONS, MAX_CARD_VALUE_BYTES, MAX_DESCRIPTION_CHARS, MAX_GROUP_CANVAS_BYTES,
+    MAX_HANDOFF_HOPS, MAX_INSTRUCTIONS_BYTES, MAX_MESSAGE_FILES, MAX_PLAN_ENTRIES,
+    MAX_PLAN_TITLE_BYTES, MAX_PLUGIN_SKIPPED_LINE_BYTES, MAX_PLUGIN_SKIPPED_LINES,
+    MAX_PLUGIN_SOURCE_IDENTITY_BYTES, MAX_RESUME_INSTRUCTION_BYTES, MAX_TAKEOVER_TEXT_BYTES,
+    MemoryAdded, MessageAdded, PAGE_CARD_KIND, PluginInstalled, PluginReported, QUESTION_CARD_KIND,
+    QuestionDecision, QuestionInput, RetiredField, RunAccess, RunResumeReason, RunResumed, RunStep,
+    RunWaitReason, RunWaiting, ScreenGeometry, SkillAdded, SkillFile, SkillLibrary, SkillScript,
+    SkillUpdated, SkippedCall, SpaceReviewModel, TakeoverAnswer, TaskState, VaultRequested,
+    VaultSaved, VaultUpdated,
 };
 use crate::event::EventClass;
 use crate::file::MAX_FILE_BYTES;
@@ -2257,6 +2258,7 @@ fn a_screen_geometry_update_round_trips_and_refuses_an_unknown_tier() {
         ssh: None,
         workspace: None,
         screen_geometry: Some(ScreenGeometry::Hd),
+        update_policy: None,
         _default_working_dir: RetiredField,
         _clear_default_working_dir: RetiredField,
     };
@@ -2265,12 +2267,38 @@ fn a_screen_geometry_update_round_trips_and_refuses_an_unknown_tier() {
         "sharing": "shared",
         "screen_geometry": "hd",
     });
-    assert_eq!(EventKind::ComputerUpdated.supported_version(), 2);
+    assert_eq!(EventKind::ComputerUpdated.supported_version(), 3);
     assert!(
         EventKind::ComputerUpdated.check_version(1, &value).is_err(),
         "a screen geometry requires version 2"
     );
     assert!(EventKind::ComputerUpdated.check_version(2, &value).is_ok());
+    let policy_value = serde_json::json!({
+        "computer": computer,
+        "sharing": "shared",
+        "update_policy": "auto",
+    });
+    assert!(
+        EventKind::ComputerUpdated
+            .check_version(2, &policy_value)
+            .is_err(),
+        "an update policy requires version 3"
+    );
+    assert!(
+        EventKind::ComputerUpdated
+            .check_version(3, &policy_value)
+            .is_ok()
+    );
+    let EventData::ComputerUpdated(policy) =
+        EventKind::ComputerUpdated.decode(&policy_value).unwrap()
+    else {
+        panic!("an update policy decodes as a Computer update");
+    };
+    assert_eq!(policy.update_policy, Some(ComputerUpdatePolicy::Auto));
+    assert_eq!(
+        serde_json::to_value(ComputerUpdatePolicy::Ask).unwrap(),
+        serde_json::json!("ask")
+    );
     let folder_value = serde_json::json!({
         "computer": computer,
         "sharing": "shared",
@@ -2312,9 +2340,9 @@ fn a_screen_geometry_update_round_trips_and_refuses_an_unknown_tier() {
             Author::User(Id::new()),
             value.clone()
         )
-        .at_version(3)
+        .at_version(4)
         .validate(),
-        Err(EventDataError::Version(3))
+        Err(EventDataError::Version(4))
     ));
     assert_eq!(
         EventKind::ComputerUpdated.decode(&value).unwrap(),

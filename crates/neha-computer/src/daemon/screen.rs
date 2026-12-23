@@ -1173,6 +1173,7 @@ pub(super) fn open_screen(
     channel_stop: &watch::Receiver<bool>,
     session: String,
     bot: String,
+    work: Option<super::work::WorkGuard>,
 ) {
     let (cancel, cancelled) = watch::channel(false);
     let mut channel_stop = channel_stop.clone();
@@ -1191,6 +1192,7 @@ pub(super) fn open_screen(
         let bot = bot.clone();
         let screens = Arc::clone(&screens);
         async move {
+            let _work = work;
             // A viewer is activity: a desktop no one watches and no Bot works
             // on stops; one being watched never does. The touch comes before
             // the desktop is acquired, and under the state lock the idle check
@@ -2177,6 +2179,7 @@ mod tests {
             computer: "01890a5d-ac96-774b-bcce-b302099a8057".to_owned(),
             token: "machine-token".to_owned(),
             workspace: std::env::temp_dir(),
+            trust_space_builds: false,
             direct: None,
             bridge: None,
         }
@@ -3064,6 +3067,7 @@ mod tests {
                     computer: "01890a5d-ac96-774b-bcce-b302099a8057".to_owned(),
                     token: "machine-token".to_owned(),
                     workspace: std::env::temp_dir(),
+                    trust_space_builds: false,
                     direct: None,
                     bridge: None,
                 })
@@ -3428,6 +3432,7 @@ mod tests {
             computer: "01890a5d-ac96-774b-bcce-b302099a8057".to_owned(),
             token: "machine-token".to_owned(),
             workspace: directory.path().to_path_buf(),
+            trust_space_builds: false,
             direct: None,
             bridge: None,
         };

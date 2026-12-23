@@ -10,6 +10,7 @@ import type {
   ComputerSshCreate,
   ComputerSshProbe,
   ComputerSshUpdate,
+  ComputerUpdatePolicy,
   LocalExecutionPolicy,
   ScreenGeometry,
   SshProbeResult,
@@ -115,6 +116,20 @@ export interface ComputersSectionProps extends SectionProps {
   onReset: (computer: string) => Promise<boolean>;
   /** Writes a Local Computer's execution policy for every Bot of its owner. */
   onSetExecutionPolicy: (computer: Computer, policy: LocalExecutionPolicy) => Promise<boolean>;
+  /** Writes a Local Computer's owner-only update policy; the Space refuses anyone else. */
+  onSetComputerUpdatePolicy: (computer: Computer, policy: ComputerUpdatePolicy) => Promise<boolean>;
+  /**
+   * Starts a Local Computer's one-click update. The Space answers once the
+   * update is on its way with the Computer as it now reads; a refusal answers
+   * null and the dialog shows the Space's reason.
+   */
+  onApplyComputerUpdate: (computer: string) => Promise<Computer | null>;
+  /**
+   * Reads one Computer as the Space now reads it, for a page that follows an
+   * update, and puts the view in the shared list at once; null once the
+   * Computer is gone.
+   */
+  onReadComputer: (computer: string) => Promise<Computer | null>;
   /** Writes a Local Computer's working directory for its Bots. */
   onSetWorkspace: (computer: Computer, workspace: string) => Promise<WriteOutcome>;
   /** Reads a Computer's complete owner-only local MCP server table. */

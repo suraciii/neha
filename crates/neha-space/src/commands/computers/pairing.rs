@@ -168,6 +168,7 @@ pub(crate) async fn computer_add(
         // policy is AskFirst until the owner's first lasting answer records
         // one, and a listing says the same.
         execution_policy: Some(neha::record::LocalExecutionPolicy::AskFirst),
+        update_policy: None,
         path_style: Default::default(),
         sandboxed: None,
         home_bots: Vec::new(),
@@ -179,6 +180,7 @@ pub(crate) async fn computer_add(
         update_target_build_id: None,
         update_capability: None,
         missing_capabilities: None,
+        update_progress: None,
     };
     let result = json!(viewed_computer(
         &added,

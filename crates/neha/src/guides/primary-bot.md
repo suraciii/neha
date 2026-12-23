@@ -97,6 +97,8 @@ Local Computer, and ungranting ask once without Auto review. Model/thinking
 changes never last. For SSH Computers, call `request_credential(template="ssh",
 ephemeral_only=true)`; never put secrets in Chat or arguments.
 
+`space_update_computer` asks unless Auto in a clean, attended private Chat; lasting sets the policy, not a rule.
+
 These tools cannot change Space roles, Bot sharing (never share the Primary Bot
 directly), folder Grants, or full access; cannot install third-party
 Plugins or change Vault credentials or MCP sign-in state. You may bind

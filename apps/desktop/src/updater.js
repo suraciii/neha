@@ -4,6 +4,7 @@
 // Electron and electron-updater are loaded only by `createDesktopUpdater`, so the
 // state machine can run under node --test with a fake updater, filesystem, clock,
 // and shutdown orchestration.
+const { createHash } = require("node:crypto");
 const FIRST_CHECK_MS = 20_000;
 const CHECK_INTERVAL_MS = 12 * 60 * 60 * 1000;
 const CLEANUP_TIMEOUT_MS = 15_000;
@@ -13,7 +14,7 @@ const UPDATE_FILE = "desktop-update.json";
 
 /** @typedef {number[]} VersionParts */
 /** @typedef {{ status: string, currentVersion: string, availableVersion: string | null, progress: number, dismissedVersion: string | null, receiveBeta: boolean, manual: boolean, error: unknown, releaseUrl: string, supported: boolean, reason: string | null }} UpdaterState */
-/** @typedef {{ manual: boolean, superseded: boolean, keepReady: boolean, candidate: any, previousStatus: string, previousAvailableVersion: string | null, previousProgress: number, previousReleaseUrl: string, promise: Promise<any> }} CheckTask */
+/** @typedef {{ manual: boolean, superseded: boolean, keepReady: boolean, candidate: any, downloadedFile: string | null, previousStatus: string, previousAvailableVersion: string | null, previousProgress: number, previousReleaseUrl: string, promise: Promise<any> }} CheckTask */
 /** @typedef {{ failure: Promise<unknown>, fail: (error: unknown) => void, installStarted: boolean, watchdogTimer: any, exitController: AbortController | null, promise: Promise<any> }} InstallTask */
 /** @typedef {{ fs?: any, path?: any, electron?: any, app?: any, env?: NodeJS.ProcessEnv, userDataDir?: () => string, spaceHome?: () => string, quiesce?: () => Promise<any>, cleanup?: () => Promise<any>, getQuitState?: () => any, setQuitState?: (next: any) => void, onInstallAborted?: (error: unknown) => void, waitForInstallExit?: (signal: AbortSignal) => Promise<any>, localState?: () => any, log?: (message: string, detail?: unknown) => void, openExternal?: (url: string) => Promise<any>, timers?: any, backupRenameAttempts?: number, sleep?: (ms: number) => Promise<any>, support?: any, currentVersion?: string, autoUpdater?: any, electronAutoUpdater?: any, logger?: any, [key: string]: any }} UpdaterOptions */
 
@@ -110,6 +111,21 @@ function errorMessage(error) {
   return failure?.message ? String(failure.message) : String(error);
 }
 
+/** Hashes a downloaded installer without holding the whole package in memory.
+ * @param {string} file
+ * @param {any} filesystem
+ * @returns {Promise<string>}
+ */
+async function sha256File(file, filesystem) {
+  return new Promise((resolve, reject) => {
+    const hash = createHash("sha256");
+    const stream = filesystem.createReadStream(file);
+    stream.on("data", (/** @type {Buffer} */ chunk) => hash.update(chunk));
+    stream.on("error", reject);
+    stream.on("end", () => resolve(hash.digest("hex")));
+  });
+}
+
 /**
  * A Stable app before its first Stable release, or any app before its first
  * release, sees a missing latest feed. That is "no update", not a failure.
@@ -173,6 +189,64 @@ function unsupportedMessage(reason) {
 }
 
 /**
+ * The GitHub publish configuration this app packages with, or null.
+ * @returns {Record<string, any> | null}
+ */
+function officialPublish() {
+  try {
+    const publish = require("../package.json").build?.publish?.[0];
+    return isPlainRecord(publish) ? publish : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * @param {unknown} value
+ */
+function isPlainRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+const DESKTOP_FEED_PATH = "/api/computer/update/desktop";
+
+/**
+ * The Space proxy feed URL for a Space origin, or null when the origin is not
+ * one this shell may send a download ticket to (https, or http on loopback,
+ * never with credentials, a path, a query, or a fragment).
+ * @param {unknown} value
+ * @returns {string | null}
+ */
+function spaceFeedUrl(value) {
+  if (typeof value !== "string" || value === "") return null;
+  if (value.includes("?") || value.includes("#")) return null;
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  const loopback =
+    host === "127.0.0.1" || host === "::1" || host === "localhost" || host.endsWith(".localhost");
+  if (url.protocol === "http:" && !loopback) return null;
+  if (url.username !== "" || url.password !== "") return null;
+  if (url.pathname !== "/") return null;
+  return `${url.origin}${DESKTOP_FEED_PATH}`;
+}
+
+/**
+ * Puts the official publish configuration back after a Space feed check.
+ * @param {any} updater
+ * @param {Record<string, any> | null} officialFeed
+ */
+function restoreOfficialFeed(updater, officialFeed) {
+  if (officialFeed && typeof updater?.setFeedURL === "function") updater.setFeedURL(officialFeed);
+  if (updater) updater.requestHeaders = null;
+}
+
+/**
  * @param {UpdaterOptions} options
  */
 function createUpdater(options) {
@@ -191,6 +265,9 @@ function createUpdater(options) {
   const waitForInstallExit = options.waitForInstallExit ?? (() => new Promise(() => {}));
   const localState = options.localState ?? (() => ({}));
   const log = options.log ?? (() => {});
+  const hashFile = /** @type {(file: string) => Promise<string>} */ (
+    options.hashFile ?? ((file) => sha256File(file, fs))
+  );
   const openExternal = /** @type {(url: string) => Promise<any>} */ (options.openExternal);
   const timers = options.timers;
   // Windows scanners can lock a freshly written directory for a moment. Retry
@@ -232,6 +309,17 @@ function createUpdater(options) {
   const claimedCheckErrors = new WeakSet();
   let libraryQuitPending = false;
   let failedLibraryQuit = false;
+  /** The Space proxy feed one Space-triggered check reads, with its ticket
+   * and the signed manifest's digest for the exact installer it authorizes. */
+  /** @type {{ url: string, ticket: string, sha256: string } | null} */
+  let spaceFeed = null;
+  /** The digest-bound artifact staged for installation, rechecked before quit.
+   * @type {{ file: string, sha256: string } | null} */
+  let readyArtifact = null;
+  // The packaged app's own publish configuration, read back after a check
+  // that temporarily pointed electron-updater at a Space's proxy feed.
+  /** @type {Record<string, any> | null} */
+  const officialFeed = officialPublish();
 
   /** @type {{ status: string, currentVersion: string, availableVersion: string | null, progress: number, dismissedVersion: string | null, receiveBeta: boolean, manual: boolean, error: unknown, releaseUrl: string, supported: boolean, reason: string | null }} */
   const state = {
@@ -443,6 +531,7 @@ function createUpdater(options) {
       });
       return;
     }
+    readyArtifact = null;
     update({
       status: task.manual ? STATUS.UP_TO_DATE : STATUS.IDLE,
       availableVersion: null,
@@ -453,10 +542,9 @@ function createUpdater(options) {
     });
   }
 
-  /**
-   * @param {string} version
-   */
-  function markReady(version) {
+  /** @param {string} version @param {{ file: string, sha256: string } | null} [artifact] */
+  function markReady(version, artifact = null) {
+    readyArtifact = artifact;
     if (state.dismissedVersion !== version) {
       state.dismissedVersion = null;
       persistUpdatePreference();
@@ -469,6 +557,59 @@ function createUpdater(options) {
       reason: null,
       releaseUrl: releaseUrlFor(version),
     });
+  }
+
+  /** @param {string} message */
+  function verificationFailure(message) {
+    return Object.assign(new Error(message), { code: "UPDATE_DIGEST_MISMATCH" });
+  }
+
+  /** Verifies the exact package a Space feed downloaded against the digest
+   * carried by its authenticated ApplyUpdate request. Official feed downloads
+   * return no artifact and keep electron-updater's ordinary verification.
+   * @param {CheckTask} task
+   * @param {unknown} files
+   * @returns {Promise<{ file: string, sha256: string } | null>}
+   */
+  async function verifySpaceDownload(task, files) {
+    const feed = spaceFeed;
+    if (!feed) return null;
+    const file =
+      task.downloadedFile ??
+      (Array.isArray(files) && typeof files[0] === "string" ? files[0] : null);
+    if (!file) {
+      throw verificationFailure("The verified Desktop update did not name its downloaded package.");
+    }
+    let digest;
+    try {
+      digest = await hashFile(file);
+    } catch {
+      throw verificationFailure("The verified Desktop update package could not be read.");
+    }
+    if (digest.toLowerCase() !== feed.sha256) {
+      throw verificationFailure(
+        "The downloaded Desktop update does not match its signed manifest digest.",
+      );
+    }
+    return { file, sha256: feed.sha256 };
+  }
+
+  /** Rechecks a staged Space package immediately before the installer starts.
+   * @returns {Promise<void>}
+   */
+  async function verifyReadyArtifact() {
+    if (!readyArtifact) return;
+    let digest;
+    try {
+      digest = await hashFile(readyArtifact.file);
+    } catch {
+      throw verificationFailure("The staged Desktop update package could not be read.");
+    }
+    if (digest.toLowerCase() !== readyArtifact.sha256) {
+      throw verificationFailure(
+        "The staged Desktop update no longer matches its signed manifest digest.",
+      );
+    }
   }
 
   /**
@@ -497,6 +638,15 @@ function createUpdater(options) {
     try {
       if (!autoUpdater?.checkForUpdates || !autoUpdater?.downloadUpdate) {
         throw new Error("The update service is unavailable.");
+      }
+      // A Space-triggered update reads the Space's own proxy feed for this one
+      // check; the official feed is put back when the check ends.
+      if (spaceFeed && typeof autoUpdater.setFeedURL === "function") {
+        autoUpdater.setFeedURL({
+          provider: "generic",
+          url: spaceFeed.url,
+          requestHeaders: { authorization: `Bearer ${spaceFeed.ticket}` },
+        });
       }
       // electron-updater starts downloading from its update-available listener.
       // Disable that automatic step only while reading the manifest, validate
@@ -550,13 +700,13 @@ function createUpdater(options) {
         progress: 0,
         releaseUrl: releaseUrlFor(version),
       });
+      readyArtifact = null;
       autoUpdater.autoDownload = true;
-      await autoUpdater.downloadUpdate();
+      const files = await autoUpdater.downloadUpdate();
       if (task.superseded || installTookOver()) return abandon();
-      // Real electron-updater emits update-downloaded before its download
-      // promise resolves. Keep the state machine correct for a compliant fake
-      // or a future updater that resolves without that final event.
-      if (state.status === STATUS.DOWNLOADING) markReady(version);
+      const artifact = await verifySpaceDownload(task, files);
+      if (task.superseded || installTookOver()) return abandon();
+      if (state.status === STATUS.DOWNLOADING) markReady(version, artifact);
       return { ok: true, status: state.status, version: state.availableVersion };
     } catch (error) {
       const message = errorMessage(error);
@@ -574,7 +724,12 @@ function createUpdater(options) {
       }
       const visible = task.manual;
       const failureReason =
-        state.status === STATUS.DOWNLOADING ? "download-failed" : "check-failed";
+        state.status === STATUS.DOWNLOADING &&
+        /** @type {{ code?: string }} */ (error)?.code === "UPDATE_DIGEST_MISMATCH"
+          ? "verification-failed"
+          : state.status === STATUS.DOWNLOADING
+            ? "download-failed"
+            : "check-failed";
       if (task.previousStatus === STATUS.READY && failureReason === "check-failed") {
         update({
           status: STATUS.READY,
@@ -668,6 +823,7 @@ function createUpdater(options) {
       // away. A manual press still reports the check it asked for.
       keepReady: state.status === STATUS.READY && !manual,
       candidate: null,
+      downloadedFile: null,
       previousStatus: state.status,
       previousAvailableVersion: state.availableVersion,
       previousProgress: state.progress,
@@ -843,6 +999,26 @@ function createUpdater(options) {
     const quitState = getQuitState();
     const resumeChecks = firstTimer !== null ? "first" : intervalTimer !== null ? "interval" : null;
     try {
+      if (readyArtifact) {
+        // The install owns the state while its asynchronous hash runs, so a
+        // concurrent check cannot replace the transaction.
+        update({ status: STATUS.INSTALLING, error: null, reason: null, manual: false });
+        try {
+          await verifyReadyArtifact();
+        } catch (error) {
+          readyArtifact = null;
+          const message = errorMessage(error);
+          update({
+            status: STATUS.ERROR,
+            availableVersion: null,
+            progress: 0,
+            error: message,
+            reason: "verification-failed",
+            releaseUrl: RELEASES_URL,
+          });
+          return { ok: false, error: message, reason: "verification-failed" };
+        }
+      }
       if (installerMissing()) {
         const message = "The downloaded installer is missing. Check for updates again.";
         update({
@@ -1019,6 +1195,7 @@ function createUpdater(options) {
       superseded: false,
       keepReady: false,
       candidate: null,
+      downloadedFile: null,
       previousStatus: state.status,
       previousAvailableVersion: state.availableVersion,
       previousProgress: state.progress,
@@ -1055,6 +1232,69 @@ function createUpdater(options) {
       }
     })().then(/** @type {(value: any) => void} */ (resolveTask));
     return task.promise;
+  }
+
+  /**
+   * Applies an update the Space asked this Computer to install.
+   *
+   * A Desktop-managed Computer is updated through this shell, never by its
+   * daemon. The daemon forwards the Space's request; here it becomes a
+   * manual check against the Space's proxy feed only when the request carries
+   * both its short-lived ticket and the signed manifest's artifact digest. The
+   * downloaded package is hashed before READY and again before quitAndInstall.
+   * Without that binding the shell never installs a Space-feed package: it
+   * falls back to the ordinary official feed. The Computer's token never
+   * reaches this shell, and the ticket travels only in the request header,
+   * never in a URL or a log line. Restarting stays the User's choice.
+   *
+   * @param {unknown} request
+   * @returns {Promise<Record<string, any>>}
+   */
+  async function applySpaceUpdate(request) {
+    const parsed = /** @type {any} */ (request);
+    if (!isPlainRecord(parsed)) {
+      return { ok: false, message: "The Space's update request is not usable." };
+    }
+    const ticket =
+      typeof parsed.desktop_feed_ticket === "string" && parsed.desktop_feed_ticket !== ""
+        ? parsed.desktop_feed_ticket
+        : null;
+    const expected = parsed.expected_sha256;
+    const url = spaceFeedUrl(parsed.space_url);
+    if (!url) {
+      return {
+        ok: false,
+        message: "The Space did not name a usable update origin.",
+      };
+    }
+    if (!state.supported) {
+      const message = unsupportedMessage(state.reason);
+      return { ok: false, supported: false, reason: state.reason, message };
+    }
+    if (
+      state.status === STATUS.DOWNLOADING ||
+      state.status === STATUS.INSTALLING ||
+      activeTask !== null ||
+      activeInstall !== null
+    ) {
+      return {
+        ok: false,
+        status: state.status,
+        message: "Another update operation is in progress.",
+      };
+    }
+    const bound =
+      ticket !== null && typeof expected === "string" && /^[0-9a-f]{64}$/i.test(expected);
+    if (bound && typeof autoUpdater?.setFeedURL !== "function") {
+      return { ok: false, message: "The update service is unavailable." };
+    }
+    spaceFeed = bound ? { url, ticket, sha256: expected.toLowerCase() } : null;
+    try {
+      return await check({ manual: true });
+    } finally {
+      spaceFeed = null;
+      restoreOfficialFeed(autoUpdater, officialFeed);
+    }
   }
 
   /**
@@ -1140,7 +1380,8 @@ function createUpdater(options) {
     if (!isNewerVersion(info.version, currentVersion)) return;
     const expected = activeTask.candidate?.version ?? state.availableVersion;
     if (expected && compareVersions(info.version, expected) !== 0) return;
-    markReady(String(info.version).replace(/^v/, ""));
+    activeTask.downloadedFile =
+      typeof info.downloadedFile === "string" ? info.downloadedFile : null;
   });
   onElectronUpdater("before-quit-for-update", () => {
     libraryQuitPending = true;
@@ -1164,6 +1405,7 @@ function createUpdater(options) {
     check,
     download,
     setReceiveBeta,
+    applySpaceUpdate,
     install,
     dismiss,
     openReleaseNotes,

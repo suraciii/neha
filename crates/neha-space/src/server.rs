@@ -283,6 +283,9 @@ pub struct SpaceServer {
     provisioning: tokio::sync::Mutex<()>,
     /// Caps concurrent `GET /api/space/export` streams to one at a time per Space.
     pub(crate) export_gate: Arc<tokio::sync::Semaphore>,
+    /// The one distributor Computer updates are served through: signed
+    /// manifests, verified artifact bytes, and Desktop feed tickets.
+    pub(crate) computer_updates: Arc<crate::computer_updates::ComputerUpdates>,
 }
 
 impl Deref for SpaceServer {
@@ -470,6 +473,12 @@ impl SpaceServer {
     #[must_use]
     pub fn is_live_owner(&self) -> bool {
         self.ownership.assert_live().is_ok()
+    }
+
+    /// The Computer update distributor `computer_apply_update` and the Auto
+    /// scheduler resolve a release through.
+    pub fn computer_updates(&self) -> &Arc<crate::computer_updates::ComputerUpdates> {
+        &self.computer_updates
     }
 
     /// Wakes this Space's Worker manager after a Hosting billing or credit

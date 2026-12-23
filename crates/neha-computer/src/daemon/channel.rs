@@ -40,6 +40,11 @@ use super::screen::{
     apply_control_mode, close_screen, hosted_input, local_input, open_screen, shutdown_screens,
     submit_control_event, viewer_departed, wire_picture,
 };
+use super::update_engine::{confirm, rollback_and_restart};
+use super::update_pending::{
+    HANDSHAKE_WINDOW, PendingUpdate, Startup, classify_for_executable, now_ms,
+};
+use super::update_task::{self, Outbound, UpdateChannel};
 use super::{Config, WorkspaceStore};
 
 pub(super) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -641,6 +646,216 @@ fn connection_token() -> String {
     format!("{:032x}", rand::random::<u128>())
 }
 
+/// One update record a daemon owes the Space a report for.
+#[derive(Clone, Debug)]
+struct Due {
+    pending: PendingUpdate,
+    /// Why the handshake failed and the previous executable could not be
+    /// restored, when that is what happened.
+    failure: Option<String>,
+}
+
+/// What one daemon does about a pending self-update record.
+///
+/// The executable that stages an update leaves `update-pending.json` in the
+/// Computer home. The daemon serving the Space that asked for it settles the
+/// record with its first acknowledged greeting: the new executable reports
+/// `Succeeded` and clears the record and the backup; the restored previous one
+/// reports `RolledBack`. A new executable that cannot get its greeting
+/// acknowledged inside [`HANDSHAKE_WINDOW`] — it crashed, was stopped, or
+/// cannot reach the Space — is replaced by the previous one again, so a
+/// release that cannot run never leaves a machine offline. The greeting is
+/// acknowledged before anything is reported, so the report always travels on
+/// the connection the Space already trusts.
+#[derive(Debug, Default)]
+pub(super) struct UpdateHandshake {
+    pending: Mutex<Option<Due>>,
+    computer_home: PathBuf,
+}
+
+impl UpdateHandshake {
+    /// A handshake that owes nothing, for a Hosted Worker.
+    pub(super) fn none() -> Self {
+        Self::default()
+    }
+
+    /// Reads the record for the Space `space_key` pairs with and acts on it.
+    ///
+    /// A new executable whose window already ran out is replaced by the
+    /// previous one before this returns; a failed rollback becomes the
+    /// failure the next greeting reports.
+    pub(super) fn load(
+        computer_home: PathBuf,
+        space_key: &str,
+        current_exe: &Path,
+    ) -> Result<Self> {
+        let handshake = Self {
+            pending: Mutex::new(None),
+            computer_home: computer_home.clone(),
+        };
+        let Some(pending) = PendingUpdate::read(&computer_home)? else {
+            return Ok(handshake);
+        };
+        // Another Space of this machine asked for the update; the daemon
+        // serving that Space reports it.
+        if pending.space_key != space_key {
+            return Ok(handshake);
+        }
+        let due = match classify_for_executable(Some(pending), now_ms(), current_exe) {
+            Startup::None => None,
+            Startup::RolledBack(mut pending) => {
+                // This also repairs a record whose restore succeeded but
+                // whose rolled_back write failed. A repeated write failure
+                // is harmless: the next start repeats the digest check.
+                let _ = pending.mark_rolled_back(&computer_home);
+                Some(Due {
+                    pending,
+                    failure: None,
+                })
+            }
+            Startup::Awaiting(mut pending) => {
+                pending.start_handshake(&computer_home, now_ms())?;
+                Some(Due {
+                    pending,
+                    failure: None,
+                })
+            }
+            Startup::Expired(mut pending) => {
+                tracing::warn!(
+                    target: "neha::computer",
+                    event = "computer.update.rollback",
+                    space_key = %space_key,
+                    request_id = %pending.request_id,
+                    to_version = %pending.to_version,
+                    reason = "handshake_expired",
+                    "the new executable did not confirm its update in time; restoring the previous one"
+                );
+                match rollback_and_restart(&computer_home, &mut pending, current_exe) {
+                    // Never returns: the previous executable replaces this one.
+                    Ok(never) => match never {},
+                    Err(error) => Some(Due {
+                        pending,
+                        failure: Some(format!(
+                            "the new executable did not connect within the handshake window and the previous one could not be restored: {error}"
+                        )),
+                    }),
+                }
+            }
+        };
+        *handshake
+            .pending
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = due;
+        Ok(handshake)
+    }
+
+    /// When the handshake window of the pending record ends, if one is running.
+    pub(super) fn deadline(&self) -> Option<std::time::Instant> {
+        let pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        pending
+            .as_ref()
+            .filter(|due| due.failure.is_none() && !due.pending.rolled_back)
+            .and_then(|due| due.pending.started_at)
+            .map(|started| {
+                let elapsed = Duration::from_millis(now_ms().saturating_sub(started));
+                std::time::Instant::now() + HANDSHAKE_WINDOW.saturating_sub(elapsed)
+            })
+    }
+
+    /// Ends the handshake window: a new executable that has not been
+    /// acknowledged by now is replaced by the previous one.
+    pub(super) fn expire(&self, current_exe: &Path) {
+        let mut guard = self
+            .pending
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(due) = guard.as_mut() else {
+            return;
+        };
+        if due.failure.is_some() || due.pending.rolled_back {
+            return;
+        }
+        tracing::warn!(
+            target: "neha::computer",
+            event = "computer.update.rollback",
+            space_key = %due.pending.space_key,
+            request_id = %due.pending.request_id,
+            to_version = %due.pending.to_version,
+            reason = "handshake_timeout",
+            "the new executable did not connect within the handshake window; restoring the previous one"
+        );
+        match rollback_and_restart(&self.computer_home, &mut due.pending, current_exe) {
+            // Never returns: the previous executable replaces this one.
+            Ok(never) => match never {},
+            Err(error) => {
+                due.failure = Some(format!(
+                    "the new executable did not connect within the handshake window and the previous one could not be restored: {error}"
+                ))
+            }
+        }
+    }
+
+    /// Reports the record's outcome on the channel that just acknowledged
+    /// this daemon's greeting, then clears it.
+    ///
+    /// A frame that cannot be written leaves the record in place, so the next
+    /// connection reports it instead.
+    pub(super) async fn settle(&self, socket: &mut Socket) -> Result<()> {
+        let due = self
+            .pending
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        let Some(due) = due else {
+            return Ok(());
+        };
+        let (stage, message) = match &due.failure {
+            Some(failure) => (neha::computer::UpdateStage::Failed, Some(failure.clone())),
+            None => (due.pending.outcome(), None),
+        };
+        send(
+            socket,
+            &DeviceFrame::UpdateProgress {
+                request_id: due.pending.request_id.clone(),
+                stage,
+                progress_pct: None,
+                message: message.clone(),
+            },
+        )
+        .await?;
+        tracing::info!(
+            target: "neha::computer",
+            event = "computer.update.finished",
+            space_key = %due.pending.space_key,
+            request_id = %due.pending.request_id,
+            from_version = %due.pending.from_version,
+            to_version = %due.pending.to_version,
+            outcome = ?stage,
+            error_message = message.as_deref().unwrap_or(""),
+            "the update of this Computer is settled"
+        );
+        self.finish(due);
+        Ok(())
+    }
+
+    /// Keeps a failed rollback recoverable. Only a reported success or
+    /// rollback consumes the record and backup; a `Failed` report means the
+    /// previous executable could not be restored, so the next start must retry.
+    fn finish(&self, due: Due) {
+        if due.failure.is_some() {
+            return;
+        }
+        *self
+            .pending
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
+        confirm(&self.computer_home, &due.pending);
+    }
+}
+
 /// Holds the channel to the Space until it closes, then returns the failure.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn connect_and_serve(
@@ -656,6 +871,8 @@ pub(super) async fn connect_and_serve(
     active_workspace: Arc<RwLock<PathBuf>>,
     workspace_history: Arc<Mutex<HashSet<PathBuf>>>,
     workspace_store: Option<WorkspaceStore>,
+    handshake: &UpdateHandshake,
+    work: Arc<super::work::WorkTracker>,
 ) -> Result<()> {
     // A reconnect starts with fresh runtimes: descriptors opened for an older
     // channel must not outlive it or serve a different access choice.
@@ -823,11 +1040,16 @@ pub(super) async fn connect_and_serve(
     let Some(welcome) = welcome else {
         return Ok(());
     };
+    // An update this executable owes a report for is settled on the first
+    // acknowledged greeting, before either loop takes the socket: the report
+    // must travel on a connection the Space already trusts, whichever mode
+    // the Space put this Computer in.
+    handshake.settle(&mut socket).await?;
     if welcome.mode == WelcomeMode::UpdateOnly {
         // The Space made this Computer a maintenance-only peer: it cannot run
         // work until Neha is updated, but the Space can still keep it alive
-        // and (in a later release) deliver an update. Report the human truth
-        // once for the Desktop shell and logs, then answer heartbeats instead
+        // and deliver an update. Report the human truth once for the Desktop
+        // shell and logs, then answer heartbeats and update requests instead
         // of entering the working loop.
         tracing::error!(
             target: "neha::computer",
@@ -838,7 +1060,7 @@ pub(super) async fn connect_and_serve(
             reason = "version_mismatch",
             "this Computer's Neha is too old to work with this Space; update Neha on this computer. Staying connected on the maintenance channel"
         );
-        return serve_maintenance(socket, &mut stopped).await;
+        return serve_maintenance(socket, &mut stopped, config, work).await;
     }
     acknowledged.store(true, Ordering::Relaxed);
     println!("Connected to {}.", config.display_space_url());
@@ -887,6 +1109,7 @@ pub(super) async fn connect_and_serve(
         active_workspace,
         workspace_history,
         workspace_store,
+        work,
     })
     .await;
     if !worker {
@@ -1003,24 +1226,77 @@ async fn wait_for_welcome(socket: &mut Socket) -> Result<Welcome> {
 
 /// Keeps an `update_only` maintenance channel alive until it ends.
 ///
-/// The Computer answers the Space's heartbeats with Pongs and nothing else;
-/// it never enters the working frame loop, so no work can reach a Computer
-/// whose protocol cannot carry it. The maintenance channel ending returns an
+/// The Computer answers the Space's heartbeats with Pongs and serves the
+/// update requests the Space sends, and nothing else: it never enters the
+/// working frame loop, so no work can reach a Computer whose protocol cannot
+/// carry it. An update runs beside the heartbeat loop, because a download can
+/// outlast the Space's idle timeout. The maintenance channel ending returns an
 /// [`UpdateRequired`] error so the daemon retries at the wide backoff pace.
-async fn serve_maintenance(socket: Socket, stopped: &mut watch::Receiver<bool>) -> Result<()> {
+async fn serve_maintenance(
+    socket: Socket,
+    stopped: &mut watch::Receiver<bool>,
+    config: &Config,
+    work: Arc<super::work::WorkTracker>,
+) -> Result<()> {
     let (mut sink, mut stream) = socket.split();
     let closed = |detail: String| -> anyhow::Error { UpdateRequired { detail }.into() };
-    loop {
+    let (outgoing, outgoing_rx) = mpsc::channel::<(String, usize)>(CHANNEL_QUEUE);
+    let (flush_tx, flush_rx) = mpsc::unbounded_channel::<tokio::sync::oneshot::Sender<()>>();
+    let outbound_bytes = Arc::new(AtomicUsize::new(0));
+    let outbound = Outbound::new(outgoing, Arc::clone(&outbound_bytes), flush_tx);
+    let mut outgoing_rx = outgoing_rx;
+    let mut flush_rx = flush_rx;
+    // Ends the update task with this channel, whichever way it ends; the
+    // daemon's own stop would leave the task running through a reconnect.
+    let (session_stop, _) = watch::channel(false);
+    // The pending update record lives in the Computer home; a machine whose
+    // home cannot be named keeps its heartbeat and refuses an update.
+    let computer_home = super::config::config_directory().ok();
+    let mut update_task: Option<tokio::task::JoinHandle<()>> = None;
+    let result = loop {
         if *stopped.borrow_and_update() {
-            return Ok(());
+            break Ok(());
         }
         tokio::select! {
             biased;
-            _ = stopped.changed() => return Ok(()),
+            _ = stopped.changed() => break Ok(()),
+            frame = outgoing_rx.recv() => {
+                let Some((text, size)) = frame else { break Ok(()) };
+                let sent = tokio::time::timeout(CHANNEL_WRITE_TIMEOUT, sink.send(Message::Text(text.into()))).await;
+                match sent {
+                    Ok(Ok(())) => release_bytes(&outbound_bytes, size),
+                    Ok(Err(error)) => break Err(closed(format!("the maintenance channel failed while sending an update frame: {error}"))),
+                    Err(_) => break Err(closed("the maintenance channel write timed out".to_owned())),
+                }
+            }
+            Some(ack) = flush_rx.recv() => {
+                // Everything queued before the flush request goes first, so a
+                // stage report reaches the Space before the process is
+                // replaced behind it.
+                let mut send_failed = false;
+                while let Ok((text, size)) = outgoing_rx.try_recv() {
+                    match tokio::time::timeout(CHANNEL_WRITE_TIMEOUT, sink.send(Message::Text(text.into()))).await {
+                        Ok(Ok(())) => release_bytes(&outbound_bytes, size),
+                        _ => {
+                            send_failed = true;
+                            break;
+                        }
+                    }
+                }
+                if send_failed {
+                    break Err(closed("the maintenance channel failed while flushing an update frame".to_owned()));
+                }
+                match tokio::time::timeout(CHANNEL_WRITE_TIMEOUT, sink.flush()).await {
+                    Ok(Ok(())) => {
+                        let _ = ack.send(());
+                    }
+                    _ => break Err(closed("the maintenance channel failed while flushing".to_owned())),
+                }
+            }
             message = tokio::time::timeout(SILENT_READ_TIMEOUT, stream.next()) => {
                 let message = match message {
                     Err(_) => {
-                        return Err(closed(
+                        break Err(closed(
                             "the Space stopped sending frames on the maintenance channel; the channel is half-open".to_owned(),
                         ));
                     }
@@ -1032,20 +1308,50 @@ async fn serve_maintenance(socket: Socket, stopped: &mut watch::Receiver<bool>) 
                             Ok(HostFrame::Ping) => {
                                 let pong = serde_json::to_string(&DeviceFrame::Pong)?;
                                 if let Err(error) = sink.send(Message::Text(pong.into())).await {
-                                    return Err(closed(format!(
+                                    break Err(closed(format!(
                                         "the maintenance channel failed while answering a heartbeat: {error}"
                                     )));
                                 }
                             }
                             // A repeated acknowledgement changes nothing.
                             Ok(HostFrame::Welcome { .. }) => {}
+                            Ok(frame @ HostFrame::ApplyUpdate { .. }) => {
+                                let request_id = frame.update_request_id().unwrap_or_default().to_owned();
+                                if update_task.as_ref().is_some_and(|task| !task.is_finished()) {
+                                    let _ = outbound.try_send(&DeviceFrame::UpdateProgress {
+                                        request_id,
+                                        stage: neha::computer::UpdateStage::Failed,
+                                        progress_pct: None,
+                                        message: Some("an update is already in progress on this Computer".to_owned()),
+                                    });
+                                } else if let Some(computer_home) = computer_home.clone() {
+                                    let channel = UpdateChannel {
+                                        config: config.clone(),
+                                        outbound: outbound.clone(),
+                                        stop: session_stop.subscribe(),
+                                        // A maintenance channel carries no work.
+                                        busy: Arc::new(|| false),
+                                        work: Arc::clone(&work),
+                                        computer_home,
+                                        worker: false,
+                                    };
+                                    update_task = Some(tokio::spawn(update_task::serve_update(channel, frame)));
+                                } else {
+                                    let _ = outbound.try_send(&DeviceFrame::UpdateProgress {
+                                        request_id,
+                                        stage: neha::computer::UpdateStage::Failed,
+                                        progress_pct: None,
+                                        message: Some("the Computer home is not usable; set NEHA_COMPUTER_HOME".to_owned()),
+                                    });
+                                }
+                            }
                             Ok(other) => {
-                                return Err(closed(format!(
+                                break Err(closed(format!(
                                     "the Space sent {other:?} on the maintenance channel instead of a heartbeat"
                                 )));
                             }
                             Err(error) => {
-                                return Err(closed(format!(
+                                break Err(closed(format!(
                                     "the Space sent a frame the maintenance channel cannot decode: {error}"
                                 )));
                             }
@@ -1053,7 +1359,7 @@ async fn serve_maintenance(socket: Socket, stopped: &mut watch::Receiver<bool>) 
                     }
                     Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
                     Some(Ok(Message::Binary(_))) => {
-                        return Err(closed(
+                        break Err(closed(
                             "the Space sent a binary frame on the maintenance channel".to_owned(),
                         ));
                     }
@@ -1065,22 +1371,28 @@ async fn serve_maintenance(socket: Socket, stopped: &mut watch::Receiver<bool>) 
                                 || "the Space closed the maintenance channel".to_owned(),
                                 |reason| format!("the Space closed the maintenance channel: {reason}"),
                             );
-                        return Err(closed(detail));
+                        break Err(closed(detail));
                     }
                     Some(Err(error)) => {
-                        return Err(closed(format!(
+                        break Err(closed(format!(
                             "the maintenance channel failed: {error}"
                         )));
                     }
                     None => {
-                        return Err(closed(
+                        break Err(closed(
                             "the Space closed the maintenance channel".to_owned(),
                         ));
                     }
                 }
             }
         }
+    };
+    session_stop.send_replace(true);
+    if let Some(task) = update_task {
+        task.abort();
+        let _ = task.await;
     }
+    result
 }
 
 /// Everything one connected channel serves with.
@@ -1102,6 +1414,7 @@ pub(super) struct ChannelDeps<'a> {
     pub(super) active_workspace: Arc<RwLock<PathBuf>>,
     pub(super) workspace_history: Arc<Mutex<HashSet<PathBuf>>>,
     pub(super) workspace_store: Option<WorkspaceStore>,
+    pub(super) work: Arc<super::work::WorkTracker>,
 }
 
 /// How many Computer MCP requests one channel runs at once.
@@ -1134,6 +1447,7 @@ struct ChannelShared {
     active_workspace: Arc<RwLock<PathBuf>>,
     workspace_history: Arc<Mutex<HashSet<PathBuf>>>,
     workspace_store: Option<WorkspaceStore>,
+    work: Arc<super::work::WorkTracker>,
     local_control: bool,
     current: Arc<Mutex<Option<Arc<LocalRuntime>>>>,
     processes: Arc<crate::ProcessManager>,
@@ -1142,6 +1456,9 @@ struct ChannelShared {
     stop: watch::Sender<bool>,
     flush: mpsc::UnboundedSender<tokio::sync::oneshot::Sender<()>>,
     writer_failed: Arc<AtomicBool>,
+    /// The serial worker's queue, so an update can tell whether work is
+    /// still waiting to run.
+    frames: mpsc::Sender<(HostFrame, usize)>,
 }
 
 /// One control frame the serial control worker applies in order.
@@ -1188,6 +1505,7 @@ pub(super) async fn serve_channel(deps: ChannelDeps<'_>) -> Result<()> {
         active_workspace,
         workspace_history,
         workspace_store,
+        work,
     } = deps;
     let (sink, stream) = socket.split();
     let outbound_bytes = Arc::new(AtomicUsize::new(0));
@@ -1326,6 +1644,7 @@ pub(super) async fn serve_channel(deps: ChannelDeps<'_>) -> Result<()> {
         active_workspace: Arc::clone(&active_workspace),
         workspace_history: Arc::clone(&workspace_history),
         workspace_store: workspace_store.clone(),
+        work,
         local_control,
         current: Arc::clone(&current),
         processes: Arc::clone(&processes),
@@ -1334,6 +1653,7 @@ pub(super) async fn serve_channel(deps: ChannelDeps<'_>) -> Result<()> {
         stop: stop.clone(),
         flush: flush_tx,
         writer_failed: Arc::clone(&writer_failed),
+        frames: frames.clone(),
     });
     let mut control_worker = spawn_control_worker(
         Arc::clone(&shared),
@@ -1729,8 +2049,23 @@ fn spawn_reader(
         let writer_failed = Arc::clone(&shared.writer_failed);
         let reader_mcp = Arc::clone(&shared.mcp);
         let reader_process_tasks = Arc::clone(&shared.process_tasks);
+        let reader_flush = shared.flush.clone();
+        let queued_frames = shared.frames.clone();
         let worker = shared.worker;
         let local_control = shared.local_control;
+        // Queue and process state complements the process-wide WorkTracker:
+        // it catches work waiting to start as well as Run-bound sessions that
+        // outlive one frame. Background sessions never hold an update up.
+        let reader_busy: Arc<dyn Fn() -> bool + Send + Sync> = {
+            let current = Arc::clone(&screen_current);
+            let processes = Arc::clone(&process_manager);
+            Arc::new(move || {
+                current.lock().map_or(true, |running| running.is_some())
+                    || queued_frames.max_capacity() > queued_frames.capacity()
+                    || processes.run_bound_active()
+            })
+        };
+        let mut update_task: Option<tokio::task::JoinHandle<()>> = None;
         let mut geometry_applied = geometry_applied;
         let geometry_requested = AtomicU64::new(0);
         let mut stopped = stop.subscribe();
@@ -1846,6 +2181,24 @@ fn spawn_reader(
                             reader_mcp.cancel(id);
                         }
                         Ok(HostFrame::McpConfigGet { id }) => {
+                            let _work = match shared.work.try_start() {
+                                Some(guard) => guard,
+                                None => {
+                                    let refusal = DeviceFrame::McpConfig {
+                                        id,
+                                        servers: Vec::new(),
+                                        error: Some(
+                                            "this Computer is installing an update; the request was not started".to_owned(),
+                                        ),
+                                    };
+                                    if !queue_answer(&answers, &outbound_bytes, refusal).await {
+                                        break Err(anyhow::anyhow!(
+                                            "the Computer MCP configuration refusal could not be queued"
+                                        ));
+                                    }
+                                    continue;
+                                }
+                            };
                             // The owner's configuration is read from the
                             // daemon's own state; the Space never stores it.
                             let answer = match reader_mcp.config_entries() {
@@ -1867,6 +2220,24 @@ fn spawn_reader(
                             }
                         }
                         Ok(HostFrame::McpConfigSet { id, servers }) => {
+                            let _work = match shared.work.try_start() {
+                                Some(guard) => guard,
+                                None => {
+                                    let refusal = DeviceFrame::McpConfig {
+                                        id,
+                                        servers: Vec::new(),
+                                        error: Some(
+                                            "this Computer is installing an update; the request was not started".to_owned(),
+                                        ),
+                                    };
+                                    if !queue_answer(&answers, &outbound_bytes, refusal).await {
+                                        break Err(anyhow::anyhow!(
+                                            "the Computer MCP configuration refusal could not be queued"
+                                        ));
+                                    }
+                                    continue;
+                                }
+                            };
                             // Validate, save atomically, and hot-reload before
                             // answering. A refused save leaves the running
                             // servers and their configuration untouched.
@@ -1937,6 +2308,25 @@ fn spawn_reader(
                                     ));
                                 }
                             } else {
+                                let work = match shared.work.try_start() {
+                                    Some(guard) => guard,
+                                    None => {
+                                        let refusal = DeviceFrame::McpTools {
+                                            id,
+                                            server,
+                                            tools: None,
+                                            error: Some(
+                                                "this Computer is installing an update; the request was not started".to_owned(),
+                                            ),
+                                        };
+                                        if !try_queue_answer(&answers, &outbound_bytes, refusal) {
+                                            break Err(anyhow::anyhow!(
+                                                "the Computer MCP refusal could not be queued"
+                                            ));
+                                        }
+                                        continue;
+                                    }
+                                };
                                 let mcp = Arc::clone(&reader_mcp);
                                 let answers = answers.clone();
                                 let outbound_bytes = Arc::clone(&outbound_bytes);
@@ -1944,6 +2334,7 @@ fn spawn_reader(
                                 #[cfg(test)]
                                 record_mcp_task_spawned();
                                 mcp_tasks.spawn(async move {
+                                    let _work = work;
                                     let answer = match mcp.list_tools_request(id, &server).await {
                                         Ok(tools) => DeviceFrame::McpTools {
                                             id,
@@ -1991,6 +2382,21 @@ fn spawn_reader(
                                     ));
                                 }
                             } else {
+                                let work = match shared.work.try_start() {
+                                    Some(guard) => guard,
+                                    None => {
+                                        let refusal = DeviceFrame::Failed {
+                                            id,
+                                            message: "this Computer is installing an update; the request was not started".to_owned(),
+                                        };
+                                        if !try_queue_answer(&answers, &outbound_bytes, refusal) {
+                                            break Err(anyhow::anyhow!(
+                                                "the Computer MCP refusal could not be queued"
+                                            ));
+                                        }
+                                        continue;
+                                    }
+                                };
                                 let mcp = Arc::clone(&reader_mcp);
                                 let answers = answers.clone();
                                 let outbound_bytes = Arc::clone(&outbound_bytes);
@@ -1998,6 +2404,7 @@ fn spawn_reader(
                                 #[cfg(test)]
                                 record_mcp_task_spawned();
                                 mcp_tasks.spawn(async move {
+                                    let _work = work;
                                     let answer = match mcp.call(id, &server, &tool, arguments).await
                                     {
                                         Ok(result) => DeviceFrame::McpResult {
@@ -2017,6 +2424,48 @@ fn spawn_reader(
                                 });
                             }
                         }
+                        Ok(frame @ HostFrame::ApplyUpdate { .. }) => {
+                            // An update runs beside the action queue: it must
+                            // not wait behind a long command, and the Space
+                            // keeps its heartbeats while the download runs.
+                            let request_id =
+                                frame.update_request_id().unwrap_or_default().to_owned();
+                            let refuse = |message: &str| {
+                                try_queue_answer(
+                                    &answers,
+                                    &outbound_bytes,
+                                    DeviceFrame::UpdateProgress {
+                                        request_id,
+                                        stage: neha::computer::UpdateStage::Failed,
+                                        progress_pct: None,
+                                        message: Some(message.to_owned()),
+                                    },
+                                )
+                            };
+                            if update_task.as_ref().is_some_and(|task| !task.is_finished()) {
+                                let _ = refuse("an update is already in progress on this Computer");
+                            } else if let Ok(computer_home) = super::config::config_directory() {
+                                let channel = UpdateChannel {
+                                    config: screen_config.clone(),
+                                    outbound: Outbound::new(
+                                        answers.clone(),
+                                        Arc::clone(&outbound_bytes),
+                                        reader_flush.clone(),
+                                    ),
+                                    stop: stop.subscribe(),
+                                    busy: Arc::clone(&reader_busy),
+                                    work: Arc::clone(&shared.work),
+                                    computer_home,
+                                    worker,
+                                };
+                                update_task =
+                                    Some(tokio::spawn(update_task::serve_update(channel, frame)));
+                            } else {
+                                let _ = refuse(
+                                    "the Computer home is not usable; set NEHA_COMPUTER_HOME",
+                                );
+                            }
+                        }
                         Ok(HostFrame::QueryPermissions) if worker => {
                             if let Err(error) = observe(DeviceFrame::Permissions {
                                 permissions: vec![],
@@ -2026,7 +2475,24 @@ fn spawn_reader(
                         }
                         Ok(HostFrame::QueryPermissions) => {
                             // Coalesce requests. Dropping this reader cancels its driver.
-                            probe.get_or_insert_with(|| Box::pin(local_apps.permissions()));
+                            let work = match shared.work.try_start() {
+                                Some(guard) => guard,
+                                None => {
+                                    if let Err(error) = observe(DeviceFrame::Permissions {
+                                        permissions: vec![],
+                                    }) {
+                                        break Err(error);
+                                    }
+                                    continue;
+                                }
+                            };
+                            let permissions_apps = Arc::clone(&local_apps);
+                            probe.get_or_insert_with(|| {
+                                Box::pin(async move {
+                                    let _work = work;
+                                    permissions_apps.permissions().await
+                                })
+                            });
                         }
                         // A screen frame asks for a connection of its own,
                         // so it is answered here rather than executed.
@@ -2037,6 +2503,18 @@ fn spawn_reader(
                             {
                                 break Err(ChannelStopped.into());
                             }
+                            let work = match shared.work.try_start() {
+                                Some(guard) => guard,
+                                None => {
+                                    if let Err(error) = observe(DeviceFrame::ScreenFailed {
+                                        session,
+                                        reason: "this Computer is installing an update; the screen was not opened".to_owned(),
+                                    }) {
+                                        break Err(error);
+                                    }
+                                    continue;
+                                }
+                            };
                             open_screen(
                                 FrameContext {
                                     config: &screen_config,
@@ -2063,6 +2541,7 @@ fn spawn_reader(
                                 &stop.subscribe(),
                                 session,
                                 bot,
+                                Some(work),
                             );
                         }
                         Ok(HostFrame::ScreenClose { session }) => {
@@ -2207,7 +2686,34 @@ fn spawn_reader(
                             | HostFrame::ProcessStopScope { .. }
                             | HostFrame::ProcessStopRun { .. }),
                         ) => {
-                            if !super::process::spawn(
+                            let work = if matches!(
+                                &frame,
+                                HostFrame::ProcessStop { .. }
+                                    | HostFrame::ProcessStopRun { .. }
+                                    | HostFrame::ProcessStopScope { .. }
+                            ) {
+                                None
+                            } else {
+                                match shared.work.try_start() {
+                                    Some(guard) => Some(guard),
+                                    None => {
+                                        if let Some(id) = frame.request_id() {
+                                            let refusal = DeviceFrame::Failed {
+                                                id,
+                                                message: "this Computer is installing an update; the request was not started".to_owned(),
+                                            };
+                                            if !try_queue_answer(&answers, &outbound_bytes, refusal)
+                                            {
+                                                break Err(anyhow::anyhow!(
+                                                    "the process refusal could not be queued"
+                                                ));
+                                            }
+                                        }
+                                        continue;
+                                    }
+                                }
+                            };
+                            if !super::process::spawn_counted(
                                 super::process::ProcessContext {
                                     active_workspace: Arc::clone(&reader_active_workspace),
                                     workspace_history: Arc::clone(&reader_workspace_history),
@@ -2223,6 +2729,7 @@ fn spawn_reader(
                                     tasks: Arc::clone(&reader_process_tasks),
                                 },
                                 frame,
+                                work,
                             ) {
                                 break Err(anyhow::anyhow!(
                                     "the process failure answer could not be queued; closing the channel"
@@ -2287,6 +2794,12 @@ fn spawn_reader(
             #[cfg(test)]
             record_mcp_task_reaped();
         }
+        // The channel is over, so an update in flight has no Space to report
+        // to; its staged files go with the task.
+        if let Some(task) = update_task.take() {
+            task.abort();
+            let _ = task.await;
+        }
         // A native-input release in flight is aborted and joined here, well
         // before the channel shuts the native helper connections down.
         releases.abort_all();
@@ -2327,6 +2840,23 @@ fn spawn_action_worker(
                         release_bytes(&shared.inbound_bytes, size);
                         continue;
                     }
+                    let _work = match shared.work.try_start() {
+                        Some(guard) => guard,
+                        None => {
+                            release_bytes(&shared.inbound_bytes, size);
+                            if !queue_answer(
+                                &answers,
+                                &shared.outbound_bytes,
+                                update_busy_refusal(&frame),
+                            )
+                            .await
+                            {
+                                let _ = shared.stop.send(true);
+                                break;
+                            }
+                            continue;
+                        }
+                    };
                     // The reader handles screen open and close frames before
                     // work enters the queue.
                     let stop_rx = shared.stop.subscribe();
@@ -2399,6 +2929,25 @@ fn spawn_action_worker(
         }
         let _ = shared.stop.send(true);
     })
+}
+
+/// The answer a request gets when an update owns the daemon's work gate.
+fn update_busy_refusal(frame: &HostFrame) -> DeviceFrame {
+    const MESSAGE: &str = "this Computer is installing an update; the request was not started";
+    match frame {
+        HostFrame::Action { id, .. } => DeviceFrame::Result {
+            id: *id,
+            status: ActionStatus::Failed,
+            output: ToolOutput::full(MESSAGE),
+            picture: None,
+        },
+        _ => frame
+            .request_id()
+            .map_or(DeviceFrame::Pong, |id| DeviceFrame::Failed {
+                id,
+                message: MESSAGE.to_owned(),
+            }),
+    }
 }
 
 /// Waits until every geometry change the reader handed the control worker has
@@ -2955,7 +3504,9 @@ async fn queue_answer(
 ///
 /// Used before a channel closes behind a refusal the Space is waiting for, so
 /// the Space reads the reason instead of a dropped connection.
-async fn flush_answers(flush: &mpsc::UnboundedSender<tokio::sync::oneshot::Sender<()>>) -> bool {
+pub(super) async fn flush_answers(
+    flush: &mpsc::UnboundedSender<tokio::sync::oneshot::Sender<()>>,
+) -> bool {
     let (ack, wait) = tokio::sync::oneshot::channel();
     if flush.send(ack).is_err() {
         return false;
@@ -3194,6 +3745,14 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
         // The one-way Bot-folder cleanup is served by the reader before this
         // path; nothing here answers it.
         HostFrame::RemoveEmptyBotDir { .. } => DeviceFrame::Pong,
+        // An update is served beside the action queue; one that reaches the
+        // serial worker was not served and says so for its own request.
+        HostFrame::ApplyUpdate { request_id, .. } => DeviceFrame::UpdateProgress {
+            request_id,
+            stage: neha::computer::UpdateStage::Failed,
+            progress_pct: None,
+            message: Some("the update request reached the action queue".to_owned()),
+        },
         HostFrame::Action {
             id,
             bot,
@@ -3587,7 +4146,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use crate::{ActionStatus, DeviceFrame, ToolOutput, WirePicture};
+    use crate::{ActionStatus, DeviceFrame, HostFrame, ToolOutput, WirePicture};
     use tokio::sync::mpsc;
 
     use super::{OUTBOUND_QUEUE_BYTES, PICTURE_NOT_SENT, connection_token, queue_answer};
@@ -3600,6 +4159,99 @@ mod tests {
         let second = connection_token();
         assert_eq!(first.len(), 32, "a 128-bit value in hex: {first}");
         assert_ne!(first, second, "two connections share a generation");
+    }
+
+    #[test]
+    fn update_gate_refusals_name_the_request_that_did_not_start() {
+        let action = super::update_busy_refusal(&HostFrame::Action {
+            id: 7,
+            bot: "bot".to_owned(),
+            action: crate::channel::WireAction::Shell {
+                command: "true".to_owned(),
+            },
+            bot_folder: None,
+            ensure_shared: false,
+            working_dir: None,
+            working_dir_fallback: false,
+            access: Default::default(),
+            env: Vec::new(),
+            secret_files: Vec::new(),
+            traceparent: None,
+            screen_generation: None,
+            workspace: None,
+        });
+        assert!(matches!(
+            action,
+            DeviceFrame::Result {
+                id: 7,
+                status: ActionStatus::Failed,
+                ..
+            }
+        ));
+        let read = super::update_busy_refusal(&HostFrame::Read {
+            id: 8,
+            bot: "bot".to_owned(),
+            bot_folder: None,
+            path: "file".to_owned(),
+            working_dir: None,
+            working_dir_fallback: false,
+            access: Default::default(),
+            workspace: None,
+        });
+        assert!(matches!(read, DeviceFrame::Failed { id: 8, .. }));
+    }
+
+    #[test]
+    fn a_failed_rollback_report_keeps_the_record_and_backup_for_the_next_start() {
+        use super::super::update_pending::PendingUpdate;
+        use super::{Due, UpdateHandshake};
+
+        let home = tempfile::tempdir().unwrap();
+        let backup = home.path().join("neha.prev");
+        std::fs::write(&backup, b"previous executable").unwrap();
+        let pending = PendingUpdate {
+            request_id: "update-1".to_owned(),
+            space_key: "https://space.example".to_owned(),
+            from_version: "2026.12.1".to_owned(),
+            to_version: "2027.1.1".to_owned(),
+            target_build_id: None,
+            backup_path: backup.clone(),
+            started_at: Some(1_000),
+            rolled_back: false,
+            from_sha256: None,
+            to_sha256: None,
+        };
+        pending.write(home.path()).unwrap();
+        let handshake = UpdateHandshake {
+            pending: std::sync::Mutex::new(Some(Due {
+                pending: pending.clone(),
+                failure: Some("the previous executable could not be restored".to_owned()),
+            })),
+            computer_home: home.path().to_path_buf(),
+        };
+        handshake.finish(Due {
+            pending: pending.clone(),
+            failure: Some("the previous executable could not be restored".to_owned()),
+        });
+        assert_eq!(
+            PendingUpdate::read(home.path()).unwrap(),
+            Some(pending.clone())
+        );
+        assert!(
+            backup.exists(),
+            "a failed rollback never deletes the recovery copy"
+        );
+        assert!(handshake.pending.lock().unwrap().is_some());
+
+        // Once the restored executable reports RolledBack, the record and
+        // backup are finally consumed.
+        handshake.finish(Due {
+            pending,
+            failure: None,
+        });
+        assert_eq!(PendingUpdate::read(home.path()).unwrap(), None);
+        assert!(!backup.exists());
+        assert!(handshake.pending.lock().unwrap().is_none());
     }
 
     /// A failed resize is answered with the refusal and then closes the
@@ -4061,6 +4713,7 @@ mod background_channel_tests {
             active_workspace,
             workspace_history,
             workspace_store,
+            work: Arc::new(super::super::work::WorkTracker::default()),
         })
         .await
     }

@@ -6,9 +6,9 @@ use crate::computer::ComputerMcpServerConfigInput;
 use crate::id::Id;
 use crate::memory::{MemoryKind, MemoryScope};
 use crate::record::{
-    ApprovalMode, GroupBotSubscription, GroupMemberRef, GroupPrincipal, GroupRole, InFlightMode,
-    LocalExecutionPolicy, OAuthTokenAuthMethod, OutgoingDraftValues, PageAccess, QuestionDecision,
-    RuleEffect,
+    ApprovalMode, ComputerUpdatePolicy, GroupBotSubscription, GroupMemberRef, GroupPrincipal,
+    GroupRole, InFlightMode, LocalExecutionPolicy, OAuthTokenAuthMethod, OutgoingDraftValues,
+    PageAccess, QuestionDecision, RuleEffect,
 };
 use crate::seq::Seq;
 
@@ -209,6 +209,30 @@ pub enum CommandCall {
     ComputerCreate(ComputerCreate),
     /// Changes who may use a Computer.
     ComputerUpdate(ComputerUpdate),
+    /// Chooses whether the Space asks before updating one of the caller's
+    /// Local Computers or updates it when it is idle.
+    ///
+    /// Only the Computer's owner may set it, and only a Local Computer has an
+    /// update policy. Another Member, including an Admin, is refused as if the
+    /// Computer did not exist.
+    ComputerSetUpdatePolicy {
+        /// The Local Computer whose policy changes.
+        computer: Id,
+        /// The policy the owner chose.
+        policy: ComputerUpdatePolicy,
+    },
+    /// Starts updating one of the caller's Local Computers to the Space's
+    /// target version.
+    ///
+    /// Only the Computer's owner may start an update. The command answers once
+    /// the update is dispatched, not when it finishes: the returned view
+    /// reports `updating`, and a client follows the Computer's progress until
+    /// it reports a terminal stage. An offline Computer, a daemon that cannot
+    /// update itself, or a Space with no package for the machine is refused.
+    ComputerApplyUpdate {
+        /// The Local Computer to update.
+        computer: Id,
+    },
     /// Chooses how much the caller's Bots may do natively on one of their
     /// Local Computers.
     ComputerExecutionPolicySet {

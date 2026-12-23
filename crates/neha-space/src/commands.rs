@@ -244,11 +244,12 @@ use chats::{
 };
 pub(crate) use chats::{prepare_file, prepare_file_stream, record_prepared_file};
 use computers::{
-    DesktopUsage, computer_add, computer_admin_inventory, computer_admin_stop, computer_create,
-    computer_delete, computer_execution_policy_set, computer_mcp_config_get,
-    computer_mcp_config_set, computer_permission_request, computer_rename, computer_revoke,
-    computer_ssh_create, computer_ssh_probe, computer_ssh_update, computer_stop, computer_update,
-    computer_wake, desktop_usage, list_computers,
+    DesktopUsage, computer_add, computer_admin_inventory, computer_admin_stop,
+    computer_apply_update, computer_create, computer_delete, computer_execution_policy_set,
+    computer_mcp_config_get, computer_mcp_config_set, computer_permission_request, computer_rename,
+    computer_revoke, computer_set_update_policy, computer_ssh_create, computer_ssh_probe,
+    computer_ssh_update, computer_stop, computer_update, computer_wake, desktop_usage,
+    list_computers,
 };
 pub(crate) use file_quota::{FileQuota, FileReservation};
 #[cfg(test)]
@@ -808,6 +809,13 @@ async fn execute_inner(
                 policy,
             )
             .await
+        }
+        CommandCall::ComputerSetUpdatePolicy { computer, policy } => {
+            computer_set_update_policy(context, account, command_id, fingerprint, computer, policy)
+                .await
+        }
+        CommandCall::ComputerApplyUpdate { computer } => {
+            computer_apply_update(context, account, computer).await
         }
         CommandCall::ComputerPermissionRequest {
             computer,

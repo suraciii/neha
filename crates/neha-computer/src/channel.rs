@@ -23,7 +23,7 @@ pub use neha::computer::{
     AccessFrame, AppControlDriver, CHANNEL_VERSION, ComputerMcpServerConfig,
     MAINTENANCE_PROTOCOL_MIN_VERSION, MIN_CHANNEL_VERSION, McpContentBlock, McpServerInfo,
     McpServerState, McpToolInfo, McpToolResult, ProcessReadView, ProcessSignal,
-    ReadIsolationReport, SyncedProcessSession, WatchReason, WirePicture,
+    ReadIsolationReport, SyncedProcessSession, UpdateStage, WatchReason, WirePicture,
 };
 
 /// Whether a cursor is at its default zero, so a frame omits it.
@@ -720,6 +720,40 @@ pub enum HostFrame {
         /// The id the Space assigned the request to cancel.
         id: u64,
     },
+    /// Asks this Computer to replace its own executable with a release the
+    /// Space distributes (channel version 29 and newer).
+    ///
+    /// The Computer answers with [`DeviceFrame::UpdateProgress`] frames for the
+    /// same `request_id` until it reports a terminal stage. It works on a
+    /// full channel and on the `update_only` maintenance channel alike, so a
+    /// Computer too old to carry work can still be updated by the Space. A
+    /// Space sends it only to a Local Computer that reported it can update
+    /// itself, never to a Hosted Worker. `manifest_path` is a same-origin
+    /// relative path; the Computer refuses an absolute URL or a path that
+    /// leaves the Space's origin.
+    ApplyUpdate {
+        /// The id the Space assigned this update; every progress frame names it.
+        request_id: String,
+        /// The release version the Space wants this Computer to run.
+        target_version: String,
+        /// The build the target release names, when it carries one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_build_id: Option<String>,
+        /// The same-origin relative path of the manifest envelope.
+        manifest_path: String,
+        /// The artifact digest the Space pinned for this update, when it did.
+        ///
+        /// The Computer refuses a download whose digest differs from it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_sha256: Option<String>,
+        /// A short-lived ticket the Desktop shell may use to download its own
+        /// update through the Space, when this Computer is Desktop-managed.
+        ///
+        /// The daemon never uses it itself: it forwards the request to the
+        /// Desktop shell, which is the only party that reads this field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        desktop_feed_ticket: Option<String>,
+    },
     /// Keeps the connection alive.
     Ping,
 }
@@ -728,7 +762,8 @@ impl HostFrame {
     /// Returns the request id a request frame carries.
     ///
     /// This covers an action, a file transfer, a managed process frame, and a
-    /// Hosted screen-size change. A screen notice names nothing to answer.
+    /// Hosted screen-size change. A screen notice names nothing to answer, and
+    /// an update names a string id of its own ([`HostFrame::ApplyUpdate`]).
     #[must_use]
     pub fn request_id(&self) -> Option<u64> {
         match self {
@@ -760,7 +795,18 @@ impl HostFrame {
             | Self::ControlMode { .. }
             | Self::ScreenGeometry { .. }
             | Self::Control { .. }
+            | Self::ApplyUpdate { .. }
             | Self::Ping => None,
+        }
+    }
+
+    /// Returns the update request this frame carries, when it is an
+    /// [`ApplyUpdate`](Self::ApplyUpdate).
+    #[must_use]
+    pub fn update_request_id(&self) -> Option<&str> {
+        match self {
+            Self::ApplyUpdate { request_id, .. } => Some(request_id),
+            _ => None,
         }
     }
 }
@@ -1247,6 +1293,29 @@ pub enum DeviceFrame {
         /// Every background session the Computer still holds.
         sessions: Vec<SyncedProcessSession>,
     },
+    /// Reports one stage of an update the Space asked for (channel version 29
+    /// and newer).
+    ///
+    /// Every frame names the [`ApplyUpdate`](HostFrame::ApplyUpdate) request it
+    /// belongs to. `Queued`, `WaitingForIdle`, `Downloading`, `Verifying`,
+    /// `Installing`, and `Restarting` are transitional; `Succeeded`,
+    /// `RolledBack`, and `Failed` are terminal and end the request. The
+    /// Computer reports `Restarting` before it replaces itself, so the
+    /// `Succeeded` or `RolledBack` frame arrives on the connection the new (or
+    /// restored) executable opens, after its greeting is acknowledged.
+    UpdateProgress {
+        /// The id of the update request this progress belongs to.
+        request_id: String,
+        /// The stage the update has reached.
+        stage: UpdateStage,
+        /// How far a transfer or install has progressed, from 0 to 100, when
+        /// the Computer can tell.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        progress_pct: Option<u8>,
+        /// A short human-readable detail, such as the reason an update failed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
     /// Answers [`HostFrame::Ping`].
     Pong,
 }
@@ -1355,7 +1424,7 @@ mod tests {
         AppControlDriver, CHANNEL_VERSION, ControlEvent, DeviceFrame, HostFrame,
         MAINTENANCE_PROTOCOL_MIN_VERSION, MAX_CHANNEL_FRAME_BYTES, MAX_CONTROL_TEXT_BYTES,
         MAX_CONTROL_TEXT_CHARS, MIN_CHANNEL_VERSION, PlatformOs, ProcessReadView, ProcessSignal,
-        SyncedProcessSession, WatchReason, WireAction, WirePicture,
+        SyncedProcessSession, UpdateStage, WatchReason, WireAction, WirePicture,
     };
     use crate::action::{Action, ActionStatus, ToolOutput};
     use neha::record::ScreenGeometry;
@@ -1365,11 +1434,10 @@ mod tests {
     }
 
     #[test]
-    fn the_channel_is_pinned_to_version_twenty_eight_in_a_compatibility_window_and_a_64_mib_frame()
-    {
-        assert_eq!(CHANNEL_VERSION, 28);
+    fn the_channel_is_pinned_to_version_twenty_nine_in_a_compatibility_window_and_a_64_mib_frame() {
+        assert_eq!(CHANNEL_VERSION, 29);
         assert_eq!(MIN_CHANNEL_VERSION, 27);
-        assert_eq!(MAINTENANCE_PROTOCOL_MIN_VERSION, 28);
+        assert_eq!(MAINTENANCE_PROTOCOL_MIN_VERSION, 29);
         assert_eq!(MAX_CHANNEL_FRAME_BYTES, 64 * 1024 * 1024);
         assert_eq!(MAX_CONTROL_TEXT_CHARS, 2_000);
         assert_eq!(MAX_CONTROL_TEXT_BYTES, 8 * 1024);
@@ -2520,6 +2588,43 @@ mod tests {
                 },
                 json!({ "type": "process_stop_run", "bot": "bot-1", "run": "run-1" }),
             ),
+            // Version 29: an update names its request with a string id and
+            // omits every optional field it does not carry.
+            (
+                HostFrame::ApplyUpdate {
+                    request_id: "update-1".to_owned(),
+                    target_version: "2027.1.1".to_owned(),
+                    target_build_id: None,
+                    manifest_path: "/api/computer/update/manifest".to_owned(),
+                    expected_sha256: None,
+                    desktop_feed_ticket: None,
+                },
+                json!({
+                    "type": "apply_update",
+                    "request_id": "update-1",
+                    "target_version": "2027.1.1",
+                    "manifest_path": "/api/computer/update/manifest",
+                }),
+            ),
+            (
+                HostFrame::ApplyUpdate {
+                    request_id: "update-2".to_owned(),
+                    target_version: "2027.1.1".to_owned(),
+                    target_build_id: Some("def456".to_owned()),
+                    manifest_path: "/api/computer/update/manifest".to_owned(),
+                    expected_sha256: Some("ab".repeat(32)),
+                    desktop_feed_ticket: Some("ticket-1".to_owned()),
+                },
+                json!({
+                    "type": "apply_update",
+                    "request_id": "update-2",
+                    "target_version": "2027.1.1",
+                    "target_build_id": "def456",
+                    "manifest_path": "/api/computer/update/manifest",
+                    "expected_sha256": "ab".repeat(32),
+                    "desktop_feed_ticket": "ticket-1",
+                }),
+            ),
             (HostFrame::Ping, json!({ "type": "ping" })),
         ];
 
@@ -2754,6 +2859,49 @@ mod tests {
                         "stdout_cursor": 40,
                         "stderr_cursor": 0,
                     }],
+                }),
+            ),
+            // Version 29: an update progress frame names its request with a
+            // string id and omits a percentage or detail it does not carry.
+            (
+                DeviceFrame::UpdateProgress {
+                    request_id: "update-1".to_owned(),
+                    stage: UpdateStage::WaitingForIdle,
+                    progress_pct: None,
+                    message: None,
+                },
+                json!({
+                    "type": "update_progress",
+                    "request_id": "update-1",
+                    "stage": "waiting_for_idle",
+                }),
+            ),
+            (
+                DeviceFrame::UpdateProgress {
+                    request_id: "update-1".to_owned(),
+                    stage: UpdateStage::Downloading,
+                    progress_pct: Some(42),
+                    message: None,
+                },
+                json!({
+                    "type": "update_progress",
+                    "request_id": "update-1",
+                    "stage": "downloading",
+                    "progress_pct": 42,
+                }),
+            ),
+            (
+                DeviceFrame::UpdateProgress {
+                    request_id: "update-1".to_owned(),
+                    stage: UpdateStage::Failed,
+                    progress_pct: None,
+                    message: Some("the artifact digest does not match".to_owned()),
+                },
+                json!({
+                    "type": "update_progress",
+                    "request_id": "update-1",
+                    "stage": "failed",
+                    "message": "the artifact digest does not match",
                 }),
             ),
             (DeviceFrame::Pong, json!({ "type": "pong" })),
@@ -3075,7 +3223,7 @@ mod working_dir_fallback_tests {
     use super::{
         AccessFrame, AppControlDriver, CHANNEL_VERSION, ChannelMode, ComputerMcpServerConfig,
         DeviceFrame, HelloRejectReason, HostFrame, McpContentBlock, McpServerInfo, McpServerState,
-        McpToolInfo, PlatformOs, WireAction, WirePicture,
+        McpToolInfo, PlatformOs, UpdateStage, WireAction, WirePicture,
     };
 
     #[test]
@@ -3825,6 +3973,208 @@ mod working_dir_fallback_tests {
         assert_eq!(
             (app_version, build_id, target_triple, update_capability),
             (None, None, None, None)
+        );
+    }
+
+    /// The update frames must stay decodable for as long as the window keeps
+    /// versions 27 and 28 online: a v27 Computer still reads the bare welcome
+    /// it always did, a v28 Computer reads the maintenance metadata, and the
+    /// v29 frames are pinned in both their minimal and their full shape. A
+    /// field a future version adds is ignored rather than refused, so an older
+    /// reader keeps decoding; an unknown stage is refused so a reader never
+    /// misreports a stage it does not know.
+    #[test]
+    fn update_frames_stay_decodable_across_the_compatibility_window() {
+        // Version 27: the greeting answer stays the bare unit variant.
+        let v27_welcome = json!({"type": "welcome"});
+        assert_eq!(
+            serde_json::from_value::<HostFrame>(v27_welcome.clone()).unwrap(),
+            HostFrame::Welcome {
+                mode: None,
+                space_version: None,
+                space_build_id: None,
+                space_channel_version: None,
+                min_channel_version: None,
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(serde_json::from_value::<HostFrame>(v27_welcome).unwrap())
+                .unwrap(),
+            json!({"type": "welcome"})
+        );
+        let v27_hello = json!({
+            "type": "hello",
+            "version": 27,
+            "computer": "computer-1",
+            "workspace": "/home/me/.neha/workspace",
+            "sandbox": false,
+        });
+        assert!(serde_json::from_value::<DeviceFrame>(v27_hello).is_ok());
+
+        // Version 28: the maintenance welcome and the structured refusal.
+        let v28_welcome = json!({
+            "type": "welcome",
+            "mode": "update_only",
+            "space_version": "2026.12.1",
+            "space_build_id": "abc123",
+            "space_channel_version": 28,
+            "min_channel_version": 27,
+        });
+        assert_eq!(
+            serde_json::from_value::<HostFrame>(v28_welcome.clone()).unwrap(),
+            HostFrame::Welcome {
+                mode: Some(ChannelMode::UpdateOnly),
+                space_version: Some("2026.12.1".to_owned()),
+                space_build_id: Some("abc123".to_owned()),
+                space_channel_version: Some(28),
+                min_channel_version: Some(27),
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(&HostFrame::HelloRejected {
+                reason: HelloRejectReason::VersionMismatch,
+                space_version: "2026.12.1".to_owned(),
+                space_channel_version: 28,
+                min_channel_version: 27,
+            })
+            .unwrap(),
+            json!({
+                "type": "hello_rejected",
+                "reason": "version_mismatch",
+                "space_version": "2026.12.1",
+                "space_channel_version": 28,
+                "min_channel_version": 27,
+            })
+        );
+
+        // Version 29: the update request, minimal and full.
+        let apply_minimal = json!({
+            "type": "apply_update",
+            "request_id": "update-1",
+            "target_version": "2027.1.1",
+            "manifest_path": "/api/computer/update/manifest",
+        });
+        let apply_full = json!({
+            "type": "apply_update",
+            "request_id": "update-2",
+            "target_version": "2027.1.1",
+            "target_build_id": "def456",
+            "manifest_path": "/api/computer/update/manifest",
+            "expected_sha256": "abababababababababababababababababababababababababababababababab",
+            "desktop_feed_ticket": "ticket-1",
+        });
+        for (wire, expected) in [
+            (
+                apply_minimal,
+                HostFrame::ApplyUpdate {
+                    request_id: "update-1".to_owned(),
+                    target_version: "2027.1.1".to_owned(),
+                    target_build_id: None,
+                    manifest_path: "/api/computer/update/manifest".to_owned(),
+                    expected_sha256: None,
+                    desktop_feed_ticket: None,
+                },
+            ),
+            (
+                apply_full,
+                HostFrame::ApplyUpdate {
+                    request_id: "update-2".to_owned(),
+                    target_version: "2027.1.1".to_owned(),
+                    target_build_id: Some("def456".to_owned()),
+                    manifest_path: "/api/computer/update/manifest".to_owned(),
+                    expected_sha256: Some("ab".repeat(32)),
+                    desktop_feed_ticket: Some("ticket-1".to_owned()),
+                },
+            ),
+        ] {
+            assert_eq!(
+                serde_json::from_value::<HostFrame>(wire.clone()).unwrap(),
+                expected
+            );
+            assert_eq!(serde_json::to_value(&expected).unwrap(), wire);
+        }
+        // A field a future version adds is ignored, never refused.
+        let future_apply = json!({
+            "type": "apply_update",
+            "request_id": "update-3",
+            "target_version": "2027.1.1",
+            "manifest_path": "/api/computer/update/manifest",
+            "sha512": "…",
+        });
+        assert_eq!(
+            serde_json::from_value::<HostFrame>(future_apply)
+                .unwrap()
+                .update_request_id(),
+            Some("update-3")
+        );
+        assert_eq!(
+            serde_json::from_value::<HostFrame>(json!({"type": "ping"}))
+                .unwrap()
+                .update_request_id(),
+            None
+        );
+
+        // Every stage keeps its snake_case spelling, and a progress frame
+        // serializes back to exactly the bytes it decoded from.
+        for (stage, spelling) in [
+            (UpdateStage::Queued, "queued"),
+            (UpdateStage::WaitingForIdle, "waiting_for_idle"),
+            (UpdateStage::Downloading, "downloading"),
+            (UpdateStage::Verifying, "verifying"),
+            (UpdateStage::Installing, "installing"),
+            (UpdateStage::Restarting, "restarting"),
+            (UpdateStage::Succeeded, "succeeded"),
+            (UpdateStage::RolledBack, "rolled_back"),
+            (UpdateStage::Failed, "failed"),
+        ] {
+            let minimal = json!({"type": "update_progress", "request_id": "u", "stage": spelling});
+            let frame = DeviceFrame::UpdateProgress {
+                request_id: "u".to_owned(),
+                stage,
+                progress_pct: None,
+                message: None,
+            };
+            assert_eq!(
+                serde_json::from_value::<DeviceFrame>(minimal.clone()).unwrap(),
+                frame
+            );
+            assert_eq!(serde_json::to_value(&frame).unwrap(), minimal);
+
+            let full = json!({
+                "type": "update_progress",
+                "request_id": "u",
+                "stage": spelling,
+                "progress_pct": 7,
+                "message": "detail",
+                "future_field": true,
+            });
+            let frame = DeviceFrame::UpdateProgress {
+                request_id: "u".to_owned(),
+                stage,
+                progress_pct: Some(7),
+                message: Some("detail".to_owned()),
+            };
+            assert_eq!(serde_json::from_value::<DeviceFrame>(full).unwrap(), frame);
+        }
+        // An unknown stage is refused, so a reader never misreports one.
+        assert!(
+            serde_json::from_value::<DeviceFrame>(
+                json!({"type": "update_progress", "request_id": "u", "stage": "teleporting"})
+            )
+            .is_err()
+        );
+        // A missing request id or stage is refused: neither has a default.
+        assert!(
+            serde_json::from_value::<DeviceFrame>(
+                json!({"type": "update_progress", "stage": "queued"})
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<DeviceFrame>(
+                json!({"type": "update_progress", "request_id": "u"})
+            )
+            .is_err()
         );
     }
 }

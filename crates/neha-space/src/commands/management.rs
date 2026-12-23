@@ -382,6 +382,82 @@ async fn serve(
                 serve_create_invite(plane, log, action, command, &fingerprint, arguments).await?;
             (Ok(result), Vec::new())
         }
+        SpaceManagementCall::UpdateComputer(arguments) => {
+            // Only the acting User's own Local Computer: another User's
+            // machine reads as absent before any card or dispatch, and the
+            // dispatch itself refuses everything else with its own reason.
+            let owned = log
+                .state()
+                .read()
+                .map(|state| {
+                    state
+                        .computers
+                        .get(&arguments.computer)
+                        .is_some_and(|computer| {
+                            computer.owner == log.acting && computer.kind == "local"
+                        })
+                })
+                .unwrap_or(false);
+            if !owned {
+                return Err(ApiError::not_found("no such Computer"));
+            }
+            let outcome = crate::commands::computers::computer_apply_update(
+                &context,
+                &account,
+                arguments.computer,
+            )
+            .await?;
+            // The update is on its way; following it holds no lock a Bot or
+            // another management write needs.
+            drop(_management);
+            let followed =
+                crate::commands::computers::watch_update(context.links, arguments.computer).await;
+            let view = outcome.result;
+            let name = view["name"].as_str().unwrap_or("the Computer").to_owned();
+            let detail = |detail: Option<String>| {
+                detail
+                    .map(|detail| format!(": {detail}"))
+                    .unwrap_or_default()
+            };
+            let result = match followed {
+                Some(crate::commands::computers::UpdateOutcome::Succeeded) => json!({
+                    "computer": view,
+                    "update": "succeeded",
+                    "message": format!(
+                        "Neha on {name} was updated and reconnected on the new version."
+                    ),
+                }),
+                Some(crate::commands::computers::UpdateOutcome::RolledBack(reason)) => json!({
+                    "computer": view,
+                    "update": "rolled_back",
+                    "message": format!(
+                        "Neha on {name} failed to start after the update and the previous version was restored{}",
+                        detail(reason)
+                    ),
+                }),
+                Some(crate::commands::computers::UpdateOutcome::Failed(reason)) => json!({
+                    "computer": view,
+                    "update": "failed",
+                    "message": format!("The update of {name} did not finish{}", detail(reason)),
+                }),
+                Some(crate::commands::computers::UpdateOutcome::HandedOff(reason)) => json!({
+                    "computer": view,
+                    "update": "desktop_handoff",
+                    "message": format!(
+                        "The update of {name} was handed to the Desktop shell; check the app for its outcome{}",
+                        detail(reason)
+                    ),
+                }),
+                None => json!({
+                    "computer": view,
+                    "update": "in_progress",
+                    "message": format!(
+                        "The update of {name} started and is still running in the background; it restarts and reconnects on its own. Check the Computer again later."
+                    ),
+                }),
+            };
+            (Ok(result), Vec::new())
+        }
         SpaceManagementCall::ListBots
         | SpaceManagementCall::ListComputers
         | SpaceManagementCall::ListGroups

@@ -125,6 +125,9 @@ pub fn summary_names(
         SpaceManagementCall::CreateInvite(arguments) => {
             invite_summary_name(state, acting, arguments)
         }
+        SpaceManagementCall::UpdateComputer(arguments) => {
+            (owned_computer_name(state, acting, arguments.computer), None)
+        }
         SpaceManagementCall::ListMembers => (None, None),
         SpaceManagementCall::CreateBoard(_) | SpaceManagementCall::CreateBot(_) => (None, None),
         SpaceManagementCall::ListBots

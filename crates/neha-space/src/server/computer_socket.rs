@@ -322,11 +322,12 @@ fn handshake_route_for(version: u32, min_channel_version: u32, hosted: bool) -> 
 
 /// The Welcome frame one Computer receives for its negotiated version.
 ///
-/// A Computer speaking an older channel than version 28 gets the bare
-/// `{"type":"welcome"}` those daemons already expect; every newer Computer
-/// gets the Space metadata and the channel mode.
+/// A Computer speaking a channel older than
+/// [`METADATA_HANDSHAKE_MIN_VERSION`] gets the bare `{"type":"welcome"}` those
+/// daemons already expect; every newer Computer gets the Space metadata and
+/// the channel mode.
 fn welcome_frame(version: u32, mode: ChannelMode) -> HostFrame {
-    if version < MAINTENANCE_PROTOCOL_MIN_VERSION {
+    if version < METADATA_HANDSHAKE_MIN_VERSION {
         HostFrame::Welcome {
             mode: None,
             space_version: None,
@@ -345,7 +346,8 @@ fn welcome_frame(version: u32, mode: ChannelMode) -> HostFrame {
     }
 }
 
-/// The structured refusal sent to a version-28-or-newer Computer.
+/// The structured refusal sent to a Computer that decodes
+/// [`METADATA_HANDSHAKE_MIN_VERSION`]'s frames.
 fn hello_rejected_frame(reason: HelloRejectReason) -> HostFrame {
     HostFrame::HelloRejected {
         reason,
@@ -358,6 +360,14 @@ fn hello_rejected_frame(reason: HelloRejectReason) -> HostFrame {
 /// The readable close reason for a Computer speaking an unsupported version.
 const COMPUTER_VERSION_CLOSE_REASON: &str =
     "this Computer's Neha is too old for this Space; update Neha on this computer, then reconnect";
+
+/// The oldest channel version that decodes the `Welcome` metadata and the
+/// `HelloRejected` refusal.
+///
+/// This is a fact of the wire format, not of which version this Space can
+/// update remotely: the maintenance baseline moves with the update protocol,
+/// while a version 28 daemon keeps decoding these frames forever.
+const METADATA_HANDSHAKE_MIN_VERSION: u32 = 28;
 
 /// The readable close reason when a maintenance connection meets a live
 /// working channel for the same Computer.
@@ -395,6 +405,30 @@ fn apply_mcp_inventory(
     link.set_mcp_servers(servers);
     link.set_mcp_error(crate::computer_link::bounded_mcp_error(error));
     server.links.notify_change(computer);
+}
+
+/// Records one stage of a Computer's remote update.
+///
+/// A detail the daemon reports is bounded before it reaches a view: it is
+/// shown to the owner verbatim, and a daemon must not be able to push an
+/// unbounded string through the channel into every open view.
+fn apply_update_progress(
+    server: &super::SpaceServer,
+    computer: Id,
+    request_id: String,
+    stage: neha::computer::UpdateStage,
+    progress_pct: Option<u8>,
+    message: Option<String>,
+) {
+    let progress = neha::computer::ComputerUpdateProgress {
+        stage,
+        progress_pct,
+        message: message
+            .map(|message| crate::computer_link::truncate_utf8_bytes(&message, 512).to_owned()),
+    };
+    server
+        .links
+        .report_update_progress(computer, &request_id, progress);
 }
 
 /// What stamping current grants decided for one outgoing frame.
@@ -611,6 +645,7 @@ struct Greeting {
     office_python: Option<String>,
     app_version: Option<String>,
     build_id: Option<String>,
+    target_triple: Option<String>,
     update_capability: Option<ComputerUpdateCapability>,
 }
 
@@ -748,7 +783,7 @@ async fn reject_computer_version(
             spawn_update_notice(server, computer, target_version, target_build_id);
         }
     }
-    if version >= MAINTENANCE_PROTOCOL_MIN_VERSION {
+    if version >= METADATA_HANDSHAKE_MIN_VERSION {
         let rejected = hello_rejected_frame(reason);
         let text = serde_json::to_string(&rejected).expect("a refusal frame serializes");
         let _ = socket.send(Message::Text(text.into())).await;
@@ -813,7 +848,7 @@ async fn handle_computer_socket(
                             office_python,
                             app_version,
                             build_id,
-                            target_triple: _,
+                            target_triple,
                             update_capability,
                         }) => Some(Greeting {
                             version,
@@ -847,6 +882,7 @@ async fn handle_computer_socket(
                             office_python,
                             app_version,
                             build_id,
+                            target_triple,
                             update_capability,
                         }),
                         _ => None,
@@ -877,6 +913,7 @@ async fn handle_computer_socket(
         office_python,
         app_version,
         build_id,
+        target_triple,
         update_capability,
     } = hello;
     // A Hosted Computer must still declare its container fence: it is what
@@ -911,6 +948,10 @@ async fn handle_computer_socket(
     let metadata = computer_link::HelloMetadata {
         app_version,
         build_id,
+        target_triple: local
+            .then_some(target_triple)
+            .flatten()
+            .filter(|triple| !triple.trim().is_empty()),
         update_capability: if local { update_capability } else { None },
     };
     let mut route = handshake_route_for(version, MIN_CHANNEL_VERSION, hosted);
@@ -1581,6 +1622,24 @@ async fn handle_computer_socket(
                     Ok(DeviceFrame::McpInventoryUpdated { servers, error }) => {
                         apply_mcp_inventory(&server, computer, &link, servers, error);
                     }
+                    // The Computer reports how far its remote update has come.
+                    // The links own the record: the outcome may arrive on the
+                    // replacement channel after the daemon restarts.
+                    Ok(DeviceFrame::UpdateProgress {
+                        request_id,
+                        stage,
+                        progress_pct,
+                        message,
+                    }) => {
+                        apply_update_progress(
+                            &server,
+                            computer,
+                            request_id,
+                            stage,
+                            progress_pct,
+                            message,
+                        );
+                    }
                     Ok(frame) => {
                         if let Some((id, answer)) = computer_link::answer(frame) {
                             link.deliver(id, answer);
@@ -1741,6 +1800,23 @@ async fn serve_maintenance(
                 }
                 match serde_json::from_str::<DeviceFrame>(text.as_str()) {
                     Ok(DeviceFrame::Pong) => last_pong = Instant::now(),
+                    // The maintenance channel carries the update's progress
+                    // and nothing else.
+                    Ok(DeviceFrame::UpdateProgress {
+                        request_id,
+                        stage,
+                        progress_pct,
+                        message,
+                    }) => {
+                        apply_update_progress(
+                            &server,
+                            computer,
+                            request_id,
+                            stage,
+                            progress_pct,
+                            message,
+                        );
+                    }
                     // A second Hello ends the maintenance channel. Any other
                     // frame from a daemon that should not send work here is
                     // ignored: the Space holds no working link for it.
@@ -2157,6 +2233,7 @@ mod tests {
                 crate::computer_link::HelloMetadata {
                     app_version: Some(neha::build_info::APP_VERSION.to_owned()),
                     build_id: None,
+                    target_triple: None,
                     update_capability: Some(neha_computer::ComputerUpdateCapability::OneClick),
                 },
                 frames.clone(),
@@ -2331,8 +2408,8 @@ mod wire_tests {
     #[test]
     fn the_channel_window_accepts_min_through_current() {
         assert_eq!(MIN_CHANNEL_VERSION, 27);
-        assert_eq!(CHANNEL_VERSION, 28);
-        assert_eq!(MAINTENANCE_PROTOCOL_MIN_VERSION, 28);
+        assert_eq!(CHANNEL_VERSION, 29);
+        assert_eq!(MAINTENANCE_PROTOCOL_MIN_VERSION, 29);
         for version in MIN_CHANNEL_VERSION..=CHANNEL_VERSION {
             assert_eq!(
                 handshake_route(version, MIN_CHANNEL_VERSION),
@@ -2353,14 +2430,15 @@ mod wire_tests {
     #[test]
     fn the_four_local_handshake_routes_are_decided_by_synthetic_windows() {
         // Path 1: inside the working window.
+        assert_eq!(handshake_route(29, 29), HandshakeRoute::Full);
         assert_eq!(handshake_route(28, 28), HandshakeRoute::Full);
         assert_eq!(handshake_route(27, 27), HandshakeRoute::Full);
         // Path 2: below the working window but on the maintenance protocol.
-        assert_eq!(handshake_route(28, 29), HandshakeRoute::UpdateOnly);
+        assert_eq!(handshake_route(29, 30), HandshakeRoute::UpdateOnly);
         // Path 3: too old even for maintenance.
-        assert_eq!(handshake_route(27, 29), HandshakeRoute::TooOld);
+        assert_eq!(handshake_route(28, 30), HandshakeRoute::TooOld);
         // Path 4: newer than this Space.
-        assert_eq!(handshake_route(30, 28), HandshakeRoute::SpaceOutdated);
+        assert_eq!(handshake_route(31, 29), HandshakeRoute::SpaceOutdated);
         // With today's constants the maintenance path is unreachable.
         assert!(
             (0..=64).all(|version| {
@@ -2370,24 +2448,30 @@ mod wire_tests {
         );
         // A Hosted Worker is excluded from the maintenance route.
         assert_eq!(
-            handshake_route_for(28, 29, false),
+            handshake_route_for(29, 30, false),
             HandshakeRoute::UpdateOnly
         );
-        assert_eq!(handshake_route_for(28, 29, true), HandshakeRoute::TooOld);
+        assert_eq!(handshake_route_for(29, 30, true), HandshakeRoute::TooOld);
         assert_eq!(
-            handshake_route_for(30, 28, true),
+            handshake_route_for(31, 29, true),
             HandshakeRoute::SpaceOutdated
         );
     }
 
     #[test]
-    fn version_27_gets_the_bare_welcome_and_newer_versions_get_metadata() {
+    fn version_27_gets_the_bare_welcome_and_version_28_on_get_metadata() {
         let legacy = welcome_frame(27, ChannelMode::Full);
         assert_eq!(
             serde_json::to_value(&legacy).unwrap(),
             serde_json::json!({"type": "welcome"}),
             "a version 27 Computer must receive only the bare acknowledgement"
         );
+        // The metadata welcome is a wire-format fact of version 28, not of
+        // the maintenance baseline: a version 28 daemon decodes it while it
+        // cannot yet receive a remote update.
+        let version_28 = serde_json::to_value(welcome_frame(28, ChannelMode::Full)).unwrap();
+        assert_eq!(version_28["mode"], "full");
+        assert_eq!(version_28["space_channel_version"], CHANNEL_VERSION);
         let full = welcome_frame(CHANNEL_VERSION, ChannelMode::Full);
         let value = serde_json::to_value(&full).unwrap();
         assert_eq!(value["mode"], "full");

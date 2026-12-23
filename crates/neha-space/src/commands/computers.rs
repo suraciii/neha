@@ -23,6 +23,7 @@ use neha_ssh::{SshPool, SshProbeInput, SshStatus};
 
 use super::*;
 
+mod auto_update;
 mod hosted;
 mod lifecycle;
 mod mcp;
@@ -32,8 +33,10 @@ mod ssh;
 #[cfg(test)]
 mod tests;
 mod update;
+mod update_apply;
 mod view;
 
+pub(crate) use self::auto_update::spawn as spawn_auto_update;
 pub(crate) use self::hosted::{
     DesktopUsage, computer_create, desktop_usage, discard_hosted_workspace, fresh_hosted,
     hosted_computer_available, hosted_workspace, offer_computer,
@@ -62,6 +65,9 @@ pub(crate) use self::ssh::{
 pub(crate) use self::update::pause_geometry_precheck_for_test;
 pub(crate) use self::update::{
     computer_execution_policy_set, computer_permission_request, computer_rename, computer_update,
+};
+pub(crate) use self::update_apply::{
+    UpdateOutcome, computer_apply_update, computer_set_update_policy, watch_update,
 };
 #[cfg(test)]
 pub(crate) use self::view::computer_mcp_snapshot;

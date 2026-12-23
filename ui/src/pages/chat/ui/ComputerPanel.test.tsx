@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -742,6 +742,368 @@ describe("ComputerPanel Local update states", () => {
 
 // A pointer or a keyboard on a screen entry is the moment to warm the Screen
 // panel's chunk: the press that follows then mounts it from memory.
+// A Local Computer's owner starts its update from the panel and reads each
+// stage the Space reports until the update ends; the panel reads the same
+// `computer_list` the page reads, once a second and no longer than a minute.
+describe("ComputerPanel one-click update", () => {
+  afterEach(() => {
+    localStorage.clear();
+    vi.useRealTimers();
+  });
+
+  const available: Partial<Computer> = {
+    online: true,
+    update_status: "update_available",
+    update_capability: { kind: "one_click" },
+    update_policy: "ask",
+  };
+  const updating = (progress: Computer["update_progress"]): Computer => ({
+    ...computer,
+    ...available,
+    update_status: "updating",
+    update_progress: progress,
+  });
+
+  // A Space that answers the two update commands and serves a scripted
+  // `computer_list`: each read takes the next view, and the last one repeats.
+  function updateSpace(script: {
+    apply?: Computer | Error;
+    policy?: Computer | Error;
+    reads?: Computer[];
+  }) {
+    const reads = [...(script.reads ?? [])];
+    let last: Computer | undefined;
+    const command = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      if (name === "computer_apply_update") {
+        if (script.apply instanceof Error) throw script.apply;
+        return script.apply;
+      }
+      if (name === "computer_set_update_policy") {
+        if (script.policy instanceof Error) throw script.policy;
+        return script.policy ?? { ...computer, ...available, ...args };
+      }
+      if (name === "computer_list") {
+        const next = reads.shift() ?? last;
+        last = next;
+        return next ? [next] : [];
+      }
+      return { subagents: [] };
+    });
+    return { command } as unknown as Commands;
+  }
+  const listOf = (commands: Commands) =>
+    (commands as unknown as { command: ReturnType<typeof vi.fn> }).command.mock.calls.filter(
+      (call: unknown[]) => call[0] === "computer_list",
+    ).length;
+
+  it("starts the owner's update and follows its stages until the computer is up to date", async () => {
+    vi.useFakeTimers();
+    const commands = updateSpace({
+      apply: updating({ stage: "queued" }),
+      reads: [
+        updating({ stage: "downloading", progress_pct: 42 }),
+        updating({ stage: "installing" }),
+        { ...computer, update_status: "up_to_date" },
+      ],
+    });
+    const panel = view(available, null, bot, { commands });
+    const row = machineRow(panel.container, "p1");
+    expect(within(row).getByRole("button", { name: "Update" })).toBeTruthy();
+    fireEvent.click(within(row).getByRole("button", { name: "Update" }));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(commands.command).toHaveBeenCalledWith("computer_apply_update", { computer: "p1" });
+    // The button gives way to the live stage; a second update cannot start.
+    expect(within(row).queryByRole("button", { name: "Update" })).toBeNull();
+    expect(row.querySelector(".computer__machine-state-text")?.textContent).toBe("Updating");
+    expect(row.querySelector(".computer-update-controls__progress")?.textContent).toBe(
+      "Waiting to start the update.",
+    );
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(row.querySelector(".computer-update-controls__progress")?.textContent).toBe(
+      "Downloading the update. 42%",
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(row.querySelector(".computer-update-controls__progress")?.textContent).toBe(
+      "Installing the update.",
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    // The page's own view still says an update waits; the follow's last read
+    // says the machine is current, so the panel believes the follow.
+    expect(panel.container.textContent).toContain("Neha on this computer is up to date.");
+    expect(row.querySelector(".computer__machine-state-text")?.textContent).toBe("Online");
+    expect(within(panel.container).queryByRole("button", { name: "Update" })).toBeNull();
+    // The follow ended with the terminal read, and the page was never shown a
+    // version, a build, or a stage the Space did not report.
+    expect(listOf(commands)).toBe(3);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(listOf(commands)).toBe(3);
+    expect(panel.container.textContent).not.toContain("2099");
+  });
+
+  it("offers a newer update after the previous follow succeeded", async () => {
+    vi.useFakeTimers();
+    const first: Computer = {
+      ...computer,
+      ...available,
+      update_target_version: "2099.12.1",
+    };
+    const commands = updateSpace({
+      apply: { ...first, update_status: "updating", update_progress: { stage: "queued" } },
+      reads: [{ ...first, update_status: "up_to_date" }],
+    });
+    const [current, setCurrent] = createSignal(first);
+    const panel = render(() => (
+      <ComputerPanel
+        bot={bot}
+        computer={current()}
+        accountId="u1"
+        commands={commands}
+        conversationId="h1"
+        status="idle"
+        activity={null}
+        onWatch={() => undefined}
+      />
+    ));
+    fireEvent.click(within(panel.container).getByRole("button", { name: "Update" }));
+    await Promise.resolve();
+    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(panel.container.textContent).toContain("Neha on this computer is up to date.");
+
+    // The list now offers a different target. The previous follow's current
+    // view must not hide it or keep showing the previous success as current.
+    setCurrent({ ...first, update_target_version: "2099.12.2" });
+    flush();
+    const row = machineRow(panel.container, "p1");
+    expect(within(row).getByRole("button", { name: "Update" })).toBeTruthy();
+    expect(row.querySelector(".computer__machine-state-text")?.textContent).toBe("Online");
+    expect(row.textContent).not.toContain("Neha on this computer is up to date.");
+  });
+
+  it("reports a failed or rolled-back update honestly and keeps the update available", async () => {
+    vi.useFakeTimers();
+    const commands = updateSpace({
+      apply: updating({ stage: "queued" }),
+      reads: [
+        {
+          ...computer,
+          ...available,
+          update_progress: { stage: "failed", message: "digest mismatch at /usr/local/bin/neha" },
+        },
+      ],
+    });
+    const panel = view(available, null, bot, { commands });
+    fireEvent.click(within(panel.container).getByRole("button", { name: "Update" }));
+    await Promise.resolve();
+    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(1_000);
+    const row = machineRow(panel.container, "p1");
+    expect(row.querySelector('[role="alert"]')?.textContent).toBe(
+      "The update failed. Neha on this computer was not replaced. digest mismatch at",
+    );
+    // A failed update is no success: the machine still needs it, and the
+    // owner can try again.
+    expect(panel.container.textContent).not.toContain("is up to date");
+    expect(row.querySelector(".computer__machine-state-text")?.textContent).toBe("Online");
+    expect(within(row).getByRole("button", { name: "Update" })).toBeTruthy();
+    expect(listOf(commands)).toBe(1);
+  });
+
+  it("reports when the follow budget ends and accepts a later completion", async () => {
+    vi.useFakeTimers();
+    const commands = updateSpace({
+      apply: updating({ stage: "waiting_for_idle" }),
+      reads: [updating({ stage: "waiting_for_idle" })],
+    });
+    const [current, setCurrent] = createSignal<Computer>({ ...computer, ...available });
+    const panel = render(() => (
+      <ComputerPanel
+        bot={bot}
+        computer={current()}
+        accountId="u1"
+        commands={commands}
+        conversationId="h1"
+        status="idle"
+        activity={null}
+        onWatch={() => undefined}
+      />
+    ));
+    fireEvent.click(within(panel.container).getByRole("button", { name: "Update" }));
+    await Promise.resolve();
+    await Promise.resolve();
+    const row = machineRow(panel.container, "p1");
+    expect(row.querySelector(".computer-update-controls__progress")?.textContent).toBe(
+      "Waiting for the work running on this computer to finish.",
+    );
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(listOf(commands)).toBe(59);
+    await vi.advanceTimersByTimeAsync(1_000);
+    // A minute of reading ends the follow; the update itself is not claimed
+    // finished, and the machine still reads as updating.
+    expect(panel.container.textContent).toContain(
+      "The update has started. This page stopped following it after a minute; check back later.",
+    );
+    expect(row.querySelector(".computer__machine-state-text")?.textContent).toBe("Updating");
+    expect(listOf(commands)).toBe(60);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(listOf(commands)).toBe(60);
+
+    // A later list read is authoritative even though this page stopped polling.
+    setCurrent({ ...computer, update_status: "up_to_date" });
+    flush();
+    expect(panel.container.textContent).not.toContain("This page stopped following it");
+    expect(
+      machineRow(panel.container, "p1").querySelector(".computer__machine-state-text")?.textContent,
+    ).toBe("Online");
+  });
+
+  it("names why a machine can only be updated by hand and copies only a command that works there", () => {
+    const cases = [
+      ["package_manager", "installed by a package manager", false],
+      ["read_only_binary", "a folder its process cannot write", true],
+      ["dev_build", "a development build", false],
+      ["unsupported_platform", "has no self-update path", false],
+      ["legacy_daemon", "too old to receive updates from the Space", false],
+    ] as const;
+    for (const [reason, expected, hasCommand] of cases) {
+      const panel = view({
+        ...available,
+        update_status: "update_required",
+        update_capability: { kind: "manual_only", reason },
+      });
+      const row = machineRow(panel.container, "p1");
+      expect(row.textContent).toContain(expected);
+      expect(within(row).queryByRole("button", { name: "Update" })).toBeNull();
+      // A daemon too old for remote updates ships no update command; a
+      // package manager, a development build, and an unsupported platform
+      // update by hand without one.
+      expect(row.textContent?.includes("neha update")).toBe(hasCommand);
+      expect(row.textContent?.includes("daemon")).toBe(false);
+      cleanup();
+    }
+    const readOnly = view({
+      ...available,
+      update_status: "update_required",
+      update_capability: { kind: "manual_only", reason: "read_only_binary" },
+    });
+    const row = machineRow(readOnly.container, "p1");
+    expect(row.textContent).toContain(
+      "Make the folder containing Neha writable, stop the Neha process if it is running, then run this command.",
+    );
+    expect(row.textContent).toContain("The CLI also refuses while the folder is read-only.");
+    expect(row.querySelector("code")?.textContent).toBe("neha update");
+  });
+
+  it("switches the owner's update policy, shows the choice while it is written, and reports a refusal", async () => {
+    const policy = { ...computer, ...available, update_policy: "auto" as const };
+    const commands = updateSpace({ policy });
+    const panel = view(available, null, bot, { commands });
+    const row = machineRow(panel.container, "p1");
+    const pressed = () =>
+      [...row.querySelectorAll<HTMLButtonElement>(".segmented__item")]
+        .filter((button) => button.getAttribute("aria-pressed") === "true")
+        .map((button) => button.textContent);
+    expect(pressed()).toEqual(["Ask me first"]);
+    expect(row.textContent).toContain("You start each update yourself.");
+    fireEvent.click(within(row).getByRole("button", { name: "Update automatically" }));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(commands.command).toHaveBeenCalledWith("computer_set_update_policy", {
+      computer: "p1",
+      policy: "auto",
+    });
+    expect(pressed()).toEqual(["Update automatically"]);
+    expect(row.textContent).toContain("The Space updates this computer when it is idle");
+
+    const refused = updateSpace({ policy: new Error("no such Computer") });
+    const next = view(available, null, bot, { commands: refused });
+    const nextRow = machineRow(next.container, "p1");
+    fireEvent.click(within(nextRow).getByRole("button", { name: "Update automatically" }));
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(nextRow.textContent).toContain("The update policy could not be changed.");
+    expect(
+      [...nextRow.querySelectorAll<HTMLButtonElement>(".segmented__item")]
+        .filter((button) => button.getAttribute("aria-pressed") === "true")
+        .map((button) => button.textContent),
+    ).toEqual(["Ask me first"]);
+  });
+
+  it("keeps the update controls and the policy from another User", () => {
+    const commands = updateSpace({});
+    const panel = view({ ...available, update_status: "update_required" }, null, bot, {
+      commands,
+      accountId: "u2",
+    });
+    expect(within(panel.container).queryByRole("button", { name: "Update" })).toBeNull();
+    expect(panel.container.querySelector(".segmented")).toBeNull();
+    expect(panel.container.querySelector(".computer-update-controls")).toBeNull();
+    expect(panel.container.textContent).not.toContain("Ask me first");
+    expect(commands.command).not.toHaveBeenCalledWith("computer_apply_update", expect.anything());
+  });
+
+  it("names the stage of an update it did not start", () => {
+    const panel = view({
+      ...available,
+      update_status: "updating",
+      update_progress: { stage: "downloading", progress_pct: 42 },
+    });
+    const row = machineRow(panel.container, "p1");
+    expect(row.querySelector(".computer__machine-state-text")?.textContent).toBe("Updating");
+    expect(row.querySelector(".computer__machine-note")?.textContent).toBe(
+      "Downloading the update. 42%",
+    );
+    expect(within(row).queryByRole("button", { name: "Update" })).toBeNull();
+    expect(
+      row
+        .querySelector(".computer__status-dot")
+        ?.classList.contains("computer__status-dot--danger"),
+    ).toBe(false);
+    expect(panel.container.textContent).not.toContain("An update is being applied");
+  });
+
+  it("shows a Desktop handoff after the Space restores the Computer's normal status", () => {
+    const panel = view({
+      online: true,
+      update_status: "up_to_date",
+      update_capability: { kind: "desktop_app" },
+      update_progress: {
+        stage: "installing",
+        message: "the update was handed to the Desktop shell; check the app for its outcome",
+      },
+    });
+    const row = machineRow(panel.container, "p1");
+    expect(row.querySelector(".computer-update-controls__result")?.textContent).toBe(
+      "The update was handed to the Desktop app. Check the app for its outcome.",
+    );
+    expect(row.textContent).not.toContain("Neha on this computer is up to date.");
+    expect(within(row).queryByRole("button", { name: "Update" })).toBeNull();
+  });
+
+  it("shows the Space's reason when it refuses to start the update", async () => {
+    const commands = updateSpace({
+      apply: new Error("this Space has no update package for this Computer's platform"),
+    });
+    const panel = view(available, null, bot, { commands });
+    fireEvent.click(within(panel.container).getByRole("button", { name: "Update" }));
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    const row = machineRow(panel.container, "p1");
+    expect(row.querySelector('[role="alert"]')?.textContent).toBe(
+      "The update could not be started. this Space has no update package for this Computer's platform",
+    );
+    // The refusal is closed and the control is offered again.
+    fireEvent.click(within(row).getByRole("button", { name: "Close" }));
+    flush();
+    expect(row.querySelector('[role="alert"]')).toBeNull();
+    expect(within(row).getByRole("button", { name: "Update" })).toBeTruthy();
+  });
+});
+
 describe("ComputerPanel screen preload", () => {
   it("warms the chunk from the preview card's pointer and focus", () => {
     const preview = view({ kind: "hosted", screen: true });

@@ -173,6 +173,13 @@ pub struct Config {
     pub token: String,
     /// The directory that holds one folder per Bot.
     pub workspace: PathBuf,
+    /// Whether this machine explicitly trusts this Space's self-built binary.
+    ///
+    /// This is a local opt-in stored in the pairing record. It is combined
+    /// with the environment and command-line policy with logical OR; none of
+    /// them can silently revoke another explicit opt-in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trust_space_builds: bool,
     /// The saved self-hosted direct target, when this Space is paired over P2P.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direct: Option<DirectTarget>,
@@ -256,6 +263,7 @@ impl Config {
             computer,
             token,
             workspace,
+            trust_space_builds: false,
             direct: None,
             bridge: None,
         })
@@ -598,6 +606,7 @@ mod tests {
             computer: "01890a5d-ac96-774b-bcce-b302099a8057".to_owned(),
             token: "machine-token".to_owned(),
             workspace: std::path::PathBuf::from("/workspaces/direct"),
+            trust_space_builds: false,
             direct: Some(direct_target()),
             bridge: Some(BridgeAccess {
                 origin: "http://neha-peer-0123456789abcdef.localhost:54321".to_owned(),
@@ -605,6 +614,28 @@ mod tests {
                 peer_origin: "https://peer.p2p.neha.invalid".to_owned(),
             }),
         }
+    }
+
+    #[test]
+    fn the_local_space_build_trust_opt_in_round_trips_and_defaults_to_false() {
+        let mut config = direct_config();
+        config.trust_space_builds = true;
+        let saved = serde_json::to_value(&config).unwrap();
+        assert_eq!(saved["trust_space_builds"], true);
+        let restored: Config = serde_json::from_value(saved.clone()).unwrap();
+        assert!(restored.trust_space_builds);
+
+        let mut old = saved;
+        old.as_object_mut().unwrap().remove("trust_space_builds");
+        let restored: Config = serde_json::from_value(old).unwrap();
+        assert!(!restored.trust_space_builds);
+        config.trust_space_builds = false;
+        assert!(
+            serde_json::to_value(config)
+                .unwrap()
+                .get("trust_space_builds")
+                .is_none()
+        );
     }
 
     #[test]

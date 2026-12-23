@@ -482,10 +482,11 @@ impl EventKind {
             // directory. A reader that predates it refuses the event instead
             // of failing to decode its payload.
             Self::RunContext => 2,
-            // Version 2 adds the Hosted Computer's desktop resolution. A
-            // reader that predates the field refuses the event instead of
-            // hydrating the standard tier over the setting the Space holds.
-            Self::ComputerUpdated => 2,
+            // Version 2 adds the Hosted Computer's desktop resolution and
+            // version 3 a Local Computer's update policy. A reader that
+            // predates either refuses the event instead of hydrating the
+            // standard tier or asking over the setting the Space holds.
+            Self::ComputerUpdated => 3,
             // Version 2 adds a `workdays` trigger to a Standing Work schedule.
             // A reader that predates it refuses the event instead of failing
             // to decode its payload.
@@ -585,6 +586,16 @@ impl EventKind {
         {
             return Err(EventDataError::Data(
                 "a Computer update with a screen geometry requires version 2".to_owned(),
+            ));
+        }
+        if self == Self::ComputerUpdated
+            && version < 3
+            && data
+                .as_object()
+                .is_some_and(|updated| updated.contains_key("update_policy"))
+        {
+            return Err(EventDataError::Data(
+                "a Computer update with an update policy requires version 3".to_owned(),
             ));
         }
         if matches!(self, Self::StandingWorkAdded | Self::StandingWorkUpdated)
@@ -2247,6 +2258,24 @@ pub enum ComputerSharing {
     Exclusive,
 }
 
+/// Whether the Space may update a Local Computer without asking its owner.
+///
+/// The policy is the owner's standing choice for their own machine. `Ask`
+/// shows an approval card before every update; `Auto` lets the Space update
+/// the machine while it is idle. A record written before the choice existed
+/// carries none and reads as `Ask`, so an upgrade never widens what the Space
+/// may do to a machine.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum ComputerUpdatePolicy {
+    /// Every update asks the owner first.
+    #[default]
+    Ask,
+    /// The Space updates the machine when it is idle.
+    Auto,
+}
+
 /// The resolution a Hosted Computer's Bot desktops run at.
 ///
 /// Only these two tiers are allowed. A record written before the setting
@@ -2391,6 +2420,10 @@ pub struct ComputerUpdated {
     /// leaves it unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen_geometry: Option<ScreenGeometry>,
+    /// The Local Computer's update policy after the change; absent leaves it
+    /// unchanged. Only a Local Computer may set one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_policy: Option<ComputerUpdatePolicy>,
 }
 
 impl ComputerUpdated {

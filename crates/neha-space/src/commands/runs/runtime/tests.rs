@@ -254,6 +254,7 @@ fn computer_view(id: Id, kind: &str) -> neha_record::state::ComputerView {
         supports_full_access: true,
         supports_cwd: true,
         execution_policy: None,
+        update_policy: None,
         path_style: neha::folder::PathStyle::Posix,
         sandboxed: Some(true),
         granted_bots: Vec::new(),
@@ -265,6 +266,7 @@ fn computer_view(id: Id, kind: &str) -> neha_record::state::ComputerView {
         update_target_build_id: None,
         update_capability: None,
         missing_capabilities: None,
+        update_progress: None,
     }
 }
 

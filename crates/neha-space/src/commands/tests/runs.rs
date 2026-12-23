@@ -1986,6 +1986,7 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         supports_full_access: false,
         supports_cwd: false,
         execution_policy: None,
+        update_policy: None,
         path_style: Default::default(),
         sandboxed: None,
         granted_bots: Vec::new(),
@@ -1997,6 +1998,7 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         update_target_build_id: None,
         update_capability: None,
         missing_capabilities: None,
+        update_progress: None,
     };
 
     let workers = ComputerLinks::with_hosted_workers();

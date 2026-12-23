@@ -1096,3 +1096,86 @@ fn a_screen_size_change_is_refused_for_local_and_ssh_but_not_a_hosted_space_comp
         Some(ScreenGeometry::Hd)
     );
 }
+
+/// Records a Local Computer's update policy at the event version that carries it.
+fn policy_update(owner: Id, computer: Id, policy: &str, seq: i64) -> Event {
+    let mut update = event(
+        EventKind::ComputerUpdated,
+        Author::User(owner),
+        serde_json::json!({
+            "computer": computer,
+            "sharing": "shared",
+            "update_policy": policy,
+        }),
+        seq,
+    );
+    update.version = 3;
+    update
+}
+
+#[test]
+fn an_update_policy_is_recorded_only_for_a_local_computer_by_its_owner() {
+    let owner = Id::new();
+    let user = Author::User(owner);
+    let (local, ssh, hosted) = (Id::new(), Id::new(), Id::new());
+    let mut state = State::default();
+    for (computer, kind, seq) in [(local, "local", 1), (ssh, "ssh", 2), (hosted, "hosted", 3)] {
+        let mut data = serde_json::json!({
+            "computer": computer,
+            "owner": owner,
+            "kind": kind,
+            "workspace": "/tmp",
+            "sharing": "shared",
+        });
+        if kind == "ssh" {
+            data["ssh"] = serde_json::to_value(ssh_settings(false)).unwrap();
+        }
+        state
+            .apply(&event(EventKind::ComputerCreated, user, data, seq))
+            .unwrap();
+    }
+    assert_eq!(
+        state.computers[&local].update_policy, None,
+        "a record written before the policy existed asks before every update"
+    );
+
+    state
+        .apply(&policy_update(owner, local, "auto", 4))
+        .unwrap();
+    assert_eq!(
+        state.computers[&local].update_policy,
+        Some(neha::record::ComputerUpdatePolicy::Auto)
+    );
+    state.apply(&policy_update(owner, local, "ask", 5)).unwrap();
+    assert_eq!(
+        state.computers[&local].update_policy,
+        Some(neha::record::ComputerUpdatePolicy::Ask)
+    );
+
+    // Only a Local Computer has an update policy, and only its owner sets it.
+    for (computer, seq) in [(ssh, 6), (hosted, 7)] {
+        let error = state
+            .apply(&policy_update(owner, computer, "auto", seq))
+            .unwrap_err();
+        assert_eq!(error, "only a Local Computer has an update policy");
+    }
+    let error = state
+        .apply(&policy_update(Id::new(), local, "auto", 8))
+        .unwrap_err();
+    assert_eq!(error, "a Computer update comes from its owner");
+
+    // A version 2 record cannot carry the policy: an older reader would
+    // refuse the event instead of silently keeping the machine on its old
+    // policy.
+    let stale = policy_update(owner, local, "auto", 9);
+    assert!(
+        EventKind::ComputerUpdated
+            .check_version(2, &stale.data)
+            .is_err()
+    );
+    assert!(
+        EventKind::ComputerUpdated
+            .check_version(3, &stale.data)
+            .is_ok()
+    );
+}

@@ -104,6 +104,9 @@ pub fn recorded_computer(
         // A hydrated snapshot may predate the removal of Paused; the view it
         // feeds never exposes the retired value.
         execution_policy: execution_policy.map(neha::record::LocalExecutionPolicy::effective),
+        // A new Computer starts asking before every update; only a stored
+        // policy or a recorded update sets one below.
+        update_policy: None,
         path_style: Default::default(),
         // A Hosted Computer always runs in the Space's own sandbox. An SSH
         // Computer runs actions as the remote user, with no fence at all.
@@ -118,6 +121,8 @@ pub fn recorded_computer(
         update_target_build_id: None,
         update_capability: None,
         missing_capabilities: None,
+        // Update progress is a process-local observation, never recorded.
+        update_progress: None,
     })
 }
 
@@ -991,7 +996,33 @@ fn hydrate_hot_projections(
                 })
             })
             .transpose()?;
-        let view = recorded_computer(
+        let update_policy = row
+            .update_policy
+            .as_deref()
+            .map(|text| {
+                serde_json::from_value(parse_scalar(
+                    "computers",
+                    &row.computer_id,
+                    "update_policy",
+                    text,
+                ))
+                .map_err(|error| {
+                    invalid(
+                        "computers",
+                        &row.computer_id,
+                        format!("update_policy: {error}"),
+                    )
+                })
+            })
+            .transpose()?;
+        if update_policy.is_some() && row.kind != "local" {
+            return Err(invalid(
+                "computers",
+                &row.computer_id,
+                "only a Local Computer has an update policy".to_owned(),
+            ));
+        }
+        let mut view = recorded_computer(
             id,
             owner,
             row.kind.clone(),
@@ -1004,6 +1035,9 @@ fn hydrate_hot_projections(
             screen_geometry,
         )
         .map_err(|reason| invalid("computers", &row.computer_id, reason.to_owned()))?;
+        // The stored policy is the owner's choice; a NULL column predates the
+        // setting and keeps the default `Ask`.
+        view.update_policy = update_policy;
         if state.computers.insert(id, view).is_some() {
             return Err(invalid(
                 "computers",
