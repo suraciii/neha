@@ -1246,11 +1246,17 @@ fn the_coding_observer_answers_one_json_object_for_hostile_homes() {
         r#"{"version":7,"record":{"identity":{"cwd":"/tmp"},"rows":{}}}"#,
     )
     .unwrap();
-    // A symbolic link named like a claude session must never be followed.
+    // A symbolic link named like a claude session must never be followed. The
+    // decoy is a valid session whose reply would otherwise be answered, so a
+    // reached link shows up as a listed session and as reply text.
     let claude = home.join(".claude/projects/--tmp--");
     fs::create_dir_all(&claude).unwrap();
-    let decoy = temp.path().join("decoy.txt");
-    fs::write(&decoy, "SECRET-CONTENT").unwrap();
+    let decoy = temp.path().join("decoy.jsonl");
+    fs::write(
+        &decoy,
+        "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":         [{\"type\":\"text\",\"text\":\"SECRET-CONTENT\"}]}}\n",
+    )
+    .unwrap();
     std::os::unix::fs::symlink(&decoy, claude.join("session-link.jsonl")).unwrap();
     let script = temp.path().join("coding-observe.mjs");
     fs::write(
@@ -1275,6 +1281,7 @@ fn the_coding_observer_answers_one_json_object_for_hostile_homes() {
         vec!["status", "--agent", "dsh", "--id", "session-broken"],
         vec!["reply", "--agent", "dsh", "--id", "session-broken"],
         vec!["list", "--agent", "claude"],
+        vec!["status", "--agent", "claude", "--id", "session-link"],
         vec!["reply", "--agent", "claude", "--id", "session-link"],
         vec!["reply", "--agent", "dsh", "--id", "../../etc/passwd"],
         vec!["nonsense"],
@@ -1296,6 +1303,21 @@ fn the_coding_observer_answers_one_json_object_for_hostile_homes() {
             value["status"].is_string(),
             "{arguments:?} names its status: {value}"
         );
+        // A symlinked session file is invisible: it is never listed, and the
+        // reader answers that no such session exists.
+        if arguments.get(..3) == Some(&["list", "--agent", "claude"][..]) {
+            assert_eq!(
+                value["sessions"],
+                serde_json::json!([]),
+                "a symlinked session is never listed"
+            );
+        }
+        if arguments.get(1) == Some(&"session-link") {
+            assert_eq!(
+                value["status"], "not_found",
+                "a symlinked session is not an existing session: {value}"
+            );
+        }
     }
 }
 
