@@ -807,11 +807,10 @@ const MAX_LOAD_CHARS: usize = 200;
 pub fn load_tools_spec() -> ToolSpec {
     ToolSpec {
         name: LOAD_TOOLS.to_owned(),
-        description: "Load the schemas of MCP tools and the built-in `neha` (Space management), \
+        description: "Load the schemas of MCP and the built-in `neha` (Space management), \
                       `automation`, `document`, `skill`, and `template` tools into this Run's \
-                      tool list before calling them. Pass exact names from the catalog in \
-                      `tools` (e.g. `space_info` or `skill_save`), or a `query` to search group \
-                      and server names, tool names, and descriptions."
+                      tool list before calling them. Pass exact catalog names in `tools` (e.g. \
+                      `skill_save`), or a `query` to search names and descriptions."
             .to_owned(),
         parameters: json!({
             "type": "object",
