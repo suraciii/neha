@@ -48,7 +48,7 @@ just ci                   # the full gate, including the browser client
 just verify ../neha-evidence   # run the gate and retain its evidence outside the repository
 ```
 
-`just ci-changed` reuses `scripts/ci_changes.py` so local incremental checks match pull-request CI domain rules. `just ci` remains the required full gate before handoff; it does not build the Android APK, which belongs to the nightly workflow or a local release build.
+`just ci-changed` reuses `scripts/ci_changes.py` so local incremental checks match pull-request CI domain rules. `just ci` remains the required full gate before handoff; Nightly packaging (multi-architecture `:nightly` container images, Linux binary archives, desktop installers, and the Android APK) runs in `.github/workflows/nightly.yml`.
 
 Underlying toolchain commands when running outside `just`:
 

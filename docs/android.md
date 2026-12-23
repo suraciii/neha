@@ -18,7 +18,7 @@ release in the repository's [GitHub Releases](https://github.com/suraciii/neha/r
 the manifest the in-app updater reads: the version, the Android `versionCode`,
 the minimum SDK, the APK name, its size, and its SHA-256 digest. Alternatively,
 download the `neha-android-apk` artifact from the latest successful
-**Nightly installer** workflow run in Actions. Android asks you to allow
+**Nightly** workflow run in Actions. Android asks you to allow
 installs from that source the first time. A nightly artifact is a signed
 release when the repository holds the signing secrets, and a debug preview
 otherwise.

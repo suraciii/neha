@@ -1,8 +1,8 @@
-name: Nightly installer
+name: Nightly
 
-# Packaging is the slowest job, so it runs once a night and only when main moved
-# since the last successful run. Dispatch it to rebuild on demand, optionally
-# one platform at a time.
+# Packaging is the slowest work, so it runs once a night and only when main
+# moved since the last successful run. Dispatch it to rebuild on demand,
+# optionally one platform at a time.
 on:
   schedule:
     # 02:00 Asia/Shanghai.
@@ -17,6 +17,8 @@ on:
           - windows
           - macos
           - android
+          - linux
+          - containers
         default: all
 
 permissions:
@@ -27,7 +29,7 @@ concurrency:
   # A branch dispatch must not cancel the scheduled main run. A dispatch on
   # main still replaces it; the next schedule rebuilds because only scheduled
   # runs advance the baseline below.
-  group: nightly-installer-${{ github.ref }}
+  group: nightly-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -37,7 +39,17 @@ jobs:
     timeout-minutes: 10
     outputs:
       changed: ${{ steps.compare.outputs.changed }}
+      commit_sha: ${{ steps.identity.outputs.commit_sha }}
+      build_id: ${{ steps.identity.outputs.build_id }}
+      version: ${{ steps.identity.outputs.version }}
+      version_code: ${{ steps.identity.outputs.version_code }}
+      image_tag: ${{ steps.identity.outputs.image_tag }}
+      created: ${{ steps.identity.outputs.created }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       # The last successful scheduled run records the commit it saw. Manual
       # dispatches may build one platform, so they must not skip the others.
       - name: Compare main with the last nightly
@@ -52,6 +64,22 @@ jobs:
           if [ -n "$last" ] && [ "$last" = "$GITHUB_SHA" ]; then changed=false; fi
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
           echo "head $GITHUB_SHA, last successful nightly ${last:-none}"
+
+      - name: Compute the shared Nightly identity
+        id: identity
+        run: |
+          set -euo pipefail
+          python3 scripts/android_release.py nightly --github-output "$GITHUB_OUTPUT"
+          sha="$(git rev-parse HEAD)"
+          short_sha="$(printf '%s' "${sha:0:7}" | tr '[:upper:]' '[:lower:]')"
+          date_utc="$(date -u +%Y%m%d)"
+          created="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          {
+            echo "commit_sha=$sha"
+            echo "build_id=${sha:0:12}"
+            echo "image_tag=nightly-${date_utc}-g${short_sha}"
+            echo "created=$created"
+          } >> "$GITHUB_OUTPUT"
 
   installer:
     name: Windows installer
@@ -113,7 +141,7 @@ jobs:
         with:
           name: neha-windows-installer
           path: apps/desktop/dist/Neha-Setup-*.exe
-          retention-days: 14
+          retention-days: 5
           if-no-files-found: error
 
       - name: Install the Windows app
@@ -607,7 +635,7 @@ jobs:
             apps/desktop/dist/Neha-*-mac-arm64.zip
             apps/desktop/dist/Neha-*-mac-arm64.zip.blockmap
             apps/desktop/dist/latest-mac.yml
-          retention-days: 14
+          retention-days: 5
           if-no-files-found: error
 
       - name: Remove the notarization key
@@ -669,12 +697,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Compute the Nightly version
-        id: nightly
-        run: |
-          set -euo pipefail
-          python3 scripts/android_release.py nightly --github-output "$GITHUB_OUTPUT"
 
       - name: Install Java
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -754,8 +776,8 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          NEHA_ANDROID_VERSION_NAME: ${{ steps.nightly.outputs.version }}
-          NEHA_ANDROID_VERSION_CODE: ${{ steps.nightly.outputs.version_code }}
+          NEHA_ANDROID_VERSION_NAME: ${{ needs.changes.outputs.version }}
+          NEHA_ANDROID_VERSION_CODE: ${{ needs.changes.outputs.version_code }}
           NEHA_ANDROID_UPDATE_CHANNEL: nightly
         run: |
           set -euo pipefail
@@ -801,5 +823,693 @@ jobs:
         with:
           name: neha-android-apk
           path: ${{ runner.temp }}/Neha-*.apk
-          retention-days: 14
+          retention-days: 5
           if-no-files-found: error
+
+  linux-amd64:
+    name: Linux x86_64 binaries and tarballs
+    needs: changes
+    if: >-
+      (github.event_name == 'workflow_dispatch' &&
+       (inputs.platforms == 'all' || inputs.platforms == 'linux')) ||
+      (github.event_name != 'workflow_dispatch' && needs.changes.outputs.changed == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_RELEASE_FAST_STRIP: "symbols"
+      NEHA_BUILD_ID: ${{ needs.changes.outputs.build_id }}
+      NEHA_RELEASE_CHANNEL: dev
+      VERSION: ${{ needs.changes.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: nightly-linux-release-fast-v1
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.21.0
+
+      - name: Install Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Locate pnpm store
+        id: pnpm-store
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore pnpm store cache
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-ui-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ui/pnpm-lock.yaml') }}
+          restore-keys: |
+            pnpm-ui-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Restore and save pnpm store cache
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-ui-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ui/pnpm-lock.yaml') }}
+          restore-keys: |
+            pnpm-ui-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install and build the browser client
+        run: |
+          set -euo pipefail
+          pnpm --dir ui install --frozen-lockfile
+          pnpm --dir ui build
+
+      - name: Build the Linux x86_64 binaries
+        run: |
+          set -euo pipefail
+          cargo build --locked --profile release-fast -p neha-app --bin neha
+          cargo build --locked --profile release-fast -p neha-relay --bin neha-relay --no-default-features --features server
+
+      - name: Package and verify the Linux x86_64 tarballs
+        run: |
+          set -euo pipefail
+          workspace_version="$(awk -F'"' '/^\[workspace.package\]/{found=1} found && /^version = /{print $2; exit}' Cargo.toml)"
+          test -n "$workspace_version"
+
+          neha_dir="neha-${VERSION}-linux-x86_64"
+          neha_archive="neha-${VERSION}-linux-x86_64.tar.gz"
+          mkdir -p "dist/${neha_dir}"
+          install -m 0755 target/release-fast/neha "dist/${neha_dir}/neha"
+          cp -R ui/dist "dist/${neha_dir}/ui"
+          tar -C dist -czf "dist/${neha_archive}" "${neha_dir}"
+          (cd dist && sha256sum "${neha_archive}" > "${neha_archive}.sha256")
+
+          relay_dir="neha-relay-${VERSION}-linux-x86_64"
+          relay_archive="neha-relay-${VERSION}-linux-x86_64.tar.gz"
+          mkdir -p "dist/${relay_dir}"
+          install -m 0755 target/release-fast/neha-relay "dist/${relay_dir}/neha-relay"
+          tar -C dist -czf "dist/${relay_archive}" "${relay_dir}"
+          (cd dist && sha256sum "${relay_archive}" > "${relay_archive}.sha256")
+
+          verify_root="$RUNNER_TEMP/verify-linux-x86_64"
+          rm -rf "$verify_root"
+          mkdir -p "$verify_root"
+          (cd dist && sha256sum -c "${neha_archive}.sha256" && sha256sum -c "${relay_archive}.sha256")
+          tar -C "$verify_root" -xzf "dist/${neha_archive}"
+          tar -C "$verify_root" -xzf "dist/${relay_archive}"
+          test -f "$verify_root/${neha_dir}/ui/index.html"
+          got_neha="$("$verify_root/${neha_dir}/neha" --version)"
+          test "$got_neha" = "neha $workspace_version"
+          got_relay="$("$verify_root/${relay_dir}/neha-relay" --version)"
+          test "$got_relay" = "neha-relay $workspace_version"
+
+      - name: Upload the Linux x86_64 tarballs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: neha-linux-x86_64
+          path: |
+            dist/neha-*-linux-x86_64.tar.gz
+            dist/neha-*-linux-x86_64.tar.gz.sha256
+            dist/neha-relay-*-linux-x86_64.tar.gz
+            dist/neha-relay-*-linux-x86_64.tar.gz.sha256
+          retention-days: 5
+          if-no-files-found: error
+
+  linux-arm64:
+    name: Linux aarch64 binaries and tarballs
+    needs: changes
+    if: >-
+      (github.event_name == 'workflow_dispatch' &&
+       (inputs.platforms == 'all' || inputs.platforms == 'linux')) ||
+      (github.event_name != 'workflow_dispatch' && needs.changes.outputs.changed == 'true')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_RELEASE_FAST_STRIP: "symbols"
+      NEHA_BUILD_ID: ${{ needs.changes.outputs.build_id }}
+      NEHA_RELEASE_CHANNEL: dev
+      VERSION: ${{ needs.changes.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: nightly-linux-release-fast-v1
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.21.0
+
+      - name: Install Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Locate pnpm store
+        id: pnpm-store
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore pnpm store cache
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-ui-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ui/pnpm-lock.yaml') }}
+          restore-keys: |
+            pnpm-ui-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Restore and save pnpm store cache
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-ui-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ui/pnpm-lock.yaml') }}
+          restore-keys: |
+            pnpm-ui-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install and build the browser client
+        run: |
+          set -euo pipefail
+          pnpm --dir ui install --frozen-lockfile
+          pnpm --dir ui build
+
+      - name: Build the Linux aarch64 binaries
+        run: |
+          set -euo pipefail
+          cargo build --locked --profile release-fast -p neha-app --bin neha
+          cargo build --locked --profile release-fast -p neha-relay --bin neha-relay --no-default-features --features server
+
+      - name: Package and verify the Linux aarch64 tarballs
+        run: |
+          set -euo pipefail
+          workspace_version="$(awk -F'"' '/^\[workspace.package\]/{found=1} found && /^version = /{print $2; exit}' Cargo.toml)"
+          test -n "$workspace_version"
+
+          neha_dir="neha-${VERSION}-linux-aarch64"
+          neha_archive="neha-${VERSION}-linux-aarch64.tar.gz"
+          mkdir -p "dist/${neha_dir}"
+          install -m 0755 target/release-fast/neha "dist/${neha_dir}/neha"
+          cp -R ui/dist "dist/${neha_dir}/ui"
+          tar -C dist -czf "dist/${neha_archive}" "${neha_dir}"
+          (cd dist && sha256sum "${neha_archive}" > "${neha_archive}.sha256")
+
+          relay_dir="neha-relay-${VERSION}-linux-aarch64"
+          relay_archive="neha-relay-${VERSION}-linux-aarch64.tar.gz"
+          mkdir -p "dist/${relay_dir}"
+          install -m 0755 target/release-fast/neha-relay "dist/${relay_dir}/neha-relay"
+          tar -C dist -czf "dist/${relay_archive}" "${relay_dir}"
+          (cd dist && sha256sum "${relay_archive}" > "${relay_archive}.sha256")
+
+          verify_root="$RUNNER_TEMP/verify-linux-aarch64"
+          rm -rf "$verify_root"
+          mkdir -p "$verify_root"
+          (cd dist && sha256sum -c "${neha_archive}.sha256" && sha256sum -c "${relay_archive}.sha256")
+          tar -C "$verify_root" -xzf "dist/${neha_archive}"
+          tar -C "$verify_root" -xzf "dist/${relay_archive}"
+          test -f "$verify_root/${neha_dir}/ui/index.html"
+          got_neha="$("$verify_root/${neha_dir}/neha" --version)"
+          test "$got_neha" = "neha $workspace_version"
+          got_relay="$("$verify_root/${relay_dir}/neha-relay" --version)"
+          test "$got_relay" = "neha-relay $workspace_version"
+
+      - name: Upload the Linux aarch64 tarballs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: neha-linux-aarch64
+          path: |
+            dist/neha-*-linux-aarch64.tar.gz
+            dist/neha-*-linux-aarch64.tar.gz.sha256
+            dist/neha-relay-*-linux-aarch64.tar.gz
+            dist/neha-relay-*-linux-aarch64.tar.gz.sha256
+          retention-days: 5
+          if-no-files-found: error
+
+  # Each architecture builds natively on its own runner without QEMU. Per-target
+  # GHCR registry caches stay off the shared 10 GiB GitHub Actions cache and
+  # never race across targets in the same bake graph. On main, images push by
+  # digest so GHCR never accumulates temporary arch tags; non-main dispatches
+  # build without pushing or writing the cache.
+  containers-amd64:
+    name: GHCR Nightly containers (linux/amd64)
+    needs: changes
+    if: >-
+      (github.event_name == 'workflow_dispatch' &&
+       (inputs.platforms == 'all' || inputs.platforms == 'containers')) ||
+      (github.event_name != 'workflow_dispatch' && needs.changes.outputs.changed == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Sign in to GHCR
+        if: github.ref == 'refs/heads/main' && github.repository == 'suraciii/neha'
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build and push the five amd64 images by digest
+        id: bake
+        if: github.ref == 'refs/heads/main' && github.repository == 'suraciii/neha'
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        env:
+          REGISTRY: ghcr.io/suraciii
+          TAG: ${{ needs.changes.outputs.image_tag }}
+          CARGO_PROFILE: release-fast
+          PLATFORMS: linux/amd64
+          NEHA_BUILD_ID: ${{ needs.changes.outputs.build_id }}
+          NEHA_RELEASE_CHANNEL: dev
+        with:
+          files: deploy/docker-bake.hcl
+          targets: release
+          provenance: true
+          set: |
+            space.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-space-amd64
+            space.cache-to=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-space-amd64,mode=max,oci-mediatypes=true,image-manifest=true
+            supervisor.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-supervisor-amd64
+            supervisor.cache-to=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-supervisor-amd64,mode=max,oci-mediatypes=true,image-manifest=true
+            worker.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-worker-amd64
+            worker.cache-to=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-worker-amd64,mode=max,oci-mediatypes=true,image-manifest=true
+            supervisor-k8s.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-supervisor-k8s-amd64
+            supervisor-k8s.cache-to=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-supervisor-k8s-amd64,mode=max,oci-mediatypes=true,image-manifest=true
+            relay.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-relay-amd64
+            relay.cache-to=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-relay-amd64,mode=max,oci-mediatypes=true,image-manifest=true
+            *.labels.org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            *.labels.org.opencontainers.image.revision=${{ needs.changes.outputs.commit_sha }}
+            *.labels.org.opencontainers.image.version=${{ needs.changes.outputs.version }}
+            *.labels.org.opencontainers.image.created=${{ needs.changes.outputs.created }}
+            *.output=type=image,push-by-digest=true,name-canonical=true,push=true
+
+      - name: Build the five amd64 images without pushing (non-main dry run)
+        if: github.ref != 'refs/heads/main' || github.repository != 'suraciii/neha'
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        env:
+          REGISTRY: ghcr.io/suraciii
+          TAG: ${{ needs.changes.outputs.image_tag }}
+          CARGO_PROFILE: release-fast
+          PLATFORMS: linux/amd64
+          NEHA_BUILD_ID: ${{ needs.changes.outputs.build_id }}
+          NEHA_RELEASE_CHANNEL: dev
+        with:
+          files: deploy/docker-bake.hcl
+          targets: release
+          set: |
+            space.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-space-amd64
+            supervisor.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-supervisor-amd64
+            worker.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-worker-amd64
+            supervisor-k8s.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-supervisor-k8s-amd64
+            relay.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-relay-amd64
+            *.output=type=cacheonly
+
+      - name: Record digests and smoke test the amd64 images
+        if: github.ref == 'refs/heads/main' && github.repository == 'suraciii/neha'
+        env:
+          BAKE_METADATA: ${{ steps.bake.outputs.metadata }}
+        run: |
+          set -euo pipefail
+          workspace_version="$(awk -F'"' '/^\[workspace.package\]/{found=1} found && /^version = /{print $2; exit}' Cargo.toml)"
+          test -n "$workspace_version"
+
+          python3 - "$RUNNER_TEMP/digests-amd64.json" <<'PY'
+          import json
+          import os
+          import re
+          import sys
+
+          metadata = json.loads(os.environ["BAKE_METADATA"])
+          mapping = {
+              "space": "neha-space",
+              "supervisor": "neha-supervisor",
+              "worker": "neha-worker",
+              "supervisor-k8s": "neha-supervisor-k8s",
+              "relay": "neha-relay",
+          }
+          digests = {}
+          for target, image in mapping.items():
+              digest = metadata.get(target, {}).get("containerimage.digest", "")
+              if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+                  raise SystemExit(f"{target}: missing or invalid digest {digest!r}")
+              digests[image] = digest
+          with open(sys.argv[1], "w", encoding="utf-8") as handle:
+              json.dump(digests, handle, indent=2, sort_keys=True)
+          PY
+
+          digest_of() {
+            python3 - "$RUNNER_TEMP/digests-amd64.json" "$1" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              print(json.load(handle)[sys.argv[2]])
+          PY
+          }
+
+          space_ref="ghcr.io/suraciii/neha-space@$(digest_of neha-space)"
+          supervisor_ref="ghcr.io/suraciii/neha-supervisor@$(digest_of neha-supervisor)"
+          worker_ref="ghcr.io/suraciii/neha-worker@$(digest_of neha-worker)"
+          k8s_ref="ghcr.io/suraciii/neha-supervisor-k8s@$(digest_of neha-supervisor-k8s)"
+          relay_ref="ghcr.io/suraciii/neha-relay@$(digest_of neha-relay)"
+
+          for ref in "$space_ref" "$supervisor_ref" "$worker_ref" "$k8s_ref" "$relay_ref"; do
+            docker pull "$ref"
+          done
+
+          got_space="$(docker run --rm --entrypoint neha "$space_ref" --version)"
+          test "$got_space" = "neha $workspace_version"
+          docker run --rm --entrypoint test "$space_ref" -f /app/ui/index.html
+
+          got_supervisor="$(docker run --rm --entrypoint neha-supervisor-docker "$supervisor_ref" --version)"
+          test "$got_supervisor" = "neha-supervisor-docker $workspace_version"
+
+          egress_label="$(docker inspect --format '{{index .Config.Labels "org.neha.egress-guard"}}' "$worker_ref")"
+          test "$egress_label" = "1"
+          got_worker="$(docker run --rm --entrypoint neha-worker "$worker_ref" --version)"
+          test "$got_worker" = "neha-worker $workspace_version"
+          got_worker_cli="$(docker run --rm --entrypoint neha "$worker_ref" --version)"
+          test "$got_worker_cli" = "neha-worker $workspace_version"
+
+          k8s_err="$RUNNER_TEMP/k8s-smoke.err"
+          k8s_status=0
+          docker run --rm "$k8s_ref" > /dev/null 2> "$k8s_err" || k8s_status=$?
+          test "$k8s_status" -eq 2
+          grep -Fq "neha-supervisor-k8s:" "$k8s_err"
+
+          got_relay="$(docker run --rm --entrypoint neha-relay "$relay_ref" --version)"
+          test "$got_relay" = "neha-relay $workspace_version"
+
+      - name: Upload the amd64 digests
+        if: github.ref == 'refs/heads/main' && github.repository == 'suraciii/neha'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: neha-container-digests-amd64
+          path: ${{ runner.temp }}/digests-amd64.json
+          retention-days: 1
+          if-no-files-found: error
+
+  containers-arm64:
+    name: GHCR Nightly containers (linux/arm64)
+    needs: changes
+    if: >-
+      (github.event_name == 'workflow_dispatch' &&
+       (inputs.platforms == 'all' || inputs.platforms == 'containers')) ||
+      (github.event_name != 'workflow_dispatch' && needs.changes.outputs.changed == 'true')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Sign in to GHCR
+        if: github.ref == 'refs/heads/main' && github.repository == 'suraciii/neha'
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build and push the five arm64 images by digest
+        id: bake
+        if: github.ref == 'refs/heads/main' && github.repository == 'suraciii/neha'
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        env:
+          REGISTRY: ghcr.io/suraciii
+          TAG: ${{ needs.changes.outputs.image_tag }}
+          CARGO_PROFILE: release-fast
+          PLATFORMS: linux/arm64
+          NEHA_BUILD_ID: ${{ needs.changes.outputs.build_id }}
+          NEHA_RELEASE_CHANNEL: dev
+        with:
+          files: deploy/docker-bake.hcl
+          targets: release
+          provenance: true
+          set: |
+            space.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-space-arm64
+            space.cache-to=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-space-arm64,mode=max,oci-mediatypes=true,image-manifest=true
+            supervisor.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-supervisor-arm64
+            supervisor.cache-to=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-supervisor-arm64,mode=max,oci-mediatypes=true,image-manifest=true
+            worker.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-worker-arm64
+            worker.cache-to=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-worker-arm64,mode=max,oci-mediatypes=true,image-manifest=true
+            supervisor-k8s.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-supervisor-k8s-arm64
+            supervisor-k8s.cache-to=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-supervisor-k8s-arm64,mode=max,oci-mediatypes=true,image-manifest=true
+            relay.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-relay-arm64
+            relay.cache-to=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-relay-arm64,mode=max,oci-mediatypes=true,image-manifest=true
+            *.labels.org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            *.labels.org.opencontainers.image.revision=${{ needs.changes.outputs.commit_sha }}
+            *.labels.org.opencontainers.image.version=${{ needs.changes.outputs.version }}
+            *.labels.org.opencontainers.image.created=${{ needs.changes.outputs.created }}
+            *.output=type=image,push-by-digest=true,name-canonical=true,push=true
+
+      - name: Build the five arm64 images without pushing (non-main dry run)
+        if: github.ref != 'refs/heads/main' || github.repository != 'suraciii/neha'
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        env:
+          REGISTRY: ghcr.io/suraciii
+          TAG: ${{ needs.changes.outputs.image_tag }}
+          CARGO_PROFILE: release-fast
+          PLATFORMS: linux/arm64
+          NEHA_BUILD_ID: ${{ needs.changes.outputs.build_id }}
+          NEHA_RELEASE_CHANNEL: dev
+        with:
+          files: deploy/docker-bake.hcl
+          targets: release
+          set: |
+            space.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-space-arm64
+            supervisor.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-supervisor-arm64
+            worker.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-worker-arm64
+            supervisor-k8s.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-supervisor-k8s-arm64
+            relay.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-relay-arm64
+            *.output=type=cacheonly
+
+      - name: Record digests and smoke test the arm64 images
+        if: github.ref == 'refs/heads/main' && github.repository == 'suraciii/neha'
+        env:
+          BAKE_METADATA: ${{ steps.bake.outputs.metadata }}
+        run: |
+          set -euo pipefail
+          workspace_version="$(awk -F'"' '/^\[workspace.package\]/{found=1} found && /^version = /{print $2; exit}' Cargo.toml)"
+          test -n "$workspace_version"
+
+          python3 - "$RUNNER_TEMP/digests-arm64.json" <<'PY'
+          import json
+          import os
+          import re
+          import sys
+
+          metadata = json.loads(os.environ["BAKE_METADATA"])
+          mapping = {
+              "space": "neha-space",
+              "supervisor": "neha-supervisor",
+              "worker": "neha-worker",
+              "supervisor-k8s": "neha-supervisor-k8s",
+              "relay": "neha-relay",
+          }
+          digests = {}
+          for target, image in mapping.items():
+              digest = metadata.get(target, {}).get("containerimage.digest", "")
+              if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+                  raise SystemExit(f"{target}: missing or invalid digest {digest!r}")
+              digests[image] = digest
+          with open(sys.argv[1], "w", encoding="utf-8") as handle:
+              json.dump(digests, handle, indent=2, sort_keys=True)
+          PY
+
+          digest_of() {
+            python3 - "$RUNNER_TEMP/digests-arm64.json" "$1" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              print(json.load(handle)[sys.argv[2]])
+          PY
+          }
+
+          space_ref="ghcr.io/suraciii/neha-space@$(digest_of neha-space)"
+          supervisor_ref="ghcr.io/suraciii/neha-supervisor@$(digest_of neha-supervisor)"
+          worker_ref="ghcr.io/suraciii/neha-worker@$(digest_of neha-worker)"
+          k8s_ref="ghcr.io/suraciii/neha-supervisor-k8s@$(digest_of neha-supervisor-k8s)"
+          relay_ref="ghcr.io/suraciii/neha-relay@$(digest_of neha-relay)"
+
+          for ref in "$space_ref" "$supervisor_ref" "$worker_ref" "$k8s_ref" "$relay_ref"; do
+            docker pull "$ref"
+          done
+
+          got_space="$(docker run --rm --entrypoint neha "$space_ref" --version)"
+          test "$got_space" = "neha $workspace_version"
+          docker run --rm --entrypoint test "$space_ref" -f /app/ui/index.html
+
+          got_supervisor="$(docker run --rm --entrypoint neha-supervisor-docker "$supervisor_ref" --version)"
+          test "$got_supervisor" = "neha-supervisor-docker $workspace_version"
+
+          egress_label="$(docker inspect --format '{{index .Config.Labels "org.neha.egress-guard"}}' "$worker_ref")"
+          test "$egress_label" = "1"
+          got_worker="$(docker run --rm --entrypoint neha-worker "$worker_ref" --version)"
+          test "$got_worker" = "neha-worker $workspace_version"
+          got_worker_cli="$(docker run --rm --entrypoint neha "$worker_ref" --version)"
+          test "$got_worker_cli" = "neha-worker $workspace_version"
+
+          k8s_err="$RUNNER_TEMP/k8s-smoke.err"
+          k8s_status=0
+          docker run --rm "$k8s_ref" > /dev/null 2> "$k8s_err" || k8s_status=$?
+          test "$k8s_status" -eq 2
+          grep -Fq "neha-supervisor-k8s:" "$k8s_err"
+
+          got_relay="$(docker run --rm --entrypoint neha-relay "$relay_ref" --version)"
+          test "$got_relay" = "neha-relay $workspace_version"
+
+      - name: Upload the arm64 digests
+        if: github.ref == 'refs/heads/main' && github.repository == 'suraciii/neha'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: neha-container-digests-arm64
+          path: ${{ runner.temp }}/digests-arm64.json
+          retention-days: 1
+          if-no-files-found: error
+
+  containers:
+    name: GHCR Nightly multi-architecture manifests
+    needs: [changes, containers-amd64, containers-arm64]
+    if: github.ref == 'refs/heads/main' && github.repository == 'suraciii/neha'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      IMAGE_TAG: ${{ needs.changes.outputs.image_tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Sign in to GHCR
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Download the architecture digests
+        env:
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/container-digests"
+          mkdir -p "$RUNNER_TEMP/container-digests"
+          gh run download "$RUN_ID" --repo "$GH_REPO" \
+            -n neha-container-digests-amd64 -D "$RUNNER_TEMP/container-digests"
+          gh run download "$RUN_ID" --repo "$GH_REPO" \
+            -n neha-container-digests-arm64 -D "$RUNNER_TEMP/container-digests"
+          test -s "$RUNNER_TEMP/container-digests/digests-amd64.json"
+          test -s "$RUNNER_TEMP/container-digests/digests-arm64.json"
+
+      - name: Merge each image into one multi-architecture manifest
+        run: |
+          set -euo pipefail
+          digest_of() {
+            python3 - "$1" "$2" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              print(json.load(handle)[sys.argv[2]])
+          PY
+          }
+
+          for image in neha-worker neha-space neha-supervisor neha-supervisor-k8s neha-relay; do
+            amd64_digest="$(digest_of "$RUNNER_TEMP/container-digests/digests-amd64.json" "$image")"
+            arm64_digest="$(digest_of "$RUNNER_TEMP/container-digests/digests-arm64.json" "$image")"
+            docker buildx imagetools create \
+              -t "ghcr.io/suraciii/${image}:nightly" \
+              -t "ghcr.io/suraciii/${image}:${IMAGE_TAG}" \
+              "ghcr.io/suraciii/${image}@${amd64_digest}" \
+              "ghcr.io/suraciii/${image}@${arm64_digest}"
+          done
+
+      - name: Verify every merged Nightly image and tag
+        run: |
+          set -euo pipefail
+          for image in neha-worker neha-space neha-supervisor neha-supervisor-k8s neha-relay; do
+            for tag in nightly "$IMAGE_TAG"; do
+              docker manifest inspect "ghcr.io/suraciii/${image}:${tag}" > /dev/null
+            done
+            docker buildx imagetools inspect "ghcr.io/suraciii/${image}:${IMAGE_TAG}" \
+              --format '{{json .Manifest}}' > "$RUNNER_TEMP/${image}.json"
+            python3 - "$RUNNER_TEMP/${image}.json" "$image" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as source:
+              manifest = json.load(source)
+          image = sys.argv[2]
+          platforms = {
+              (
+                  entry.get("platform", {}).get("os"),
+                  entry.get("platform", {}).get("architecture"),
+              )
+              for entry in manifest.get("manifests", [])
+          }
+          missing = [
+              platform
+              for platform in (("linux", "amd64"), ("linux", "arm64"))
+              if platform not in platforms
+          ]
+          if missing:
+              raise SystemExit(
+                  f"{image}: the merged manifest lacks {missing}; saw {sorted(platforms)}"
+              )
+          print(f"{image}: linux/amd64 and linux/arm64")
+          PY
+          done
+
+      - name: Prune expired Nightly container versions
+        run: |
+          set -euo pipefail
+          python3 deploy/prune_nightly_images.py \
+            --owner suraciii \
+            --retention-days 14 \
+            --min-keep 3 \
+            --best-effort

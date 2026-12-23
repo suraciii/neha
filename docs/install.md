@@ -26,6 +26,8 @@ For multi-node Kubernetes deployments, see [Operate a Neha Cluster](cluster.md).
 - **Stable** (`YYYY.M.N`, such as `2026.12.0`): standard releases tagged `:latest` on container images.
 - **Beta** (`YYYY.M.N-beta.K`, such as `2026.12.0-beta.1`): preview releases tagged `:beta` on container images.
 
+For testing unreleased changes from `main`, the Nightly workflow publishes multi-architecture container images to `ghcr.io/suraciii` under `:nightly` and dated `:nightly-YYYYMMDD-g<sha>` tags, and retains Linux archives, desktop installers, and Android APKs as GitHub Actions artifacts for 5 days.
+
 The desktop and Android apps include a **Receive Beta previews** toggle. Turning it off stops offering Beta updates without downgrading the installed app; the next Stable release brings the app back to the Stable track. See [Return to the Stable track](upgrading.md#return-to-the-stable-track).
 
 ## Verify downloads

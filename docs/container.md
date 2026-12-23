@@ -38,9 +38,10 @@ The Space trusts the `caddy` service as its TLS proxy (`NEHA_TRUSTED_PROXIES=cad
 | --- | --- |
 | `latest` | Stable |
 | `beta` | Beta preview |
-| `2026.12.0` or `2026.12.0-beta.1` | One exact release |
+| `nightly` | Nightly build from `main` (development preview) |
+| `2026.12.0`, `2026.12.0-beta.1`, or `nightly-YYYYMMDD-g<sha>` | One exact release or Nightly snapshot |
 
-Use `latest` for Stable, `beta` for Beta previews, or pin an exact release version when a deployment should not move until an Operator upgrades it.
+Use `latest` for Stable, `beta` for Beta previews, `nightly` for daily development builds from `main`, or pin an exact tag when a deployment should not move until an Operator upgrades it.
 
 ```bash
 cd deploy
@@ -117,7 +118,7 @@ Edit `.env`:
 | `NEHA_DATABASE_URL` | Optional external PostgreSQL runtime URL (`NOSUPERUSER NOBYPASSRLS`); defaults to the bundled `postgres` service |
 | `NEHA_PG_INIT_DATABASE_URL` | Optional external PostgreSQL schema-owner URL; defaults to the bundled `postgres` service, or set empty (`=`) to skip owner-side initialization when schema setup runs out of band |
 | `NEHA_IMAGE_REGISTRY` | The image registry, `ghcr.io/suraciii` by default; change it only for a mirror |
-| `NEHA_IMAGE_TAG` | `latest` for Stable, `beta` for the preview channel, or one exact release version |
+| `NEHA_IMAGE_TAG` | `latest` for Stable, `beta` for the preview channel, `nightly` for daily `main` builds, or one exact release or Nightly snapshot tag |
 | `NEHA_WORKER_IMAGE` | Optional worker image override; it defaults to the registry, tag, and `neha-worker`, or `neha-worker:dev` in the dev override |
 | `NEHA_WORKER_PULL_MISSING` | `true` by default in `compose.yml`: the Supervisor pulls a missing Worker image when a Hosted Computer wakes. Set `false` only when every Worker image is pre-pulled |
 | `NEHA_DESKTOPS_PER_USER` | Default Hosted Computers per User, `3`; an Admin may override it |
