@@ -2683,3 +2683,119 @@ async fn anthropic_typed_stream_ignores_unknown_events_and_dispatches_by_sse_nam
     assert_eq!(reply.usage.output, 1);
     task.abort();
 }
+
+#[tokio::test]
+async fn anthropic_proxy_opaque_400_strips_native_and_caches_only_on_success() {
+    use axum::{Json, body::Bytes, http::StatusCode, response::IntoResponse};
+    use neha::model::NativeWebSearchSpec;
+    use serde_json::Value;
+
+    let recorded = recorder();
+    let seen = Arc::clone(&recorded);
+    let ok_stream = named_sse(&[
+        (
+            "message_start",
+            json!({"type": "message_start", "message": {"usage": {"input_tokens": 2}}}),
+        ),
+        (
+            "content_block_start",
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+        ),
+        (
+            "content_block_delta",
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Fallback"}}),
+        ),
+        (
+            "content_block_stop",
+            json!({"type": "content_block_stop", "index": 0}),
+        ),
+        (
+            "message_delta",
+            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 1}}),
+        ),
+        ("message_stop", json!({"type": "message_stop"})),
+    ]);
+    let app = Router::new().route(
+        "/v1/messages",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen);
+            let ok_stream = ok_stream.clone();
+            async move {
+                let parsed: Value = serde_json::from_slice(&body).unwrap();
+                record(&seen, &body);
+                let has_native = parsed["tools"].as_array().is_some_and(|tools| {
+                    tools
+                        .iter()
+                        .any(|tool| tool["type"] == "web_search_20250305")
+                });
+                if has_native {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({"error": {"type": "invalid_request_error", "message": "unsupported request"}})),
+                    )
+                        .into_response();
+                }
+                event_stream(ok_stream)
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let _guard = crate::web::allow_loopback_native_for_test(&base);
+    let client = ModelClient::fast_retry().unwrap();
+
+    let mut req = anthropic_request(&base);
+    req.provider = "anthropic-proxy-opaque";
+    req.vendor = Some("anthropic");
+    req.model = "claude-sonnet-4";
+    req.native_web_search = Some(NativeWebSearchSpec {
+        enable_search: true,
+        enable_fetch: false,
+        max_uses: 6,
+    });
+    crate::web::clear_native_search_block(req.provider, req.base_url, req.model);
+
+    let reply = client.chat(req).await.unwrap();
+    assert_eq!(reply.text, "Fallback");
+    assert_eq!(bodies(&recorded).len(), 2);
+    assert!(crate::web::native_search_is_blocked(
+        "anthropic-proxy-opaque",
+        &base,
+        "claude-sonnet-4"
+    ));
+    crate::web::clear_native_search_block("anthropic-proxy-opaque", &base, "claude-sonnet-4");
+    task.abort();
+
+    // Unrelated opaque 400 (fails even after stripping native tools) must not
+    // poison the refusal cache.
+    let app_fail = Router::new().route(
+        "/v1/messages",
+        post(|| async move {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": {"type": "invalid_request_error", "message": "model unavailable"}})),
+            )
+                .into_response()
+        }),
+    );
+    let (base_fail, task_fail) = provider(app_fail).await;
+    let _guard_fail = crate::web::allow_loopback_native_for_test(&base_fail);
+    let mut fail_req = anthropic_request(&base_fail);
+    fail_req.provider = "anthropic-proxy-opaque-fail";
+    fail_req.vendor = Some("anthropic");
+    fail_req.model = "claude-sonnet-4";
+    fail_req.native_web_search = Some(NativeWebSearchSpec {
+        enable_search: true,
+        enable_fetch: false,
+        max_uses: 6,
+    });
+    crate::web::clear_native_search_block(fail_req.provider, fail_req.base_url, fail_req.model);
+
+    let err = client.chat(fail_req).await.unwrap_err();
+    assert!(matches!(err, ModelError::Request { status: 400, .. }));
+    assert!(!crate::web::native_search_is_blocked(
+        "anthropic-proxy-opaque-fail",
+        &base_fail,
+        "claude-sonnet-4"
+    ));
+    task_fail.abort();
+}

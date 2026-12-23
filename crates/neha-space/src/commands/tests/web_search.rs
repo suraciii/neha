@@ -2006,3 +2006,79 @@ async fn plan_run_web_search_reuses_personal_deepseek_under_deployment_and_space
         "explicit Space Tavily without a key must not silently fall back to Personal DeepSeek"
     );
 }
+
+#[tokio::test]
+async fn custom_https_openai_responses_proxy_enables_native_search_and_falls_back_when_blocked() {
+    let space = TestSpace::open().await;
+    for (vendor, metadata_vendor) in [(Some("openai"), None), (None, Some("openai"))] {
+        let provider = ProviderView {
+            id: Id::new(),
+            protocol: "openai_responses".to_owned(),
+            base_url: "https://llm.us.surac.cloud".to_owned(),
+            vendor: vendor.map(str::to_owned),
+            metadata_vendor: metadata_vendor.map(str::to_owned),
+            discovery_mode: None,
+            owner: None,
+            scope: ProviderScope::Space,
+            name: Some("OpenAI".to_owned()),
+            enabled: None,
+        };
+        let model: ModelView = serde_json::from_value(json!({
+            "id": Id::new(),
+            "provider": provider.id,
+            "name": "gpt-6.2-sol",
+            "context_limit": 1_100_000,
+            "max_output": 32_768,
+            "reads_images": true,
+            "thinks": true,
+            "tools": true,
+            "is_default": true,
+        }))
+        .unwrap();
+        let provider_id = provider.id.to_string();
+        neha_model_client::web::clear_native_search_block(
+            &provider_id,
+            &provider.base_url,
+            &model.name,
+        );
+
+        let plan = space
+            .deps()
+            .model
+            .refresh_run_web_search(&space.plane.state, &provider, &model, Id::new(), Id::new())
+            .await
+            .expect("the Space plans a custom HTTPS proxy step");
+        let native = plan
+            .native_web_search
+            .expect("custom HTTPS OpenAI Responses proxy enables native web_search");
+        assert!(native.enable_search && !native.enable_fetch);
+        assert!(!plan.offer_web_search);
+        assert!(plan.offer_web_fetch);
+        assert!(plan.unavailable.is_none());
+
+        // Once the proxy refuses native fields, the next step falls back cleanly
+        // to `web_fetch` + unavailable guidance.
+        neha_model_client::web::block_native_search(
+            &provider_id,
+            &provider.base_url,
+            &model.name,
+            std::time::Duration::from_secs(60 * 60),
+        );
+        let after_refusal = space
+            .deps()
+            .model
+            .refresh_run_web_search(&space.plane.state, &provider, &model, Id::new(), Id::new())
+            .await
+            .expect("the Space replans after native refusal");
+        assert!(after_refusal.native_web_search.is_none());
+        assert!(!after_refusal.offer_web_search);
+        assert!(after_refusal.offer_web_fetch);
+        assert!(after_refusal.unavailable.is_some());
+
+        neha_model_client::web::clear_native_search_block(
+            &provider_id,
+            &provider.base_url,
+            &model.name,
+        );
+    }
+}

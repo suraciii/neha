@@ -1416,6 +1416,7 @@ fn responses_request_mixes_function_and_native_tools_but_disable_tools_suppresse
         false,
         false,
         true,
+        true,
     ))
     .unwrap();
     let tools = body["tools"].as_array().unwrap();
@@ -1433,6 +1434,7 @@ fn responses_request_mixes_function_and_native_tools_but_disable_tools_suppresse
         true,
         false,
         true,
+        include_native,
         include_native,
     ))
     .unwrap();
@@ -1532,4 +1534,236 @@ async fn responses_parses_web_search_calls_and_url_citations_into_activity() {
     let continuation = reply.continuation.expect("native items are preserved");
     assert_eq!(continuation.state["items"][0]["type"], "web_search_call");
     task.abort();
+}
+
+#[tokio::test]
+async fn responses_proxy_drops_max_tool_calls_but_keeps_web_search() {
+    use axum::Json;
+    use neha::model::NativeWebSearchSpec;
+    use serde_json::Value;
+
+    let recorded = recorder();
+    let seen = Arc::clone(&recorded);
+    let ok_stream = sse(&[
+        json!({"type": "response.output_text.delta", "delta": "Searched"}),
+        json!({
+            "type": "response.completed",
+            "response": {
+                "status": "completed",
+                "output": [],
+                "usage": {"input_tokens": 2, "output_tokens": 1},
+            },
+        }),
+    ]);
+    let app = Router::new().route(
+        "/v1/responses",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen);
+            let ok_stream = ok_stream.clone();
+            async move {
+                let parsed: Value = serde_json::from_slice(&body).unwrap();
+                record(&seen, &body);
+                if parsed.get("max_tool_calls").is_some() {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({
+                            "error": {
+                                "message": "Unknown parameter: 'max_tool_calls'",
+                                "param": "max_tool_calls",
+                                "code": "unknown_parameter",
+                            }
+                        })),
+                    )
+                        .into_response();
+                }
+                event_stream(ok_stream)
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let _guard = crate::web::allow_loopback_native_for_test(&base);
+    let client = ModelClient::fast_retry().unwrap();
+
+    let mut request = responses_request(&base);
+    request.provider = "proxy-max-tool-calls";
+    request.vendor = Some("openai");
+    request.model = "gpt-6.2-sol";
+    request.native_web_search = Some(NativeWebSearchSpec {
+        enable_search: true,
+        enable_fetch: false,
+        max_uses: 6,
+    });
+    crate::web::clear_native_search_block(request.provider, request.base_url, request.model);
+
+    let reply = client.chat(request).await.unwrap();
+    assert_eq!(reply.text, "Searched");
+    let bodies = bodies(&recorded);
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[0]["max_tool_calls"], 6);
+    assert!(bodies[1].get("max_tool_calls").is_none());
+    assert!(
+        bodies[1]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["type"] == "web_search"),
+        "web_search must survive when only max_tool_calls is rejected"
+    );
+    assert!(
+        !crate::web::native_search_is_blocked("proxy-max-tool-calls", &base, "gpt-6.2-sol"),
+        "dropping max_tool_calls must not block native web_search"
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn responses_proxy_opaque_400_strips_native_caches_on_success_and_never_poisons_on_unrelated_errors()
+ {
+    use axum::Json;
+    use neha::model::NativeWebSearchSpec;
+    use serde_json::Value;
+
+    // 1. Proxy rejects native tools with an opaque 400 (does not mention
+    //    `web_search` or `max_tool_calls`); stripped retry succeeds and caches.
+    let recorded = recorder();
+    let seen = Arc::clone(&recorded);
+    let ok_stream = sse(&[
+        json!({"type": "response.output_text.delta", "delta": "Fallback"}),
+        json!({
+            "type": "response.completed",
+            "response": {
+                "status": "completed",
+                "output": [],
+                "usage": {"input_tokens": 2, "output_tokens": 1},
+            },
+        }),
+    ]);
+    let app = Router::new().route(
+        "/v1/responses",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen);
+            let ok_stream = ok_stream.clone();
+            async move {
+                let parsed: Value = serde_json::from_slice(&body).unwrap();
+                record(&seen, &body);
+                let has_native = parsed["tools"]
+                    .as_array()
+                    .is_some_and(|tools| tools.iter().any(|tool| tool["type"] == "web_search"));
+                if has_native {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({"error": {"message": "bad request"}})),
+                    )
+                        .into_response();
+                }
+                event_stream(ok_stream)
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let _guard = crate::web::allow_loopback_native_for_test(&base);
+    let client = ModelClient::fast_retry().unwrap();
+
+    let make_req = |provider_id: &'static str, base_url: &str| {
+        let mut req = responses_request(base_url);
+        req.provider = provider_id;
+        req.vendor = Some("openai");
+        req.model = "gpt-6.2-sol";
+        req.native_web_search = Some(NativeWebSearchSpec {
+            enable_search: true,
+            enable_fetch: false,
+            max_uses: 6,
+        });
+        req
+    };
+    crate::web::clear_native_search_block("proxy-opaque-ok", &base, "gpt-6.2-sol");
+
+    let first = client
+        .chat(make_req("proxy-opaque-ok", &base))
+        .await
+        .unwrap();
+    assert_eq!(first.text, "Fallback");
+    assert!(
+        crate::web::native_search_is_blocked("proxy-opaque-ok", &base, "gpt-6.2-sol"),
+        "a successful stripped retry remembers the refusal"
+    );
+    let count_after_first = bodies(&recorded).len();
+    assert_eq!(count_after_first, 3);
+
+    // Second turn skips native fields immediately (one HTTP call).
+    let second = client
+        .chat(make_req("proxy-opaque-ok", &base))
+        .await
+        .unwrap();
+    assert_eq!(second.text, "Fallback");
+    assert_eq!(bodies(&recorded).len(), count_after_first + 1);
+    crate::web::clear_native_search_block("proxy-opaque-ok", &base, "gpt-6.2-sol");
+    task.abort();
+
+    // 2. Proxy returns an opaque 400 even after stripping native fields ->
+    //    error propagates and cache is NOT poisoned.
+    let app_fail = Router::new().route(
+        "/v1/responses",
+        post(|| async move {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": {"message": "model not available"}})),
+            )
+                .into_response()
+        }),
+    );
+    let (base_fail, task_fail) = provider(app_fail).await;
+    let _guard_fail = crate::web::allow_loopback_native_for_test(&base_fail);
+    crate::web::clear_native_search_block("proxy-opaque-fail", &base_fail, "gpt-6.2-sol");
+
+    let err = client
+        .chat(make_req("proxy-opaque-fail", &base_fail))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ModelError::Request { status: 400, .. }));
+    assert!(
+        !crate::web::native_search_is_blocked("proxy-opaque-fail", &base_fail, "gpt-6.2-sol"),
+        "an unrelated 400 must never poison the native search refusal cache"
+    );
+    task_fail.abort();
+
+    // 3. A 400 ContextTooLarge returns immediately on attempt 1 with no
+    //    speculative retry and no refusal caching.
+    let ctx_recorded = recorder();
+    let ctx_seen = Arc::clone(&ctx_recorded);
+    let app_ctx = Router::new().route(
+        "/v1/responses",
+        post(move |body: Bytes| {
+            let ctx_seen = Arc::clone(&ctx_seen);
+            async move {
+                record(&ctx_seen, &body);
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error": {
+                            "code": "context_length_exceeded",
+                            "message": "Your input exceeds the context window of this model."
+                        }
+                    })),
+                )
+                    .into_response()
+            }
+        }),
+    );
+    let (base_ctx, task_ctx) = provider(app_ctx).await;
+    let _guard_ctx = crate::web::allow_loopback_native_for_test(&base_ctx);
+    crate::web::clear_native_search_block("proxy-ctx-too-large", &base_ctx, "gpt-6.2-sol");
+
+    let err = client
+        .chat(make_req("proxy-ctx-too-large", &base_ctx))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ModelError::ContextTooLarge));
+    assert_eq!(bodies(&ctx_recorded).len(), 1);
+    assert!(!crate::web::native_search_is_blocked(
+        "proxy-ctx-too-large",
+        &base_ctx,
+        "gpt-6.2-sol"
+    ));
+    task_ctx.abort();
 }

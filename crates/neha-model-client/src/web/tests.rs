@@ -28,7 +28,7 @@ fn native_request(
 }
 
 #[test]
-fn native_capability_matrix_requires_an_official_direct_host() {
+fn native_capability_matrix_supports_official_and_custom_https_hosts() {
     let cases = [
         (
             "deepseek",
@@ -37,6 +37,7 @@ fn native_capability_matrix_requires_an_official_direct_host() {
             ProviderProtocol::ChatCompletions,
             true,
             true,
+            false,
             NativeSearchCost::Free,
             NativeSearchStrategy::ServerTools,
         ),
@@ -46,6 +47,7 @@ fn native_capability_matrix_requires_an_official_direct_host() {
             "gpt-5",
             ProviderProtocol::OpenAiResponses,
             true,
+            false,
             false,
             NativeSearchCost::Paid,
             NativeSearchStrategy::ServerTools,
@@ -57,6 +59,7 @@ fn native_capability_matrix_requires_an_official_direct_host() {
             ProviderProtocol::AnthropicMessages,
             true,
             false,
+            false,
             NativeSearchCost::Paid,
             NativeSearchStrategy::ServerTools,
         ),
@@ -66,6 +69,7 @@ fn native_capability_matrix_requires_an_official_direct_host() {
             "qwen3-max",
             ProviderProtocol::ChatCompletions,
             true,
+            false,
             false,
             NativeSearchCost::Paid,
             NativeSearchStrategy::TopLevel,
@@ -77,6 +81,7 @@ fn native_capability_matrix_requires_an_official_direct_host() {
             ProviderProtocol::ChatCompletions,
             true,
             false,
+            false,
             NativeSearchCost::Paid,
             NativeSearchStrategy::ServerTools,
         ),
@@ -87,35 +92,84 @@ fn native_capability_matrix_requires_an_official_direct_host() {
             ProviderProtocol::ChatCompletions,
             true,
             false,
+            false,
             NativeSearchCost::Paid,
             NativeSearchStrategy::SeparateApi,
         ),
     ];
-    for (vendor, base, model, protocol, search, fetch, cost, strategy) in cases {
+    for (vendor, base, model, protocol, search, official_fetch, proxy_fetch, cost, strategy) in
+        cases
+    {
         let capability = native_search_capability(protocol, Some(vendor), None, base, model);
         assert_eq!(capability.supports_search, search, "{vendor}");
-        assert_eq!(capability.supports_fetch, fetch, "{vendor}");
+        assert_eq!(capability.supports_fetch, official_fetch, "{vendor}");
         assert_eq!(capability.per_call_cost, cost, "{vendor}");
         assert_eq!(capability.strategy, strategy, "{vendor}");
+
         let proxied = native_search_capability(
             protocol,
             Some(vendor),
             None,
-            "https://proxy.example/v1",
+            "https://llm.us.surac.cloud:8443/v1",
             model,
         );
-        assert_eq!(proxied, NativeSearchCapability::default(), "{vendor}");
+        if strategy == NativeSearchStrategy::SeparateApi {
+            assert_eq!(proxied, NativeSearchCapability::default(), "{vendor}");
+        } else {
+            assert_eq!(proxied.supports_search, search, "{vendor} proxy");
+            assert_eq!(proxied.supports_fetch, proxy_fetch, "{vendor} proxy");
+            assert_eq!(proxied.per_call_cost, cost, "{vendor} proxy");
+            assert_eq!(proxied.strategy, strategy, "{vendor} proxy");
+        }
     }
 
-    assert!(
+    // Both official and custom HTTPS proxies honor `metadata_vendor` fallback.
+    for base in ["https://api.openai.com/v1", "https://llm.us.surac.cloud"] {
+        assert!(
+            native_search_capability(
+                ProviderProtocol::OpenAiResponses,
+                None,
+                Some("openai"),
+                base,
+                "gpt-6.2-sol",
+            )
+            .supports_search,
+            "{base}"
+        );
+    }
+
+    // Plain HTTP, embedded credentials, query/fragment, and anonymous custom
+    // endpoints remain unsupported.
+    for invalid in [
+        "http://api.openai.com/v1",
+        "http://proxy.example/v1",
+        "http://127.0.0.1:8080/v1",
+        "https://user:pass@llm.us.surac.cloud/v1",
+        "https://llm.us.surac.cloud/v1?foo=bar",
+        "https://llm.us.surac.cloud/v1#frag",
+    ] {
+        assert_eq!(
+            native_search_capability(
+                ProviderProtocol::OpenAiResponses,
+                Some("openai"),
+                None,
+                invalid,
+                "gpt-5",
+            ),
+            NativeSearchCapability::default(),
+            "{invalid}"
+        );
+    }
+    assert_eq!(
         native_search_capability(
             ProviderProtocol::OpenAiResponses,
             None,
-            Some("openai"),
-            "https://api.openai.com/v1",
-            "gpt-5",
-        )
-        .supports_search,
+            None,
+            "https://llm.us.surac.cloud/v1",
+            "gpt-6.2-sol",
+        ),
+        NativeSearchCapability::default(),
+        "an anonymous endpoint without vendor or metadata_vendor gets no vendor search"
     );
     assert_eq!(
         native_search_capability(
@@ -144,6 +198,51 @@ fn native_capability_matrix_requires_an_official_direct_host() {
         "Kimi never gets a recursive $web_search tool"
     );
     assert!(!native_fields_enabled(&kimi));
+}
+
+#[test]
+fn max_tool_calls_refusal_is_isolated_from_native_search_refusal() {
+    let request = native_request(
+        "openai",
+        "https://llm.us.surac.cloud/v1",
+        ProviderProtocol::OpenAiResponses,
+        "gpt-6.2-sol",
+    );
+    assert!(!is_official_host(&request));
+    assert!(native_fields_enabled(&request));
+    assert_eq!(native_max_tool_calls(&request), Some(6));
+
+    let max_calls_error = ModelError::Request {
+        status: 400,
+        detail: "Unknown parameter: max_tool_calls".to_owned(),
+        body: json!({
+            "error": {
+                "message": "Unknown parameter: 'max_tool_calls'",
+                "param": "max_tool_calls",
+                "code": "unknown_parameter"
+            }
+        })
+        .to_string(),
+    };
+    assert!(rejects_max_tool_calls(&max_calls_error, &request));
+    assert!(
+        !rejects_native_fields(&max_calls_error, &request),
+        "rejecting max_tool_calls must not disable web_search itself"
+    );
+
+    let search_error = ModelError::Request {
+        status: 400,
+        detail: "Tool type web_search is not supported".to_owned(),
+        body: json!({
+            "error": {
+                "message": "Tool type 'web_search' is not supported",
+                "code": "invalid_request_error"
+            }
+        })
+        .to_string(),
+    };
+    assert!(!rejects_max_tool_calls(&search_error, &request));
+    assert!(rejects_native_fields(&search_error, &request));
 }
 
 #[test]

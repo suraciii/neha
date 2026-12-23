@@ -305,43 +305,47 @@ fn web_search_unavailable_prompt(
         ));
     }
     if offers_web_fetch {
-        let supply = if subagent {
-            "supplied in the task"
+        let (supply, scope_noun) = if subagent {
+            ("supplied in the task", "the task")
         } else {
-            "the User supplies"
+            ("the User supplies", "the request")
         };
         text.push_str(&format!(
-            "No live web search is connected for this Run (you can still read a public URL \
-             {supply} with `web_fetch`). Never invent URLs or cite sources you did not read."
+            "No live web search is connected for this Run, but you can still use `web_fetch` to \
+             read public URLs {supply} or well-known public websites (such as official homepages, \
+             documentation, or public feeds) when {scope_noun} points to a specific site. Never \
+             fabricate deep links or cite sources you did not read."
         ));
     } else {
         text.push_str(
-            "No live web search is connected for this Run. Never invent URLs or cite sources \
+            "No live web search is connected for this Run. Never fabricate URLs or cite sources \
              you did not read.",
         );
     }
     if subagent {
         text.push_str(
-            " If current web information is required, state in your answer to the parent Bot \
-             that live web search is not connected.",
+            " Only if open-ended web search is required and your available tools cannot answer \
+             the task, state in your answer to the parent Bot that live web search is not \
+             connected.",
         );
     } else if gap.can_configure && manages_space {
         text.push_str(
-            " If the User needs current web information, say that web search is not connected \
-             yet and load `present_action` from the `neha` group via `load_tools` and call it \
-             with target {\"kind\":\"settings\",\"section\":\"models\"} so they can connect a \
-             Search backend or a DeepSeek Provider.",
+            " Only if the User needs open-ended web search that your available tools cannot \
+             answer, briefly say in the User's language that web search is not enabled yet, then \
+             load `present_action` from the `neha` group via `load_tools` and call it with target \
+             {\"kind\":\"settings\",\"section\":\"models\"} using plain user-facing wording \
+             (never internal provider or backend jargon) so they can enable web search.",
         );
     } else if gap.can_configure {
         text.push_str(
-            " If the User needs current web information, say that web search is not connected \
-             yet and direct them to Settings -> Models to connect a Search backend or a \
-             DeepSeek Provider.",
+            " Only if the User needs open-ended web search that your available tools cannot \
+             answer, briefly say that web search is not enabled yet and direct them to \
+             Settings -> Models to enable web search.",
         );
     } else {
         text.push_str(
-            " If the User needs current web information, say that a Space Admin must enable \
-             web search in Settings -> Models.",
+            " Only if the User needs open-ended web search that your available tools cannot \
+             answer, briefly say that a Space Admin must enable web search in Settings -> Models.",
         );
     }
     text
@@ -8553,7 +8557,13 @@ mod tests {
             "Web search: the configured Tavily web search backend has no usable API key."
         ));
         assert!(ordinary.contains("`web_fetch`"));
+        assert!(ordinary.contains("well-known public websites"));
+        assert!(ordinary.contains("Only if the User needs open-ended web search"));
         assert!(ordinary.contains("Settings -> Models"));
+        assert!(
+            !ordinary.contains("Search backend") && !ordinary.contains("DeepSeek Provider"),
+            "prompt must not leak internal provider/backend jargon: {ordinary}"
+        );
         assert!(
             !ordinary.contains("present_action"),
             "ordinary Bot lacks present_action: {ordinary}"
@@ -8600,7 +8610,8 @@ mod tests {
         assert!(!member_prompt.contains("present_action"));
 
         // 3. Primary Bot (manages_space == true) with config authority: guides loading
-        // `present_action` from the on-demand `neha` group via `load_tools`.
+        // `present_action` from the on-demand `neha` group via `load_tools` only when
+        // open-ended web search is truly needed, using plain user-facing wording.
         base.state.primary_bots.insert(base.owner, base.bot);
         let primary_state = neha_record::state::SharedState::from_state(base.state.hot().clone());
         let primary = prompt_for_with_previews_and_memories_and_capabilities(
@@ -8628,6 +8639,12 @@ mod tests {
             "load `present_action` from the `neha` group via `load_tools` and call it with target"
         ));
         assert!(primary.contains(r#"{"kind":"settings","section":"models"}"#));
+        assert!(primary.contains("Only if the User needs open-ended web search"));
+        assert!(primary.contains("well-known public websites"));
+        assert!(
+            !primary.contains("Search backend") && !primary.contains("DeepSeek Provider"),
+            "primary Bot guidance must not leak internal provider/backend jargon: {primary}"
+        );
         assert!(!primary.contains("cannot browse the web"));
 
         // 4. Subagent under Primary Bot: never mentions `present_action`, `Settings -> Models`,
