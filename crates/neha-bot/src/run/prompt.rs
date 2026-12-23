@@ -236,6 +236,8 @@ pub fn memory_prompt_for_entries(
     }
 }
 
+pub use neha::model::WebSearchUnavailable;
+
 /// The model and tool capabilities that shape static prompt sections.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PromptCapabilities {
@@ -243,6 +245,11 @@ pub struct PromptCapabilities {
     pub reads_images: bool,
     /// The screen, browser, desktop app, and takeover tools offered to this Run.
     pub screens: super::ScreenOffer,
+    /// Whether the built-in `web_fetch` tool is offered to this Run.
+    pub offers_web_fetch: bool,
+    /// Present when web search is enabled (not Off) but no search source
+    /// resolved for this Run.
+    pub web_search_unavailable: Option<WebSearchUnavailable>,
 }
 
 impl Default for PromptCapabilities {
@@ -250,8 +257,94 @@ impl Default for PromptCapabilities {
         Self {
             reads_images: true,
             screens: super::ScreenOffer::None,
+            offers_web_fetch: false,
+            web_search_unavailable: None,
         }
     }
+}
+
+/// Builds the prompt capabilities for one Run from its resolved model, web
+/// routing plan, and offered screen/browser tools.
+#[must_use]
+pub fn prompt_capabilities(
+    pending: &PendingRun,
+    screens: super::ScreenOffer,
+) -> PromptCapabilities {
+    PromptCapabilities {
+        reads_images: pending.model.reads_images,
+        screens,
+        offers_web_fetch: pending.web_search.offer_web_fetch,
+        web_search_unavailable: pending.web_search.unavailable,
+    }
+}
+
+/// Builds the role- and capability-scoped guidance when live web search is
+/// unavailable for a Run.
+///
+/// Never claims the Bot "cannot browse the web" (which contradicts `web_fetch`
+/// and browser tools), never tells a Subagent to address the User or open
+/// Settings, and only names `present_action` when the Run actually has the
+/// on-demand `neha` Space-management tool group.
+fn web_search_unavailable_prompt(
+    gap: WebSearchUnavailable,
+    offers_web_fetch: bool,
+    subagent: bool,
+    manages_space: bool,
+) -> String {
+    let mut text = String::from("\n\nWeb search: ");
+    if let Some(provider) = gap.missing_provider
+        && provider != neha::surface::WebSearchProviderKind::Auto
+    {
+        let backend = provider.label();
+        let missing = match provider {
+            neha::surface::WebSearchProviderKind::Searxng => "has no usable base URL",
+            _ => "has no usable API key",
+        };
+        text.push_str(&format!(
+            "the configured {backend} web search backend {missing}. "
+        ));
+    }
+    if offers_web_fetch {
+        let supply = if subagent {
+            "supplied in the task"
+        } else {
+            "the User supplies"
+        };
+        text.push_str(&format!(
+            "No live web search is connected for this Run (you can still read a public URL \
+             {supply} with `web_fetch`). Never invent URLs or cite sources you did not read."
+        ));
+    } else {
+        text.push_str(
+            "No live web search is connected for this Run. Never invent URLs or cite sources \
+             you did not read.",
+        );
+    }
+    if subagent {
+        text.push_str(
+            " If current web information is required, state in your answer to the parent Bot \
+             that live web search is not connected.",
+        );
+    } else if gap.can_configure && manages_space {
+        text.push_str(
+            " If the User needs current web information, say that web search is not connected \
+             yet and load `present_action` from the `neha` group via `load_tools` and call it \
+             with target {\"kind\":\"settings\",\"section\":\"models\"} so they can connect a \
+             Search backend or a DeepSeek Provider.",
+        );
+    } else if gap.can_configure {
+        text.push_str(
+            " If the User needs current web information, say that web search is not connected \
+             yet and direct them to Settings -> Models to connect a Search backend or a \
+             DeepSeek Provider.",
+        );
+    } else {
+        text.push_str(
+            " If the User needs current web information, say that a Space Admin must enable \
+             web search in Settings -> Models.",
+        );
+    }
+    text
 }
 
 /// Static guidance for inline Mermaid diagrams and Vega-Lite data charts in
@@ -1182,10 +1275,7 @@ pub fn system_prompt_with_skills(
         None,
         &[],
         pending.locale.as_deref(),
-        PromptCapabilities {
-            reads_images: pending.model.reads_images,
-            screens: super::ScreenOffer::None,
-        },
+        prompt_capabilities(pending, super::ScreenOffer::None),
     )
 }
 
@@ -1399,7 +1489,16 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities(
     locale: Option<&str>,
     capabilities: PromptCapabilities,
 ) -> String {
-    let (kind, owner, instructions, subagent, ssh_home, local_computer, hosted_computer) = state
+    let (
+        kind,
+        owner,
+        instructions,
+        subagent,
+        ssh_home,
+        local_computer,
+        hosted_computer,
+        manages_space,
+    ) = state
         .read()
         .map(|state| {
             let run_view = state.runs.get(&run);
@@ -1429,9 +1528,10 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities(
                     })
                     .and_then(|home| state.computers.get(&home))
                     .and_then(|computer| hosted_computer_prompt(computer, links)),
+                state.manages_space(bot, acting),
             )
         })
-        .unwrap_or((None, None, None, None, None, None, None));
+        .unwrap_or((None, None, None, None, None, None, None, false));
     // Boards use Thread tools without being described as Groups to the Model.
     let Some(container_kind) = kind else {
         return String::new();
@@ -1496,6 +1596,14 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities(
             prompt.push_str(mcp_catalog);
         }
         prompt.push_str(&unavailable_mcp_prompt(unavailable_mcps));
+        if let Some(gap) = capabilities.web_search_unavailable {
+            prompt.push_str(&web_search_unavailable_prompt(
+                gap,
+                capabilities.offers_web_fetch,
+                true,
+                false,
+            ));
+        }
         let approval_exceptions = state
             .read()
             .map(|state| approval_exceptions_prompt(&state, acting, true, false))
@@ -1581,6 +1689,14 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities(
         prompt.push_str(mcp_catalog);
     }
     prompt.push_str(&unavailable_mcp_prompt(unavailable_mcps));
+    if let Some(gap) = capabilities.web_search_unavailable {
+        prompt.push_str(&web_search_unavailable_prompt(
+            gap,
+            capabilities.offers_web_fetch,
+            false,
+            manages_space,
+        ));
+    }
     // A User's Ask-first rules apply in every approval mode and outrank the
     // original request; they change with the User's preferences, so they
     // follow the static instructions.
@@ -1634,10 +1750,7 @@ pub fn system_prompt_with_memories(
         None,
         active_memories,
         pending.locale.as_deref(),
-        PromptCapabilities {
-            reads_images: pending.model.reads_images,
-            screens: super::ScreenOffer::None,
-        },
+        prompt_capabilities(pending, super::ScreenOffer::None),
     )
 }
 
@@ -7825,6 +7938,7 @@ mod tests {
         let non_vision_headless = build(PromptCapabilities {
             reads_images: false,
             screens: crate::run::ScreenOffer::None,
+            ..PromptCapabilities::default()
         });
         assert!(
             !non_vision_headless.contains("are directly visible"),
@@ -7844,6 +7958,7 @@ mod tests {
                 images: false,
                 browser: true,
             },
+            ..PromptCapabilities::default()
         });
         assert!(hosted_browser_only.contains("browser_act"));
         assert!(hosted_browser_only.contains("request_takeover"));
@@ -7857,6 +7972,7 @@ mod tests {
                 images: true,
                 browser: true,
             },
+            ..PromptCapabilities::default()
         });
         assert!(hosted_full.contains("are directly visible"));
         assert!(hosted_full.contains("browser_act"));
@@ -7871,6 +7987,7 @@ mod tests {
                 images: false,
                 browser: false,
             },
+            ..PromptCapabilities::default()
         });
         for omitted in ["browser_act", "screen_act", "app_act", "request_takeover"] {
             assert!(
@@ -7885,6 +8002,7 @@ mod tests {
                 app_tools: true,
                 takeover: true,
             },
+            ..PromptCapabilities::default()
         });
         assert!(local_apps.contains("app_act"));
         assert!(local_apps.contains("request_takeover"));
@@ -8208,6 +8326,7 @@ mod tests {
             PromptCapabilities {
                 reads_images: false,
                 screens: crate::run::ScreenOffer::None,
+                ..PromptCapabilities::default()
             },
         );
         assert!(
@@ -8234,6 +8353,7 @@ mod tests {
                     images: false,
                     browser: true,
                 },
+                ..PromptCapabilities::default()
             },
         );
         assert!(
@@ -8270,12 +8390,204 @@ mod tests {
                     images: true,
                     browser: true,
                 },
+                ..PromptCapabilities::default()
             },
         );
         assert!(
             !subagent_ask.contains("browser or desktop app")
                 && subagent_ask.contains("calling any matching tool or command"),
             "Subagent Ask-first rules never mention UI clicking: {subagent_ask}"
+        );
+    }
+
+    #[test]
+    fn web_search_unavailable_prompt_isolates_role_authority_and_capabilities() {
+        use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
+        use neha::record::{PlanEntry, PlanState};
+        use neha::surface::WebSearchProviderKind;
+        use neha_record::state::MemoryView;
+
+        let mut base = fixture(false, false);
+        base.state.runs.get_mut(&base.run).unwrap().plan = vec![PlanEntry {
+            title: "Check prices".to_owned(),
+            state: PlanState::Doing,
+        }];
+        let note = MemoryView {
+            memory: Id::new(),
+            bot: base.bot,
+            kind: MemoryKind::Note,
+            scope: MemoryScope::Owner,
+            scope_id: None,
+            author: base.bot,
+            author_bot: true,
+            acting: base.owner,
+            source: base.run,
+            source_kind: MemorySourceKind::Run,
+            text: "Prefer metric units.".to_owned(),
+            superseded: false,
+            superseded_by: None,
+            at: Timestamp::UNIX_EPOCH,
+            seq: Seq::from_i64(5).unwrap(),
+        };
+
+        // 1. Ordinary Bot (cannot manage Space): never mentions ghost `present_action`,
+        // keeps `web_fetch` accurate, never claims "cannot browse the web", and sits
+        // in the static section before dynamic memory and plan.
+        let other_primary = Id::new();
+        let mut primary_bot = base.state.bots[&base.bot].clone();
+        primary_bot.id = other_primary;
+        base.state.bots.insert(other_primary, primary_bot);
+        base.state.primary_bots.insert(base.owner, other_primary);
+        let ordinary_state = neha_record::state::SharedState::from_state(base.state.hot().clone());
+        let ordinary = prompt_for_with_previews_and_memories_and_capabilities(
+            &ordinary_state,
+            "Scout",
+            base.bot,
+            base.chat,
+            base.run,
+            base.owner,
+            "",
+            "",
+            &[],
+            None,
+            std::slice::from_ref(&note),
+            PromptCapabilities {
+                reads_images: true,
+                screens: crate::run::ScreenOffer::Hosted {
+                    takeover: true,
+                    images: false,
+                    browser: true,
+                },
+                offers_web_fetch: true,
+                web_search_unavailable: Some(super::WebSearchUnavailable {
+                    missing_provider: Some(WebSearchProviderKind::Tavily),
+                    can_configure: true,
+                }),
+            },
+        );
+        assert!(ordinary.contains(
+            "Web search: the configured Tavily web search backend has no usable API key."
+        ));
+        assert!(ordinary.contains("`web_fetch`"));
+        assert!(ordinary.contains("Settings -> Models"));
+        assert!(
+            !ordinary.contains("present_action"),
+            "ordinary Bot lacks present_action: {ordinary}"
+        );
+        assert!(
+            !ordinary.contains("cannot browse the web"),
+            "must not contradict web_fetch/browser: {ordinary}"
+        );
+        let ws_pos = ordinary.find("Web search:").expect("Web search section");
+        let mem_pos = ordinary
+            .find("Prefer metric units.")
+            .expect("dynamic memory");
+        let plan_pos = ordinary.find("Check prices").expect("dynamic plan");
+        assert!(
+            ws_pos < mem_pos && mem_pos < plan_pos,
+            "static web search capability note precedes dynamic memory and plan"
+        );
+
+        // 2. Member without config authority: asks an Admin, mentions SearXNG base URL,
+        // and never mentions `present_action`.
+        let member_prompt = prompt_for_with_previews_and_memories_and_capabilities(
+            &ordinary_state,
+            "Scout",
+            base.bot,
+            base.chat,
+            base.run,
+            base.owner,
+            "",
+            "",
+            &[],
+            None,
+            &[],
+            PromptCapabilities {
+                offers_web_fetch: true,
+                web_search_unavailable: Some(super::WebSearchUnavailable {
+                    missing_provider: Some(WebSearchProviderKind::Searxng),
+                    can_configure: false,
+                }),
+                ..PromptCapabilities::default()
+            },
+        );
+        assert!(member_prompt.contains("SearXNG web search backend has no usable base URL"));
+        assert!(member_prompt.contains("Space Admin must enable web search in Settings -> Models"));
+        assert!(!member_prompt.contains("present_action"));
+
+        // 3. Primary Bot (manages_space == true) with config authority: guides loading
+        // `present_action` from the on-demand `neha` group via `load_tools`.
+        base.state.primary_bots.insert(base.owner, base.bot);
+        let primary_state = neha_record::state::SharedState::from_state(base.state.hot().clone());
+        let primary = prompt_for_with_previews_and_memories_and_capabilities(
+            &primary_state,
+            "Scout",
+            base.bot,
+            base.chat,
+            base.run,
+            base.owner,
+            "",
+            "",
+            &[],
+            None,
+            &[],
+            PromptCapabilities {
+                offers_web_fetch: true,
+                web_search_unavailable: Some(super::WebSearchUnavailable {
+                    missing_provider: None,
+                    can_configure: true,
+                }),
+                ..PromptCapabilities::default()
+            },
+        );
+        assert!(primary.contains(
+            "load `present_action` from the `neha` group via `load_tools` and call it with target"
+        ));
+        assert!(primary.contains(r#"{"kind":"settings","section":"models"}"#));
+        assert!(!primary.contains("cannot browse the web"));
+
+        // 4. Subagent under Primary Bot: never mentions `present_action`, `Settings -> Models`,
+        // or addressing the User; reports to the parent Bot and respects `offers_web_fetch`.
+        base.state.runs.get_mut(&base.run).unwrap().subagent = Some(Id::new());
+        let subagent_state = neha_record::state::SharedState::from_state(base.state.hot().clone());
+        let subagent = prompt_for_with_previews_and_memories_and_capabilities(
+            &subagent_state,
+            "Scout",
+            base.bot,
+            base.chat,
+            base.run,
+            base.owner,
+            "",
+            "",
+            &[],
+            None,
+            std::slice::from_ref(&note),
+            PromptCapabilities {
+                offers_web_fetch: false,
+                web_search_unavailable: Some(super::WebSearchUnavailable {
+                    missing_provider: Some(WebSearchProviderKind::DeepSeek),
+                    can_configure: true,
+                }),
+                ..PromptCapabilities::default()
+            },
+        );
+        assert!(subagent.contains("DeepSeek Search web search backend has no usable API key"));
+        assert!(subagent.contains("state in your answer to the parent Bot"));
+        assert!(
+            !subagent.contains("present_action"),
+            "Subagent must never mention present_action: {subagent}"
+        );
+        assert!(
+            !subagent.contains("Settings -> Models"),
+            "Subagent must never mention Settings: {subagent}"
+        );
+        assert!(
+            !subagent.contains("`web_fetch`"),
+            "must omit web_fetch when not offered: {subagent}"
+        );
+        assert!(
+            subagent.find("Web search:").unwrap() < subagent.find("Prefer metric units.").unwrap(),
+            "Subagent static web search note precedes dynamic memory"
         );
     }
 }

@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "office",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Create, read, edit, convert, recalculate, or visually inspect Word (.docx/.doc), PowerPoint (.pptx/.ppt), Excel (.xlsx/.xls), and PDF files.",
   "author": { "name": "Neha" },
   "keywords": [

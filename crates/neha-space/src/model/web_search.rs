@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use neha::id::Id;
-use neha::model::NativeWebSearchSpec;
+use neha::model::{NativeWebSearchSpec, WebSearchUnavailable};
 use neha::surface::{
     StoredWebSearchConfig, WebSearchConfigView, WebSearchMode, WebSearchProviderKind,
 };
@@ -66,9 +66,10 @@ pub(crate) struct WebToolPlan {
     pub offer_web_fetch: bool,
     /// The client search supply `offer_web_search` routes to.
     pub client_search: Option<ClientSearchSource>,
-    /// A one-line factual note for the Run's instruction, when the Run has no
-    /// web search source or the configured one is unavailable.
-    pub note: Option<String>,
+    /// Structured reason why live web search is unavailable for this Run (when
+    /// web search is not explicitly turned off), so `neha-bot` builds role-
+    /// and capability-scoped prompt guidance in one place.
+    pub unavailable: Option<WebSearchUnavailable>,
 }
 
 /// The dedicated search backend one call uses.
@@ -673,49 +674,10 @@ async fn resolve_explicit_searxng(
     ))
 }
 
-/// Returns the sentence a Run with no search source carries.
-fn no_search_note(config: &StoredWebSearchConfig, can_configure: bool) -> String {
-    let base = if can_configure {
-        NO_SEARCH_CAN_CONFIGURE_NOTE
-    } else {
-        NO_SEARCH_ASK_ADMIN_NOTE
-    };
-    if config.names_provider() {
-        let backend = provider_label(config.provider);
-        let missing = match config.provider {
-            WebSearchProviderKind::Searxng => "has no usable base URL",
-            _ => "has no usable API key",
-        };
-        format!("The configured {backend} web search backend {missing}. {base}")
-    } else {
-        base.to_owned()
-    }
-}
-
-/// The sentence a Run reads when it has no web search source and its User can
-/// connect one in Settings.
-pub(crate) const NO_SEARCH_CAN_CONFIGURE_NOTE: &str = "No web search source is connected for this Run, so there is no live web search and you \
-     cannot browse the web. Never invent URLs or cite sources you did not read. If the User \
-     needs current web information, say that web search is not connected yet and call \
-     present_action with target {\"kind\":\"settings\",\"section\":\"models\"} so they can \
-     connect a Search backend or a DeepSeek Provider.";
-
-/// The sentence a Run reads when its User cannot configure web search here.
-pub(crate) const NO_SEARCH_ASK_ADMIN_NOTE: &str = "No web search source is connected for this Space, so there is no live web search and you \
-     cannot browse the web. Never invent URLs or cite sources you did not read. If the User \
-     needs current web information, say that a Space Admin must enable web search in Settings \
-     -> Models.";
-
 /// The human-readable name of one dedicated backend.
 #[must_use]
-pub(crate) fn provider_label(provider: WebSearchProviderKind) -> &'static str {
-    match provider {
-        WebSearchProviderKind::Auto => "Automatic",
-        WebSearchProviderKind::DeepSeek => "DeepSeek Search",
-        WebSearchProviderKind::Tavily => "Tavily",
-        WebSearchProviderKind::Brave => "Brave Search",
-        WebSearchProviderKind::Searxng => "SearXNG",
-    }
+pub(crate) const fn provider_label(provider: WebSearchProviderKind) -> &'static str {
+    provider.label()
 }
 
 /// Which scope's stored configuration took effect for one Run.
@@ -846,7 +808,7 @@ pub(crate) fn plan_step_web_tools(
             offer_web_search: false,
             offer_web_fetch: !capability.supports_fetch,
             client_search: None,
-            note: None,
+            unavailable: None,
         }
     } else if let Some(source) = client_search {
         WebToolPlan {
@@ -854,17 +816,21 @@ pub(crate) fn plan_step_web_tools(
             offer_web_search: true,
             offer_web_fetch: true,
             client_search: Some(source),
-            note: None,
+            unavailable: None,
         }
     } else {
-        // No search supply at all: keep the free built-in page reader and tell
-        // the Model the truth in one line.
+        // No search supply at all: keep the free built-in page reader and pass
+        // the structured gap so the prompt builder renders role- and
+        // capability-scoped guidance.
         WebToolPlan {
             native_web_search: None,
             offer_web_search: false,
             offer_web_fetch: true,
             client_search: None,
-            note: Some(no_search_note(config, can_configure)),
+            unavailable: Some(WebSearchUnavailable {
+                missing_provider: config.names_provider().then_some(config.provider),
+                can_configure,
+            }),
         }
     }
 }
@@ -954,7 +920,7 @@ mod tests {
         assert!(spec.enable_search && spec.enable_fetch);
         assert!(!plan.offer_web_search, "never two search supplies");
         assert!(!plan.offer_web_fetch, "DeepSeek reads URLs natively");
-        assert!(plan.note.is_none());
+        assert!(plan.unavailable.is_none());
     }
 
     #[test]
@@ -1048,17 +1014,14 @@ mod tests {
             );
             assert!(plan.native_web_search.is_none(), "{provider:?}");
             assert!(!plan.offer_web_search, "{provider:?}");
-            let note = plan.note.expect("a note explains the missing search");
-            assert!(
-                note.contains(provider_label(provider)),
-                "{provider:?}: {note}"
+            assert_eq!(
+                plan.unavailable,
+                Some(WebSearchUnavailable {
+                    missing_provider: Some(provider),
+                    can_configure: true,
+                }),
+                "{provider:?}"
             );
-            if provider == WebSearchProviderKind::Searxng {
-                assert!(note.contains("base URL"), "{note}");
-                assert!(!note.contains("API key"), "{note}");
-            } else {
-                assert!(note.contains("API key"), "{note}");
-            }
         }
     }
 
@@ -1146,9 +1109,13 @@ mod tests {
         assert!(plan.native_web_search.is_none());
         assert!(!plan.offer_web_search);
         assert!(plan.offer_web_fetch);
-        let note = plan.note.expect("a note explains the missing search");
-        assert!(note.contains("DeepSeek Search"));
-        assert!(note.contains("present_action"));
+        assert_eq!(
+            plan.unavailable,
+            Some(WebSearchUnavailable {
+                missing_provider: Some(WebSearchProviderKind::DeepSeek),
+                can_configure: true,
+            })
+        );
     }
 
     #[test]
@@ -1165,9 +1132,13 @@ mod tests {
             false,
             false,
         );
-        let note = plan.note.expect("a note explains the missing search");
-        assert!(note.contains("Admin"));
-        assert!(!note.contains("present_action"));
+        assert_eq!(
+            plan.unavailable,
+            Some(WebSearchUnavailable {
+                missing_provider: None,
+                can_configure: false,
+            })
+        );
     }
 
     #[test]
@@ -1209,10 +1180,12 @@ mod tests {
         assert!(plan.native_web_search.is_none());
         assert!(!plan.offer_web_search);
         assert!(plan.offer_web_fetch);
-        assert!(
-            plan.note
-                .expect("a note explains the missing search")
-                .contains("Admin")
+        assert_eq!(
+            plan.unavailable,
+            Some(WebSearchUnavailable {
+                missing_provider: None,
+                can_configure: false,
+            })
         );
     }
 

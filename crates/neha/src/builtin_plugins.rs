@@ -367,7 +367,7 @@ static PACKAGES: LazyLock<[BuiltinPackage; 12]> = LazyLock::new(|| {
         ),
         package(
             "office",
-            "1.2.0",
+            "1.2.1",
             "Create, read, edit, convert, recalculate, or visually inspect Word (.docx/.doc), PowerPoint (.pptx/.ppt), Excel (.xlsx/.xls), and PDF files.",
             "productivity",
             &[

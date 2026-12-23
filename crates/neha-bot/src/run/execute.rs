@@ -195,10 +195,7 @@ pub async fn compact_history(
             Some(log.links()),
             &bot_memories,
             pending.locale.as_deref(),
-            super::PromptCapabilities {
-                reads_images: pending.model.reads_images,
-                screens: offered.screens,
-            },
+            super::prompt_capabilities(pending, offered.screens),
         ),
     );
     // The pre-run flush, summary, and threshold reuse the Run's offered tool
@@ -1841,10 +1838,6 @@ pub async fn execute_run<R: RunActionRuntime>(
         // The instruction was frozen when the Run started; the steps of one
         // Run share it byte for byte until a compaction replaces it.
         let instruction = recorder.start_instruction().await;
-        let instruction = match pending.web_search.note.as_deref() {
-            Some(note) => format!("{instruction}\n\n{note}"),
-            None => instruction,
-        };
         let mut request = RunRequest::new(
             instruction,
             std::mem::take(&mut history),

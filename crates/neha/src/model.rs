@@ -412,6 +412,19 @@ pub struct NativeWebSearchSpec {
     pub max_uses: u32,
 }
 
+/// Structured reason why live web search is unavailable for a Run (when web
+/// search is not explicitly turned off).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WebSearchUnavailable {
+    /// The explicit search backend whose API key or base URL is missing, or
+    /// `None` when Automatic / PreferNative resolved no search source.
+    pub missing_provider: Option<crate::surface::WebSearchProviderKind>,
+    /// Whether the acting User may configure web search in Settings -> Models
+    /// themselves (Space Admin, or Member in a solo container when Personal
+    /// Providers are enabled).
+    pub can_configure: bool,
+}
+
 /// Clips text to a byte cap without splitting a character.
 fn clip_bytes(text: &str, max_bytes: usize) -> String {
     if text.len() <= max_bytes {
