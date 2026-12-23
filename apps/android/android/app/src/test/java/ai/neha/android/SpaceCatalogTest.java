@@ -317,16 +317,16 @@ public class SpaceCatalogTest {
 
     @Test
     public void mergeTracksCustomDomainSpacesPersistsFlagAndBlocksCrossRootHijack() {
-        String rootA = "https://neha.qa.17usoft.com";
+        String rootA = "https://neha.corp.example";
         String rootB = "https://other.example.com";
-        String custom = "https://neha-travel.qa.17usoft.com";
+        String custom = "https://team.corp.example";
 
         SpaceList list = new SpaceList();
         assertTrue(
             SpaceCatalog.merge(
                 list,
                 rootA,
-                catalog(row("default", "Travel", "active", custom + "/"))
+                catalog(row("default", "Team", "active", custom + "/"))
             )
         );
         assertTrue(list.contains(custom));
@@ -378,11 +378,11 @@ public class SpaceCatalogTest {
             SpaceCatalog.merge(
                 restored,
                 rootA,
-                catalog(row("default", "Travel", "active", "https://default.neha.qa.17usoft.com/"))
+                catalog(row("default", "Team", "active", "https://default.neha.corp.example/"))
             )
         );
         assertFalse(restored.contains(custom));
-        assertTrue(restored.contains("https://default.neha.qa.17usoft.com"));
-        assertFalse(restored.isCustomDomainOrigin("https://default.neha.qa.17usoft.com"));
+        assertTrue(restored.contains("https://default.neha.corp.example"));
+        assertFalse(restored.isCustomDomainOrigin("https://default.neha.corp.example"));
     }
 }

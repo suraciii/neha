@@ -1253,15 +1253,12 @@ mod tests {
         assert_eq!(first.custom_host, None);
 
         let updated = upgraded
-            .set_space_custom_host(first_id, Some("neha-travel.qa.17usoft.com"))
+            .set_space_custom_host(first_id, Some("team.corp.example"))
             .await
             .expect("set custom host");
-        assert_eq!(
-            updated.custom_host.as_deref(),
-            Some("neha-travel.qa.17usoft.com")
-        );
+        assert_eq!(updated.custom_host.as_deref(), Some("team.corp.example"));
         let conflict = upgraded
-            .set_space_custom_host(second_id, Some("neha-travel.qa.17usoft.com"))
+            .set_space_custom_host(second_id, Some("team.corp.example"))
             .await;
         assert!(matches!(conflict, Err(HostError::CustomHostTaken)));
     }

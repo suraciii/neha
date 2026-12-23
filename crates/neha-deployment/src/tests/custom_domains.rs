@@ -162,7 +162,7 @@ async fn enter_and_authenticate(
 #[tokio::test]
 async fn custom_space_domains_are_disabled_by_default() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let root_domain = "neha.qa.17usoft.com";
+    let root_domain = "neha.corp.example";
     let (base, running) = start_fixture_in_dir(dir.path(), root_domain, true, false)
         .await
         .expect("starts");
@@ -200,9 +200,9 @@ async fn custom_space_domains_are_disabled_by_default() {
         .header(reqwest::header::ORIGIN, format!("https://{root_domain}"))
         .header(reqwest::header::COOKIE, &cookie)
         .json(&json!({
-            "name": "Travel",
-            "address": "travel",
-            "custom_host": "neha-travel.qa.17usoft.com",
+            "name": "Team",
+            "address": "team",
+            "custom_host": "team.corp.example",
         }))
         .send()
         .await
@@ -212,7 +212,7 @@ async fn custom_space_domains_are_disabled_by_default() {
     // Attestation endpoint returns 404 when disabled.
     let probe = client
         .get(format!(
-            "{base}/api/host/space-domain?host=neha-travel.qa.17usoft.com"
+            "{base}/api/host/space-domain?host=team.corp.example"
         ))
         .header(reqwest::header::HOST, root_domain)
         .send()
@@ -226,7 +226,7 @@ async fn custom_space_domains_are_disabled_by_default() {
 #[tokio::test]
 async fn custom_space_domain_lifecycle_routing_eviction_and_fail_fast_guard() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let root_domain = "neha.qa.17usoft.com";
+    let root_domain = "neha.corp.example";
     let root_origin = format!("https://{root_domain}");
     let (base, running) = start_fixture_in_dir(dir.path(), root_domain, true, true)
         .await
@@ -280,7 +280,7 @@ async fn custom_space_domain_lifecycle_routing_eviction_and_fail_fast_guard() {
         .json(&json!({
             "name": "Hijack",
             "address": "hijack",
-            "custom_host": "neha-travel.qa.17usoft.com",
+            "custom_host": "team.corp.example",
         }))
         .send()
         .await
@@ -296,7 +296,7 @@ async fn custom_space_domain_lifecycle_routing_eviction_and_fail_fast_guard() {
         .json(&json!({
             "name": "Bad",
             "address": "bad",
-            "custom_host": "sub.neha.qa.17usoft.com",
+            "custom_host": "sub.neha.corp.example",
         }))
         .send()
         .await
@@ -310,9 +310,9 @@ async fn custom_space_domain_lifecycle_routing_eviction_and_fail_fast_guard() {
         .header(reqwest::header::ORIGIN, &root_origin)
         .header(reqwest::header::COOKIE, &op_cookie)
         .json(&json!({
-            "name": "Travel",
-            "address": "travel",
-            "custom_host": "Neha-Travel.QA.17usoft.com",
+            "name": "Team",
+            "address": "team",
+            "custom_host": "Team.Corp.Example",
         }))
         .send()
         .await
@@ -325,7 +325,7 @@ async fn custom_space_domain_lifecycle_routing_eviction_and_fail_fast_guard() {
         .to_owned();
     assert_eq!(
         created_json["space"]["custom_host"],
-        json!("neha-travel.qa.17usoft.com")
+        json!("team.corp.example")
     );
 
     // Directory listing and Admin listing both advertise the custom domain.
@@ -341,7 +341,7 @@ async fn custom_space_domain_lifecycle_routing_eviction_and_fail_fast_guard() {
         .expect("spaces list json");
     assert_eq!(
         list_json["spaces"][0]["url"],
-        json!("https://neha-travel.qa.17usoft.com")
+        json!("https://team.corp.example")
     );
 
     // Handoff + authenticated API work on the custom host with SameSite=Lax.
@@ -351,7 +351,7 @@ async fn custom_space_domain_lifecycle_routing_eviction_and_fail_fast_guard() {
         root_domain,
         &op_cookie,
         &space_id,
-        "neha-travel.qa.17usoft.com",
+        "team.corp.example",
     )
     .await;
     assert!(
@@ -362,7 +362,7 @@ async fn custom_space_domain_lifecycle_routing_eviction_and_fail_fast_guard() {
     );
     let me = client
         .get(format!("{base}/api/me"))
-        .header(reqwest::header::HOST, "neha-travel.qa.17usoft.com")
+        .header(reqwest::header::HOST, "team.corp.example")
         .header(reqwest::header::COOKIE, &space_cookie)
         .send()
         .await
@@ -372,7 +372,7 @@ async fn custom_space_domain_lifecycle_routing_eviction_and_fail_fast_guard() {
     // Built-in subdomain stops serving while custom_host is active (404).
     let old_sub = client
         .get(format!("{base}/api/space/bootstrap"))
-        .header(reqwest::header::HOST, "travel.neha.qa.17usoft.com")
+        .header(reqwest::header::HOST, "team.neha.corp.example")
         .send()
         .await
         .expect("old subdomain");
@@ -381,7 +381,7 @@ async fn custom_space_domain_lifecycle_routing_eviction_and_fail_fast_guard() {
     // Mutual attestation endpoint confirms only the active custom host.
     let attested = client
         .get(format!(
-            "{base}/api/host/space-domain?host=neha-travel.qa.17usoft.com"
+            "{base}/api/host/space-domain?host=team.corp.example"
         ))
         .header(reqwest::header::HOST, root_domain)
         .send()
@@ -390,7 +390,7 @@ async fn custom_space_domain_lifecycle_routing_eviction_and_fail_fast_guard() {
     assert_eq!(attested.status(), StatusCode::NO_CONTENT);
     let unattested = client
         .get(format!(
-            "{base}/api/host/space-domain?host=other.qa.17usoft.com"
+            "{base}/api/host/space-domain?host=other.corp.example"
         ))
         .header(reqwest::header::HOST, root_domain)
         .send()
@@ -407,7 +407,7 @@ async fn custom_space_domain_lifecycle_routing_eviction_and_fail_fast_guard() {
         .json(&json!({
             "name": "Duplicate",
             "address": "dup",
-            "custom_host": "neha-travel.qa.17usoft.com",
+            "custom_host": "team.corp.example",
         }))
         .send()
         .await
@@ -421,20 +421,17 @@ async fn custom_space_domain_lifecycle_routing_eviction_and_fail_fast_guard() {
         .header(reqwest::header::HOST, root_domain)
         .header(reqwest::header::ORIGIN, &root_origin)
         .header(reqwest::header::COOKIE, &op_cookie)
-        .json(&json!({ "custom_host": "neha-travel-v2.qa.17usoft.com" }))
+        .json(&json!({ "custom_host": "team-v2.corp.example" }))
         .send()
         .await
         .expect("update domain");
     assert_eq!(updated.status(), StatusCode::OK);
     let updated_json: Value = updated.json().await.expect("updated json");
-    assert_eq!(
-        updated_json["url"],
-        json!("https://neha-travel-v2.qa.17usoft.com")
-    );
+    assert_eq!(updated_json["url"], json!("https://team-v2.corp.example"));
 
     let old_custom = client
         .get(format!("{base}/api/space/bootstrap"))
-        .header(reqwest::header::HOST, "neha-travel.qa.17usoft.com")
+        .header(reqwest::header::HOST, "team.corp.example")
         .send()
         .await
         .expect("old custom");
@@ -446,12 +443,12 @@ async fn custom_space_domain_lifecycle_routing_eviction_and_fail_fast_guard() {
         root_domain,
         &op_cookie,
         &space_id,
-        "neha-travel-v2.qa.17usoft.com",
+        "team-v2.corp.example",
     )
     .await;
     let me_v2 = client
         .get(format!("{base}/api/me"))
-        .header(reqwest::header::HOST, "neha-travel-v2.qa.17usoft.com")
+        .header(reqwest::header::HOST, "team-v2.corp.example")
         .header(reqwest::header::COOKIE, &v2_cookie)
         .send()
         .await
@@ -462,14 +459,14 @@ async fn custom_space_domain_lifecycle_routing_eviction_and_fail_fast_guard() {
     // with port reaches the Space (403 from SpaceServer strict Host guard, not 404).
     let port_boot = client
         .get(format!("{base}/api/space/bootstrap"))
-        .header(reqwest::header::HOST, "neha-travel-v2.qa.17usoft.com:443")
+        .header(reqwest::header::HOST, "team-v2.corp.example:443")
         .send()
         .await
         .expect("explicit port bootstrap");
     assert_eq!(port_boot.status(), StatusCode::OK);
     let fqdn_boot = client
         .get(format!("{base}/api/space/bootstrap"))
-        .header(reqwest::header::HOST, "neha-travel-v2.qa.17usoft.com.:443")
+        .header(reqwest::header::HOST, "team-v2.corp.example.:443")
         .send()
         .await
         .expect("fqdn bootstrap");
@@ -479,7 +476,7 @@ async fn custom_space_domain_lifecycle_routing_eviction_and_fail_fast_guard() {
     // rather than silently clearing a live custom domain.
     for bad_payload in [
         json!({}),
-        json!({ "domain": "other.qa.17usoft.com" }),
+        json!({ "domain": "other.corp.example" }),
         json!({ "custom_host": null, "extra": true }),
     ] {
         let bad = client
@@ -500,7 +497,7 @@ async fn custom_space_domain_lifecycle_routing_eviction_and_fail_fast_guard() {
     }
     let still_live = client
         .get(format!("{base}/api/space/bootstrap"))
-        .header(reqwest::header::HOST, "neha-travel-v2.qa.17usoft.com")
+        .header(reqwest::header::HOST, "team-v2.corp.example")
         .send()
         .await
         .expect("still live");
@@ -531,7 +528,7 @@ async fn custom_space_domain_lifecycle_routing_eviction_and_fail_fast_guard() {
         .header(reqwest::header::HOST, root_domain)
         .header(reqwest::header::ORIGIN, &root_origin)
         .header(reqwest::header::COOKIE, &op_cookie)
-        .json(&json!({ "name": "Travel" }))
+        .json(&json!({ "name": "Team" }))
         .send()
         .await
         .expect("delete space");
@@ -557,7 +554,7 @@ async fn custom_space_domain_lifecycle_routing_eviction_and_fail_fast_guard() {
         .header(reqwest::header::HOST, root_domain)
         .header(reqwest::header::ORIGIN, &root_origin)
         .header(reqwest::header::COOKIE, &op_cookie)
-        .json(&json!({ "custom_host": "neha-travel-v3.qa.17usoft.com" }))
+        .json(&json!({ "custom_host": "team-v3.corp.example" }))
         .send()
         .await
         .expect("set refused");
@@ -586,7 +583,7 @@ async fn custom_space_domain_lifecycle_routing_eviction_and_fail_fast_guard() {
 
     let after_clear_custom = client
         .get(format!("{base3}/api/space/bootstrap"))
-        .header(reqwest::header::HOST, "neha-travel-v2.qa.17usoft.com")
+        .header(reqwest::header::HOST, "team-v2.corp.example")
         .send()
         .await
         .expect("cleared custom host");
@@ -594,7 +591,7 @@ async fn custom_space_domain_lifecycle_routing_eviction_and_fail_fast_guard() {
 
     let after_clear_sub = client
         .get(format!("{base3}/api/space/bootstrap"))
-        .header(reqwest::header::HOST, "travel.neha.qa.17usoft.com")
+        .header(reqwest::header::HOST, "team.neha.corp.example")
         .send()
         .await
         .expect("restored subdomain");
@@ -606,12 +603,12 @@ async fn custom_space_domain_lifecycle_routing_eviction_and_fail_fast_guard() {
 #[tokio::test]
 async fn single_space_migrates_in_place_to_multi_space_keeping_original_domain() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let travel_domain = "neha-travel.qa.17usoft.com";
-    let console_domain = "neha.qa.17usoft.com";
+    let original_domain = "team.corp.example";
+    let console_domain = "neha.corp.example";
     let client = http_client();
 
-    // Stage 1: run SingleOrigin on neha-travel.qa.17usoft.com and set up default Space.
-    let (base1, running1) = start_fixture_in_dir(dir.path(), travel_domain, false, false)
+    // Stage 1: run SingleOrigin on team.corp.example and set up default Space.
+    let (base1, running1) = start_fixture_in_dir(dir.path(), original_domain, false, false)
         .await
         .expect("single-Space starts");
     let setup_url = running1.setup_url().expect("single-origin setup URL");
@@ -622,8 +619,11 @@ async fn single_space_migrates_in_place_to_multi_space_keeping_original_domain()
         .to_owned();
     let setup = client
         .post(format!("{base1}/api/host/setup"))
-        .header(reqwest::header::HOST, travel_domain)
-        .header(reqwest::header::ORIGIN, format!("https://{travel_domain}"))
+        .header(reqwest::header::HOST, original_domain)
+        .header(
+            reqwest::header::ORIGIN,
+            format!("https://{original_domain}"),
+        )
         .json(&json!({
             "token": token,
             "email": "owner@example.com",
@@ -645,7 +645,7 @@ async fn single_space_migrates_in_place_to_multi_space_keeping_original_domain()
     running1.shutdown().await;
 
     // Stage 2: switch in place to Multi-Space with a new Console root domain
-    // and bind the original `default` Space back to `neha-travel.qa.17usoft.com`.
+    // and bind the original `default` Space back to `team.corp.example`.
     let (base2, running2) = start_fixture_in_dir(dir.path(), console_domain, true, true)
         .await
         .expect("multi-Space starts");
@@ -672,7 +672,7 @@ async fn single_space_migrates_in_place_to_multi_space_keeping_original_domain()
         .header(reqwest::header::HOST, console_domain)
         .header(reqwest::header::ORIGIN, &console_origin)
         .header(reqwest::header::COOKIE, &root_cookie)
-        .json(&json!({ "custom_host": travel_domain }))
+        .json(&json!({ "custom_host": original_domain }))
         .send()
         .await
         .expect("bind default Space to original domain");
@@ -685,12 +685,12 @@ async fn single_space_migrates_in_place_to_multi_space_keeping_original_domain()
         console_domain,
         &root_cookie,
         &default_space.id.to_string(),
-        travel_domain,
+        original_domain,
     )
     .await;
     let me = client
         .get(format!("{base2}/api/me"))
-        .header(reqwest::header::HOST, travel_domain)
+        .header(reqwest::header::HOST, original_domain)
         .header(reqwest::header::COOKIE, &space_cookie)
         .send()
         .await
@@ -713,41 +713,41 @@ async fn single_space_migrates_in_place_to_multi_space_keeping_original_domain()
         .expect("raise quota");
     assert_eq!(raise_quota.status(), StatusCode::OK);
 
-    let hotel = client
+    let ops = client
         .post(format!("{base2}/api/host/spaces"))
         .header(reqwest::header::HOST, console_domain)
         .header(reqwest::header::ORIGIN, &console_origin)
         .header(reqwest::header::COOKIE, &root_cookie)
         .json(&json!({
-            "name": "Hotel",
-            "address": "hotel",
-            "custom_host": "neha-hotel.qa.17usoft.com",
+            "name": "Ops",
+            "address": "ops",
+            "custom_host": "ops.corp.example",
         }))
         .send()
         .await
-        .expect("create hotel");
-    assert_eq!(hotel.status(), StatusCode::OK);
-    let hotel_id = hotel.json::<Value>().await.expect("hotel json")["space"]["id"]
+        .expect("create ops");
+    assert_eq!(ops.status(), StatusCode::OK);
+    let ops_id = ops.json::<Value>().await.expect("ops json")["space"]["id"]
         .as_str()
-        .expect("hotel id")
+        .expect("ops id")
         .to_owned();
-    let (hotel_cookie, _) = enter_and_authenticate(
+    let (ops_cookie, _) = enter_and_authenticate(
         &client,
         &base2,
         console_domain,
         &root_cookie,
-        &hotel_id,
-        "neha-hotel.qa.17usoft.com",
+        &ops_id,
+        "ops.corp.example",
     )
     .await;
-    let hotel_me = client
+    let ops_me = client
         .get(format!("{base2}/api/me"))
-        .header(reqwest::header::HOST, "neha-hotel.qa.17usoft.com")
-        .header(reqwest::header::COOKIE, &hotel_cookie)
+        .header(reqwest::header::HOST, "ops.corp.example")
+        .header(reqwest::header::COOKIE, &ops_cookie)
         .send()
         .await
-        .expect("hotel me");
-    assert_eq!(hotel_me.status(), StatusCode::OK);
+        .expect("ops me");
+    assert_eq!(ops_me.status(), StatusCode::OK);
 
     running2.shutdown().await;
 }

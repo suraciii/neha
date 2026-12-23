@@ -1960,14 +1960,14 @@ test("v3 model persists the time zone and keeps aliases under their modern names
 });
 
 test("custom Space domains require mutual attestation and stay disjoint from the root namespace", () => {
-  const root = "https://neha.qa.17usoft.com";
-  const custom = "https://neha-travel.qa.17usoft.com";
+  const root = "https://neha.corp.example";
+  const custom = "https://team.corp.example";
 
   assert.equal(isCustomSpaceOrigin(custom, root), true);
-  assert.equal(isCustomSpaceOrigin("https://travel.neha.qa.17usoft.com", root), false);
+  assert.equal(isCustomSpaceOrigin("https://team.neha.corp.example", root), false);
   assert.equal(isCustomSpaceOrigin(root, root), false);
-  assert.equal(isCustomSpaceOrigin("http://neha-travel.qa.17usoft.com", root), false);
-  assert.equal(isCustomSpaceOrigin("https://neha-travel.qa.17usoft.com:8443", root), false);
+  assert.equal(isCustomSpaceOrigin("http://team.corp.example", root), false);
+  assert.equal(isCustomSpaceOrigin("https://team.corp.example:8443", root), false);
   assert.equal(isCustomSpaceOrigin("https://127.0.0.1", root), false);
   assert.equal(isCustomSpaceOrigin("https://localhost", root), false);
   // Root origin itself must also be a public DNS hostname (blocks client-side SSRF to IP/localhost).
@@ -2010,22 +2010,22 @@ test("custom Space domains require mutual attestation and stay disjoint from the
   assert.deepEqual(customHandoffCandidate(root, handoffUrl), {
     key: custom,
     url: handoffUrl,
-    host: "neha-travel.qa.17usoft.com",
+    host: "team.corp.example",
   });
   assert.equal(
-    customHandoffCandidate(root, "https://travel.neha.qa.17usoft.com/__auth?code=one-time-secret"),
+    customHandoffCandidate(root, "https://team.neha.corp.example/__auth?code=one-time-secret"),
     null,
   );
 });
 
 test("mergeCatalog tracks custom-domain Spaces and refuses cross-deployment hijacking", () => {
-  const rootA = "https://neha.qa.17usoft.com";
+  const rootA = "https://neha.corp.example";
   const rootB = "https://other.example.com";
-  const custom = "https://neha-travel.qa.17usoft.com";
+  const custom = "https://team.corp.example";
 
   // Catalog from rootA registers the custom-domain Space with customDomain: true.
   const added = mergeCatalog(emptyModel(), rootA, [
-    { address: "default", name: "Travel", status: "active", url: `${custom}/` },
+    { address: "default", name: "Team", status: "active", url: `${custom}/` },
   ]);
   assert.equal(savedRootFor(added, custom), rootA);
   assert.deepEqual([...customSpaceOriginsForRoot(added, rootA)], [custom]);
@@ -2063,11 +2063,11 @@ test("mergeCatalog tracks custom-domain Spaces and refuses cross-deployment hija
   const reverted = mergeCatalog(added, rootA, [
     {
       address: "default",
-      name: "Travel",
+      name: "Team",
       status: "active",
-      url: "https://default.neha.qa.17usoft.com/",
+      url: "https://default.neha.corp.example/",
     },
   ]);
   assert.equal(savedRootFor(reverted, custom), null);
-  assert.equal(savedRootFor(reverted, "https://default.neha.qa.17usoft.com"), rootA);
+  assert.equal(savedRootFor(reverted, "https://default.neha.corp.example"), rootA);
 });

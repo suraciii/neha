@@ -514,14 +514,14 @@ public class SpaceBootstrapTest {
 
     @Test
     public void customSpaceDomainsRequireAttestationAndStayDisjointFromRootNamespace() {
-        String root = "https://neha.qa.17usoft.com";
-        String custom = "https://neha-travel.qa.17usoft.com";
+        String root = "https://neha.corp.example";
+        String custom = "https://team.corp.example";
 
         assertTrue(SpaceBootstrap.isCustomSpaceOrigin(custom, root));
-        assertFalse(SpaceBootstrap.isCustomSpaceOrigin("https://travel.neha.qa.17usoft.com", root));
+        assertFalse(SpaceBootstrap.isCustomSpaceOrigin("https://team.neha.corp.example", root));
         assertFalse(SpaceBootstrap.isCustomSpaceOrigin(root, root));
-        assertFalse(SpaceBootstrap.isCustomSpaceOrigin("http://neha-travel.qa.17usoft.com", root));
-        assertFalse(SpaceBootstrap.isCustomSpaceOrigin("https://neha-travel.qa.17usoft.com:8443", root));
+        assertFalse(SpaceBootstrap.isCustomSpaceOrigin("http://team.corp.example", root));
+        assertFalse(SpaceBootstrap.isCustomSpaceOrigin("https://team.corp.example:8443", root));
         assertFalse(SpaceBootstrap.isCustomSpaceOrigin("https://127.0.0.1", root));
         assertFalse(SpaceBootstrap.isCustomSpaceOrigin("https://localhost", root));
         assertFalse(SpaceBootstrap.isCustomSpaceOrigin(custom, "https://localhost"));
@@ -560,7 +560,7 @@ public class SpaceBootstrapTest {
         assertNull(
             SpaceBootstrap.parseCustomHandoffCandidate(
                 root,
-                "https://travel.neha.qa.17usoft.com/__auth?code=one-time-secret"
+                "https://team.neha.corp.example/__auth?code=one-time-secret"
             )
         );
     }

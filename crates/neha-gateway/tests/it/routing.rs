@@ -4715,8 +4715,8 @@ async fn custom_space_domains_route_when_enabled_and_stay_closed_when_disabled()
         snapshot(vec![node(space.addr, false)], vec![]),
     )
     .await;
-    disabled_dir.set_custom_host("neha-travel.qa.17usoft.com", Some(p.clone()));
-    let (status, _) = get_response(disabled_gw.addr, "neha-travel.qa.17usoft.com", "/api/me").await;
+    disabled_dir.set_custom_host("team.corp.example", Some(p.clone()));
+    let (status, _) = get_response(disabled_gw.addr, "team.corp.example", "/api/me").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(disabled_dir.custom_host_reads(), 0);
     disabled_gw.shutdown().await;
@@ -4733,9 +4733,9 @@ async fn custom_space_domains_route_when_enabled_and_stay_closed_when_disabled()
         snapshot(vec![node(space.addr, false)], vec![p.clone()]),
     )
     .await;
-    dir.set_custom_host("neha-travel.qa.17usoft.com", Some(p.clone()));
+    dir.set_custom_host("team.corp.example", Some(p.clone()));
 
-    let (status, body) = get_response(gw.addr, "neha-travel.qa.17usoft.com", "/api/me").await;
+    let (status, body) = get_response(gw.addr, "team.corp.example", "/api/me").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, "custom-domain-space");
     assert_eq!(
@@ -4747,21 +4747,21 @@ async fn custom_space_domains_route_when_enabled_and_stay_closed_when_disabled()
             .headers
             .get("host")
             .unwrap(),
-        "neha-travel.qa.17usoft.com"
+        "team.corp.example"
     );
 
     // Unknown custom hosts hit negative cache + rate limit.
-    let (unknown1, _) = get_response(gw.addr, "unknown.qa.17usoft.com", "/api/me").await;
+    let (unknown1, _) = get_response(gw.addr, "unknown.corp.example", "/api/me").await;
     assert_eq!(unknown1, StatusCode::NOT_FOUND);
-    let (unknown2, _) = get_response(gw.addr, "unknown.qa.17usoft.com", "/api/me").await;
+    let (unknown2, _) = get_response(gw.addr, "unknown.corp.example", "/api/me").await;
     assert_eq!(unknown2, StatusCode::TOO_MANY_REQUESTS);
 
     // Clearing the custom host + sending internal space-domain-changed evicts the cache.
-    dir.set_custom_host("neha-travel.qa.17usoft.com", None);
+    dir.set_custom_host("team.corp.example", None);
     let target = format!("/internal/spaces/{space_id}/space-domain-changed");
     let control = signed_internal_post(gw.addr, &target).await;
     assert_eq!(control.status(), StatusCode::OK);
-    let (after_evict, _) = get_response(gw.addr, "neha-travel.qa.17usoft.com", "/api/me").await;
+    let (after_evict, _) = get_response(gw.addr, "team.corp.example", "/api/me").await;
     assert_eq!(after_evict, StatusCode::NOT_FOUND);
 
     gw.shutdown().await;
