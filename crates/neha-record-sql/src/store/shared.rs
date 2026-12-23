@@ -151,6 +151,14 @@ macro_rules! common_record_backend_methods {
         })
     }
 
+    fn background_processes_for_conversation( &self, computer: Id, acting_user_id: Id, chat_id: Id, agent_session_id: String, limit: usize, ) -> BoxFuture<'_, Result<Vec<background::BackgroundProcessRow>, StoreError>> {
+        Box::pin(async move {
+            self.read_op(move |mut exec| Box::pin(async move { background::background_processes_for_conversation(&mut exec, computer, acting_user_id, chat_id, &agent_session_id, limit).await }))
+                .await
+                .map_err(StoreError::from)
+        })
+    }
+
     fn background_processes_for_owner( &self, bot: Id, owner_key: String, ) -> BoxFuture<'_, Result<Vec<background::BackgroundProcessRow>, StoreError>> {
         Box::pin(async move {
             self.read_op(move |mut exec| Box::pin(async move { background::background_processes_for_owner(&mut exec, bot, &owner_key).await }))
@@ -552,6 +560,21 @@ macro_rules! common_record_backend_methods {
     fn insert_background_process( &self, row: background::BackgroundProcessRow, ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
             self.fenced_aux_write_op(move |mut exec| Box::pin(async move { background::insert_background_process(&mut exec, &row).await }))
+                .await
+                .map_err(StoreError::from)
+        })
+    }
+
+    fn set_background_conversation( &self, computer: Id, session: String, agent_session_id: Option<String>, snapshot: Option<String>, ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { background::set_background_conversation(
+                                &mut exec,
+                                computer,
+                                &session,
+                                agent_session_id.as_deref(),
+                                snapshot.as_deref(),
+                            )
+                            .await }))
                 .await
                 .map_err(StoreError::from)
         })

@@ -1136,6 +1136,11 @@ pub enum ProcessReadView {
     /// Only a terminal session has a screen. A read of a pipe session that
     /// asks for one is refused with a message that names the stream view.
     Screen,
+    /// The natural-language conversation a recognized coding agent had.
+    ///
+    /// Only a process driven by one of the six coding agents answers this
+    /// view; the reply carries the reduced turn and no raw stream bytes.
+    Conversation,
 }
 
 impl ProcessReadView {
@@ -1389,6 +1394,13 @@ pub struct ProcessReply {
     /// The rendered terminal screen, when this answer is a screen read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen: Option<ProcessScreen>,
+    /// The reduced coding conversation, when this answer is a conversation
+    /// read.
+    ///
+    /// Absent on every other view and on a Computer that predates the
+    /// conversation channel version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<crate::coding_conversation::CodingConversationTurn>,
     /// How many bytes a write delivered.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub written: usize,
@@ -1608,8 +1620,10 @@ pub struct ProcessInfo {
 /// 27 owner-editable Computer MCP configuration (`HostFrame::McpConfigGet`/
 /// `McpConfigSet`, `DeviceFrame::McpConfig`, `McpInventoryUpdated`) and
 /// `HostFrame::RemoveEmptyBotDir`; 29 the remote update protocol; 30
-/// `WireAction::Document`/`DeviceFrame::DocumentResult`.
-pub const CHANNEL_VERSION: u32 = 30;
+/// `WireAction::Document`/`DeviceFrame::DocumentResult`; 31 the coding
+/// conversation read (`ProcessReadView::Conversation` and
+/// `ProcessReply::conversation`).
+pub const CHANNEL_VERSION: u32 = 31;
 
 /// The oldest Computer channel version this Space accepts on a working channel.
 ///
@@ -1639,6 +1653,9 @@ pub const REMOTE_UPDATE_CHANNEL_VERSION: u32 = 29;
 /// The channel version that introduced document tools
 /// (`WireAction::Document` and `DeviceFrame::DocumentResult`).
 pub const DOCUMENT_ENGINE_CHANNEL_VERSION: u32 = 30;
+/// The channel version that introduced the coding conversation read
+/// (`ProcessReadView::Conversation` and the reduced turn on `ProcessReply`).
+pub const CODING_CONVERSATION_CHANNEL_VERSION: u32 = 31;
 
 /// How a Local Computer's Neha compares with the connected Space's version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -3281,10 +3298,11 @@ mod tests {
             ]
         );
         assert_eq!(super::MIN_CHANNEL_VERSION, 27);
-        assert_eq!(super::CHANNEL_VERSION, 30);
+        assert_eq!(super::CHANNEL_VERSION, 31);
         assert_eq!(super::MAINTENANCE_PROTOCOL_MIN_VERSION, 29);
         assert_eq!(super::REMOTE_UPDATE_CHANNEL_VERSION, 29);
         assert_eq!(super::DOCUMENT_ENGINE_CHANNEL_VERSION, 30);
+        assert_eq!(super::CODING_CONVERSATION_CHANNEL_VERSION, 31);
         const {
             assert!(
                 super::MAINTENANCE_PROTOCOL_MIN_VERSION >= super::REMOTE_UPDATE_CHANNEL_VERSION,

@@ -705,6 +705,9 @@ fn the_automatic_wake_budget_refuses_only_a_new_watch() {
         updated_at: 0,
         exited_at: None,
         expires_at: None,
+        agent_tool: None,
+        agent_session_id: None,
+        conversation_snapshot: None,
     };
     assert_eq!(
         watch_budget_refusal(&row, Some(5)),
@@ -1578,6 +1581,7 @@ async fn an_unrecordable_background_start_is_stopped_and_fails() {
         screen: None,
         written: 0,
         note: None,
+        conversation: None,
     };
     neha_record_sql::store::refuse_next_background_insert_for_test();
     let failed = runtime
@@ -1662,6 +1666,7 @@ async fn a_short_screen_secret_with_a_quote_is_scrubbed_before_serialization() {
         }),
         written: 0,
         note: None,
+        conversation: None,
     };
     let call = neha_computer::ProcessCall::Read {
         session: "bg-1".to_owned(),
@@ -2311,6 +2316,9 @@ async fn foreground_process_read_omitted_cursor_and_exit_consumption() {
             updated_at: 1_000,
             exited_at: None,
             expires_at: None,
+            agent_tool: None,
+            agent_session_id: None,
+            conversation_snapshot: None,
         })
         .await
         .unwrap();
@@ -2357,6 +2365,7 @@ async fn foreground_process_read_omitted_cursor_and_exit_consumption() {
         screen: None,
         written: 0,
         note: None,
+        conversation: None,
     };
     let read_call = neha_computer::ProcessCall::Read {
         session: "bg-read".to_owned(),
@@ -2414,6 +2423,7 @@ async fn foreground_process_read_omitted_cursor_and_exit_consumption() {
         screen: None,
         written: 0,
         note: None,
+        conversation: None,
     };
     let second = rt
         .window_process_result(WindowProcessResult {

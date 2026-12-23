@@ -558,6 +558,12 @@
     padding: 6px 0 12px 16px;
   }
 
+  .run-details__action-head {
+    display: flex;
+    justify-content: flex-end;
+    margin-bottom: var(--sp-2);
+  }
+
   .run-details__prose {
     margin: 0;
     color: var(--ink-2);

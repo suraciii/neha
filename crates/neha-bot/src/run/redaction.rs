@@ -46,6 +46,7 @@ const REASONING_TAIL_BYTES: usize = 48 * 1024;
 ///
 /// Thin Run-side adapter over [`SecretSet`]: compiles the run token and Vault
 /// values once and scrubs recovered actions and streamed process windows.
+#[derive(Clone)]
 pub struct Scrubbed {
     secrets: Arc<SecretSet>,
 }
@@ -284,6 +285,33 @@ pub async fn inspect_scrubber(
     )
     .await?;
     Some(process_scrubber(None, launch, &values))
+}
+
+/// Resolves the scrubber one stored conversation snapshot must pass through.
+///
+/// The snapshot was already scrubbed when its turn exited, but a Vault value
+/// this Computer was exposed to afterwards may still appear in the retained
+/// text. A read re-scrubs with every current and historical value and no
+/// launch rules: a finished session's sealed rules are no longer part of the
+/// answer. `None` means the Space cannot name every value, so the caller must
+/// withhold the conversation instead of showing it.
+pub async fn snapshot_scrubber(
+    state: neha_record::state::StateRef<'_>,
+    store: &dyn neha_record::store::RecordBackend,
+    secrets: Option<&dyn BotSecrets>,
+    acting: Id,
+    computer: Id,
+) -> Option<Scrubbed> {
+    let values = redaction_values(
+        state,
+        store,
+        secrets,
+        acting,
+        computer,
+        &VaultSelection::default(),
+    )
+    .await?;
+    Some(process_scrubber(None, &LaunchSecrets::default(), &values))
 }
 
 /// Returns every current and historical value one result must be scrubbed with.
@@ -1050,6 +1078,7 @@ mod tests {
             screen: None,
             written: 0,
             note: None,
+            conversation: None,
         }
     }
 

@@ -1327,6 +1327,44 @@ const app = {
   "chat.processes.count.one": "1 background process",
   "chat.processes.count.other": "{count} background processes",
   "chat.processes.confirmStop": "Stop process",
+  "chat.processes.conversation.bot": "Bot",
+  "chat.processes.conversation.collapse": "Collapse",
+  "chat.processes.conversation.empty":
+    "No structured conversation was recorded for this session. Copy the resume command to open it in your local terminal.",
+  "chat.processes.conversation.expired":
+    "This process has ended and its conversation record is no longer retained.",
+  "chat.processes.conversation.expand": "Show full instruction",
+  "chat.processes.conversation.foot":
+    "Read-only view. Tell the Bot in chat to steer the work, or copy the resume command to take over locally.",
+  "chat.processes.conversation.hidden":
+    "Redaction rules for this process could not be verified, so its conversation is hidden.",
+  "chat.processes.conversation.jumpLatest": "Jump to latest",
+  "chat.processes.conversation.live.editing": "Editing files…",
+  "chat.processes.conversation.live.reading": "Reading files…",
+  "chat.processes.conversation.live.running_command": "Running a command…",
+  "chat.processes.conversation.live.searching": "Searching…",
+  "chat.processes.conversation.live.waiting": "Waiting for a reply…",
+  "chat.processes.conversation.live.working": "Working…",
+  "chat.processes.conversation.offline":
+    "The computer running this process is currently unreachable.",
+  "chat.processes.conversation.open": "View conversation",
+  "chat.processes.conversation.refreshFailed": "Could not refresh the latest progress.",
+  "chat.processes.conversation.retry": "Retry",
+  "chat.processes.conversation.startedTask": "Started this task",
+  "chat.processes.conversation.failure.completion":
+    "The agent ended without reporting a completed turn.",
+  "chat.processes.conversation.failure.denied": "The agent was denied permission for an action.",
+  "chat.processes.conversation.failure.deniedNamed":
+    "The agent was denied permission for: {actions}.",
+  "chat.processes.conversation.failure.terminated": "The process was terminated by {signal}.",
+  "chat.processes.conversation.failure.unknown": "The agent's run failed.",
+  "chat.processes.conversation.status.completed": "Completed",
+  "chat.processes.conversation.status.failed": "Failed",
+  "chat.processes.conversation.status.running": "Running",
+  "chat.processes.conversation.status.stopped": "Stopped",
+  "chat.processes.conversation.stopConfirm": "Stop this background process?",
+  "chat.processes.conversation.truncated":
+    "Earlier messages were trimmed to keep the view compact.",
   "chat.processes.copied": "Copied",
   "chat.processes.copyOutput": "Copy output",
   "chat.processes.copyPath": "Copy path",

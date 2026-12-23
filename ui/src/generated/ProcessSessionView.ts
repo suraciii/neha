@@ -3,4 +3,4 @@
 /**
  * Which answer an inspection asks the Computer for.
  */
-export type ProcessSessionView = "stream" | "screen";
+export type ProcessSessionView = "stream" | "screen" | "conversation";

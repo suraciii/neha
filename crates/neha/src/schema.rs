@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 70;
+pub const SCHEMA_VERSION: i64 = 71;
 
 /// Space schema version that introduced `cluster_nodes.compute_pool` and pool isolation.
 ///
@@ -88,6 +88,15 @@ pub const BOT_USAGE_TOTALS_SCHEMA_VERSION: i64 = 69;
 /// rollout while schema 70 reads and writes the table alone.
 pub const BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION: i64 = 70;
 
+/// Space schema version that added the coding-conversation columns to
+/// `background_processes`.
+///
+/// `agent_tool`, `agent_session_id`, and `conversation_snapshot` are additive
+/// and nullable, so a schema 70 reader keeps working during a mixed-version
+/// rollout: its reads and writes name the columns they know, and a missing
+/// value reads as "no conversation captured yet".
+pub const CODING_CONVERSATION_SCHEMA_VERSION: i64 = 71;
+
 const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(EVENT_RETENTION_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(DIGEST_WATERMARKS_SCHEMA_VERSION <= SCHEMA_VERSION);
@@ -97,6 +106,7 @@ const _: () = assert!(WEB_SEARCH_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(COMPUTER_UPDATE_POLICY_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(BOT_USAGE_TOTALS_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(CODING_CONVERSATION_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].

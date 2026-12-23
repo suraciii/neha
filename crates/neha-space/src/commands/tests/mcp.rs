@@ -11363,7 +11363,10 @@ async fn auto_review_process_event_carries_start_metadata_without_terminal_outpu
             updated_at: 0,
             exited_at: Some(1),
             expires_at: None,
-        })
+            agent_tool: None,
+            agent_session_id: None,
+            conversation_snapshot: None,
+})
         .await
         .unwrap();
     {

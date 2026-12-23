@@ -879,7 +879,7 @@ async fn migrating_pruned_spaces_verifies_events_checksum_and_preserves_overdue_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_schema_sixty_eight_source_backfills_usage_totals_on_migration() {
+async fn a_schema_sixty_nine_source_copies_usage_totals_on_migration() {
     let Some(target) = PgTarget::new().await else {
         eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
         return;
@@ -1015,14 +1015,16 @@ async fn a_schema_sixty_eight_source_backfills_usage_totals_on_migration() {
             .await
             .unwrap();
     let source_started_at = source_started_at.expect("the started Run records started_at");
-    // Rewind the source to an authentic N-1 schema 68 Space: no schema 69
-    // usage-total objects.
+    // Rewind the source to an authentic N-1 schema 69 Space: the usage totals
+    // it already carries copy directly, while the schema 70 reservation table
+    // and schema 71 conversation columns are installed fresh on the target.
     for statement in [
-        "DROP INDEX runs_started_at",
-        "DROP TABLE bot_usage_totals",
-        "DROP TABLE bot_usage_cost_totals",
-        "PRAGMA user_version = 68",
-        "UPDATE meta SET value = '68' WHERE key = 'min_reader_version'",
+        "DROP TABLE bot_workspace_dir_reservations",
+        "ALTER TABLE background_processes DROP COLUMN agent_tool",
+        "ALTER TABLE background_processes DROP COLUMN agent_session_id",
+        "ALTER TABLE background_processes DROP COLUMN conversation_snapshot",
+        "PRAGMA user_version = 69",
+        "UPDATE meta SET value = '69' WHERE key = 'min_reader_version'",
     ] {
         sqlx::query(statement).execute(&mut source).await.unwrap();
     }
@@ -1047,7 +1049,7 @@ async fn a_schema_sixty_eight_source_backfills_usage_totals_on_migration() {
     assert_eq!(
         totals,
         (source_started_at, 0, 600_000_000, 2),
-        "an N-1 source backfills exact split usage totals on the PostgreSQL target"
+        "an N-1 source copies its exact split usage totals to the PostgreSQL target"
     );
     let costs: (i64, i64, i64, i64) = sqlx::query_as(
         "SELECT total_cost_hi, total_cost_lo, cache_savings_hi, cache_savings_lo \
@@ -1061,7 +1063,7 @@ async fn a_schema_sixty_eight_source_backfills_usage_totals_on_migration() {
     assert_eq!(
         costs,
         (0, 600_000_000, 0, 5),
-        "an N-1 source backfills cost totals from the copied ledger"
+        "an N-1 source copies cost totals from its ledger"
     );
     let index_present: bool =
         sqlx::query_scalar("SELECT to_regclass('runs_started_at') IS NOT NULL")
@@ -1072,9 +1074,9 @@ async fn a_schema_sixty_eight_source_backfills_usage_totals_on_migration() {
     target.cleanup().await;
 }
 
-/// Seeds a certified N-1 schema 68 Space with one started Run and one usage
-/// ledger row so `migrate-db` must backfill both schema 69 totals.
-async fn seed_schema_68_usage_source(root: &Path) -> (Seed, Id, Option<i64>) {
+/// Seeds a certified N-1 schema 69 Space with one started Run and one usage
+/// ledger row so `migrate-db` copies both schema 69 totals to the target.
+async fn seed_schema_sixty_nine_usage_source(root: &Path) -> (Seed, Id, Option<i64>) {
     let seed = seed_space(root, Id::new()).await;
     let home = Home::open(&seed.root).unwrap();
     let store = Store::open_with_space(&home, Some(&seed.space.to_string()))
@@ -1202,11 +1204,12 @@ async fn seed_schema_68_usage_source(root: &Path) -> (Seed, Id, Option<i64>) {
             .await
             .unwrap();
     for statement in [
-        "DROP INDEX runs_started_at",
-        "DROP TABLE bot_usage_totals",
-        "DROP TABLE bot_usage_cost_totals",
-        "PRAGMA user_version = 68",
-        "UPDATE meta SET value = '68' WHERE key = 'min_reader_version'",
+        "DROP TABLE bot_workspace_dir_reservations",
+        "ALTER TABLE background_processes DROP COLUMN agent_tool",
+        "ALTER TABLE background_processes DROP COLUMN agent_session_id",
+        "ALTER TABLE background_processes DROP COLUMN conversation_snapshot",
+        "PRAGMA user_version = 69",
+        "UPDATE meta SET value = '69' WHERE key = 'min_reader_version'",
     ] {
         sqlx::query(statement).execute(&mut source).await.unwrap();
     }
@@ -1236,7 +1239,7 @@ async fn failed_chunked_migration_purges_backfilled_usage_totals() {
 
     let directory = tempfile::tempdir().unwrap();
     let (seed, bot, _started_at) =
-        seed_schema_68_usage_source(&directory.path().join("home")).await;
+        seed_schema_sixty_nine_usage_source(&directory.path().join("home")).await;
 
     // Rewriting one copied user row makes the table checksum fail only after
     // the schema 69 totals backfill transaction has committed.

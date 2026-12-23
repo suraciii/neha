@@ -62,11 +62,11 @@ pub use action::{
     Action, ActionResult, ActionStatus, ByteError, ComputerRuntime, ShellOutput, ToolOutput,
 };
 pub use channel::{
-    CHANNEL_VERSION, ChannelMode, ControlEvent, DeviceFrame, HelloRejectReason, HostFrame,
-    MAX_CHANNEL_FRAME_BYTES, MAX_CONTROL_TEXT_BYTES, MAX_CONTROL_TEXT_CHARS,
-    MAX_SCREEN_FRAME_BYTES, MIN_CHANNEL_VERSION, PlatformOs, ProcessReadView, ProcessSignal,
-    SCREEN_CHANGED_WHILE_READY, SyncedProcessSession, WatchReason, WireAction, WirePicture,
-    screen_input_is_stale,
+    CHANNEL_VERSION, CODING_CONVERSATION_CHANNEL_VERSION, ChannelMode, ControlEvent, DeviceFrame,
+    HelloRejectReason, HostFrame, MAX_CHANNEL_FRAME_BYTES, MAX_CONTROL_TEXT_BYTES,
+    MAX_CONTROL_TEXT_CHARS, MAX_SCREEN_FRAME_BYTES, MIN_CHANNEL_VERSION, PlatformOs,
+    ProcessReadView, ProcessSignal, SCREEN_CHANGED_WHILE_READY, SyncedProcessSession, WatchReason,
+    WireAction, WirePicture, screen_input_is_stale,
 };
 pub use local::{
     DocumentPreview, LocalRuntime, MAX_RENDER_IMAGES, PreviewError, ProcessCall, ProcessChunk,

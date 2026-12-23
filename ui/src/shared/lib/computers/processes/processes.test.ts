@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Commands } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import {
+  codingAgentKind,
+  codingAgentLabel,
   commandHeadline,
   detectCodingAgent,
   ENDED_PROCESS_LIMIT,
@@ -10,6 +12,7 @@ import {
   processDetail,
   processDuration,
   processTitle,
+  resolveCodingAgent,
   runningProcesses,
   sessionsOf,
   shortCwd,
@@ -569,6 +572,93 @@ describe("coding agent detection", () => {
     expect(
       detectCodingAgent(item({ command: `dsh --session-id ${"a".repeat(128)}` }))?.sessionId,
     ).toHaveLength(128);
+  });
+});
+
+describe("coding agent rows", () => {
+  it("names each tool in the reader's words", () => {
+    expect(
+      ["dsh", "pi", "codex", "claude", "agy", "opencode"].map((kind) =>
+        codingAgentLabel(kind as Parameters<typeof codingAgentLabel>[0]),
+      ),
+    ).toEqual(["dsh", "pi", "Codex", "Claude", "Antigravity", "OpenCode"]);
+  });
+
+  it("trusts the backend's tool and session over the recorded command line", () => {
+    // The starter passed the session through a wrapper the client cannot read:
+    // the row still names the tool and copies the resume command it now knows.
+    const wrapped = item({
+      command: "node run-agent.mjs --task-file /tmp/task.txt",
+      agent_tool: "claude",
+      agent_session_id: "session-from-stream",
+    });
+    expect(codingAgentKind(wrapped)).toBe("claude");
+    expect(resolveCodingAgent(wrapped)).toEqual({
+      kind: "claude",
+      tool: "Claude",
+      sessionId: "session-from-stream",
+      copyValue: "claude --resume session-from-stream",
+      copyKind: "resume",
+    });
+  });
+
+  it("keeps the backend's tool apart from an unrelated command", () => {
+    expect(codingAgentKind(item({ command: "bun dev", agent_tool: "opencode" }))).toBe("opencode");
+    expect(resolveCodingAgent(item({ command: "bun dev", agent_tool: "opencode" }))).toEqual({
+      kind: "opencode",
+      tool: "OpenCode",
+      sessionId: null,
+      copyValue: null,
+      copyKind: null,
+    });
+  });
+
+  it("falls back to the command's session when the Space names none", () => {
+    expect(
+      resolveCodingAgent(item({ command: "codex exec resume thread-9", agent_tool: "codex" })),
+    ).toEqual({
+      kind: "codex",
+      tool: "Codex",
+      sessionId: "thread-9",
+      copyValue: "codex resume thread-9",
+      copyKind: "resume",
+    });
+  });
+
+  it("never shows or copies an unsafe backend identifier", () => {
+    const unsafe = item({
+      command: "dsh --profile headless",
+      agent_tool: "dsh",
+      agent_session_id: "bad id; rm -rf /",
+    });
+    expect(resolveCodingAgent(unsafe)).toEqual({
+      kind: "dsh",
+      tool: "dsh",
+      sessionId: null,
+      copyValue: null,
+      copyKind: null,
+    });
+    // A safe command-line identifier must not stand in for a rejected backend one.
+    expect(
+      resolveCodingAgent(
+        item({
+          command: "claude --resume safe-from-command",
+          agent_tool: "claude",
+          agent_session_id: "$(whoami)",
+        }),
+      )?.sessionId,
+    ).toBeNull();
+  });
+
+  it("reads nothing from a process the caller may not inspect", () => {
+    const redacted = item({
+      can_inspect: false,
+      command: "claude --resume session-one",
+      agent_tool: "claude",
+      agent_session_id: "session-one",
+    });
+    expect(codingAgentKind(redacted)).toBeNull();
+    expect(resolveCodingAgent(redacted)).toBeNull();
   });
 });
 

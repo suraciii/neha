@@ -17,6 +17,14 @@ import { durationLabel } from "@/shared/lib/format";
 
 export type ProcessSessionItem = CommandResultMap["process_session_list"]["sessions"][number];
 
+// The conversation shapes the inspection answer carries. The generated wire
+// types stay the authority; these aliases let the client read them through
+// the shared computers segment without importing the generated files directly.
+export type ProcessSessionSnapshot = CommandResultMap["process_session_inspect"];
+export type ProcessSessionConversation = NonNullable<ProcessSessionSnapshot["conversation"]>;
+export type ProcessSessionConversationTurn = ProcessSessionConversation["turns"][number];
+export type CodingAgentKind = NonNullable<ProcessSessionItem["agent_tool"]>;
+
 // How many ended sessions the Activity panel keeps beside the running ones.
 // The Space records every session a Computer ran; a long-lived machine would
 // otherwise grow a history as long as its record. The newest few tombstones
@@ -133,6 +141,65 @@ export interface CodingAgentMeta {
   copyValue: string | null;
   /** Whether copyValue is a resume command vs bare session ID (selects aria-label) */
   copyKind: "session" | "resume" | null;
+}
+
+// The six coding agents the client can recognize. The backend's `agent_tool`
+// is authoritative when present; a recognised command line fills the same
+// kind for an older Space that predates the field.
+const CODING_AGENT_KINDS: readonly CodingAgentKind[] = [
+  "dsh",
+  "pi",
+  "codex",
+  "claude",
+  "agy",
+  "opencode",
+];
+
+function isCodingAgentKind(value: unknown): value is CodingAgentKind {
+  return typeof value === "string" && (CODING_AGENT_KINDS as readonly string[]).includes(value);
+}
+
+// The display name beside the conversation and in the process row's Badge.
+export function codingAgentLabel(kind: CodingAgentKind): string {
+  switch (kind) {
+    case "dsh":
+      return "dsh";
+    case "pi":
+      return "pi";
+    case "codex":
+      return "Codex";
+    case "claude":
+      return "Claude";
+    case "agy":
+      return "Antigravity";
+    case "opencode":
+      return "OpenCode";
+  }
+}
+
+// The text one copy action writes: dsh copies its session id, every other
+// agent copies the command that resumes the session locally.
+function codingCopyValue(kind: CodingAgentKind, sessionId: string): string {
+  switch (kind) {
+    case "dsh":
+      return sessionId;
+    case "pi":
+      return `pi --session ${sessionId}`;
+    case "codex":
+      return `codex resume ${sessionId}`;
+    case "claude":
+      return `claude --resume ${sessionId}`;
+    case "agy":
+      return `agy --resume ${sessionId}`;
+    case "opencode":
+      return `opencode -s ${sessionId}`;
+  }
+}
+
+// What the reader may learn about a coding agent, with the backend's own
+// recognition and session id taking precedence over the command line.
+export interface ResolvedCodingAgent extends CodingAgentMeta {
+  kind: CodingAgentKind;
 }
 
 // A copied identifier is a shell argument whenever the reader pastes it, so
@@ -454,63 +521,100 @@ function codexResumeId(args: CommandToken[]): string | null {
 // What a reader may learn about a coding agent from its recorded command line.
 // Nothing is read before the privacy gate: another User's redacted process has
 // no label, command, directory, or session to leak.
-export function detectCodingAgent(item: ProcessSessionItem): CodingAgentMeta | null {
+function detectCommandAgent(
+  item: ProcessSessionItem,
+): { kind: CodingAgentKind; meta: CodingAgentMeta } | null {
   if (!item.can_inspect || !item.command) return null;
   const tokens = tokenizeCommand(commandHeadline(item.command));
   const index = executableIndex(tokens);
   const program = normalizedCommandName(tokens[index]);
   if (program === "") return null;
   const args = tokens.slice(index + 1);
-  let tool: string;
+  let kind: CodingAgentKind;
   let collected: string | null;
-  let copyKind: "session" | "resume";
-  let copyValueOf: (id: string) => string;
   switch (program) {
     case "dsh":
-      tool = "dsh";
+      kind = "dsh";
       collected = flagValue(args, ["--session-id"]);
-      copyKind = "session";
-      copyValueOf = (id) => id;
       break;
     case "pi":
-      tool = "pi";
+      kind = "pi";
       collected = flagValue(args, ["--session-id", "--session"]);
-      copyKind = "resume";
-      copyValueOf = (id) => `pi --session ${id}`;
       break;
     case "codex":
-      tool = "Codex";
+      kind = "codex";
       collected = codexResumeId(args);
-      copyKind = "resume";
-      copyValueOf = (id) => `codex resume ${id}`;
       break;
     case "claude":
-      tool = "Claude";
+      kind = "claude";
       collected = flagValue(args, ["--resume", "-r", "--session-id"]);
-      copyKind = "resume";
-      copyValueOf = (id) => `claude --resume ${id}`;
       break;
     case "agy":
-      tool = "Antigravity";
+      kind = "agy";
       collected = flagValue(args, ["--resume", "--conversation", "-r"]);
-      copyKind = "resume";
-      copyValueOf = (id) => `agy --resume ${id}`;
       break;
     case "opencode":
-      tool = "OpenCode";
+      kind = "opencode";
       collected = flagValue(args, ["--session", "-s"]);
-      copyKind = "resume";
-      copyValueOf = (id) => `opencode -s ${id}`;
       break;
     default:
       return null;
   }
   const sessionId = collected !== null && SAFE_SESSION_ID.test(collected) ? collected : null;
   return {
-    tool,
+    kind,
+    meta: {
+      tool: codingAgentLabel(kind),
+      sessionId,
+      copyValue: sessionId === null ? null : codingCopyValue(kind, sessionId),
+      copyKind:
+        sessionId === null ? null : kind === "dsh" ? ("session" as const) : ("resume" as const),
+    },
+  };
+}
+
+// What a reader may learn about a coding agent from its recorded command line.
+// Nothing is read before the privacy gate: another User's redacted process has
+// no label, command, directory, or session to leak.
+export function detectCodingAgent(item: ProcessSessionItem): CodingAgentMeta | null {
+  return detectCommandAgent(item)?.meta ?? null;
+}
+
+/**
+ * The coding agent one row belongs to. The backend's own recognition wins
+ * over the command line, so a process whose starter passed its session through
+ * an opaque wrapper still names its tool.
+ */
+export function codingAgentKind(item: ProcessSessionItem): CodingAgentKind | null {
+  if (!item.can_inspect) return null;
+  if (isCodingAgentKind(item.agent_tool)) return item.agent_tool;
+  return detectCommandAgent(item)?.kind ?? null;
+}
+
+/**
+ * One row's coding agent facts for its Badge, session ref, and copy action.
+ * The backend's `agent_tool` and `agent_session_id` are read first; only when
+ * the Space does not name a safe session does the recorded command line supply
+ * one. An unsafe identifier is never copied or shown.
+ */
+export function resolveCodingAgent(item: ProcessSessionItem): ResolvedCodingAgent | null {
+  const kind = codingAgentKind(item);
+  if (kind === null) return null;
+  const backendSession = item.agent_session_id;
+  let sessionId: string | null = null;
+  if (backendSession !== undefined) {
+    if (SAFE_SESSION_ID.test(backendSession)) sessionId = backendSession;
+  } else {
+    const detected = detectCommandAgent(item);
+    if (detected?.kind === kind) sessionId = detected.meta.sessionId;
+  }
+  return {
+    kind,
+    tool: codingAgentLabel(kind),
     sessionId,
-    copyValue: sessionId === null ? null : copyValueOf(sessionId),
-    copyKind: sessionId === null ? null : copyKind,
+    copyValue: sessionId === null ? null : codingCopyValue(kind, sessionId),
+    copyKind:
+      sessionId === null ? null : kind === "dsh" ? ("session" as const) : ("resume" as const),
   };
 }
 

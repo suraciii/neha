@@ -28,7 +28,7 @@ import type {
   WebActivityRecord,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { computerNameOf } from "@/shared/lib/computers";
+import { computerNameOf, type ProcessSessionItem, sessionsOf } from "@/shared/lib/computers";
 import { failureLooksLikeModel, failureLooksLikeQueueExhausted } from "@/shared/lib/errors";
 import { dateTimeLabel, durationLabel, escapeControls, tokenCount } from "@/shared/lib/format";
 import {
@@ -46,10 +46,11 @@ import DialogShell from "@/shared/ui/DialogShell";
 import Disclosure from "@/shared/ui/Disclosure";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
+import RunStatusMark, { type RunMarkStatus } from "@/shared/ui/RunStatusMark";
 import { LoadingState } from "@/shared/ui/Spinner";
 import WebSources from "@/shared/ui/WebSources";
+import { CodingConversationView, ViewConversationButton } from "@/widgets/background-processes";
 import { localizeResultHint, localizeScreenActFallback } from "../model/actionIntent";
-import RunStatusMark, { type RunMarkStatus } from "./RunStatusMark";
 import "./RunDetailsView.css";
 
 interface RunDetailsViewProps {
@@ -106,6 +107,14 @@ interface ActionRowProps {
   onToggle: () => void;
   onRetry: () => void;
   onImage: (src: string, name: string) => void;
+  commands: Commands;
+  onOpenConversation: (target: ProcessConversationTarget) => void;
+}
+
+interface ProcessConversationTarget {
+  computer: string;
+  sessionId: string;
+  item: ProcessSessionItem;
 }
 
 const PAGE_SIZE = 20;
@@ -322,6 +331,20 @@ function argumentText(action: TraceAction, detail?: ActionDetail): string {
   return JSON.stringify(value, null, 2);
 }
 
+// A `process_start` answer names the Computer session it opened. Only a whole
+// JSON object names that session; a truncated or plain-text answer offers no
+// conversation to open.
+function processStartSession(output: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(output);
+    if (parsed === null || typeof parsed !== "object") return null;
+    const session = (parsed as { session?: unknown }).session;
+    return typeof session === "string" && session.trim() !== "" ? session.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 // One call's readable line: the tool's name, its human summary, and a short
 // result cue, with the duplicate shapes an older Space wrote folded away.
 function actionHeadline(action: TraceAction): {
@@ -452,6 +475,60 @@ function ActionRow(props: ActionRowProps) {
   // The links a finished built-in web tool left behind: a search's result list
   // or the page a fetch read. An MCP tool that borrows the name carries none.
   const webSources = () => webActionSources(action().tool, action().server, output());
+  const [conversationItem, setConversationItem] = createSignal<ProcessSessionItem | null>(null);
+  let conversationGeneration = 0;
+
+  const processStartSessionId = () => {
+    if (action().tool !== "process_start") return null;
+    const computer = action().computer?.trim() ?? "";
+    if (computer === "") return null;
+    const loaded = detail();
+    if (loaded !== undefined) {
+      if (loaded.tool !== "process_start" || loaded.truncated || loaded.omitted_bytes > 0) {
+        return null;
+      }
+      return processStartSession(loaded.output);
+    }
+    // A short answer stays inlined in the trace, so its detail row is never
+    // fetched. The same session then comes straight from the trace's output.
+    if (!action().output.inlined || action().truncated || action().omitted_bytes > 0) return null;
+    return processStartSession(action().output.text ?? "");
+  };
+
+  // An expanded coding `process_start` matches its session against the
+  // Computer's current sessions. A missing or offline answer keeps the row
+  // quiet: no button, no error, nothing to retry here.
+  createEffect(
+    () => ({
+      open: props.expanded,
+      computer: action().computer?.trim() ?? "",
+      sessionId: processStartSessionId(),
+    }),
+    ({ open, computer, sessionId }) => {
+      const gen = ++conversationGeneration;
+      if (!open || computer === "" || sessionId === null) {
+        setConversationItem(null);
+        return;
+      }
+      void props.commands
+        .command("process_session_list", { computer })
+        .then((answer) => {
+          if (gen !== conversationGeneration) return;
+          const match =
+            sessionsOf(answer).find(
+              (item) =>
+                item.session_id === sessionId && item.can_inspect && item.agent_tool !== undefined,
+            ) ?? null;
+          setConversationItem(match);
+        })
+        .catch(() => {
+          if (gen === conversationGeneration) setConversationItem(null);
+        });
+    },
+  );
+  onCleanup(() => {
+    conversationGeneration += 1;
+  });
 
   return (
     <li class="run-details__action" data-action={action().action}>
@@ -507,6 +584,21 @@ function ActionRow(props: ActionRowProps) {
       </Button>
       <Show when={props.expanded}>
         <div class="run-details__action-body">
+          <Show when={conversationItem()}>
+            {(target) => (
+              <div class="run-details__action-head">
+                <ViewConversationButton
+                  onClick={() =>
+                    props.onOpenConversation({
+                      computer: target().computer,
+                      sessionId: target().session_id,
+                      item: target(),
+                    })
+                  }
+                />
+              </div>
+            )}
+          </Show>
           <Show when={props.showStep}>
             <p class="run-details__step-note">{t("runDetails.step", { count: props.step })}</p>
           </Show>
@@ -677,6 +769,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
   const [lightbox, setLightbox] = createSignal<{ src: string; name: string } | null>(null);
   const [stopping, setStopping] = createSignal(false);
   const [stopError, setStopError] = createSignal(false);
+  const [conversation, setConversation] = createSignal<ProcessConversationTarget | null>(null);
 
   let body: HTMLDivElement | undefined;
   let restoredScroll = false;
@@ -710,6 +803,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     setLightbox(null);
     setStopping(false);
     setStopError(false);
+    setConversation(null);
     reasoningPending.clear();
     actionPending.clear();
     actionOrder.clear();
@@ -1136,403 +1230,429 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
   const title = () => run()?.title?.trim() || t("runDetails.title");
 
   return (
-    <DialogShell
-      class="run-details"
-      layerClass="run-details-layer"
-      rawBody
-      hideClose
-      inertSiblings
-      labelledBy={titleId}
-      closeLabel={t("common.close")}
-      data-run-details={props.run}
-      title={title()}
-      initialFocus={() => (props.hasParent ? backButton : closeButton) ?? closeButton}
-      headerStart={
-        <Show when={props.hasParent && props.onBack}>
-          <IconButton
-            class="run-details__back"
-            data-run-details-back
-            icon="chevron-left"
-            label={t("common.back")}
-            ref={(element) => {
-              backButton = element;
-            }}
-            onClick={() => props.onBack?.()}
-          />
-        </Show>
-      }
-      headerContent={() => (
-        <div class="run-details__titles">
-          <h2 class="run-details__title" id={titleId}>
-            {title()}
-          </h2>
-          <Show when={run()}>
-            {(current) => (
-              <div class="run-details__meta">
-                <span class="run-details__meta-group run-details__meta-group--lead">
-                  <span class="run-details__meta-part">
-                    <RunStatusMark status={current().status} class="run-details__run-mark" />
-                    <span class="run-details__meta-text">{runStatusLabel(current().status)}</span>
-                  </span>
-                  <For each={metaParts()}>
-                    {(part) => (
-                      <span class="run-details__meta-part">
-                        <span class="run-details__dot" aria-hidden="true">
-                          ·
-                        </span>
-                        <span class="run-details__meta-text">{part}</span>
-                      </span>
-                    )}
-                  </For>
-                </span>
-              </div>
-            )}
-          </Show>
-        </div>
-      )}
-      headerActions={
-        <div class="run-details__head-actions">
-          <Show when={runActive()}>
+    <>
+      <DialogShell
+        class="run-details"
+        layerClass="run-details-layer"
+        rawBody
+        hideClose
+        inertSiblings
+        labelledBy={titleId}
+        closeLabel={t("common.close")}
+        data-run-details={props.run}
+        title={title()}
+        initialFocus={() => (props.hasParent ? backButton : closeButton) ?? closeButton}
+        headerStart={
+          <Show when={props.hasParent && props.onBack}>
             <IconButton
-              class="run-details__stop"
-              variant="soft"
-              shape="circle"
-              icon="stop"
-              label={stopping() ? t("chat.stopping") : t("chat.stop")}
-              loading={stopping()}
-              disabled={stopping()}
-              onClick={() => void stopRun()}
+              class="run-details__back"
+              data-run-details-back
+              icon="chevron-left"
+              label={t("common.back")}
+              ref={(element) => {
+                backButton = element;
+              }}
+              onClick={() => props.onBack?.()}
             />
           </Show>
-          <IconButton
-            class="run-details__close"
-            data-run-details-close
-            icon="x"
-            label={t("common.close")}
-            ref={(element) => {
-              closeButton = element;
-            }}
-            onClick={props.onClose}
-          />
+        }
+        headerContent={() => (
+          <div class="run-details__titles">
+            <h2 class="run-details__title" id={titleId}>
+              {title()}
+            </h2>
+            <Show when={run()}>
+              {(current) => (
+                <div class="run-details__meta">
+                  <span class="run-details__meta-group run-details__meta-group--lead">
+                    <span class="run-details__meta-part">
+                      <RunStatusMark status={current().status} class="run-details__run-mark" />
+                      <span class="run-details__meta-text">{runStatusLabel(current().status)}</span>
+                    </span>
+                    <For each={metaParts()}>
+                      {(part) => (
+                        <span class="run-details__meta-part">
+                          <span class="run-details__dot" aria-hidden="true">
+                            ·
+                          </span>
+                          <span class="run-details__meta-text">{part}</span>
+                        </span>
+                      )}
+                    </For>
+                  </span>
+                </div>
+              )}
+            </Show>
+          </div>
+        )}
+        headerActions={
+          <div class="run-details__head-actions">
+            <Show when={runActive()}>
+              <IconButton
+                class="run-details__stop"
+                variant="soft"
+                shape="circle"
+                icon="stop"
+                label={stopping() ? t("chat.stopping") : t("chat.stop")}
+                loading={stopping()}
+                disabled={stopping()}
+                onClick={() => void stopRun()}
+              />
+            </Show>
+            <IconButton
+              class="run-details__close"
+              data-run-details-close
+              icon="x"
+              label={t("common.close")}
+              ref={(element) => {
+                closeButton = element;
+              }}
+              onClick={props.onClose}
+            />
+          </div>
+        }
+        onClose={props.onClose}
+      >
+        <div class="run-details__head-tray" data-error={stopError() ? "true" : undefined}>
+          <div class="run-details__head-tray-inner">
+            <Show when={stopError()}>
+              <p class="run-details__stop-error" role="alert">
+                {t("runDetails.stopFailed")}
+              </p>
+            </Show>
+          </div>
         </div>
-      }
-      onClose={props.onClose}
-    >
-      <div class="run-details__head-tray" data-error={stopError() ? "true" : undefined}>
-        <div class="run-details__head-tray-inner">
-          <Show when={stopError()}>
-            <p class="run-details__stop-error" role="alert">
-              {t("runDetails.stopFailed")}
-            </p>
-          </Show>
-        </div>
-      </div>
 
-      <div class="run-details__body" ref={body}>
-        <div class="run-details__column">
-          <Show
-            when={!loading()}
-            fallback={
-              <div class="run-details__page-shell">
-                <LoadingState class="run-details__state" label={t("common.loading")} />
-              </div>
-            }
-          >
+        <div class="run-details__body" ref={body}>
+          <div class="run-details__column">
             <Show
-              when={trace()}
+              when={!loading()}
               fallback={
                 <div class="run-details__page-shell">
-                  <div class="run-details__load-error" role="alert">
-                    <p>{t("runDetails.loadFailed")}</p>
-                    <Button
-                      variant="ghost"
-                      class="run-details__retry"
-                      onClick={() => void loadInitial()}
-                    >
-                      {t("runDetails.retry")}
-                    </Button>
-                  </div>
+                  <LoadingState class="run-details__state" label={t("common.loading")} />
                 </div>
               }
             >
-              {(shown) => (
-                <>
-                  <Show when={(shown().subagents?.length ?? 0) > 0}>
-                    <section class="run-details__subagents" aria-label={t("runDetails.subagents")}>
-                      <h2 class="run-details__subagents-title">{t("runDetails.subagents")}</h2>
-                      <For each={shown().subagents ?? []}>
-                        {(child) => (
-                          <Button
-                            variant="ghost"
-                            class="run-details__subagent"
-                            data-run-details-subagent={child.run}
-                            disabled={props.onOpenRun === undefined}
-                            onClick={(event) => {
-                              const trigger = event.currentTarget;
-                              if (trigger instanceof HTMLElement) {
-                                props.onOpenRun?.(child.run, trigger);
-                              }
-                            }}
-                          >
-                            <span
-                              class={`run-details__subagent-status ${
-                                child.status === "failed"
-                                  ? "run-details__subagent-status--danger"
-                                  : ""
-                              }`}
+              <Show
+                when={trace()}
+                fallback={
+                  <div class="run-details__page-shell">
+                    <div class="run-details__load-error" role="alert">
+                      <p>{t("runDetails.loadFailed")}</p>
+                      <Button
+                        variant="ghost"
+                        class="run-details__retry"
+                        onClick={() => void loadInitial()}
+                      >
+                        {t("runDetails.retry")}
+                      </Button>
+                    </div>
+                  </div>
+                }
+              >
+                {(shown) => (
+                  <>
+                    <Show when={(shown().subagents?.length ?? 0) > 0}>
+                      <section
+                        class="run-details__subagents"
+                        aria-label={t("runDetails.subagents")}
+                      >
+                        <h2 class="run-details__subagents-title">{t("runDetails.subagents")}</h2>
+                        <For each={shown().subagents ?? []}>
+                          {(child) => (
+                            <Button
+                              variant="ghost"
+                              class="run-details__subagent"
+                              data-run-details-subagent={child.run}
+                              disabled={props.onOpenRun === undefined}
+                              onClick={(event) => {
+                                const trigger = event.currentTarget;
+                                if (trigger instanceof HTMLElement) {
+                                  props.onOpenRun?.(child.run, trigger);
+                                }
+                              }}
                             >
-                              {runStatusLabel(child.status)}
-                            </span>
-                            <span class="run-details__subagent-time">
-                              {child.started_at ? dateTimeLabel(child.started_at) : "—"}
-                            </span>
-                            <span class="run-details__subagent-calls">
-                              {t(
-                                child.action_count === 1
-                                  ? "runDetails.calls.one"
-                                  : "runDetails.calls",
-                                { count: child.action_count },
-                              )}
-                            </span>
-                            <Show
-                              when={child.title?.trim()}
-                              fallback={<span class="run-details__subagent-id">{child.run}</span>}
-                            >
-                              {(title) => (
-                                <span class="run-details__subagent-title">{title()}</span>
-                              )}
-                            </Show>
-                          </Button>
-                        )}
-                      </For>
-                    </section>
-                  </Show>
-                  <Show when={pageError()}>
-                    <p class="run-details__page-error" role="alert">
-                      {t("runDetails.loadFailed")}
-                    </p>
-                  </Show>
-                  <Show when={canLoadEarlier()}>
-                    <Button
-                      variant="ghost"
-                      class="run-details__page"
-                      disabled={paging() !== null}
-                      onClick={() => void loadPage("backward")}
-                    >
-                      {paging() === "earlier" ? t("common.working") : t("runDetails.loadEarlier")}
-                    </Button>
-                  </Show>
-                  <Show
-                    when={contentSteps().length > 0}
-                    fallback={
-                      <div class="run-details__page-shell">
-                        <p class="run-details__state">{t("runDetails.empty")}</p>
-                      </div>
-                    }
-                  >
-                    <ol class="run-details__steps">
-                      <For each={contentSteps()}>
-                        {(step) => (
-                          <li class="run-details__step" data-step={step.step}>
-                            <span
-                              class="run-details__step-sep"
-                              data-step-title={step.step}
-                              aria-hidden="true"
-                            />
-                            <Show
-                              when={
-                                step.reasoning !== undefined || (step.usage?.reasoning ?? 0) > 0
-                              }
-                            >
-                              <ReasoningRow
-                                step={step}
-                                expanded={reasoningOpen(step)}
-                                detail={reasoningDetails()[step.step]}
-                                loading={reasoningLoading()[step.step] ?? false}
-                                error={reasoningErrors()[step.step] ?? false}
-                                onToggle={() => toggleReasoning(step)}
-                                onRetry={() => void loadReasoning(step)}
-                              />
-                            </Show>
-                            <Show when={(step.web_activities?.length ?? 0) > 0}>
-                              <ol
-                                class="run-details__web-list"
-                                aria-label={t("runDetails.webActivity")}
+                              <span
+                                class={`run-details__subagent-status ${
+                                  child.status === "failed"
+                                    ? "run-details__subagent-status--danger"
+                                    : ""
+                                }`}
                               >
-                                <For each={webActivitiesOf(step.web_activities)}>
-                                  {(activity) => <WebActivityRow activity={activity} />}
-                                </For>
-                              </ol>
-                            </Show>
-                            <Show when={step.actions.length > 0}>
-                              <ol class="run-details__actions">
-                                <For each={step.actions}>
-                                  {(action) => {
-                                    const group = () => computerGroups().get(action.action);
-                                    return (
-                                      <>
-                                        <Show when={group()}>
-                                          {(entry) => (
-                                            <Show when={entry().starts}>
-                                              <li
-                                                class="run-details__computer-group"
-                                                data-computer={entry().id}
-                                                role="presentation"
-                                              >
-                                                <Icon name="monitor" size="sm" />
-                                                <span class="run-details__computer-heading">
-                                                  {t("runDetails.computerGroup", {
-                                                    computer: entry().name,
-                                                  })}
-                                                </span>
-                                              </li>
-                                            </Show>
-                                          )}
-                                        </Show>
-                                        <ActionRow
-                                          action={action}
-                                          actionRun={shown().run.run}
-                                          step={step.step}
-                                          showStep={contentSteps().length > 1}
-                                          computer={group()?.name ?? null}
-                                          expanded={actionOpen(action)}
-                                          detail={actionDetails()[action.action]}
-                                          loading={actionLoading()[action.action] ?? false}
-                                          error={actionErrors()[action.action] ?? false}
-                                          onToggle={() => toggleAction(action)}
-                                          onRetry={() => void loadAction(action)}
-                                          onImage={(src, name) => setLightbox({ src, name })}
-                                        />
-                                      </>
-                                    );
-                                  }}
-                                </For>
-                              </ol>
-                            </Show>
-                          </li>
-                        )}
-                      </For>
-                    </ol>
-                  </Show>
-                  <Show when={canLoadLater()}>
-                    <Button
-                      variant="ghost"
-                      class="run-details__page"
-                      disabled={paging() !== null}
-                      onClick={() => void loadPage("forward")}
-                    >
-                      {paging() === "later" ? t("common.working") : t("runDetails.loadLater")}
-                    </Button>
-                  </Show>
-                  <Show when={shown().run.error}>
-                    {(error) => (
-                      <>
-                        <p class="run-details__run-error" role="alert">
-                          <span class="run-details__run-error-label">{t("runDetails.failed")}</span>
-                          {failureLooksLikeQueueExhausted(error())
-                            ? t("chat.activity.queueExhausted")
-                            : error()}
-                        </p>
-                        <Show
-                          when={
-                            props.onOpenSettingsModels !== undefined &&
-                            failureLooksLikeModel(error())
-                          }
-                        >
-                          <Button
-                            variant="quiet"
-                            onClick={() =>
-                              props.onOpenSettingsModels?.(
-                                shown().run.model ?? undefined,
-                                shown().run.provider_scope ?? undefined,
-                              )
-                            }
-                          >
-                            {t("runDetails.openModels")}
-                          </Button>
-                        </Show>
-                      </>
-                    )}
-                  </Show>
-                  <section class="run-details__tech" aria-label={t("runDetails.modelUsage")}>
-                    <Disclosure
-                      class="run-details__tech-fold"
-                      summary={
-                        <span class="run-details__tech-head">
-                          <span class="run-details__tech-title">
-                            <Icon name="cpu" size="sm" />
-                            <span>{t("runDetails.modelUsage")}</span>
-                          </span>
-                          <span class="run-details__tech-total">
-                            {tokenCount(shown().run.total_tokens)}
-                          </span>
-                        </span>
+                                {runStatusLabel(child.status)}
+                              </span>
+                              <span class="run-details__subagent-time">
+                                {child.started_at ? dateTimeLabel(child.started_at) : "—"}
+                              </span>
+                              <span class="run-details__subagent-calls">
+                                {t(
+                                  child.action_count === 1
+                                    ? "runDetails.calls.one"
+                                    : "runDetails.calls",
+                                  { count: child.action_count },
+                                )}
+                              </span>
+                              <Show
+                                when={child.title?.trim()}
+                                fallback={<span class="run-details__subagent-id">{child.run}</span>}
+                              >
+                                {(title) => (
+                                  <span class="run-details__subagent-title">{title()}</span>
+                                )}
+                              </Show>
+                            </Button>
+                          )}
+                        </For>
+                      </section>
+                    </Show>
+                    <Show when={pageError()}>
+                      <p class="run-details__page-error" role="alert">
+                        {t("runDetails.loadFailed")}
+                      </p>
+                    </Show>
+                    <Show when={canLoadEarlier()}>
+                      <Button
+                        variant="ghost"
+                        class="run-details__page"
+                        disabled={paging() !== null}
+                        onClick={() => void loadPage("backward")}
+                      >
+                        {paging() === "earlier" ? t("common.working") : t("runDetails.loadEarlier")}
+                      </Button>
+                    </Show>
+                    <Show
+                      when={contentSteps().length > 0}
+                      fallback={
+                        <div class="run-details__page-shell">
+                          <p class="run-details__state">{t("runDetails.empty")}</p>
+                        </div>
                       }
                     >
-                      <div class="run-details__tech-body">
-                        <dl class="run-details__tech-list">
-                          <Show when={shown().run.model?.trim()}>
-                            {(model) => (
-                              <div class="run-details__tech-row">
-                                <dt>{t("bot.section.model")}</dt>
-                                <dd>{model()}</dd>
-                              </div>
+                      <ol class="run-details__steps">
+                        <For each={contentSteps()}>
+                          {(step) => (
+                            <li class="run-details__step" data-step={step.step}>
+                              <span
+                                class="run-details__step-sep"
+                                data-step-title={step.step}
+                                aria-hidden="true"
+                              />
+                              <Show
+                                when={
+                                  step.reasoning !== undefined || (step.usage?.reasoning ?? 0) > 0
+                                }
+                              >
+                                <ReasoningRow
+                                  step={step}
+                                  expanded={reasoningOpen(step)}
+                                  detail={reasoningDetails()[step.step]}
+                                  loading={reasoningLoading()[step.step] ?? false}
+                                  error={reasoningErrors()[step.step] ?? false}
+                                  onToggle={() => toggleReasoning(step)}
+                                  onRetry={() => void loadReasoning(step)}
+                                />
+                              </Show>
+                              <Show when={(step.web_activities?.length ?? 0) > 0}>
+                                <ol
+                                  class="run-details__web-list"
+                                  aria-label={t("runDetails.webActivity")}
+                                >
+                                  <For each={webActivitiesOf(step.web_activities)}>
+                                    {(activity) => <WebActivityRow activity={activity} />}
+                                  </For>
+                                </ol>
+                              </Show>
+                              <Show when={step.actions.length > 0}>
+                                <ol class="run-details__actions">
+                                  <For each={step.actions}>
+                                    {(action) => {
+                                      const group = () => computerGroups().get(action.action);
+                                      return (
+                                        <>
+                                          <Show when={group()}>
+                                            {(entry) => (
+                                              <Show when={entry().starts}>
+                                                <li
+                                                  class="run-details__computer-group"
+                                                  data-computer={entry().id}
+                                                  role="presentation"
+                                                >
+                                                  <Icon name="monitor" size="sm" />
+                                                  <span class="run-details__computer-heading">
+                                                    {t("runDetails.computerGroup", {
+                                                      computer: entry().name,
+                                                    })}
+                                                  </span>
+                                                </li>
+                                              </Show>
+                                            )}
+                                          </Show>
+                                          <ActionRow
+                                            action={action}
+                                            actionRun={shown().run.run}
+                                            step={step.step}
+                                            showStep={contentSteps().length > 1}
+                                            computer={group()?.name ?? null}
+                                            expanded={actionOpen(action)}
+                                            detail={actionDetails()[action.action]}
+                                            loading={actionLoading()[action.action] ?? false}
+                                            error={actionErrors()[action.action] ?? false}
+                                            onToggle={() => toggleAction(action)}
+                                            onRetry={() => void loadAction(action)}
+                                            onImage={(src, name) => setLightbox({ src, name })}
+                                            commands={props.commands}
+                                            onOpenConversation={setConversation}
+                                          />
+                                        </>
+                                      );
+                                    }}
+                                  </For>
+                                </ol>
+                              </Show>
+                            </li>
+                          )}
+                        </For>
+                      </ol>
+                    </Show>
+                    <Show when={canLoadLater()}>
+                      <Button
+                        variant="ghost"
+                        class="run-details__page"
+                        disabled={paging() !== null}
+                        onClick={() => void loadPage("forward")}
+                      >
+                        {paging() === "later" ? t("common.working") : t("runDetails.loadLater")}
+                      </Button>
+                    </Show>
+                    <Show when={shown().run.error}>
+                      {(error) => (
+                        <>
+                          <p class="run-details__run-error" role="alert">
+                            <span class="run-details__run-error-label">
+                              {t("runDetails.failed")}
+                            </span>
+                            {failureLooksLikeQueueExhausted(error())
+                              ? t("chat.activity.queueExhausted")
+                              : error()}
+                          </p>
+                          <Show
+                            when={
+                              props.onOpenSettingsModels !== undefined &&
+                              failureLooksLikeModel(error())
+                            }
+                          >
+                            <Button
+                              variant="quiet"
+                              onClick={() =>
+                                props.onOpenSettingsModels?.(
+                                  shown().run.model ?? undefined,
+                                  shown().run.provider_scope ?? undefined,
+                                )
+                              }
+                            >
+                              {t("runDetails.openModels")}
+                            </Button>
+                          </Show>
+                        </>
+                      )}
+                    </Show>
+                    <section class="run-details__tech" aria-label={t("runDetails.modelUsage")}>
+                      <Disclosure
+                        class="run-details__tech-fold"
+                        summary={
+                          <span class="run-details__tech-head">
+                            <span class="run-details__tech-title">
+                              <Icon name="cpu" size="sm" />
+                              <span>{t("runDetails.modelUsage")}</span>
+                            </span>
+                            <span class="run-details__tech-total">
+                              {tokenCount(shown().run.total_tokens)}
+                            </span>
+                          </span>
+                        }
+                      >
+                        <div class="run-details__tech-body">
+                          <dl class="run-details__tech-list">
+                            <Show when={shown().run.model?.trim()}>
+                              {(model) => (
+                                <div class="run-details__tech-row">
+                                  <dt>{t("bot.section.model")}</dt>
+                                  <dd>{model()}</dd>
+                                </div>
+                              )}
+                            </Show>
+                            <Show when={shown().run.thinking}>
+                              {(thinking) => (
+                                <div class="run-details__tech-row">
+                                  <dt>{t("bot.model.thinking")}</dt>
+                                  <dd>{t(`level.${thinking()}`)}</dd>
+                                </div>
+                              )}
+                            </Show>
+                          </dl>
+                          <Show
+                            when={usage()}
+                            fallback={
+                              <p class="run-details__missing">{t("runDetails.usageUnavailable")}</p>
+                            }
+                          >
+                            {(currentUsage) => (
+                              <>
+                                <h3 class="run-details__usage-title">
+                                  {t("runDetails.tokenBreakdown")}
+                                </h3>
+                                <UsageCounts usage={currentUsage()} />
+                              </>
                             )}
                           </Show>
-                          <Show when={shown().run.thinking}>
-                            {(thinking) => (
-                              <div class="run-details__tech-row">
-                                <dt>{t("bot.model.thinking")}</dt>
-                                <dd>{t(`level.${thinking()}`)}</dd>
-                              </div>
+                          <Show when={costLabel()}>
+                            {(cost) => (
+                              <dl class="run-details__tech-list">
+                                <div class="run-details__tech-row">
+                                  <dt>{t("runDetails.cost")}</dt>
+                                  <dd>{cost()}</dd>
+                                </div>
+                              </dl>
                             )}
                           </Show>
-                        </dl>
-                        <Show
-                          when={usage()}
-                          fallback={
-                            <p class="run-details__missing">{t("runDetails.usageUnavailable")}</p>
-                          }
-                        >
-                          {(currentUsage) => (
-                            <>
-                              <h3 class="run-details__usage-title">
-                                {t("runDetails.tokenBreakdown")}
-                              </h3>
-                              <UsageCounts usage={currentUsage()} />
-                            </>
-                          )}
-                        </Show>
-                        <Show when={costLabel()}>
-                          {(cost) => (
-                            <dl class="run-details__tech-list">
-                              <div class="run-details__tech-row">
-                                <dt>{t("runDetails.cost")}</dt>
-                                <dd>{cost()}</dd>
-                              </div>
-                            </dl>
-                          )}
-                        </Show>
-                      </div>
-                    </Disclosure>
-                  </section>
-                </>
-              )}
+                        </div>
+                      </Disclosure>
+                    </section>
+                  </>
+                )}
+              </Show>
             </Show>
-          </Show>
+          </div>
         </div>
-      </div>
 
-      <Show when={lightbox()}>
-        {(image) => (
-          <FileLightbox
-            id={null}
-            src={image().src}
-            name={image().name}
-            onClose={() => setLightbox(null)}
+        <Show when={lightbox()}>
+          {(image) => (
+            <FileLightbox
+              id={null}
+              src={image().src}
+              name={image().name}
+              onClose={() => setLightbox(null)}
+            />
+          )}
+        </Show>
+      </DialogShell>
+      <Show when={conversation()} keyed>
+        {(target) => (
+          <CodingConversationView
+            commands={props.commands}
+            computer={target.computer}
+            sessionId={target.sessionId}
+            focusProcessSessionId={target.sessionId}
+            seed={target.item}
+            hasParent
+            onBack={() => setConversation(null)}
+            onClose={() => {
+              setConversation(null);
+              props.onClose();
+            }}
           />
         )}
       </Show>
-    </DialogShell>
+    </>
   );
 }

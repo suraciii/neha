@@ -14,7 +14,7 @@ const COLUMNS: &str = "computer_id, session_id, bot_id, chat_id, thread_id, \
     origin_message_id, acting_user_id, owner_key, label, command_summary, cwd, \
     pty, notify_on_exit, watch_id, watch_idle_secs, watch_max_secs, \
     consecutive_auto_wakes, status, exit_code, created_at, updated_at, \
-    exited_at, expires_at";
+    exited_at, expires_at, agent_tool, agent_session_id, conversation_snapshot";
 
 fn corrupt(reason: impl Into<String>) -> StoreError {
     StoreError::Corrupt(reason.into())
@@ -78,6 +78,9 @@ pub fn background_process_from_row(row: &DbRow) -> Result<BackgroundProcessRow, 
         updated_at: row.get_i64("updated_at")?,
         exited_at: row.get_opt_i64("exited_at")?,
         expires_at: row.get_opt_i64("expires_at")?,
+        agent_tool: row.get_opt_str("agent_tool")?,
+        agent_session_id: row.get_opt_str("agent_session_id")?,
+        conversation_snapshot: row.get_opt_str("conversation_snapshot")?,
     })
 }
 
@@ -114,6 +117,8 @@ pub async fn insert_background_process(
                 .map_err(|_| corrupt("background process watch id exceeds the stored range"))
         })
         .transpose()?;
+    let agent_tool = safe_agent_tool(row.agent_tool.as_deref());
+    let agent_session_id = safe_agent_session_id(row.agent_session_id.as_deref());
     let mut q = exec.sql();
     q.insert("background_processes")
         .col("computer_id", row.computer_id)
@@ -142,6 +147,9 @@ pub async fn insert_background_process(
         .col("updated_at", row.updated_at)
         .col("exited_at", row.exited_at)
         .col("expires_at", row.expires_at)
+        .col("agent_tool", agent_tool)
+        .col("agent_session_id", agent_session_id)
+        .col("conversation_snapshot", row.conversation_snapshot.as_deref())
         .finish()
         .on_conflict(&["computer_id", "session_id"])
         .push(
@@ -166,7 +174,10 @@ pub async fn insert_background_process(
              created_at = EXCLUDED.created_at, \
              updated_at = EXCLUDED.updated_at, \
              exited_at = EXCLUDED.exited_at, \
-             expires_at = EXCLUDED.expires_at",
+             expires_at = EXCLUDED.expires_at, \
+             agent_tool = COALESCE(EXCLUDED.agent_tool, background_processes.agent_tool), \
+             agent_session_id = COALESCE(EXCLUDED.agent_session_id, background_processes.agent_session_id), \
+             conversation_snapshot = COALESCE(EXCLUDED.conversation_snapshot, background_processes.conversation_snapshot)",
         );
     exec.execute(q).await?;
     Ok(())
@@ -260,6 +271,78 @@ pub async fn background_processes_all(
         .push(" ORDER BY computer_id, created_at, session_id");
     let rows = exec.fetch_all(q).await?;
     rows.iter().map(background_process_from_row).collect()
+}
+
+/// Returns the recent recorded turns of one coding-agent session inside one
+/// permission domain, oldest first.
+///
+/// The Computer, acting User, and Conversation predicate keeps a stitch inside
+/// one permission domain: a matching session id from another User or
+/// Conversation never leaves this query. The inner order takes the newest
+/// turns (ties broken by the session id) and the caller reverses the answer so
+/// the conversation reads in start order.
+pub async fn background_processes_for_conversation(
+    exec: &mut DbExec<'_>,
+    computer: Id,
+    acting_user_id: Id,
+    chat_id: Id,
+    agent_session_id: &str,
+    limit: usize,
+) -> Result<Vec<BackgroundProcessRow>, StoreError> {
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let mut q = exec.sql();
+    q.push("SELECT ")
+        .push(COLUMNS)
+        .push(" FROM background_processes WHERE ")
+        .where_space()
+        .push("computer_id = ")
+        .bind(computer)
+        .push(" AND acting_user_id = ")
+        .bind(acting_user_id)
+        .push(" AND chat_id = ")
+        .bind(chat_id)
+        .push(" AND agent_session_id = ")
+        .bind(agent_session_id)
+        .push(" AND conversation_snapshot IS NOT NULL")
+        .push(" ORDER BY created_at DESC, session_id DESC LIMIT ")
+        .bind(limit);
+    let rows = exec.fetch_all(q).await?;
+    let mut rows: Vec<BackgroundProcessRow> = rows
+        .iter()
+        .map(background_process_from_row)
+        .collect::<Result<_, _>>()?;
+    rows.reverse();
+    Ok(rows)
+}
+
+/// Records the scrubbed conversation captured for one background process.
+///
+/// The session id and snapshot keep an already recorded value when the caller
+/// has nothing new to write, and a row that has already been deleted is a
+/// silent no-op.
+pub async fn set_background_conversation(
+    exec: &mut DbExec<'_>,
+    computer: Id,
+    session: &str,
+    agent_session_id: Option<&str>,
+    snapshot: Option<&str>,
+) -> Result<(), StoreError> {
+    let agent_session_id = safe_agent_session_id(agent_session_id);
+    let mut q = exec.sql();
+    q.push("UPDATE background_processes SET agent_session_id = COALESCE(")
+        .bind(agent_session_id)
+        .push(", agent_session_id), conversation_snapshot = COALESCE(")
+        .bind(snapshot)
+        .push(", conversation_snapshot), updated_at = ")
+        .bind(now_millis())
+        .push(" WHERE ")
+        .where_space()
+        .push("computer_id = ")
+        .bind(computer)
+        .push(" AND session_id = ")
+        .bind(session);
+    exec.execute(q).await?;
+    Ok(())
 }
 
 /// Records that one background process exited.

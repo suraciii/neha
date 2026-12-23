@@ -21,10 +21,11 @@ use neha::folder::PathStyle;
 use neha::record::ScreenGeometry;
 
 pub use neha::computer::{
-    AccessFrame, AppControlDriver, CHANNEL_VERSION, ComputerMcpServerConfig,
-    MAINTENANCE_PROTOCOL_MIN_VERSION, MIN_CHANNEL_VERSION, McpContentBlock, McpServerInfo,
-    McpServerState, McpToolInfo, McpToolResult, ProcessReadView, ProcessSignal,
-    ReadIsolationReport, SyncedProcessSession, UpdateStage, WatchReason, WirePicture,
+    AccessFrame, AppControlDriver, CHANNEL_VERSION, CODING_CONVERSATION_CHANNEL_VERSION,
+    ComputerMcpServerConfig, MAINTENANCE_PROTOCOL_MIN_VERSION, MIN_CHANNEL_VERSION,
+    McpContentBlock, McpServerInfo, McpServerState, McpToolInfo, McpToolResult, ProcessReadView,
+    ProcessSignal, ReadIsolationReport, SyncedProcessSession, UpdateStage, WatchReason,
+    WirePicture,
 };
 
 /// Whether a cursor is at its default zero, so a frame omits it.
@@ -1445,10 +1446,11 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        AppControlDriver, CHANNEL_VERSION, ControlEvent, DeviceFrame, HostFrame,
-        MAINTENANCE_PROTOCOL_MIN_VERSION, MAX_CHANNEL_FRAME_BYTES, MAX_CONTROL_TEXT_BYTES,
-        MAX_CONTROL_TEXT_CHARS, MIN_CHANNEL_VERSION, PlatformOs, ProcessReadView, ProcessSignal,
-        SyncedProcessSession, UpdateStage, WatchReason, WireAction, WirePicture,
+        AppControlDriver, CHANNEL_VERSION, CODING_CONVERSATION_CHANNEL_VERSION, ControlEvent,
+        DeviceFrame, HostFrame, MAINTENANCE_PROTOCOL_MIN_VERSION, MAX_CHANNEL_FRAME_BYTES,
+        MAX_CONTROL_TEXT_BYTES, MAX_CONTROL_TEXT_CHARS, MIN_CHANNEL_VERSION, PlatformOs,
+        ProcessReadView, ProcessSignal, SyncedProcessSession, UpdateStage, WatchReason, WireAction,
+        WirePicture,
     };
     use crate::action::{Action, ActionStatus, ToolOutput};
     use neha::computer::DocumentOperation;
@@ -1460,12 +1462,57 @@ mod tests {
 
     #[test]
     fn the_channel_is_pinned_to_version_twenty_nine_in_a_compatibility_window_and_a_64_mib_frame() {
-        assert_eq!(CHANNEL_VERSION, 30);
+        assert_eq!(CHANNEL_VERSION, 31);
+        assert_eq!(CODING_CONVERSATION_CHANNEL_VERSION, 31);
         assert_eq!(MIN_CHANNEL_VERSION, 27);
         assert_eq!(MAINTENANCE_PROTOCOL_MIN_VERSION, 29);
         assert_eq!(MAX_CHANNEL_FRAME_BYTES, 64 * 1024 * 1024);
         assert_eq!(MAX_CONTROL_TEXT_CHARS, 2_000);
         assert_eq!(MAX_CONTROL_TEXT_BYTES, 8 * 1024);
+    }
+
+    #[test]
+    fn a_process_reply_omits_an_absent_conversation_and_round_trips_a_present_one() {
+        let reply = neha::computer::ProcessReply {
+            session: "session-1".to_owned(),
+            stdout: neha::computer::Chunk::default(),
+            stderr: neha::computer::Chunk::default(),
+            exited: false,
+            exit_code: None,
+            signal: None,
+            pty: false,
+            screen: None,
+            conversation: None,
+            written: 0,
+            note: None,
+            watch_id: None,
+        };
+        let value = serde_json::to_value(&reply).unwrap();
+        assert!(value.get("conversation").is_none());
+        assert_eq!(
+            serde_json::from_value::<neha::computer::ProcessReply>(value).unwrap(),
+            reply
+        );
+
+        let conversation = neha::coding_conversation::CodingConversationTurn {
+            agent_session_id: Some("session-1".to_owned()),
+            prompt: Some("fix it".to_owned()),
+            replies: vec!["done".to_owned()],
+            live_status: Some(neha::coding_conversation::CodingLiveStatus::Working),
+            status: neha::coding_conversation::CodingTurnStatus::Running,
+            error: None,
+            truncated: false,
+        };
+        let reply = neha::computer::ProcessReply {
+            conversation: Some(conversation),
+            ..reply
+        };
+        let value = serde_json::to_value(&reply).unwrap();
+        assert_eq!(value["conversation"]["agent_session_id"], "session-1");
+        assert_eq!(
+            serde_json::from_value::<neha::computer::ProcessReply>(value).unwrap(),
+            reply
+        );
     }
 
     #[test]
@@ -2526,6 +2573,23 @@ mod tests {
                     "session": "session-1",
                     "owner_key": "owner-1",
                     "view": "screen",
+                }),
+            ),
+            (
+                HostFrame::ProcessPeek {
+                    id: 39,
+                    bot: "bot-1".to_owned(),
+                    session: "session-1".to_owned(),
+                    owner_key: "owner-1".to_owned(),
+                    view: ProcessReadView::Conversation,
+                },
+                json!({
+                    "type": "process_peek",
+                    "id": 39,
+                    "bot": "bot-1",
+                    "session": "session-1",
+                    "owner_key": "owner-1",
+                    "view": "conversation",
                 }),
             ),
             (

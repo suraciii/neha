@@ -60,6 +60,15 @@ impl Ring {
         self.total - self.bytes.len() as u64
     }
 
+    /// Copies every byte this ring still holds, oldest first.
+    ///
+    /// A conversation read parses the whole retained stream, not a page; the
+    /// caller takes the copy under the state lock and releases it before the
+    /// parse runs.
+    fn retained(&self) -> Vec<u8> {
+        self.bytes.iter().copied().collect()
+    }
+
     /// Returns the bytes from `cursor`, at most `budget`, plus the position
     /// they start at and the bytes lost before them.
     ///

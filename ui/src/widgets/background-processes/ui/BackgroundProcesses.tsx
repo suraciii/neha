@@ -17,13 +17,14 @@ import type { Commands } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import {
   type CodingAgentMeta,
+  codingAgentKind,
   createProcessList,
-  detectCodingAgent,
   listedProcesses,
   type ProcessSessionItem,
   processCwd,
   processDetail,
   processTitle,
+  resolveCodingAgent,
   shortSession,
 } from "@/shared/lib/computers";
 import Badge from "@/shared/ui/Badge";
@@ -33,6 +34,7 @@ import Icon from "@/shared/ui/Icon";
 import Popover from "@/shared/ui/Popover";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import "./BackgroundProcesses.css";
+import CodingConversationView, { ViewConversationButton } from "./CodingConversationView";
 
 // The running clock ticks every second while a process is fresh or a reader is
 // watching it up close, and settles to a quieter step once only long runs stay.
@@ -345,16 +347,27 @@ export function ProcessActions(props: {
   commands: Commands;
   onChanged: () => void;
   onHandle?: (handle: ProcessStopHandle) => void;
+  onOpenConversation?: (item: ProcessSessionItem) => void;
 }) {
+  const running = () => props.item.can_stop && props.item.status === "running";
+  const canOpen = () =>
+    props.onOpenConversation !== undefined &&
+    props.item.can_inspect &&
+    codingAgentKind(props.item) !== null;
   return (
-    <Show when={props.item.can_stop && props.item.status === "running"}>
+    <Show when={running() || canOpen()}>
       <div class="process-actions">
-        <ProcessStop
-          item={props.item}
-          commands={props.commands}
-          onChanged={props.onChanged}
-          onHandle={props.onHandle}
-        />
+        <Show when={canOpen()}>
+          <ViewConversationButton onClick={() => props.onOpenConversation?.(props.item)} />
+        </Show>
+        <Show when={running()}>
+          <ProcessStop
+            item={props.item}
+            commands={props.commands}
+            onChanged={props.onChanged}
+            onHandle={props.onHandle}
+          />
+        </Show>
       </div>
     </Show>
   );
@@ -368,9 +381,10 @@ function ProcessRow(props: {
   commands: Commands;
   now: number;
   onChanged: () => void;
+  onOpenConversation?: (item: ProcessSessionItem) => void;
 }) {
   const title = () => processTitle(props.item);
-  const agent = createMemo(() => (props.item.can_inspect ? detectCodingAgent(props.item) : null));
+  const agent = createMemo(() => resolveCodingAgent(props.item));
 
   return (
     <div class="process-row" data-session={props.item.session_id}>
@@ -397,7 +411,12 @@ function ProcessRow(props: {
       <Show when={props.item.can_inspect}>
         <ProcessSessionRef agent={agent()} />
       </Show>
-      <ProcessActions item={props.item} commands={props.commands} onChanged={props.onChanged} />
+      <ProcessActions
+        item={props.item}
+        commands={props.commands}
+        onChanged={props.onChanged}
+        onOpenConversation={props.onOpenConversation}
+      />
     </div>
   );
 }
@@ -412,30 +431,46 @@ export function BackgroundProcessSection(props: {
   // The Activity panel and the Screen workbench can show this section at the
   // same time, so the heading id belongs to this instance, not the page.
   const titleId = createUniqueId();
+  const [conversation, setConversation] = createSignal<ProcessSessionItem | null>(null);
   const rows = () => listedProcesses(props.items);
   const runningRows = () => rows().filter((item) => item.status === "running");
   const now = createProcessClock(runningRows, () => false);
 
   return (
-    <Show when={rows().length > 0}>
-      <section class="computer__processes" aria-labelledby={titleId}>
-        <h3 class="computer__section" id={titleId}>
-          {t("chat.processes.title")}
-        </h3>
-        <div class="process-list">
-          <For each={rows()}>
-            {(item) => (
-              <ProcessRow
-                item={item}
-                commands={props.commands}
-                now={now()}
-                onChanged={props.onChanged}
-              />
-            )}
-          </For>
-        </div>
-      </section>
-    </Show>
+    <>
+      <Show when={rows().length > 0}>
+        <section class="computer__processes" aria-labelledby={titleId}>
+          <h3 class="computer__section" id={titleId}>
+            {t("chat.processes.title")}
+          </h3>
+          <div class="process-list">
+            <For each={rows()}>
+              {(item) => (
+                <ProcessRow
+                  item={item}
+                  commands={props.commands}
+                  now={now()}
+                  onChanged={props.onChanged}
+                  onOpenConversation={setConversation}
+                />
+              )}
+            </For>
+          </div>
+        </section>
+      </Show>
+      <Show when={conversation()} keyed>
+        {(item) => (
+          <CodingConversationView
+            commands={props.commands}
+            computer={item.computer}
+            sessionId={item.session_id}
+            seed={item}
+            onChanged={props.onChanged}
+            onClose={() => setConversation(null)}
+          />
+        )}
+      </Show>
+    </>
   );
 }
 
@@ -456,6 +491,7 @@ export function BackgroundProcessPill(props: {
 }) {
   const panelId = createUniqueId();
   const [localOpen, setLocalOpen] = createSignal(false);
+  const [conversation, setConversation] = createSignal<ProcessSessionItem | null>(null);
   const open = () => (props.hideTrigger ? props.open === true : localOpen());
   const setOpen = (next: boolean) => {
     if (props.hideTrigger) props.onOpenChange?.(next);
@@ -502,67 +538,91 @@ export function BackgroundProcessPill(props: {
     if (restore) queueMicrotask(() => target?.focus());
   }
 
+  // The reader asked for a conversation from inside the quick list. The list
+  // closes first, then the reading dialog opens over the place it came from;
+  // closing that dialog gives focus back to the pill's own trigger.
+  function openConversation(item: ProcessSessionItem) {
+    setOpen(false);
+    setConversation(item);
+  }
+
   return (
-    <Show when={props.items.length > 0}>
-      <Show when={!props.hideTrigger}>
-        <div class="chat__processes-wrap">
-          <button
-            class="chat__processes"
-            type="button"
-            ref={setTrigger}
-            aria-expanded={open() ? "true" : "false"}
-            aria-controls={panelId}
-            aria-label={label()}
-            onMouseEnter={tip.onMouseEnter}
-            onMouseLeave={tip.onMouseLeave}
-            onPointerDown={tip.onPointerDown}
-            onFocus={tip.onFocusIn}
-            onBlur={tip.onFocusOut}
-            onClick={() => {
-              if (!open()) props.onOpen();
-              setOpen(!open());
-            }}
-          >
-            <Icon name="terminal" size="sm" />
-            <span class="chat__processes-count" aria-hidden="true">
-              {count()}
-            </span>
-          </button>
-          <TooltipPopover
-            anchor={trigger()}
-            open={tip.open()}
-            tooltipId={tip.tooltipId}
-            content={label()}
-            onClose={tip.hide}
-          />
-        </div>
+    <>
+      <Show when={props.items.length > 0}>
+        <Show when={!props.hideTrigger}>
+          <div class="chat__processes-wrap">
+            <button
+              class="chat__processes"
+              type="button"
+              ref={setTrigger}
+              aria-expanded={open() ? "true" : "false"}
+              aria-controls={panelId}
+              aria-label={label()}
+              onMouseEnter={tip.onMouseEnter}
+              onMouseLeave={tip.onMouseLeave}
+              onPointerDown={tip.onPointerDown}
+              onFocus={tip.onFocusIn}
+              onBlur={tip.onFocusOut}
+              onClick={() => {
+                if (!open()) props.onOpen();
+                setOpen(!open());
+              }}
+            >
+              <Icon name="terminal" size="sm" />
+              <span class="chat__processes-count" aria-hidden="true">
+                {count()}
+              </span>
+            </button>
+            <TooltipPopover
+              anchor={trigger()}
+              open={tip.open()}
+              tooltipId={tip.tooltipId}
+              content={label()}
+              onClose={tip.hide}
+            />
+          </div>
+        </Show>
+        <Popover
+          anchor={props.hideTrigger ? props.anchor : trigger()}
+          open={open()}
+          onClose={close}
+          align="end"
+          minWidth={220}
+          maxWidth={320}
+          role="dialog"
+          label={t("chat.processes.title")}
+          id={panelId}
+          class="chat__processes-panel"
+        >
+          <div class="process-list">
+            <For each={props.items}>
+              {(item) => (
+                <ProcessRow
+                  item={item}
+                  commands={props.commands}
+                  now={now()}
+                  onChanged={props.onChanged}
+                  onOpenConversation={openConversation}
+                />
+              )}
+            </For>
+          </div>
+        </Popover>
       </Show>
-      <Popover
-        anchor={props.hideTrigger ? props.anchor : trigger()}
-        open={open()}
-        onClose={close}
-        align="end"
-        minWidth={220}
-        maxWidth={320}
-        role="dialog"
-        label={t("chat.processes.title")}
-        id={panelId}
-        class="chat__processes-panel"
-      >
-        <div class="process-list">
-          <For each={props.items}>
-            {(item) => (
-              <ProcessRow
-                item={item}
-                commands={props.commands}
-                now={now()}
-                onChanged={props.onChanged}
-              />
-            )}
-          </For>
-        </div>
-      </Popover>
-    </Show>
+      <Show when={conversation()} keyed>
+        {(item) => (
+          <CodingConversationView
+            commands={props.commands}
+            computer={item.computer}
+            sessionId={item.session_id}
+            seed={item}
+            onChanged={props.onChanged}
+            restoreFocus={() => (props.hideTrigger ? props.anchor : trigger())}
+            onClose={() => setConversation(null)}
+          />
+        )}
+      </Show>
+    </>
   );
 }
 

@@ -91,6 +91,15 @@ impl ApiError {
         .with_cause("unavailable")
     }
 
+    pub(crate) fn redaction_unavailable(message: impl Into<String>) -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::RedactionUnavailable,
+            message,
+        )
+        .with_cause("unavailable")
+    }
+
     pub(crate) fn quota(message: impl Into<String>) -> Self {
         Self::new(StatusCode::TOO_MANY_REQUESTS, ErrorCode::Quota, message)
     }

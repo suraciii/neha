@@ -2164,6 +2164,9 @@ mod tests {
             updated_at: 0,
             exited_at: None,
             expires_at: None,
+            agent_tool: None,
+            agent_session_id: None,
+            conversation_snapshot: None,
         }
     }
 

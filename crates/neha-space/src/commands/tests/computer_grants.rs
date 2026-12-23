@@ -211,6 +211,9 @@ async fn revoking_a_grant_stops_the_bots_background_processes_on_that_computer()
         updated_at: 0,
         exited_at: None,
         expires_at: None,
+        agent_tool: None,
+        agent_session_id: None,
+        conversation_snapshot: None,
     };
     let store = &space.plane.store;
     store

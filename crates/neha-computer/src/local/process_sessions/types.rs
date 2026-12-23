@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+pub use neha::coding_conversation::CodingConversationTurn;
 pub use neha::computer::{
     Chunk, DEFAULT_WATCH_MAX_SECS, EXITED_BACKGROUND_RETENTION,
     MAX_PROCESS_READ_BYTES as MAX_READ_BYTES, ProcessCall, ProcessInfo, ProcessReadView,

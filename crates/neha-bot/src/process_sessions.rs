@@ -2296,6 +2296,7 @@ mod tests {
             screen: None,
             written: 0,
             note: None,
+            conversation: None,
         };
         let answer = sessions
             .windowed(computer, (Some(40), Some(12)), reply, &scrubber)
@@ -2341,6 +2342,7 @@ mod tests {
             screen: None,
             written: 0,
             note: None,
+            conversation: None,
         };
         let windowed = sessions
             .windowed(computer, (Some(0), Some(0)), reply, &scrubber)
@@ -2386,6 +2388,7 @@ mod tests {
             screen: None,
             written: 0,
             note: None,
+            conversation: None,
         };
         let first = sessions
             .windowed(second_computer, (Some(0), Some(0)), gap_empty, &scrubber)
@@ -2409,6 +2412,7 @@ mod tests {
             screen: None,
             written: 0,
             note: None,
+            conversation: None,
         };
         let second = sessions
             .windowed(
@@ -2447,6 +2451,7 @@ mod tests {
             screen: None,
             written: 0,
             note: None,
+            conversation: None,
         };
         let first_short = sessions
             .windowed(third_computer, (Some(0), Some(0)), short_gap, &scrubber)
@@ -2476,6 +2481,7 @@ mod tests {
             screen: None,
             written: 0,
             note: None,
+            conversation: None,
         };
         let second_short = sessions
             .windowed(
@@ -2519,6 +2525,7 @@ mod tests {
             screen: None,
             written: 0,
             note: None,
+            conversation: None,
         };
         let overlap_first = sessions
             .windowed(
@@ -2551,6 +2558,7 @@ mod tests {
             screen: None,
             written: 0,
             note: None,
+            conversation: None,
         };
         let overlap_second = sessions
             .windowed(
@@ -2666,6 +2674,7 @@ mod tests {
             screen: None,
             written: 0,
             note: None,
+            conversation: None,
         };
         let reply = sessions
             .windowed(computer, (Some(100), Some(7)), reply, &scrubber)
@@ -2695,6 +2704,7 @@ mod tests {
             }),
             written: 0,
             note: None,
+            conversation: None,
         };
         let screen = sessions
             .windowed(computer, (Some(0), Some(0)), screen, &scrubber)
@@ -2736,6 +2746,7 @@ mod tests {
             screen: None,
             written: 0,
             note: None,
+            conversation: None,
         };
         let stopped = sessions
             .windowed(computer, (None, None), stopped, &scrubber)
@@ -2885,6 +2896,9 @@ mod tests {
             updated_at: 0,
             exited_at: None,
             expires_at: None,
+            agent_tool: None,
+            agent_session_id: None,
+            conversation_snapshot: None,
         };
         sessions.hydrate_background(&row, None);
         assert_eq!(sessions.active(computer), 1, "the process still counts");
@@ -2945,6 +2959,7 @@ mod tests {
             screen: None,
             written: 0,
             note: None,
+            conversation: None,
         };
         let reply = sessions
             .windowed(computer, (Some(0), Some(0)), reply, &scrubber)
@@ -2994,6 +3009,7 @@ mod tests {
                     screen: None,
                     written: 0,
                     note: None,
+                    conversation: None,
                 },
                 &scrubber,
             )
@@ -3046,6 +3062,7 @@ mod tests {
                     screen: None,
                     written: 0,
                     note: None,
+                    conversation: None,
                 },
                 &scrubber,
             )
@@ -3084,6 +3101,7 @@ mod tests {
                     screen: None,
                     written: 0,
                     note: None,
+                    conversation: None,
                 },
                 &scrubber,
             )
@@ -3129,6 +3147,7 @@ mod tests {
                     screen: None,
                     written: 0,
                     note: None,
+                    conversation: None,
                 },
                 &scrubber,
             )
@@ -3200,6 +3219,7 @@ mod tests {
             screen: None,
             written: 0,
             note: None,
+            conversation: None,
         };
         for session in ["session-a", "session-b"] {
             sessions
@@ -3267,6 +3287,7 @@ mod tests {
                 screen: None,
                 written: 0,
                 note: None,
+                conversation: None,
             };
             let answer = sessions
                 .windowed(computer, (Some(model_cursor), Some(0)), reply, &scrubber)

@@ -16,6 +16,7 @@ use neha_record_sql::postgres::schema::{
     quote_pg_identifier, release_schema_session_lock, space_tables_present, table_exists,
     v63_schema_present, v64_schema_present, v65_schema_present, v66_schema_present,
     v67_schema_present, v68_schema_present, v69_schema_present, v70_schema_present,
+    v71_schema_present,
 };
 use neha_record_sql::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use sqlx::Connection as _;
@@ -524,6 +525,7 @@ async fn verify_contract_objects_present(
         || !v68_schema_present(connection).await?
         || !v69_schema_present(connection).await?
         || !v70_schema_present(connection).await?
+        || !v71_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
         || !host_v15_schema_present(connection).await?
         || !host_v16_schema_present(connection).await?
@@ -532,7 +534,7 @@ async fn verify_contract_objects_present(
         || !host_v19_schema_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70 objects and valid clean indexes) and Host schema 15/16/17/18/19 objects; run migrate-schema --expand first"
+            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71 objects and valid clean indexes) and Host schema 15/16/17/18/19 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -2110,23 +2112,24 @@ mod tests {
         drop_test_schema(&url, &schema).await.unwrap();
     }
 
-    /// Proves the schema 68/69 rollout end to end on a real PostgreSQL schema:
-    /// `--expand` installs the additive schema 68 update policy, schema 69
-    /// usage-total tables, and `runs_started_at` index while the physical
-    /// baseline stays at the oldest supported version, and `--contract`
-    /// rebuilds both exact totals tables from the record in the same
-    /// transaction that advances `min_reader_version` to 69.
+    /// Proves the schema 70/71 rollout end to end on a real PostgreSQL schema
+    /// from the oldest supported baseline: `--expand` installs the additive
+    /// schema 70 reservation table and schema 71 coding-conversation columns
+    /// while the physical baseline stays at `OLDEST_SUPPORTED_SPACE_VERSION`,
+    /// and `--contract` advances `min_reader_version` to the current schema
+    /// without rebuilding the schema 69 exact usage/cost totals, which the
+    /// supported baseline already keeps live and exact.
     #[tokio::test]
-    async fn postgres_v67_expand_installs_v68_v69_and_backfills_until_contract() {
+    async fn postgres_v69_expand_installs_v70_v71_and_keeps_exact_totals_until_contract() {
         let Some(url) = test_database_url() else {
-            eprintln!("skipping PostgreSQL v67 rollout test: NEHA_TEST_DATABASE_URL is not set");
+            eprintln!("skipping PostgreSQL v69 rollout test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        const CHILD_ENV: &str = "NEHA_TEST_V67_ROLLOUT_CHILD";
+        const CHILD_ENV: &str = "NEHA_TEST_V69_ROLLOUT_CHILD";
         if std::env::var_os(CHILD_ENV).is_none() {
             let output = Command::new(std::env::current_exe().unwrap())
                 .args([
-                    "postgres_v67_expand_installs_v68_v69_and_backfills_until_contract",
+                    "postgres_v69_expand_installs_v70_v71_and_keeps_exact_totals_until_contract",
                     "--nocapture",
                 ])
                 .env(CHILD_ENV, "1")
@@ -2136,7 +2139,7 @@ mod tests {
                 .unwrap();
             assert!(
                 output.status.success(),
-                "v67 rollout child failed:\n{}\n{}",
+                "v69 rollout child failed:\n{}\n{}",
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
@@ -2147,16 +2150,15 @@ mod tests {
         let admin = test_admin_pool(&url, &schema).await.unwrap();
         let mut conn = admin.acquire().await.unwrap();
 
-        // Rewind to an authentic N-2 (67/67) baseline predating schema 68/69.
-        for table in ["bot_usage_totals", "bot_usage_cost_totals"] {
-            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
-                .execute(&mut *conn)
-                .await
-                .unwrap();
-        }
+        // Rewind to an authentic N-2 (69/69) baseline predating the additive
+        // schema 70 reservation table and schema 71 conversation columns. The
+        // schema 69 usage-total tables belong to that supported baseline, so
+        // they are never dropped here.
         for statement in [
-            "DROP INDEX runs_started_at",
-            "ALTER TABLE computers DROP COLUMN update_policy",
+            "DROP TABLE bot_workspace_dir_reservations",
+            "ALTER TABLE background_processes DROP COLUMN agent_tool",
+            "ALTER TABLE background_processes DROP COLUMN agent_session_id",
+            "ALTER TABLE background_processes DROP COLUMN conversation_snapshot",
         ] {
             sqlx::query(statement).execute(&mut *conn).await.unwrap();
         }
@@ -2167,34 +2169,41 @@ mod tests {
             .unwrap();
         assert!(
             super::space_tables_present(&mut conn).await.unwrap(),
-            "the schema 67 baseline keeps every baseline table"
+            "the oldest supported baseline keeps every baseline table"
         );
         assert!(
             super::baseline_space_catalog_present(&mut conn)
                 .await
                 .unwrap(),
-            "the schema 67 baseline keeps every baseline catalog object"
+            "the oldest supported baseline keeps every baseline catalog object"
         );
         assert!(super::v63_schema_present(&mut conn).await.unwrap());
         assert!(super::v64_schema_present(&mut conn).await.unwrap());
         assert!(super::v65_schema_present(&mut conn).await.unwrap());
         assert!(super::v66_schema_present(&mut conn).await.unwrap());
+        assert!(super::v67_schema_present(&mut conn).await.unwrap());
+        assert!(super::v68_schema_present(&mut conn).await.unwrap());
         assert!(
-            !super::v68_schema_present(&mut conn).await.unwrap(),
-            "the schema 67 baseline lacks the schema 68 update policy"
+            super::v69_schema_present(&mut conn).await.unwrap(),
+            "the supported baseline keeps the schema 69 exact usage-total tables"
         );
         assert!(
-            !super::v69_schema_present(&mut conn).await.unwrap(),
-            "the schema 67 baseline lacks the schema 69 usage-total objects"
+            !super::v70_schema_present(&mut conn).await.unwrap(),
+            "the oldest supported baseline lacks the schema 70 reservation table"
+        );
+        assert!(
+            !super::v71_schema_present(&mut conn).await.unwrap(),
+            "the oldest supported baseline lacks the schema 71 conversation columns"
         );
 
-        // One Space with a started Run pair whose counters carry, a zero-token
-        // started Run, an unstarted Run, and two ledger rows.
+        // One Space carrying one sentinel row in each schema 69 exact totals
+        // table. These rows carry distinctive values no backfill would ever
+        // produce, and a schema 69 contract rewrite would delete them first.
         let space = neha::id::Id::new();
         sqlx::query(
             "INSERT INTO host_spaces \
              (id, address, name, owner_account_id, status, created_at) \
-             VALUES ($1, 'v69-backfill', 'V69 Backfill', 'owner', 'active', 0)",
+             VALUES ($1, 'v69-window', 'V69 Window', 'owner', 'active', 0)",
         )
         .bind(space.to_string())
         .execute(&mut *conn)
@@ -2204,14 +2213,47 @@ mod tests {
             let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&admin, space)
                 .await
                 .unwrap();
-            seed_usage_totals_source_rows(tx.conn_mut(), space).await;
+            sqlx::query(
+                "INSERT INTO bot_usage_totals \
+                 (space_id, bot_id, since_started_at, uncached_input_hi, uncached_input_lo, \
+                  cache_read_hi, cache_read_lo, cache_write_hi, cache_write_lo, output_hi, \
+                  output_lo, reasoning_hi, reasoning_lo, web_search_requests_hi, \
+                  web_search_requests_lo) \
+                 VALUES ($1, 'sentinel-bot', 100, 7, 654321001, 8, 654321002, 9, 654321003, \
+                         10, 654321004, 11, 654321005, 12, 654321006)",
+            )
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO bot_usage_cost_totals \
+                 (space_id, acting_user_id, bot_id, total_cost_hi, total_cost_lo, \
+                  cache_savings_hi, cache_savings_lo) \
+                 VALUES ($1, 'sentinel-user', 'sentinel-bot', 13, 654321007, 14, 654321008)",
+            )
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
             tx.commit().await.unwrap();
         }
+        let totals_baseline = read_exact_usage_totals(&mut conn, space).await;
+        assert!(
+            totals_baseline.0.contains("sentinel-bot"),
+            "the seeded usage-total sentinel must be readable: {}",
+            totals_baseline.0
+        );
+        assert!(
+            totals_baseline.1.contains("sentinel-bot"),
+            "the seeded cost-total sentinel must be readable: {}",
+            totals_baseline.1
+        );
 
         // 1. Expand keeps the N-2 physical baseline and installs the additive
-        //    schema 68 update policy plus the schema 69 objects. The totals
-        //    tables stay empty until contract, so an N-1 reader keeps scanning
-        //    the record.
+        //    schema 70 reservation table plus the schema 71 conversation
+        //    columns. The schema 69 totals stay exactly as written, so an N-2
+        //    reader keeps serving the live exact totals.
         let expanded = super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
             .await
             .unwrap();
@@ -2220,17 +2262,25 @@ mod tests {
             expanded.space_min_reader_version,
             OLDEST_SUPPORTED_SPACE_VERSION
         );
-        assert!(super::v68_schema_present(&mut conn).await.unwrap());
-        assert!(super::v69_schema_present(&mut conn).await.unwrap());
+        assert!(
+            super::v70_schema_present(&mut conn).await.unwrap(),
+            "expand must install the schema 70 reservation table"
+        );
+        assert!(
+            super::v71_schema_present(&mut conn).await.unwrap(),
+            "expand must install the schema 71 conversation columns"
+        );
         assert!(super::clean_space_indexes_valid(&mut conn).await.unwrap());
-        let expanded_totals = count_space_rows(&mut conn, space, "bot_usage_totals").await;
         assert_eq!(
-            expanded_totals, 0,
-            "expand must not backfill before the reader gate flips"
+            read_exact_usage_totals(&mut conn, space).await,
+            totals_baseline,
+            "expand must not rewrite the live exact totals"
         );
 
-        // 2. Contract rebuilds both totals tables in the transaction that
-        //    advances `min_reader_version` to 69 and drops retired tables.
+        // 2. Contract advances both versions to `SCHEMA_VERSION` and drops the
+        //    retired tables. `space_min_reader_version` was already 69, so the
+        //    schema 69 backfill is skipped and both sentinel rows survive
+        //    byte-for-byte.
         let contracted =
             super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
                 .await
@@ -2245,14 +2295,32 @@ mod tests {
                 .unwrap();
             assert!(dropped, "contract must drop {table}");
         }
-        assert_usage_totals_backfill(&mut conn, space).await;
+        assert_eq!(
+            read_exact_usage_totals(&mut conn, space).await,
+            totals_baseline,
+            "contract from a supported baseline must not rebuild the exact totals"
+        );
+        assert_eq!(
+            count_space_rows(&mut conn, space, "bot_usage_totals").await,
+            1,
+            "contract must not add or duplicate usage-total rows"
+        );
+        assert_eq!(
+            count_space_rows(&mut conn, space, "bot_usage_cost_totals").await,
+            1,
+            "contract must not add or duplicate cost-total rows"
+        );
 
-        // Re-running contract on the contracted 69/69 record leaves the exact
-        // totals untouched, and a repeated expand is a no-op.
+        // 3. A repeated contract on the contracted record and a repeated
+        //    expand are both strict no-ops for the exact totals.
         super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
             .await
             .unwrap();
-        assert_usage_totals_backfill(&mut conn, space).await;
+        assert_eq!(
+            read_exact_usage_totals(&mut conn, space).await,
+            totals_baseline,
+            "a repeated contract must not rebuild the exact totals"
+        );
         super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
             .await
             .unwrap();
@@ -2260,82 +2328,16 @@ mod tests {
             read_version(&mut conn, "neha_schema").await.unwrap(),
             (SCHEMA_VERSION, Some(SCHEMA_VERSION))
         );
-        assert_usage_totals_backfill(&mut conn, space).await;
+        assert_eq!(
+            read_exact_usage_totals(&mut conn, space).await,
+            totals_baseline,
+            "a post-contract expand must not rewrite the exact totals"
+        );
 
         drop(conn);
         admin.close().await;
         runtime.close().await;
         drop_test_schema(&url, &schema).await.unwrap();
-    }
-
-    /// Seeds the record rows the schema 69 contract backfill aggregates.
-    async fn seed_usage_totals_source_rows(conn: &mut sqlx::PgConnection, space: neha::id::Id) {
-        for (run, bot, started_at, usage) in [
-            (
-                "run-carry-1",
-                "bot-carry",
-                Some(100_i64),
-                [600_000_000_i64, 0, 0, 0, 0, 0],
-            ),
-            (
-                "run-carry-2",
-                "bot-carry",
-                Some(50),
-                [600_000_000, 0, 0, 0, 0, 0],
-            ),
-            ("run-zero", "bot-zero", Some(10), [0, 0, 0, 0, 0, 0]),
-            ("run-unstarted", "bot-unstarted", None, [7, 7, 7, 7, 7, 7]),
-            ("run-sat-1", "bot-sat", Some(20), [i64::MAX, 0, 0, 0, 0, 0]),
-            ("run-sat-2", "bot-sat", Some(20), [i64::MAX, 0, 0, 0, 0, 0]),
-            ("run-sat-3", "bot-sat", Some(20), [i64::MAX, 0, 0, 0, 0, 0]),
-        ] {
-            sqlx::query(
-                "INSERT INTO runs (\
-                 space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, \
-                 quiet, status, started_at, seq, usage_seq, cwd_writable, \
-                 usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, \
-                 usage_reasoning, usage_web_search_requests, steps_json, plan_json) \
-                 VALUES ($1, $2, 'chat-1', $3, 'user-1', 'command-1', 'message-1', 'chat', \
-                 0, 'succeeded', $4, 1, 1, 0, $5, $6, $7, $8, $9, $10, '[]', '[]')",
-            )
-            .bind(*space.as_uuid())
-            .bind(run)
-            .bind(bot)
-            .bind(started_at)
-            .bind(usage[0])
-            .bind(usage[1])
-            .bind(usage[2])
-            .bind(usage[3])
-            .bind(usage[4])
-            .bind(usage[5])
-            .execute(&mut *conn)
-            .await
-            .unwrap();
-        }
-        for (id, bot, cost, savings) in [
-            ("usage-carry-1", Some("bot-carry"), 600_000_000_i64, 5_i64),
-            ("usage-carry-2", Some("bot-carry"), 600_000_000, 7),
-            ("usage-neg", Some("bot-carry"), -5, -7),
-            ("usage-no-bot", None, 9, 9),
-        ] {
-            sqlx::query(
-                "INSERT INTO usage_records (\
-                 space_id, id, idempotency_key, created_at, month_key, day_key, \
-                 acting_user_id, bot_id, call_kind, provider_scope, provider_id, \
-                 provider_name, model_name, uncached_input, cache_read, cache_write, output, \
-                 reasoning, cost_micro_usd, cache_savings_micro_usd, pricing_status) \
-                 VALUES ($1, $2, $2, 1, '2026-12', '2026-12-01', 'user-1', $3, 'chat', \
-                 'deployment', 'provider', 'Provider', 'model', 0, 0, 0, 0, 0, $4, $5, 'priced')",
-            )
-            .bind(*space.as_uuid())
-            .bind(id)
-            .bind(bot)
-            .bind(cost)
-            .bind(savings)
-            .execute(&mut *conn)
-            .await
-            .unwrap();
-        }
     }
 
     async fn count_space_rows(
@@ -2360,79 +2362,37 @@ mod tests {
         count
     }
 
-    /// Asserts the contract backfill produced the exact split totals.
-    async fn assert_usage_totals_backfill(conn: &mut sqlx::PgConnection, space: neha::id::Id) {
-        let carry: (i64, i64, i64, i64) = sqlx::query_as(
-            "SELECT since_started_at, uncached_input_hi, uncached_input_lo, cache_read_hi \
-             FROM bot_usage_totals WHERE space_id = $1::uuid AND bot_id = 'bot-carry'",
+    /// Reads every exact usage/cost total row for one Space as canonical text
+    /// so a rollout that rewrites or adds any row is detectable.
+    async fn read_exact_usage_totals(
+        conn: &mut sqlx::PgConnection,
+        space: neha::id::Id,
+    ) -> (String, String) {
+        let mut tx = conn.begin().await.unwrap();
+        sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+            .bind(space.to_string())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let usage: String = sqlx::query_scalar(
+            "SELECT COALESCE(string_agg(to_jsonb(totals)::text, '|' ORDER BY totals.bot_id), '') \
+             FROM bot_usage_totals totals WHERE totals.space_id = $1::uuid",
         )
         .bind(*space.as_uuid())
-        .fetch_one(&mut *conn)
+        .fetch_one(&mut *tx)
         .await
         .unwrap();
-        assert_eq!(
-            carry,
-            (50, 1, 200_000_000, 0),
-            "the remainder carry folds into the high word; since_started_at keeps the MIN"
-        );
-        let zero: (i64, i64, i64) = sqlx::query_as(
-            "SELECT since_started_at, uncached_input_hi, uncached_input_lo \
-             FROM bot_usage_totals WHERE space_id = $1::uuid AND bot_id = 'bot-zero'",
+        let cost: String = sqlx::query_scalar(
+            "SELECT COALESCE(string_agg(to_jsonb(totals)::text, '|' \
+             ORDER BY totals.acting_user_id, totals.bot_id), '') \
+             FROM bot_usage_cost_totals totals WHERE totals.space_id = $1::uuid",
         )
         .bind(*space.as_uuid())
-        .fetch_one(&mut *conn)
+        .fetch_one(&mut *tx)
         .await
         .unwrap();
-        assert_eq!(
-            zero,
-            (10, 0, 0),
-            "a zero-token started Run still establishes since_started_at"
-        );
-        let saturated: (i64, i64) = sqlx::query_as(
-            "SELECT uncached_input_hi, uncached_input_lo FROM bot_usage_totals \
-             WHERE space_id = $1::uuid AND bot_id = 'bot-sat'",
-        )
-        .bind(*space.as_uuid())
-        .fetch_one(&mut *conn)
-        .await
-        .unwrap();
-        assert_eq!(
-            saturated,
-            (18_446_744_074, 0),
-            "a total past u64::MAX clamps to the exact saturation high word"
-        );
-        let unstarted: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM bot_usage_totals \
-             WHERE space_id = $1::uuid AND bot_id = 'bot-unstarted'",
-        )
-        .bind(*space.as_uuid())
-        .fetch_one(&mut *conn)
-        .await
-        .unwrap();
-        assert_eq!(unstarted, 0, "an unstarted Run never contributes usage");
-        let costs: (i64, i64, i64, i64) = sqlx::query_as(
-            "SELECT total_cost_hi, total_cost_lo, cache_savings_hi, cache_savings_lo \
-             FROM bot_usage_cost_totals \
-             WHERE space_id = $1::uuid AND acting_user_id = 'user-1' AND bot_id = 'bot-carry'",
-        )
-        .bind(*space.as_uuid())
-        .fetch_one(&mut *conn)
-        .await
-        .unwrap();
-        assert_eq!(
-            costs,
-            (1, 200_000_000, 0, 12),
-            "negative ledger amounts clamp to zero before the split sum"
-        );
-        let no_bot: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM bot_usage_cost_totals \
-             WHERE space_id = $1::uuid AND bot_id <> 'bot-carry'",
-        )
-        .bind(*space.as_uuid())
-        .fetch_one(&mut *conn)
-        .await
-        .unwrap();
-        assert_eq!(no_bot, 0, "ledger rows without a Bot never aggregate");
+        tx.rollback().await.unwrap();
+        (usage, cost)
     }
 
     #[tokio::test]
@@ -2918,8 +2878,9 @@ mod tests {
             }
         }
 
-        // Rollout objects stay expandable: missing schema 65/66/67/68 objects refuse
-        // contract with the expand guidance, and expand installs them again.
+        // Rollout objects stay expandable: missing schema 65/66/67/68/71
+        // objects refuse contract with the expand guidance, and expand installs
+        // them again.
         for statement in [
             "DROP TABLE IF EXISTS bot_template_links",
             "ALTER TABLE bots DROP COLUMN starter_prompts_json",
@@ -2928,6 +2889,9 @@ mod tests {
             "ALTER TABLE runs DROP COLUMN usage_web_search_requests",
             "ALTER TABLE usage_records DROP COLUMN web_search_requests",
             "ALTER TABLE computers DROP COLUMN update_policy",
+            "ALTER TABLE background_processes DROP COLUMN agent_tool",
+            "ALTER TABLE background_processes DROP COLUMN agent_session_id",
+            "ALTER TABLE background_processes DROP COLUMN conversation_snapshot",
         ] {
             sqlx::query(statement).execute(&mut *conn).await.unwrap();
         }
@@ -2939,7 +2903,7 @@ mod tests {
             matches!(&contract_error, PostgresError::Config(_))
                 && contract_error
                     .to_string()
-                    .contains("schema 63/64/65/66/67/68/69/70 objects")
+                    .contains("schema 63/64/65/66/67/68/69/70/71 objects")
                 && contract_error
                     .to_string()
                     .contains("migrate-schema --expand"),
@@ -2954,6 +2918,7 @@ mod tests {
         assert!(super::v66_schema_present(&mut conn).await.unwrap());
         assert!(super::v67_schema_present(&mut conn).await.unwrap());
         assert!(super::v68_schema_present(&mut conn).await.unwrap());
+        assert!(super::v71_schema_present(&mut conn).await.unwrap());
         assert!(super::clean_space_indexes_valid(&mut conn).await.unwrap());
         drop(conn);
         admin.close().await;

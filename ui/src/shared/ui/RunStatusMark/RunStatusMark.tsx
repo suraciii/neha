@@ -1,15 +1,16 @@
 import { Match, Switch } from "solid-js";
-import type { RunStatus } from "@/shared/api";
 import Icon from "@/shared/ui/Icon";
 import Spinner from "@/shared/ui/Spinner";
 import "./RunStatusMark.css";
 
-// How a Run or one of its actions stands, as one shape. A moving ring while it
-// works, a check when it finished, an alert when it failed or timed out, a
-// pause while it waits, a clock while it queues, a square when it was
-// cancelled, and a quiet dot when the record does not say. The shape never
-// carries the meaning alone: every surface writes the status word beside it.
-export type RunMarkStatus = RunStatus | "timed_out" | "unknown";
+// How a Run, one of its actions, or a background process stands, as one shape.
+// A moving ring while it works, a check when it finished, an alert when it
+// failed or timed out, a pause while it waits, a clock while it queues, a
+// square when it was cancelled, and a quiet dot when the record does not say.
+// The shape never carries the meaning alone: every surface writes the status
+// word beside it.
+export type RunMarkStatus =
+  "queued" | "running" | "waiting" | "succeeded" | "failed" | "cancelled" | "timed_out" | "unknown";
 
 export default function RunStatusMark(props: { status: RunMarkStatus; class?: string }) {
   return (

@@ -32,9 +32,10 @@ pub use bots::{
 pub use commands::{CommandCall, QuestionAnswer};
 pub use computers::{
     ComputerCreate, ComputerSshCreate, ComputerSshProbe, ComputerSshUpdate, ComputerUpdate,
-    ProcessSessionInspect, ProcessSessionItem, ProcessSessionList, ProcessSessionListResult,
-    ProcessSessionScreen, ProcessSessionSnapshot, ProcessSessionStatus, ProcessSessionStop,
-    ProcessSessionStopResult, ProcessSessionStream, ProcessSessionView, SshAuthInput,
+    ProcessSessionConversation, ProcessSessionConversationTurn, ProcessSessionInspect,
+    ProcessSessionItem, ProcessSessionList, ProcessSessionListResult, ProcessSessionScreen,
+    ProcessSessionSnapshot, ProcessSessionStatus, ProcessSessionStop, ProcessSessionStopResult,
+    ProcessSessionStream, ProcessSessionView, SshAuthInput,
 };
 pub use extensions::{
     McpAdd, McpAppCall, McpAppResource, McpOAuthClientSource, McpOAuthClientView, McpSignInStart,
@@ -71,7 +72,7 @@ pub use usage::{
 };
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 47;
+pub const PROTOCOL_VERSION: u16 = 48;
 
 /// The oldest protocol version this build still accepts.
 ///

@@ -1838,3 +1838,188 @@ describe("RunDetailsView web activity", () => {
     expect(view.baseElement.textContent).toContain("Plain page");
   });
 });
+
+describe("RunDetailsView conversation entry", () => {
+  function processStart(overrides: Partial<TraceAction> = {}): TraceAction {
+    return action({
+      action: "p1",
+      tool: "process_start",
+      computer: "c1",
+      summary: "Start the coding agent",
+      arguments: text('{"command":"dsh --profile headless","label":"Fix the preview"}'),
+      output: text('{"session":"session-dsh","computer":"c1"}'),
+      ...overrides,
+    });
+  }
+
+  const session = (overrides: Record<string, unknown> = {}) => ({
+    session_id: "session-dsh",
+    computer: "c1",
+    bot: "b1",
+    status: "running" as const,
+    started_at: "2026-01-01T00:00:00.000Z",
+    can_inspect: true,
+    can_stop: true,
+    label: "Fix the preview",
+    command: "dsh --profile headless",
+    cwd: "/workspace/neha/ui",
+    agent_tool: "dsh" as const,
+    agent_session_id: "session-abc",
+    ...overrides,
+  });
+
+  const conversationSnapshot = {
+    session_id: "session-dsh",
+    computer: "c1",
+    bot: "b1",
+    status: "exited" as const,
+    pty: true,
+    can_stop: false,
+    label: "Fix the preview",
+    conversation: {
+      tool: "dsh" as const,
+      status: "completed" as const,
+      agent_session_id: "session-abc",
+      turns: [
+        {
+          process_session_id: "session-dsh",
+          status: "completed" as const,
+          prompt: "Fix the preview.",
+          replies: ["Fixed."],
+        },
+      ],
+    },
+  };
+
+  it("offers the conversation for an expanded process_start whose session is inspectable", async () => {
+    const initial = trace({
+      steps: [step({ step: 1, actions: [processStart()] })],
+    });
+    const h = setup(initial, (name) => {
+      if (name === "run_trace") return initial;
+      if (name === "process_session_list") return { sessions: [session()] };
+      if (name === "process_session_inspect") return conversationSnapshot;
+      throw new Error(`unexpected ${name}`);
+    });
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector('[data-action="p1"]')).toBeTruthy(),
+    );
+    fireEvent.click(element<HTMLButtonElement>(h.view.baseElement, '[data-action="p1"] button'));
+    const entry = await waitFor(() =>
+      element<HTMLButtonElement>(
+        h.view.baseElement,
+        ".run-details__action-head .coding-conv-entry",
+      ),
+    );
+    expect(entry.textContent).toBe("View conversation");
+
+    fireEvent.click(entry);
+    const dialog = await waitFor(() => element<HTMLElement>(document.body, ".coding-conv"));
+    expect(dialog).toBeTruthy();
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector(".coding-conv__prompt")).toBeTruthy(),
+    );
+    expect(h.command).toHaveBeenCalledWith("process_session_inspect", {
+      computer: "c1",
+      session_id: "session-dsh",
+      view: "conversation",
+    });
+  });
+
+  it("keeps the row quiet when the session list fails or names no coding agent", async () => {
+    const initial = trace({ steps: [step({ step: 1, actions: [processStart()] })] });
+    const failing = setup(initial, (name) => {
+      if (name === "run_trace") return initial;
+      if (name === "process_session_list") throw new Error("offline");
+      throw new Error(`unexpected ${name}`);
+    });
+    await waitFor(() =>
+      expect(failing.view.baseElement.querySelector('[data-action="p1"]')).toBeTruthy(),
+    );
+    fireEvent.click(
+      element<HTMLButtonElement>(failing.view.baseElement, '[data-action="p1"] button'),
+    );
+    await waitFor(() =>
+      expect(failing.calls.some((call) => call.name === "process_session_list")).toBe(true),
+    );
+    expect(failing.view.baseElement.querySelector(".run-details__action-head")).toBeNull();
+    cleanup();
+
+    const ordinary = setup(initial, (name) => {
+      if (name === "run_trace") return initial;
+      if (name === "process_session_list")
+        return { sessions: [session({ agent_tool: undefined })] };
+      throw new Error(`unexpected ${name}`);
+    });
+    await waitFor(() =>
+      expect(ordinary.view.baseElement.querySelector('[data-action="p1"]')).toBeTruthy(),
+    );
+    fireEvent.click(
+      element<HTMLButtonElement>(ordinary.view.baseElement, '[data-action="p1"] button'),
+    );
+    await waitFor(() =>
+      expect(ordinary.calls.some((call) => call.name === "process_session_list")).toBe(true),
+    );
+    expect(ordinary.view.baseElement.querySelector(".run-details__action-head")).toBeNull();
+  });
+
+  it("reads no session from an output that is not a whole JSON object", async () => {
+    const truncated = trace({
+      steps: [
+        step({
+          step: 1,
+          actions: [
+            processStart({
+              output: text('{"session":"session-dsh"', true),
+            }),
+          ],
+        }),
+      ],
+    });
+    const h = setup(truncated, (name) => {
+      if (name === "run_trace") return truncated;
+      throw new Error(`unexpected ${name}`);
+    });
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector('[data-action="p1"]')).toBeTruthy(),
+    );
+    fireEvent.click(element<HTMLButtonElement>(h.view.baseElement, '[data-action="p1"] button'));
+    await Promise.resolve();
+    expect(h.calls.some((call) => call.name === "process_session_list")).toBe(false);
+    expect(h.view.baseElement.querySelector(".run-details__action-head")).toBeNull();
+  });
+
+  it("returns to the Run from Back and Escape, and closes the whole layer from Close", async () => {
+    const initial = trace({ steps: [step({ step: 1, actions: [processStart()] })] });
+    const h = setup(initial, (name) => {
+      if (name === "run_trace") return initial;
+      if (name === "process_session_list") return { sessions: [session()] };
+      if (name === "process_session_inspect") return conversationSnapshot;
+      throw new Error(`unexpected ${name}`);
+    });
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector('[data-action="p1"]')).toBeTruthy(),
+    );
+    fireEvent.click(element<HTMLButtonElement>(h.view.baseElement, '[data-action="p1"] button'));
+    fireEvent.click(
+      await waitFor(() => element<HTMLButtonElement>(h.view.baseElement, ".coding-conv-entry")),
+    );
+    await waitFor(() => expect(document.querySelector(".coding-conv")).toBeTruthy());
+
+    // Escape steps back to the Run it covers.
+    const press = (key: string) => {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      document.activeElement?.dispatchEvent(event) ?? document.dispatchEvent(event);
+    };
+    press("Escape");
+    await waitFor(() => expect(document.querySelector(".coding-conv")).toBeNull());
+    expect(document.querySelector(".run-details")).toBeTruthy();
+    expect(h.onClose).not.toHaveBeenCalled();
+
+    // Reopening and pressing Close closes the Run beneath it too.
+    fireEvent.click(element<HTMLButtonElement>(h.view.baseElement, ".coding-conv-entry"));
+    const dialog = await waitFor(() => element<HTMLElement>(document.body, ".coding-conv"));
+    fireEvent.click(element<HTMLButtonElement>(dialog, ".dialog__close"));
+    expect(h.onClose).toHaveBeenCalledOnce();
+  });
+});

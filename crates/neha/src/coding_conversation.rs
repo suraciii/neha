@@ -1,0 +1,3935 @@
+//! The six coding agents Neha drives, recognized and reduced to the
+//! natural-language conversation a person reads.
+//!
+//! This module is pure: no I/O, no clock, no environment. The Computer parses
+//! its session's retained output here, the Space validates, scrubs, and
+//! stitches turns here, and both share one recognition rule so a list row, an
+//! exit capture, and a conversation view name the same agent.
+//!
+//! A coding agent is driven through ordinary `process_*` sessions. Its stream
+//! protocol is not Neha's contract and may change upstream, so every parser
+//! here is deliberately tolerant: a line that is not the JSON shape it knows
+//! is skipped, a missing terminal event is reported as a failure rather than
+//! as success, and the raw tool payloads are dropped instead of forwarded.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use ts_rs::TS;
+
+/// The most bytes one turn's prompt keeps.
+pub const MAX_PROMPT_BYTES: usize = 4 * 1024;
+/// The most bytes one turn's replies keep together.
+pub const MAX_REPLIES_BYTES: usize = 16 * 1024;
+/// The longest business session id one agent may name.
+pub const MAX_SESSION_ID_BYTES: usize = 128;
+
+/// The agent that produced one conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum CodingAgentKind {
+    /// DeepSeek Harness.
+    Dsh,
+    /// `pi` coding agent.
+    Pi,
+    /// OpenAI Codex CLI.
+    Codex,
+    /// Anthropic Claude Code.
+    Claude,
+    /// Google Antigravity CLI.
+    Agy,
+    /// OpenCode.
+    Opencode,
+}
+
+impl CodingAgentKind {
+    /// Every agent this build recognizes.
+    pub const ALL: [Self; 6] = [
+        Self::Dsh,
+        Self::Pi,
+        Self::Codex,
+        Self::Claude,
+        Self::Agy,
+        Self::Opencode,
+    ];
+
+    /// The stable wire and record spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Dsh => "dsh",
+            Self::Pi => "pi",
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+            Self::Agy => "agy",
+            Self::Opencode => "opencode",
+        }
+    }
+
+    /// Reads the stable wire and record spelling.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == value)
+    }
+
+    /// The command a person pastes to take this session over locally.
+    ///
+    /// `session_id` must already be a safe identifier; the caller validates it
+    /// with [`is_safe_session_id`] and only passes what a shell can treat as
+    /// one word. `dsh` resumes a session by its id alone, every other agent
+    /// resumes through its own flag.
+    #[must_use]
+    pub fn resume_command(self, session_id: &str) -> Option<String> {
+        if !is_safe_session_id(session_id) {
+            return None;
+        }
+        Some(match self {
+            Self::Dsh => session_id.to_owned(),
+            Self::Pi => format!("pi --session {session_id}"),
+            Self::Codex => format!("codex resume {session_id}"),
+            Self::Claude => format!("claude --resume {session_id}"),
+            Self::Agy => format!("agy --resume {session_id}"),
+            Self::Opencode => format!("opencode -s {session_id}"),
+        })
+    }
+}
+
+/// Whether one agent's session id reached a terminal state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum CodingTurnStatus {
+    /// The agent is still running.
+    #[default]
+    Running,
+    /// The agent reached its own completion.
+    Completed,
+    /// The agent reported a failure or ended without completing.
+    Failed,
+    /// The agent was stopped before it finished.
+    Stopped,
+}
+
+/// What a running coding agent is doing right now.
+///
+/// These are display words for one transient line; they are never stored, and
+/// a finished turn has none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum CodingLiveStatus {
+    /// Waiting for the agent's first reply.
+    Waiting,
+    /// Reading or searching the project.
+    Reading,
+    /// Editing or writing files.
+    Editing,
+    /// Running a command or test.
+    RunningCommand,
+    /// Searching the web or the codebase.
+    Searching,
+    /// Working without a more specific action.
+    Working,
+}
+
+/// One turn of a coding conversation, as a Computer reduces it and the Space
+/// stores it.
+///
+/// A turn is the natural language only: the prompt the Bot sent, the reply
+/// paragraphs the agent streamed, a failure reason when there is one, and the
+/// transient running word while the process is alive. Raw tool payloads never
+/// enter this shape, so the snapshot stays small even when the underlying
+/// stream is hundreds of kilobytes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodingConversationTurn {
+    /// The agent's business session id, when the stream named a safe one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_session_id: Option<String>,
+    /// The instruction the Bot sent to the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    /// The agent's reply paragraphs, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replies: Vec<String>,
+    /// What the agent is doing now; only present while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_status: Option<CodingLiveStatus>,
+    /// How the turn ended, or that it still runs.
+    #[serde(default)]
+    pub status: CodingTurnStatus,
+    /// The concise failure or refused-action reason, when it failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Whether the stream's earliest bytes were lost or its text was trimmed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+}
+
+/// Everything one stream parse needs to know about the session it read.
+pub struct CodingConversationInput<'a> {
+    /// The full command line the session runs.
+    pub command: &'a str,
+    /// The bounded input the Space wrote before the agent answered.
+    pub stdin_head: &'a str,
+    /// The retained standard output.
+    pub stdout: &'a [u8],
+    /// The retained standard error.
+    pub stderr: &'a [u8],
+    /// The exit code, when the process exited normally.
+    pub exit_code: Option<i32>,
+    /// The terminating signal, when the platform reported one.
+    pub signal: Option<i32>,
+    /// Whether the process still runs.
+    pub running: bool,
+    /// How many stdout bytes the ring dropped before the retained output.
+    pub lost_bytes: u64,
+}
+
+/// Whether a session id may be copied into a shell.
+///
+/// A copied identifier is a shell argument whenever the reader pastes it, so
+/// it starts with a letter or digit and contains no quoting or metacharacter
+/// any supported shell could interpret.
+#[must_use]
+pub fn is_safe_session_id(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    let Some(first) = bytes.first() else {
+        return false;
+    };
+    if !first.is_ascii_alphanumeric() {
+        return false;
+    }
+    if bytes.len() > MAX_SESSION_ID_BYTES {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+/// Returns the coding agent a command line drives, if any.
+///
+/// The recognition skips the wrappers starters commonly put in front of the
+/// program (`env`, `npx`, `pnpm exec`, `cd ... &&`) and accepts absolute or
+/// Windows-shimmed paths, matching the Background Processes panel.
+#[must_use]
+pub fn detect_coding_agent_command(command: &str) -> Option<CodingAgentKind> {
+    let tokens = tokenize_command(first_command_line(command));
+    let index = executable_index(&tokens);
+    match normalized_command_name(tokens.get(index)).as_str() {
+        "dsh" => Some(CodingAgentKind::Dsh),
+        "pi" => Some(CodingAgentKind::Pi),
+        "codex" => Some(CodingAgentKind::Codex),
+        "claude" => Some(CodingAgentKind::Claude),
+        "agy" => Some(CodingAgentKind::Agy),
+        "opencode" => Some(CodingAgentKind::Opencode),
+        _ => None,
+    }
+}
+
+/// Returns the business session id an explicit command line names, if any.
+///
+/// Only the positions each agent documents are read, and the result must pass
+/// [`is_safe_session_id`], so a file path or a later shell word never becomes a
+/// copied session identifier.
+#[must_use]
+pub fn extract_session_id_from_command(kind: CodingAgentKind, command: &str) -> Option<String> {
+    let tokens = tokenize_command(first_command_line(command));
+    let index = executable_index(&tokens);
+    if index >= tokens.len() {
+        return None;
+    }
+    if normalized_command_name(tokens.get(index)) != kind.as_str() {
+        return None;
+    }
+    let args = &tokens[index + 1..];
+    let found = match kind {
+        CodingAgentKind::Dsh => flag_value(args, &["--session-id"]),
+        CodingAgentKind::Pi => flag_value(args, &["--session-id", "--session"]),
+        CodingAgentKind::Codex => codex_session_id(args),
+        CodingAgentKind::Claude => flag_value(args, &["--resume", "-r", "--session-id"]),
+        CodingAgentKind::Agy => flag_value(args, &["--resume", "--conversation", "-r"]),
+        CodingAgentKind::Opencode => flag_value(args, &["--session", "-s"]),
+    }?;
+    is_safe_session_id(&found).then_some(found)
+}
+
+/// Returns the instruction a command line or its standard input carries, if
+/// any.
+///
+/// The prompt is the human's natural-language instruction, never a file path
+/// or another option's value: a heredoc body wins, then one clearly positional
+/// prompt, then the bounded standard input captured before the first output.
+#[must_use]
+pub fn extract_prompt_from_command(
+    kind: CodingAgentKind,
+    full_command: &str,
+    stdin_head: Option<&str>,
+) -> Option<String> {
+    extract_prompt_details(kind, full_command, stdin_head).map(|(prompt, _)| prompt)
+}
+
+/// Reduces one session's retained streams to the natural language one turn
+/// carries.
+///
+/// The parse reads the whole retained stream, skips an incomplete first line
+/// after a ring eviction, drops every tool payload, merges streaming deltas
+/// into reply paragraphs, and judges the terminal state from the agent's own
+/// terminal event together with the exit status. `live_status` is present only
+/// while `running` is true.
+#[must_use]
+pub fn parse_coding_conversation_turn(
+    kind: CodingAgentKind,
+    input: &CodingConversationInput<'_>,
+) -> CodingConversationTurn {
+    let mut truncated = input.lost_bytes > 0;
+
+    let stdout = String::from_utf8_lossy(input.stdout);
+    let mut events = parse_json_lines(&stdout, input.lost_bytes > 0);
+    if events.is_empty() && !input.stderr.is_empty() {
+        let stderr = String::from_utf8_lossy(input.stderr);
+        let stderr_events = parse_json_lines(&stderr, false);
+        if !stderr_events.is_empty() {
+            events = stderr_events;
+        }
+    }
+    let saw_events = !events.is_empty();
+
+    let mut outcome = match kind {
+        CodingAgentKind::Dsh => parse_dsh(&events),
+        CodingAgentKind::Pi => parse_pi(&events),
+        CodingAgentKind::Codex => parse_codex(&events),
+        CodingAgentKind::Claude => parse_claude(&events),
+        CodingAgentKind::Agy => parse_agy(&events),
+        CodingAgentKind::Opencode => parse_opencode(&events),
+    };
+    if outcome.truncated {
+        truncated = true;
+    }
+
+    // A user message echoed by the stream is the real prompt; the command line
+    // only fills in when the stream did not carry one.
+    let prompt = match outcome.prompt.take() {
+        Some(prompt) => Some(prompt),
+        None => match extract_prompt_details(kind, input.command, Some(input.stdin_head)) {
+            Some((prompt, cut)) => {
+                if cut {
+                    truncated = true;
+                }
+                Some(prompt)
+            }
+            None => None,
+        },
+    };
+
+    let mut replies_truncated = false;
+    let replies = collect_replies(std::mem::take(&mut outcome.replies), &mut replies_truncated);
+    if replies_truncated {
+        truncated = true;
+    }
+
+    let live_status = if input.running {
+        if let Some(category) = outcome.active_tools.current() {
+            Some(category)
+        } else if replies.is_empty() {
+            Some(CodingLiveStatus::Waiting)
+        } else {
+            Some(CodingLiveStatus::Working)
+        }
+    } else {
+        None
+    };
+
+    let signal = input.signal.filter(|code| *code != 0);
+    // `opencode` has no terminal success event of its own: its last
+    // `step_finish` followed by end of stream is the completion, and a
+    // non-zero exit already failed above. An exit code the Computer has not
+    // filled in yet therefore does not turn a finished stream into a failure.
+    let success_evidence = if saw_events {
+        outcome.success
+    } else {
+        input.exit_code == Some(0)
+    };
+
+    let denied = outcome.denied_error.take();
+    let status;
+    let mut raw_error: Option<String> = None;
+    if input.running {
+        status = CodingTurnStatus::Running;
+    } else if let Some(protocol_error) = outcome.protocol_error.take() {
+        status = CodingTurnStatus::Failed;
+        raw_error = Some(protocol_error);
+    } else if let Some(signal) = signal.filter(|signal| is_crash_signal(*signal)) {
+        status = CodingTurnStatus::Failed;
+        raw_error = Some(format!(
+            "The process was terminated by {}",
+            signal_name(signal)
+        ));
+    } else if signal.is_some() && denied.is_none() {
+        status = CodingTurnStatus::Stopped;
+    } else if let Some(code) = input.exit_code.filter(|code| *code != 0) {
+        status = CodingTurnStatus::Failed;
+        raw_error = Some(
+            denied
+                .clone()
+                .unwrap_or_else(|| format!("The process exited with code {code}")),
+        );
+    } else if success_evidence {
+        status = CodingTurnStatus::Completed;
+        raw_error = denied.clone();
+    } else {
+        status = CodingTurnStatus::Failed;
+        raw_error = Some(
+            denied
+                .clone()
+                .unwrap_or_else(|| "The run ended without a completion event".to_string()),
+        );
+    }
+
+    let error = match status {
+        CodingTurnStatus::Running | CodingTurnStatus::Stopped => None,
+        CodingTurnStatus::Completed => raw_error.as_deref().and_then(normalize_error),
+        CodingTurnStatus::Failed => Some(
+            raw_error
+                .as_deref()
+                .and_then(normalize_error)
+                .unwrap_or_else(|| "The run failed".to_string()),
+        ),
+    };
+
+    CodingConversationTurn {
+        agent_session_id: outcome
+            .session_id
+            .take()
+            .filter(|session_id| is_safe_session_id(session_id)),
+        prompt,
+        replies,
+        live_status,
+        status,
+        error,
+        truncated,
+    }
+}
+
+const MAX_ERROR_BYTES: usize = 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CommandToken {
+    value: String,
+    quoted: bool,
+    /// An unquoted word ended against a shell operator that continues straight
+    /// into more text (`--session-id=x;rm`). Such a boundary is not read as a
+    /// flag value or an identifier.
+    operator_attached: bool,
+}
+
+fn flush_token(
+    tokens: &mut Vec<CommandToken>,
+    value: &mut String,
+    quoted: &mut bool,
+    active: &mut bool,
+    operator_attached: bool,
+) {
+    if !*active {
+        return;
+    }
+    tokens.push(CommandToken {
+        value: std::mem::take(value),
+        quoted: *quoted,
+        operator_attached,
+    });
+    *quoted = false;
+    *active = false;
+}
+
+// The command summary keeps shell metacharacters and can end inside an open
+// quote where it was truncated. Split on whitespace and unquoted operators
+// while carrying quotes as literal grouping: double quotes accept `\"` and
+// `\\`, single quotes stay literal, and a token left open at the end is an
+// incomplete fragment and produces no match.
+fn tokenize_command(line: &str) -> Vec<CommandToken> {
+    let characters: Vec<char> = line.chars().collect();
+    let mut tokens = Vec::new();
+    let mut value = String::new();
+    let mut quoted = false;
+    let mut active = false;
+    let mut quote: Option<char> = None;
+    let mut index = 0;
+    while index < characters.len() {
+        let character = characters[index];
+        if quote == Some('\'') {
+            if character == '\'' {
+                quote = None;
+            } else {
+                value.push(character);
+            }
+            active = true;
+            index += 1;
+            continue;
+        }
+        if quote == Some('"') {
+            if character == '\\' {
+                if let Some(&escaped) = characters.get(index + 1) {
+                    if escaped == '"' || escaped == '\\' {
+                        value.push(escaped);
+                        index += 2;
+                    } else {
+                        value.push(character);
+                        index += 1;
+                    }
+                } else {
+                    value.push(character);
+                    index += 1;
+                }
+            } else if character == '"' {
+                quote = None;
+                index += 1;
+            } else {
+                value.push(character);
+                index += 1;
+            }
+            active = true;
+            continue;
+        }
+        match character {
+            '\'' | '"' => {
+                quote = Some(character);
+                quoted = true;
+                active = true;
+                index += 1;
+            }
+            character if character.is_whitespace() => {
+                flush_token(&mut tokens, &mut value, &mut quoted, &mut active, false);
+                index += 1;
+            }
+            '&' | '|' | ';' => {
+                let doubled = character != ';' && characters.get(index + 1) == Some(&character);
+                let width = if doubled { 2 } else { 1 };
+                let following = characters.get(index + width);
+                let attached =
+                    active && !quoted && following.is_some_and(|next| !next.is_whitespace());
+                flush_token(&mut tokens, &mut value, &mut quoted, &mut active, attached);
+                let mut operator = String::new();
+                operator.push(character);
+                if doubled {
+                    operator.push(character);
+                }
+                tokens.push(CommandToken {
+                    value: operator,
+                    quoted: false,
+                    operator_attached: false,
+                });
+                index += width;
+            }
+            other => {
+                value.push(other);
+                active = true;
+                index += 1;
+            }
+        }
+    }
+    if quote.is_none() {
+        flush_token(&mut tokens, &mut value, &mut quoted, &mut active, false);
+    }
+    tokens
+}
+
+fn is_command_separator(token: &CommandToken) -> bool {
+    !token.quoted && matches!(token.value.as_str(), "&&" | "||" | ";" | "|" | "&")
+}
+
+fn is_flag_boundary(token: &CommandToken) -> bool {
+    is_command_separator(token) || (!token.quoted && token.value == "--")
+}
+
+fn is_env_assignment(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == b'_') {
+        return false;
+    }
+    let mut index = 1;
+    while index < bytes.len() && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_') {
+        index += 1;
+    }
+    bytes.get(index) == Some(&b'=')
+}
+
+fn command_basename(value: &str) -> &str {
+    match value.rfind('/').max(value.rfind('\\')) {
+        Some(separator) => &value[separator + 1..],
+        None => value,
+    }
+}
+
+// Program names match case-insensitively and ignore the Windows command shim
+// suffixes, so `C:\tools\dsh.exe`, `PI.EXE`, and `claude.cmd` name their tools.
+fn normalized_command_name(token: Option<&CommandToken>) -> String {
+    let Some(token) = token else {
+        return String::new();
+    };
+    let base = command_basename(&token.value).to_ascii_lowercase();
+    for suffix in [".exe", ".cmd", ".bat"] {
+        if let Some(stripped) = base.strip_suffix(suffix) {
+            return stripped.to_string();
+        }
+    }
+    base
+}
+
+// The index of the program itself after the wrappers a starter commonly puts
+// in front of it. A path prefix is kept intact until the caller takes its
+// basename, so `/usr/local/bin/dsh` still names dsh.
+fn executable_index(tokens: &[CommandToken]) -> usize {
+    let mut index = 0;
+    while index < tokens.len() {
+        let token = &tokens[index];
+        if token.value.is_empty() || is_env_assignment(&token.value) {
+            index += 1;
+            continue;
+        }
+        let name = normalized_command_name(Some(token));
+        if name == "env" {
+            index += 1;
+            while index < tokens.len() {
+                let option = tokens[index].value.as_str();
+                if option == "-u" {
+                    index += 2;
+                    continue;
+                }
+                if option == "-i" || option == "--" {
+                    index += 1;
+                    continue;
+                }
+                break;
+            }
+            continue;
+        }
+        if name == "npx" {
+            index += 1;
+            while tokens
+                .get(index)
+                .is_some_and(|token| token.value == "-y" || token.value == "--yes")
+            {
+                index += 1;
+            }
+            continue;
+        }
+        if name == "pnpm" && tokens.get(index + 1).map(|token| token.value.as_str()) == Some("exec")
+        {
+            index += 2;
+            continue;
+        }
+        if name == "cd" {
+            // `cd <dir> && <command>` or `cd <dir>; <command>`: the directory
+            // and the separator are not part of the command that names the
+            // tool. With no such separator, cd is the only command on the
+            // line, so the directory is not a program.
+            let mut separator = index + 1;
+            while separator < tokens.len() {
+                let candidate = &tokens[separator];
+                if !candidate.quoted && (candidate.value == "&&" || candidate.value == ";") {
+                    break;
+                }
+                separator += 1;
+            }
+            if separator >= tokens.len() {
+                return tokens.len();
+            }
+            index = separator + 1;
+            continue;
+        }
+        if is_command_separator(token) {
+            index += 1;
+            continue;
+        }
+        break;
+    }
+    index
+}
+
+// The command's headline: its first non-blank line, trimmed, with the offset
+// just past that line. A recorded command may be preceded by a blank line and
+// may carry a heredoc body; neither is part of the executable line.
+fn command_headline(command: &str) -> (&str, usize) {
+    let mut offset = 0;
+    for line in command.split('\n') {
+        let line_end = offset + line.len();
+        let trimmed = line.strip_suffix('\r').unwrap_or(line).trim();
+        if !trimmed.is_empty() {
+            let rest = if line_end < command.len() {
+                line_end + 1
+            } else {
+                line_end
+            };
+            return (trimmed, rest);
+        }
+        offset = line_end + 1;
+    }
+    ("", command.len())
+}
+
+fn first_command_line(command: &str) -> &str {
+    command_headline(command).0
+}
+
+// The next argument after one of these is prompt text, not another option.
+const PROMPT_VALUE_FLAGS: [&str; 3] = ["-p", "--prompt", "--print"];
+
+fn match_value_flag<'a>(token: &'a CommandToken, names: &[&str]) -> Option<Option<&'a str>> {
+    for name in names {
+        if token.value == *name {
+            return Some(None);
+        }
+        if let Some(rest) = token
+            .value
+            .strip_prefix(name)
+            .and_then(|rest| rest.strip_prefix('='))
+        {
+            return Some(Some(rest));
+        }
+    }
+    None
+}
+
+fn flag_value(args: &[CommandToken], names: &[&str]) -> Option<String> {
+    let mut index = 0;
+    while index < args.len() {
+        let token = &args[index];
+        if is_flag_boundary(token) {
+            return None;
+        }
+        if token.quoted {
+            index += 1;
+            continue;
+        }
+        match match_value_flag(token, names) {
+            Some(None) => {
+                let value = args.get(index + 1)?;
+                if is_flag_boundary(value) {
+                    return None;
+                }
+                if value.operator_attached && !value.quoted {
+                    return None;
+                }
+                return Some(value.value.clone());
+            }
+            Some(Some(value)) => {
+                if token.operator_attached {
+                    return None;
+                }
+                return Some(value.to_string());
+            }
+            None => {}
+        }
+        if PROMPT_VALUE_FLAGS.contains(&token.value.as_str()) {
+            let value = args.get(index + 1)?;
+            if is_flag_boundary(value) {
+                return None;
+            }
+            index += 2;
+            continue;
+        }
+        index += 1;
+    }
+    None
+}
+
+const CODEX_GLOBAL_VALUE_FLAGS: [&str; 12] = [
+    "-a",
+    "--ask-for-approval",
+    "-s",
+    "--sandbox",
+    "-m",
+    "--model",
+    "-c",
+    "--config",
+    "-p",
+    "--profile",
+    "-C",
+    "--cd",
+];
+const CODEX_GLOBAL_BOOL_FLAGS: [&str; 4] = [
+    "--full-auto",
+    "--dangerously-bypass-approvals-and-sandbox",
+    "--oss",
+    "--search",
+];
+
+fn codex_session_id(args: &[CommandToken]) -> Option<String> {
+    let mut index = 0;
+    while index < args.len() {
+        let token = &args[index];
+        if is_flag_boundary(token) {
+            return None;
+        }
+        if token.quoted {
+            return None;
+        }
+        match match_value_flag(token, &CODEX_GLOBAL_VALUE_FLAGS) {
+            Some(None) => {
+                let value = args.get(index + 1)?;
+                if is_flag_boundary(value) {
+                    return None;
+                }
+                if value.operator_attached && !value.quoted {
+                    return None;
+                }
+                index += 2;
+                continue;
+            }
+            Some(Some(_)) => {
+                if token.operator_attached {
+                    return None;
+                }
+                index += 1;
+                continue;
+            }
+            None => {}
+        }
+        if CODEX_GLOBAL_BOOL_FLAGS.contains(&token.value.as_str()) {
+            index += 1;
+            continue;
+        }
+        if token.value == "resume" {
+            let id = args.get(index + 1)?;
+            if is_flag_boundary(id) || id.operator_attached {
+                return None;
+            }
+            return Some(id.value.clone());
+        }
+        if token.value == "exec" {
+            let next = args.get(index + 1)?;
+            if is_flag_boundary(next) || next.quoted || next.operator_attached {
+                return None;
+            }
+            if next.value != "resume" {
+                return None;
+            }
+            let id = args.get(index + 2)?;
+            if is_flag_boundary(id) || id.operator_attached {
+                return None;
+            }
+            return Some(id.value.clone());
+        }
+        return None;
+    }
+    None
+}
+
+fn looks_like_path(value: &str) -> bool {
+    if value.starts_with('/')
+        || value.starts_with("./")
+        || value.starts_with("../")
+        || value.starts_with('~')
+    {
+        return true;
+    }
+    let bytes = value.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+    {
+        return true;
+    }
+    value.contains('\\') && !value.chars().any(char::is_whitespace)
+}
+
+// A redirection operand: an optional file descriptor, an operator, then at
+// most one word (`2>err.log`, `<<'EOF'`, `>`). A prompt that merely starts
+// with a shell character (`"<div> fix the markup"`) carries a space after the
+// operator and is not one.
+fn is_redirection(token: &CommandToken) -> bool {
+    let mut rest = token.value.as_str();
+    rest = rest.trim_start_matches(|character: char| character.is_ascii_digit());
+    if !rest.starts_with('<') && !rest.starts_with('>') {
+        return false;
+    }
+    rest = rest.trim_start_matches(['<', '>', '&', '-']);
+    !rest.chars().any(char::is_whitespace)
+}
+
+// `2>&1`, `>>`, `>`, `>&2`: a token that is nothing but the operator. Only an
+// unquoted one takes the next word as its target; a here-document marker such
+// as `<<'EOF'` carries its delimiter in the same token, and its body is read
+// by the command's own here-document parse instead.
+fn is_pure_redirection_operator(token: &CommandToken) -> bool {
+    let value = token
+        .value
+        .trim_start_matches(|character: char| character.is_ascii_digit());
+    !token.quoted
+        && !value.is_empty()
+        && value
+            .chars()
+            .all(|character| matches!(character, '<' | '>' | '&' | '-'))
+}
+
+// Shell redirections are not arguments to the agent. Skip the token and, for
+// an operator written apart from its target, the target word too; an fd
+// duplication such as `2>&1` spans three tokens because `&` is an operator.
+fn redirection_skip(args: &[CommandToken], index: usize) -> usize {
+    let token = &args[index];
+    if let (Some(next), Some(target)) = (args.get(index + 1), args.get(index + 2))
+        && !next.quoted
+        && next.value == "&"
+    {
+        let target_value = target.value.as_str();
+        if target_value == "-"
+            || (!target_value.is_empty()
+                && target_value
+                    .chars()
+                    .all(|character| character.is_ascii_digit()))
+        {
+            return index + 3;
+        }
+    }
+    if is_pure_redirection_operator(token)
+        && let Some(next) = args.get(index + 1)
+        && !is_command_separator(next)
+        && !is_flag_boundary(next)
+    {
+        return index + 2;
+    }
+    index + 1
+}
+
+fn accept_prompt_candidate(value: &str) -> Option<(String, bool)> {
+    if value == "-" || looks_like_path(value) {
+        return None;
+    }
+    let cleaned = clean_text(value);
+    if cleaned.is_empty() {
+        return None;
+    }
+    Some(truncate_bytes(&cleaned, MAX_PROMPT_BYTES))
+}
+
+fn scan_prompt_args(
+    args: &[CommandToken],
+    value_flags: &[&str],
+    bool_flags: &[&str],
+) -> Option<(String, bool)> {
+    let mut index = 0;
+    let mut after_double_dash = false;
+    while index < args.len() {
+        let token = &args[index];
+        if is_command_separator(token) {
+            return None;
+        }
+        if is_redirection(token) {
+            index = redirection_skip(args, index);
+            continue;
+        }
+        if !after_double_dash && token.value == "--" {
+            after_double_dash = true;
+            index += 1;
+            continue;
+        }
+        if after_double_dash {
+            if token.value.trim().is_empty() {
+                index += 1;
+                continue;
+            }
+            return accept_prompt_candidate(&token.value);
+        }
+        if token.value.trim().is_empty() {
+            index += 1;
+            continue;
+        }
+        if token.value == "-" {
+            return None;
+        }
+        if token.value.starts_with('-') {
+            match match_value_flag(token, value_flags) {
+                Some(Some(_)) => {
+                    index += 1;
+                    continue;
+                }
+                Some(None) => {
+                    let value = args.get(index + 1)?;
+                    if is_flag_boundary(value) {
+                        return None;
+                    }
+                    index += 2;
+                    continue;
+                }
+                None => {}
+            }
+            if bool_flags.contains(&token.value.as_str()) {
+                index += 1;
+                continue;
+            }
+            return None;
+        }
+        return accept_prompt_candidate(&token.value);
+    }
+    None
+}
+
+const DSH_PROMPT_VALUE_FLAGS: [&str; 8] = [
+    "--profile",
+    "--session-id",
+    "--approval-policy",
+    "--add-dir",
+    "--permission-mode",
+    "--patch",
+    "--model",
+    "--provider",
+];
+const DSH_PROMPT_BOOL_FLAGS: [&str; 3] = ["--json", "--help", "--version"];
+const PI_PROMPT_VALUE_FLAGS: [&str; 7] = [
+    "--session-id",
+    "--session",
+    "--mode",
+    "--model",
+    "--provider",
+    "--tools",
+    "--thinking",
+];
+const PI_PROMPT_BOOL_FLAGS: [&str; 5] =
+    ["-p", "--print", "--approve", "--no-approve", "--no-session"];
+const CLAUDE_PROMPT_VALUE_FLAGS: [&str; 13] = [
+    "--output-format",
+    "--permission-mode",
+    "--session-id",
+    "--resume",
+    "-r",
+    "--model",
+    "--max-turns",
+    "--allowedTools",
+    "--tools",
+    "--add-dir",
+    "--system-prompt",
+    "--append-system-prompt",
+    "--fork-session",
+];
+const CLAUDE_PROMPT_BOOL_FLAGS: [&str; 8] = [
+    "-p",
+    "--print",
+    "--verbose",
+    "--include-partial-messages",
+    "--dangerously-skip-permissions",
+    "--continue",
+    "-c",
+    "--sso",
+];
+const AGY_PROMPT_VALUE_FLAGS: [&str; 8] = [
+    "--output-format",
+    "--mode",
+    "--model",
+    "--effort",
+    "--add-dir",
+    "--resume",
+    "--conversation",
+    "-r",
+];
+const AGY_PROMPT_BOOL_FLAGS: [&str; 4] = ["-p", "--no-server", "--sandbox", "--help"];
+const CODEX_PROMPT_VALUE_FLAGS: [&str; 16] = [
+    "-a",
+    "--ask-for-approval",
+    "-s",
+    "--sandbox",
+    "-m",
+    "--model",
+    "-c",
+    "--config",
+    "-p",
+    "--profile",
+    "-C",
+    "--cd",
+    "-o",
+    "--output-last-message",
+    "--color",
+    "--add-dir",
+];
+const CODEX_PROMPT_BOOL_FLAGS: [&str; 8] = [
+    "--full-auto",
+    "--dangerously-bypass-approvals-and-sandbox",
+    "--oss",
+    "--search",
+    "--json",
+    "--skip-git-repo-check",
+    "--worktree",
+    "--approve-for-me",
+];
+const OPENCODE_PROMPT_VALUE_FLAGS: [&str; 6] =
+    ["--format", "--session", "-s", "--model", "-m", "--provider"];
+const OPENCODE_PROMPT_BOOL_FLAGS: [&str; 3] = ["--standalone", "--auto", "--print-logs"];
+
+fn scan_codex_prompt(args: &[CommandToken]) -> Option<(String, bool)> {
+    let mut index = 0;
+    let mut after_double_dash = false;
+    while index < args.len() {
+        let token = &args[index];
+        if is_command_separator(token) {
+            return None;
+        }
+        if is_redirection(token) {
+            index = redirection_skip(args, index);
+            continue;
+        }
+        if !after_double_dash && token.value == "--" {
+            after_double_dash = true;
+            index += 1;
+            continue;
+        }
+        if after_double_dash {
+            if token.value.trim().is_empty() {
+                index += 1;
+                continue;
+            }
+            return accept_prompt_candidate(&token.value);
+        }
+        if token.value.trim().is_empty() {
+            index += 1;
+            continue;
+        }
+        if token.value == "-" {
+            return None;
+        }
+        if token.value.starts_with('-') {
+            match match_value_flag(token, &CODEX_PROMPT_VALUE_FLAGS) {
+                Some(Some(_)) => {
+                    index += 1;
+                    continue;
+                }
+                Some(None) => {
+                    let value = args.get(index + 1)?;
+                    if is_flag_boundary(value) {
+                        return None;
+                    }
+                    index += 2;
+                    continue;
+                }
+                None => {}
+            }
+            if CODEX_PROMPT_BOOL_FLAGS.contains(&token.value.as_str()) {
+                index += 1;
+                continue;
+            }
+            return None;
+        }
+        match token.value.as_str() {
+            "exec" => {
+                let next = args.get(index + 1)?;
+                if is_command_separator(next) {
+                    return None;
+                }
+                if next.value == "review" {
+                    return None;
+                }
+                if next.value == "resume" {
+                    let id = args.get(index + 2)?;
+                    if is_flag_boundary(id) || id.value.is_empty() || id.value.starts_with('-') {
+                        return None;
+                    }
+                    index += 3;
+                    continue;
+                }
+                index += 1;
+            }
+            "resume" => {
+                let id = args.get(index + 1)?;
+                if is_flag_boundary(id) || id.value.is_empty() || id.value.starts_with('-') {
+                    return None;
+                }
+                index += 2;
+            }
+            "review" => {
+                index += 1;
+            }
+            _ => return accept_prompt_candidate(&token.value),
+        }
+    }
+    None
+}
+
+fn scan_opencode_prompt(args: &[CommandToken]) -> Option<(String, bool)> {
+    let first = args.first()?;
+    if is_command_separator(first) || first.value != "run" {
+        return None;
+    }
+    scan_prompt_args(
+        &args[1..],
+        &OPENCODE_PROMPT_VALUE_FLAGS,
+        &OPENCODE_PROMPT_BOOL_FLAGS,
+    )
+}
+
+fn extract_positional_prompt(kind: CodingAgentKind, full_command: &str) -> Option<(String, bool)> {
+    let tokens = tokenize_command(first_command_line(full_command));
+    let index = executable_index(&tokens);
+    if index >= tokens.len() {
+        return None;
+    }
+    if normalized_command_name(tokens.get(index)) != kind.as_str() {
+        return None;
+    }
+    let args = &tokens[index + 1..];
+    match kind {
+        CodingAgentKind::Dsh => {
+            scan_prompt_args(args, &DSH_PROMPT_VALUE_FLAGS, &DSH_PROMPT_BOOL_FLAGS)
+        }
+        CodingAgentKind::Pi => {
+            scan_prompt_args(args, &PI_PROMPT_VALUE_FLAGS, &PI_PROMPT_BOOL_FLAGS)
+        }
+        CodingAgentKind::Claude => {
+            scan_prompt_args(args, &CLAUDE_PROMPT_VALUE_FLAGS, &CLAUDE_PROMPT_BOOL_FLAGS)
+        }
+        CodingAgentKind::Codex => scan_codex_prompt(args),
+        CodingAgentKind::Agy => {
+            scan_prompt_args(args, &AGY_PROMPT_VALUE_FLAGS, &AGY_PROMPT_BOOL_FLAGS)
+        }
+        CodingAgentKind::Opencode => scan_opencode_prompt(args),
+    }
+}
+
+fn find_heredoc_marker(header: &str) -> Option<usize> {
+    let bytes = header.as_bytes();
+    let mut index = 0;
+    let mut quote: Option<char> = None;
+    while index < header.len() {
+        let character = header[index..].chars().next()?;
+        if let Some(open) = quote {
+            if open == '"' && character == '\\' {
+                index += 1;
+                if let Some(next) = header[index..].chars().next() {
+                    index += next.len_utf8();
+                }
+                continue;
+            }
+            if character == open {
+                quote = None;
+            }
+            index += character.len_utf8();
+            continue;
+        }
+        match character {
+            '\'' | '"' => {
+                quote = Some(character);
+                index += character.len_utf8();
+            }
+            '\\' => {
+                index += 1;
+                if let Some(next) = header[index..].chars().next() {
+                    index += next.len_utf8();
+                }
+            }
+            '<' => {
+                let doubled = bytes.get(index + 1) == Some(&b'<');
+                let tripled = bytes.get(index + 2) == Some(&b'<');
+                let preceded = index > 0 && bytes[index - 1] == b'<';
+                if doubled && !tripled && !preceded {
+                    return Some(index);
+                }
+                index += 1;
+            }
+            _ => index += character.len_utf8(),
+        }
+    }
+    None
+}
+
+fn parse_heredoc_delimiter(header: &str, marker: usize) -> Option<(bool, String)> {
+    let bytes = header.as_bytes();
+    let mut cursor = marker + 2;
+    let strip_tabs = bytes.get(cursor) == Some(&b'-');
+    if strip_tabs {
+        cursor += 1;
+    }
+    while matches!(bytes.get(cursor), Some(b' ' | b'\t')) {
+        cursor += 1;
+    }
+    let first = *bytes.get(cursor)?;
+    let mut delimiter = String::new();
+    if first == b'\'' || first == b'"' {
+        let open = first as char;
+        cursor += 1;
+        let mut closed = false;
+        while cursor < header.len() {
+            let character = header[cursor..].chars().next()?;
+            if open == '"' && character == '\\' {
+                cursor += 1;
+                if let Some(next) = header[cursor..].chars().next() {
+                    delimiter.push(next);
+                    cursor += next.len_utf8();
+                }
+                continue;
+            }
+            if character == open {
+                closed = true;
+                break;
+            }
+            delimiter.push(character);
+            cursor += character.len_utf8();
+        }
+        if !closed {
+            return None;
+        }
+    } else {
+        while cursor < header.len() {
+            let character = header[cursor..].chars().next()?;
+            if character.is_whitespace()
+                || matches!(character, ';' | '&' | '|' | '<' | '>' | '(' | ')' | '`')
+            {
+                break;
+            }
+            if character == '\\' {
+                cursor += 1;
+                if let Some(next) = header[cursor..].chars().next() {
+                    delimiter.push(next);
+                    cursor += next.len_utf8();
+                }
+                continue;
+            }
+            delimiter.push(character);
+            cursor += character.len_utf8();
+        }
+    }
+    if delimiter.is_empty() {
+        None
+    } else {
+        Some((strip_tabs, delimiter))
+    }
+}
+
+fn collect_heredoc_body(rest: &str, delimiter: &str, strip_tabs: bool) -> Option<String> {
+    let mut body = String::new();
+    let mut line_start = 0;
+    let mut first_line = true;
+    loop {
+        let (line, next) = match rest[line_start..].find('\n') {
+            Some(offset) => (
+                &rest[line_start..line_start + offset],
+                Some(line_start + offset + 1),
+            ),
+            None => (&rest[line_start..], None),
+        };
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let candidate = if strip_tabs {
+            line.trim_start_matches('\t')
+        } else {
+            line
+        };
+        if candidate == delimiter {
+            return Some(body);
+        }
+        if !first_line {
+            body.push('\n');
+        }
+        body.push_str(candidate);
+        first_line = false;
+        {
+            let next = next?;
+            line_start = next
+        }
+    }
+}
+
+fn extract_heredoc_prompt(command: &str) -> Option<(String, bool)> {
+    let (header, rest) = command_headline(command);
+    let marker = find_heredoc_marker(header)?;
+    let (strip_tabs, delimiter) = parse_heredoc_delimiter(header, marker)?;
+    let body = collect_heredoc_body(&command[rest..], &delimiter, strip_tabs)?;
+    let cleaned = clean_text(&body);
+    if cleaned.is_empty() {
+        return None;
+    }
+    Some(truncate_bytes(&cleaned, MAX_PROMPT_BYTES))
+}
+
+fn extract_prompt_details(
+    kind: CodingAgentKind,
+    full_command: &str,
+    stdin_head: Option<&str>,
+) -> Option<(String, bool)> {
+    if let Some(prompt) = extract_heredoc_prompt(full_command) {
+        return Some(prompt);
+    }
+    if let Some(prompt) = extract_positional_prompt(kind, full_command) {
+        return Some(prompt);
+    }
+    let head = stdin_head?;
+    let cleaned = clean_text(head);
+    if cleaned.is_empty() {
+        return None;
+    }
+    Some(truncate_bytes(&cleaned, MAX_PROMPT_BYTES))
+}
+
+fn clean_text(raw: &str) -> String {
+    let mut normalized = String::with_capacity(raw.len());
+    let mut characters = raw.chars().peekable();
+    while let Some(character) = characters.next() {
+        if character == '\r' {
+            if characters.peek() == Some(&'\n') {
+                characters.next();
+                normalized.push('\n');
+            }
+        } else if character == '\n' || character == '\t' {
+            normalized.push(character);
+        } else if character == '\0' || character.is_control() {
+            // Drop everything else a reader cannot see.
+        } else {
+            normalized.push(character);
+        }
+    }
+    normalized.trim().to_string()
+}
+
+fn truncate_bytes(text: &str, limit: usize) -> (String, bool) {
+    if text.len() <= limit {
+        return (text.to_string(), false);
+    }
+    let mut end = limit;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (text[..end].to_string(), true)
+}
+
+fn normalize_error(raw: &str) -> Option<String> {
+    let cleaned = clean_text(raw);
+    if cleaned.is_empty() {
+        return None;
+    }
+    Some(truncate_bytes(&cleaned, MAX_ERROR_BYTES).0)
+}
+
+fn value_string<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty())
+}
+
+fn first_string_at<'a>(value: &'a Value, paths: &[&[&str]]) -> Option<&'a str> {
+    for path in paths {
+        let mut current = value;
+        let mut found = true;
+        for key in *path {
+            match current.get(*key) {
+                Some(next) => current = next,
+                None => {
+                    found = false;
+                    break;
+                }
+            }
+        }
+        if !found {
+            continue;
+        }
+        if let Some(text) = current.as_str()
+            && !text.trim().is_empty()
+        {
+            return Some(text);
+        }
+    }
+    None
+}
+
+fn tool_name_from_value(value: Option<&Value>) -> Option<String> {
+    let value = value?;
+    if let Some(text) = value.as_str() {
+        return (!text.trim().is_empty()).then(|| text.to_string());
+    }
+    first_string_at(
+        value,
+        &[&["name"], &["tool"], &["toolName"], &["tool_name"]],
+    )
+    .map(str::to_string)
+}
+
+fn block_text(block: &Value) -> Option<&str> {
+    match block {
+        Value::String(text) => Some(text.as_str()),
+        Value::Object(_) => {
+            let kind = block.get("type").and_then(Value::as_str);
+            if kind.is_none() || kind == Some("text") {
+                block.get("text").and_then(Value::as_str)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn content_text(content: &Value) -> Option<String> {
+    match content {
+        Value::String(text) => {
+            if text.trim().is_empty() {
+                None
+            } else {
+                Some(text.clone())
+            }
+        }
+        Value::Array(blocks) => {
+            let mut parts: Vec<&str> = Vec::new();
+            for block in blocks {
+                if let Some(text) = block_text(block)
+                    && !text.trim().is_empty()
+                {
+                    parts.push(text);
+                }
+            }
+            if parts.is_empty() {
+                None
+            } else {
+                Some(parts.join("\n\n"))
+            }
+        }
+        Value::Object(_) => block_text(content)
+            .filter(|text| !text.trim().is_empty())
+            .map(str::to_string),
+        _ => None,
+    }
+}
+
+fn record_session_id(slot: &mut Option<String>, candidate: Option<&str>) {
+    if slot.is_some() {
+        return;
+    }
+    let Some(candidate) = candidate else {
+        return;
+    };
+    if is_safe_session_id(candidate) {
+        *slot = Some(candidate.to_string());
+    }
+}
+
+fn consider_prompt(outcome: &mut ProtocolOutcome, raw: &str) {
+    if outcome.prompt.is_some() {
+        return;
+    }
+    let cleaned = clean_text(raw);
+    if cleaned.is_empty() {
+        return;
+    }
+    let (text, cut) = truncate_bytes(&cleaned, MAX_PROMPT_BYTES);
+    if cut {
+        outcome.truncated = true;
+    }
+    outcome.prompt = Some(text);
+}
+
+fn record_protocol_error(outcome: &mut ProtocolOutcome, message: &str) {
+    if outcome.protocol_error.is_some() || message.trim().is_empty() {
+        return;
+    }
+    outcome.protocol_error = Some(message.to_string());
+}
+
+fn contains_any(haystack: &str, needles: &[&str]) -> bool {
+    needles.iter().any(|needle| haystack.contains(needle))
+}
+
+fn classify_tool(name: &str) -> CodingLiveStatus {
+    let lower = name.to_ascii_lowercase();
+    if contains_any(
+        &lower,
+        &["bash", "shell", "command", "exec", "terminal", "powershell"],
+    ) {
+        CodingLiveStatus::RunningCommand
+    } else if contains_any(
+        &lower,
+        &[
+            "read",
+            "view",
+            "cat",
+            "list",
+            "open",
+            "file_read",
+            "get_file",
+        ],
+    ) {
+        CodingLiveStatus::Reading
+    } else if contains_any(
+        &lower,
+        &["edit", "write", "patch", "apply", "create", "replace"],
+    ) {
+        CodingLiveStatus::Editing
+    } else if contains_any(&lower, &["search", "grep", "glob", "find", "web", "fetch"]) {
+        CodingLiveStatus::Searching
+    } else {
+        CodingLiveStatus::Working
+    }
+}
+
+fn is_benign_finish_reason(reason: &str) -> bool {
+    matches!(
+        reason.to_ascii_lowercase().as_str(),
+        "completed"
+            | "complete"
+            | "success"
+            | "succeeded"
+            | "done"
+            | "stop"
+            | "stopped"
+            | "end_turn"
+            | "endturn"
+            | "finished"
+            | "normal"
+            | "ok"
+            | "none"
+            | "natural"
+            | "stop_sequence"
+            | "model_stop"
+    )
+}
+
+fn fatal_finished_reason(value: &Value) -> Option<String> {
+    match value {
+        Value::Null => None,
+        Value::Bool(false) => None,
+        Value::Bool(true) => Some("true".to_string()),
+        Value::String(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() || is_benign_finish_reason(trimmed) {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        Value::Object(map) => {
+            if let Some(fatal) = map.get("fatal").and_then(Value::as_bool) {
+                if !fatal {
+                    return None;
+                }
+                let detail = first_string_at(
+                    value,
+                    &[
+                        &["message"],
+                        &["reason"],
+                        &["kind"],
+                        &["type"],
+                        &["name"],
+                        &["code"],
+                    ],
+                );
+                return Some(detail.unwrap_or("fatal").to_string());
+            }
+            for key in [
+                "message", "reason", "kind", "type", "name", "code", "status",
+            ] {
+                if let Some(text) = map.get(key).and_then(Value::as_str) {
+                    let trimmed = text.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if is_benign_finish_reason(trimmed) {
+                        return None;
+                    }
+                    return Some(trimmed.to_string());
+                }
+            }
+            if map.is_empty() {
+                None
+            } else {
+                Some(value.to_string())
+            }
+        }
+        Value::Array(items) => {
+            if items.is_empty() {
+                None
+            } else {
+                Some(value.to_string())
+            }
+        }
+        other => Some(other.to_string()),
+    }
+}
+
+fn denied_actions_summary(value: Option<&Value>) -> Option<String> {
+    let actions = value?.as_array()?;
+    if actions.is_empty() {
+        return None;
+    }
+    let mut names: Vec<String> = Vec::new();
+    for action in actions {
+        let name = match action {
+            Value::String(text) => {
+                let trimmed = text.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_string())
+            }
+            Value::Object(_) => first_string_at(
+                action,
+                &[
+                    &["action"],
+                    &["tool"],
+                    &["name"],
+                    &["tool_name"],
+                    &["description"],
+                    &["title"],
+                    &["tool", "name"],
+                ],
+            )
+            .map(str::to_string),
+            _ => None,
+        };
+        if let Some(name) = name
+            && !names.iter().any(|existing| existing == &name)
+        {
+            names.push(name);
+        }
+        if names.len() >= 3 {
+            break;
+        }
+    }
+    if names.is_empty() {
+        Some("The agent was denied permission for an action".to_string())
+    } else {
+        Some(format!(
+            "The agent was denied permission for: {}",
+            names.join(", ")
+        ))
+    }
+}
+
+fn is_crash_signal(signal: i32) -> bool {
+    // SIGILL, SIGABRT, SIGBUS, SIGSEGV: a crash, not a stop.
+    matches!(signal, 4 | 6 | 7 | 11)
+}
+
+fn signal_name(signal: i32) -> String {
+    match signal {
+        1 => "SIGHUP".to_string(),
+        2 => "SIGINT".to_string(),
+        3 => "SIGQUIT".to_string(),
+        4 => "SIGILL".to_string(),
+        6 => "SIGABRT".to_string(),
+        7 => "SIGBUS".to_string(),
+        8 => "SIGFPE".to_string(),
+        9 => "SIGKILL".to_string(),
+        11 => "SIGSEGV".to_string(),
+        13 => "SIGPIPE".to_string(),
+        14 => "SIGALRM".to_string(),
+        15 => "SIGTERM".to_string(),
+        other => format!("signal {other}"),
+    }
+}
+
+#[derive(Default)]
+struct ActiveTools {
+    entries: Vec<(Option<String>, CodingLiveStatus)>,
+}
+
+impl ActiveTools {
+    fn set(&mut self, key: Option<String>, category: CodingLiveStatus) {
+        if let Some(position) = self
+            .entries
+            .iter()
+            .position(|(existing, _)| *existing == key)
+        {
+            self.entries.remove(position);
+        }
+        self.entries.push((key, category));
+    }
+
+    fn clear(&mut self, key: Option<String>) {
+        match key {
+            Some(key) => self
+                .entries
+                .retain(|(existing, _)| existing.as_deref() != Some(key.as_str())),
+            None => self.entries.clear(),
+        }
+    }
+
+    fn current(&self) -> Option<CodingLiveStatus> {
+        self.entries.last().map(|(_, category)| *category)
+    }
+}
+
+#[derive(Default)]
+struct ReplySegment {
+    text: String,
+    key: Option<String>,
+}
+
+#[derive(Default)]
+struct ReplyBuilder {
+    segments: Vec<ReplySegment>,
+    streaming: bool,
+}
+
+impl ReplyBuilder {
+    fn append_delta(&mut self, delta: &str) {
+        if delta.is_empty() {
+            return;
+        }
+        if !self.streaming {
+            self.segments.push(ReplySegment {
+                text: String::new(),
+                key: None,
+            });
+            self.streaming = true;
+        }
+        if let Some(last) = self.segments.last_mut() {
+            last.text.push_str(delta);
+        }
+    }
+
+    fn begin_message(&mut self) {
+        self.streaming = false;
+    }
+
+    fn finish_stream(&mut self, final_text: Option<&str>) {
+        if let Some(text) = final_text.filter(|text| !text.is_empty()) {
+            if self.streaming {
+                if let Some(last) = self.segments.last_mut() {
+                    last.text = text.to_string();
+                }
+            } else {
+                self.segments.push(ReplySegment {
+                    text: text.to_string(),
+                    key: None,
+                });
+            }
+        }
+        self.streaming = false;
+    }
+
+    fn push_complete(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.streaming = false;
+        self.segments.push(ReplySegment {
+            text: text.to_string(),
+            key: None,
+        });
+    }
+
+    fn replace_keyed(&mut self, key: &str, text: &str) {
+        self.streaming = false;
+        if let Some(segment) = self
+            .segments
+            .iter_mut()
+            .find(|segment| segment.key.as_deref() == Some(key))
+        {
+            segment.text = text.to_string();
+            return;
+        }
+        self.segments.push(ReplySegment {
+            text: text.to_string(),
+            key: Some(key.to_string()),
+        });
+    }
+
+    fn last_cleaned(&self) -> Option<String> {
+        self.segments
+            .iter()
+            .rev()
+            .map(|segment| clean_text(&segment.text))
+            .find(|text| !text.is_empty())
+    }
+
+    fn push_fallback_exact(&mut self, text: &str) {
+        let candidate = clean_text(text);
+        if candidate.is_empty() {
+            return;
+        }
+        self.streaming = false;
+        if self.last_cleaned().as_deref() == Some(candidate.as_str()) {
+            return;
+        }
+        self.segments.push(ReplySegment {
+            text: candidate,
+            key: None,
+        });
+    }
+
+    fn push_fallback_prefix(&mut self, text: &str) {
+        let candidate = clean_text(text);
+        if candidate.is_empty() {
+            return;
+        }
+        self.streaming = false;
+        if let Some(last) = self.last_cleaned()
+            && (last == candidate || last.starts_with(&candidate) || candidate.starts_with(&last))
+        {
+            return;
+        }
+        self.segments.push(ReplySegment {
+            text: candidate,
+            key: None,
+        });
+    }
+}
+
+fn collect_replies(builder: ReplyBuilder, truncated: &mut bool) -> Vec<String> {
+    let cleaned: Vec<String> = builder
+        .segments
+        .into_iter()
+        .map(|segment| clean_text(&segment.text))
+        .filter(|text| !text.is_empty())
+        .collect();
+    let mut replies: Vec<String> = Vec::new();
+    for text in cleaned {
+        if replies.last().map(String::as_str) != Some(text.as_str()) {
+            replies.push(text);
+        }
+    }
+    let mut total: usize = replies.iter().map(String::len).sum();
+    while total > MAX_REPLIES_BYTES && replies.len() > 1 {
+        let removed = replies.remove(0);
+        total -= removed.len();
+        *truncated = true;
+    }
+    if replies.len() == 1
+        && total > MAX_REPLIES_BYTES
+        && let Some(last) = replies.pop()
+    {
+        let (cut, _) = truncate_bytes(&last, MAX_REPLIES_BYTES);
+        replies.push(cut);
+        *truncated = true;
+    }
+    replies
+}
+
+#[derive(Default)]
+struct ProtocolOutcome {
+    session_id: Option<String>,
+    prompt: Option<String>,
+    truncated: bool,
+    replies: ReplyBuilder,
+    active_tools: ActiveTools,
+    protocol_error: Option<String>,
+    denied_error: Option<String>,
+    success: bool,
+}
+
+fn parse_json_lines(text: &str, skip_first: bool) -> Vec<Value> {
+    let mut events = Vec::new();
+    for (index, line) in text.split('\n').enumerate() {
+        if index == 0 && skip_first {
+            continue;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        if value.is_object() {
+            events.push(value);
+        }
+    }
+    events
+}
+
+fn parse_dsh(events: &[Value]) -> ProtocolOutcome {
+    let mut outcome = ProtocolOutcome::default();
+    let mut saw_text = false;
+    for event in events {
+        match event.get("type").and_then(Value::as_str).unwrap_or("") {
+            "session" => {
+                let session_id =
+                    first_string_at(event, &[&["sessionId"], &["session", "sessionId"]]);
+                record_session_id(&mut outcome.session_id, session_id);
+            }
+            "text" => {
+                if let Some(text) = event.get("text").and_then(Value::as_str)
+                    && !clean_text(text).is_empty()
+                {
+                    saw_text = true;
+                    outcome.replies.push_complete(text);
+                }
+                outcome.active_tools.clear(None);
+            }
+            "tool_call" => {
+                let tool = tool_name_from_value(event.get("tool"));
+                outcome
+                    .active_tools
+                    .set(None, classify_tool(tool.as_deref().unwrap_or("")));
+            }
+            "tool_result" => {
+                outcome.active_tools.clear(None);
+            }
+            "user" => {
+                if let Some(text) = event.get("text").and_then(Value::as_str) {
+                    consider_prompt(&mut outcome, text);
+                } else if let Some(content) = event
+                    .get("message")
+                    .and_then(|message| message.get("content"))
+                    && let Some(text) = content_text(content)
+                {
+                    consider_prompt(&mut outcome, &text);
+                }
+            }
+            "final" => {
+                let session_id =
+                    first_string_at(event, &[&["sessionId"], &["session", "sessionId"]]);
+                record_session_id(&mut outcome.session_id, session_id);
+                let reason = event.get("reason");
+                let kind = reason
+                    .and_then(|reason| value_string(reason, "kind"))
+                    .or_else(|| value_string(event, "reason"));
+                if kind == Some("completed") {
+                    outcome.success = true;
+                } else {
+                    let error = first_string_at(
+                        event,
+                        &[
+                            &["reason", "message"],
+                            &["message"],
+                            &["error"],
+                            &["error", "message"],
+                        ],
+                    );
+                    let message = error.map(str::to_string).unwrap_or_else(|| match kind {
+                        Some(kind) => format!("The run ended with reason \"{kind}\""),
+                        None => "The run ended without a reason".to_string(),
+                    });
+                    record_protocol_error(&mut outcome, &message);
+                }
+                if !saw_text && let Some(text) = event.get("text").and_then(Value::as_str) {
+                    outcome.replies.push_fallback_prefix(text);
+                }
+                outcome.active_tools.clear(None);
+            }
+            "error" => {
+                let error = first_string_at(
+                    event,
+                    &[
+                        &["message"],
+                        &["error"],
+                        &["reason", "message"],
+                        &["error", "message"],
+                    ],
+                );
+                let message = error
+                    .map(str::to_string)
+                    .unwrap_or_else(|| "The run reported an error".to_string());
+                record_protocol_error(&mut outcome, &message);
+                outcome.active_tools.clear(None);
+            }
+            _ => {}
+        }
+    }
+    outcome
+}
+
+fn pi_text_delta(event: &Value) -> Option<&str> {
+    let candidates = [event.get("assistantMessageEvent"), Some(event)];
+    for candidate in candidates.into_iter().flatten() {
+        if candidate.get("type").and_then(Value::as_str) == Some("text_delta") {
+            for key in ["delta", "text", "textDelta"] {
+                if let Some(text) = candidate.get(key).and_then(Value::as_str)
+                    && !text.is_empty()
+                {
+                    return Some(text);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_pi(events: &[Value]) -> ProtocolOutcome {
+    let mut outcome = ProtocolOutcome::default();
+    let mut saw_settled = false;
+    let mut last_stop_reason: Option<String> = None;
+    let mut last_stop_error: Option<String> = None;
+    for event in events {
+        let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
+        match event_type {
+            "session" => {
+                record_session_id(&mut outcome.session_id, value_string(event, "id"));
+            }
+            "message_start" => {
+                let message = event.get("message");
+                let role = message
+                    .and_then(|message| value_string(message, "role"))
+                    .or_else(|| value_string(event, "role"));
+                match role {
+                    Some("assistant") => outcome.replies.begin_message(),
+                    Some("user") => {
+                        if let Some(content) = message.and_then(|message| message.get("content"))
+                            && let Some(text) = content_text(content)
+                        {
+                            consider_prompt(&mut outcome, &text);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "message_update" | "text_delta" => {
+                if let Some(delta) = pi_text_delta(event) {
+                    outcome.replies.append_delta(delta);
+                }
+            }
+            "message_end" => {
+                let message = event.get("message");
+                let role = message
+                    .and_then(|message| value_string(message, "role"))
+                    .or_else(|| value_string(event, "role"));
+                match role {
+                    Some("assistant") => {
+                        let text = message
+                            .and_then(|message| message.get("content"))
+                            .and_then(content_text);
+                        outcome.replies.finish_stream(text.as_deref());
+                        let stop_reason =
+                            first_string_at(event, &[&["message", "stopReason"], &["stopReason"]]);
+                        if let Some(stop_reason) = stop_reason {
+                            last_stop_reason = Some(stop_reason.to_string());
+                            last_stop_error = first_string_at(
+                                event,
+                                &[
+                                    &["message", "errorMessage"],
+                                    &["errorMessage"],
+                                    &["message", "error"],
+                                    &["message", "error", "message"],
+                                    &["error"],
+                                    &["error", "message"],
+                                ],
+                            )
+                            .map(str::to_string);
+                        }
+                    }
+                    Some("user") => {
+                        if let Some(content) = message.and_then(|message| message.get("content"))
+                            && let Some(text) = content_text(content)
+                        {
+                            consider_prompt(&mut outcome, &text);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "tool_execution_start" => {
+                outcome.replies.begin_message();
+                let tool = value_string(event, "toolName")
+                    .map(str::to_string)
+                    .or_else(|| value_string(event, "name").map(str::to_string))
+                    .or_else(|| tool_name_from_value(event.get("tool")));
+                outcome
+                    .active_tools
+                    .set(None, classify_tool(tool.as_deref().unwrap_or("")));
+            }
+            "tool_execution_end" => {
+                outcome.active_tools.clear(None);
+            }
+            "agent_settled" => {
+                saw_settled = true;
+            }
+            _ => {}
+        }
+    }
+    if let Some(reason) = &last_stop_reason {
+        let normalized = reason.to_ascii_lowercase();
+        if matches!(normalized.as_str(), "error" | "aborted" | "length") {
+            let message = last_stop_error
+                .clone()
+                .unwrap_or_else(|| format!("The agent stopped with reason \"{reason}\""));
+            record_protocol_error(&mut outcome, &message);
+        }
+    }
+    outcome.success = saw_settled;
+    outcome
+}
+
+const CODEX_TOOL_ITEM_TYPES: [&str; 4] = [
+    "command_execution",
+    "file_change",
+    "web_search",
+    "mcp_tool_call",
+];
+
+fn codex_item_category(item: &Value, item_type: &str) -> CodingLiveStatus {
+    match item_type {
+        "file_change" => CodingLiveStatus::Editing,
+        "mcp_tool_call" => {
+            let name = value_string(item, "name")
+                .or_else(|| value_string(item, "tool"))
+                .or_else(|| value_string(item, "tool_name"))
+                .unwrap_or("mcp_tool_call");
+            classify_tool(name)
+        }
+        other => classify_tool(other),
+    }
+}
+
+fn parse_codex(events: &[Value]) -> ProtocolOutcome {
+    let mut outcome = ProtocolOutcome::default();
+    let mut saw_turn_completed = false;
+    for event in events {
+        let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
+        match event_type {
+            "thread.started" => {
+                record_session_id(&mut outcome.session_id, value_string(event, "thread_id"));
+            }
+            "item.started" | "item.updated" | "item.completed" => {
+                let Some(item) = event.get("item") else {
+                    continue;
+                };
+                let item_type = value_string(item, "type").unwrap_or("");
+                let item_key = value_string(item, "id")
+                    .map(str::to_string)
+                    .unwrap_or_else(|| item_type.to_string());
+                match item_type {
+                    "agent_message" => {
+                        if let Some(text) = item.get("text").and_then(Value::as_str) {
+                            outcome.replies.replace_keyed(&item_key, text);
+                        }
+                    }
+                    "user_message" => {
+                        if let Some(text) = item.get("text").and_then(Value::as_str) {
+                            consider_prompt(&mut outcome, text);
+                        }
+                    }
+                    other if CODEX_TOOL_ITEM_TYPES.contains(&other) => {
+                        if event_type == "item.completed" {
+                            outcome.active_tools.clear(Some(item_key));
+                        } else {
+                            let category = codex_item_category(item, other);
+                            outcome.active_tools.set(Some(item_key), category);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "turn.completed" => {
+                saw_turn_completed = true;
+                outcome.active_tools.clear(None);
+            }
+            "turn.failed" => {
+                let error =
+                    first_string_at(event, &[&["error", "message"], &["error"], &["message"]]);
+                let message = error
+                    .map(str::to_string)
+                    .unwrap_or_else(|| "The agent reported an error".to_string());
+                record_protocol_error(&mut outcome, &message);
+                outcome.active_tools.clear(None);
+            }
+            "error" => {
+                let error =
+                    first_string_at(event, &[&["message"], &["error", "message"], &["error"]]);
+                let message = error
+                    .map(str::to_string)
+                    .unwrap_or_else(|| "The agent reported an error".to_string());
+                record_protocol_error(&mut outcome, &message);
+                outcome.active_tools.clear(None);
+            }
+            _ => {}
+        }
+    }
+    outcome.success = saw_turn_completed;
+    outcome
+}
+
+fn parse_agy(events: &[Value]) -> ProtocolOutcome {
+    let mut outcome = ProtocolOutcome::default();
+    for event in events {
+        let event_key = event.get("event").and_then(Value::as_str).unwrap_or("");
+        let session_id = event
+            .get("conversation_id")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                event
+                    .get("result")
+                    .and_then(|result| result.get("conversation_id"))
+                    .and_then(Value::as_str)
+            });
+        record_session_id(&mut outcome.session_id, session_id);
+        match event_key {
+            "step_update" => {
+                let step = event.get("step_update");
+                let tool_name = step
+                    .and_then(|step| value_string(step, "tool_name"))
+                    .map(str::to_string)
+                    .or_else(|| value_string(event, "tool_name").map(str::to_string))
+                    .or_else(|| step.and_then(|step| tool_name_from_value(step.get("tool_info"))))
+                    .or_else(|| tool_name_from_value(event.get("tool_info")));
+                let tool_present = tool_name.is_some()
+                    || step.is_some_and(|step| {
+                        step.get("tool_name").is_some() || step.get("tool_info").is_some()
+                    })
+                    || event.get("tool_name").is_some()
+                    || event.get("tool_info").is_some();
+                if tool_present {
+                    // A tool step ends the reply paragraph before it.
+                    outcome.replies.begin_message();
+                    outcome
+                        .active_tools
+                        .set(None, classify_tool(tool_name.as_deref().unwrap_or("")));
+                } else {
+                    outcome.active_tools.clear(None);
+                }
+                if let Some(delta) = step
+                    .and_then(|step| step.get("text_delta"))
+                    .and_then(Value::as_str)
+                    && !delta.is_empty()
+                {
+                    outcome.replies.append_delta(delta);
+                }
+            }
+            "result" => {
+                outcome.active_tools.clear(None);
+                let result = event.get("result").unwrap_or(event);
+                let status =
+                    value_string(result, "status").or_else(|| value_string(event, "status"));
+                let finished_reason = result
+                    .get("finished_reason")
+                    .or_else(|| event.get("finished_reason"));
+                let fatal_reason = finished_reason.and_then(fatal_finished_reason);
+                if status == Some("SUCCESS") && fatal_reason.is_none() {
+                    outcome.success = true;
+                } else {
+                    let fallback = if let Some(reason) = &fatal_reason {
+                        format!("The agent stopped: {reason}")
+                    } else if let Some(status) = status {
+                        format!("The agent ended with status \"{status}\"")
+                    } else {
+                        "The agent did not report a successful status".to_string()
+                    };
+                    let error = first_string_at(
+                        event,
+                        &[
+                            &["result", "error"],
+                            &["result", "error", "message"],
+                            &["result", "message"],
+                            &["error"],
+                            &["error", "message"],
+                            &["message"],
+                        ],
+                    );
+                    let message = error.map(str::to_string).unwrap_or(fallback);
+                    record_protocol_error(&mut outcome, &message);
+                }
+                let denied_actions = result
+                    .get("denied_actions")
+                    .or_else(|| event.get("denied_actions"));
+                if let Some(summary) = denied_actions_summary(denied_actions) {
+                    outcome.denied_error = Some(summary);
+                }
+                let response = result
+                    .get("response")
+                    .and_then(Value::as_str)
+                    .or_else(|| event.get("response").and_then(Value::as_str));
+                if let Some(response) = response {
+                    outcome.replies.push_fallback_exact(response);
+                }
+            }
+            "error" => {
+                outcome.active_tools.clear(None);
+                let error = first_string_at(
+                    event,
+                    &[
+                        &["message"],
+                        &["error"],
+                        &["error", "message"],
+                        &["result", "message"],
+                        &["result", "error", "message"],
+                    ],
+                );
+                let message = error
+                    .map(str::to_string)
+                    .unwrap_or_else(|| "The agent reported an error".to_string());
+                record_protocol_error(&mut outcome, &message);
+            }
+            _ => {}
+        }
+    }
+    outcome
+}
+
+fn parse_opencode(events: &[Value]) -> ProtocolOutcome {
+    let mut outcome = ProtocolOutcome::default();
+    let mut saw_step_finish = false;
+    for event in events {
+        let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
+        let session_id = event
+            .get("sessionID")
+            .and_then(Value::as_str)
+            .or_else(|| event.get("sessionId").and_then(Value::as_str));
+        record_session_id(&mut outcome.session_id, session_id);
+        let part = event.get("part");
+        match event_type {
+            "text" => {
+                let text = part
+                    .and_then(|part| part.get("text"))
+                    .and_then(Value::as_str)
+                    .or_else(|| event.get("text").and_then(Value::as_str));
+                if let Some(text) = text
+                    && !text.is_empty()
+                {
+                    outcome.replies.push_complete(text);
+                }
+            }
+            "tool_use" => {
+                let state_status = part
+                    .and_then(|part| part.get("state"))
+                    .and_then(|state| value_string(state, "status"));
+                if state_status == Some("running") {
+                    let tool = part.and_then(|part| tool_name_from_value(part.get("tool")));
+                    outcome
+                        .active_tools
+                        .set(None, classify_tool(tool.as_deref().unwrap_or("")));
+                } else {
+                    outcome.active_tools.clear(None);
+                }
+            }
+            "step_finish" => {
+                saw_step_finish = true;
+                outcome.active_tools.clear(None);
+            }
+            "error" => {
+                let error = first_string_at(
+                    event,
+                    &[
+                        &["error", "message"],
+                        &["error"],
+                        &["message"],
+                        &["part", "text"],
+                        &["part", "message"],
+                    ],
+                );
+                let message = error
+                    .map(str::to_string)
+                    .unwrap_or_else(|| "The agent reported an error".to_string());
+                record_protocol_error(&mut outcome, &message);
+                outcome.active_tools.clear(None);
+            }
+            _ => {}
+        }
+    }
+    outcome.success = saw_step_finish;
+    outcome
+}
+
+fn parse_claude(events: &[Value]) -> ProtocolOutcome {
+    let mut outcome = ProtocolOutcome::default();
+    let mut saw_success = false;
+    for event in events {
+        let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
+        record_session_id(
+            &mut outcome.session_id,
+            event.get("session_id").and_then(Value::as_str),
+        );
+        match event_type {
+            "assistant" => {
+                let content = event
+                    .get("message")
+                    .and_then(|message| message.get("content"));
+                let mut last_tool: Option<String> = None;
+                if let Some(blocks) = content.and_then(Value::as_array) {
+                    for block in blocks {
+                        if block.get("type").and_then(Value::as_str) == Some("tool_use")
+                            && let Some(name) = value_string(block, "name")
+                        {
+                            last_tool = Some(name.to_string());
+                        }
+                    }
+                }
+                outcome.active_tools.clear(None);
+                if let Some(name) = last_tool {
+                    outcome.active_tools.set(None, classify_tool(&name));
+                }
+                match content.and_then(content_text) {
+                    Some(text) => outcome.replies.finish_stream(Some(&text)),
+                    None => outcome.replies.finish_stream(None),
+                }
+            }
+            "stream_event" => {
+                let stream_event = event.get("event");
+                match stream_event
+                    .and_then(|stream_event| stream_event.get("type"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                {
+                    "content_block_delta" => {
+                        if let Some(delta) =
+                            stream_event.and_then(|stream_event| stream_event.get("delta"))
+                            && delta.get("type").and_then(Value::as_str) == Some("text_delta")
+                            && let Some(text) = delta.get("text").and_then(Value::as_str)
+                            && !text.is_empty()
+                        {
+                            outcome.replies.append_delta(text);
+                        }
+                    }
+                    "content_block_start" => {
+                        if let Some(block) =
+                            stream_event.and_then(|stream_event| stream_event.get("content_block"))
+                            && block.get("type").and_then(Value::as_str) == Some("tool_use")
+                        {
+                            outcome.replies.begin_message();
+                            if let Some(name) = value_string(block, "name") {
+                                outcome.active_tools.clear(None);
+                                outcome.active_tools.set(None, classify_tool(name));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "user" => {
+                outcome.active_tools.clear(None);
+                outcome.replies.begin_message();
+                let content = event
+                    .get("message")
+                    .and_then(|message| message.get("content"));
+                if let Some(text) = content.and_then(content_text) {
+                    consider_prompt(&mut outcome, &text);
+                }
+            }
+            "result" => {
+                outcome.active_tools.clear(None);
+                let subtype = event.get("subtype").and_then(Value::as_str);
+                let is_error = event
+                    .get("is_error")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if subtype == Some("success") && !is_error {
+                    saw_success = true;
+                    if let Some(text) = event.get("result").and_then(Value::as_str) {
+                        outcome.replies.push_fallback_prefix(text);
+                    }
+                } else {
+                    let error = first_string_at(
+                        event,
+                        &[&["result"], &["error"], &["error", "message"], &["message"]],
+                    );
+                    let message = error
+                        .map(str::to_string)
+                        .unwrap_or_else(|| "The agent reported an error".to_string());
+                    record_protocol_error(&mut outcome, &message);
+                }
+            }
+            "error" => {
+                let error = first_string_at(
+                    event,
+                    &[&["message"], &["error"], &["error", "message"], &["result"]],
+                );
+                let message = error
+                    .map(str::to_string)
+                    .unwrap_or_else(|| "The agent reported an error".to_string());
+                record_protocol_error(&mut outcome, &message);
+            }
+            _ => {}
+        }
+    }
+    outcome.success = saw_success;
+    outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_turn(
+        kind: CodingAgentKind,
+        stdout: &str,
+        exit_code: Option<i32>,
+        running: bool,
+    ) -> CodingConversationTurn {
+        parse_turn_cmd(kind, stdout, "", "", exit_code, running)
+    }
+
+    fn parse_turn_cmd(
+        kind: CodingAgentKind,
+        stdout: &str,
+        command: &str,
+        stdin_head: &str,
+        exit_code: Option<i32>,
+        running: bool,
+    ) -> CodingConversationTurn {
+        let input = CodingConversationInput {
+            command,
+            stdin_head,
+            stdout: stdout.as_bytes(),
+            stderr: b"",
+            exit_code,
+            signal: None,
+            running,
+            lost_bytes: 0,
+        };
+        parse_coding_conversation_turn(kind, &input)
+    }
+
+    // The fixture helper names every input field on purpose: a test that reads
+    // one parse call should see the whole stream shape, not a builder.
+    #[allow(clippy::too_many_arguments)]
+    fn parse_full(
+        kind: CodingAgentKind,
+        stdout: &[u8],
+        stderr: &[u8],
+        command: &str,
+        stdin_head: &str,
+        exit_code: Option<i32>,
+        signal: Option<i32>,
+        running: bool,
+        lost_bytes: u64,
+    ) -> CodingConversationTurn {
+        let input = CodingConversationInput {
+            command,
+            stdin_head,
+            stdout,
+            stderr,
+            exit_code,
+            signal,
+            running,
+            lost_bytes,
+        };
+        parse_coding_conversation_turn(kind, &input)
+    }
+
+    fn completed_dsh_events() -> &'static str {
+        concat!(
+            "{\"type\":\"session\",\"sessionId\":\"session-1\"}\n",
+            "{\"type\":\"text\",\"text\":\"I'll inspect the config.\"}\n",
+            "{\"type\":\"tool_call\",\"tool\":\"read_file\"}\n",
+            "{\"type\":\"tool_result\",\"tool\":\"read_file\",\"output\":\"...\"}\n",
+            "{\"type\":\"text\",\"text\":\"Root cause fixed.\"}\n",
+            "{\"type\":\"final\",\"sessionId\":\"session-1\",\"reason\":{\"kind\":\"completed\"}}",
+        )
+    }
+
+    #[test]
+    fn dsh_stream_reduces_to_prompt_replies_and_completion() {
+        let turn = parse_turn_cmd(
+            CodingAgentKind::Dsh,
+            completed_dsh_events(),
+            "dsh --profile headless --session-id session-1 --json \"fix it\"",
+            "",
+            Some(0),
+            false,
+        );
+        assert_eq!(turn.agent_session_id.as_deref(), Some("session-1"));
+        assert_eq!(turn.prompt.as_deref(), Some("fix it"));
+        assert_eq!(
+            turn.replies,
+            vec!["I'll inspect the config.", "Root cause fixed."]
+        );
+        assert_eq!(turn.status, CodingTurnStatus::Completed);
+        assert_eq!(turn.live_status, None);
+        assert_eq!(turn.error, None);
+        assert!(!turn.truncated);
+    }
+
+    #[test]
+    fn dsh_final_text_is_only_a_fallback_and_never_duplicates_text() {
+        let fallback = concat!(
+            "{\"type\":\"session\",\"sessionId\":\"session-2\"}\n",
+            "{\"type\":\"final\",\"sessionId\":\"session-2\",\"text\":\"Only final text.\",",
+            "\"reason\":{\"kind\":\"completed\"}}",
+        );
+        let turn = parse_turn(CodingAgentKind::Dsh, fallback, Some(0), false);
+        assert_eq!(turn.replies, vec!["Only final text."]);
+
+        let with_text = concat!(
+            "{\"type\":\"session\",\"sessionId\":\"session-2\"}\n",
+            "{\"type\":\"text\",\"text\":\"Only final text.\"}\n",
+            "{\"type\":\"final\",\"sessionId\":\"session-2\",\"text\":\"Only final text.\",",
+            "\"reason\":{\"kind\":\"completed\"}}",
+        );
+        let turn = parse_turn(CodingAgentKind::Dsh, with_text, Some(0), false);
+        assert_eq!(turn.replies, vec!["Only final text."]);
+    }
+
+    #[test]
+    fn dsh_reads_a_streamed_user_prompt_and_the_nested_session_shape() {
+        let stream = concat!(
+            "{\"type\":\"session\",\"session\":{\"sessionId\":\"session-nested\"}}\n",
+            "{\"type\":\"user\",\"text\":\"  streamed instruction \\n\"}\n",
+            "{\"type\":\"text\",\"text\":\"Done.\"}\n",
+            "{\"type\":\"final\",\"session\":{\"sessionId\":\"session-nested\"},",
+            "\"reason\":{\"kind\":\"completed\"}}",
+        );
+        let turn = parse_turn_cmd(
+            CodingAgentKind::Dsh,
+            stream,
+            "dsh --json \"command prompt\"",
+            "",
+            Some(0),
+            false,
+        );
+        assert_eq!(turn.agent_session_id.as_deref(), Some("session-nested"));
+        assert_eq!(turn.prompt.as_deref(), Some("streamed instruction"));
+        assert_eq!(turn.replies, vec!["Done."]);
+        assert_eq!(turn.status, CodingTurnStatus::Completed);
+    }
+
+    #[test]
+    fn dsh_running_turn_has_a_transient_live_status() {
+        let waiting = parse_turn(
+            CodingAgentKind::Dsh,
+            "{\"type\":\"session\",\"sessionId\":\"session-run\"}",
+            None,
+            true,
+        );
+        assert_eq!(waiting.status, CodingTurnStatus::Running);
+        assert_eq!(waiting.live_status, Some(CodingLiveStatus::Waiting));
+
+        let working = parse_turn(
+            CodingAgentKind::Dsh,
+            "{\"type\":\"session\",\"sessionId\":\"session-run\"}\n{\"type\":\"text\",\"text\":\"Hi\"}",
+            None,
+            true,
+        );
+        assert_eq!(working.live_status, Some(CodingLiveStatus::Working));
+
+        let reading = parse_turn(
+            CodingAgentKind::Dsh,
+            "{\"type\":\"session\",\"sessionId\":\"session-run\"}\n{\"type\":\"tool_call\",\"tool\":\"read_file\"}",
+            None,
+            true,
+        );
+        assert_eq!(reading.live_status, Some(CodingLiveStatus::Reading));
+        assert_eq!(reading.status, CodingTurnStatus::Running);
+        assert_eq!(reading.error, None);
+
+        let done = parse_turn(CodingAgentKind::Dsh, completed_dsh_events(), Some(0), false);
+        assert_eq!(done.live_status, None);
+        assert_eq!(done.status, CodingTurnStatus::Completed);
+    }
+
+    #[test]
+    fn dsh_failure_boundaries_are_not_taken_from_exit_code_alone() {
+        let cancelled = concat!(
+            "{\"type\":\"session\",\"sessionId\":\"session-f\"}\n",
+            "{\"type\":\"text\",\"text\":\"partial\"}\n",
+            "{\"type\":\"final\",\"reason\":{\"kind\":\"cancelled\",\"message\":\"cancelled by user\"}}",
+        );
+        let turn = parse_turn(CodingAgentKind::Dsh, cancelled, Some(0), false);
+        assert_eq!(turn.status, CodingTurnStatus::Failed);
+        assert_eq!(turn.error.as_deref(), Some("cancelled by user"));
+
+        let no_final = concat!(
+            "{\"type\":\"session\",\"sessionId\":\"session-f\"}\n",
+            "{\"type\":\"text\",\"text\":\"partial\"}",
+        );
+        let turn = parse_turn(CodingAgentKind::Dsh, no_final, Some(0), false);
+        assert_eq!(turn.status, CodingTurnStatus::Failed);
+        assert_eq!(
+            turn.error.as_deref(),
+            Some("The run ended without a completion event")
+        );
+
+        let errored = concat!(
+            "{\"type\":\"session\",\"sessionId\":\"session-f\"}\n",
+            "{\"type\":\"error\",\"message\":\"provider refused\"}",
+        );
+        let turn = parse_turn(CodingAgentKind::Dsh, errored, Some(0), false);
+        assert_eq!(turn.status, CodingTurnStatus::Failed);
+        assert_eq!(turn.error.as_deref(), Some("provider refused"));
+    }
+
+    #[test]
+    fn pi_stream_merges_deltas_and_checks_the_last_stop_reason() {
+        let stream = concat!(
+            "{\"type\":\"session\",\"id\":\"pi-session-1\"}\n",
+            "{\"type\":\"message_start\",\"message\":{\"role\":\"user\",",
+            "\"content\":[{\"type\":\"text\",\"text\":\"do the thing\"}]}}\n",
+            "{\"type\":\"message_end\",\"message\":{\"role\":\"user\",",
+            "\"content\":[{\"type\":\"text\",\"text\":\"do the thing\"}]}}\n",
+            "{\"type\":\"message_start\",\"message\":{\"role\":\"assistant\",\"content\":[]}}\n",
+            "{\"type\":\"message_update\",\"assistantMessageEvent\":",
+            "{\"type\":\"text_delta\",\"delta\":\"Checking \"}}\n",
+            "{\"type\":\"message_update\",\"assistantMessageEvent\":",
+            "{\"type\":\"text_delta\",\"delta\":\"files.\"}}\n",
+            "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",",
+            "\"content\":[{\"type\":\"text\",\"text\":\"Checking files.\"}],",
+            "\"stopReason\":\"toolUse\"}}\n",
+            "{\"type\":\"tool_execution_start\",\"toolName\":\"bash\"}\n",
+            "{\"type\":\"tool_execution_end\",\"toolName\":\"bash\"}\n",
+            "{\"type\":\"message_start\",\"message\":{\"role\":\"assistant\",\"content\":[]}}\n",
+            "{\"type\":\"message_update\",\"assistantMessageEvent\":",
+            "{\"type\":\"text_delta\",\"delta\":\"Fixed.\"}}\n",
+            "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",",
+            "\"content\":[{\"type\":\"text\",\"text\":\"Fixed.\"}],",
+            "\"stopReason\":\"stop\"}}\n",
+            "{\"type\":\"agent_settled\"}",
+        );
+        let turn = parse_turn_cmd(
+            CodingAgentKind::Pi,
+            stream,
+            "pi --session-id pi-session-1 -p --mode json \"command prompt\"",
+            "",
+            Some(0),
+            false,
+        );
+        assert_eq!(turn.agent_session_id.as_deref(), Some("pi-session-1"));
+        assert_eq!(turn.prompt.as_deref(), Some("do the thing"));
+        assert_eq!(turn.replies, vec!["Checking files.", "Fixed."]);
+        assert_eq!(turn.status, CodingTurnStatus::Completed);
+        assert_eq!(turn.live_status, None);
+        assert_eq!(turn.error, None);
+
+        let live = concat!(
+            "{\"type\":\"session\",\"id\":\"pi-session-2\"}\n",
+            "{\"type\":\"message_start\",\"message\":{\"role\":\"assistant\",\"content\":[]}}\n",
+            "{\"type\":\"message_update\",\"assistantMessageEvent\":",
+            "{\"type\":\"text_delta\",\"delta\":\"Working\"}}\n",
+            "{\"type\":\"tool_execution_start\",\"toolName\":\"read_file\"}",
+        );
+        let turn = parse_turn(CodingAgentKind::Pi, live, None, true);
+        assert_eq!(turn.status, CodingTurnStatus::Running);
+        assert_eq!(turn.live_status, Some(CodingLiveStatus::Reading));
+
+        let failed = concat!(
+            "{\"type\":\"session\",\"id\":\"pi-session-3\"}\n",
+            "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",",
+            "\"content\":[{\"type\":\"text\",\"text\":\"Oops.\"}],",
+            "\"stopReason\":\"error\",\"errorMessage\":\"provider failed\"}}\n",
+            "{\"type\":\"agent_settled\"}",
+        );
+        let turn = parse_turn(CodingAgentKind::Pi, failed, Some(0), false);
+        assert_eq!(turn.status, CodingTurnStatus::Failed);
+        assert_eq!(turn.error.as_deref(), Some("provider failed"));
+        assert_eq!(turn.replies, vec!["Oops."]);
+
+        let aborted = concat!(
+            "{\"type\":\"session\",\"id\":\"pi-session-4\"}\n",
+            "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",",
+            "\"content\":[{\"type\":\"text\",\"text\":\"Half.\"}],",
+            "\"stopReason\":\"aborted\"}}\n",
+            "{\"type\":\"agent_settled\"}",
+        );
+        let turn = parse_turn(CodingAgentKind::Pi, aborted, Some(0), false);
+        assert_eq!(turn.status, CodingTurnStatus::Failed);
+        assert!(
+            turn.error
+                .as_deref()
+                .is_some_and(|error| error.contains("aborted"))
+        );
+    }
+
+    #[test]
+    fn codex_merges_agent_messages_by_item_id_and_tracks_tools() {
+        let stream = concat!(
+            "{\"type\":\"thread.started\",\"thread_id\":\"thread-1\"}\n",
+            "{\"type\":\"item.started\",\"item\":{\"id\":\"item-1\",\"type\":\"agent_message\"}}\n",
+            "{\"type\":\"item.updated\",\"item\":{\"id\":\"item-1\",\"type\":\"agent_message\",",
+            "\"text\":\"Let me check.\"}}\n",
+            "{\"type\":\"item.completed\",\"item\":{\"id\":\"item-1\",\"type\":\"agent_message\",",
+            "\"text\":\"Let me check the file.\"}}\n",
+            "{\"type\":\"item.started\",\"item\":{\"id\":\"item-2\",",
+            "\"type\":\"command_execution\",\"command\":\"ls\"}}\n",
+            "{\"type\":\"item.completed\",\"item\":{\"id\":\"item-2\",",
+            "\"type\":\"command_execution\",\"command\":\"ls\",\"status\":\"completed\"}}\n",
+            "{\"type\":\"item.completed\",\"item\":{\"id\":\"item-3\",\"type\":\"agent_message\",",
+            "\"text\":\"Done.\"}}\n",
+            "{\"type\":\"turn.completed\"}",
+        );
+        let turn = parse_turn_cmd(
+            CodingAgentKind::Codex,
+            stream,
+            "codex -a never exec resume thread-1 --json \"follow up\"",
+            "",
+            Some(0),
+            false,
+        );
+        assert_eq!(turn.agent_session_id.as_deref(), Some("thread-1"));
+        assert_eq!(turn.prompt.as_deref(), Some("follow up"));
+        assert_eq!(turn.replies, vec!["Let me check the file.", "Done."]);
+        assert_eq!(turn.status, CodingTurnStatus::Completed);
+        assert_eq!(turn.live_status, None);
+
+        let running = concat!(
+            "{\"type\":\"thread.started\",\"thread_id\":\"thread-2\"}\n",
+            "{\"type\":\"item.started\",\"item\":{\"id\":\"cmd-1\",",
+            "\"type\":\"command_execution\",\"command\":\"cargo test\"}}",
+        );
+        let turn = parse_turn(CodingAgentKind::Codex, running, None, true);
+        assert_eq!(turn.live_status, Some(CodingLiveStatus::RunningCommand));
+
+        let editing = concat!(
+            "{\"type\":\"thread.started\",\"thread_id\":\"thread-2\"}\n",
+            "{\"type\":\"item.started\",\"item\":{\"id\":\"edit-1\",\"type\":\"file_change\"}}",
+        );
+        let turn = parse_turn(CodingAgentKind::Codex, editing, None, true);
+        assert_eq!(turn.live_status, Some(CodingLiveStatus::Editing));
+
+        let failed = concat!(
+            "{\"type\":\"thread.started\",\"thread_id\":\"thread-3\"}\n",
+            "{\"type\":\"item.completed\",\"item\":{\"id\":\"i1\",\"type\":\"agent_message\",",
+            "\"text\":\"partial\"}}\n",
+            "{\"type\":\"turn.failed\",\"error\":{\"message\":\"rate limited\"}}",
+        );
+        let turn = parse_turn(CodingAgentKind::Codex, failed, Some(0), false);
+        assert_eq!(turn.status, CodingTurnStatus::Failed);
+        assert_eq!(turn.error.as_deref(), Some("rate limited"));
+        assert_eq!(turn.replies, vec!["partial"]);
+
+        let errored = concat!(
+            "{\"type\":\"thread.started\",\"thread_id\":\"thread-4\"}\n",
+            "{\"type\":\"error\",\"message\":\"stream broke\"}",
+        );
+        let turn = parse_turn(CodingAgentKind::Codex, errored, Some(0), false);
+        assert_eq!(turn.status, CodingTurnStatus::Failed);
+        assert_eq!(turn.error.as_deref(), Some("stream broke"));
+    }
+
+    #[test]
+    fn agy_uses_the_event_key_and_reports_denied_actions() {
+        let stream = concat!(
+            "{\"event\":\"init\",\"conversation_id\":\"conv-1\"}\n",
+            "{\"event\":\"step_update\",\"conversation_id\":\"conv-1\",",
+            "\"step_update\":{\"text_delta\":\"Checking \"}}\n",
+            "{\"event\":\"step_update\",\"conversation_id\":\"conv-1\",",
+            "\"step_update\":{\"text_delta\":\"now.\"}}\n",
+            "{\"event\":\"step_update\",\"conversation_id\":\"conv-1\",",
+            "\"step_update\":{\"tool_name\":\"read_file\"}}\n",
+            "{\"event\":\"step_update\",\"conversation_id\":\"conv-1\",",
+            "\"step_update\":{\"text_delta\":\"Final answer.\"}}\n",
+            "{\"event\":\"result\",\"conversation_id\":\"conv-1\",",
+            "\"result\":{\"status\":\"SUCCESS\",\"response\":\"Final answer.\",",
+            "\"finished_reason\":null,\"denied_actions\":[]}}",
+        );
+        let turn = parse_turn_cmd(
+            CodingAgentKind::Agy,
+            stream,
+            "agy -p \"check it\" --output-format stream-json --mode accept-edits --no-server",
+            "",
+            Some(0),
+            false,
+        );
+        assert_eq!(turn.agent_session_id.as_deref(), Some("conv-1"));
+        assert_eq!(turn.prompt.as_deref(), Some("check it"));
+        assert_eq!(turn.replies, vec!["Checking now.", "Final answer."]);
+        assert_eq!(turn.status, CodingTurnStatus::Completed);
+        assert_eq!(turn.error, None);
+        assert_eq!(turn.live_status, None);
+
+        let live = concat!(
+            "{\"event\":\"init\",\"conversation_id\":\"conv-2\"}\n",
+            "{\"event\":\"step_update\",\"conversation_id\":\"conv-2\",",
+            "\"step_update\":{\"tool_info\":{\"name\":\"web_search\"}}}",
+        );
+        let turn = parse_turn(CodingAgentKind::Agy, live, None, true);
+        assert_eq!(turn.live_status, Some(CodingLiveStatus::Searching));
+
+        let denied = concat!(
+            "{\"event\":\"result\",\"conversation_id\":\"conv-3\",",
+            "\"result\":{\"status\":\"SUCCESS\",\"response\":\"Trying.\",",
+            "\"denied_actions\":[{\"action\":\"run_command\"},{\"tool\":\"write_file\"}]}}",
+        );
+        let turn = parse_turn(CodingAgentKind::Agy, denied, Some(0), false);
+        assert_eq!(turn.status, CodingTurnStatus::Completed);
+        assert_eq!(
+            turn.error.as_deref(),
+            Some("The agent was denied permission for: run_command, write_file")
+        );
+        assert_eq!(turn.replies, vec!["Trying."]);
+
+        let fatal = concat!(
+            "{\"event\":\"result\",\"conversation_id\":\"conv-4\",",
+            "\"result\":{\"status\":\"SUCCESS\",\"response\":\"Stopped early.\",",
+            "\"finished_reason\":\"MAX_TURNS\"}}",
+        );
+        let turn = parse_turn(CodingAgentKind::Agy, fatal, Some(0), false);
+        assert_eq!(turn.status, CodingTurnStatus::Failed);
+        assert!(
+            turn.error
+                .as_deref()
+                .is_some_and(|error| error.contains("MAX_TURNS"))
+        );
+
+        let non_success = concat!(
+            "{\"event\":\"result\",\"conversation_id\":\"conv-5\",",
+            "\"result\":{\"status\":\"ERROR\",\"error\":\"quota exceeded\"}}",
+        );
+        let turn = parse_turn(CodingAgentKind::Agy, non_success, Some(0), false);
+        assert_eq!(turn.status, CodingTurnStatus::Failed);
+        assert_eq!(turn.error.as_deref(), Some("quota exceeded"));
+
+        let wrong_key = concat!(
+            "{\"type\":\"result\",\"conversation_id\":\"conv-6\",",
+            "\"result\":{\"status\":\"SUCCESS\",\"response\":\"wrong\"}}",
+        );
+        let turn = parse_turn(CodingAgentKind::Agy, wrong_key, Some(0), false);
+        assert_eq!(turn.status, CodingTurnStatus::Failed);
+        assert!(turn.replies.is_empty());
+
+        let errored = concat!(
+            "{\"event\":\"error\",\"conversation_id\":\"conv-7\",",
+            "\"error\":{\"message\":\"crashed\"}}",
+        );
+        let turn = parse_turn(CodingAgentKind::Agy, errored, Some(0), false);
+        assert_eq!(turn.status, CodingTurnStatus::Failed);
+        assert_eq!(turn.error.as_deref(), Some("crashed"));
+    }
+
+    #[test]
+    fn opencode_requires_a_step_finish_and_fails_on_error_events() {
+        let stream = concat!(
+            "{\"type\":\"step_start\",\"sessionID\":\"ses_one\"}\n",
+            "{\"type\":\"text\",\"sessionID\":\"ses_one\",",
+            "\"part\":{\"type\":\"text\",\"text\":\"Looking.\"}}\n",
+            "{\"type\":\"tool_use\",\"sessionID\":\"ses_one\",",
+            "\"part\":{\"type\":\"tool\",\"tool\":\"bash\",",
+            "\"state\":{\"status\":\"running\"}}}\n",
+            "{\"type\":\"tool_use\",\"sessionID\":\"ses_one\",",
+            "\"part\":{\"type\":\"tool\",\"tool\":\"bash\",",
+            "\"state\":{\"status\":\"completed\"}}}\n",
+            "{\"type\":\"text\",\"sessionID\":\"ses_one\",",
+            "\"part\":{\"type\":\"text\",\"text\":\"Done.\"}}\n",
+            "{\"type\":\"step_finish\",\"sessionID\":\"ses_one\"}",
+        );
+        let turn = parse_turn_cmd(
+            CodingAgentKind::Opencode,
+            stream,
+            "opencode run --standalone --format json --auto -s ses_one \"do it\"",
+            "",
+            Some(0),
+            false,
+        );
+        assert_eq!(turn.agent_session_id.as_deref(), Some("ses_one"));
+        assert_eq!(turn.prompt.as_deref(), Some("do it"));
+        assert_eq!(turn.replies, vec!["Looking.", "Done."]);
+        assert_eq!(turn.status, CodingTurnStatus::Completed);
+        assert_eq!(turn.live_status, None);
+
+        let live = concat!(
+            "{\"type\":\"step_start\",\"sessionID\":\"ses_two\"}\n",
+            "{\"type\":\"text\",\"sessionID\":\"ses_two\",",
+            "\"part\":{\"type\":\"text\",\"text\":\"Looking.\"}}\n",
+            "{\"type\":\"tool_use\",\"sessionID\":\"ses_two\",",
+            "\"part\":{\"type\":\"tool\",\"tool\":\"bash\",",
+            "\"state\":{\"status\":\"running\"}}}",
+        );
+        let turn = parse_turn(CodingAgentKind::Opencode, live, None, true);
+        assert_eq!(turn.live_status, Some(CodingLiveStatus::RunningCommand));
+
+        let failed = concat!(
+            "{\"type\":\"step_start\",\"sessionID\":\"ses_three\"}\n",
+            "{\"type\":\"text\",\"sessionID\":\"ses_three\",",
+            "\"part\":{\"type\":\"text\",\"text\":\"Partial.\"}}\n",
+            "{\"type\":\"step_finish\",\"sessionID\":\"ses_three\"}\n",
+            "{\"type\":\"error\",\"sessionID\":\"ses_three\",",
+            "\"error\":{\"name\":\"ProviderError\",\"message\":\"quota exceeded\"}}",
+        );
+        let turn = parse_turn(CodingAgentKind::Opencode, failed, Some(0), false);
+        assert_eq!(turn.status, CodingTurnStatus::Failed);
+        assert_eq!(turn.error.as_deref(), Some("quota exceeded"));
+        assert_eq!(turn.replies, vec!["Partial."]);
+
+        // A finished stream whose exit code the Computer has not filled in
+        // yet is still complete: `opencode` reports success through
+        // `step_finish`, not through the exit status.
+        let turn = parse_turn(CodingAgentKind::Opencode, stream, None, false);
+        assert_eq!(turn.status, CodingTurnStatus::Completed);
+
+        let unfinished = concat!(
+            "{\"type\":\"step_start\",\"sessionID\":\"ses_four\"}\n",
+            "{\"type\":\"text\",\"sessionID\":\"ses_four\",",
+            "\"part\":{\"type\":\"text\",\"text\":\"Partial.\"}}",
+        );
+        let turn = parse_turn(CodingAgentKind::Opencode, unfinished, Some(0), false);
+        assert_eq!(turn.status, CodingTurnStatus::Failed);
+        assert_eq!(
+            turn.error.as_deref(),
+            Some("The run ended without a completion event")
+        );
+    }
+
+    #[test]
+    fn claude_stream_json_dedupes_result_and_reports_is_error() {
+        let stream = concat!(
+            "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"claude-1\"}\n",
+            "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",",
+            "\"delta\":{\"type\":\"text_delta\",\"text\":\"Let me \"}}}\n",
+            "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",",
+            "\"delta\":{\"type\":\"text_delta\",\"text\":\"look.\"}}}\n",
+            "{\"type\":\"assistant\",\"message\":{\"content\":[",
+            "{\"type\":\"text\",\"text\":\"Let me look.\"}]}}\n",
+            "{\"type\":\"assistant\",\"message\":{\"content\":[",
+            "{\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{}}]}}\n",
+            "{\"type\":\"user\",\"message\":{\"content\":[",
+            "{\"type\":\"tool_result\",\"content\":\"...\"}]}}\n",
+            "{\"type\":\"assistant\",\"message\":{\"content\":[",
+            "{\"type\":\"text\",\"text\":\"Fixed the bug.\"}]}}\n",
+            "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,",
+            "\"result\":\"Fixed the bug.\"}",
+        );
+        let turn = parse_turn_cmd(
+            CodingAgentKind::Claude,
+            stream,
+            "claude --resume claude-1 -p --output-format stream-json --verbose \"fix it\"",
+            "",
+            Some(0),
+            false,
+        );
+        assert_eq!(turn.agent_session_id.as_deref(), Some("claude-1"));
+        assert_eq!(turn.prompt.as_deref(), Some("fix it"));
+        assert_eq!(turn.replies, vec!["Let me look.", "Fixed the bug."]);
+        assert_eq!(turn.status, CodingTurnStatus::Completed);
+        assert_eq!(turn.live_status, None);
+        assert_eq!(turn.error, None);
+
+        let live = concat!(
+            "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"claude-2\"}\n",
+            "{\"type\":\"assistant\",\"message\":{\"content\":[",
+            "{\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{}}]}}",
+        );
+        let turn = parse_turn(CodingAgentKind::Claude, live, None, true);
+        assert_eq!(turn.live_status, Some(CodingLiveStatus::Reading));
+
+        let failed = concat!(
+            "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"claude-3\"}\n",
+            "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,",
+            "\"result\":\"Error: not allowed\"}",
+        );
+        let turn = parse_turn(CodingAgentKind::Claude, failed, Some(0), false);
+        assert_eq!(turn.status, CodingTurnStatus::Failed);
+        assert_eq!(turn.error.as_deref(), Some("Error: not allowed"));
+        assert!(turn.replies.is_empty());
+
+        let stream_prompt = concat!(
+            "{\"type\":\"user\",\"message\":{\"content\":[",
+            "{\"type\":\"text\",\"text\":\"stream prompt\"}]}}\n",
+            "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,",
+            "\"result\":\"done\"}",
+        );
+        let turn = parse_turn_cmd(
+            CodingAgentKind::Claude,
+            stream_prompt,
+            "claude -p \"command prompt\"",
+            "",
+            Some(0),
+            false,
+        );
+        assert_eq!(turn.prompt.as_deref(), Some("stream prompt"));
+        assert_eq!(turn.replies, vec!["done"]);
+    }
+
+    #[test]
+    fn ring_eviction_and_stderr_fallback_keep_human_text() {
+        let stream = concat!(
+            "{\"type\":\"text\",\"text\":\"stale first line\"}\n",
+            "{\"type\":\"session\",\"sessionId\":\"session-ring\"}\n",
+            "{\"type\":\"text\",\"text\":\"Recovered.\"}\n",
+            "{\"type\":\"final\",\"sessionId\":\"session-ring\",",
+            "\"reason\":{\"kind\":\"completed\"}}",
+        );
+        let turn = parse_full(
+            CodingAgentKind::Dsh,
+            stream.as_bytes(),
+            b"",
+            "",
+            "",
+            Some(0),
+            None,
+            false,
+            128,
+        );
+        assert_eq!(turn.replies, vec!["Recovered."]);
+        assert_eq!(turn.agent_session_id.as_deref(), Some("session-ring"));
+        assert_eq!(turn.status, CodingTurnStatus::Completed);
+        assert!(turn.truncated);
+
+        let malformed_first = concat!(
+            "{\"type\":\"text\",\"text\":\"half",
+            "\n{\"type\":\"final\",\"reason\":{\"kind\":\"completed\"}}",
+        );
+        let turn = parse_full(
+            CodingAgentKind::Dsh,
+            malformed_first.as_bytes(),
+            b"",
+            "",
+            "",
+            Some(0),
+            None,
+            false,
+            128,
+        );
+        assert!(turn.replies.is_empty());
+        assert_eq!(turn.status, CodingTurnStatus::Completed);
+        assert!(turn.truncated);
+
+        let from_stderr = concat!(
+            "{\"type\":\"session\",\"sessionId\":\"session-stderr\"}\n",
+            "{\"type\":\"text\",\"text\":\"from stderr\"}\n",
+            "{\"type\":\"final\",\"reason\":{\"kind\":\"completed\"}}",
+        );
+        let turn = parse_full(
+            CodingAgentKind::Dsh,
+            b"plain stdout without json\n",
+            from_stderr.as_bytes(),
+            "",
+            "",
+            Some(0),
+            None,
+            false,
+            0,
+        );
+        assert_eq!(turn.replies, vec!["from stderr"]);
+        assert_eq!(turn.agent_session_id.as_deref(), Some("session-stderr"));
+        assert_eq!(turn.status, CodingTurnStatus::Completed);
+
+        let both = concat!(
+            "{\"type\":\"session\",\"sessionId\":\"session-both\"}\n",
+            "{\"type\":\"text\",\"text\":\"from stdout\"}\n",
+            "{\"type\":\"final\",\"reason\":{\"kind\":\"completed\"}}",
+        );
+        let turn = parse_full(
+            CodingAgentKind::Dsh,
+            both.as_bytes(),
+            b"{\"type\":\"text\",\"text\":\"from stderr\"}\n",
+            "",
+            "",
+            Some(0),
+            None,
+            false,
+            0,
+        );
+        assert_eq!(turn.replies, vec!["from stdout"]);
+    }
+
+    #[test]
+    fn oversized_tool_results_never_crowd_out_the_conversation() {
+        let huge = "x".repeat(70 * 1024);
+        let stream = format!(
+            concat!(
+                "{{\"type\":\"session\",\"sessionId\":\"session-huge\"}}\n",
+                "{{\"type\":\"text\",\"text\":\"Before.\"}}\n",
+                "{{\"type\":\"tool_call\",\"tool\":\"read_file\"}}\n",
+                "{{\"type\":\"tool_result\",\"tool\":\"read_file\",\"output\":\"{}\"}}\n",
+                "{{\"type\":\"text\",\"text\":\"After.\"}}\n",
+                "{{\"type\":\"final\",\"reason\":{{\"kind\":\"completed\"}}}}",
+            ),
+            huge
+        );
+        let turn = parse_turn(CodingAgentKind::Dsh, &stream, Some(0), false);
+        assert_eq!(turn.replies, vec!["Before.", "After."]);
+        assert_eq!(turn.status, CodingTurnStatus::Completed);
+        assert!(turn.replies.iter().map(String::len).sum::<usize>() < 1024);
+    }
+
+    #[test]
+    fn a_512_kib_ring_with_a_chopped_head_still_reads_the_human_lines() {
+        let mut stream = String::from("ull line cut by the ring\n");
+        stream.push_str("{\"type\":\"session\",\"sessionId\":\"session-512\"}\n");
+        stream.push_str("{\"type\":\"text\",\"text\":\"Starting.\"}\n");
+        let payload = "y".repeat(2048);
+        for _ in 0..250 {
+            stream.push_str("{\"type\":\"tool_call\",\"tool\":\"read_file\"}\n");
+            stream.push_str("{\"type\":\"tool_result\",\"tool\":\"read_file\",\"output\":\"");
+            stream.push_str(&payload);
+            stream.push_str("\"}\n");
+        }
+        stream.push_str("{\"type\":\"text\",\"text\":\"Finished.\"}\n");
+        stream.push_str("{\"type\":\"final\",\"sessionId\":\"session-512\",");
+        stream.push_str("\"reason\":{\"kind\":\"completed\"}}");
+        assert!(stream.len() > 512 * 1024);
+
+        let turn = parse_full(
+            CodingAgentKind::Dsh,
+            stream.as_bytes(),
+            b"",
+            "dsh --json \"check it\"",
+            "",
+            Some(0),
+            None,
+            false,
+            4096,
+        );
+        assert_eq!(turn.replies, vec!["Starting.", "Finished."]);
+        assert_eq!(turn.agent_session_id.as_deref(), Some("session-512"));
+        assert_eq!(turn.prompt.as_deref(), Some("check it"));
+        assert_eq!(turn.status, CodingTurnStatus::Completed);
+        assert!(turn.truncated);
+    }
+
+    #[test]
+    fn plain_text_output_still_yields_a_turn_from_exit_status() {
+        let plain = "plain output without json\nmore lines\n";
+        let turn = parse_turn_cmd(
+            CodingAgentKind::Dsh,
+            plain,
+            "dsh --json \"fix it\"",
+            "stdin prompt",
+            Some(0),
+            false,
+        );
+        assert!(turn.replies.is_empty());
+        assert_eq!(turn.prompt.as_deref(), Some("fix it"));
+        assert_eq!(turn.status, CodingTurnStatus::Completed);
+        assert_eq!(turn.error, None);
+        assert_eq!(turn.live_status, None);
+
+        let turn = parse_turn(CodingAgentKind::Dsh, plain, Some(3), false);
+        assert_eq!(turn.status, CodingTurnStatus::Failed);
+        assert!(
+            turn.error
+                .as_deref()
+                .is_some_and(|error| error.contains('3'))
+        );
+        assert_eq!(turn.prompt, None);
+
+        let turn = parse_full(
+            CodingAgentKind::Dsh,
+            plain.as_bytes(),
+            b"",
+            "",
+            "",
+            None,
+            Some(15),
+            false,
+            0,
+        );
+        assert_eq!(turn.status, CodingTurnStatus::Stopped);
+        assert_eq!(turn.error, None);
+        assert!(turn.replies.is_empty());
+
+        let turn = parse_turn(CodingAgentKind::Opencode, plain, Some(0), false);
+        assert_eq!(turn.status, CodingTurnStatus::Completed);
+        assert!(turn.replies.is_empty());
+
+        let turn = parse_turn(CodingAgentKind::Dsh, plain, None, true);
+        assert_eq!(turn.status, CodingTurnStatus::Running);
+        assert_eq!(turn.live_status, Some(CodingLiveStatus::Waiting));
+        assert!(turn.replies.is_empty());
+
+        let crashed = parse_full(
+            CodingAgentKind::Dsh,
+            plain.as_bytes(),
+            b"",
+            "",
+            "",
+            None,
+            Some(11),
+            false,
+            0,
+        );
+        assert_eq!(crashed.status, CodingTurnStatus::Failed);
+        assert!(
+            crashed
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("SIGSEGV"))
+        );
+    }
+
+    #[test]
+    fn protocol_failure_wins_over_a_stop_signal_and_unsafe_ids_are_dropped() {
+        let errored = concat!(
+            "{\"type\":\"session\",\"sessionId\":\"bad id\"}\n",
+            "{\"type\":\"error\",\"message\":\"provider refused\"}",
+        );
+        let turn = parse_full(
+            CodingAgentKind::Dsh,
+            errored.as_bytes(),
+            b"",
+            "",
+            "",
+            Some(0),
+            Some(15),
+            false,
+            0,
+        );
+        assert_eq!(turn.status, CodingTurnStatus::Failed);
+        assert_eq!(turn.error.as_deref(), Some("provider refused"));
+        assert_eq!(turn.agent_session_id, None);
+
+        let cleaned = concat!(
+            "{\"type\":\"session\",\"sessionId\":\"session.ok_1-2\"}\n",
+            "{\"type\":\"final\",\"sessionId\":\"session.ok_1-2\",",
+            "\"reason\":{\"kind\":\"completed\"}}",
+        );
+        let turn = parse_turn(CodingAgentKind::Dsh, cleaned, Some(0), false);
+        assert_eq!(turn.agent_session_id.as_deref(), Some("session.ok_1-2"));
+    }
+
+    #[test]
+    fn reply_budget_keeps_the_newest_paragraphs_and_marks_truncation() {
+        let first = "A".repeat(10 * 1024);
+        let second = "B".repeat(10 * 1024);
+        let stream = format!(
+            "{{\"type\":\"text\",\"text\":\"{first}\"}}\n\
+             {{\"type\":\"text\",\"text\":\"{second}\"}}\n\
+             {{\"type\":\"final\",\"reason\":{{\"kind\":\"completed\"}}}}"
+        );
+        let turn = parse_turn(CodingAgentKind::Dsh, &stream, Some(0), false);
+        assert_eq!(turn.replies.len(), 1);
+        assert_eq!(turn.replies[0], second);
+        assert!(turn.truncated);
+
+        let huge = "汉".repeat(7000);
+        let stream = format!(
+            "{{\"type\":\"text\",\"text\":\"old\"}}\n\
+             {{\"type\":\"text\",\"text\":\"{huge}\"}}\n\
+             {{\"type\":\"final\",\"reason\":{{\"kind\":\"completed\"}}}}"
+        );
+        let turn = parse_turn(CodingAgentKind::Dsh, &stream, Some(0), false);
+        assert_eq!(turn.replies.len(), 1);
+        assert_eq!(turn.replies[0].len(), 5461 * 3);
+        assert!(turn.replies[0].len() <= MAX_REPLIES_BYTES);
+        assert!(turn.replies[0].chars().all(|character| character == '汉'));
+        assert!(turn.truncated);
+
+        let deduped = concat!(
+            "{\"type\":\"text\",\"text\":\"Same.\"}\n",
+            "{\"type\":\"text\",\"text\":\"Same.\"}\n",
+            "{\"type\":\"final\",\"reason\":{\"kind\":\"completed\"}}",
+        );
+        let turn = parse_turn(CodingAgentKind::Dsh, deduped, Some(0), false);
+        assert_eq!(turn.replies, vec!["Same."]);
+        assert!(!turn.truncated);
+    }
+
+    #[test]
+    fn prompt_budget_truncates_command_and_stream_sources() {
+        let long = "P".repeat(5000);
+        let command = format!("dsh --json \"{long}\"");
+        let turn = parse_turn_cmd(
+            CodingAgentKind::Dsh,
+            "{\"type\":\"final\",\"reason\":{\"kind\":\"completed\"}}",
+            &command,
+            "",
+            Some(0),
+            false,
+        );
+        assert_eq!(turn.prompt.as_deref().map(str::len), Some(MAX_PROMPT_BYTES));
+        assert!(turn.truncated);
+
+        let stdin_long = "S".repeat(5000);
+        let turn = parse_turn_cmd(
+            CodingAgentKind::Claude,
+            "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}",
+            "claude -p --output-format stream-json",
+            &stdin_long,
+            Some(0),
+            false,
+        );
+        assert_eq!(turn.prompt.as_deref().map(str::len), Some(MAX_PROMPT_BYTES));
+        assert!(turn.truncated);
+
+        let stream_prompt = format!(
+            "{{\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"{long}\"}}]}}}}\n\
+             {{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}}"
+        );
+        let turn = parse_turn(CodingAgentKind::Claude, &stream_prompt, Some(0), false);
+        assert_eq!(turn.prompt.as_deref().map(str::len), Some(MAX_PROMPT_BYTES));
+        assert!(turn.truncated);
+    }
+
+    #[test]
+    fn detects_the_six_agents_behind_common_wrappers() {
+        use CodingAgentKind::{Agy, Claude, Codex, Dsh, Opencode, Pi};
+
+        assert_eq!(
+            detect_coding_agent_command(
+                "env FOO=bar /usr/local/bin/dsh --profile headless --json \"fix\""
+            ),
+            Some(Dsh)
+        );
+        assert_eq!(
+            detect_coding_agent_command("npx -y pi --mode json \"fix\""),
+            Some(Pi)
+        );
+        assert_eq!(
+            detect_coding_agent_command("pnpm exec /opt/bin/codex exec resume codex-one"),
+            Some(Codex)
+        );
+        assert_eq!(
+            detect_coding_agent_command(
+                "cd /repo && env NODE_ENV=test claude --resume c1 -p \"fix\""
+            ),
+            Some(Claude)
+        );
+        assert_eq!(
+            detect_coding_agent_command("C:\\tools\\agy.exe --resume conv -p \"fix\""),
+            Some(Agy)
+        );
+        assert_eq!(
+            detect_coding_agent_command(
+                "/usr/bin/env -u HOME -i -- npx --yes opencode run \"fix\""
+            ),
+            Some(Opencode)
+        );
+        assert_eq!(
+            detect_coding_agent_command("cd -P /tmp && claude --resume c2"),
+            Some(Claude)
+        );
+        assert_eq!(
+            detect_coding_agent_command("cd /tmp; pi --session p1"),
+            Some(Pi)
+        );
+        assert_eq!(
+            detect_coding_agent_command("PI.EXE --session-id pi-win"),
+            Some(Pi)
+        );
+        assert_eq!(
+            detect_coding_agent_command("claude.cmd --resume claude-win"),
+            Some(Claude)
+        );
+        assert_eq!(
+            detect_coding_agent_command("dsh --json \"fix\"\nclaude --resume second"),
+            Some(Dsh)
+        );
+        assert_eq!(detect_coding_agent_command("cd /tmp"), None);
+        assert_eq!(detect_coding_agent_command("cd -P /tmp/claude"), None);
+        assert_eq!(detect_coding_agent_command("bun dev --port 4000"), None);
+        assert_eq!(
+            detect_coding_agent_command("cat <<'EOF'\nclaude --resume nope\nEOF"),
+            None
+        );
+        assert_eq!(detect_coding_agent_command(""), None);
+    }
+
+    #[test]
+    fn extracts_session_ids_with_the_frontend_rules() {
+        use CodingAgentKind::{Agy, Claude, Codex, Dsh, Opencode, Pi};
+
+        assert_eq!(
+            extract_session_id_from_command(
+                Dsh,
+                "dsh --profile headless --session-id=session-abc --json \"fix\""
+            )
+            .as_deref(),
+            Some("session-abc")
+        );
+        assert_eq!(
+            extract_session_id_from_command(
+                Pi,
+                "npx pi -p --mode json --session-id session-pi --session ignored"
+            )
+            .as_deref(),
+            Some("session-pi")
+        );
+        assert_eq!(
+            extract_session_id_from_command(Pi, "pnpm exec pi --session=session-two").as_deref(),
+            Some("session-two")
+        );
+        assert_eq!(
+            extract_session_id_from_command(
+                Pi,
+                "pi --session session-first --session-id session-second"
+            )
+            .as_deref(),
+            Some("session-first")
+        );
+        assert_eq!(
+            extract_session_id_from_command(
+                Codex,
+                "pnpm exec /opt/bin/codex exec resume codex-one"
+            )
+            .as_deref(),
+            Some("codex-one")
+        );
+        assert_eq!(
+            extract_session_id_from_command(
+                Codex,
+                "codex -a never exec resume thread-1 --json \"follow\""
+            )
+            .as_deref(),
+            Some("thread-1")
+        );
+        assert_eq!(
+            extract_session_id_from_command(
+                Codex,
+                "codex --ask-for-approval=never --sandbox read-only --model gpt-5 -c x=y \
+                 --profile p --cd /tmp --full-auto --dangerously-bypass-approvals-and-sandbox \
+                 --oss --search resume thread-2"
+            )
+            .as_deref(),
+            Some("thread-2")
+        );
+        assert_eq!(
+            extract_session_id_from_command(Codex, "codex -- resume thread-3"),
+            None
+        );
+        assert_eq!(
+            extract_session_id_from_command(Codex, "codex --bogus resume thread-4"),
+            None
+        );
+        assert_eq!(
+            extract_session_id_from_command(Codex, "codex -a never resume thread-5;rm"),
+            None
+        );
+        assert_eq!(
+            extract_session_id_from_command(Codex, "codex -a never;rm exec resume thread-6"),
+            None
+        );
+        assert_eq!(
+            extract_session_id_from_command(Codex, "codex -a \"never\" exec resume \"thread-7\"")
+                .as_deref(),
+            Some("thread-7")
+        );
+        assert_eq!(
+            extract_session_id_from_command(Codex, "codex resume \"thread 8\""),
+            None
+        );
+        assert_eq!(
+            extract_session_id_from_command(Claude, "claude --resume claude-123 -p \"follow\"")
+                .as_deref(),
+            Some("claude-123")
+        );
+        assert_eq!(
+            extract_session_id_from_command(Claude, "claude -r claude-short -p \"continue\"")
+                .as_deref(),
+            Some("claude-short")
+        );
+        assert_eq!(
+            extract_session_id_from_command(Claude, "claude --resume \"claude two\""),
+            None
+        );
+        assert_eq!(
+            extract_session_id_from_command(Claude, "claude --resume \"claude-one\"").as_deref(),
+            Some("claude-one")
+        );
+        assert_eq!(
+            extract_session_id_from_command(Claude, "claude -p --resume=example"),
+            None
+        );
+        assert_eq!(
+            extract_session_id_from_command(Claude, "claude --resume abc;rm"),
+            None
+        );
+        assert_eq!(
+            extract_session_id_from_command(
+                Agy,
+                "env FOO=bar agy --resume conv-123 -p \"continue\""
+            )
+            .as_deref(),
+            Some("conv-123")
+        );
+        assert_eq!(
+            extract_session_id_from_command(Agy, "agy --conversation=conv-456").as_deref(),
+            Some("conv-456")
+        );
+        assert_eq!(
+            extract_session_id_from_command(
+                Opencode,
+                "cd /repo && opencode run --standalone --format json --auto -s ses_fix_auth \"task\""
+            )
+            .as_deref(),
+            Some("ses_fix_auth")
+        );
+        assert_eq!(
+            extract_session_id_from_command(Opencode, "opencode --session 'ses;rm -rf /'"),
+            None
+        );
+        assert_eq!(
+            extract_session_id_from_command(Dsh, "dsh --session-id \"$(rm -rf /)\""),
+            None
+        );
+        assert_eq!(
+            extract_session_id_from_command(Dsh, "dsh --session-id -abc"),
+            None
+        );
+        assert_eq!(
+            extract_session_id_from_command(Dsh, "dsh --session-id -abc"),
+            None
+        );
+        let max = "a".repeat(MAX_SESSION_ID_BYTES);
+        assert_eq!(
+            extract_session_id_from_command(Dsh, &format!("dsh --session-id {max}")).as_deref(),
+            Some(max.as_str())
+        );
+        let too_long = "a".repeat(MAX_SESSION_ID_BYTES + 1);
+        assert_eq!(
+            extract_session_id_from_command(Dsh, &format!("dsh --session-id {too_long}")),
+            None
+        );
+        assert_eq!(
+            extract_session_id_from_command(Dsh, "dsh \"build\" && other --session-id wrong-123"),
+            None
+        );
+        assert_eq!(
+            extract_session_id_from_command(
+                Dsh,
+                "dsh --session-id good && other --session-id wrong"
+            )
+            .as_deref(),
+            Some("good")
+        );
+        assert_eq!(
+            extract_session_id_from_command(
+                Dsh,
+                "dsh --session-id session-ok --prompt \"truncated"
+            )
+            .as_deref(),
+            Some("session-ok")
+        );
+        assert_eq!(
+            extract_session_id_from_command(
+                Dsh,
+                "dsh --prompt \"fix \\\" --session-id fake-id \\\" bug\" --session-id real-id"
+            )
+            .as_deref(),
+            Some("real-id")
+        );
+        assert_eq!(
+            extract_session_id_from_command(Dsh, "dsh --prompt \"--session-id fake\""),
+            None
+        );
+        assert_eq!(
+            extract_session_id_from_command(
+                Claude,
+                "claude --resume first\nclaude --resume second"
+            )
+            .as_deref(),
+            Some("first")
+        );
+    }
+
+    #[test]
+    fn extracts_heredoc_prompts_before_positional_arguments_and_stdin() {
+        use CodingAgentKind::{Claude, Codex, Dsh, Pi};
+
+        let command = concat!(
+            "dsh --profile headless --json <<'EOF'\n",
+            "Fix the bug.\n",
+            "Run the tests.\n",
+            "EOF",
+        );
+        assert_eq!(
+            extract_prompt_from_command(Dsh, command, Some("stdin prompt")).as_deref(),
+            Some("Fix the bug.\nRun the tests.")
+        );
+
+        let tabs = concat!(
+            "pi --mode json <<-EOF\n",
+            "\tline one\n",
+            "\t\tline two\n",
+            "\tEOF",
+        );
+        assert_eq!(
+            extract_prompt_from_command(Pi, tabs, None).as_deref(),
+            Some("line one\nline two")
+        );
+
+        let double_quoted = "claude -p <<\"EOF\"\ndo it\nEOF";
+        assert_eq!(
+            extract_prompt_from_command(Claude, double_quoted, None).as_deref(),
+            Some("do it")
+        );
+
+        let bare = "codex exec <<EOF\nreview this\nEOF";
+        assert_eq!(
+            extract_prompt_from_command(Codex, bare, None).as_deref(),
+            Some("review this")
+        );
+
+        let wins = "dsh --json \"positional\" <<'EOF'\nheredoc body\nEOF";
+        assert_eq!(
+            extract_prompt_from_command(Dsh, wins, Some("stdin")).as_deref(),
+            Some("heredoc body")
+        );
+
+        let crlf = "dsh --json <<'EOF'\r\nfirst\r\nsecond\r\nEOF\r\n";
+        assert_eq!(
+            extract_prompt_from_command(Dsh, crlf, None).as_deref(),
+            Some("first\nsecond")
+        );
+
+        let blank_lead = "\n  dsh --json <<'EOF'\nleading blank line\nEOF\n";
+        assert_eq!(
+            extract_prompt_from_command(Dsh, blank_lead, None).as_deref(),
+            Some("leading blank line")
+        );
+
+        let unterminated = "dsh --json <<'EOF'\nno terminator";
+        assert_eq!(extract_prompt_from_command(Dsh, unterminated, None), None);
+
+        // A stdin redirection and its target are not the prompt.
+        let with_stdin_redirect = "dsh --json < /tmp/prompt.txt";
+        assert_eq!(
+            extract_prompt_from_command(Dsh, with_stdin_redirect, None),
+            None
+        );
+        assert_eq!(
+            extract_prompt_from_command(Dsh, "dsh --json 2>/dev/null \"fix it\"", None).as_deref(),
+            Some("fix it")
+        );
+        assert_eq!(
+            extract_prompt_from_command(Dsh, "dsh --json \"<div> fix the markup\"", None)
+                .as_deref(),
+            Some("<div> fix the markup")
+        );
+    }
+
+    #[test]
+    fn extracts_positional_prompts_for_every_agent() {
+        use CodingAgentKind::{Agy, Claude, Codex, Dsh, Opencode, Pi};
+
+        assert_eq!(
+            extract_prompt_from_command(
+                Dsh,
+                "dsh --profile headless --json --approval-policy never \"fix it\"",
+                None
+            )
+            .as_deref(),
+            Some("fix it")
+        );
+        assert_eq!(
+            extract_prompt_from_command(
+                Pi,
+                "pi --session-id pi-fix-auth -p --mode json \"task\"",
+                None
+            )
+            .as_deref(),
+            Some("task")
+        );
+        assert_eq!(
+            extract_prompt_from_command(
+                Claude,
+                "claude --resume claude-123 -p --output-format stream-json --verbose \"follow-up\"",
+                None
+            )
+            .as_deref(),
+            Some("follow-up")
+        );
+        assert_eq!(
+            extract_prompt_from_command(
+                Codex,
+                "codex exec --json -s workspace-write \"task\"",
+                None
+            )
+            .as_deref(),
+            Some("task")
+        );
+        assert_eq!(
+            extract_prompt_from_command(
+                Codex,
+                "codex -a never exec resume thread-1 --json \"follow-up\"",
+                None
+            )
+            .as_deref(),
+            Some("follow-up")
+        );
+        assert_eq!(
+            extract_prompt_from_command(
+                Agy,
+                "agy -p \"task\" --output-format stream-json --mode accept-edits --no-server",
+                None
+            )
+            .as_deref(),
+            Some("task")
+        );
+        assert_eq!(
+            extract_prompt_from_command(
+                Agy,
+                "agy --resume conv-123 -p \"follow-up\" --output-format json",
+                None
+            )
+            .as_deref(),
+            Some("follow-up")
+        );
+        assert_eq!(
+            extract_prompt_from_command(
+                Opencode,
+                "opencode run --standalone --format json --auto -s ses_fix_auth \"task\"",
+                None
+            )
+            .as_deref(),
+            Some("task")
+        );
+        assert_eq!(
+            extract_prompt_from_command(Claude, "claude -p -- --not-a-flag", None).as_deref(),
+            Some("--not-a-flag")
+        );
+        assert_eq!(
+            extract_prompt_from_command(Claude, "claude -p -", Some("from stdin")).as_deref(),
+            Some("from stdin")
+        );
+    }
+
+    #[test]
+    fn refuses_ambiguous_unknown_flags_and_file_paths_as_prompts() {
+        use CodingAgentKind::{Agy, Claude, Codex, Dsh, Opencode, Pi};
+
+        for (kind, command) in [
+            (Dsh, "dsh --mystery \"task\""),
+            (Pi, "pi --mystery \"task\""),
+            (Claude, "claude --mystery value \"task\""),
+            (Codex, "codex --mystery \"task\""),
+            (Agy, "agy --mystery \"task\""),
+            (Opencode, "opencode run --mystery \"task\""),
+        ] {
+            assert_eq!(
+                extract_prompt_from_command(kind, command, None),
+                None,
+                "{command}"
+            );
+        }
+
+        for (kind, command) in [
+            (Dsh, "dsh --json /tmp/prompt.md"),
+            (Dsh, "dsh --json ./prompt.md"),
+            (Claude, "claude -p ../notes.txt"),
+            (Agy, "agy --resume conv -p ~/notes"),
+            (Codex, "codex exec \"C:\\\\repo\\\\notes.md\""),
+            (Codex, "codex exec \"C:/repo/notes.md\""),
+            (
+                Opencode,
+                "opencode run --format json \"C:\\\\repo\\\\notes.md\"",
+            ),
+            (Pi, "pi --mode json src/lib.rs\\\\x"),
+        ] {
+            assert_eq!(
+                extract_prompt_from_command(kind, command, None),
+                None,
+                "{command}"
+            );
+        }
+
+        assert_eq!(
+            extract_prompt_from_command(Claude, "claude -p \"fix C:\\\\repo bug\"", None)
+                .as_deref(),
+            Some("fix C:\\repo bug")
+        );
+        assert_eq!(
+            extract_prompt_from_command(Codex, "codex exec review \"task\"", None),
+            None
+        );
+        assert_eq!(
+            extract_prompt_from_command(Codex, "codex review", None),
+            None
+        );
+        assert_eq!(
+            extract_prompt_from_command(
+                Opencode,
+                "opencode auth list --standalone --format json",
+                None
+            ),
+            None
+        );
+        assert_eq!(
+            extract_prompt_from_command(
+                Opencode,
+                "opencode session list --standalone --format json",
+                None
+            ),
+            None
+        );
+        assert_eq!(
+            extract_prompt_from_command(Opencode, "opencode --session ses_123", None),
+            None
+        );
+        assert_eq!(
+            extract_prompt_from_command(
+                Claude,
+                "claude -p --output-format stream-json --verbose",
+                Some("Fix it\nPlease")
+            )
+            .as_deref(),
+            Some("Fix it\nPlease")
+        );
+        assert_eq!(
+            extract_prompt_from_command(Dsh, "dsh --json", Some("  \n\t ")),
+            None
+        );
+        assert_eq!(
+            extract_prompt_from_command(Claude, "claude -p", Some("fix\u{0} it\u{7}\r\nnow"))
+                .as_deref(),
+            Some("fix it\nnow")
+        );
+        let long = "Q".repeat(5000);
+        let extracted = extract_prompt_from_command(
+            Claude,
+            &format!("claude -p --output-format stream-json \"{long}\""),
+            None,
+        )
+        .expect("long prompt");
+        assert_eq!(extracted.len(), MAX_PROMPT_BYTES);
+    }
+}

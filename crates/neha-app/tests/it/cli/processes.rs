@@ -87,6 +87,13 @@ fn snapshot(computer: Id, bot: Id, view: ProcessSessionView) -> serde_json::Valu
                 "at_end": true,
             });
         }
+        ProcessSessionView::Conversation => {
+            snapshot["conversation"] = serde_json::json!({
+                "tool": "claude",
+                "status": "completed",
+                "turns": [],
+            });
+        }
     }
 
     snapshot
@@ -195,6 +202,9 @@ async fn process_show_reads_the_screen_of_a_process_that_runs_a_terminal() {
         CommandCall::ProcessSessionInspect(request) => Ok(match request.view {
             ProcessSessionView::Screen => screen.clone(),
             ProcessSessionView::Stream => stream.clone(),
+            ProcessSessionView::Conversation => {
+                panic!("the CLI never asks for the conversation view")
+            }
         }),
         other => Err((
             neha::error::ErrorCode::InvalidArgument,
@@ -303,6 +313,9 @@ async fn process_show_reads_the_view_the_caller_names() {
         CommandCall::ProcessSessionInspect(request) => Ok(match request.view {
             ProcessSessionView::Screen => screen.clone(),
             ProcessSessionView::Stream => stream.clone(),
+            ProcessSessionView::Conversation => {
+                panic!("the CLI never asks for the conversation view")
+            }
         }),
         other => Err((
             neha::error::ErrorCode::InvalidArgument,

@@ -931,6 +931,32 @@ impl RecordBackend for Store {
     ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>> {
         self.backend.background_processes_all()
     }
+    fn background_processes_for_conversation(
+        &self,
+        computer: Id,
+        acting_user_id: Id,
+        chat_id: Id,
+        agent_session_id: String,
+        limit: usize,
+    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>> {
+        self.backend.background_processes_for_conversation(
+            computer,
+            acting_user_id,
+            chat_id,
+            agent_session_id,
+            limit,
+        )
+    }
+    fn set_background_conversation(
+        &self,
+        computer: Id,
+        session: String,
+        agent_session_id: Option<String>,
+        snapshot: Option<String>,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        self.backend
+            .set_background_conversation(computer, session, agent_session_id, snapshot)
+    }
     fn mark_background_process_exited(
         &self,
         computer: Id,

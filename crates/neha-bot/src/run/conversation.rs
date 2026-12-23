@@ -1,0 +1,213 @@
+//! One coding-conversation turn's shared scrubbing and size budget.
+//!
+//! The exit capture and the client read reduce a Computer's parsed turn through
+//! the same rules here: every human-readable field is scrubbed, the transient
+//! running word never enters a stored snapshot, and the serialized snapshot is
+//! kept within [`MAX_CONVERSATION_SNAPSHOT_BYTES`].
+
+use neha::coding_conversation::{CodingConversationTurn, is_safe_session_id};
+
+use crate::run::redaction::Scrubbed;
+
+/// The most bytes one stored conversation snapshot may occupy.
+pub const MAX_CONVERSATION_SNAPSHOT_BYTES: usize = 16 * 1024;
+
+/// Returns the turn with every human-readable field passed through `scrubber`.
+///
+/// The agent's session id is scrubbed too and must still be a safe identifier
+/// afterwards: a value the scrubber rewrote can no longer be copied into a
+/// shell, so it is dropped instead of being kept with a redaction marker.
+pub fn scrub_turn(turn: &CodingConversationTurn, scrubber: &Scrubbed) -> CodingConversationTurn {
+    CodingConversationTurn {
+        agent_session_id: turn
+            .agent_session_id
+            .as_deref()
+            .map(|session_id| scrubber.text(session_id))
+            .filter(|session_id| is_safe_session_id(session_id)),
+        prompt: turn.prompt.as_deref().map(|prompt| scrubber.text(prompt)),
+        replies: turn
+            .replies
+            .iter()
+            .map(|reply| scrubber.text(reply))
+            .collect(),
+        live_status: turn.live_status,
+        status: turn.status,
+        error: turn.error.as_deref().map(|error| scrubber.text(error)),
+        truncated: turn.truncated,
+    }
+}
+
+/// Serializes one turn as a bounded snapshot, or `None` when it cannot fit.
+///
+/// The transient running word is always cleared: a snapshot is only written
+/// for a turn that already ended. The caller stores `None` as "no snapshot"
+/// rather than writing an oversized or transient value.
+pub fn snapshot_json(turn: &CodingConversationTurn) -> Option<String> {
+    let mut turn = turn.clone();
+    turn.live_status = None;
+    let turn = fit_turn(turn);
+    let json = serde_json::to_string(&turn).ok()?;
+    (json.len() <= MAX_CONVERSATION_SNAPSHOT_BYTES).then_some(json)
+}
+
+/// Parses one stored snapshot and clears any transient word it carries.
+///
+/// A snapshot that does not parse is treated as absent by the caller. The
+/// stored fields are scrubbed again with the current keys before they answer.
+pub fn decode_snapshot(json: &str) -> Option<CodingConversationTurn> {
+    let mut turn: CodingConversationTurn = serde_json::from_str(json).ok()?;
+    turn.live_status = None;
+    Some(turn)
+}
+
+/// Shrinks one turn until its serialized JSON fits the snapshot budget.
+///
+/// The earliest reply paragraphs go first, so a long conversation keeps its
+/// latest answer; when only the newest paragraph remains it is trimmed from
+/// the tail. A prompt or failure reason still over the budget is trimmed the
+/// same way, and a session id is dropped entirely rather than shortened. Every
+/// change sets `truncated`.
+pub fn fit_turn(mut turn: CodingConversationTurn) -> CodingConversationTurn {
+    if serialized_len(&turn) <= MAX_CONVERSATION_SNAPSHOT_BYTES {
+        return turn;
+    }
+    turn.truncated = true;
+    // Earliest reply paragraphs go first; always keep at least the newest one
+    // until only its tail needs trimming.
+    while turn.replies.len() > 1 && serialized_len(&turn) > MAX_CONVERSATION_SNAPSHOT_BYTES {
+        turn.replies.remove(0);
+    }
+    if serialized_len(&turn) > MAX_CONVERSATION_SNAPSHOT_BYTES
+        && let Some(last) = turn.replies.pop()
+    {
+        let fitted = longest_fitting_prefix(&last, |prefix| {
+            let mut probe = turn.clone();
+            probe.replies.push(prefix.to_owned());
+            serialized_len(&probe) <= MAX_CONVERSATION_SNAPSHOT_BYTES
+        });
+        if !fitted.is_empty() {
+            turn.replies.push(fitted);
+        }
+    }
+    if serialized_len(&turn) > MAX_CONVERSATION_SNAPSHOT_BYTES
+        && let Some(prompt) = turn.prompt.clone()
+    {
+        let fitted = longest_fitting_prefix(&prompt, |prefix| {
+            let mut probe = turn.clone();
+            probe.prompt = (!prefix.is_empty()).then(|| prefix.to_owned());
+            serialized_len(&probe) <= MAX_CONVERSATION_SNAPSHOT_BYTES
+        });
+        turn.prompt = (!fitted.is_empty()).then_some(fitted);
+    }
+    if serialized_len(&turn) > MAX_CONVERSATION_SNAPSHOT_BYTES
+        && let Some(error) = turn.error.clone()
+    {
+        let fitted = longest_fitting_prefix(&error, |prefix| {
+            let mut probe = turn.clone();
+            probe.error = (!prefix.is_empty()).then(|| prefix.to_owned());
+            serialized_len(&probe) <= MAX_CONVERSATION_SNAPSHOT_BYTES
+        });
+        turn.error = (!fitted.is_empty()).then_some(fitted);
+    }
+    if serialized_len(&turn) > MAX_CONVERSATION_SNAPSHOT_BYTES {
+        turn.agent_session_id = None;
+    }
+    debug_assert!(
+        serialized_len(&turn) <= MAX_CONVERSATION_SNAPSHOT_BYTES,
+        "a turn without replies, prompt, error, or session id must fit the snapshot budget"
+    );
+    turn
+}
+
+/// Returns the byte length of one turn's JSON serialization.
+fn serialized_len(turn: &CodingConversationTurn) -> usize {
+    serde_json::to_string(turn).map_or(usize::MAX, |json| json.len())
+}
+
+/// Returns the longest character-boundary prefix of `text` that `fits`.
+fn longest_fitting_prefix(text: &str, fits: impl Fn(&str) -> bool) -> String {
+    if fits(text) {
+        return text.to_owned();
+    }
+    let ends: Vec<usize> = text
+        .char_indices()
+        .map(|(index, _)| index)
+        .skip(1)
+        .chain(std::iter::once(text.len()))
+        .collect();
+    let (mut low, mut high) = (0_usize, ends.len());
+    while low < high {
+        let mid = (low + high) / 2;
+        if fits(&text[..ends[mid]]) {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    low.checked_sub(1)
+        .map_or_else(String::new, |index| text[..ends[index]].to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use neha::coding_conversation::CodingTurnStatus;
+
+    use super::*;
+
+    /// Builds a turn with one large reply paragraph for budget tests.
+    fn turn_with_replies(replies: &[&str]) -> CodingConversationTurn {
+        CodingConversationTurn {
+            prompt: Some("do the thing".to_owned()),
+            replies: replies.iter().map(|reply| (*reply).to_owned()).collect(),
+            status: CodingTurnStatus::Completed,
+            ..CodingConversationTurn::default()
+        }
+    }
+
+    #[test]
+    fn fitting_keeps_the_newest_replies_under_the_budget() {
+        // Two large paragraphs plus the oldest one exceed the 16 KiB budget,
+        // so the oldest paragraph has to go while the newest survives.
+        let large = "x".repeat(9 * 1024);
+        let larger = "z".repeat(9 * 1024);
+        let turn = turn_with_replies(&["oldest", &large, &larger, "newest"]);
+        let fitted = fit_turn(turn);
+        assert!(fitted.truncated);
+        assert!(serialized_len(&fitted) <= MAX_CONVERSATION_SNAPSHOT_BYTES);
+        assert_eq!(fitted.replies.last().map(String::as_str), Some("newest"));
+        assert!(!fitted.replies.iter().any(|reply| reply == "oldest"));
+        assert!(
+            fitted.replies.iter().any(|reply| reply == &larger),
+            "the latest large paragraph survives while the earliest ones are dropped"
+        );
+    }
+
+    #[test]
+    fn fitting_trims_the_last_reply_tail_when_it_alone_is_too_large() {
+        let huge = "y".repeat(40 * 1024);
+        let fitted = fit_turn(turn_with_replies(&[&huge]));
+        assert!(fitted.truncated);
+        assert!(serialized_len(&fitted) <= MAX_CONVERSATION_SNAPSHOT_BYTES);
+        assert_eq!(fitted.replies.len(), 1);
+        assert!(fitted.replies[0].len() < huge.len());
+        assert!(huge.starts_with(&fitted.replies[0]));
+    }
+
+    #[test]
+    fn fitting_keeps_multibyte_prefixes_on_character_boundaries() {
+        let huge = "é".repeat(20 * 1024);
+        let fitted = fit_turn(turn_with_replies(&[&huge]));
+        assert!(serialized_len(&fitted) <= MAX_CONVERSATION_SNAPSHOT_BYTES);
+        assert!(fitted.replies[0].chars().all(|character| character == 'é'));
+    }
+
+    #[test]
+    fn snapshot_json_never_carries_the_live_word() {
+        let mut turn = turn_with_replies(&["done"]);
+        turn.live_status = Some(neha::coding_conversation::CodingLiveStatus::Editing);
+        let json = snapshot_json(&turn).expect("a small turn fits");
+        assert!(!json.contains("live_status"));
+        let decoded = decode_snapshot(&json).expect("the snapshot parses");
+        assert_eq!(decoded.live_status, None);
+    }
+}

@@ -2,12 +2,34 @@
 
 use std::str::FromStr;
 
+use neha::coding_conversation::{CodingAgentKind, is_safe_session_id};
 use neha::id::Id;
 
 use crate::store_error::StoreError;
 
 fn corrupt(reason: impl Into<String>) -> StoreError {
     StoreError::Corrupt(reason.into())
+}
+
+/// Returns the stable spelling of one stored coding-agent name, when the
+/// value names an agent this build recognizes.
+///
+/// The column is free text at rest, so a value an older or newer build wrote
+/// is normalized to the spelling this build knows instead of being trusted.
+#[must_use]
+pub fn safe_agent_tool(value: Option<&str>) -> Option<&'static str> {
+    value
+        .and_then(CodingAgentKind::parse)
+        .map(CodingAgentKind::as_str)
+}
+
+/// Returns one stored coding-agent session id when it is safe to copy.
+///
+/// A session id is pasted into a shell to resume an agent, so a value that
+/// fails [`is_safe_session_id`] is dropped at the record boundary.
+#[must_use]
+pub fn safe_agent_session_id(value: Option<&str>) -> Option<&str> {
+    value.filter(|value| is_safe_session_id(value))
 }
 
 /// Whether a recorded process is still running or has already exited.
@@ -98,4 +120,10 @@ pub struct BackgroundProcessRow {
     pub exited_at: Option<i64>,
     /// The Hosted Computer lifetime deadline, when the process has one.
     pub expires_at: Option<i64>,
+    /// The coding agent the command line drives, when one was recognized.
+    pub agent_tool: Option<String>,
+    /// The agent's safe business session id, when one is known.
+    pub agent_session_id: Option<String>,
+    /// The scrubbed natural-language conversation captured at exit, as JSON.
+    pub conversation_snapshot: Option<String>,
 }

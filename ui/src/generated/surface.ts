@@ -463,6 +463,24 @@ tail: boolean,
 limit?: number | null, };
 
 /**
+ * The agent that produced one conversation.
+ */
+export type CodingAgentKind = "dsh" | "pi" | "codex" | "claude" | "agy" | "opencode";
+
+/**
+ * What a running coding agent is doing right now.
+ *
+ * These are display words for one transient line; they are never stored, and
+ * a finished turn has none.
+ */
+export type CodingLiveStatus = "waiting" | "reading" | "editing" | "running_command" | "searching" | "working";
+
+/**
+ * Whether one agent's session id reached a terminal state.
+ */
+export type CodingTurnStatus = "running" | "completed" | "failed" | "stopped";
+
+/**
  * A command and its parameters.
  */
 export type CommandCall = { "name": "notification_list" } | { "name": "notification_mute", "args": {
@@ -2758,6 +2776,78 @@ export type PixelGuildCompanion = "die" | "cat" | "kingfisher" | "mage" | "botan
 export type PixelGuildVariant = "a" | "b";
 
 /**
+ * One coding conversation, stitched across the turns that share a business
+ * session id.
+ */
+export type ProcessSessionConversation = {
+/**
+ * The agent that produced the conversation.
+ */
+tool: CodingAgentKind,
+/**
+ * The business session id the turns share, when the agent named one.
+ */
+agent_session_id?: string,
+/**
+ * The working directory the process ran in.
+ */
+cwd?: string,
+/**
+ * How the latest turn ended, or that it still runs.
+ */
+status: CodingTurnStatus,
+/**
+ * The command a person pastes to take the session over locally.
+ */
+resume_cmd?: string,
+/**
+ * Whether earlier content was trimmed by the ring or the snapshot budget.
+ */
+truncated?: boolean,
+/**
+ * The turns in start order.
+ */
+turns: Array<ProcessSessionConversationTurn>, };
+
+export type ProcessSessionConversationTurn = {
+/**
+ * The Computer's session id that ran this turn.
+ */
+process_session_id: string,
+/**
+ * When the turn started.
+ */
+started_at?: string,
+/**
+ * When the turn ended, when it has.
+ */
+ended_at?: string,
+/**
+ * How the turn ended, or that it still runs.
+ */
+status: CodingTurnStatus,
+/**
+ * The process exit code, when it ended normally.
+ */
+exit_code?: number,
+/**
+ * The instruction the Bot sent.
+ */
+prompt?: string,
+/**
+ * The agent's reply paragraphs, in order.
+ */
+replies?: Array<string>,
+/**
+ * What the agent is doing now; present only while the turn runs.
+ */
+live_status?: CodingLiveStatus,
+/**
+ * The concise failure or refused-action reason, when it failed.
+ */
+error?: string, };
+
+/**
  * The parameters of `process_session_inspect`.
  */
 export type ProcessSessionInspect = {
@@ -2841,7 +2931,22 @@ pty?: boolean,
 /**
  * Whether a silence watch is armed.
  */
-watch_armed?: boolean, };
+watch_armed?: boolean,
+/**
+ * The coding agent the command line drives, when the caller may inspect it.
+ *
+ * The Space recognizes the tool from the recorded command line, so the
+ * panel can offer the conversation view even before the agent's stream
+ * named its session.
+ */
+agent_tool?: CodingAgentKind,
+/**
+ * The agent's safe business session id, when the Space knows it.
+ *
+ * An explicit session flag in the command line fills it from the start;
+ * the agent's own stream fills it when the process ends.
+ */
+agent_session_id?: string, };
 
 /**
  * The parameters of `process_session_list`.
@@ -2949,7 +3054,11 @@ screen?: ProcessSessionScreen,
 /**
  * The raw stream page, when the caller asked for the streams.
  */
-stream?: ProcessSessionStream, };
+stream?: ProcessSessionStream,
+/**
+ * The coding conversation, when the caller asked for it.
+ */
+conversation?: ProcessSessionConversation, };
 
 /**
  * The parameters of `process_session_stop`.
@@ -4752,4 +4861,4 @@ result_count: number,
 error?: string, };
 
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 47;
+export const PROTOCOL_VERSION = 48;

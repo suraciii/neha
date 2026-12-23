@@ -14,7 +14,7 @@ use super::catalog::{
 };
 use super::ddl::{
     BASELINE_SPACE_DDL, FRESH_BASELINE_SQL, OLDEST_SUPPORTED_SPACE_VERSION, V63_SCHEMA, V64_SCHEMA,
-    V65_SCHEMA, V66_SCHEMA, V68_SCHEMA, V69_SCHEMA, V69_TABLE_SCHEMA, V70_SCHEMA,
+    V65_SCHEMA, V66_SCHEMA, V68_SCHEMA, V69_SCHEMA, V69_TABLE_SCHEMA, V70_SCHEMA, V71_SCHEMA,
 };
 use super::indexes::{
     BASELINE_SPACE_INDEXES, CLEAN_TABLE_TRGM_INDEXES, V62_ACTIVE_BOT_CHAT_INDEX,
@@ -116,12 +116,13 @@ pub async fn verify_existing_space_objects_in_tx(
         || !v68_schema_present(connection).await?
         || !v69_schema_present(connection).await?
         || !v70_schema_present(connection).await?
+        || !v71_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
     {
         return Err(SchemaError::Database(
             sqlx::Error::Configuration(
                 format!(
-                    "the PostgreSQL schema {space} baseline is missing schema 63/64/65/66 objects, schema 67 indexes, schema 68 update policy, schema 69 usage-total objects, schema 70 reservation table, or valid clean indexes; run migrate-schema --expand before startup"
+                    "the PostgreSQL schema {space} baseline is missing schema 63/64/65/66 objects, schema 67 indexes, schema 68 update policy, schema 69 usage-total objects, schema 70 reservation table, schema 71 conversation columns, or valid clean indexes; run migrate-schema --expand before startup"
                 )
                 .into(),
             )
@@ -143,6 +144,7 @@ pub async fn upgrade_space_tables_in_tx(connection: &mut PgConnection) -> Result
     ensure_v68_schema(connection).await?;
     ensure_v69_schema(connection).await?;
     ensure_v70_schema(connection).await?;
+    ensure_v71_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -172,6 +174,7 @@ pub async fn expand_space_in_tx(connection: &mut PgConnection) -> Result<(), Sch
     ensure_v68_schema(connection).await?;
     ensure_v69_tables_in_tx(connection).await?;
     ensure_v70_schema(connection).await?;
+    ensure_v71_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -199,6 +202,7 @@ pub async fn converge_space_tables_in_tx(connection: &mut PgConnection) -> Resul
     ensure_v68_schema(connection).await?;
     ensure_v69_schema(connection).await?;
     ensure_v70_schema(connection).await?;
+    ensure_v71_schema(connection).await?;
     for statement in BASELINE_SPACE_INDEXES {
         sqlx::query(statement)
             .execute(&mut *connection)
@@ -709,4 +713,31 @@ pub async fn v70_schema_present(connection: &mut PgConnection) -> Result<bool, S
     )
     .await?
         == 4)
+}
+
+/// Creates the additive schema 71 coding-conversation columns on
+/// `background_processes` without changing the physical baseline version.
+pub(crate) async fn ensure_v71_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if !table_exists(connection, "background_processes").await? {
+        return Ok(());
+    }
+    for statement in V71_SCHEMA {
+        sqlx::query(*statement)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    Ok(())
+}
+
+/// Checks whether the schema 71 coding-conversation columns are present and
+/// accessible to the active role.
+pub async fn v71_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    Ok(existing_column_count(
+        connection,
+        "background_processes",
+        &["agent_tool", "agent_session_id", "conversation_snapshot"],
+    )
+    .await?
+        == 3)
 }

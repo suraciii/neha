@@ -70,6 +70,168 @@ async fn a_cursor_reads_each_byte_once() {
 }
 
 #[tokio::test]
+async fn a_plain_shell_session_has_no_coding_conversation() {
+    let (_directory, runtime) = workspace();
+    let manager = ProcessManager::new();
+    let owner = Owner {
+        bot: "bot-1",
+        run: "run-1",
+    };
+    let started = manager
+        .start_now(
+            &runtime,
+            StartRequest {
+                bot: owner.bot,
+                run: owner.run,
+                command: "sh -c 'echo hi'",
+                cwd: None,
+                pty: false,
+                wait: Duration::from_secs(5),
+                env: &[],
+                secret_files: &[],
+                background: false,
+                owner_key: None,
+                label: None,
+                notify_on_exit: false,
+                watch: None,
+                max_ttl: None,
+                unwatched_idle_ttl: None,
+            },
+        )
+        .await
+        .expect("the session starts");
+    let turn = manager
+        .conversation(owner, &started.session)
+        .await
+        .expect("the session reads");
+    assert!(turn.is_none(), "a shell session has no coding conversation");
+    let refused = manager
+        .peek(owner, &started.session, ProcessReadView::Conversation)
+        .await
+        .expect_err("a conversation peek refuses a non-coding session");
+    assert_eq!(
+        refused,
+        "this session does not run a recognized coding agent"
+    );
+    let refused = manager
+        .read(
+            owner,
+            &started.session,
+            Cursors::default(),
+            Duration::from_millis(0),
+            false,
+            ProcessReadView::Conversation,
+            None,
+        )
+        .await
+        .expect_err("a conversation read is refused");
+    assert_eq!(
+        refused,
+        "a conversation read is a snapshot and does not wait; use a peek"
+    );
+    let missing = manager
+        .conversation(owner, "session-missing")
+        .await
+        .expect_err("an unknown session is refused");
+    assert!(
+        missing.contains("this Computer has no session"),
+        "{missing}"
+    );
+}
+
+/// A session that drives a coding agent answers its reduced conversation, and
+/// the instruction the Bot wrote before the agent's first output is its prompt.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_coding_agent_session_answers_its_conversation_with_the_written_prompt() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (directory, runtime) = workspace();
+    // The recognition reads the program's own name, so a shim at
+    // `<dir>/dsh` stands in for the real agent without touching the machine's
+    // PATH: it streams one completed turn whose reply is the instruction it
+    // read, so the captured prompt and the reply both come from one write.
+    let program = directory.path().join("dsh");
+    std::fs::write(
+        &program,
+        concat!(
+            "#!/bin/sh\n",
+            "read -r prompt\n",
+            "printf '%s\\n' \"{\\\"type\\\":\\\"session\\\",\\\"sessionId\\\":\\\"session-e2e\\\"}\"\n",
+            "printf '%s\\n' \"{\\\"type\\\":\\\"text\\\",\\\"text\\\":\\\"$prompt\\\"}\"\n",
+            "printf '%s\\n' \"{\\\"type\\\":\\\"final\\\",\\\"sessionId\\\":\\\"session-e2e\\\",\\\"reason\\\":{\\\"kind\\\":\\\"completed\\\"}}\"\n",
+        ),
+    )
+    .expect("the shim is written");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+        .expect("the shim is executable");
+    let manager = ProcessManager::new();
+    let owner = Owner {
+        bot: "bot-1",
+        run: "run-1",
+    };
+    let command = format!("{} --profile headless --json", program.display());
+    let started = manager
+        .start_now(
+            &runtime,
+            StartRequest {
+                bot: owner.bot,
+                run: owner.run,
+                command: &command,
+                cwd: None,
+                pty: false,
+                wait: Duration::from_millis(0),
+                env: &[],
+                secret_files: &[],
+                background: false,
+                owner_key: None,
+                label: None,
+                notify_on_exit: false,
+                watch: None,
+                max_ttl: None,
+                unwatched_idle_ttl: None,
+            },
+        )
+        .await
+        .expect("the session starts");
+    manager
+        .write(
+            owner,
+            &started.session,
+            Some("fix the paste preview\n"),
+            None,
+            None,
+        )
+        .await
+        .expect("the instruction is written");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !manager.list(owner).await.sessions[0].exited {
+        assert!(tokio::time::Instant::now() < deadline, "the agent ends");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let turn = manager
+        .conversation(owner, &started.session)
+        .await
+        .expect("the session reads")
+        .expect("the session drives a coding agent");
+    assert_eq!(turn.agent_session_id.as_deref(), Some("session-e2e"));
+    assert_eq!(turn.prompt.as_deref(), Some("fix the paste preview"));
+    assert_eq!(turn.replies, vec!["fix the paste preview".to_owned()]);
+    assert_eq!(
+        turn.status,
+        neha::coding_conversation::CodingTurnStatus::Completed
+    );
+    assert_eq!(turn.live_status, None);
+    let peeked = manager
+        .peek(owner, &started.session, ProcessReadView::Conversation)
+        .await
+        .expect("a conversation peek answers");
+    assert_eq!(peeked.conversation, Some(turn));
+    assert!(peeked.screen.is_none());
+    assert_eq!(peeked.stdout.text, "");
+}
+
+#[tokio::test]
 async fn an_exit_wakes_a_waiting_read() {
     let (_directory, runtime) = workspace();
     let manager = ProcessManager::new();

@@ -1,0 +1,544 @@
+@layer pages {
+  /* The coding conversation is a reading dialog in the same family as the Run
+     reader: a calm head, a scrolling transcript, an inline Stop confirmation
+     under the head, and one fixed read-only note at the foot. No card sits on
+     a card and no border is stacked on an elevation ring. */
+  .coding-conv-layer {
+    padding: 32px 24px;
+  }
+
+  .dialog.coding-conv {
+    width: min(720px, 100%);
+    height: auto;
+    min-height: min(360px, 100%);
+    max-height: min(780px, 100%);
+    overflow: hidden;
+    border-radius: var(--r-xl);
+    background: var(--raised);
+    box-shadow: var(--elev-dialog);
+    color: var(--ink);
+  }
+
+  .dialog.coding-conv.dialog--expanded {
+    width: 100%;
+    height: 100%;
+    max-height: none;
+  }
+
+  .coding-conv .dialog__head {
+    align-items: flex-start;
+    gap: var(--gap-item);
+    min-height: 0;
+    padding: var(--sp-4) var(--inset-dialog-inline) var(--sp-3);
+    border-bottom: 1px solid var(--line);
+    background: var(--raised);
+  }
+
+  .coding-conv__titles {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .coding-conv__title-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .coding-conv__title {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    min-width: 0;
+    margin: 0;
+    color: var(--ink);
+    font-size: var(--text-lg);
+    font-weight: 600;
+    line-height: 1.3;
+    letter-spacing: var(--tracking-tight);
+    overflow-wrap: anywhere;
+  }
+
+  .coding-conv__meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    margin: 4px 0 0;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.5;
+  }
+
+  .coding-conv__meta-part {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .coding-conv__status-word,
+  .coding-conv__fact,
+  .coding-conv__meta-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .coding-conv__meta-tip {
+    display: inline-flex;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .coding-conv__sep {
+    flex: none;
+    color: var(--line-strong);
+  }
+
+  .coding-conv__head-actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--gap-cluster);
+  }
+
+  /* The Stop control keeps the Run reader's quiet circle: a solid stop square
+     on a soft neutral ground, never a bordered form button. */
+  .coding-conv__stop {
+    background: var(--sunken);
+    color: var(--ink-2);
+  }
+
+  .coding-conv__stop:hover:not(:disabled) {
+    background: var(--accent-soft);
+    color: var(--ink);
+  }
+
+  .coding-conv__stop .icon {
+    width: 18px;
+    height: 18px;
+    fill: currentColor;
+  }
+
+  .coding-conv__stop .spinner {
+    width: 16px;
+    height: 16px;
+  }
+
+  /* The confirmation unfolds under the head in one quiet line instead of
+     stacking a second dialog. Its height animates only for readers who did not
+     ask motion to stay still. */
+  .coding-conv__stop-tray {
+    display: grid;
+    flex: none;
+    grid-template-rows: 0fr;
+    background: var(--raised);
+    transition: grid-template-rows var(--dur-base) var(--ease-soft);
+  }
+
+  .coding-conv__stop-tray[data-open="true"] {
+    grid-template-rows: 1fr;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .coding-conv__stop-tray-inner {
+    width: 100%;
+    overflow: hidden;
+  }
+
+  .coding-conv__stop-confirm {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    padding: var(--sp-3) var(--inset-dialog-inline);
+  }
+
+  .coding-conv__stop-question {
+    min-width: 0;
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  .coding-conv__stop-actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--sp-2);
+    margin-inline-start: auto;
+  }
+
+  .coding-conv__stop-error {
+    margin: 0;
+    padding: 0 var(--inset-dialog-inline) var(--sp-3);
+    color: var(--danger);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  .coding-conv__view {
+    position: relative;
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .coding-conv__stream {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: var(--sp-5) var(--inset-dialog-inline) var(--sp-6);
+    scrollbar-gutter: stable both-edges;
+  }
+
+  .coding-conv__column {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap-section);
+    width: min(100%, var(--measure-read));
+    margin: 0 auto;
+  }
+
+  .coding-conv__trimmed {
+    margin: 0;
+    color: var(--ink-time);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    text-align: center;
+    overflow-wrap: anywhere;
+  }
+
+  .coding-conv__time-sep {
+    align-self: center;
+    margin: 0;
+    color: var(--ink-time);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.4;
+  }
+
+  .coding-conv__turn {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  /* A Bot instruction is the reader's own ink bubble from Chat, end-aligned
+     with no tail and no border. */
+  .coding-conv__user {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: var(--gap-detail);
+    min-width: 0;
+  }
+
+  .coding-conv__bubble {
+    max-width: min(86%, 540px);
+    min-width: 0;
+    padding: var(--sp-2) var(--sp-4);
+    border-radius: var(--r-bubble);
+    background: var(--ink);
+    color: var(--bg);
+  }
+
+  .coding-conv__prompt {
+    margin: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-size: var(--text-md);
+    line-height: 1.55;
+  }
+
+  .coding-conv__prompt[data-collapsed="true"] {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 12;
+    overflow: hidden;
+  }
+
+  .coding-conv__fold {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--h-ctl-sm);
+    margin-top: 2px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: color-mix(in srgb, var(--bg) 78%, var(--ink));
+    font: inherit;
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    cursor: pointer;
+  }
+
+  .coding-conv__fold:hover {
+    color: var(--bg);
+  }
+
+  .coding-conv__stamp,
+  .coding-conv__started {
+    margin: 0;
+    color: var(--ink-time);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.4;
+  }
+
+  .coding-conv__stamp--end,
+  .coding-conv__started {
+    align-self: flex-end;
+    text-align: end;
+  }
+
+  /* An agent reply is a frameless reading column: Markdown owns its blocks. */
+  .coding-conv__reply {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap-detail);
+    min-width: 0;
+  }
+
+  .coding-conv__reply-markdown {
+    min-width: 0;
+    color: var(--ink);
+  }
+
+  .coding-conv__reply-markdown .chat__text {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-size: var(--text-md);
+    line-height: 1.65;
+    text-wrap: pretty;
+  }
+
+  .coding-conv__reply-markdown .chat__text--markdown {
+    white-space: normal;
+  }
+
+  .coding-conv__reply-markdown .chat__text--markdown > :first-child {
+    margin-top: 0;
+  }
+
+  .coding-conv__reply-markdown .chat__text--markdown > :last-child {
+    margin-bottom: 0;
+  }
+
+  .coding-conv__live {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    margin-top: 2px;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
+  .coding-conv__live-text {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  /* A failed turn states its reason in the danger ink on a soft ground: no
+     border and no nested card. */
+  .coding-conv__turn-error {
+    margin: 2px 0 0;
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--r-md);
+    background: var(--danger-soft);
+    color: var(--danger);
+    font-size: var(--text-sm);
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+  }
+
+  .coding-conv__notice {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--gap-item);
+    min-height: min(240px, 100%);
+    padding: var(--sp-7) var(--sp-3);
+    text-align: center;
+  }
+
+  .coding-conv__quiet {
+    max-width: 460px;
+    margin: 0;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.7;
+    overflow-wrap: anywhere;
+  }
+
+  .coding-conv__error {
+    max-width: 460px;
+    margin: 0;
+    color: var(--danger);
+    font-size: var(--text-sm);
+    line-height: 1.7;
+    overflow-wrap: anywhere;
+  }
+
+  .coding-conv__retry {
+    min-height: var(--h-ctl-sm);
+    padding: 0 10px;
+  }
+
+  .coding-conv__refresh-error {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: var(--gap-cluster);
+    color: var(--danger);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    text-align: center;
+  }
+
+  /* The one floating control in the transcript: a monochrome pill at the
+     bottom edge, shown only when the reader has scrolled away from the tail. */
+  .coding-conv__jump {
+    position: absolute;
+    bottom: var(--sp-4);
+    left: 50%;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    min-height: var(--h-ctl-md);
+    padding: 0 var(--sp-4);
+    border: 0;
+    border-radius: var(--r-pill);
+    background: var(--raised);
+    box-shadow: var(--elev-popover);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    transform: translateX(-50%);
+    cursor: pointer;
+  }
+
+  .coding-conv__jump:hover {
+    background: var(--sunken);
+    color: var(--ink);
+  }
+
+  .coding-conv__jump .icon {
+    color: var(--ink-3);
+  }
+
+  /* The jump pill draws its own elevation; the keyboard ring replaces it
+     rather than stacking a second shadow on the same element. */
+  @media (forced-colors: none) {
+    .coding-conv__jump:focus-visible {
+      outline: none;
+      box-shadow: var(--focus-ring);
+    }
+  }
+
+  .coding-conv__foot {
+    flex: none;
+    padding: var(--sp-3) var(--inset-dialog-inline) calc(var(--sp-3) + var(--safe-bottom));
+    border-top: 1px solid var(--line);
+    background: var(--raised);
+  }
+
+  .coding-conv__foot-text {
+    margin: 0;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  /* The row and Run-detail entry: a quiet link with the message glyph and
+     words, keeping the touch-aware height of the shared button. */
+  .coding-conv-entry {
+    padding: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .coding-conv-entry:hover:not(:disabled) {
+    color: var(--ink);
+  }
+
+  @media (max-width: 900px) {
+    .coding-conv-layer {
+      padding: calc(var(--safe-top) + 8px) var(--safe-right) var(--safe-bottom) var(--safe-left);
+    }
+
+    .dialog.coding-conv {
+      width: 100%;
+      height: calc(100% - clamp(22px, 6.6%, 58px));
+      min-height: 0;
+      max-height: none;
+      align-self: end;
+      border-radius: var(--r-sheet) var(--r-sheet) 0 0;
+      box-shadow: var(--elev-dialog);
+    }
+
+    .dialog.coding-conv.dialog--expanded {
+      width: 100%;
+      height: 100%;
+      max-height: none;
+    }
+
+    .coding-conv .dialog__head {
+      align-items: flex-start;
+      padding: var(--sp-4) var(--inset-dialog-inline) var(--sp-3);
+    }
+
+    .coding-conv__stop-confirm {
+      padding: var(--sp-3) var(--inset-dialog-inline);
+    }
+
+    .coding-conv__stop-error {
+      padding-inline: var(--inset-dialog-inline);
+    }
+
+    .coding-conv__stream {
+      padding: var(--sp-4) var(--inset-dialog-inline) var(--sp-5);
+      scrollbar-gutter: auto;
+    }
+
+    .coding-conv__bubble {
+      max-width: min(92%, 540px);
+    }
+
+    /* A phone sheet already fills the screen: expanding it would change
+       nothing the reader can see. */
+    .coding-conv .dialog__expand {
+      display: none;
+    }
+
+    .coding-conv__foot {
+      padding: var(--sp-3) var(--inset-dialog-inline) calc(var(--sp-3) + var(--safe-bottom));
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .coding-conv__stop-tray {
+      transition: none;
+    }
+  }
+}

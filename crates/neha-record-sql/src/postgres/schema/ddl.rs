@@ -19,7 +19,8 @@ use super::indexes::BASELINE_SPACE_INDEXES;
 /// `digest_watermarks` table, schema 64 `p2p_peers` table, and schema 65
 /// `bot_template_links` objects, schema 66 web-search columns, and schema 67
 /// lookup indexes, schema 68 update policy, and schema 69 usage-total objects,
-/// so only the additive schema 70 reservation table is installed by `--expand`.
+/// so the additive schema 70 reservation table and schema 71 coding-conversation
+/// columns are installed by `--expand`.
 pub const OLDEST_SUPPORTED_SPACE_VERSION: i64 = SCHEMA_VERSION - 2;
 
 /// Every retired Space table that may still exist on pre-contract databases.
@@ -677,6 +678,18 @@ pub(crate) const V70_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS bot_workspace_dir_reservations (space_id UUID NOT NULL, computer_id TEXT NOT NULL, folder_name TEXT NOT NULL, owner_bot_id TEXT, PRIMARY KEY(space_id, computer_id, folder_name))",
 ];
 
+/// The additive schema 71 coding-conversation columns on
+/// `background_processes`, also used by `--expand` and convergence.
+///
+/// Every column is nullable and additive, so a schema 70 writer keeps its
+/// explicit column lists during a rolling rollout and a missing value reads as
+/// "no conversation captured yet".
+pub(crate) const V71_SCHEMA: &[&str] = &[
+    "ALTER TABLE background_processes ADD COLUMN IF NOT EXISTS agent_tool TEXT",
+    "ALTER TABLE background_processes ADD COLUMN IF NOT EXISTS agent_session_id TEXT",
+    "ALTER TABLE background_processes ADD COLUMN IF NOT EXISTS conversation_snapshot TEXT",
+];
+
 /// The table locks the schema 69 `Contract` backfill takes before rewriting
 /// each totals table, in the same order as the live writer.
 ///
@@ -829,6 +842,9 @@ pub(crate) static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         push(statement);
     }
     for statement in V70_SCHEMA {
+        push(statement);
+    }
+    for statement in V71_SCHEMA {
         push(statement);
     }
     for statement in BASELINE_SPACE_INDEXES {

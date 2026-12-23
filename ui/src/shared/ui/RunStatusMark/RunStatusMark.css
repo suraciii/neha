@@ -1,7 +1,8 @@
-@layer pages {
-  /* One status shape shared by the Run reader, the computer rows, and the
-   * current-work row. It stays the same 18px box so a status word beside it
-   * never moves between surfaces; the short text beside it names the state. */
+@layer primitives {
+  /* One status shape shared by the Run reader, the computer rows, the
+   * background process rows, and the coding conversation. It stays the same
+   * 18px box so a status word beside it never moves between surfaces; the
+   * short text beside it names the state. */
   .run-status-mark {
     display: inline-flex;
     flex: none;
