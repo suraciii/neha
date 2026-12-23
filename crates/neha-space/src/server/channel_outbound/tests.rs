@@ -2573,3 +2573,412 @@ async fn a_silent_standing_work_run_sends_no_channel_message() {
 
     running.shutdown().await;
 }
+
+fn skill_save_waiting_card(updated: bool) -> WaitingCard {
+    WaitingCard::SkillSave {
+        source: "Ada".to_owned(),
+        tag: "#S1a2b3c4d".to_owned(),
+        title: "整理 RAW 照片".to_owned(),
+        description: "按日期整理相机文件夹。".to_owned(),
+        summary_steps: vec!["读取相机文件夹".to_owned(), "按日期归档照片".to_owned()],
+        scope: SkillLibrary::Space,
+        script_names: vec!["sort.py".to_owned()],
+        reasons: vec![
+            neha::record::SkillSaveReason::Scripts,
+            neha::record::SkillSaveReason::ExternalContent,
+        ],
+        updated,
+    }
+}
+
+#[test]
+fn a_pending_skill_draft_renders_its_steps_reminders_scope_and_tag_commands() {
+    let zh = waiting_text(&skill_save_waiting_card(false));
+    for expected in [
+        "[Ada] 记住这套流程 (#S1a2b3c4d)",
+        "标题：整理 RAW 照片",
+        "用途：按日期整理相机文件夹。",
+        "步骤：",
+        "1. 读取相机文件夹",
+        "2. 按日期归档照片",
+        "包含 1 个脚本（sort.py），首次在你的电脑运行时仍会向你确认。",
+        "本次任务读取了外部内容，请确认步骤无误后再保存。",
+        "将保存到当前 Space。",
+        "回复 1 #S1a2b3c4d 保存，回复 0 #S1a2b3c4d 取消。",
+    ] {
+        assert!(zh.contains(expected), "missing {expected:?} in:\n{zh}");
+    }
+    for jargon in ["SKILL.md", "YAML", "frontmatter", "slug"] {
+        assert!(
+            !zh.contains(jargon),
+            "unexpected jargon {jargon:?} in:\n{zh}"
+        );
+    }
+
+    let en = waiting_text_for(&skill_save_waiting_card(false), ChannelLocale::En);
+    for expected in [
+        "[Ada] Remember this workflow (#S1a2b3c4d)",
+        "Title: 整理 RAW 照片",
+        "Purpose: 按日期整理相机文件夹。",
+        "Steps:",
+        "1. 读取相机文件夹",
+        "Includes 1 script(s) (sort.py); you will still be asked before they run on your computer the first time.",
+        "This task read external content; check the steps before saving.",
+        "Saves to the current Space.",
+        "Reply 1 #S1a2b3c4d to save, 0 #S1a2b3c4d to dismiss.",
+    ] {
+        assert!(en.contains(expected), "missing {expected:?} in:\n{en}");
+    }
+
+    let updated = waiting_text(&skill_save_waiting_card(true));
+    assert!(
+        updated.contains("[Ada] 更新已有流程 (#S1a2b3c4d)"),
+        "{updated}"
+    );
+
+    let bot_scope = waiting_text(&WaitingCard::SkillSave {
+        source: "Ada".to_owned(),
+        tag: "#Sdeadbeef".to_owned(),
+        title: "周报".to_owned(),
+        description: "每周整理进展。".to_owned(),
+        summary_steps: vec!["收集进展".to_owned(), "生成周报".to_owned()],
+        scope: SkillLibrary::Bot,
+        script_names: Vec::new(),
+        reasons: vec![neha::record::SkillSaveReason::ExternalContent],
+        updated: false,
+    });
+    assert!(bot_scope.contains("将保存到当前 Bot。"), "{bot_scope}");
+    assert!(!bot_scope.contains("脚本"), "{bot_scope}");
+}
+
+#[test]
+fn a_merged_batch_lists_a_skill_draft_with_its_tag_guide() {
+    let cards = [
+        BatchCard::SkillSave {
+            source: "Ada".to_owned(),
+            tag: "#S1a2b3c4d".to_owned(),
+            title: "整理 RAW 照片".to_owned(),
+            scripts: 1,
+            updated: false,
+            cross_bot: false,
+        },
+        BatchCard::SkillSave {
+            source: "Ada".to_owned(),
+            tag: "#Sdeadbeef".to_owned(),
+            title: "周报".to_owned(),
+            scripts: 0,
+            updated: true,
+            cross_bot: false,
+        },
+    ];
+    let zh = batch_waiting_text_for(&cards, ChannelLocale::Zh);
+    assert!(
+        zh.contains("[Ada] 待确认流程 (#S1a2b3c4d) 整理 RAW 照片 含 1 个脚本"),
+        "{zh}"
+    );
+    assert!(
+        zh.contains("[Ada] 待确认流程 (#Sdeadbeef) 周报（更新已有流程）"),
+        "{zh}"
+    );
+    assert!(
+        zh.contains("流程：回复 1 #S1a2b3c4d 保存，0 #S1a2b3c4d 取消"),
+        "{zh}"
+    );
+    assert!(
+        zh.contains("流程：回复 1 #Sdeadbeef 保存，0 #Sdeadbeef 取消"),
+        "{zh}"
+    );
+
+    let en = batch_waiting_text_for(&cards, ChannelLocale::En);
+    assert!(
+        en.contains("[Ada] Workflow (#S1a2b3c4d) 整理 RAW 照片 1 script(s)"),
+        "{en}"
+    );
+    assert!(
+        en.contains("Workflow: reply 1 #S1a2b3c4d to save, 0 #S1a2b3c4d to dismiss"),
+        "{en}"
+    );
+}
+
+fn skill_save_event(
+    state: SkillSaveCardState,
+    author: Author,
+    acting: Option<Id>,
+    run: Option<Id>,
+) -> Event {
+    let chat = Id::new();
+    let message = Id::new();
+    let reference = SkillSaveCardReference {
+        state,
+        draft: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_owned(),
+        name: "sort-raw-photos".to_owned(),
+        title: "Sort RAW photos".to_owned(),
+        description: "Sort a camera folder by date.".to_owned(),
+        summary_steps: vec!["Read the folder".to_owned(), "Move photos".to_owned()],
+        scope: SkillLibrary::Bot,
+        script_names: vec!["sort.py".to_owned()],
+        reasons: vec![neha::record::SkillSaveReason::Scripts],
+        skill: matches!(
+            state,
+            SkillSaveCardState::Saved | SkillSaveCardState::Undone
+        )
+        .then(Id::new),
+        updated: false,
+        snapshot: matches!(state, SkillSaveCardState::Saved)
+            .then(|| "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210".to_owned()),
+    };
+    let mut data = serde_json::json!({
+        "message": message,
+        "chat": chat,
+        "text": "",
+        "card": {
+            "kind": SKILL_SAVE_CARD_KIND,
+            "input": serde_json::to_value(&reference).unwrap(),
+        },
+    });
+    if let Some(run) = run {
+        data["run"] = serde_json::json!(run);
+    }
+    Event {
+        seq: Seq::from_i64(7).unwrap(),
+        kind: EventKind::MessageAdded,
+        version: 1,
+        at: Timestamp::UNIX_EPOCH,
+        author,
+        acting,
+        command: None,
+        data,
+    }
+}
+
+#[test]
+fn a_message_event_stages_a_pending_skill_draft_for_the_waiting_queue() {
+    let bot = Id::new();
+    let owner = Id::new();
+    let run = Id::new();
+    let event = skill_save_event(
+        SkillSaveCardState::Pending,
+        Author::Bot(bot),
+        Some(owner),
+        Some(run),
+    );
+    assert!(is_pending_skill_save_event(&event));
+    let payload = skill_save_pending_event(&event).expect("the pending Card waits");
+    assert_eq!(payload.bot, bot);
+    assert_eq!(payload.acting, owner);
+    assert_eq!(payload.run, run);
+    let key = payload.key();
+    match payload.card {
+        PendingCard::SkillSave {
+            message,
+            acting,
+            draft,
+            title,
+            summary_steps,
+            scope,
+            script_names,
+            reasons,
+            updated,
+            ..
+        } => {
+            assert_eq!(key, message, "the Card Message deduplicates the wait");
+            assert_eq!(acting, owner);
+            assert_eq!(draft.len(), 64);
+            assert_eq!(title, "Sort RAW photos");
+            assert_eq!(summary_steps.len(), 2);
+            assert_eq!(scope, SkillLibrary::Bot);
+            assert_eq!(script_names, vec!["sort.py".to_owned()]);
+            assert_eq!(reasons, vec![neha::record::SkillSaveReason::Scripts]);
+            assert!(!updated);
+        }
+        _ => panic!("a MessageAdded skill_save Card must parse as a SkillSave wait"),
+    }
+
+    // A terminal state Card never joins the waiting queue, and a plain Message
+    // without a Card never reaches the probe.
+    for state in [
+        SkillSaveCardState::Saved,
+        SkillSaveCardState::Replaced,
+        SkillSaveCardState::Dismissed,
+        SkillSaveCardState::Undone,
+    ] {
+        let terminal = skill_save_event(state, Author::Bot(bot), Some(owner), Some(run));
+        assert!(!is_pending_skill_save_event(&terminal), "{state:?}");
+        assert!(skill_save_pending_event(&terminal).is_none(), "{state:?}");
+    }
+    let no_run = skill_save_event(
+        SkillSaveCardState::Pending,
+        Author::Bot(bot),
+        Some(owner),
+        None,
+    );
+    assert!(skill_save_pending_event(&no_run).is_none());
+    let user_authored = skill_save_event(
+        SkillSaveCardState::Pending,
+        Author::User(owner),
+        Some(owner),
+        Some(run),
+    );
+    assert!(skill_save_pending_event(&user_authored).is_none());
+    let plain = Event {
+        seq: Seq::from_i64(8).unwrap(),
+        kind: EventKind::MessageAdded,
+        version: 1,
+        at: Timestamp::UNIX_EPOCH,
+        author: Author::Bot(bot),
+        acting: Some(owner),
+        command: None,
+        data: serde_json::json!({"message": Id::new(), "chat": Id::new(), "text": "hi"}),
+    };
+    assert!(!is_pending_skill_save_event(&plain));
+    assert!(skill_save_pending_event(&plain).is_none());
+}
+
+fn skill_save_payload(run: Id, chat: Id, bot: Id, acting: Id, message: Id) -> WaitingPayload {
+    WaitingPayload {
+        run,
+        chat,
+        bot,
+        acting,
+        source: "Ada".to_owned(),
+        card: PendingCard::SkillSave {
+            message,
+            acting,
+            draft: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_owned(),
+            title: "Sort RAW photos".to_owned(),
+            description: "Sort a camera folder by date.".to_owned(),
+            summary_steps: vec!["Read the folder".to_owned(), "Move photos".to_owned()],
+            scope: SkillLibrary::Bot,
+            script_names: vec!["sort.py".to_owned()],
+            reasons: vec![neha::record::SkillSaveReason::Scripts],
+            updated: false,
+        },
+    }
+}
+
+#[test]
+fn a_pending_skill_draft_reaches_only_its_chat_owner_and_never_a_shared_container() {
+    use crate::commands::fixtures::{bot_view, run_view};
+    let owner = Id::new();
+    let other = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let message = Id::new();
+    let mut state = State::default();
+    for user in [owner, other] {
+        state.users.insert(
+            user,
+            neha_record::state::UserView {
+                id: user,
+                display_name: format!("User {user}"),
+                role: neha::role::Role::Member,
+                authenticator: false,
+            },
+        );
+    }
+    let mut bot_view = bot_view();
+    bot_view.id = bot;
+    bot_view.owner = owner;
+    state.bots.insert(bot, bot_view);
+    state.chats.insert(
+        chat,
+        ChatView {
+            id: chat,
+            owner,
+            bot,
+            status: neha_record::state::ChatStatus::Idle,
+            active_run: None,
+            plan: None,
+            waiting: None,
+            background: None,
+            last_message_preview: None,
+        },
+    );
+    let mut run_view = run_view(None);
+    run_view.id = run;
+    run_view.chat = chat;
+    run_view.bot = bot;
+    run_view.acting = owner;
+    state.runs.insert(run, run_view);
+
+    let payload = skill_save_payload(run, chat, bot, owner, message);
+    let pending = CardFacts {
+        skill_save_pending: true,
+        ..CardFacts::default()
+    };
+    assert_eq!(
+        waiting_recipients_with(&state, &payload, &pending),
+        vec![owner]
+    );
+    // The latest recorded Card for the draft is no longer pending.
+    assert!(
+        waiting_recipients_with(&state, &payload, &CardFacts::default()).is_empty(),
+        "a settled or unreadable draft is not delivered"
+    );
+    // Another User in the same 1:1 Chat is never the recipient.
+    let mut wrong_owner = payload.clone();
+    wrong_owner.acting = other;
+    assert!(waiting_recipients_with(&state, &wrong_owner, &pending).is_empty());
+
+    // A flush re-checks both the owner and the latest state.
+    assert!(
+        ready_waiting(
+            &state,
+            &payload,
+            other,
+            ContainerKind::Chat,
+            Some(bot),
+            &pending,
+        )
+        .is_none()
+    );
+    assert!(
+        ready_waiting(
+            &state,
+            &payload,
+            owner,
+            ContainerKind::Chat,
+            Some(bot),
+            &CardFacts::default(),
+        )
+        .is_none()
+    );
+    let ready = ready_waiting(
+        &state,
+        &payload,
+        owner,
+        ContainerKind::Chat,
+        Some(bot),
+        &pending,
+    )
+    .expect("the owner may answer the pending draft");
+    assert!(matches!(ready.card, PendingCard::SkillSave { .. }));
+
+    // A Group or Board never receives a Skill draft, whatever the author.
+    let fixture = permission_fixture();
+    for shared in [fixture.board, fixture.group] {
+        let payload = skill_save_payload(
+            fixture.board_run,
+            shared,
+            fixture.bot,
+            fixture.owner,
+            Id::new(),
+        );
+        assert!(
+            waiting_recipients_with(fixture.state.hot(), &payload, &pending).is_empty(),
+            "a Skill draft never reaches a shared container"
+        );
+        assert!(
+            ready_waiting(
+                fixture.state.hot(),
+                &payload,
+                fixture.owner,
+                ContainerKind::Board,
+                Some(fixture.bot),
+                &pending,
+            )
+            .is_none()
+        );
+    }
+}

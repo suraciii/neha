@@ -3025,10 +3025,12 @@ pub struct GuideScene {
     pub ssh: bool,
     /// Whether this Run is offered screen or Local application tools.
     pub screen_tools: bool,
-    /// Whether the Run works the acting User's own 1:1 Chat with this Bot.
+    /// Whether the Run works the acting User's own 1:1 Chat with this Bot on
+    /// an attended, non-quiet, human-initiated Run.
     ///
-    /// Only that private Chat may prepare a Bot template, so the template
-    /// reference is advertised there and nowhere else.
+    /// Only that private Chat may prepare a Bot template or save a Skill, so
+    /// those references are advertised there and nowhere else; an unattended or
+    /// quiet Run in the same Chat cannot call either tool.
     pub owner_chat: bool,
 }
 
@@ -3055,7 +3057,12 @@ pub fn guide_scene(
             .and_then(|home| state.computers.get(&home))
             .is_some_and(|computer| computer.kind == "ssh"),
         screen_tools,
-        owner_chat: chat.is_some_and(|chat| {
+        owner_chat: run.is_some_and(|run| {
+            run.origin == neha::record::RunOrigin::User
+                && run.origin_attended
+                && !run.quiet
+                && run.subagent.is_none()
+        }) && chat.is_some_and(|chat| {
             state
                 .chats
                 .get(&chat)
@@ -3121,6 +3128,11 @@ fn reference_visible(
         ("neha:doc", "template") => {
             scene.owner_chat && !scene.threaded && !scene.manages_space && !scene.subagent
         }
+        // Saving a Skill is allowed for the acting User's own 1:1 Chat with
+        // the Bot, including the Primary Bot. A Group, Board, or Subagent
+        // never saves one, and a Run that read outside content still reads
+        // the guide: the save itself decides whether to ask for confirmation.
+        ("neha:doc", "skill-authoring") => scene.owner_chat && !scene.threaded && !scene.subagent,
         _ => false,
     }
 }
@@ -3781,11 +3793,74 @@ mod tests {
             Some(fixture.chat),
             false,
         );
-        assert!(scene.owner_chat, "the fixture Chat belongs to the owner");
+        // A Run queued for a Chat with no user Message is unattended, so it is
+        // not the owner-watched Chat either authoring tool is offered in.
+        assert!(
+            !scene.owner_chat,
+            "a Run with no human Message is unattended, not an owner-watched Chat"
+        );
         assert!(
             scene.manages_space,
             "the fixture Bot is its owner's only Bot, so it is Primary"
         );
+    }
+
+    #[test]
+    fn the_skill_authoring_reference_follows_the_owners_private_chat() {
+        let refs = |scene: GuideScene| {
+            visible_references(scene, &neha::guides::DOC)
+                .into_iter()
+                .map(|reference| reference.name)
+                .collect::<Vec<_>>()
+        };
+        let owner_chat = GuideScene {
+            threaded: false,
+            manages_space: false,
+            subagent: false,
+            ssh: false,
+            screen_tools: false,
+            owner_chat: true,
+        };
+        assert!(
+            refs(owner_chat).contains(&"skill-authoring"),
+            "a Bot's own 1:1 Chat sees the Skill authoring reference"
+        );
+        // The Primary Bot may save its own Skills too, so management does not
+        // hide the reference.
+        assert!(
+            refs(GuideScene {
+                manages_space: true,
+                ..owner_chat
+            })
+            .contains(&"skill-authoring")
+        );
+        // Saving a Skill happens in the Space, so an SSH Computer changes
+        // nothing about the reference.
+        assert!(
+            refs(GuideScene {
+                ssh: true,
+                ..owner_chat
+            })
+            .contains(&"skill-authoring")
+        );
+        // A Subagent, a Group or Board, and a Chat that is not the Bot's
+        // owner's 1:1 Chat never see it.
+        for hidden in [
+            GuideScene {
+                subagent: true,
+                ..owner_chat
+            },
+            GuideScene {
+                threaded: true,
+                ..owner_chat
+            },
+            GuideScene {
+                owner_chat: false,
+                ..owner_chat
+            },
+        ] {
+            assert!(!refs(hidden).contains(&"skill-authoring"));
+        }
     }
 
     #[test]
@@ -4649,6 +4724,14 @@ mod tests {
             "ghp_",
             "gho_",
             "github_pat_",
+            // Skill save fields and scopes used by the skill-authoring guide.
+            "title",
+            "body",
+            "summary_steps",
+            "scope",
+            "scripts",
+            "bot",
+            "space",
         ];
         let mut texts = Vec::new();
         for guide in neha::guides::GUIDES {

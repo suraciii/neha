@@ -1,0 +1,279 @@
+@layer pages {
+  .skill-save-card {
+    display: grid;
+    gap: var(--gap-item);
+    width: min(100%, 460px);
+    max-width: 100%;
+    min-width: 0;
+    padding: var(--sp-4);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
+  /* A saved or terminal Card is one quiet strip: the reader sees the result
+     without a second form. */
+  .skill-save-card--saved,
+  .skill-save-card--replaced,
+  .skill-save-card--dismissed,
+  .skill-save-card--undone {
+    gap: var(--gap-cluster);
+    padding: var(--sp-2) var(--sp-3);
+  }
+
+  .skill-save-card__head {
+    display: grid;
+    gap: var(--gap-detail);
+    min-width: 0;
+  }
+
+  .skill-save-card__heading {
+    margin: 0;
+    color: var(--ink);
+    font-size: var(--text-lg);
+    font-weight: 600;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
+  .skill-save-card__scope {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .skill-save-card__fields {
+    display: grid;
+    gap: var(--gap-item);
+    min-width: 0;
+  }
+
+  .skill-save-card__label {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    letter-spacing: var(--tracking-label);
+  }
+
+  .skill-save-card__steps {
+    display: grid;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .skill-save-card__step-list {
+    display: grid;
+    gap: var(--gap-detail);
+    margin: 0;
+    padding-inline-start: var(--sp-5);
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    line-height: 1.5;
+  }
+
+  .skill-save-card__step {
+    overflow-wrap: anywhere;
+  }
+
+  .skill-save-card__note {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--gap-cluster);
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .skill-save-card__note .icon {
+    flex: none;
+    margin-top: var(--sp-1);
+    color: var(--ink-4);
+  }
+
+  .skill-save-card__note > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .skill-save-card__note--scripts {
+    color: var(--warning);
+  }
+
+  .skill-save-card__note--scripts .icon {
+    color: var(--warning-bar);
+  }
+
+  .skill-save-card__full {
+    min-width: 0;
+  }
+
+  .skill-save-card__full > .disclosure__trigger {
+    padding-inline: 0;
+  }
+
+  .skill-save-card__full .disclosure__content {
+    padding: var(--sp-2) 0 0;
+  }
+
+  .skill-save-card__content {
+    display: grid;
+    gap: var(--gap-item);
+    min-width: 0;
+  }
+
+  .skill-save-card__description {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  .skill-save-card__body,
+  .skill-save-card__script-source {
+    margin: 0;
+    max-width: 100%;
+    min-width: 0;
+    padding: var(--sp-3);
+    border-radius: var(--r-md);
+    background: var(--sunken);
+    color: var(--ink);
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    line-height: 1.55;
+    tab-size: 2;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .skill-save-card__scripts {
+    display: grid;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .skill-save-card__script {
+    display: grid;
+    gap: var(--gap-detail);
+    min-width: 0;
+  }
+
+  .skill-save-card__script-name {
+    margin: 0;
+    color: var(--ink-2);
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+  }
+
+  .skill-save-card__reading {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .skill-save-card__error {
+    min-width: 0;
+  }
+
+  .skill-save-card__actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--gap-cluster);
+    margin-top: var(--gap-detail);
+  }
+
+  .skill-save-card__row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .skill-save-card__mark {
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  .skill-save-card--saved .skill-save-card__mark {
+    color: var(--success);
+  }
+
+  .skill-save-card__line {
+    flex: 1 1 auto;
+    margin: 0;
+    min-width: 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  .skill-save-card__row-actions {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+    flex-wrap: wrap;
+    gap: var(--gap-cluster);
+  }
+
+  .skill-save-card__detail {
+    min-width: 0;
+    padding-top: var(--gap-cluster);
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .skill-save-card--replaced .skill-save-card__mark,
+  .skill-save-card--dismissed .skill-save-card__mark,
+  .skill-save-card--undone .skill-save-card__mark {
+    color: var(--ink-4);
+  }
+
+  .skill-save-card--replaced .skill-save-card__line,
+  .skill-save-card--dismissed .skill-save-card__line,
+  .skill-save-card--undone .skill-save-card__line {
+    color: var(--ink-4);
+  }
+
+  @media (max-width: 560px) {
+    .skill-save-card {
+      width: 100%;
+      padding: var(--sp-3);
+    }
+
+    .skill-save-card--saved,
+    .skill-save-card--replaced,
+    .skill-save-card--dismissed,
+    .skill-save-card--undone {
+      padding: var(--sp-2) var(--sp-3);
+    }
+
+    .skill-save-card__actions .btn {
+      flex: 1 1 auto;
+    }
+  }
+}
+
+/* The Card shares the standalone content elevation; it keeps the primitives
+   layer the other Chat cards use. */
+@layer primitives {
+  .skill-save-card {
+    border-radius: var(--r-xl);
+    background: var(--card-surface);
+    box-shadow: var(--elev-card);
+  }
+
+  @media (forced-colors: active) {
+    .skill-save-card {
+      outline: 1px solid CanvasText;
+    }
+  }
+}

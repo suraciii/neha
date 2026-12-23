@@ -137,6 +137,28 @@ pub(crate) enum WaitingCard {
     },
     /// The Bot asks the User to take the screen.
     Takeover { tag: Option<String>, text: String },
+    /// A pending Skill draft the User saves or dismisses by its `#S<8hex>`
+    /// tag; it always names its tag because bare numbers never settle it.
+    SkillSave {
+        /// The source label inside `[...]`.
+        source: String,
+        /// The deterministic `#S<8hex>` tag.
+        tag: String,
+        /// The plain-language title.
+        title: String,
+        /// The one-line purpose.
+        description: String,
+        /// The 3-5 plain-language steps.
+        summary_steps: Vec<String>,
+        /// The library the saved Skill lands in.
+        scope: neha::record::SkillLibrary,
+        /// The script file names the draft carries.
+        script_names: Vec<String>,
+        /// Why the draft needs the User's confirmation.
+        reasons: Vec<neha::record::SkillSaveReason>,
+        /// Whether saving updates an existing Skill.
+        updated: bool,
+    },
 }
 
 /// Renders one waiting card in Chinese (legacy helper preserved for tests).
@@ -412,6 +434,104 @@ pub(crate) fn waiting_text_for(card: &WaitingCard, locale: ChannelLocale) -> Str
                 }
             }
         }
+        WaitingCard::SkillSave {
+            source,
+            tag,
+            title,
+            description,
+            summary_steps,
+            scope,
+            script_names,
+            reasons,
+            updated,
+        } => {
+            let mut out = match (locale, *updated) {
+                (ChannelLocale::Zh, false) => format!("[{source}] 记住这套流程 ({tag})"),
+                (ChannelLocale::Zh, true) => format!("[{source}] 更新已有流程 ({tag})"),
+                (ChannelLocale::En, false) => {
+                    format!("[{source}] Remember this workflow ({tag})")
+                }
+                (ChannelLocale::En, true) => {
+                    format!("[{source}] Update an existing workflow ({tag})")
+                }
+            };
+            let title = title.trim();
+            if !title.is_empty() {
+                match locale {
+                    ChannelLocale::Zh => out.push_str(&format!("\n标题：{title}")),
+                    ChannelLocale::En => out.push_str(&format!("\nTitle: {title}")),
+                }
+            }
+            let description = description.trim();
+            if !description.is_empty() {
+                match locale {
+                    ChannelLocale::Zh => out.push_str(&format!("\n用途：{description}")),
+                    ChannelLocale::En => out.push_str(&format!("\nPurpose: {description}")),
+                }
+            }
+            if !summary_steps.is_empty() {
+                match locale {
+                    ChannelLocale::Zh => out.push_str("\n步骤："),
+                    ChannelLocale::En => out.push_str("\nSteps:"),
+                }
+                for (index, step) in summary_steps.iter().enumerate() {
+                    let step = step.trim();
+                    if !step.is_empty() {
+                        out.push_str(&format!("\n{}. {step}", index + 1));
+                    }
+                }
+            }
+            if !script_names.is_empty() {
+                let separator = match locale {
+                    ChannelLocale::Zh => "、",
+                    ChannelLocale::En => ", ",
+                };
+                let names = script_names
+                    .iter()
+                    .map(|name| name.trim())
+                    .filter(|name| !name.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(separator);
+                match locale {
+                    ChannelLocale::Zh => out.push_str(&format!(
+                        "\n包含 {} 个脚本（{names}），首次在你的电脑运行时仍会向你确认。",
+                        script_names.len()
+                    )),
+                    ChannelLocale::En => out.push_str(&format!(
+                        "\nIncludes {} script(s) ({names}); you will still be asked before they \
+                         run on your computer the first time.",
+                        script_names.len()
+                    )),
+                }
+            }
+            if reasons.contains(&SkillSaveReason::ExternalContent) {
+                match locale {
+                    ChannelLocale::Zh => {
+                        out.push_str("\n本次任务读取了外部内容，请确认步骤无误后再保存。")
+                    }
+                    ChannelLocale::En => out.push_str(
+                        "\nThis task read external content; check the steps before saving.",
+                    ),
+                }
+            }
+            match (locale, scope) {
+                (ChannelLocale::Zh, SkillLibrary::Space) => out.push_str("\n将保存到当前 Space。"),
+                (ChannelLocale::Zh, SkillLibrary::Bot) => out.push_str("\n将保存到当前 Bot。"),
+                (ChannelLocale::En, SkillLibrary::Space) => {
+                    out.push_str("\nSaves to the current Space.")
+                }
+                (ChannelLocale::En, SkillLibrary::Bot) => out.push_str("\nSaves to this Bot."),
+            }
+            match locale {
+                ChannelLocale::Zh => {
+                    out.push_str(&format!("\n回复 1 {tag} 保存，回复 0 {tag} 取消。"))
+                }
+                ChannelLocale::En => {
+                    out.push_str(&format!("\nReply 1 {tag} to save, 0 {tag} to dismiss."))
+                }
+            }
+            out
+        }
     }
 }
 
@@ -448,6 +568,15 @@ pub(crate) enum BatchCard {
         text: String,
         cross_bot: bool,
     },
+    /// A pending Skill draft, carrying its deterministic `#S<8hex>` tag.
+    SkillSave {
+        source: String,
+        tag: String,
+        title: String,
+        scripts: usize,
+        updated: bool,
+        cross_bot: bool,
+    },
 }
 
 #[cfg(test)]
@@ -475,6 +604,7 @@ pub(crate) fn batch_waiting_text_for(cards: &[BatchCard], locale: ChannelLocale)
     let mut questions = Vec::new();
     let mut credentials = Vec::new();
     let mut takeovers = Vec::new();
+    let mut skills = Vec::new();
     for card in cards {
         match card {
             BatchCard::Approval {
@@ -620,6 +750,47 @@ pub(crate) fn batch_waiting_text_for(cards: &[BatchCard], locale: ChannelLocale)
                     }
                 }
             }
+            BatchCard::SkillSave {
+                source,
+                tag,
+                title,
+                scripts,
+                updated,
+                cross_bot,
+            } => {
+                skills.push(tag.clone());
+                out.push('\n');
+                let title = short_field(title, BATCH_SUMMARY_LIMIT).unwrap_or_default();
+                match locale {
+                    ChannelLocale::Zh => {
+                        out.push_str(&format!("[{source}] 待确认流程 ({tag})"));
+                    }
+                    ChannelLocale::En => {
+                        out.push_str(&format!("[{source}] Workflow ({tag})"));
+                    }
+                }
+                if !title.is_empty() {
+                    out.push_str(&format!(" {title}"));
+                }
+                if *updated {
+                    match locale {
+                        ChannelLocale::Zh => out.push_str("（更新已有流程）"),
+                        ChannelLocale::En => out.push_str(" (update)"),
+                    }
+                }
+                if *scripts > 0 {
+                    match locale {
+                        ChannelLocale::Zh => out.push_str(&format!(" 含 {scripts} 个脚本")),
+                        ChannelLocale::En => out.push_str(&format!(" {scripts} script(s)")),
+                    }
+                }
+                if *cross_bot {
+                    match locale {
+                        ChannelLocale::Zh => out.push_str("（来自另一个 Bot，请带编号回复）"),
+                        ChannelLocale::En => out.push_str(" (another Bot; include tag)"),
+                    }
+                }
+            }
         }
     }
     let mut guide = Vec::new();
@@ -651,6 +822,14 @@ pub(crate) fn batch_waiting_text_for(cards: &[BatchCard], locale: ChannelLocale)
         match locale {
             ChannelLocale::Zh => guide.push(format!("接管：回复 0 {tag} 暂不")),
             ChannelLocale::En => guide.push(format!("Takeover: reply 0 {tag} to decline")),
+        }
+    }
+    for tag in skills {
+        match locale {
+            ChannelLocale::Zh => guide.push(format!("流程：回复 1 {tag} 保存，0 {tag} 取消")),
+            ChannelLocale::En => guide.push(format!(
+                "Workflow: reply 1 {tag} to save, 0 {tag} to dismiss"
+            )),
         }
     }
     if !guide.is_empty() {

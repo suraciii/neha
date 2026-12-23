@@ -12,8 +12,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 use ts_rs::TS;
 
+use crate::file::is_sha256;
 use crate::id::Id;
-use crate::record::EventDataError;
+use crate::record::{EventDataError, SkillAdded, SkillLibrary, valid_script_name};
 use crate::template::{BotTemplateSummary, validate_template_file_reference};
 
 /// The kind of Card that shows one Space invitation.
@@ -24,6 +25,25 @@ pub const ACTION_CARD_KIND: &str = "action";
 
 /// The kind of Card that offers one Bot template for download or import.
 pub const BOT_TEMPLATE_CARD_KIND: &str = "bot_template";
+
+/// The kind of Card that offers one conversation-saved Skill for confirmation
+/// or reports a save, update, dismissal, replacement, or undo.
+pub const SKILL_SAVE_CARD_KIND: &str = "skill_save";
+
+/// The longest title a `skill_save` Card carries, in characters.
+pub const MAX_SKILL_SAVE_TITLE_CHARS: usize = 80;
+
+/// The longest description a `skill_save` Card carries, in characters.
+pub const MAX_SKILL_SAVE_DESCRIPTION_CHARS: usize = 1024;
+
+/// The most summary steps a `skill_save` Card carries.
+pub const MAX_SKILL_SAVE_SUMMARY_STEPS: usize = 5;
+
+/// The longest one summary step a `skill_save` Card carries, in characters.
+pub const MAX_SKILL_SAVE_STEP_CHARS: usize = 120;
+
+/// The most scripts a `skill_save` Card names.
+pub const MAX_SKILL_SAVE_SCRIPT_NAMES: usize = 16;
 
 /// The longest landing title an invitation Card carries, in characters.
 pub const MAX_LANDING_TITLE_CHARS: usize = 120;
@@ -230,6 +250,282 @@ impl BotTemplateCardReference {
 }
 
 impl<'de> Deserialize<'de> for BotTemplateCardReference {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        Self::from_json_value(&value).map_err(serde::de::Error::custom)
+    }
+}
+
+/// The lifecycle state a `skill_save` Card shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum SkillSaveCardState {
+    /// The Bot staged a draft and waits for the owner to confirm it.
+    Pending,
+    /// The owner confirmed the draft and the Skill was saved or updated.
+    Saved,
+    /// The owner dismissed the draft.
+    Dismissed,
+    /// A later draft in the same Chat replaced this one.
+    Replaced,
+    /// The owner undid an earlier save.
+    Undone,
+}
+
+/// Why a staged `skill_save` Card asked the owner to confirm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum SkillSaveReason {
+    /// The Skill carries scripts that can run on the owner's Computer.
+    Scripts,
+    /// The Run read content from outside the Conversation.
+    ExternalContent,
+    /// The Skill is saved to the Space's shared library.
+    Space,
+}
+
+/// The input of a `skill_save` Card.
+///
+/// The Card carries only the bounded summary a person confirms or reviews:
+/// never the Skill body, script sources, a credential, or any other text that
+/// does not fit a Card. A draft and its undo snapshot live in the Blob store
+/// and are named by their lowercase hex SHA-256 digests.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[ts(export_to = "record.ts")]
+pub struct SkillSaveCardReference {
+    /// The state of the draft or save this Card reports.
+    pub state: SkillSaveCardState,
+    /// The lowercase hex SHA-256 of the draft blob.
+    pub draft: String,
+    /// The valid Skill name; kept for the record and commands, never shown as
+    /// a form field to the owner.
+    pub name: String,
+    /// The title the owner reads, 1 to 80 characters.
+    pub title: String,
+    /// The one-line purpose the owner reads, 1 to 1024 characters.
+    pub description: String,
+    /// Up to five bounded steps for the confirmation preview.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub summary_steps: Vec<String>,
+    /// Whether the Skill belongs to this Bot or to the Space.
+    pub scope: SkillLibrary,
+    /// The script file names the Skill carries; never their contents.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub script_names: Vec<String>,
+    /// Why the Card asked for confirmation; empty after a quiet save.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasons: Vec<SkillSaveReason>,
+    /// The Skill this Card saved or undid, when one exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill: Option<Id>,
+    /// Whether the save replaced an existing Skill's document.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub updated: bool,
+    /// The lowercase hex SHA-256 of the undo snapshot blob; present on a save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<String>,
+}
+
+impl SkillSaveCardReference {
+    /// Parses the strict JSON input of a `skill_save` Card.
+    pub fn from_json_value(value: &Value) -> Result<Self, EventDataError> {
+        reject_card_nulls(value, "a Skill save Card input")?;
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            state: SkillSaveCardState,
+            draft: String,
+            name: String,
+            title: String,
+            description: String,
+            #[serde(default)]
+            summary_steps: Vec<String>,
+            scope: SkillLibrary,
+            #[serde(default)]
+            script_names: Vec<String>,
+            #[serde(default)]
+            reasons: Vec<SkillSaveReason>,
+            #[serde(default)]
+            skill: Option<Id>,
+            #[serde(default)]
+            updated: bool,
+            #[serde(default)]
+            snapshot: Option<String>,
+        }
+        let raw: Raw = serde_json::from_value(value.clone()).map_err(|_| {
+            EventDataError::Data(
+                "a Skill save Card's input names only its Skill save fields".to_owned(),
+            )
+        })?;
+        let reference = Self {
+            state: raw.state,
+            draft: raw.draft,
+            name: raw.name,
+            title: raw.title,
+            description: raw.description,
+            summary_steps: raw.summary_steps,
+            scope: raw.scope,
+            script_names: raw.script_names,
+            reasons: raw.reasons,
+            skill: raw.skill,
+            updated: raw.updated,
+            snapshot: raw.snapshot,
+        };
+        reference.validate()?;
+        Ok(reference)
+    }
+
+    /// Checks the summary, digests, bounds, and state rules a Card carries.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        if !is_sha256(&self.draft) {
+            return Err(EventDataError::Data(
+                "a Skill save Card's draft is a lowercase hex SHA-256 digest".to_owned(),
+            ));
+        }
+        if let Some(snapshot) = &self.snapshot
+            && !is_sha256(snapshot)
+        {
+            return Err(EventDataError::Data(
+                "a Skill save Card's snapshot is a lowercase hex SHA-256 digest".to_owned(),
+            ));
+        }
+        if !SkillAdded::valid_name(&self.name) || self.name.contains("--") {
+            return Err(EventDataError::Data(
+                "a Skill save Card's name is a valid Skill name".to_owned(),
+            ));
+        }
+        check_card_text(&self.title, MAX_SKILL_SAVE_TITLE_CHARS, "a Skill title")?;
+        check_card_text(
+            &self.description,
+            MAX_SKILL_SAVE_DESCRIPTION_CHARS,
+            "a Skill description",
+        )?;
+        if self.summary_steps.len() > MAX_SKILL_SAVE_SUMMARY_STEPS {
+            return Err(EventDataError::Data(format!(
+                "a Skill save Card carries at most {MAX_SKILL_SAVE_SUMMARY_STEPS} summary steps"
+            )));
+        }
+        for step in &self.summary_steps {
+            check_card_text(step, MAX_SKILL_SAVE_STEP_CHARS, "a Skill summary step")?;
+        }
+        if self.script_names.len() > MAX_SKILL_SAVE_SCRIPT_NAMES {
+            return Err(EventDataError::Data(format!(
+                "a Skill save Card names at most {MAX_SKILL_SAVE_SCRIPT_NAMES} scripts"
+            )));
+        }
+        let mut seen_scripts = std::collections::HashSet::with_capacity(self.script_names.len());
+        for script in &self.script_names {
+            if !valid_script_name(script) {
+                return Err(EventDataError::Data(
+                    "a Skill save Card's script name is one path component of letters, digits, dots, or hyphens"
+                        .to_owned(),
+                ));
+            }
+            if !seen_scripts.insert(script) {
+                return Err(EventDataError::Data(
+                    "a Skill save Card names one script under each name".to_owned(),
+                ));
+            }
+        }
+        let mut seen_reasons: Vec<SkillSaveReason> = Vec::with_capacity(self.reasons.len());
+        for reason in &self.reasons {
+            if seen_reasons.contains(reason) {
+                return Err(EventDataError::Data(
+                    "a Skill save Card's reasons do not repeat".to_owned(),
+                ));
+            }
+            seen_reasons.push(*reason);
+        }
+        match self.state {
+            SkillSaveCardState::Pending => {
+                if self.skill.is_some() {
+                    return Err(EventDataError::Data(
+                        "a pending Skill save Card names no saved Skill".to_owned(),
+                    ));
+                }
+                if self.snapshot.is_some() {
+                    return Err(EventDataError::Data(
+                        "a pending Skill save Card carries no undo snapshot".to_owned(),
+                    ));
+                }
+                if self.reasons.is_empty() {
+                    return Err(EventDataError::Data(
+                        "a pending Skill save Card names why it asks".to_owned(),
+                    ));
+                }
+                if !self.script_names.is_empty()
+                    && !self.reasons.contains(&SkillSaveReason::Scripts)
+                {
+                    return Err(EventDataError::Data(
+                        "a pending Skill save Card with scripts names the scripts reason"
+                            .to_owned(),
+                    ));
+                }
+                if self.scope == SkillLibrary::Space
+                    && !self.reasons.contains(&SkillSaveReason::Space)
+                {
+                    return Err(EventDataError::Data(
+                        "a pending Skill save Card for the Space names the space reason".to_owned(),
+                    ));
+                }
+            }
+            SkillSaveCardState::Saved => {
+                if self.skill.is_none() {
+                    return Err(EventDataError::Data(
+                        "a saved Skill save Card names the saved Skill".to_owned(),
+                    ));
+                }
+                if self.snapshot.is_none() {
+                    return Err(EventDataError::Data(
+                        "a saved Skill save Card names its undo snapshot".to_owned(),
+                    ));
+                }
+            }
+            SkillSaveCardState::Undone => {
+                if self.skill.is_none() {
+                    return Err(EventDataError::Data(
+                        "an undone Skill save Card names the Skill it undid".to_owned(),
+                    ));
+                }
+                if self.snapshot.is_some() {
+                    return Err(EventDataError::Data(
+                        "an undone Skill save Card carries no undo snapshot".to_owned(),
+                    ));
+                }
+            }
+            SkillSaveCardState::Replaced | SkillSaveCardState::Dismissed => {
+                if self.skill.is_some() {
+                    return Err(EventDataError::Data(
+                        "a closed Skill save Card names no saved Skill".to_owned(),
+                    ));
+                }
+                if self.snapshot.is_some() {
+                    return Err(EventDataError::Data(
+                        "a closed Skill save Card carries no undo snapshot".to_owned(),
+                    ));
+                }
+                if self.updated {
+                    return Err(EventDataError::Data(
+                        "a closed Skill save Card reports no update".to_owned(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl TryFrom<Value> for SkillSaveCardReference {
+    type Error = EventDataError;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        Self::from_json_value(&value)
+    }
+}
+
+impl<'de> Deserialize<'de> for SkillSaveCardReference {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = Value::deserialize(deserializer)?;
         Self::from_json_value(&value).map_err(serde::de::Error::custom)
@@ -1509,5 +1805,387 @@ mod tests {
                 assert!(result.is_err(), "summary {field} must stay bounded");
             }
         }
+    }
+
+    fn skill_save_input() -> Value {
+        serde_json::json!({
+            "state": "pending",
+            "draft": "a".repeat(64),
+            "name": "sort-raw-photos",
+            "title": "整理桌面 RAW 照片",
+            "description": "Sort the desktop's RAW photos into dated folders.",
+            "summary_steps": ["Find the RAW photos", "Group by date", "Move into folders"],
+            "scope": "bot",
+            "script_names": ["sort.py"],
+            "reasons": ["scripts", "external_content"],
+        })
+    }
+
+    #[test]
+    fn a_skill_save_card_round_trips_every_state_with_its_summary_only() {
+        let pending = skill_save_input();
+        let card = make_card(SKILL_SAVE_CARD_KIND, pending.clone());
+        assert!(card.validate().is_ok());
+        let reference = SkillSaveCardReference::from_json_value(&pending).unwrap();
+        assert_eq!(reference.state, SkillSaveCardState::Pending);
+        assert_eq!(reference.draft, "a".repeat(64));
+        assert_eq!(reference.name, "sort-raw-photos");
+        assert_eq!(reference.scope, SkillLibrary::Bot);
+        assert_eq!(reference.summary_steps.len(), 3);
+        assert_eq!(reference.script_names, ["sort.py"]);
+        assert_eq!(
+            reference.reasons,
+            [SkillSaveReason::Scripts, SkillSaveReason::ExternalContent]
+        );
+        assert_eq!(reference.skill, None);
+        assert_eq!(reference.snapshot, None);
+        assert!(!reference.updated);
+        // Strict serde round-trips through the same whitelist.
+        let encoded = serde_json::to_value(&reference).unwrap();
+        assert_eq!(
+            SkillSaveCardReference::from_json_value(&encoded).unwrap(),
+            reference
+        );
+        assert_eq!(
+            SkillSaveCardReference::try_from(encoded.clone()).unwrap(),
+            reference
+        );
+        assert_eq!(
+            serde_json::to_value(SkillSaveCardState::Pending).unwrap(),
+            serde_json::json!("pending")
+        );
+        assert_eq!(
+            serde_json::to_value(SkillSaveReason::ExternalContent).unwrap(),
+            serde_json::json!("external_content")
+        );
+        // A Space draft names both its scope and its space reason.
+        let mut space = pending.clone();
+        space["scope"] = serde_json::json!("space");
+        space["reasons"] = serde_json::json!(["space"]);
+        space["script_names"] = serde_json::json!([]);
+        assert!(SkillSaveCardReference::from_json_value(&space).is_ok());
+
+        // A saved Card names its Skill and undo snapshot and may omit the
+        // optional summary collections.
+        let skill = Id::new();
+        let saved = serde_json::json!({
+            "state": "saved",
+            "draft": "a".repeat(64),
+            "name": "sort-raw-photos",
+            "title": "整理桌面 RAW 照片",
+            "description": "Sort the desktop's RAW photos into dated folders.",
+            "scope": "bot",
+            "skill": skill,
+            "updated": true,
+            "snapshot": "b".repeat(64),
+        });
+        let card = make_card(SKILL_SAVE_CARD_KIND, saved.clone());
+        assert!(card.validate().is_ok());
+        let reference = SkillSaveCardReference::from_json_value(&saved).unwrap();
+        assert_eq!(reference.state, SkillSaveCardState::Saved);
+        assert_eq!(reference.skill, Some(skill));
+        assert_eq!(reference.snapshot, Some("b".repeat(64)));
+        assert!(reference.updated);
+        let encoded = serde_json::to_value(&reference).unwrap();
+        assert!(encoded.get("summary_steps").is_none(), "empty is omitted");
+        assert!(encoded.get("reasons").is_none(), "empty is omitted");
+        assert_eq!(
+            SkillSaveCardReference::from_json_value(&encoded).unwrap(),
+            reference
+        );
+
+        // Undone names the Skill it undid and carries no snapshot.
+        let undone = serde_json::json!({
+            "state": "undone",
+            "draft": "a".repeat(64),
+            "name": "sort-raw-photos",
+            "title": "整理桌面 RAW 照片",
+            "description": "Sort the desktop's RAW photos into dated folders.",
+            "scope": "bot",
+            "skill": skill,
+            "updated": true,
+        });
+        let reference = SkillSaveCardReference::from_json_value(&undone).unwrap();
+        assert_eq!(reference.state, SkillSaveCardState::Undone);
+        assert_eq!(reference.skill, Some(skill));
+        assert_eq!(reference.snapshot, None);
+
+        // Dismissed and Replaced are closed drafts: no Skill, snapshot, update.
+        for state in ["dismissed", "replaced"] {
+            let mut closed = pending.clone();
+            closed["state"] = serde_json::json!(state);
+            let reference = SkillSaveCardReference::from_json_value(&closed).unwrap();
+            assert_eq!(reference.skill, None);
+            assert_eq!(reference.snapshot, None);
+            assert!(!reference.updated);
+            assert!(make_card(SKILL_SAVE_CARD_KIND, closed).validate().is_ok());
+        }
+
+        // The Card is accepted through a recorded Message too.
+        let value = serde_json::json!({
+            "message": Id::new(),
+            "chat": Id::new(),
+            "text": "",
+            "card": {"kind": SKILL_SAVE_CARD_KIND, "input": pending},
+        });
+        let EventData::MessageAdded(data) = EventKind::MessageAdded.decode(&value).unwrap() else {
+            panic!("expected a Message");
+        };
+        assert!(data.card.expect("the Card").validate().is_ok());
+    }
+
+    #[test]
+    fn a_skill_save_card_refuses_unknown_null_and_wrong_state_inputs() {
+        for (key, value) in [
+            ("token", serde_json::json!("never")),
+            (
+                "body",
+                serde_json::json!("scripts are not part of the Card"),
+            ),
+            (
+                "script_names",
+                serde_json::json!([{"name": "a.py", "content": "x"}]),
+            ),
+        ] {
+            let mut input = skill_save_input();
+            input[key] = value;
+            assert!(
+                SkillSaveCardReference::from_json_value(&input).is_err(),
+                "{key} is not a Skill save Card field"
+            );
+            assert!(make_card(SKILL_SAVE_CARD_KIND, input).validate().is_err());
+        }
+        // Explicit nulls are refused for optional and required fields alike.
+        for field in [
+            "state",
+            "draft",
+            "name",
+            "title",
+            "description",
+            "summary_steps",
+            "scope",
+            "script_names",
+            "reasons",
+            "skill",
+            "updated",
+            "snapshot",
+        ] {
+            let mut input = skill_save_input();
+            input[field] = Value::Null;
+            assert!(card_refuses(&input), "{field}=null must be refused");
+        }
+        // Only input is allowed on the Card.
+        for mutate in [
+            |card: &mut CardData| card.file = Some(Id::new()),
+            |card: &mut CardData| card.result = Some(serde_json::json!({})),
+            |card: &mut CardData| card.csp = Some("default-src 'none'".to_owned()),
+            |card: &mut CardData| card.question = Some(Id::new()),
+            |card: &mut CardData| card.server = Some(Id::new()),
+            |card: &mut CardData| card.permissions = Some(vec!["clipboard_write".to_owned()]),
+        ] {
+            let mut card = make_card(SKILL_SAVE_CARD_KIND, skill_save_input());
+            mutate(&mut card);
+            assert!(card.validate().is_err());
+        }
+        let mut missing_input = make_card(SKILL_SAVE_CARD_KIND, skill_save_input());
+        missing_input.input = None;
+        assert!(missing_input.validate().is_err());
+
+        // Digests are 64 lowercase hex characters.
+        for bad in [
+            "A".repeat(64),
+            "a".repeat(63),
+            "g".repeat(64),
+            String::new(),
+        ] {
+            let mut input = skill_save_input();
+            input["draft"] = serde_json::json!(bad);
+            assert!(card_refuses(&input), "draft {bad:?} is refused");
+            let input = serde_json::json!({
+                "state": "saved",
+                "draft": "a".repeat(64),
+                "name": "sort-raw-photos",
+                "title": "Title",
+                "description": "Description.",
+                "scope": "bot",
+                "skill": Id::new(),
+                "snapshot": bad,
+            });
+            assert!(card_refuses(&input), "snapshot is refused");
+        }
+        // The names follow the Skill rules.
+        for bad in [
+            "".to_owned(),
+            "-sort".to_owned(),
+            "sort-".to_owned(),
+            "sort--photos".to_owned(),
+            "Sort".to_owned(),
+            "sort_photos".to_owned(),
+            "a".repeat(65),
+        ] {
+            let mut input = skill_save_input();
+            input["name"] = serde_json::json!(bad);
+            assert!(card_refuses(&input), "name {bad:?} is refused");
+        }
+        // Title bounds, blank values, and control characters.
+        for bad in [
+            serde_json::json!(" ".repeat(2)),
+            serde_json::json!("a".repeat(MAX_SKILL_SAVE_TITLE_CHARS + 1)),
+            serde_json::json!("two\nlines"),
+        ] {
+            let mut input = skill_save_input();
+            input["title"] = bad.clone();
+            assert!(card_refuses(&input), "title {bad:?} is refused");
+        }
+        // Description bounds, blank values, and control characters.
+        for bad in [
+            serde_json::json!(" ".repeat(2)),
+            serde_json::json!("a".repeat(MAX_SKILL_SAVE_DESCRIPTION_CHARS + 1)),
+            serde_json::json!("two\nlines"),
+        ] {
+            let mut input = skill_save_input();
+            input["description"] = bad.clone();
+            assert!(card_refuses(&input), "description {bad:?} is refused");
+        }
+        for bad in [
+            serde_json::json!([]),
+            serde_json::json!(["a", "b", "c", "d", "e", "f"]),
+            serde_json::json!(["a", "b", " "]),
+            serde_json::json!([
+                "a",
+                "b",
+                "c",
+                "d",
+                "e",
+                "x".repeat(MAX_SKILL_SAVE_STEP_CHARS + 1)
+            ]),
+            serde_json::json!(["a", "b", "two\nlines"]),
+        ] {
+            let mut input = skill_save_input();
+            input["summary_steps"] = bad.clone();
+            // An empty summary is allowed; the other shapes are not.
+            if bad.as_array().is_some_and(Vec::is_empty) {
+                assert!(SkillSaveCardReference::from_json_value(&input).is_ok());
+            } else {
+                assert!(card_refuses(&input), "steps {bad:?} are refused");
+            }
+        }
+        // Script names are bounded, valid single file names, and unique.
+        for bad in [
+            serde_json::json!(["../escape.py"]),
+            serde_json::json!(["dir/script.py"]),
+            serde_json::json!(["a.py", "a.py"]),
+            serde_json::json!(
+                (0..17)
+                    .map(|index| format!("s{index}.py"))
+                    .collect::<Vec<_>>()
+            ),
+        ] {
+            let mut input = skill_save_input();
+            input["script_names"] = bad.clone();
+            assert!(card_refuses(&input), "scripts {bad:?} are refused");
+        }
+        // Due to reasons and the state rules.
+        let mut input = skill_save_input();
+        input["reasons"] = serde_json::json!(["scripts", "scripts"]);
+        assert!(card_refuses(&input));
+        let mut input = skill_save_input();
+        input["scope"] = serde_json::json!("personal");
+        assert!(card_refuses(&input));
+        let mut pending_skill = skill_save_input();
+        pending_skill["skill"] = serde_json::json!(Id::new());
+        assert!(card_refuses(&pending_skill));
+        let mut pending_snapshot = skill_save_input();
+        pending_snapshot["snapshot"] = serde_json::json!("b".repeat(64));
+        assert!(card_refuses(&pending_snapshot));
+        let mut pending_reasons = skill_save_input();
+        pending_reasons["reasons"] = serde_json::json!([]);
+        assert!(card_refuses(&pending_reasons));
+        let mut pending_scripts = skill_save_input();
+        pending_scripts["reasons"] = serde_json::json!(["external_content"]);
+        assert!(card_refuses(&pending_scripts));
+        let mut pending_space = skill_save_input();
+        pending_space["scope"] = serde_json::json!("space");
+        assert!(card_refuses(&pending_space));
+        let saved = serde_json::json!({
+            "state": "saved",
+            "draft": "a".repeat(64),
+            "name": "sort-raw-photos",
+            "title": "Title",
+            "description": "Description.",
+            "scope": "bot",
+            "skill": Id::new(),
+            "snapshot": "b".repeat(64),
+        });
+        let mut saved_no_skill = saved.clone();
+        saved_no_skill.as_object_mut().unwrap().remove("skill");
+        assert!(card_refuses(&saved_no_skill));
+        let mut saved_no_snapshot = saved.clone();
+        saved_no_snapshot
+            .as_object_mut()
+            .unwrap()
+            .remove("snapshot");
+        assert!(card_refuses(&saved_no_snapshot));
+        let mut undone = saved.clone();
+        undone["state"] = serde_json::json!("undone");
+        undone.as_object_mut().unwrap().remove("snapshot");
+        assert!(component_accepts(&undone));
+        let mut undone_snapshot = undone.clone();
+        undone_snapshot["snapshot"] = serde_json::json!("b".repeat(64));
+        assert!(card_refuses(&undone_snapshot));
+        let mut undone_no_skill = undone.clone();
+        undone_no_skill.as_object_mut().unwrap().remove("skill");
+        assert!(card_refuses(&undone_no_skill));
+        for state in ["dismissed", "replaced"] {
+            let mut closed = skill_save_input();
+            closed["state"] = serde_json::json!(state);
+            closed["skill"] = serde_json::json!(Id::new());
+            assert!(card_refuses(&closed));
+            let mut closed = skill_save_input();
+            closed["state"] = serde_json::json!(state);
+            closed["snapshot"] = serde_json::json!("b".repeat(64));
+            assert!(card_refuses(&closed));
+            let mut closed = skill_save_input();
+            closed["state"] = serde_json::json!(state);
+            closed["updated"] = serde_json::json!(true);
+            assert!(card_refuses(&closed));
+        }
+    }
+
+    #[test]
+    fn a_skill_save_card_accepts_its_exact_bounds() {
+        let mut input = skill_save_input();
+        input["title"] = serde_json::json!("t".repeat(MAX_SKILL_SAVE_TITLE_CHARS));
+        input["description"] = serde_json::json!("d".repeat(MAX_SKILL_SAVE_DESCRIPTION_CHARS));
+        input["summary_steps"] = serde_json::json!(
+            (0..MAX_SKILL_SAVE_SUMMARY_STEPS)
+                .map(|_| "s".repeat(MAX_SKILL_SAVE_STEP_CHARS))
+                .collect::<Vec<_>>()
+        );
+        input["script_names"] = serde_json::json!(
+            (0..MAX_SKILL_SAVE_SCRIPT_NAMES)
+                .map(|index| format!("s{index}.py"))
+                .collect::<Vec<_>>()
+        );
+        input["name"] = serde_json::json!("a".repeat(64));
+        assert!(
+            SkillSaveCardReference::from_json_value(&input).is_ok(),
+            "{input}"
+        );
+        assert!(make_card(SKILL_SAVE_CARD_KIND, input).validate().is_ok());
+    }
+
+    fn card_refuses(input: &Value) -> bool {
+        SkillSaveCardReference::from_json_value(input).is_err()
+            && make_card(SKILL_SAVE_CARD_KIND, input.clone())
+                .validate()
+                .is_err()
+    }
+
+    fn component_accepts(input: &Value) -> bool {
+        SkillSaveCardReference::from_json_value(input).is_ok()
+            && make_card(SKILL_SAVE_CARD_KIND, input.clone())
+                .validate()
+                .is_ok()
     }
 }

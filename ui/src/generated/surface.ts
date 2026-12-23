@@ -1266,7 +1266,11 @@ bot: string,
 /**
  * The skill.
  */
-skill: string, } } | { "name": "mcp_add", "args": McpAdd } | { "name": "mcp_list" } | { "name": "mcp_tools", "args": {
+skill: string, } } | { "name": "skill_draft_confirm", "args": SkillDraftConfirm } | { "name": "skill_draft_dismiss", "args": SkillDraftDismiss } | { "name": "skill_draft_show", "args": {
+/**
+ * The draft digest the pending Card names.
+ */
+draft: string, } } | { "name": "skill_save_undo", "args": SkillSaveUndo } | { "name": "mcp_add", "args": McpAdd } | { "name": "mcp_list" } | { "name": "mcp_tools", "args": {
 /**
  * The server whose tools to read.
  */
@@ -3913,6 +3917,46 @@ name: string,
  * The script's bytes.
  */
 content: string, };
+
+/**
+ * The parameters of `skill_draft_confirm`.
+ *
+ * Confirms one pending `skill_save` draft, optionally replacing the title or
+ * description the Card showed. The Space re-validates and re-scans the final
+ * fields before it writes the Skill.
+ */
+export type SkillDraftConfirm = {
+/**
+ * The draft digest the pending Card names.
+ */
+draft: string,
+/**
+ * The title to save instead of the draft's; absent keeps the draft's.
+ */
+title?: string | null,
+/**
+ * The description to save instead of the draft's; absent keeps the
+ * draft's.
+ */
+description?: string | null, };
+
+/**
+ * The parameters of `skill_draft_dismiss`.
+ */
+export type SkillDraftDismiss = {
+/**
+ * The draft digest the pending Card names.
+ */
+draft: string, };
+
+/**
+ * The parameters of `skill_save_undo`.
+ */
+export type SkillSaveUndo = {
+/**
+ * The undo snapshot digest the saved Card names.
+ */
+snapshot: string, };
 
 /**
  * The parameters of `skill_update`.

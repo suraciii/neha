@@ -34,6 +34,8 @@ pub const WRITE_FILE: &str = "write_file";
 pub const LIST_FILES: &str = "list_files";
 /// The tool that loads a skill's body.
 pub const SKILL: &str = "skill";
+/// The on-demand tool that saves or updates a reusable Skill for this Bot.
+pub const SKILL_SAVE: &str = "skill_save";
 /// The action that runs a skill's script on the Computer.
 pub const RUN_SKILL_SCRIPT: &str = "run_skill_script";
 /// The tool that loads the schemas of MCP and built-in `neha` tools on demand.

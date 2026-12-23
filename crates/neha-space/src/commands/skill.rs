@@ -23,9 +23,9 @@ use super::{
 };
 
 /// The largest script a skill carries.
-const MAX_SKILL_SCRIPT_BYTES: usize = 64 * 1024;
+pub(super) const MAX_SKILL_SCRIPT_BYTES: usize = 64 * 1024;
 /// The most scripts a skill carries.
-const MAX_SKILL_SCRIPTS: usize = 16;
+pub(super) const MAX_SKILL_SCRIPTS: usize = 16;
 
 /// Adds a skill to the Space's library or to a Bot's.
 ///
@@ -88,7 +88,7 @@ pub(super) async fn skill_add(
             "the library already holds a skill under this name; remove it first",
         ));
     }
-    let scripts = store_scripts(context, named).await?;
+    let scripts = store_scripts(context.blobs, named).await?;
     let skill = Id::new();
     let result = json!({
         "skill": skill,
@@ -132,7 +132,9 @@ pub(super) async fn skill_add(
 }
 
 /// Validates a script list before any of its bytes enter the File store.
-fn validate_scripts(scripts: Vec<SkillAddScript>) -> Result<Vec<SkillAddScript>, ApiError> {
+pub(super) fn validate_scripts(
+    scripts: Vec<SkillAddScript>,
+) -> Result<Vec<SkillAddScript>, ApiError> {
     if scripts.len() > MAX_SKILL_SCRIPTS {
         return Err(ApiError::invalid_argument(format!(
             "a skill carries at most {MAX_SKILL_SCRIPTS} scripts"
@@ -161,13 +163,13 @@ fn validate_scripts(scripts: Vec<SkillAddScript>) -> Result<Vec<SkillAddScript>,
 }
 
 /// Stores validated scripts and returns the digests the record keeps.
-async fn store_scripts(
-    context: &CommandContext<'_>,
+pub(super) async fn store_scripts(
+    blobs: &neha_blob::blobs::Blobs,
     scripts: Vec<SkillAddScript>,
 ) -> Result<Vec<SkillScript>, ApiError> {
     let mut stored = Vec::with_capacity(scripts.len());
     for script in scripts {
-        let sha256 = context.blobs.put_slice(script.content.as_bytes()).await?;
+        let sha256 = blobs.put_slice(script.content.as_bytes()).await?;
         stored.push(SkillScript {
             name: script.name,
             sha256,
@@ -350,7 +352,7 @@ pub(super) async fn skill_update(
     // Every refusal precedes the first write. `None` keeps the recorded list,
     // `Some([])` clears it, and a non-empty list replaces it.
     let mut scripts = match arguments.scripts {
-        Some(scripts) => store_scripts(context, validate_scripts(scripts)?).await?,
+        Some(scripts) => store_scripts(context.blobs, validate_scripts(scripts)?).await?,
         None => view.scripts.clone(),
     };
     neha::record::preserve_script_safety_metadata(&view.scripts, &mut scripts);
@@ -426,7 +428,7 @@ pub(super) async fn skill_update(
 }
 
 /// Checks the two document fields a skill update replaces.
-fn validate_description_and_body(description: &str, body: &str) -> Result<(), ApiError> {
+pub(super) fn validate_description_and_body(description: &str, body: &str) -> Result<(), ApiError> {
     if description.trim().is_empty() || description.chars().count() > 1024 {
         return Err(ApiError::invalid_argument(
             "a skill description has 1 to 1024 characters",

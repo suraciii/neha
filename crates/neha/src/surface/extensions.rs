@@ -355,3 +355,41 @@ pub struct SkillUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scripts: Option<Vec<SkillAddScript>>,
 }
+
+/// The parameters of `skill_draft_confirm`.
+///
+/// Confirms one pending `skill_save` draft, optionally replacing the title or
+/// description the Card showed. The Space re-validates and re-scans the final
+/// fields before it writes the Skill.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct SkillDraftConfirm {
+    /// The draft digest the pending Card names.
+    pub draft: String,
+    /// The title to save instead of the draft's; absent keeps the draft's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The description to save instead of the draft's; absent keeps the
+    /// draft's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// The parameters of `skill_draft_dismiss`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct SkillDraftDismiss {
+    /// The draft digest the pending Card names.
+    pub draft: String,
+}
+
+/// The parameters of `skill_save_undo`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct SkillSaveUndo {
+    /// The undo snapshot digest the saved Card names.
+    pub snapshot: String,
+}

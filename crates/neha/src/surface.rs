@@ -38,8 +38,8 @@ pub use computers::{
 };
 pub use extensions::{
     McpAdd, McpAppCall, McpAppResource, McpOAuthClientSource, McpOAuthClientView, McpSignInStart,
-    SkillAdd, SkillAddScript, SkillUpdate, VaultGrant, VaultSecret, VaultSet, VaultSubmission,
-    VaultUpdate,
+    SkillAdd, SkillAddScript, SkillDraftConfirm, SkillDraftDismiss, SkillSaveUndo, SkillUpdate,
+    VaultGrant, VaultSecret, VaultSet, VaultSubmission, VaultUpdate,
 };
 pub use library::{
     FileSummary, LibraryPageCursor, LibraryPinKey, LibraryPinKind, PageLibraryView,

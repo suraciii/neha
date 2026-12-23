@@ -64,6 +64,11 @@ pub const DOC: Guide = Guide {
             description: "Curate a clean Bot template with bot_template_inspect and bot_template_stage, and review its secret scan.",
             body: include_str!("guides/template.md"),
         },
+        GuideReference {
+            name: "skill-authoring",
+            description: "Save a repeatable routine as a Skill with skill_save: Memory or Skill, when to ask, quality, naming, and confirmation.",
+            body: include_str!("guides/skill_authoring.md"),
+        },
     ],
 };
 
@@ -229,7 +234,8 @@ mod tests {
                 "collaboration",
                 "primary-bot",
                 "computer-use",
-                "template"
+                "template",
+                "skill-authoring"
             ]
         );
         let mut seen = HashSet::new();
@@ -278,6 +284,7 @@ mod tests {
             ("primary-bot", 6144),
             ("computer-use", 4096),
             ("template", 6144),
+            ("skill-authoring", 6144),
         ] {
             let reference = get_reference(&DOC, name).expect("a named reference");
             assert!(
@@ -326,7 +333,8 @@ mod tests {
                 "collaboration",
                 "primary-bot",
                 "computer-use",
-                "template"
+                "template",
+                "skill-authoring"
             ]
         );
     }
@@ -454,6 +462,40 @@ mod tests {
         assert!(
             body.contains("submits nothing, needs no Approval"),
             "present_action only navigates"
+        );
+    }
+
+    #[test]
+    fn the_skill_authoring_reference_separates_memory_from_skills_and_guards_quality() {
+        let reference =
+            get_reference(&DOC, "skill-authoring").expect("the skill-authoring reference");
+        let body = reference
+            .body
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        for needle in [
+            "remember",
+            "skill_save",
+            "load_tools",
+            "`skill` tool",
+            "Memory or Skill",
+            "Do not be a nuisance",
+            "Vault reference",
+            "`title`",
+            "`name`",
+            "`scripts`",
+            "scope",
+            "owner confirms",
+        ] {
+            assert!(
+                body.contains(needle),
+                "the skill-authoring reference names {needle}"
+            );
+        }
+        assert!(
+            body.contains("explicitly asks"),
+            "the reference requires the User's ask or agreement before saving"
         );
     }
 }

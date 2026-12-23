@@ -24,14 +24,15 @@ use super::{
     PROCESS_START, PROCESS_STOP, PROCESS_WRITE, PlanCall, PlanEntry, PlanState, READ_FILE,
     READ_HISTORY, RECORD_NAMES, REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT,
     ReadHistoryCall, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL, SKILL,
-    ScreenBatch, SearchHistoryCall, SpaceCall, StandingWorkCall, TASK_CREATE, TASK_FAIL, TASK_LIST,
-    TASK_PLAN, TASK_RELEASE, TRANSFER_FILE, VaultCall, WRITE_FILE, action, automation_specs,
-    bot_template_specs, granted_output, is_automation, is_bot_template, is_builtin, is_computer,
-    is_credential, is_load_tools, is_memory, is_plan, is_present_action, is_present_card,
-    is_question, is_screen, is_space_management, is_takeover, is_web, list_output, load_tools_spec,
-    multi_computer_specs, observes_screen, observes_screen_result, parse, plan_output,
-    present_action_spec, request_output, screen_specs, space_management_specs, specs,
-    takeover_spec, vault,
+    SKILL_SAVE, ScreenBatch, SearchHistoryCall, SkillSaveCall, SkillSaveScript, SpaceCall,
+    StandingWorkCall, TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_PLAN, TASK_RELEASE, TRANSFER_FILE,
+    VaultCall, WRITE_FILE, action, automation_specs, bot_template_specs, granted_output,
+    is_automation, is_bot_template, is_builtin, is_computer, is_credential, is_load_tools,
+    is_memory, is_plan, is_present_action, is_present_card, is_question, is_screen, is_skill_save,
+    is_space_management, is_takeover, is_web, list_output, load_tools_spec, multi_computer_specs,
+    observes_screen, observes_screen_result, parse, parse_skill_save, plan_output,
+    present_action_spec, request_output, screen_specs, skill_save_spec, space_management_specs,
+    specs, takeover_spec, vault,
 };
 
 #[test]
@@ -46,6 +47,7 @@ fn every_builtin_name_is_a_declared_tool() {
     declared.extend(multi_computer_specs().into_iter().map(|spec| spec.name));
     declared.extend(std::iter::once(present_action_spec()).map(|spec| spec.name));
     declared.extend(bot_template_specs().into_iter().map(|spec| spec.name));
+    declared.extend(std::iter::once(skill_save_spec()).map(|spec| spec.name));
     declared.extend(super::document_specs().into_iter().map(|spec| spec.name));
     assert_eq!(declared, NAMES, "every built-in tool has a schema");
     // The Bot template tools are offered only to an eligible Run, never
@@ -66,6 +68,17 @@ fn every_builtin_name_is_a_declared_tool() {
             spec.name
         );
     }
+    // The conversation-Skill save tool loads on demand through the `skill`
+    // group, so it stays out of the default vocabulary too.
+    let skill_save = skill_save_spec();
+    assert_eq!(skill_save.name, SKILL_SAVE);
+    assert!(
+        !specs()
+            .iter()
+            .any(|offered| offered.name == skill_save.name),
+        "{} stays out of the default tool list",
+        skill_save.name
+    );
 
     for name in NAMES {
         assert!(is_builtin(name), "{name} is a built-in tool");
@@ -111,6 +124,7 @@ fn only_computer_tools_take_a_lasting_rule() {
             is_present_action(name),
             is_present_card(name),
             is_bot_template(name),
+            is_skill_save(name),
             is_web(name),
             is_load_tools(name),
             matches!(
@@ -385,6 +399,9 @@ fn the_credential_tools_are_their_own_kind() {
     assert!(is_bot_template(BOT_TEMPLATE_INSPECT));
     assert!(is_bot_template(BOT_TEMPLATE_STAGE));
     assert!(!is_bot_template(super::PRESENT_CARD));
+    assert!(is_skill_save(SKILL_SAVE));
+    assert!(!is_skill_save(SKILL));
+    assert!(!is_skill_save(BOT_TEMPLATE_INSPECT));
 }
 
 #[test]
@@ -412,6 +429,48 @@ fn bot_template_tools_parse_into_their_space_calls() {
         })
     );
     assert!(parse(BOT_TEMPLATE_STAGE, "{}").is_err());
+}
+
+#[test]
+fn skill_save_parses_into_its_space_call() {
+    let arguments = serde_json::json!({
+        "name": "sort-raw-photos",
+        "title": "整理桌面 RAW 照片",
+        "description": "Sort the desktop's RAW photos into dated folders.",
+        "body": "1. Find the RAW photos.\n2. Group them by date.",
+        "summary_steps": ["Find the RAW photos", "Group by date", "Move into folders"],
+        "scope": "bot",
+        "scripts": [{"name": "sort.py", "content": "print('sort')"}],
+    });
+    let call = parse(SKILL_SAVE, &arguments.to_string()).unwrap();
+    assert_eq!(
+        call,
+        Call::Space(SpaceCall::SkillSave(SkillSaveCall {
+            name: "sort-raw-photos".to_owned(),
+            title: "整理桌面 RAW 照片".to_owned(),
+            description: "Sort the desktop's RAW photos into dated folders.".to_owned(),
+            body: "1. Find the RAW photos.\n2. Group them by date.".to_owned(),
+            summary_steps: Some(vec![
+                "Find the RAW photos".to_owned(),
+                "Group by date".to_owned(),
+                "Move into folders".to_owned(),
+            ]),
+            scope: neha::record::SkillLibrary::Bot,
+            scripts: vec![SkillSaveScript {
+                name: "sort.py".to_owned(),
+                content: "print('sort')".to_owned(),
+            }],
+        }))
+    );
+    assert_eq!(
+        parse_skill_save(&arguments.to_string()).unwrap(),
+        match call {
+            Call::Space(SpaceCall::SkillSave(call)) => call,
+            other => panic!("expected a Skill save call: {other:?}"),
+        }
+    );
+    let refused = parse(SKILL_SAVE, r#"{"name":"sort-raw-photos"}"#).unwrap_err();
+    assert!(!refused.contains("sort-raw-photos"), "{refused}");
 }
 
 #[test]
@@ -449,6 +508,7 @@ fn every_tool_has_a_strict_schema() {
     }
     assert_arrays_define_items(&present.name, &present.parameters);
     let bot_templates = bot_template_specs();
+    let skill_save = skill_save_spec();
     for target in [
         ShellTarget::Posix,
         ShellTarget::PowerShell,
@@ -464,6 +524,7 @@ fn every_tool_has_a_strict_schema() {
             .chain(super::automation_specs().iter())
             .chain(super::document_specs().iter())
             .chain(bot_templates.iter())
+            .chain(std::iter::once(&skill_save))
         {
             assert_eq!(
                 spec.parameters["additionalProperties"], false,
@@ -1349,11 +1410,11 @@ fn task_plan_parses_whole_or_not_at_all_and_binds_its_call() {
 fn the_renamed_tools_have_no_old_aliases() {
     assert_eq!(
         NAMES.len(),
-        88,
+        89,
         "the built-in vocabulary plus space_list_members, space_create_invite, \
          present_action, present_card, library_search, task_plan, bot_template_inspect, \
-         space_update_computer, bot_template_stage, and the three on-demand document \
-         tools leaves 88 built-in slots after delete_credential is retired"
+         space_update_computer, bot_template_stage, skill_save, and the three on-demand \
+         document tools leaves 89 built-in slots after delete_credential is retired"
     );
     let declared: Vec<_> = specs().into_iter().chain(automation_specs()).collect();
     for name in super::DOCUMENT_NAMES {
@@ -1372,6 +1433,15 @@ fn the_renamed_tools_have_no_old_aliases() {
             "{name} is offered only to an eligible Run"
         );
     }
+    assert!(is_builtin(SKILL_SAVE), "{SKILL_SAVE} is a built-in tool");
+    assert!(
+        is_skill_save(SKILL_SAVE),
+        "{SKILL_SAVE} is the Skill save tool"
+    );
+    assert!(
+        !specs().iter().any(|spec| spec.name == SKILL_SAVE),
+        "{SKILL_SAVE} is loaded on demand through the skill group"
+    );
     for name in super::AUTOMATION_NAMES {
         assert!(
             declared.iter().any(|spec| spec.name == name),
@@ -3168,6 +3238,7 @@ fn built_in_tool_names_are_unique_snake_case_and_never_alias_mcp() {
         .chain(std::iter::once(super::load_tools_spec()))
         .chain(std::iter::once(super::takeover_spec()))
         .chain(std::iter::once(super::present_action_spec()))
+        .chain(std::iter::once(super::skill_save_spec()))
     {
         assert!(
             all_names.contains(spec.name.as_str()),

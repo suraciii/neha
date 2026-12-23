@@ -223,6 +223,13 @@ async fn deliver_event(server: &Arc<SpaceServer>, event: &Event, outbound: &mut 
             flush_terminal(server, &mut outbound.terminal, now).await;
             enqueue_terminal(server, event, &mut outbound.terminal).await;
         }
+        // A pending skill_save Card waits for its owner's confirmation by
+        // `#S` tag; every other Message never reaches the phone.
+        EventKind::MessageAdded if is_pending_skill_save_event(event) => {
+            let now = now_micros();
+            flush_waiting(server, &mut outbound.waiting, now).await;
+            enqueue_waiting(server, event, &mut outbound.waiting).await;
+        }
         // Bot progress, tool calls, and reasoning never reach the phone.
         _ => {}
     }

@@ -67,8 +67,9 @@ pub use runtime::{
     ComputerPermissionRequestResult, ComputerResetResult, InstalledPackage, InstalledPackageServer,
     InstalledPackageSkill, PluginEnabledResult, PluginInstallResult, PluginInstallServer,
     PluginInstallSkill, PluginRemoveResult, Skill, SkillAddResult, SkillDetail, SkillDetailScript,
-    SkillRemoveResult, SkillUpdateSummary, VaultDeclineResult, VaultEntry, VaultEntryResult,
-    VaultExpiredStatus, VaultList, VaultRequest, VaultSubmitResult, VaultUse,
+    SkillDraftConfirmResult, SkillDraftDismissResult, SkillDraftScriptView, SkillDraftView,
+    SkillRemoveResult, SkillSaveUndoResult, SkillUpdateSummary, VaultDeclineResult, VaultEntry,
+    VaultEntryResult, VaultExpiredStatus, VaultList, VaultRequest, VaultSubmitResult, VaultUse,
 };
 pub use space::{
     ApprovalExceptionsResult, EffectiveReviewModel, FeatureFlagDetailView, FeatureFlagsResult,
@@ -248,6 +249,10 @@ macro_rules! with_command_results {
             "skill_remove" => $crate::responses::SkillRemoveResult,
             "bot_skill_enable" => $crate::responses::BotSkillResult,
             "bot_skill_disable" => $crate::responses::BotSkillResult,
+            "skill_draft_confirm" => $crate::responses::SkillDraftConfirmResult,
+            "skill_draft_dismiss" => $crate::responses::SkillDraftDismissResult,
+            "skill_draft_show" => $crate::responses::SkillDraftView,
+            "skill_save_undo" => $crate::responses::SkillSaveUndoResult,
             "mcp_add" => $crate::responses::McpAddResult,
             "mcp_list" => ::std::vec::Vec<$crate::responses::McpServer>,
             "mcp_tools" => $crate::responses::McpToolsResult,

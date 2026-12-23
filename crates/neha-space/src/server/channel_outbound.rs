@@ -17,9 +17,10 @@ use neha::id::Id;
 use neha::record::{
     ACTION_CARD_KIND, APP_CARD_KIND, ActionCardInput, ActionTarget, ApprovalReason,
     ApprovalRequested, Author, Caution, Event, EventKind, INVITATION_CARD_KIND,
-    InvitationCardReference, MAX_MESSAGE_FILES, NotificationScope, PAGE_CARD_KIND,
+    InvitationCardReference, MAX_MESSAGE_FILES, MessageAdded, NotificationScope, PAGE_CARD_KIND,
     PageCardReference, QuestionRequested, RunFinished, RunOrigin, RunStatus, RunWaitReason,
-    RunWaiting, StandingTrigger, TaskState, TaskStateChanged, VIEW_CARD_KIND, VaultRequested,
+    RunWaiting, SKILL_SAVE_CARD_KIND, SkillLibrary, SkillSaveCardReference, SkillSaveCardState,
+    SkillSaveReason, StandingTrigger, TaskState, TaskStateChanged, VIEW_CARD_KIND, VaultRequested,
     ViewCardInput, ViewCardNode,
 };
 use neha::seq::Seq;
@@ -31,7 +32,9 @@ use tokio::task::JoinHandle;
 
 use super::SpaceServer;
 use crate::assist_llm::{AssistKind, AssistPrompt};
-use crate::channel::batch::{TerminalBatch, WaitingBatch, question_tag, takeover_tag, vault_tag};
+use crate::channel::batch::{
+    TerminalBatch, WaitingBatch, question_tag, skill_draft_tag, takeover_tag, vault_tag,
+};
 use crate::channel::copy::{self, ChannelLocale};
 use crate::channel::service::{ChannelConnection, ChannelStatus, SyncMode};
 use crate::channel::{
@@ -87,6 +90,7 @@ use self::terminal::{
 };
 use self::waiting::{
     WaitingEntry, deliver_waiting_connection_waited, enqueue_waiting, flush_waiting,
+    is_pending_skill_save_event,
 };
 
 /// The largest File body one WeChat channel message carries.

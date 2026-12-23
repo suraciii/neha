@@ -464,6 +464,14 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                         .bot_template_stage(log, action, template, excluded_notes, excluded_plugins)
                         .await)
                 }
+                SpaceCall::SkillSave(call) => {
+                    let Some(log) = self.log.as_ref() else {
+                        return Ok(ActionResult::failed(
+                            "the Space Skill run is gone".to_owned(),
+                        ));
+                    };
+                    Ok(self.skill_save(log, call).await)
+                }
                 // Asking the User to take control records nothing here: the
                 // run ends standing aside and the wait is recorded once, with
                 // the step's other results, by the loop's end.

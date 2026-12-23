@@ -268,6 +268,29 @@ pub(crate) fn parse_takeover_tag_token(token: &str) -> Option<String> {
     parse_prefixed_hex_tag(token, "#t")
 }
 
+/// Returns the lowercase eight-hex-digit tag suffix of one Skill draft: the
+/// first eight characters of the draft's lowercase hex digest.
+pub(crate) fn skill_draft_tag_hex(draft: &str) -> String {
+    draft
+        .chars()
+        .take(8)
+        .collect::<String>()
+        .to_ascii_lowercase()
+}
+
+/// Returns the deterministic `#S<8hex>` tag of one Skill draft.
+pub(crate) fn skill_draft_tag(draft: &str) -> String {
+    format!("#S{}", skill_draft_tag_hex(draft))
+}
+
+/// Parses a `#S<8hex>` token, case-insensitively, into its lowercase hex tag.
+///
+/// The returned value has no `#S` prefix so callers compare it with the first
+/// eight characters of a draft digest directly.
+pub(crate) fn parse_skill_draft_tag_token(token: &str) -> Option<String> {
+    parse_prefixed_hex_tag(token, "#s")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -469,5 +492,25 @@ mod tests {
             Some(short_id_hex(takeover_id))
         );
         assert_eq!(parse_takeover_tag_token("#V12345678"), None);
+    }
+
+    #[test]
+    fn a_skill_draft_tag_is_the_first_eight_hex_digits_of_its_digest() {
+        let draft = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        assert_eq!(skill_draft_tag_hex(draft), "01234567");
+        assert_eq!(skill_draft_tag(draft), "#S01234567");
+        assert_eq!(
+            parse_skill_draft_tag_token("#S01234567"),
+            Some("01234567".to_owned())
+        );
+        assert_eq!(
+            parse_skill_draft_tag_token("#s01234567"),
+            Some("01234567".to_owned())
+        );
+        assert_eq!(parse_skill_draft_tag_token("#S0123456"), None);
+        assert_eq!(parse_skill_draft_tag_token("#S0123456g"), None);
+        assert_eq!(parse_skill_draft_tag_token("#S012345678"), None);
+        assert_eq!(parse_skill_draft_tag_token("#A01234567"), None);
+        assert_eq!(parse_skill_draft_tag_token("#Q01234567"), None);
     }
 }

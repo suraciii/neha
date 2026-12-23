@@ -1354,7 +1354,11 @@ export class FakeCommands {
           | "process_session_stop"
           | "standing_work_create"
           | "subagent_show"
-          | "subagent_stop";
+          | "subagent_stop"
+          | "skill_draft_show"
+          | "skill_draft_confirm"
+          | "skill_draft_dismiss"
+          | "skill_save_undo";
         const unsupported: UnsupportedCommandName = name;
         throw new Error(`the fake Space cannot answer ${unsupported}`);
       }

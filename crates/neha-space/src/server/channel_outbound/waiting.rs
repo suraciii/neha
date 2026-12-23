@@ -16,12 +16,13 @@ pub(super) struct WaitingPayload {
 
 impl WaitingPayload {
     /// Returns the stable identifier this card's deduplication uses.
-    fn key(&self) -> Id {
+    pub(super) fn key(&self) -> Id {
         match &self.card {
             PendingCard::Approval { approval, .. } => *approval,
             PendingCard::Question { question, .. } => *question,
             PendingCard::Credential { request, .. } => *request,
             PendingCard::Takeover { request, .. } => *request,
+            PendingCard::SkillSave { message, .. } => *message,
         }
     }
 }
@@ -54,6 +55,30 @@ pub(super) enum PendingCard {
         request: Id,
         text: String,
     },
+    /// A pending Skill draft the User saves or dismisses by its `#S<8hex>`
+    /// tag. It lives in a one-to-one Chat and asks only its acting owner.
+    SkillSave {
+        /// The Message that staged the pending Card; its deduplication key.
+        message: Id,
+        /// The owner the Bot acts for, and the only User who may answer.
+        acting: Id,
+        /// The draft digest the Card refers to.
+        draft: String,
+        /// The plain-language title the Card shows.
+        title: String,
+        /// The one-line purpose the Card shows.
+        description: String,
+        /// The 3-5 plain-language steps the Card shows.
+        summary_steps: Vec<String>,
+        /// The library the saved Skill lands in.
+        scope: neha::record::SkillLibrary,
+        /// The script file names the draft carries, never their contents.
+        script_names: Vec<String>,
+        /// Why the draft needs the User's confirmation.
+        reasons: Vec<neha::record::SkillSaveReason>,
+        /// Whether saving updates an existing Skill.
+        updated: bool,
+    },
 }
 
 /// One card buffered for one connection recipient.
@@ -84,9 +109,13 @@ pub(super) struct ReadyWaiting {
 pub(super) struct CardFacts {
     pub(super) approval: Option<neha_record::state::ApprovalView>,
     pub(super) vault_request: Option<neha_record::state::VaultRequestView>,
+    /// Whether the latest recorded Card for a Skill draft's digest still waits
+    /// for the User. Loaded from the Chat's Messages because a pending Skill
+    /// draft is not a Hot wait.
+    pub(super) skill_save_pending: bool,
 }
 
-async fn load_card_facts(server: &SpaceServer, card: &PendingCard) -> CardFacts {
+async fn load_card_facts(server: &SpaceServer, chat: Id, card: &PendingCard) -> CardFacts {
     match card {
         PendingCard::Approval { approval, .. } => CardFacts {
             approval: server
@@ -97,6 +126,7 @@ async fn load_card_facts(server: &SpaceServer, card: &PendingCard) -> CardFacts 
                 .ok()
                 .flatten(),
             vault_request: None,
+            skill_save_pending: false,
         },
         PendingCard::Credential { request, .. } => CardFacts {
             approval: None,
@@ -107,6 +137,19 @@ async fn load_card_facts(server: &SpaceServer, card: &PendingCard) -> CardFacts 
                 .await
                 .ok()
                 .flatten(),
+            skill_save_pending: false,
+        },
+        PendingCard::SkillSave { draft, .. } => CardFacts {
+            approval: None,
+            vault_request: None,
+            // A Card whose latest state cannot be read is not answerable.
+            skill_save_pending: crate::commands::skill_save::latest_card_is_pending(
+                &server.store,
+                chat,
+                draft,
+            )
+            .await
+            .unwrap_or(false),
         },
         PendingCard::Question { .. } | PendingCard::Takeover { .. } => CardFacts::default(),
     }
@@ -121,12 +164,14 @@ pub(super) fn card_facts_from_state(
         PendingCard::Approval { approval, .. } => CardFacts {
             approval: state.approval(*approval).cloned(),
             vault_request: None,
+            skill_save_pending: false,
         },
         // Hot State keeps no Vault requests; channel delivery loads the SQL
         // row through `load_card_facts`.
         PendingCard::Credential { .. }
         | PendingCard::Question { .. }
-        | PendingCard::Takeover { .. } => CardFacts::default(),
+        | PendingCard::Takeover { .. }
+        | PendingCard::SkillSave { .. } => CardFacts::default(),
     }
 }
 
@@ -232,6 +277,21 @@ fn pending_card_allowed_with(
             }
             state.takeover_refusal(run, user).is_none()
         }
+        PendingCard::SkillSave { acting, .. } => {
+            // A Skill draft stays in its one-to-one Chat and is answered only
+            // by the acting owner; the latest recorded Card for the digest
+            // must still be pending.
+            if state.container_kind(chat) != Some(ContainerKind::Chat) {
+                return false;
+            }
+            if user != *acting {
+                return false;
+            }
+            if state.chats.get(&chat).is_none_or(|view| view.owner != user) {
+                return false;
+            }
+            facts.skill_save_pending
+        }
     }
 }
 
@@ -249,7 +309,11 @@ pub(super) fn waiting_recipients(
     waiting_recipients_with(state.hot(), payload, &facts)
 }
 
-fn waiting_recipients_with(state: &State, payload: &WaitingPayload, facts: &CardFacts) -> Vec<Id> {
+pub(super) fn waiting_recipients_with(
+    state: &State,
+    payload: &WaitingPayload,
+    facts: &CardFacts,
+) -> Vec<Id> {
     match state.container_kind(payload.chat) {
         Some(ContainerKind::Chat) => {
             if waiting_user_allowed_with(state, payload, payload.acting, facts) {
@@ -265,7 +329,9 @@ fn waiting_recipients_with(state: &State, payload: &WaitingPayload, facts: &Card
                 .copied()
                 .filter(|user| waiting_user_allowed_with(state, payload, *user, facts))
                 .collect(),
-            PendingCard::Credential { .. } | PendingCard::Takeover { .. } => Vec::new(),
+            PendingCard::Credential { .. }
+            | PendingCard::Takeover { .. }
+            | PendingCard::SkillSave { .. } => Vec::new(),
         },
         None => Vec::new(),
     }
@@ -385,7 +451,7 @@ pub(super) async fn enqueue_waiting(
     let Some(payload) = waiting_payload(server, event).await else {
         return;
     };
-    let facts = load_card_facts(server, &payload.card).await;
+    let facts = load_card_facts(server, payload.chat, &payload.card).await;
     let recipients = {
         let Ok(state) = server.state.read() else {
             return;
@@ -478,7 +544,7 @@ async fn deliver_waiting_connection_mode(
         if entry.user != connection.user_id {
             continue;
         }
-        let facts = load_card_facts(server, &entry.payload.card).await;
+        let facts = load_card_facts(server, entry.payload.chat, &entry.payload.card).await;
         entry_facts.push((entry, facts));
     }
     {
@@ -648,7 +714,7 @@ async fn deliver_waiting_task(
         } else {
             None
         };
-        let facts = load_card_facts(&server, &entry.card).await;
+        let facts = load_card_facts(&server, entry.chat, &entry.card).await;
         let (allowed, cross_bot, suppressed, muted) = {
             let Ok(state) = server.state.read() else {
                 return;
@@ -736,11 +802,13 @@ async fn deliver_waiting_task(
                 text.push_str(origin);
             }
             match send_telegram_card_inner(&server, &current, &text, &keyboard).await {
-                Ok(message_id) => sent_cards.push((
-                    delivered_card_for(entry),
-                    entry.chat,
-                    Some(message_id.to_string()),
-                )),
+                Ok(message_id) => {
+                    // A Skill draft answers by text with its tag and has no
+                    // buttons to settle, so it keeps no delivered-card row.
+                    if let Some(delivered) = delivered_card_for(entry) {
+                        sent_cards.push((delivered, entry.chat, Some(message_id.to_string())));
+                    }
+                }
                 Err(error) => tracing::warn!(
                     target: "neha::channel",
                     event = "channel.delivery_failed",
@@ -771,7 +839,9 @@ async fn deliver_waiting_task(
         Ok(()) => {
             let delivered: Vec<(DeliveredCard, Id, Option<String>)> = live
                 .iter()
-                .map(|entry| (delivered_card_for(entry), entry.chat, None))
+                .filter_map(|entry| {
+                    delivered_card_for(entry).map(|delivered| (delivered, entry.chat, None))
+                })
                 .collect();
             server
                 .channels
@@ -995,6 +1065,11 @@ async fn telegram_waiting_card(
             rows.push(row);
             out
         }
+        PendingCard::SkillSave { .. } => {
+            // A Skill draft is answered only by text with its `#S` tag; it
+            // offers no inline buttons.
+            skill_save_waiting_text(card, locale)
+        }
     };
     let text = if card.cross_bot && !matches!(card.card, PendingCard::Approval { .. }) {
         format!(
@@ -1110,6 +1185,34 @@ pub(super) fn ready_waiting(
                 text: text.clone(),
             }
         }
+        PendingCard::SkillSave {
+            message,
+            acting,
+            draft,
+            title,
+            description,
+            summary_steps,
+            scope,
+            script_names,
+            reasons,
+            updated,
+        } => {
+            if container != ContainerKind::Chat || user != *acting || !facts.skill_save_pending {
+                return None;
+            }
+            PendingCard::SkillSave {
+                message: *message,
+                acting: *acting,
+                draft: draft.clone(),
+                title: title.clone(),
+                description: description.clone(),
+                summary_steps: summary_steps.clone(),
+                scope: *scope,
+                script_names: script_names.clone(),
+                reasons: reasons.clone(),
+                updated: *updated,
+            }
+        }
     };
     let run_locale = state
         .runs
@@ -1169,12 +1272,25 @@ fn missed_waiting_summary(card: &ReadyWaiting, locale: ChannelLocale) -> (&'stat
             };
             ("takeover", summary)
         }
+        PendingCard::SkillSave { title, .. } => {
+            let name = short_field(title, 50).unwrap_or_default();
+            let summary = match (locale, name.is_empty()) {
+                (ChannelLocale::Zh, false) => format!("[{source}] 待确认流程：{name}"),
+                (ChannelLocale::Zh, true) => format!("[{source}] 待确认流程"),
+                (ChannelLocale::En, false) => format!("[{source}] Workflow waiting: {name}"),
+                (ChannelLocale::En, true) => format!("[{source}] Workflow waiting"),
+            };
+            ("skill", summary)
+        }
     }
 }
 
 /// Maps one resolved waiting card to the delivered-card registry key.
-fn delivered_card_for(card: &ReadyWaiting) -> DeliveredCard {
-    match &card.card {
+///
+/// A pending Skill draft returns `None`: it offers no inline buttons to clear
+/// and never settles a bare reply, so it is not part of the registry.
+fn delivered_card_for(card: &ReadyWaiting) -> Option<DeliveredCard> {
+    Some(match &card.card {
         PendingCard::Approval { approval, .. } => DeliveredCard {
             kind: DeliveredCardKind::Approval,
             id: *approval,
@@ -1191,7 +1307,8 @@ fn delivered_card_for(card: &ReadyWaiting) -> DeliveredCard {
             kind: DeliveredCardKind::Takeover,
             id: *request,
         },
-    }
+        PendingCard::SkillSave { .. } => return None,
+    })
 }
 
 /// Renders one card that arrived alone in a connection's batch.
@@ -1324,6 +1441,7 @@ async fn single_waiting_text(
                 )
             }
         }
+        PendingCard::SkillSave { .. } => skill_save_waiting_text(card, locale),
     };
     if cross_bot && !matches!(card.card, PendingCard::Approval { .. }) {
         text = format!(
@@ -1373,9 +1491,68 @@ fn merged_waiting_text(cards: &[ReadyWaiting], locale: ChannelLocale) -> String 
                 text: text.clone(),
                 cross_bot: card.cross_bot,
             },
+            PendingCard::SkillSave {
+                draft,
+                title,
+                script_names,
+                updated,
+                ..
+            } => BatchCard::SkillSave {
+                source: card.source.clone(),
+                tag: skill_draft_tag(draft),
+                title: title.clone(),
+                scripts: script_names.len(),
+                updated: *updated,
+                cross_bot: card.cross_bot,
+            },
         })
         .collect::<Vec<_>>();
     batch_waiting_text_for(&batch, locale)
+}
+
+/// Renders one pending Skill draft for a plain-text channel message.
+///
+/// The tag is always shown: a Skill draft answers only with `1 #S<tag>` or
+/// `0 #S<tag>`, never a bare number. A draft that reached another Bot's
+/// connection only points at the client.
+fn skill_save_waiting_text(card: &ReadyWaiting, locale: ChannelLocale) -> String {
+    let PendingCard::SkillSave {
+        draft,
+        title,
+        description,
+        summary_steps,
+        scope,
+        script_names,
+        reasons,
+        updated,
+        ..
+    } = &card.card
+    else {
+        return String::new();
+    };
+    let tag = skill_draft_tag(draft);
+    if card.cross_bot {
+        return match locale {
+            ChannelLocale::Zh => format!("有一条待确认流程 ({tag})，请在 Neha 客户端查看并处理。"),
+            ChannelLocale::En => {
+                format!("A workflow draft ({tag}) is waiting in Neha; open Neha to review it.")
+            }
+        };
+    }
+    waiting_text_for(
+        &WaitingCard::SkillSave {
+            source: card.source.clone(),
+            tag,
+            title: title.clone(),
+            description: description.clone(),
+            summary_steps: summary_steps.clone(),
+            scope: *scope,
+            script_names: script_names.clone(),
+            reasons: reasons.clone(),
+            updated: *updated,
+        },
+        locale,
+    )
 }
 
 /// A short reason for one skipped waiting delivery, for the log only.
@@ -1581,8 +1758,66 @@ async fn waiting_payload(server: &SpaceServer, event: &Event) -> Option<WaitingP
                 },
             })
         }
+        EventKind::MessageAdded => skill_save_pending_event(event),
         _ => None,
     }
+}
+
+/// Returns whether one Message event may stage a pending `skill_save` Card.
+///
+/// The cheap JSON probe keeps the waiting path off ordinary Messages; the
+/// full parse in `skill_save_pending_event` still validates every field.
+pub(super) fn is_pending_skill_save_event(event: &Event) -> bool {
+    event.data.get("card").is_some_and(|card| {
+        card.get("kind").and_then(serde_json::Value::as_str) == Some(SKILL_SAVE_CARD_KIND)
+            && card
+                .get("input")
+                .and_then(|input| input.get("state"))
+                .and_then(serde_json::Value::as_str)
+                == Some("pending")
+    })
+}
+
+/// Parses one `MessageAdded` that stages a pending `skill_save` Card into the
+/// waiting payload it asks for.
+///
+/// Only a Bot Card in a one-to-one Chat qualifies: it names its acting owner
+/// and the Run that proposed it, and the owner answers it by `#S` tag.
+pub(super) fn skill_save_pending_event(event: &Event) -> Option<WaitingPayload> {
+    let data = serde_json::from_value::<MessageAdded>(event.data.clone()).ok()?;
+    let card = data.card.as_ref()?;
+    if card.kind != SKILL_SAVE_CARD_KIND {
+        return None;
+    }
+    let input = card.input.as_ref()?;
+    let reference = SkillSaveCardReference::from_json_value(input).ok()?;
+    if reference.state != SkillSaveCardState::Pending {
+        return None;
+    }
+    let Author::Bot(bot) = event.author else {
+        return None;
+    };
+    let acting = event.acting?;
+    let run = data.run?;
+    Some(WaitingPayload {
+        run,
+        chat: data.chat,
+        bot,
+        acting,
+        source: String::new(),
+        card: PendingCard::SkillSave {
+            message: data.message,
+            acting,
+            draft: reference.draft,
+            title: reference.title,
+            description: reference.description,
+            summary_steps: reference.summary_steps,
+            scope: reference.scope,
+            script_names: reference.script_names,
+            reasons: reference.reasons,
+            updated: reference.updated,
+        },
+    })
 }
 
 /// The delivery one finished Run would produce, for the channel's tests.
@@ -1604,7 +1839,7 @@ pub async fn deliver_waiting_for_test(server: &Arc<SpaceServer>, event: &Event) 
     let Some(payload) = waiting_payload(server, event).await else {
         return false;
     };
-    let facts = load_card_facts(server, &payload.card).await;
+    let facts = load_card_facts(server, payload.chat, &payload.card).await;
     let Ok(state) = server.state.read() else {
         return false;
     };

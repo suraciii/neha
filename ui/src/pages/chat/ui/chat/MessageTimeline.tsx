@@ -85,6 +85,11 @@ import { type ChatQuote, readChatQuote } from "../../model/chatQuote";
 import { computerCanControl } from "../../model/computer";
 import { canPostGroup } from "../../model/groupAuthority";
 import { messageFiles } from "../../model/messages";
+import {
+  deriveSkillSaveCards,
+  SKILL_SAVE_CARD_KIND,
+  type SkillSaveCardView,
+} from "../../model/skillSave";
 import ActivityCard from "../ActivityCard";
 import AppCard from "../AppCard";
 import TaskCard from "../TaskCard";
@@ -103,6 +108,7 @@ import {
 import type { ChatViewProps } from "./props";
 import QuoteSelection from "./QuoteSelection";
 import { startsAuthorRun, startsDay, startsTimeGroup } from "./rows";
+import SkillSaveCard from "./SkillSaveCard";
 import type { ChatStatusView } from "./status";
 import {
   liveSuggestionsFrom,
@@ -160,6 +166,7 @@ type MessageTimelineProps = Pick<
   | "draft"
   | "onCreatedBot"
   | "onOpenTemplateCard"
+  | "onRefreshConversation"
   | "publicPagesEnabled"
   | "templateLinkOf"
   | "onOpenRun"
@@ -303,6 +310,32 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       props.timeline.rows().map((row) => ({ id: row.message.id, card: row.message.card })),
     ),
   );
+  // The stream's Skill save Cards read together: each draft's newest Card is
+  // its state, a pending Card that a terminal Card settled freezes where the
+  // reader acted on it, and the later terminal Card stays hidden. The same
+  // derivation lets an older pending Card read as replaced when a newer draft
+  // under the same name superseded it.
+  const skillSaveCards = createMemo<Map<string, SkillSaveCardView>>(() =>
+    deriveSkillSaveCards(
+      props.timeline.rows().map((row) => ({ id: row.message.id, card: row.message.card })),
+    ),
+  );
+  // A terminal Skill save Card that settles an earlier pending Card draws
+  // nothing of its own: filtering the row keeps its empty Message row and time
+  // marks out of the stream while the pending Card freezes in place.
+  const visibleRows = createMemo(() => {
+    const views = skillSaveCards();
+    return props.timeline.rows().filter((row) => views.get(row.message.id)?.hidden !== true);
+  });
+  // The original stream position of each row, since the visible list drops a
+  // hidden Skill save row while approval Cards still place by the full stream.
+  const rowPositions = createMemo(() => {
+    const positions = new Map<string, number>();
+    props.timeline.rows().forEach((row, index) => {
+      positions.set(row.message.id, index);
+    });
+    return positions;
+  });
   // A draft Card's public-link state reads the one shared status map the shell
   // owns. Only the Bot's owner on a deployment that serves public links sees a
   // link; every other Card keeps its PR1 offline download.
@@ -774,6 +807,17 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   // focus intact across refreshes.
   const cardPlacement = createMemo(() => {
     const rows = props.timeline.rows();
+    // A terminal Skill save Card that settles an earlier pending Card has no
+    // row, so a Card that would sit before it waits for the next visible row
+    // instead (or trails when there is none).
+    const visible = new Set(visibleRows());
+    const nextVisible: number[] = [];
+    let next = -1;
+    for (let index = rows.length - 1; index >= 0; index -= 1) {
+      const row = rows[index];
+      if (row !== undefined && visible.has(row)) next = index;
+      nextVisible[index] = next;
+    }
     const before = new Map<number, TimelineCard[]>();
     const trailingApprovals: TimelineCard[] = [];
     const trailingCredentials: TimelineCard[] = [];
@@ -808,9 +852,14 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         trailing.push(item);
         continue;
       }
-      const known = before.get(at);
+      const placed = nextVisible[at] ?? -1;
+      if (placed < 0) {
+        trailing.push(item);
+        continue;
+      }
+      const known = before.get(placed);
       if (known) known.push(item);
-      else before.set(at, [item]);
+      else before.set(placed, [item]);
     }
     trailing.push(...trailingCredentials);
     return { before, trailing };
@@ -1676,10 +1725,17 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             </Button>
           </div>
         </Show>
-        <For each={props.timeline.rows()}>
+        <For each={visibleRows()}>
           {(row, index) => {
             const message = row.message;
-            const previous = () => props.timeline.rows()[index() - 1]?.message;
+            const position = () => rowPositions().get(message.id) ?? -1;
+            // The row directly above this visible one: a hidden terminal
+            // Skill save row is not drawn, so the day/time grouping and
+            // author run read the stream as the reader sees it.
+            const previous = () => {
+              const at = index();
+              return at > 0 ? visibleRows()[at - 1]?.message : undefined;
+            };
             const newDay = () => {
               const before = previous();
               return !before || startsDay(before, message, locale());
@@ -1703,7 +1759,11 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             // placeholder, so it keeps the text bubble.
             const questionCard = () =>
               message.card?.kind === "question" && Boolean(message.card?.question);
-            const hasBubble = () => !!message.text && !questionCard();
+            // A Skill save Card carries the Message's whole content and its
+            // record text stays empty; it draws no bubble above the Card.
+            const skillSaveCard = () => message.card?.kind === SKILL_SAVE_CARD_KIND;
+            const skillSave = () => skillSaveCards().get(message.id);
+            const hasBubble = () => !!message.text && !questionCard() && !skillSaveCard();
             // A Bot Message that records a failure keeps its raw text in the
             // record and for copying; the bubble explains it in the reader's
             // language. A truncated reply keeps its generated prose as the
@@ -1923,7 +1983,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             };
             return (
               <>
-                <For each={cardsBefore(index())}>{renderTimelineCard}</For>
+                <For each={cardsBefore(position())}>{renderTimelineCard}</For>
                 <Show when={anchorsHeld() ? anchoredHeld() : null}>
                   {(held) => activityRow(held)}
                 </Show>
@@ -2233,6 +2293,14 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                     templateCardState(message, card()).status,
                                   )
                                 }
+                              />
+                            </Match>
+                            <Match when={card().kind === SKILL_SAVE_CARD_KIND}>
+                              <SkillSaveCard
+                                card={card()}
+                                view={skillSave()}
+                                commands={props.commands}
+                                onRefreshConversation={props.onRefreshConversation}
                               />
                             </Match>
                             <Match when={card().kind === VIEW_CARD_KIND}>

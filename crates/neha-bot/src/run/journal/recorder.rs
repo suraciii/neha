@@ -95,6 +95,21 @@ fn document_refusal(
     None
 }
 
+/// Whether a built-in tool is served by the Space and asks no approval.
+///
+/// Presenting a navigation-only action bar or declarative view Card changes
+/// nothing; the Bot template tools and `skill_save` are guarded by their own
+/// Space entry points, which validate, scan, and stage a Card or a draft that
+/// the owner must confirm. None of them reaches a Computer or raises an
+/// Approval card, so a Run with no Computer or a read-only approval mode can
+/// still call them.
+fn space_served_without_approval(tool: &str) -> bool {
+    neha_loop::tools::is_present_action(tool)
+        || neha_loop::tools::is_present_card(tool)
+        || neha_loop::tools::is_bot_template(tool)
+        || neha_loop::tools::is_skill_save(tool)
+}
+
 /// Records the steps and actions of one run.
 pub struct RunRecorder<'a> {
     pub log: RunLog<'a>,
@@ -1112,15 +1127,11 @@ impl Recorder for RunRecorder<'_> {
         }
         // Presenting a navigation-only action bar or declarative view Card
         // changes nothing and asks nobody; the Space still validates and
-        // redacts its input when the call runs. The Bot template tools are
-        // Record operations the Space guards itself: inspect reads only the
-        // owner's whitelisted source and stage writes only a draft Card, so
-        // neither asks an approval.
-        if call.server.is_none()
-            && (neha_loop::tools::is_present_action(&call.tool)
-                || neha_loop::tools::is_present_card(&call.tool)
-                || neha_loop::tools::is_bot_template(&call.tool))
-        {
+        // redacts its input when the call runs. The Bot template tools and
+        // `skill_save` are Space operations guarded at their own entry points:
+        // they validate and scan their input and stage a draft the owner
+        // confirms, so they ask no approval.
+        if call.server.is_none() && space_served_without_approval(&call.tool) {
             return Ok(neha_loop::Authorization::Allow(
                 neha_loop::Dispatched::default(),
             ));
@@ -2724,7 +2735,8 @@ mod tests {
     use super::{
         DELETE_CREDENTIAL_REFUSAL, ReasoningRedactor, WebFetchGate, WebUrlSecret,
         apply_web_activity_taint, document_refusal, percent_decode_url, retired_vault_refusal,
-        web_fetch_card_draft, web_fetch_gate, web_fetch_url_secret, with_web_activities,
+        space_served_without_approval, web_fetch_card_draft, web_fetch_gate, web_fetch_url_secret,
+        with_web_activities,
     };
 
     #[test]
@@ -2742,6 +2754,20 @@ mod tests {
             None
         );
         assert_eq!(retired_vault_refusal("shell"), None);
+    }
+
+    #[test]
+    fn skill_save_is_a_space_operation_that_asks_no_approval() {
+        assert!(space_served_without_approval(neha_loop::tools::SKILL_SAVE));
+        assert!(space_served_without_approval(
+            neha_loop::tools::BOT_TEMPLATE_STAGE
+        ));
+        assert!(space_served_without_approval(
+            neha_loop::tools::PRESENT_CARD
+        ));
+        assert!(!space_served_without_approval(neha_loop::tools::SHELL));
+        assert!(!space_served_without_approval(neha_loop::tools::SKILL));
+        assert!(!space_served_without_approval("mcp__server__skill_save"));
     }
 
     #[test]

@@ -3,9 +3,11 @@
 //! The catalog holds each on-demand MCP server's tools as its own group, and
 //! the built-in `neha` group of Primary Bot Space-management tools when the
 //! Run may manage the Space, the built-in `automation` group every main Run
-//! may load, and the built-in `document` group a Run whose Bot has the
-//! `office` Skill may load. MCP entries keep their server identity; a
-//! built-in entry is a plain schema with no server.
+//! may load, the built-in `document` group a Run whose Bot has the `office`
+//! Skill may load, the built-in `skill` group an eligible owner Chat may load
+//! to save a Skill, and the built-in `template` group an eligible owner Chat
+//! may load to curate a Bot template. MCP entries keep their server identity;
+//! a built-in entry is a plain schema with no server.
 
 use std::collections::{HashMap, HashSet};
 
@@ -54,6 +56,24 @@ pub const DOCUMENT_GROUP: &str = "document";
 /// The single summary line that stands for the built-in `document` group.
 const DOCUMENT_GROUP_SUMMARY: &str =
     "Render, convert, and recalculate Office and PDF documents on the Run's Computer";
+
+/// The name of the built-in conversation-Skill save group.
+pub const SKILL_GROUP: &str = "skill";
+
+/// The single summary line that stands for the built-in `skill` group.
+///
+/// The line names the exact tool so a Model loads its schema in one
+/// `load_tools` call instead of searching first.
+const SKILL_GROUP_SUMMARY: &str = "Save or update a reusable Skill for this Bot (`skill_save`)";
+
+/// The name of the built-in Bot template curation group.
+pub const TEMPLATE_GROUP: &str = "template";
+
+/// The single summary line that stands for the built-in `template` group.
+///
+/// Both tools are named so a Model loads exactly the schema it needs in one
+/// `load_tools` call.
+const TEMPLATE_GROUP_SUMMARY: &str = "Read a Bot's shareable setup and stage a template draft (`bot_template_inspect`, `bot_template_stage`)";
 
 /// The most tools one `load_tools` call loads.
 pub const LOAD_MAX_PER_CALL: usize = 16;
@@ -196,9 +216,14 @@ impl BuiltinGroup {
     /// The single summary line standing for this group in the catalog.
     fn line(&self) -> String {
         format!(
-            "- {} ({} tools): {}",
+            "- {} ({} {}): {}",
             self.name,
             self.specs.len(),
+            if self.specs.len() == 1 {
+                "tool"
+            } else {
+                "tools"
+            },
             self.summary
         )
     }
@@ -212,7 +237,7 @@ pub type ToolCatalog = McpCatalog;
 pub enum CatalogTool<'a> {
     /// A tool an MCP server gives the Bot.
     Mcp(&'a ExposedMcpTool),
-    /// A built-in tool from the `neha`, `automation`, or `document` group.
+    /// A built-in tool from one of the catalog's built-in groups.
     Builtin(&'a neha_loop::ToolSpec),
 }
 
@@ -570,6 +595,34 @@ impl McpCatalog {
         self
     }
 
+    /// Adds the built-in `skill` group to the catalog.
+    ///
+    /// The caller decides whether the Run is an eligible owner 1:1 Chat with
+    /// an attended Run: a Subagent, an unattended Run, a Group or Board, and a
+    /// non-owner never get this group.
+    pub fn with_skill_group(mut self) -> Self {
+        self.set_group(BuiltinGroup {
+            name: SKILL_GROUP,
+            summary: SKILL_GROUP_SUMMARY,
+            specs: vec![neha_loop::tools::skill_save_spec()],
+        });
+        self
+    }
+
+    /// Adds the built-in `template` group to the catalog.
+    ///
+    /// The caller decides whether the Run is an eligible owner 1:1 Chat with
+    /// a non-Primary Bot on an attended, untainted Run; a Subagent, an
+    /// unattended Run, a Group or Board, and a non-owner never get this group.
+    pub fn with_template_group(mut self) -> Self {
+        self.set_group(BuiltinGroup {
+            name: TEMPLATE_GROUP,
+            summary: TEMPLATE_GROUP_SUMMARY,
+            specs: neha_loop::tools::bot_template_specs().to_vec(),
+        });
+        self
+    }
+
     /// Replaces one built-in group in place, keeping the group order stable.
     fn set_group(&mut self, group: BuiltinGroup) {
         self.groups.retain(|known| known.name != group.name);
@@ -600,6 +653,19 @@ impl McpCatalog {
         self.groups.retain(|group| group.name != DOCUMENT_GROUP);
     }
 
+    /// Removes the built-in `skill` group from the catalog.
+    ///
+    /// A Subagent, an unattended Run, a Group or Board, and a non-owner never
+    /// reach the Skill save tool.
+    pub fn remove_skill_group(&mut self) {
+        self.groups.retain(|group| group.name != SKILL_GROUP);
+    }
+
+    /// Removes the built-in `template` group from the catalog.
+    pub fn remove_template_group(&mut self) {
+        self.groups.retain(|group| group.name != TEMPLATE_GROUP);
+    }
+
     /// Whether the catalog carries any built-in group.
     pub fn has_builtin(&self) -> bool {
         !self.groups.is_empty()
@@ -615,6 +681,16 @@ impl McpCatalog {
     /// Whether the catalog carries the built-in `document` group.
     pub fn has_document_group(&self) -> bool {
         self.groups.iter().any(|group| group.name == DOCUMENT_GROUP)
+    }
+
+    /// Whether the catalog carries the built-in `skill` group.
+    pub fn has_skill_group(&self) -> bool {
+        self.groups.iter().any(|group| group.name == SKILL_GROUP)
+    }
+
+    /// Whether the catalog carries the built-in `template` group.
+    pub fn has_template_group(&self) -> bool {
+        self.groups.iter().any(|group| group.name == TEMPLATE_GROUP)
     }
 
     /// Whether the Run needs the `load_tools` loader for this catalog.
@@ -1120,6 +1196,14 @@ impl McpCatalog {
         if self.has_document_group() {
             groups.push("for the built-in `document` group: \"document\", \"render\", \"convert\", or \"recalculate\"");
         }
+        if self.has_skill_group() {
+            groups.push("for the built-in `skill` group: \"skill\", \"save\", or \"routine\"");
+        }
+        if self.has_template_group() {
+            groups.push(
+                "for the built-in `template` group: \"template\", \"shareable\", or \"stage\"",
+            );
+        }
         let narrowing = if groups.is_empty() {
             "more specific terms".to_owned()
         } else {
@@ -1318,7 +1402,7 @@ mod tests {
         AUTOMATION_GROUP, AUTOMATION_GROUP_SUMMARY, CatalogTool, ComputerMcpSource,
         DESCRIPTION_SUMMARY_MAX_CHARS, DOCUMENT_GROUP, DOCUMENT_GROUP_SUMMARY, ExposedMcpTool,
         LOAD_MAX_PER_CALL, McpCatalog, PROMPT_CATALOG_MAX_BYTES, PendingComputerMcp,
-        SEARCH_MAX_HITS, description_summary,
+        SEARCH_MAX_HITS, SKILL_GROUP, TEMPLATE_GROUP, description_summary,
     };
 
     /// One exposed tool with an empty schema and a plain description.
@@ -2712,5 +2796,155 @@ mod tests {
         );
         assert!(catalog.spec("docs/tool_2").is_none());
         assert!(catalog.spec("space_gone").is_none());
+    }
+
+    #[test]
+    fn the_skill_and_template_groups_name_their_exact_tools_and_load_in_one_call() {
+        let skill = McpCatalog::default().with_skill_group();
+        assert!(skill.needs_loader());
+        assert!(skill.has_builtin());
+        assert!(skill.has_skill_group());
+        assert_eq!(skill.len(), 1);
+        assert_eq!(
+            skill.prompt_catalog().lines().collect::<Vec<_>>(),
+            [
+                "Tools (on-demand): call `load_tools` with `query` to search, or exact names, before using them.",
+                "- skill (1 tool): Save or update a reusable Skill for this Bot (`skill_save`)",
+            ]
+        );
+
+        let template = McpCatalog::default().with_template_group();
+        assert!(template.needs_loader());
+        assert!(template.has_template_group());
+        assert_eq!(template.len(), 2);
+        assert_eq!(
+            template.prompt_catalog().lines().collect::<Vec<_>>(),
+            [
+                "Tools (on-demand): call `load_tools` with `query` to search, or exact names, before using them.",
+                "- template (2 tools): Read a Bot's shareable setup and stage a template draft (`bot_template_inspect`, `bot_template_stage`)",
+            ]
+        );
+        assert_eq!(SKILL_GROUP, "skill");
+        assert_eq!(TEMPLATE_GROUP, "template");
+
+        // The exact tool name in the summary loads its schema in one call.
+        let loaded = skill.load(&LoadToolsCall {
+            tools: vec![neha_loop::tools::SKILL_SAVE.to_owned()],
+            query: None,
+        });
+        let answer: serde_json::Value = serde_json::from_str(&loaded.text).unwrap();
+        assert_eq!(answer["loaded"], json!([neha_loop::tools::SKILL_SAVE]));
+        assert_eq!(loaded.specs, [neha_loop::tools::skill_save_spec()]);
+        assert_eq!(
+            skill.spec(neha_loop::tools::SKILL_SAVE),
+            Some(neha_loop::tools::skill_save_spec())
+        );
+        assert_eq!(
+            skill
+                .resolve(neha_loop::tools::SKILL_SAVE)
+                .map(|tool| tool.model_name().to_owned()),
+            Some(neha_loop::tools::SKILL_SAVE.to_owned())
+        );
+        let loaded = template.load(&LoadToolsCall {
+            tools: vec![
+                neha_loop::tools::BOT_TEMPLATE_INSPECT.to_owned(),
+                neha_loop::tools::BOT_TEMPLATE_STAGE.to_owned(),
+            ],
+            query: None,
+        });
+        let answer: serde_json::Value = serde_json::from_str(&loaded.text).unwrap();
+        assert_eq!(
+            answer["loaded"],
+            json!([
+                neha_loop::tools::BOT_TEMPLATE_INSPECT,
+                neha_loop::tools::BOT_TEMPLATE_STAGE
+            ])
+        );
+        assert_eq!(
+            loaded.specs,
+            neha_loop::tools::bot_template_specs().to_vec()
+        );
+
+        // A query over the group name reaches every tool in it.
+        let searched = template.load(&LoadToolsCall {
+            tools: Vec::new(),
+            query: Some("template".to_owned()),
+        });
+        let answer: serde_json::Value = serde_json::from_str(&searched.text).unwrap();
+        let mut matched: Vec<&str> = answer["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|hit| hit["name"].as_str().unwrap())
+            .collect();
+        matched.sort_unstable();
+        assert_eq!(
+            matched,
+            [
+                neha_loop::tools::BOT_TEMPLATE_INSPECT,
+                neha_loop::tools::BOT_TEMPLATE_STAGE
+            ]
+        );
+        let searched = skill.load(&LoadToolsCall {
+            tools: Vec::new(),
+            query: Some("skill".to_owned()),
+        });
+        let answer: serde_json::Value = serde_json::from_str(&searched.text).unwrap();
+        assert_eq!(
+            answer["matches"][0]["name"],
+            json!(neha_loop::tools::SKILL_SAVE)
+        );
+    }
+
+    #[test]
+    fn removing_the_skill_and_template_groups_removes_their_tools_and_hints() {
+        let mut catalog = McpCatalog::default()
+            .with_skill_group()
+            .with_template_group();
+        let hint = catalog.truncation_hint(20);
+        for term in [
+            "`skill`",
+            "\"skill\"",
+            "`template`",
+            "\"template\"",
+            "\"stage\"",
+        ] {
+            assert!(hint.contains(term), "the hint guides to {term}: {hint}");
+        }
+        assert!(catalog.has_builtin());
+
+        catalog.remove_skill_group();
+        assert!(!catalog.has_skill_group());
+        assert!(catalog.has_template_group());
+        assert!(
+            catalog.resolve(neha_loop::tools::SKILL_SAVE).is_none(),
+            "a removed skill group never resolves skill_save"
+        );
+        let loaded = catalog.load(&LoadToolsCall {
+            tools: vec![neha_loop::tools::SKILL_SAVE.to_owned()],
+            query: None,
+        });
+        let answer: serde_json::Value = serde_json::from_str(&loaded.text).unwrap();
+        assert_eq!(answer["not_found"], json!([neha_loop::tools::SKILL_SAVE]));
+        assert!(loaded.specs.is_empty());
+        assert!(!catalog.truncation_hint(20).contains("\"skill\""));
+
+        catalog.remove_template_group();
+        assert!(!catalog.has_builtin());
+        assert!(!catalog.needs_loader());
+        assert_eq!(catalog.prompt_catalog(), "");
+        assert!(
+            catalog
+                .resolve(neha_loop::tools::BOT_TEMPLATE_INSPECT)
+                .is_none()
+        );
+
+        // The two groups stay independent of the other built-in groups.
+        let with_neha = McpCatalog::default()
+            .with_neha_group()
+            .with_skill_group()
+            .with_template_group();
+        assert!(with_neha.has_skill_group() && with_neha.has_template_group());
+        assert!(with_neha.resolve(neha_loop::tools::SPACE_INFO).is_some());
     }
 }
