@@ -493,7 +493,7 @@ function dshRow(file, mtimeMs, cwdFilter) {
   return {
     id,
     title: rows ? dshRowTitle(rows) : null,
-    cwd,
+    cwd: clipText(cwd, MAX_CWD),
     state: rows ? dshRowState(rows, { mtimeMs }) : 'unknown',
     updated_at: rows ? dshRowUpdated(rows, mtimeMs) : isoFromMs(mtimeMs),
   };
@@ -577,7 +577,9 @@ function decodeDshLog(file, tailBytes = 8 * 1024 * 1024, textBudget = 1024 * 102
   if (!offsets.length) return { error: 'the dsh session log holds no zstd frame' };
   const pieces = [];
   let total = 0;
+  let oldestRead = offsets.length;
   for (let index = offsets.length - 1; index >= 0 && total < textBudget; index--) {
+    oldestRead = index;
     const from = offsets[index];
     const to = index + 1 < offsets.length ? offsets[index + 1] : buffer.length;
     try {
@@ -591,7 +593,14 @@ function decodeDshLog(file, tailBytes = 8 * 1024 * 1024, textBudget = 1024 * 102
     }
   }
   if (!pieces.length) return { error: 'the dsh session log could not be decompressed' };
-  return { text: pieces.join(''), complete: start === 0, mtimeMs: stat.mtimeMs };
+  // Frames older than the window, or a budget that stopped the walk before
+  // the oldest one, both leave the log incomplete: only a whole file read in
+  // one call is whole.
+  return {
+    text: pieces.join(''),
+    complete: start === 0 && oldestRead === 0,
+    mtimeMs: stat.mtimeMs,
+  };
 }
 
 function dshSessionLine(text) {
@@ -724,7 +733,10 @@ function dshReply(id, limit) {
   let decoded = summary.decoded;
   let decodeError = summary.decodeError;
   let events = summary.events;
-  let usable = countEvents(pairTurns(events), 'assistant');
+  // `pairTurns` answers turns, not role events, so a turn counts when it
+  // carries an assistant paragraph.
+  const usableTurns = () => pairTurns(events).filter(turn => turn.assistant.trim()).length;
+  let usable = usableTurns();
   for (const budget of [summary.decoded ? 0 : 1024 * 1024, 4 * 1024 * 1024, 16 * 1024 * 1024]) {
     if (decoded && (usable >= limit || decoded.complete)) break;
     if (!budget) continue;
@@ -735,7 +747,7 @@ function dshReply(id, limit) {
     }
     decoded = result;
     events = dshTurnEvents(result.text);
-    usable = countEvents(pairTurns(events), 'assistant');
+    usable = usableTurns();
   }
   if (!decoded) {
     return refuse('unsupported_format', decodeError || 'the dsh session log could not be decompressed');
