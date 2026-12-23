@@ -1004,6 +1004,54 @@ describe("ChatView", () => {
     expect(screen.container.querySelector(".attachment")).toBeNull();
   });
 
+  it("keeps the words that tell same-series attachments apart and their full names readable", () => {
+    const screen = view();
+    const picker = element<HTMLInputElement>(screen.container, "input[type=file]");
+    const chinese = "春季发布会 · 媒体邀请函（上海场）-中文渠道确认版-v3.md";
+    const english = "春季发布会 · 媒体邀请函（上海场）-英文渠道确认版-v3.md";
+
+    flush(() =>
+      fireEvent.change(picker, {
+        target: {
+          files: [
+            new File(["a"], chinese, { type: "text/markdown" }),
+            new File(["bb"], english, { type: "text/markdown" }),
+          ],
+        },
+      }),
+    );
+
+    const cards = [...screen.container.querySelectorAll<HTMLElement>(".attachment")];
+    expect(cards).toHaveLength(2);
+    expect(cards.map((card) => card.querySelector(".attachment__name")?.textContent)).toEqual([
+      "中文渠道确认版",
+      "英文渠道确认版",
+    ]);
+    expect(cards[0]?.querySelector(".attachment__version")?.textContent).toBe("v3");
+    expect(cards[0]?.querySelector(".attachment__extension")?.textContent).toBe("md");
+    expect(cards[0]?.textContent).toContain("1 B");
+    // The complete real name is the control's accessible name, a touch on the
+    // card reveals it in place, and no native browser tooltip replaces it.
+    const first = cards[0];
+    const second = cards[1];
+    if (!first || !second) throw new Error("missing attachment cards");
+    const open = element<HTMLButtonElement>(first, ".attachment__open");
+    expect(open.getAttribute("aria-label")).toBe(`${chinese}, 1 B`);
+    expect(open.getAttribute("aria-expanded")).toBe("false");
+    expect(first.querySelector(".attachment__full")).toBeNull();
+    flush(() => fireEvent.click(open));
+    expect(open.getAttribute("aria-expanded")).toBe("true");
+    expect(first.querySelector(".attachment__full")?.textContent).toBe(chinese);
+    const remove = element<HTMLButtonElement>(second, ".attachment__remove");
+    expect(remove.getAttribute("aria-label")).toBe(t("chat.attachment.remove", { name: english }));
+
+    // Removing one sibling leaves the other with its own context and tail.
+    flush(() => fireEvent.click(remove));
+    const remaining = screen.container.querySelectorAll<HTMLElement>(".attachment");
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]?.querySelector(".attachment__full")?.textContent).toBe(chinese);
+  });
+
   it("keeps a Thread image's blob live through a failed send and revokes it after success", async () => {
     const originalCreate = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
     const originalRevoke = Object.getOwnPropertyDescriptor(URL, "revokeObjectURL");
