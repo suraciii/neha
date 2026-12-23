@@ -117,7 +117,9 @@ Hosted Spaces, an installed UnifiedPush distributor is required.
 - Deep links (`neha://join`, `neha://open`, `neha://auth-done`) and plain-text
   `https://` Space or invitation links shared from other apps open in Neha,
   confirming unknown origins or join codes in a native dialog before saving or
-  redeeming.
+  redeeming. A link to a Hosted deployment's root needs no confirmation because
+  it saves nothing: it opens that deployment's Console or the root page it
+  names, such as device approval or a password reset.
 - A File in a Chat downloads to Android's Downloads folder. Files from a direct
   Space stream through its temporary local connection with the gate cookie and
   never go through the system DownloadManager; ordinary HTTPS downloads keep

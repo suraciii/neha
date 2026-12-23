@@ -410,6 +410,9 @@ final class SpaceBootstrap {
         if (uri == null) return false;
         String path = normalizePath(uri.getRawPath());
         if (path == null) return false;
+        // Deliberately narrower than isRootEntryPath: these are the root pages a
+        // Space may hand over. Setup and reset stay in the Space's own view so
+        // this fix changes nothing about when a Space page hands off.
         return isConsolePath(path)
             || "/space-invite".equals(path)
             || "/invite".equals(path)
@@ -431,9 +434,20 @@ final class SpaceBootstrap {
         URI uri = parseUri(url.trim());
         if (uri == null) return false;
         String path = normalizePath(uri.getRawPath());
+        return "/".equals(path) || isRootEntryPath(path);
+    }
+
+    /**
+     * Whether a normalized path is one the deployment root itself serves.
+     *
+     * <p>The Console and its legacy entry files, plus the Account and Space
+     * pages a root hosts: invitations, setup, sign-in, reset, and device
+     * approval. A Subdomain Space serves ordinary Space pages at every other
+     * path, so this is what tells the two apart without knowing any origin.
+     */
+    private static boolean isRootEntryPath(String path) {
         if (path == null) return false;
-        return "/".equals(path)
-            || isConsolePath(path)
+        return isConsolePath(path)
             || "/space-invite".equals(path)
             || "/invite".equals(path)
             || "/setup".equals(path)

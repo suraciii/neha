@@ -185,6 +185,19 @@ public class NehaSpacePlugin extends Plugin {
             call.reject(getContext().getString(R.string.error_shell_unavailable));
             return;
         }
+        // A refusal this device can already prove never needs the network: the
+        // plain-Java list knows the cap and every hostname it holds.
+        SpaceList saved = store.spaces();
+        if (!saved.contains(address.origin()) && saved.origins().size() >= SpaceList.MAX_SPACES) {
+            call.reject(getContext().getString(R.string.error_space_limit, SpaceList.MAX_SPACES));
+            return;
+        }
+        if (saved.hasHostnameConflict(address.origin())) {
+            call.reject(addressErrorMessage(new IllegalArgumentException(
+                SpaceList.HOSTNAME_CONFLICT
+            )));
+            return;
+        }
         call.setKeepAlive(true);
         new Thread(
             () -> {
@@ -205,7 +218,11 @@ public class NehaSpacePlugin extends Plugin {
                         () -> {
                             call.setKeepAlive(false);
                             call.resolve();
-                            rootShell.openDeploymentRoot(kind.deploymentRoot);
+                            if (rootShell.isFinishing() || rootShell.isDestroyed()) return;
+                            // Keep the entry page the reader supplied (/device,
+                            // /reset, a Console section); openDeploymentRoot
+                            // falls back to Your Spaces for anything else.
+                            rootShell.openDeploymentRoot(kind.deploymentRoot, address.page());
                         }
                     );
                     return;
@@ -1117,9 +1134,17 @@ public class NehaSpacePlugin extends Plugin {
         if (result.networkError || result.status < 200 || result.status >= 300 || result.body == null) {
             return null;
         }
-        SpaceBootstrap direct = SpaceBootstrap.parse(origin, result.body);
+        return bootstrapFrom(origin, result.body);
+    }
+
+    /**
+     * The Space topology one successful bootstrap answer proves, including a
+     * custom domain that the deployment root must confirm.
+     */
+    private static SpaceBootstrap bootstrapFrom(String origin, String body) {
+        SpaceBootstrap direct = SpaceBootstrap.parse(origin, body);
         if (direct != null) return direct;
-        String candidateRoot = SpaceBootstrap.extractCustomDomainRootCandidate(origin, result.body);
+        String candidateRoot = SpaceBootstrap.extractCustomDomainRootCandidate(origin, body);
         if (candidateRoot != null && verifyCustomSpaceDomain(candidateRoot, origin)) {
             return SpaceBootstrap.of(origin, SpaceBootstrap.MODE_SUBDOMAIN, candidateRoot, true);
         }
@@ -1132,10 +1157,10 @@ public class NehaSpacePlugin extends Plugin {
      * <p>Exactly one field is set, and an unreachable or refused address leaves
      * both null so the caller keeps the address rules' ordinary answer.
      */
-    private static final class AddressKind {
+    static final class AddressKind {
 
-        private final String deploymentRoot;
-        private final SpaceBootstrap space;
+        final String deploymentRoot;
+        final SpaceBootstrap space;
 
         AddressKind(String deploymentRoot, SpaceBootstrap space) {
             this.deploymentRoot = deploymentRoot;
@@ -1151,11 +1176,18 @@ public class NehaSpacePlugin extends Plugin {
      * Space answer is asked first because it is the common case and settles the
      * question in one request. A SingleOrigin deployment answers a Space
      * bootstrap too, so its Console shares its one Space and stays a Space here.
+     *
+     * <p>An address that does not answer at all is not asked twice: both probes
+     * would wait out the same timeout, so the caller reports the failure once.
      */
-    private static AddressKind classifyAddress(String origin) {
+    static AddressKind classifyAddress(String origin) {
         if (origin == null) return null;
-        SpaceBootstrap space = fetchBootstrap(origin);
-        if (space != null) return new AddressKind(null, space);
+        FetchResult bootstrap = fetchJson(origin, "/api/space/bootstrap");
+        if (bootstrap.networkError) return null;
+        if (bootstrap.status >= 200 && bootstrap.status < 300 && bootstrap.body != null) {
+            SpaceBootstrap space = bootstrapFrom(origin, bootstrap.body);
+            if (space != null) return new AddressKind(null, space);
+        }
         String deploymentRoot = fetchDeploymentRoot(origin);
         if (deploymentRoot != null) return new AddressKind(deploymentRoot, null);
         return null;

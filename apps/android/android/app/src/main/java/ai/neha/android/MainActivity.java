@@ -517,18 +517,20 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
                             // the Account's entry point, not a Space: its
                             // Console belongs in the bridge-less root overlay,
                             // where opening a Space completes in the app.
-                            String rootOrigin = NehaSpacePlugin.fetchDeploymentRoot(nextOrigin);
-                            if (rootOrigin != null) {
+                            NehaSpacePlugin.AddressKind kind =
+                                NehaSpacePlugin.classifyAddress(nextOrigin);
+                            if (kind != null && kind.deploymentRoot != null) {
                                 new SpaceStore(MainActivity.this).forget(nextOrigin);
                                 runOnUiThread(() -> {
-                                    if (isFinishing() || isDestroyed()) return;
-                                    openDeploymentRoot(rootOrigin);
+                                    if (generation != openGeneration || isFinishing() || isDestroyed()) {
+                                        return;
+                                    }
+                                    openDeploymentRoot(kind.deploymentRoot, url);
                                 });
                                 return;
                             }
-                            SpaceBootstrap bootstrap = NehaSpacePlugin.fetchBootstrap(nextOrigin);
-                            if (bootstrap != null) {
-                                new SpaceStore(MainActivity.this).setBootstrap(nextOrigin, bootstrap);
+                            if (kind != null && kind.space != null) {
+                                new SpaceStore(MainActivity.this).setBootstrap(nextOrigin, kind.space);
                             }
                             runOnUiThread(() -> {
                                 if (generation != openGeneration || isFinishing() || isDestroyed() || !spaceRequested) {
@@ -547,21 +549,29 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     }
 
     /**
-     * Opens a deployment root's Console in the root overlay and leaves the Space
+     * Opens a deployment root page in the root overlay and leaves the Space
      * surface, since no Space is being shown.
+     *
+     * <p>The page the reader asked for is kept when it belongs to that root, so
+     * a shared {@code /device}, {@code /reset}, or Console link still reaches
+     * its own destination. Only an absent or unrelated page falls back to Your
+     * Spaces.
      */
-    void openDeploymentRoot(String rootOrigin) {
+    void openDeploymentRoot(String rootOrigin, String pageUrl) {
         String normalizedRoot = SpaceBootstrap.normalizeRootOrigin(rootOrigin);
         if (normalizedRoot == null) {
             showChooser();
             return;
         }
+        String page = pageUrl != null && SpaceBootstrap.isRootOriginUrl(normalizedRoot, pageUrl)
+            ? pageUrl
+            : normalizedRoot + "/console/spaces";
         // No Space is being shown: settle any in-flight Space load so its
         // pending callbacks cannot reveal a page behind the Console.
         openGeneration++;
         leaveSpace();
         lastRequested = null;
-        openRoot(normalizedRoot, normalizedRoot + "/console/spaces");
+        openRoot(normalizedRoot, page);
     }
 
     /**
@@ -895,7 +905,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed()) return;
                     if (rootOrigin != null) {
-                        openDeploymentRoot(rootOrigin);
+                        openDeploymentRoot(rootOrigin, link.url());
                     } else {
                         confirmDeepLinkOpen(link);
                     }
