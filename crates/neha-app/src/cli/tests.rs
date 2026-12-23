@@ -4394,7 +4394,7 @@ fn cli_exposes_every_user_facing_command_call() {
             SkillRemove { .. },
             SkillDraftConfirm(_),
             SkillDraftDismiss(_),
-            SkillDraftShow { .. },
+            SkillDraftShow(_),
             SkillSaveUndo(_),
             BotSkillEnable { .. },
             BotSkillDisable { .. },

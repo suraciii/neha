@@ -1802,7 +1802,7 @@ fn a_protocol_window_accepts_its_bounds_and_refuses_what_surrounds_them() {
 
 #[test]
 fn skill_save_commands_round_trip_their_strict_payloads() {
-    use super::{SkillDraftConfirm, SkillDraftDismiss, SkillSaveUndo};
+    use super::{SkillDraftConfirm, SkillDraftDismiss, SkillDraftShow, SkillSaveUndo};
 
     let draft = "a".repeat(64);
     let snapshot = "b".repeat(64);
@@ -1856,9 +1856,9 @@ fn skill_save_commands_round_trip_their_strict_payloads() {
         dismiss
     );
 
-    let show = CommandCall::SkillDraftShow {
+    let show = CommandCall::SkillDraftShow(SkillDraftShow {
         draft: draft.clone(),
-    };
+    });
     let wire = serde_json::to_value(&show).unwrap();
     assert_eq!(wire["name"], "skill_draft_show");
     assert_eq!(wire["args"], serde_json::json!({"draft": draft}));

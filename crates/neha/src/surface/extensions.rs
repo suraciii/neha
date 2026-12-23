@@ -385,6 +385,15 @@ pub struct SkillDraftDismiss {
     pub draft: String,
 }
 
+/// The parameters of `skill_draft_show`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct SkillDraftShow {
+    /// The draft digest the pending Card names.
+    pub draft: String,
+}
+
 /// The parameters of `skill_save_undo`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]

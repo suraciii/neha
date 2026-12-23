@@ -13,7 +13,9 @@ use neha::record::{
     ActionStatus, SKILL_SAVE_CARD_KIND, SkillSaveCardReference, SkillSaveCardState, SkillSaveReason,
 };
 use neha::role::Role;
-use neha::surface::{CommandCall, SkillDraftConfirm, SkillDraftDismiss, SkillSaveUndo};
+use neha::surface::{
+    CommandCall, SkillDraftConfirm, SkillDraftDismiss, SkillDraftShow, SkillSaveUndo,
+};
 use neha_computer::{ActionResult, ActionStatus as ComputerStatus, ToolOutput};
 use neha_loop::Recorder as _;
 use neha_loop::tools::{SkillSaveCall, SkillSaveScript};
@@ -763,9 +765,9 @@ async fn scripts_ask_for_confirmation_and_confirm_saves_and_enables() {
         .command(
             &fixture.owner,
             Id::new(),
-            CommandCall::SkillDraftShow {
+            CommandCall::SkillDraftShow(SkillDraftShow {
                 draft: draft.clone(),
-            },
+            }),
         )
         .await
         .expect("show answers before the save");
@@ -823,9 +825,9 @@ async fn scripts_ask_for_confirmation_and_confirm_saves_and_enables() {
         .command(
             &fixture.owner,
             Id::new(),
-            CommandCall::SkillDraftShow {
+            CommandCall::SkillDraftShow(SkillDraftShow {
                 draft: draft.clone(),
-            },
+            }),
         )
         .await
         .expect("show answers");
@@ -2026,9 +2028,9 @@ async fn confirm_applies_trimmed_title_and_description_edits() {
         .command(
             &fixture.owner,
             Id::new(),
-            CommandCall::SkillDraftShow {
+            CommandCall::SkillDraftShow(SkillDraftShow {
                 draft: pending.draft,
-            },
+            }),
         )
         .await
         .unwrap();
@@ -2055,9 +2057,9 @@ async fn a_draft_is_private_to_its_user_and_space_drafts_need_an_admin() {
 
     // Another User cannot read, confirm, or dismiss it.
     for command in [
-        CommandCall::SkillDraftShow {
+        CommandCall::SkillDraftShow(SkillDraftShow {
             draft: draft.clone(),
-        },
+        }),
         CommandCall::SkillDraftConfirm(SkillDraftConfirm {
             draft: draft.clone(),
             title: None,
@@ -2075,9 +2077,9 @@ async fn a_draft_is_private_to_its_user_and_space_drafts_need_an_admin() {
         .command(
             &fixture.owner,
             Id::new(),
-            CommandCall::SkillDraftShow {
+            CommandCall::SkillDraftShow(SkillDraftShow {
                 draft: draft.clone(),
-            },
+            }),
         )
         .await
         .unwrap();
@@ -2092,9 +2094,9 @@ async fn a_draft_is_private_to_its_user_and_space_drafts_need_an_admin() {
             .command(
                 &fixture.owner,
                 Id::new(),
-                CommandCall::SkillDraftShow {
+                CommandCall::SkillDraftShow(SkillDraftShow {
                     draft: "f".repeat(64),
-                },
+                }),
             )
             .await,
     );
@@ -2104,9 +2106,9 @@ async fn a_draft_is_private_to_its_user_and_space_drafts_need_an_admin() {
             .command(
                 &fixture.owner,
                 Id::new(),
-                CommandCall::SkillDraftShow {
+                CommandCall::SkillDraftShow(SkillDraftShow {
                     draft: "not-a-digest".to_owned(),
-                },
+                }),
             )
             .await,
     );
@@ -2125,7 +2127,7 @@ async fn a_draft_is_private_to_its_user_and_space_drafts_need_an_admin() {
             .command(
                 &fixture.owner,
                 Id::new(),
-                CommandCall::SkillDraftShow { draft: garbage },
+                CommandCall::SkillDraftShow(SkillDraftShow { draft: garbage }),
             )
             .await,
     );
@@ -2166,9 +2168,9 @@ async fn a_space_draft_created_by_an_admin_needs_admin_both_to_show_and_confirm(
     fixture.apply(vec![message]).await;
 
     for command in [
-        CommandCall::SkillDraftShow {
+        CommandCall::SkillDraftShow(SkillDraftShow {
             draft: digest.clone(),
-        },
+        }),
         CommandCall::SkillDraftConfirm(SkillDraftConfirm {
             draft: digest.clone(),
             title: None,

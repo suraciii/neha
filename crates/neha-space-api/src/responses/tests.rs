@@ -670,7 +670,7 @@ fn every_command_variant_has_a_declared_result() {
                 result_type("skill_draft_dismiss").expect("the map answers skill_draft_dismiss");
                 "skill_draft_dismiss"
             }
-            CommandCall::SkillDraftShow { .. } => {
+            CommandCall::SkillDraftShow(..) => {
                 result_type("skill_draft_show").expect("the map answers skill_draft_show");
                 "skill_draft_show"
             }

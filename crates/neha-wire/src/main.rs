@@ -339,6 +339,7 @@ fn main() {
         neha::surface::SkillAddScript,
         neha::surface::SkillDraftConfirm,
         neha::surface::SkillDraftDismiss,
+        neha::surface::SkillDraftShow,
         neha::surface::SkillSaveUndo,
         neha::surface::SkillUpdate,
         neha::surface::ModelOverrides,

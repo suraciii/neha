@@ -1680,7 +1680,7 @@ async fn execute_inner(
         CommandCall::SkillDraftDismiss(arguments) => {
             skill_draft_dismiss(context, account, command_id, fingerprint, arguments).await
         }
-        CommandCall::SkillDraftShow { draft } => skill_draft_show(context, account, draft).await,
+        CommandCall::SkillDraftShow(show) => skill_draft_show(context, account, show.draft).await,
         CommandCall::SkillSaveUndo(arguments) => {
             skill_save_undo(context, account, command_id, fingerprint, arguments).await
         }

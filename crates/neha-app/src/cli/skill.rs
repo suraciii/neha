@@ -6,8 +6,8 @@ use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
 use neha::record::SkillLibrary;
 use neha::surface::{
-    CommandCall, SkillAdd, SkillAddScript, SkillDraftConfirm, SkillDraftDismiss, SkillSaveUndo,
-    SkillUpdate,
+    CommandCall, SkillAdd, SkillAddScript, SkillDraftConfirm, SkillDraftDismiss, SkillDraftShow,
+    SkillSaveUndo, SkillUpdate,
 };
 use neha_space::commands::responses::{
     Skill, SkillAddResult, SkillDetail, SkillDraftConfirmResult, SkillDraftDismissResult,
@@ -327,8 +327,11 @@ pub(super) async fn run(command: SkillCommand) -> Result<()> {
 async fn run_draft(credential: &Credential, command: SkillDraftCommand) -> Result<()> {
     match command {
         SkillDraftCommand::Show { draft, json } => {
-            let view: SkillDraftView =
-                client::command_typed(credential, CommandCall::SkillDraftShow { draft }).await?;
+            let view: SkillDraftView = client::command_typed(
+                credential,
+                CommandCall::SkillDraftShow(SkillDraftShow { draft }),
+            )
+            .await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&view)?);
             } else {

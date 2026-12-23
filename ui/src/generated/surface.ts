@@ -1266,11 +1266,7 @@ bot: string,
 /**
  * The skill.
  */
-skill: string, } } | { "name": "skill_draft_confirm", "args": SkillDraftConfirm } | { "name": "skill_draft_dismiss", "args": SkillDraftDismiss } | { "name": "skill_draft_show", "args": {
-/**
- * The draft digest the pending Card names.
- */
-draft: string, } } | { "name": "skill_save_undo", "args": SkillSaveUndo } | { "name": "mcp_add", "args": McpAdd } | { "name": "mcp_list" } | { "name": "mcp_tools", "args": {
+skill: string, } } | { "name": "skill_draft_confirm", "args": SkillDraftConfirm } | { "name": "skill_draft_dismiss", "args": SkillDraftDismiss } | { "name": "skill_draft_show", "args": SkillDraftShow } | { "name": "skill_save_undo", "args": SkillSaveUndo } | { "name": "mcp_add", "args": McpAdd } | { "name": "mcp_list" } | { "name": "mcp_tools", "args": {
 /**
  * The server whose tools to read.
  */
@@ -3944,6 +3940,15 @@ description?: string | null, };
  * The parameters of `skill_draft_dismiss`.
  */
 export type SkillDraftDismiss = {
+/**
+ * The draft digest the pending Card names.
+ */
+draft: string, };
+
+/**
+ * The parameters of `skill_draft_show`.
+ */
+export type SkillDraftShow = {
 /**
  * The draft digest the pending Card names.
  */
