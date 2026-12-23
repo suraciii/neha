@@ -15,7 +15,9 @@ export default function CustomEndpointStep(props: { model: ProviderConnectModel 
   const addressId = m.addressId;
   return (
     <>
-      <Show when={m.props.onboarding && m.connectable().length > 0}>
+      {/* The directory shows no mode switch of its own, so its custom step names
+        the way back even when the filtered directory is empty. */}
+      <Show when={m.directoryMode() || (m.props.onboarding === true && m.connectable().length > 0)}>
         <div class="provider-catalog__picked">
           <span class="provider-catalog__picked-name">{t("setup.provider.custom")}</span>
           <Button variant="link" onClick={() => m.chooseMode("catalog")}>

@@ -25,6 +25,7 @@ use crate::state::{
     ComputerView, GroupMemberView, GroupView, LabsOverrideRecord, McpServerView, ModelView,
     PluginView, ProviderView, QuestionView, RuleView, RunUsage, RunView, SkillView,
     StandingWorkView, State, StateCollections as _, StepView, UserView, VaultView,
+    recorded_protocol, speech_role_of,
 };
 
 use super::dto::{
@@ -1699,6 +1700,16 @@ fn hydrate_hot_projections(
             display_name: row.display_name.clone(),
             status: row.status.clone(),
             release_date: row.release_date.clone(),
+            // The Model table stores no speech flag; the name and the
+            // Provider's projected protocol are the one authority, so a
+            // hydrated State classifies exactly as a replay does.
+            speech: speech_role_of(
+                &row.name,
+                state
+                    .providers
+                    .get(&provider)
+                    .and_then(|source| recorded_protocol(&source.protocol)),
+            ),
             metadata_unavailable,
             field_sources,
             pricing,
@@ -3295,6 +3306,90 @@ mod tests {
             Some(false)
         );
         assert_eq!(hydrated.user_lab_override(member, "test_user_lab"), None);
+        verify_hot_state_parity(&hydrated, &replayed)
+            .expect("hydrated Hot state matches full replay");
+    }
+
+    #[test]
+    fn a_hydrated_model_classifies_speech_as_the_replay_does() {
+        let owner = Id::new();
+        let provider = Id::new();
+        let names = ["chat-model", "whisper-1", "tts-1"];
+        let ids: Vec<Id> = names.iter().map(|_| Id::new()).collect();
+        let mut replayed = State::default();
+        let models: Vec<serde_json::Value> = ids
+            .iter()
+            .zip(names)
+            .map(|(id, name)| {
+                serde_json::json!({
+                    "id": id,
+                    "name": name,
+                    "context_limit": 1000,
+                    "max_output": 100,
+                    "reads_images": false,
+                    "thinks": false,
+                    "tools": true,
+                    "thinking_levels": [],
+                })
+            })
+            .collect();
+        for event in [
+            event(
+                EventKind::UserJoined,
+                Author::User(owner),
+                serde_json::json!({"display_name": "Ada", "is_admin": true}),
+                1,
+            ),
+            event(
+                EventKind::ProviderAdded,
+                Author::User(owner),
+                serde_json::json!({
+                    "provider": provider,
+                    "protocol": "chat_completions",
+                    "base_url": "http://127.0.0.1:9/v1",
+                    "models": models,
+                    "default_model": ids[0],
+                }),
+                2,
+            ),
+        ] {
+            apply_event(
+                &mut replayed,
+                &mut crate::state::ColdStore::complete(),
+                &event,
+            )
+            .expect("the replay event applies");
+        }
+        let seq = |value| Seq::from_i64(value).unwrap();
+        let hot = HotProjectionRows {
+            space_settings: vec![SpaceSettingsRow::from_state(&replayed, seq(2)).unwrap()],
+            space_users: vec![SpaceUserRow::from_view(&replayed.users[&owner], seq(1)).unwrap()],
+            providers: vec![
+                crate::projection::ProviderRow::from_view(&replayed.providers[&provider]).unwrap(),
+            ],
+            models: ids
+                .iter()
+                .map(|id| crate::projection::ModelRow::from_view(&replayed.models[id]).unwrap())
+                .collect(),
+            ..Default::default()
+        };
+
+        let hydrated = hydrate_hot_state(&hot).expect("model rows hydrate");
+
+        // Neither path persists the role; both derive it from the Model name
+        // and its Provider's protocol.
+        assert_eq!(
+            hydrated.models[&ids[0]].speech, None,
+            "a chat Model carries no speech role"
+        );
+        assert_eq!(
+            hydrated.models[&ids[1]].speech,
+            Some(neha::model::SpeechRole::Transcribe)
+        );
+        assert_eq!(
+            hydrated.models[&ids[2]].speech,
+            Some(neha::model::SpeechRole::Synthesize)
+        );
         verify_hot_state_parity(&hydrated, &replayed)
             .expect("hydrated Hot state matches full replay");
     }

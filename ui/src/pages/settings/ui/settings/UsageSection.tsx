@@ -27,6 +27,7 @@ import type { SettingsSectionHead } from "../SettingsDialog";
 import UsageBill, { type UsageBillFact, type UsageBillSource } from "./UsageBill";
 import UsageLedger, { type UsageLedgerRow } from "./UsageLedger";
 import UsagePeriodPicker from "./UsagePeriodPicker";
+import type { UsageModelPrice } from "./usagePrice";
 import { computerUsageRows, modelUsageRows } from "./usageRows";
 import "./UsageSection.css";
 
@@ -92,6 +93,7 @@ export default function UsageSection(props: {
   isLocalDeployment?: boolean;
   /** Opens the existing Personal Models section when the Member may use it. */
   onOpenPersonalModels?: () => void;
+  modelPrice?: UsageModelPrice;
   onPeriod: (period: UsagePeriod) => Promise<void>;
   onKind: (kind: UsageKind) => Promise<void>;
   onRefresh: () => Promise<void>;
@@ -298,14 +300,12 @@ export default function UsageSection(props: {
     return t("settings.usage.unpricedNote", { count: String(summary.unpriced_calls) });
   };
 
-  // The first reading is the amount; runs, calls, the token counters, and the
-  // Compute rate are supporting facts one disclosure away.
+  // Only the detailed breakdown lives behind the disclosure.
   const summaryFacts = (): UsageBillFact[] => {
     const summary = current();
     if (summary == null) return [];
     const facts: UsageBillFact[] = [
       { label: t("settings.usage.col.runs"), value: summary.run_count.toLocaleString() },
-      { label: t("settings.usage.col.calls"), value: summary.call_count.toLocaleString() },
     ];
     if (showModel() && summary.cache_savings_micro_usd > 0) {
       facts.push({
@@ -667,6 +667,12 @@ export default function UsageSection(props: {
                 <UsageBill
                   label={billLabel()}
                   amount={billAmount()}
+                  calls={showModel() ? summary().call_count : undefined}
+                  onLocateUnpriced={
+                    summary().by_model.some((row) => row.unpriced_calls > 0)
+                      ? () => setDimension("model")
+                      : undefined
+                  }
                   sources={billSources()}
                   note={billNote()}
                   facts={summaryFacts()}
@@ -700,7 +706,11 @@ export default function UsageSection(props: {
                       onChange={(value) => setDimension(value)}
                     />
                   </Show>
-                  <UsageLedger rows={activeRows()} label={t(DIMENSION_LABEL[activeDimension()])} />
+                  <UsageLedger
+                    rows={activeRows()}
+                    label={t(DIMENSION_LABEL[activeDimension()])}
+                    modelPrice={props.modelPrice}
+                  />
                 </div>
               </Show>
 

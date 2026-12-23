@@ -14,8 +14,11 @@ import type { UsageKind } from "@/shared/lib/usage";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import type { SettingsReadStatus } from "../model/store";
 import type { SettingsSectionHead } from "./SettingsDialog";
+import ModelCosts from "./settings/ModelCosts";
 import SpaceUsageSection from "./settings/SpaceUsageSection";
+import UsagePeriodPicker from "./settings/UsagePeriodPicker";
 import UsageSection from "./settings/UsageSection";
+import type { UsageModelPrice } from "./settings/usagePrice";
 
 type Scope = "personal" | "space";
 
@@ -47,6 +50,9 @@ export interface UsageWorkbenchProps {
   onRefreshMyUsage: (period?: UsagePeriod, kind?: UsageKind) => Promise<void>;
   /** Opens the existing Personal Models section when the Member may use it. */
   onOpenPersonalModels?: () => void;
+  modelPrice?: UsageModelPrice;
+  /** The Models subpage has its own compact reading of the same period. */
+  modelOnly?: boolean;
   /** From SettingsState: the Space's usage and monthly limits. */
   spaceUsagePeriod: UsagePeriod;
   spaceUsage: UsageSummaryResult | null;
@@ -71,6 +77,21 @@ export default function UsageWorkbench(props: UsageWorkbenchProps) {
     canSwitch() ? (chosenScope() ?? props.initialScope ?? "personal") : "personal";
 
   const chooseScope = (next: Scope) => setChosenScope(next);
+  const space = () => shownScope() === "space";
+  const period = () => (space() ? props.spaceUsagePeriod : props.usagePeriod);
+  const status = () => (space() ? props.spaceUsageStatus : props.myUsageStatus);
+  const refresh = (next?: UsagePeriod) =>
+    space()
+      ? props.onRefreshSpaceUsage(next)
+      : props.onRefreshMyUsage(next, props.myUsageKind === "compute" ? "all" : undefined);
+
+  // A Compute-only query from the full Usage page cannot answer a Model bill.
+  createEffect(
+    () => props.shown && props.modelOnly && !space() && props.myUsageKind === "compute",
+    (needsModels) => {
+      if (needsModels) void props.onRefreshMyUsage(undefined, "all");
+    },
+  );
 
   // Leaving the page forgets the chosen scope again, so a later visit starts on
   // the addressed scope (Personal unless a direct link asked for Space).
@@ -85,35 +106,65 @@ export default function UsageWorkbench(props: UsageWorkbenchProps) {
   // model. The Space bill is read on the direct Space address; every later
   // switch into the Space scope asks for a fresh usage summary and quota.
   createEffect(
-    () => (props.shown && canSwitch() ? shownScope() : null),
-    (scope, prior) => {
-      if (scope === "space" && prior === "personal") {
+    () => [props.shown && canSwitch() ? shownScope() : null, props.modelOnly] as const,
+    ([scope, compact], prior) => {
+      if (scope === "space" && prior?.[0] === "personal") {
         void props.onRefreshSpaceUsage();
-        void props.onRefreshSpaceQuota();
+        if (!compact) void props.onRefreshSpaceQuota();
       }
     },
   );
 
+  const scopePicker = () => (
+    <Show when={props.shown && canSwitch()}>
+      <SegmentedControl<Scope>
+        class="settings-workbench__scope"
+        label={t("settings.usage.workbench.scope")}
+        value={shownScope()}
+        onChange={chooseScope}
+        items={[
+          { value: "personal", label: t("settings.usage.workbench.personal") },
+          {
+            value: "space",
+            label: t(
+              props.modelOnly ? "settings.usage.models.shared" : "settings.usage.workbench.space",
+            ),
+          },
+        ]}
+      />
+    </Show>
+  );
+
   return (
     <div class="settings-section settings-workbench settings-usage-workbench">
-      <Show when={props.shown && canSwitch()}>
-        <SegmentedControl<Scope>
-          class="settings-workbench__scope"
-          label={t("settings.usage.workbench.scope")}
-          value={shownScope()}
-          onChange={chooseScope}
-          items={[
-            { value: "personal", label: t("settings.usage.workbench.personal") },
-            { value: "space", label: t("settings.usage.workbench.space") },
-          ]}
+      <Show when={props.shown && props.modelOnly}>
+        <div class="model-costs__head">
+          {scopePicker()}
+          <UsagePeriodPicker
+            period={period()}
+            disabled={status() === "loading"}
+            onPeriod={refresh}
+          />
+        </div>
+        <ModelCosts
+          scope={space() ? "space" : "me"}
+          period={period()}
+          status={status()}
+          summary={
+            space() ? props.spaceUsage : props.myUsageKind === "compute" ? null : props.myUsage
+          }
+          modelPrice={props.modelPrice}
+          onRetry={() => refresh()}
         />
       </Show>
-      <Show when={props.shown}>
+      <Show when={props.shown && !props.modelOnly}>
+        {scopePicker()}
         {/* One pane at a time owns the shared head; the hidden pane's cleanup
             must not clear the head the visible one just declared. */}
         <Show when={shownScope() === "personal"}>
           <UsageSection
             shown
+            modelPrice={props.modelPrice}
             onHead={props.onHead}
             soloLocal={props.soloLocal}
             period={props.usagePeriod}
@@ -138,6 +189,7 @@ export default function UsageWorkbench(props: UsageWorkbenchProps) {
         <Show when={shownScope() === "space"}>
           <SpaceUsageSection
             shown
+            modelPrice={props.modelPrice}
             onHead={props.onHead}
             account={props.account}
             period={props.spaceUsagePeriod}

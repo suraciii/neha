@@ -9,16 +9,15 @@ A Bot can look things up on the web and read the text of a page you send it. Two
 
 Both tools run on the Space, not on a Computer. A Bot starts a Run, the Model asks for a search or a page, and the result comes back as untrusted web content beside the Bot's answer. Neither tool needs to be installed as a plugin, and neither appears as a manual switch in the composer: the Model decides when to search.
 
-You choose **how** Bots find search results in **Settings → Models**, in the **Web search** fold, and the CLI carries the same settings.
-
 ## Choose how Bots search
 
-Open **Settings → Models**, scroll to **Web search**, and expand the line that summarizes the current choice.
+Open **Settings → Models**. Use the **Web search** switch to turn search on or off for the selected scope. When search is on, select the current search method to change how Bots find results or configure a dedicated provider.
 
 | Setting | What happens |
 | --- | --- |
-| **Automatic** | Picks the cheapest usable search for each Model: a dedicated provider set for this Space or Personal scope first when one is set, otherwise free built-in search, then the cheapest dedicated source, then the Model's own search. |
+| **Automatic** | Tries free built-in search, then the cheapest available dedicated source, then the Model's own search. |
 | **Prefer the Model's built-in search** | Uses the Model's own server-side search whenever that Model supports one; otherwise uses an available dedicated source, or only `web_fetch` when none exists. |
+| **Use one search service** | Sends searches to the provider you select. It does not silently switch to another provider if the chosen service fails. |
 | **Off** | Turns off both `web_search` and `web_fetch` for this scope. Bots cannot search the web or read pages; MCP plugins you installed yourself are not affected. |
 
 **Search provider** names where results come from:
@@ -29,13 +28,13 @@ Open **Settings → Models**, scroll to **Web search**, and expand the line that
 - **Brave** uses the Brave Search API with a **Brave Search API key** saved for this scope. Brave bills your own Brave account; Neha records each request with no per-search fee of its own.
 - **SearXNG** uses the SearXNG instance at the **Base URL** saved for this scope. Enter an `http://` or `https://` Base URL without embedded credentials; SearXNG needs no API key. A Space that allows private endpoints can reach a private or loopback SearXNG instance, while a Hosted deployment refuses private addresses unless the host is on the Deployment's outbound allowlist. Neha records each request with no per-search fee of its own.
 
-A named provider is a promise. In Automatic mode, a dedicated provider set for this Space or Personal scope is used instead of the Model's built-in search, and the Run does not silently move to another backend. Under Prefer the Model's built-in search, the Model's own search still wins when it is available. If the backend has no usable key or Base URL, the Run keeps `web_fetch` and the Bot says that the configured search source is unavailable.
+In the CLI, **Use one search service** corresponds to Automatic mode with a named provider. Under **Prefer the Model's built-in search**, the named provider is a fallback. If the service has no usable key or Base URL, the Run keeps `web_fetch` and the Bot says that the configured search source is unavailable.
 
 **Switching backends and keys.** Saving a different provider or a different SearXNG Base URL without entering a new key clears the saved key, so a key is never sent to a backend it was not saved for. In a Space or Personal scope, Automatic and DeepSeek Search share the DeepSeek Search key slot, so switching between those two keeps the saved key; every other change clears it. On a Deployment, changing the provider or Base URL clears the sealed key. Saving SearXNG clears a stored key. The page shows only whether a key is saved, never the key itself; enter the key again for the new provider when it needs one.
 
-**Test** checks the saved configuration for the scope. It calls the saved backend with the saved key or Base URL, then shows the number of results or a safe error message. Save the configuration and key first; Test always reads what is saved. Test records no usage, charges nothing, and does not wait for a cooldown before it calls the saved backend.
+In **How Bots search**, choose **Test** to check the saved configuration, or **Save and test** to apply your changes first. A failed save skips the test. The result shows a count or an error without exposing the key. A test adds no charge to your Neha bill and records no usage. Turning search off keeps the saved service and key.
 
-The collapsed line states what this scope is set to, for example `Automatic · DeepSeek Search · key saved`, `Automatic · Tavily · no key`, `Automatic · SearXNG · https://search.example.com`, or `Off`. When another scope overrides it (your Personal setting, or a Deployment default), expanding the fold names what Runs you start here actually use. A Member who cannot change the Space setting sees it read-only and is told that only a Space Admin can change it.
+Check the effective source when your Personal setting or a Deployment default differs from the Space setting. A Member who cannot change the Space setting can still read it.
 
 **Where to set it:**
 

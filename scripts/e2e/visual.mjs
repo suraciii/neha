@@ -1444,11 +1444,11 @@ async function captureSettingsModels(page, combo) {
   // The connected Provider card arrives collapsed; open it so the model row is
   // on screen for the geometry/copy assertions and the screenshot.
   await page
-    .locator(".settings-models .provider-card__expand")
+    .locator(".settings-models [data-provider-toggle]")
     .first()
     .waitFor({ state: "visible", timeout: 60_000 });
   if ((await page.locator(".settings-models .model-row").count()) === 0) {
-    await page.locator(".settings-models .provider-card__expand").first().click();
+    await page.locator(".settings-models [data-provider-toggle]").first().click();
   }
   await page.locator(".settings-models .model-row").first().waitFor({ timeout: 30_000 });
   await captureSurface(page, combo, "settings-models", {

@@ -549,6 +549,94 @@ fn search_models_never_returns_speech_models() {
 }
 
 #[test]
+fn supports_speech_follows_the_connect_and_voice_rules() {
+    let catalog = catalog_from(
+        r#"{
+            "voice": {
+                "id": "voice",
+                "name": "Voice",
+                "npm": "@ai-sdk/openai-compatible",
+                "api": "https://voice.example/v1",
+                "env": ["VOICE_API_KEY"],
+                "models": {
+                    "chatter": {"id": "chatter", "tool_call": true},
+                    "whisper-1": {"id": "whisper-1", "type": "transcription"}
+                }
+            },
+            "unclassified": {
+                "id": "unclassified",
+                "name": "Unclassified",
+                "npm": "@ai-sdk/openai-compatible",
+                "api": "https://unclassified.example/v1",
+                "env": [],
+                "models": {
+                    "chatter": {"id": "chatter", "tool_call": true},
+                    "elevenlabs-v3": {"id": "elevenlabs-v3", "type": "speech"}
+                }
+            },
+            "chat-only": {
+                "id": "chat-only",
+                "name": "Chat Only",
+                "npm": "@ai-sdk/openai-compatible",
+                "api": "https://chat.example/v1",
+                "env": [],
+                "models": {
+                    "chatter": {"id": "chatter", "tool_call": true},
+                    "chatter-pro": {"id": "chatter-pro", "tool_call": true}
+                }
+            },
+            "speech-only": {
+                "id": "speech-only",
+                "name": "Speech Only",
+                "npm": "@ai-sdk/openai-compatible",
+                "api": "https://speech.example/v1",
+                "env": [],
+                "models": {
+                    "whisper-1": {"id": "whisper-1", "type": "transcription"}
+                }
+            },
+            "anthropic-voice": {
+                "id": "anthropic-voice",
+                "name": "Anthropic Voice",
+                "npm": "@ai-sdk/anthropic",
+                "api": "https://anthropic.example/v1",
+                "env": [],
+                "models": {
+                    "chatter": {"id": "chatter", "tool_call": true},
+                    "whisper-1": {"id": "whisper-1", "type": "transcription"}
+                }
+            }
+        }"#,
+    );
+    let speech = |vendor: &str| {
+        catalog
+            .provider(vendor)
+            .expect("the vendor exists")
+            .supports_speech()
+    };
+    assert!(
+        speech("voice"),
+        "a connectable vendor with a real speech Model"
+    );
+    assert!(
+        !speech("unclassified"),
+        "a catalog speech entry the voice routes cannot classify is not offered"
+    );
+    assert!(
+        !speech("chat-only"),
+        "a vendor with only chat Models offers no voice"
+    );
+    assert!(
+        !speech("speech-only"),
+        "a vendor with no tool-calling Model cannot be connected today"
+    );
+    assert!(
+        !speech("anthropic-voice"),
+        "the Anthropic Messages protocol serves no speech endpoint"
+    );
+}
+
+#[test]
 fn a_missing_limit_falls_back_to_the_defaults() {
     let catalog = catalog_from(
         r#"{

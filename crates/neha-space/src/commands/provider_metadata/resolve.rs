@@ -19,6 +19,12 @@ pub(super) struct ResolvedModel {
     pub(super) reads_images: bool,
     pub(super) tools: bool,
     pub(super) thinking: Option<Thinking>,
+    /// The speech role this Model serves under the connecting protocol, if any.
+    ///
+    /// Resolved here because the connection's protocol is known here: a Model
+    /// named like a transcriber under a protocol with no speech endpoint
+    /// carries no role, so Settings never offers voice the routes refuse.
+    pub(super) speech: Option<neha::model::SpeechRole>,
     pub(super) display_name: Option<String>,
     pub(super) status: Option<String>,
     pub(super) release_date: Option<String>,
@@ -217,6 +223,7 @@ pub(super) fn resolve_model(
         reads_images,
         tools,
         thinking,
+        speech: neha_record::state::speech_role_of(name, Some(protocol)),
         display_name,
         status,
         release_date,
@@ -729,6 +736,7 @@ pub(super) fn resolved_view(
         display_name: model.display_name.clone(),
         status: model.status.clone(),
         release_date: model.release_date.clone(),
+        speech: model.speech,
         metadata_unavailable: Some(model.metadata_unavailable),
         field_sources: Some(model.field_sources.clone()),
         pricing: model.pricing.clone(),
@@ -1012,6 +1020,7 @@ mod tests {
             reads_images: false,
             tools: true,
             thinking: None,
+            speech: None,
             display_name: None,
             status: None,
             release_date: release_date.map(str::to_owned),

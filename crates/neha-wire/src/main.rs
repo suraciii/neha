@@ -324,6 +324,7 @@ fn main() {
         neha::model::WebActivityKind,
         neha::model::WebSource,
         neha::model::WebActivityRecord,
+        neha::model::SpeechRole,
         neha::surface::LabsSet,
         neha::surface::FileSummary,
         neha::surface::GroupCreate,

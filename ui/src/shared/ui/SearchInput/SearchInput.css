@@ -80,9 +80,12 @@
     font-size: var(--text-sm);
   }
 
-  .search-input--has-value .search-input__field,
   .search-input--has-shortcut .search-input__field {
     padding-inline-end: 34px;
+  }
+
+  .search-input--has-value .search-input__field {
+    padding-inline-end: 40px;
   }
 
   .search-input__field::placeholder {
@@ -96,7 +99,8 @@
 
   .search-input__clear {
     position: absolute;
-    right: 4px;
+    /* Keep the expanded 40px target inside even a full-width search field. */
+    right: 8px;
     display: grid;
     place-items: center;
     width: 24px;

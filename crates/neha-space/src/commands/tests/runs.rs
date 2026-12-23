@@ -1951,6 +1951,7 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         display_name: None,
         status: None,
         release_date: None,
+        speech: None,
         metadata_unavailable: None,
         field_sources: None,
         pricing: None,

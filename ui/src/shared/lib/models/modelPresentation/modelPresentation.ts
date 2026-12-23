@@ -158,11 +158,10 @@ export function modelEnabled(model: Model): boolean {
   return model.overrides?.enabled !== false;
 }
 
-// Whether a Model can currently serve Runs: both the Model and its Provider
-// (when known locally; a Deployment Model may have no Space Provider row) are
-// enabled.
+// Speech endpoints can be enabled for dictation or read-aloud without being
+// candidates for a Bot's Runs. A Deployment Model may lack a Space Provider row.
 export function modelUsable(model: Model, providers: readonly Provider[]): boolean {
-  if (!modelEnabled(model)) return false;
+  if (model.speech || !modelEnabled(model)) return false;
   const provider = providers.find((known) => known.id === model.provider);
   return provider === undefined || providerEnabled(provider);
 }

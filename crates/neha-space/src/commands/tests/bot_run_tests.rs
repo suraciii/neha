@@ -6219,6 +6219,7 @@ mod lifecycle {
                 display_name: None,
                 status: None,
                 release_date: None,
+                speech: None,
                 metadata_unavailable: None,
                 field_sources: None,
                 pricing: None,

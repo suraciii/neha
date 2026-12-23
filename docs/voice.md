@@ -79,22 +79,19 @@ Within one scope, preferred OpenAI-compatible speech Models lead: for example
 OpenAI `gpt-4o-transcribe`, `gpt-4o-mini-transcribe`, Groq
 `whisper-large-v3-turbo` or `whisper-large-v3`, DashScope `qwen3-asr-flash`, and
 SiliconFlow `FunAudioLLM/SenseVoiceSmall`. Remaining Models follow in name
-order. Paused Providers and Models, other Users' Personal Models, and
+order. Disabled Providers and Models, other Users' Personal Models, and
 Anthropic Messages Providers are skipped.
 
 ### Override on this device
 
-Open **Settings → Models** and expand **Voice models (optional)**. When the
-**Models shown** control appears, the fold is available in both **Space** and
-**My models**. Choose **Auto (recommended)** or one of the listed
-speech-to-text Models. The same fold has a **Speech synthesis Model** section
-for read-aloud, with its own Auto choice and override. Each section shows
-which Model Auto currently uses.
+Open **Settings → Models → Voice models**. Choose a Model for dictation and
+another for read-aloud, or leave either choice on Auto. Check the Provider
+name when several connections offer the same Model.
 
 The override is stored in this browser or app profile on this device, like the
 language, theme, and time zone preferences. It does not change another device's
-choice. If the chosen Model is no longer available, the page and the composer
-fall back to Auto and clear the stale choice.
+choice. If a Model is unavailable, check that both the Model and its Provider
+are enabled.
 
 The Space validates every override. A dictation request names the Provider and
 Model it wants; the Space refuses a Model the acting User cannot use.
@@ -158,8 +155,8 @@ speech synthesis Model changes; the Message and its Record are untouched.
 
 ### Choose a speech synthesis Model
 
-The **Speech synthesis Model** section under **Voice models (optional)** in
-**Settings → Models** lists OpenAI-compatible synthesis Models that serve
+The read-aloud choice under **Settings → Models → Voice models** lists
+OpenAI-compatible synthesis Models that serve
 `POST {base_url}/audio/speech`. Like speech-to-text, models are
 recognized by name (`tts`, `speech`, `cosyvoice`, `kokoro`, `fish-speech`,
 `speech-02`), and Anthropic Messages Providers never qualify.

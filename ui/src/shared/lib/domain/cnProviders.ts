@@ -123,20 +123,71 @@ export const VENDOR_ALIASES: Readonly<Record<string, readonly string[]>> = {
   "tencent-tokenhub": ["腾讯", "腾讯云", "腾讯云大模型", "混元", "hunyuan", "tokenhub"],
 };
 
+// The product names readers type instead of the company name: the model a
+// brand ships is what they remember, so searching “Claude” must reach
+// Anthropic and “ChatGPT” OpenAI. Domestic vendors keep their Chinese names in
+// VENDOR_ALIASES; these entries add the global vendors' product names, and the
+// international ids stay without Chinese aliases so a Chinese search reaches
+// the one domestic endpoint rather than its overseas fallback too.
+export const VENDOR_PRODUCT_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  openai: ["ChatGPT", "GPT"],
+  anthropic: ["Claude", "克劳德"],
+  google: ["Gemini", "谷歌", "Google AI"],
+  xai: ["Grok"],
+  mistral: ["Mistral AI"],
+  groq: ["GroqCloud"],
+  openrouter: ["Open Router"],
+  "fireworks-ai": ["Fireworks"],
+};
+
+// Every alias a vendor answers to, its legal names and its product names.
+export function vendorAliases(id: string): readonly string[] {
+  const all = [...(VENDOR_ALIASES[id] ?? [])];
+  for (const alias of VENDOR_PRODUCT_ALIASES[id] ?? []) {
+    if (!all.includes(alias)) all.push(alias);
+  }
+  return all;
+}
+
+// Fold a vendor term or a typed query the way readers vary a brand's spelling:
+// NFKC turns full-width input into ASCII, case is dropped, and the separators
+// people type between brand words (spaces, periods, underscores, middle dots,
+// hyphens) disappear, so “Claude”, “ClAu-de”, and “ＣＬＡＵＤＥ” are one query.
+export function normalizeVendorTerm(value: string): string {
+  return value
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[\s._\-·・]+/g, "");
+}
+
+// A query is every whitespace-separated term; a vendor matches when each term
+// appears in one of its names, so “通义 千问” finds 阿里云.
+function queryParts(query: string): string[] {
+  return query
+    .split(/\s+/)
+    .map(normalizeVendorTerm)
+    .filter((part) => part !== "");
+}
+
+function termMatchesQuery(term: string, parts: readonly string[]): boolean {
+  const folded = normalizeVendorTerm(term);
+  return parts.every((part) => folded.includes(part));
+}
+
 export function vendorMatchesQuery(
   vendor: Pick<CatalogVendor, "id" | "name">,
   query: string,
   language: Locale = locale(),
 ): boolean {
-  const needle = query.trim().toLowerCase();
-  if (needle === "") return false;
+  const parts = queryParts(query);
+  if (parts.length === 0) return false;
   const terms = [
     vendor.id,
     vendor.name,
     vendorDisplayName(vendor, language),
-    ...(VENDOR_ALIASES[vendor.id] ?? []),
+    ...vendorAliases(vendor.id),
   ];
-  return terms.some((term) => term.toLowerCase().includes(needle));
+  return terms.some((term) => termMatchesQuery(term, parts));
 }
 
 // The alias a search matched when the card's own name does not carry the
@@ -148,15 +199,14 @@ export function vendorMatchedAlias(
   query: string,
   language: Locale = locale(),
 ): string | null {
-  const needle = query.trim().toLowerCase();
-  if (needle === "") return null;
-  if (vendorDisplayName(vendor, language).toLowerCase().includes(needle)) return null;
-  const matches = (VENDOR_ALIASES[vendor.id] ?? []).filter((alias) =>
-    alias.toLowerCase().includes(needle),
-  );
+  const parts = queryParts(query);
+  if (parts.length === 0) return null;
+  if (termMatchesQuery(vendorDisplayName(vendor, language), parts)) return null;
+  const matches = vendorAliases(vendor.id).filter((alias) => termMatchesQuery(alias, parts));
   if (matches.length === 0) return null;
+  const wholeQuery = normalizeVendorTerm(query);
   return (
-    matches.find((alias) => alias.toLowerCase() === needle) ??
+    matches.find((alias) => normalizeVendorTerm(alias) === wholeQuery) ??
     matches.reduce((shortest, alias) => (alias.length < shortest.length ? alias : shortest))
   );
 }

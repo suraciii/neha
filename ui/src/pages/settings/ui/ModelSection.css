@@ -1,0 +1,118 @@
+@layer pages {
+  .model-default-card {
+    min-width: 0;
+    background: var(--sidebar);
+    border-radius: var(--r-lg);
+  }
+
+  .settings-models .model-default {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    height: auto;
+    min-width: 0;
+    gap: var(--sp-3);
+    border: 0;
+    border-radius: var(--r-lg);
+    padding: var(--sp-4);
+    background: transparent;
+    color: var(--ink);
+    text-align: start;
+  }
+
+  :where(html:not([data-touch])) .settings-models button.model-default:enabled:hover,
+  .settings-models button.model-default[data-touch-press]:enabled {
+    background: var(--ink-hover-soft);
+  }
+
+  .model-default__mark {
+    display: grid;
+    place-items: center;
+    width: var(--h-ctl-lg);
+    height: var(--h-ctl-lg);
+    background: var(--raised);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    flex-shrink: 0;
+  }
+
+  .model-default__text {
+    display: grid;
+    flex: 1;
+    min-width: 0;
+    gap: 2px;
+    line-height: 1.4;
+    white-space: normal;
+  }
+
+  .model-default__legend,
+  .model-default-card__hint,
+  .model-default__value small {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 400;
+  }
+
+  .model-default__value {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: var(--sp-2);
+    overflow-wrap: anywhere;
+    font-size: var(--text-title);
+    font-weight: 600;
+  }
+
+  .model-default-card__hint {
+    margin: 0;
+    padding: 0 var(--sp-4) var(--sp-3) calc(var(--h-ctl-lg) + var(--sp-4) + var(--sp-3));
+  }
+
+  .model-providers,
+  .model-add {
+    min-width: 0;
+  }
+
+  .model-providers:empty,
+  .model-services:empty {
+    display: none;
+  }
+
+  .model-list-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding-block: var(--sp-2);
+  }
+
+  .model-list-head__title {
+    margin: 0;
+    font-size: var(--text-lg);
+    font-weight: 600;
+  }
+
+  .model-providers > .model-list-head__title {
+    margin-block: var(--sp-2) var(--sp-4);
+  }
+
+  .model-services {
+    margin-top: var(--sp-2);
+    padding-top: var(--sp-4);
+    border-top: 1px solid var(--line);
+    min-width: 0;
+  }
+
+  .settings .models-usage-link {
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    gap: var(--sp-2);
+  }
+
+  @media (max-width: 560px) {
+    .settings .models-usage-link {
+      padding-inline: var(--sp-1);
+    }
+  }
+}

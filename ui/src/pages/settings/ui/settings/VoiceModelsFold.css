@@ -1,0 +1,167 @@
+@layer pages {
+  /* Voice is the last quiet row under Models: one line names what this device
+     dictates and reads replies with, and the dialog carries the two roles. */
+  .voice-models__row {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    min-height: calc(var(--h-ctl-lg) + var(--sp-4));
+    gap: var(--gap-cluster);
+    padding: var(--sp-2) 0;
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    text-align: start;
+    cursor: pointer;
+  }
+
+  :where(html:not([data-touch])) .voice-models__row:enabled:hover,
+  .voice-models__row[data-touch-press]:enabled {
+    background: var(--ink-hover-soft);
+  }
+
+  /* The row keeps the directory grammar: a 32px mark, the label, the scope it
+     is kept in, then the current choice before the chevron. */
+  .voice-models__mark {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: var(--sp-7);
+    margin-inline-end: calc(var(--gap-item) - var(--gap-cluster));
+    color: var(--ink-2);
+  }
+
+  .voice-models__label {
+    flex: none;
+    font-size: var(--text-lg);
+    font-weight: 500;
+  }
+
+  .voice-models__scope {
+    flex: none;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .voice-models__value {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-3);
+    font-size: var(--text-md);
+    text-align: end;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .voice-models__chevron {
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  /* The dialog body states each role once: its name, then one field or the
+     reason the role has nothing to offer. */
+  .voice-models__fields,
+  .voice-models__body {
+    display: grid;
+    gap: var(--gap-group);
+    min-width: 0;
+  }
+
+  .voice-models__field {
+    display: grid;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .voice-models__role {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 500;
+  }
+
+  .voice-models__role .icon {
+    color: var(--ink-3);
+  }
+
+  /* Keep the native picker, including the keyboard and platform choice sheet.
+     The resting value can use two lines instead of truncating the source. */
+  .voice-models__picker {
+    position: relative;
+    min-width: 0;
+  }
+
+  .voice-models__identity {
+    display: none;
+  }
+
+  @media (forced-colors: none) {
+    .voice-models__picker:has(.voice-models__identity) .select {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      opacity: 0;
+      cursor: pointer;
+    }
+
+    .voice-models__identity {
+      display: flex;
+      align-items: center;
+      gap: var(--gap-item);
+      min-height: var(--h-ctl-lg);
+      padding: var(--sp-2) var(--sp-3);
+      border: 1px solid var(--line-strong);
+      border-radius: var(--r-md);
+      background: var(--raised);
+      color: var(--ink-3);
+      font-size: var(--text-sm);
+    }
+
+    .voice-models__picker:has(:focus-visible) .voice-models__identity {
+      border-color: var(--ink);
+      box-shadow: var(--focus-ring);
+    }
+
+    .voice-models__identity > span {
+      display: grid;
+      flex: 1;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .voice-models__identity strong {
+      color: var(--ink);
+      font-size: var(--text-md);
+      font-weight: 500;
+    }
+  }
+
+  .voice-models__missing {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .voice-models__missing .field__hint {
+    margin: 0;
+  }
+
+  .voice-models__preview {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .voice-models__preview .field__hint {
+    margin: 0;
+  }
+}

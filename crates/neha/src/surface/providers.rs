@@ -492,6 +492,18 @@ impl ProviderProtocol {
             Self::AnthropicMessages => "anthropic_messages",
         }
     }
+
+    /// Whether the protocol serves the OpenAI-compatible speech endpoints
+    /// (`/audio/transcriptions` and `/audio/speech`).
+    ///
+    /// This is the single authority the Model client's speech calls, the voice
+    /// routes, and the catalog's speech capability all read, so a Provider the
+    /// catalog advertises for dictation is one the voice routes can actually
+    /// call.
+    #[must_use]
+    pub const fn serves_speech(self) -> bool {
+        matches!(self, Self::ChatCompletions | Self::OpenAiResponses)
+    }
 }
 
 /// How much thought a Model should give a reply.

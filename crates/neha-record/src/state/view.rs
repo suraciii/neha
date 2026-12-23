@@ -21,6 +21,25 @@ use ts_rs::TS;
 
 pub use neha::record::{PlatformPermission, RunStatus};
 pub use neha::ssh::SshStatus;
+
+/// The speech role a Model serves, when its name and its Provider's protocol
+/// both say voice works.
+///
+/// This is the single rule the projections share: a replay reads the recorded
+/// protocol, and a hydrated Hot table reads the projected one, so the two can
+/// never disagree. A Model named like a transcriber under a protocol that
+/// serves no speech endpoint reports no role — a Settings page must not offer
+/// voice the routes would refuse.
+#[must_use]
+pub fn speech_role_of(
+    name: &str,
+    protocol: Option<neha::surface::ProviderProtocol>,
+) -> Option<neha::model::SpeechRole> {
+    let role = neha::model::speech_role_for_name(name)?;
+    protocol
+        .is_some_and(neha::surface::ProviderProtocol::serves_speech)
+        .then_some(role)
+}
 /// A File, as the projection holds it and a client reads it.
 pub use neha::surface::FileSummary as FileView;
 /// A Page, as the projection holds it and a client reads it.
@@ -133,6 +152,17 @@ pub struct ModelView {
     /// The metadata's release date.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_date: Option<String>,
+    /// The speech role this Model serves, when it is a speech-to-text or
+    /// text-to-speech Model rather than a conversational one.
+    ///
+    /// The projection derives it from the Model's name through the same
+    /// classifier the voice routes choose candidates with, so a Model Settings
+    /// page can tell the speech Models apart without classifying names
+    /// itself. `None` means the Model is not a speech Model, which is also how
+    /// a reader written before the field reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub speech: Option<neha::model::SpeechRole>,
     /// Whether at least one capability uses the conservative fallback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata_unavailable: Option<bool>,

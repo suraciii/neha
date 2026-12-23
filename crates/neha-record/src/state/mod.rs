@@ -160,7 +160,7 @@ pub mod vault;
 pub mod waits;
 pub mod wakeup;
 #[doc(hidden)]
-pub use providers::legacy_thinking_levels;
+pub use providers::{legacy_thinking_levels, recorded_protocol};
 pub use questions::QuestionRefusal;
 pub use task_chain::{Relation, TaskChain};
 pub use vault::CredentialRefusal;

@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
 
 import EmptyState from "@/shared/ui/EmptyState";
@@ -51,6 +52,8 @@ export interface ComboboxProps {
   class?: string;
   /** Extra classes for the trigger button, for a caller-owned surface. */
   triggerClass?: string;
+  /** A rich identity on the trigger, without duplicating its button or focus target. */
+  triggerContent?: () => JSX.Element;
   align?: "start" | "end";
   minWidth?: number;
   maxWidth?: number;
@@ -339,13 +342,15 @@ export default function Combobox(props: ComboboxProps) {
           aria-describedby={props.describedBy}
           onClick={toggle}
         >
-          <span
-            class={["combobox__value", showsPlaceholder() ? "combobox__value--placeholder" : ""]
-              .filter(Boolean)
-              .join(" ")}
-          >
-            {displayText()}
-          </span>
+          {props.triggerContent?.() ?? (
+            <span
+              class={["combobox__value", showsPlaceholder() ? "combobox__value--placeholder" : ""]
+                .filter(Boolean)
+                .join(" ")}
+            >
+              {displayText()}
+            </span>
+          )}
           <Icon name="chevron-down" size="sm" class="combobox__caret" />
         </button>
         <Popover

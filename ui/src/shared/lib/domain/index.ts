@@ -33,11 +33,14 @@ export {
 export { compareBotIds, orderBots } from "./botOrder";
 export {
   CN_DIRECT_VENDOR_IDS,
+  normalizeVendorTerm,
   POPULAR_VENDOR_LIMIT,
   POPULAR_VENDOR_ORDER,
   popularVendorLimit,
   popularVendorOrder,
   VENDOR_ALIASES,
+  VENDOR_PRODUCT_ALIASES,
+  vendorAliases,
   vendorDisplayName,
   vendorDocUrl,
   vendorMatchedAlias,

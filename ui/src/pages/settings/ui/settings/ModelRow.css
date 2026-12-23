@@ -1,0 +1,108 @@
+@layer pages {
+  /* One Model in its Provider's list: the name on the left, the switch that
+     decides whether the Space may use it on the right, and the gear that opens
+     its settings beside that. The row stays one line at every width. */
+
+  .model-row {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    min-height: var(--h-ctl-lg);
+    margin-inline: calc(-1 * var(--sp-2)) 0;
+    padding: var(--sp-1) var(--sp-2);
+    border-radius: var(--r-sm);
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  @media (hover: hover) {
+    .model-row:hover {
+      background: var(--ink-hover-soft);
+    }
+  }
+
+  .model-row:has(:focus-visible) {
+    background: var(--ink-hover-soft);
+  }
+
+  .model-row__text {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+
+  .model-row__title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .model-row__name {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 400;
+    line-height: 1.5;
+  }
+
+  .model-row[data-disabled="true"] .model-row__name {
+    color: var(--ink-4);
+  }
+
+  .model-row__meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .model-row__id {
+    flex: none;
+    max-width: 46%;
+    overflow: hidden;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .model-row__modified,
+  .model-row__state,
+  .model-row__readonly {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 400;
+    line-height: 1.5;
+  }
+
+  .model-row__actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--gap-cluster);
+  }
+
+  /* The undo that keeps a just-disabled row in place carries the same width as
+     a switch would, so the rows below never shift sideways when it appears. */
+  .model-row__undo {
+    min-width: var(--h-ctl-sm);
+    padding-inline: var(--sp-1);
+  }
+
+  @media (max-width: 560px) {
+    .model-row {
+      margin-inline: 0;
+      padding-inline: 0;
+    }
+
+    .model-row__id {
+      max-width: 100%;
+    }
+  }
+}

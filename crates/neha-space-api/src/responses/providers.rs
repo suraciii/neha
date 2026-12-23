@@ -28,6 +28,10 @@ pub struct CatalogVendor {
     pub doc: Option<String>,
     /// How many Models it offers.
     pub model_count: usize,
+    /// Whether the catalog offers a connectable Provider with a recognized
+    /// speech Model. The voice configuration lists the actual choices.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_speech: bool,
 }
 
 /// One Model an unsaved connection would offer.

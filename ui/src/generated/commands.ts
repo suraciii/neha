@@ -1357,7 +1357,12 @@ doc: string | null,
 /**
  * How many Models it offers.
  */
-model_count: number, };
+model_count: number,
+/**
+ * Whether the catalog offers a connectable Provider with a recognized
+ * speech Model. The voice configuration lists the actual choices.
+ */
+supports_speech?: boolean, };
 
 /**
  * The identity of the Chat a new Bot answers in.

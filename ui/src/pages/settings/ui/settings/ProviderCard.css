@@ -1,0 +1,247 @@
+@layer pages {
+  /* The Provider list is a stack of quiet cards with no box of their own: the
+     name, its mark, and the arrow that opens it are one hit target, and the
+     maintenance menu sits at the far end of the same line. */
+
+  .provider-card {
+    position: relative;
+  }
+
+  .provider-card__head {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  /* The whole first line opens the Models below it: the mark, the name, and the
+     arrow form one control, so a press anywhere on the row is the same answer.
+     The padding gives the line the height a finger needs without a rule between
+     neighbouring Providers: a collapsed list stays one calm column. */
+  .provider-card__toggle {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: var(--sp-3);
+    min-width: 0;
+    min-height: var(--h-ctl-lg);
+    margin-inline: calc(-1 * var(--sp-2)) 0;
+    padding: var(--sp-3) var(--sp-2);
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: var(--text-md);
+    text-align: start;
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  @media (hover: hover) {
+    .provider-card__toggle:hover {
+      background: var(--ink-hover-soft);
+    }
+  }
+
+  .provider-card__toggle:focus-visible {
+    outline-offset: -2px;
+  }
+
+  .provider-card__name {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-size: var(--text-md);
+    font-weight: 500;
+    line-height: 1.5;
+    text-wrap: pretty;
+  }
+
+  .provider-card__arrow {
+    flex: none;
+    color: var(--ink-3);
+    transition: transform var(--dur-fast) var(--ease-soft);
+  }
+
+  .provider-card.is-open .provider-card__arrow {
+    transform: rotate(180deg);
+  }
+
+  /* The one fact that explains why this Provider is not serving: disabled,
+     a failed probe, or every Model switched off. An error reads in the danger
+     ink so it never looks like the neutral state beside it. */
+  .provider-card__status {
+    flex: 0 1 auto;
+    min-width: 0;
+    margin-inline-start: auto;
+    overflow-wrap: anywhere;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 400;
+    line-height: 1.5;
+  }
+
+  .provider-card__status[data-error] {
+    color: var(--danger);
+  }
+
+  .provider-card.is-disabled .provider-card__name {
+    color: var(--ink-3);
+  }
+
+  .provider-card__reason {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
+  /* The body hangs under the head, indented against one hairline that shows
+     which Provider the Models below it belong to. */
+  .provider-card__body {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    min-width: 0;
+    margin-inline-start: var(--sp-8);
+    padding-block: var(--sp-1) var(--sp-3);
+  }
+
+  .provider-card__body[hidden] {
+    display: none;
+  }
+
+  .provider-card__body::before {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 calc(var(--sp-4) - var(--sp-8));
+    border-inline-start: 1px solid var(--line);
+  }
+
+  .provider-card__body > * {
+    position: relative;
+  }
+
+  /* The endpoint and protocol are the two facts a reader checks when a
+     connection fails. The address wraps rather than widening the pane. */
+  .provider-card__address {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
+  .provider-card__address .mono {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+
+  /* A search earns its room only on a list long enough to hide rows, and the
+     state filter appears beside it only when some Models are switched off. */
+  .provider-card__tools {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    padding-block: var(--sp-1) var(--sp-2);
+  }
+
+  .provider-card__tools > .search-input {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .provider-card__tools > .segmented {
+    flex: none;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .provider-card__tools .segmented__item {
+    flex: auto;
+  }
+
+  .provider-card__models {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+
+  .provider-card__empty,
+  .provider-card__note {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.55;
+  }
+
+  .provider-card__empty {
+    padding-block: var(--sp-2);
+  }
+
+  /* A group of Models that serve the same use. The heading appears only when
+     more than one use is present, so a Provider of chat Models stays flat. */
+  .model-group {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+
+  .model-group + .model-group {
+    margin-top: var(--sp-1);
+    padding-top: var(--sp-2);
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .model-group__title {
+    margin: 0;
+    padding-block: var(--sp-1) 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: 1.55;
+  }
+
+  @media (max-width: 560px) {
+    .provider-card__toggle {
+      gap: var(--sp-2);
+    }
+
+    /* A phone puts the state under the name instead of squeezing the name to
+       make room for it, so neither the name nor the state has to wrap. */
+    .provider-card__toggle {
+      flex-wrap: wrap;
+      row-gap: 0;
+    }
+
+    .provider-card__status {
+      flex-basis: 100%;
+      margin-inline-start: calc(var(--sp-3) + 32px);
+      padding-inline-end: var(--sp-6);
+    }
+
+    .provider-card__tools {
+      flex-wrap: wrap;
+    }
+
+    .provider-card__tools > .search-input {
+      flex-basis: 100%;
+    }
+  }
+
+  @media (max-width: 360px) {
+    .provider-card__body {
+      margin-inline-start: var(--sp-6);
+    }
+
+    .provider-card__body::before {
+      inset-inline-start: calc(var(--sp-3) - var(--sp-6));
+    }
+  }
+}

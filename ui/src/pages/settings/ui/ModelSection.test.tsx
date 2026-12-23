@@ -1,18 +1,18 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush, onCleanup } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type {
-  CatalogVendor,
-  Model,
-  ModelOverrides,
-  Provider,
-  SpaceCreditSummary,
+import {
+  api,
+  type CatalogVendor,
+  type Model,
+  type ModelOverrides,
+  type Provider,
+  type SpaceCreditSummary,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/interaction";
 import { clearModelConfigRequest, requestModelConfig } from "../model/route";
 import ModelSection, { type ModelSectionProps } from "./ModelSection";
-import type { SettingsSectionHead } from "./SettingsDialog";
 import { createModelSectionState } from "./settings/sectionState";
 
 const vendors: CatalogVendor[] = [
@@ -89,6 +89,7 @@ const models = [
   model("m1", "GPT-4o", "p1", { isDefault: true }),
   model("m2", "No tools", "p1", { tools: false }),
   model("m3", "o3", "p1"),
+  model("m-extra", "Haiku", "p2"),
   model("m4", "Claude Sonnet", "p2"),
 ];
 
@@ -112,9 +113,6 @@ function defaults(overrides: Partial<ModelSectionProps> = {}): ModelSectionProps
     onProviderEdit: async () => true,
     onRefresh: async () => "endpoint" as const,
     onTest: async () => ({ ok: true, status: "ok", latency_ms: 1 }),
-    onAddModels: async () => true,
-    onRemoveModel: async () => true,
-    onSetModelsEnabled: async () => true,
     onRemove: async () => true,
     onDefault: async () => true,
     onSet: async () => true,
@@ -129,6 +127,7 @@ function defaults(overrides: Partial<ModelSectionProps> = {}): ModelSectionProps
 function renderSection(overrides: Partial<ModelSectionProps> = {}) {
   const [busy, setBusy] = createSignal(overrides.busy ?? false);
   const props = defaults(overrides);
+  const [entries, setModels] = createSignal(props.models);
   const settingsEscape = vi.fn();
   // The client installs one shortcut listener. This harness keeps that same
   // dispatch path so the picker's layer is tested against the Settings fallback.
@@ -143,7 +142,7 @@ function renderSection(overrides: Partial<ModelSectionProps> = {}) {
     onCleanup(() => document.removeEventListener("keydown", onKeyDown));
     return (
       <>
-        <ModelSection {...props} busy={busy()} />
+        <ModelSection {...props} models={entries()} busy={busy()} />
         <button class="outside" type="button">
           Outside
         </button>
@@ -153,12 +152,29 @@ function renderSection(overrides: Partial<ModelSectionProps> = {}) {
   return {
     ...view,
     setBusy,
+    setModels,
     settingsEscape,
     escape: () => fireEvent.keyDown(document, { key: "Escape" }),
   };
 }
 
 type View = ReturnType<typeof renderSection>;
+
+function expandFirstProvider(view: View) {
+  const toggle = view.container.querySelector<HTMLButtonElement>("[data-provider-toggle]");
+  if (!toggle) throw new Error("no Provider to expand");
+  flush(() => fireEvent.click(toggle));
+}
+
+function configure(view: View, name: string, pricing = false): HTMLElement {
+  expandFirstProvider(view);
+  flush(() => fireEvent.click(view.getByRole("button", { name: `Configure ${name}` })));
+  const dialog = document.querySelector<HTMLElement>(".model-config");
+  if (!dialog) throw new Error("no configuration dialog");
+  if (pricing)
+    flush(() => fireEvent.click(within(dialog).getByRole("button", { name: "Pricing" })));
+  return dialog;
+}
 
 function openPicker(view: View): HTMLButtonElement {
   const trigger = view.container.querySelector<HTMLButtonElement>(".model-default");
@@ -205,6 +221,7 @@ beforeEach(() => setLocale("en-US"));
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   forgetShortcutLayers();
 });
 
@@ -233,29 +250,51 @@ describe("the default Model card", () => {
       ],
     });
     const card = view.container.querySelector(".model-default-card");
-    expect(card?.textContent).toContain("Atlas · OpenAI");
-
+    expect(card?.textContent).toContain("Atlas");
+    expect(card?.textContent).toContain("OpenAI");
     openPicker(view);
-    expect(optionTexts()).toEqual(["Atlas · OpenAI", "o3 · OpenAI", "Atlas · Anthropic"]);
-
-    flush(() => fireEvent.click(option("Atlas · Anthropic")));
+    expect(view.queryByRole("combobox")).toBeNull();
+    expect(
+      within(document.body)
+        .getByRole("menuitemradio", { name: /Atlas.*OpenAI/ })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    flush(() =>
+      fireEvent.click(
+        within(document.body).getByRole("menuitemradio", { name: /Atlas.*Anthropic/ }),
+      ),
+    );
     await waitFor(() => expect(onDefault).toHaveBeenCalledWith("m5"));
   });
 
-  it("warns when no default Model is set and disables a chooser with nothing usable", () => {
+  it("offers a first default only when a tool-capable chat Model is available", () => {
     const none = models.map((entry) => ({ ...entry, is_default: false }));
     const view = renderSection({ models: none });
-    expect(view.container.querySelector(".model-default-card--empty")).not.toBeNull();
-    expect(view.getByText("No default Model")).toBeTruthy();
-
+    expect(view.getByText("Choose a default model")).toBeTruthy();
     cleanup();
-    const unavailable = models.map((entry) => ({
-      ...entry,
-      overrides: { enabled: false },
-    }));
-    const disabled = renderSection({ models: unavailable });
-    const trigger = disabled.container.querySelector<HTMLButtonElement>(".model-default");
-    expect(trigger?.disabled).toBe(true);
+    const unavailable = renderSection({
+      models: [
+        model("unusable", "No tools", "p1", { tools: false }),
+        model("disabled", "Off", "p1", { overrides: { enabled: false } }),
+        model("orphan", "Stale Provider", "missing"),
+      ],
+    });
+    expect(unavailable.container.querySelector("button.model-default")).toBeNull();
+    expect(unavailable.getByText("Enable a model that can call tools first.")).toBeTruthy();
+  });
+
+  it("leaves the only default static when all alternatives are disabled, voice, or personal", () => {
+    vi.spyOn(api, "voiceConfig").mockResolvedValue({ available: false, auto: null, models: [] });
+    const view = renderSection({
+      providers: providers.map((p) => ({ ...p, enabled: p.id === "p1" })),
+      models: [
+        ...models.filter((entry) => entry.id !== "m3"),
+        { ...model("m-voice", "Dictation", "p1"), speech: "transcribe" },
+        { ...model("m-private", "Personal", "p1"), scope: "personal" },
+      ],
+    });
+    expect(view.container.querySelector(".model-default")?.textContent).toContain("GPT-4o");
+    expect(view.container.querySelector("button.model-default")).toBeNull();
   });
 
   it("opens on search and filters Model and Provider names without case or outer space", async () => {
@@ -334,7 +373,7 @@ describe("the default Model card", () => {
     const view = renderSection({ onDefault });
     openPicker(view);
     await waitFor(() => expect(document.activeElement).toBe(pickerSearch()));
-    typeSearch("  o3  ");
+    typeSearch("  OPENAI  o3  ");
 
     fireEvent.keyDown(pickerSearch(), { key: "Enter" });
     await waitFor(() => expect(onDefault).toHaveBeenCalledWith("m3"));
@@ -355,40 +394,17 @@ describe("the default Model card", () => {
     expect(view.settingsEscape).toHaveBeenCalledOnce();
   });
 
-  it("keeps a pending Model configuration open on Escape and on the head's Back", async () => {
-    const heads: Array<SettingsSectionHead | null> = [];
-    const view = renderSection({
-      onHead: (value) => {
-        heads.push(value);
-      },
-    });
-    const card = view.container.querySelector<HTMLElement>(".provider-card");
-    if (!card) throw new Error("no Provider card");
-    fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
-    flush();
-    fireEvent.click(within(card).getByRole("button", { name: "Configure o3" }));
-    flush();
+  it("keeps the Model editor and its list open while a write is pending", async () => {
+    const view = renderSection();
+    flush(() => requestModelConfig("m3"));
     expect(document.querySelector(".model-config")).toBeTruthy();
-    expect(heads.at(-1)?.title).toBe("o3");
-
-    view.setBusy(true);
-    flush();
-    const pending = heads.at(-1);
-    expect(pending?.backDisabled).toBe(true);
-    view.escape();
-    flush();
+    expect(view.container.querySelector(".provider-card")).toBeTruthy();
+    flush(() => view.setBusy(true));
+    flush(view.escape);
     expect(document.querySelector(".model-config")).toBeTruthy();
     expect(view.settingsEscape).not.toHaveBeenCalled();
-    pending?.onBack?.();
-    flush();
-    expect(document.querySelector(".model-config")).toBeTruthy();
-    expect(view.settingsEscape).not.toHaveBeenCalled();
-
-    view.setBusy(false);
-    flush();
-    expect(heads.at(-1)?.backDisabled).toBe(false);
-    view.escape();
-    flush();
+    flush(() => view.setBusy(false));
+    flush(view.escape);
     await waitFor(() => expect(document.querySelector(".model-config")).toBeNull());
     expect(view.settingsEscape).not.toHaveBeenCalled();
   });
@@ -579,6 +595,7 @@ describe("connected Providers", () => {
       "Production · 1a2b",
       "Production · 9c8d",
     ]);
+    expandFirstProvider(view);
     expect(view.container.innerHTML).not.toMatch(/secret@|key=hidden|\/gateway/);
     expect(view.getByText("east.example")).toBeTruthy();
     for (const card of cards) {
@@ -586,65 +603,53 @@ describe("connected Providers", () => {
     }
   });
 
-  it("lists a Provider compactly and expands to its Models", () => {
-    const view = renderSection();
-    const card = view.container.querySelector<HTMLElement>(".provider-card");
-    if (!card) throw new Error("no Provider card");
-    expect(card.textContent).toContain("OpenAI");
-    expect(card.textContent).toContain("3 Models");
-    expect(card.textContent).toContain("Configured");
-    expect(card.querySelector(".model-row__name")).toBeNull();
-
-    fireEvent.click(within(card).getByRole("button", { name: "Models for OpenAI" }));
-    flush();
-    expect(within(card).getByText("GPT-4o")).toBeTruthy();
-    expect(within(card).getByText("o3")).toBeTruthy();
-  });
-
-  it("states how many of a Provider's Models are enabled", () => {
-    const paused = models.map((entry) =>
-      entry.id === "m3" ? { ...entry, overrides: { enabled: false } } : entry,
+  it("keeps independent expansions across fresh Provider and Model snapshots", () => {
+    const [snapshot, replace] = createSignal({ providers, models });
+    const props = defaults();
+    const view = render(() => (
+      <ModelSection {...props} providers={snapshot().providers} models={snapshot().models} />
+    ));
+    const toggle = (id: string) => {
+      const button = view.container.querySelector<HTMLButtonElement>(
+        `[data-provider-toggle="${id}"]`,
+      );
+      if (!button) throw Error(`missing Provider ${id}`);
+      flush(() => fireEvent.click(button));
+    };
+    expect(view.queryByText("o3")).toBeNull();
+    expect(view.queryByText("Claude Sonnet")).toBeNull();
+    expect(view.container.textContent).not.toMatch(/Configured|3 Models/);
+    toggle("p1");
+    toggle("p2");
+    flush(() =>
+      replace({
+        providers: providers.map((p) => ({ ...p })),
+        models: models.map((m) => ({ ...m })),
+      }),
     );
-    const view = renderSection({ models: paused });
-    const card = view.container.querySelector<HTMLElement>(".provider-card");
-    if (!card) throw new Error("no Provider card");
-    expect(card.textContent).toContain("2/3 Models enabled");
-    // A Provider with every Model enabled keeps the short form.
-    const all = view.container.querySelectorAll<HTMLElement>(".provider-card")[1];
-    expect(all?.querySelector(".provider-card__meta")?.textContent).toMatch(/1 Model$/);
+    expect(view.getByText("o3")).toBeTruthy();
+    expect(view.getByText("Claude Sonnet")).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Set as default" })).toBeNull();
+    toggle("p1");
+    expect(view.queryByText("o3")).toBeNull();
+    expect(view.getByText("Claude Sonnet")).toBeTruthy();
   });
 
-  it("says no Models are enabled rather than no Models exist", () => {
-    const paused = models.map((entry) =>
-      entry.id === "m4" ? { ...entry, overrides: { enabled: false } } : entry,
-    );
-    const view = renderSection({ models: paused });
-    const cards = [...view.container.querySelectorAll<HTMLElement>(".provider-card")];
-    const anthropic = cards[1];
-    if (!anthropic) throw new Error("no Anthropic card");
-    expect(anthropic.textContent).toContain("0/1 Models enabled");
-    fireEvent.click(within(anthropic).getByRole("button", { name: /Models/ }));
-    flush();
-    fireEvent.click(within(anthropic).getByRole("button", { name: /Enabled/ }));
-    flush();
-    expect(within(anthropic).getByText("No enabled Models.")).toBeTruthy();
-  });
-
-  it("pauses a Provider from its actions", async () => {
+  it("disables a Provider from its actions but protects the Space default", async () => {
     const onProviderEdit = vi.fn(async () => true);
     const view = renderSection({ onProviderEdit });
     const cards = [...view.container.querySelectorAll<HTMLElement>(".provider-card")];
     const holdingDefault = cards[0];
     const free = cards[1];
     if (!holdingDefault || !free) throw new Error("no Provider cards");
-    // OpenAI holds the Space default m1, so its pause item is disabled and
+    // OpenAI holds the Space default m1, so its disable item is unavailable and
     // says why before the reader presses it.
     fireEvent.click(
       within(holdingDefault).getByRole("button", { name: "Provider actions for OpenAI" }),
     );
     flush();
     const blocked = within(document.body).getByRole("menuitem", {
-      name: "Pause (holds the default Model)",
+      name: "Disable (holds the default Model)",
     });
     expect((blocked as HTMLButtonElement).disabled).toBe(true);
     fireEvent.keyDown(document, { key: "Escape" });
@@ -652,7 +657,7 @@ describe("connected Providers", () => {
 
     fireEvent.click(within(free).getByRole("button", { name: "Provider actions for Anthropic" }));
     flush();
-    fireEvent.click(within(document.body).getByRole("menuitem", { name: "Pause" }));
+    fireEvent.click(within(document.body).getByRole("menuitem", { name: "Disable provider" }));
     await waitFor(() => expect(onProviderEdit).toHaveBeenCalledWith("p2", { enabled: false }));
   });
 
@@ -797,6 +802,9 @@ describe("connected Providers", () => {
         { id: "p3", vendor: "openai", protocol: "openai_responses", base_url: url },
       ],
     });
+    const gateway = view.container.querySelector<HTMLButtonElement>('[data-provider-toggle="p3"]');
+    if (!gateway) throw new Error("missing gateway");
+    flush(() => fireEvent.click(gateway));
     expect(view.getByText("gateway.example")).toBeTruthy();
     expect(view.queryByText("https://api.openai.com/v1")).toBeNull();
   });
@@ -1024,131 +1032,7 @@ describe("connected Providers", () => {
     await waitFor(() => expect(card.textContent).toContain("Connection OK · 210ms · 14 models"));
   });
 
-  it("adds and removes a custom Provider's Models in place", async () => {
-    const custom: Provider = {
-      id: "p3",
-      protocol: "chat_completions",
-      base_url: "https://api.custom.test/v1",
-      vendor: null,
-    };
-    const onAddModels = vi.fn(async () => true);
-    const onRemoveModel = vi.fn(async () => true);
-    const view = renderSection({
-      providers: [...providers, custom],
-      models: [...models, model("m5", "custom-model", "p3")],
-      onAddModels,
-      onRemoveModel,
-    });
-    const cards = [...view.container.querySelectorAll<HTMLElement>(".provider-card")];
-    const card = cards[2];
-    if (!card) throw new Error("no custom Provider card");
-    fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
-    flush();
-    fireEvent.click(within(card).getByRole("button", { name: "Add model" }));
-    flush();
-    const names = card.querySelector<HTMLTextAreaElement>('textarea[name="new_models"]');
-    if (!names) throw new Error("no Model names field");
-    flush(() => fireEvent.input(names, { target: { value: "new-model" } }));
-    const form = card.querySelector<HTMLFormElement>("form.provider-add-model");
-    if (!form) throw new Error("no add Model form");
-    flush(() => fireEvent.submit(form));
-    await waitFor(() => expect(onAddModels).toHaveBeenCalledWith("p3", ["new-model"]));
-    // The add's write settles before the next control leaves its busy state.
-    await waitFor(() => expect(card.querySelector("form.provider-add-model")).toBeNull());
-
-    fireEvent.click(within(card).getByRole("button", { name: "Remove model" }));
-    flush();
-    fireEvent.click(within(card).getByRole("button", { name: "Remove model" }));
-    await waitFor(() => expect(onRemoveModel).toHaveBeenCalledWith("p3", "custom-model"));
-  });
-
-  it("fetches the custom Provider's Models and appends only the selected new ones", async () => {
-    const custom: Provider = {
-      id: "p3",
-      protocol: "chat_completions",
-      base_url: "https://api.custom.test/v1",
-      vendor: null,
-    };
-    const onAddModels = vi.fn(async () => true);
-    const onTest = vi.fn(async () => ({
-      ok: true,
-      status: "ok" as const,
-      latency_ms: 4,
-      models: ["custom-model", "fresh-model"],
-    }));
-    const view = renderSection({
-      providers: [...providers, custom],
-      models: [...models, model("m5", "custom-model", "p3")],
-      onAddModels,
-      onTest,
-    });
-    const card = [...view.container.querySelectorAll<HTMLElement>(".provider-card")][2];
-    if (!card) throw new Error("no custom Provider card");
-    fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
-    flush();
-    fireEvent.click(within(card).getByRole("button", { name: "Add model" }));
-    flush();
-    fireEvent.click(within(card).getByRole("button", { name: "Fetch available models" }));
-    await waitFor(() => expect(within(card).getByLabelText("fresh-model")).toBeTruthy());
-    expect(within(card).queryByLabelText("custom-model")).toBeNull();
-    flush(() => fireEvent.click(within(card).getByLabelText("fresh-model")));
-    const form = card.querySelector<HTMLFormElement>("form.provider-add-model");
-    if (!form) throw new Error("no add Model form");
-    flush(() => fireEvent.submit(form));
-    await waitFor(() => expect(onAddModels).toHaveBeenCalledWith("p3", ["fresh-model"]));
-  });
-
-  it("shows the probe's own reason when Add Model discovery fails", async () => {
-    const custom: Provider = {
-      id: "p3",
-      protocol: "chat_completions",
-      base_url: "https://api.custom.test/v1",
-      vendor: null,
-    };
-    const onTest = vi.fn(async () => ({
-      ok: false,
-      status: "auth_failed" as const,
-      http_status: 401,
-      latency_ms: 4,
-    }));
-    const view = renderSection({ providers: [...providers, custom], models, onTest });
-    const card = [...view.container.querySelectorAll<HTMLElement>(".provider-card")][2];
-    if (!card) throw new Error("no custom Provider card");
-    fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
-    flush();
-    fireEvent.click(within(card).getByRole("button", { name: "Add model" }));
-    flush();
-    fireEvent.click(within(card).getByRole("button", { name: "Fetch available models" }));
-    await waitFor(() => expect(card.textContent).toContain("The API key was rejected."));
-    // A refusal is stated in words; the HTTP status stays out of the copy.
-    expect(card.textContent).not.toContain("HTTP 401");
-  });
-
-  it("enables every Model of a Provider in one write", async () => {
-    const onSetModelsEnabled = vi.fn(async () => true);
-    const paused = models.map((entry) =>
-      entry.id === "m3" ? { ...entry, overrides: { enabled: false } } : entry,
-    );
-    const view = renderSection({ models: paused, onSetModelsEnabled });
-    const card = view.container.querySelector<HTMLElement>(".provider-card");
-    if (!card) throw new Error("no Provider card");
-    fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
-    flush();
-    fireEvent.click(within(card).getByRole("button", { name: "Enable all" }));
-    await waitFor(() => expect(onSetModelsEnabled).toHaveBeenCalledWith("p1", ["m3"], true));
-  });
-
-  it("states a paused Provider without dropping its Models", () => {
-    const paused = providers.map((provider) =>
-      provider.id === "p1" ? { ...provider, enabled: false } : provider,
-    );
-    const view = renderSection({ providers: paused });
-    expect(view.container.textContent).toContain("Paused");
-    const card = view.container.querySelector<HTMLElement>(".provider-card.is-paused");
-    expect(card).not.toBeNull();
-  });
-
-  it("marks a paused Hosted Provider and hides its Set as default", () => {
+  it("excludes a disabled Hosted Provider from defaults and keeps it read only", () => {
     const hosted: Provider = {
       id: "d1",
       protocol: "openai_responses",
@@ -1162,214 +1046,171 @@ describe("connected Providers", () => {
       providers: [...providers, hosted],
       models: [...models, hostedModel],
     });
-    const row = [...view.container.querySelectorAll<HTMLElement>(".model-row")].find((entry) =>
-      entry.textContent?.includes("Hosted One"),
-    );
-    if (!row) throw new Error("no Hosted Model row");
-    expect(row.textContent).toContain("Paused");
-    expect(within(row).queryByRole("button", { name: "Set as default" })).toBeNull();
+    const button = view.container.querySelector<HTMLButtonElement>('[data-provider-toggle="d1"]');
+    if (!button) throw new Error("no hosted Provider");
+    flush(() => fireEvent.click(button));
+    const hostedCard = button.closest<HTMLElement>(".provider-card");
+    if (!hostedCard) throw Error("missing hosted Provider");
+    expect(within(hostedCard).getByText("Hosted One")).toBeTruthy();
+    expect(within(hostedCard).queryByRole("switch")).toBeNull();
+    expect(hostedCard.querySelector("[data-model-configure]")).toBeNull();
+    openPicker(view);
+    expect(optionTexts().some((text) => text.includes("Hosted One"))).toBe(false);
   });
 
-  it("pauses a Model from its row but not the default Model", async () => {
-    const onSet = vi.fn(async () => true);
-    const view = renderSection({ onSet });
-    const card = view.container.querySelector<HTMLElement>(".provider-card");
-    if (!card) throw new Error("no Provider card");
-    fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
-    flush();
-    const pause = within(card).getByRole("switch", { name: "Pause o3" });
-    flush(() => fireEvent.click(pause));
-    await waitFor(() => expect(onSet).toHaveBeenCalledWith("m3", { enabled: false }));
-    const defaultToggle = within(card).getByRole("switch", { name: "Pause GPT-4o" });
-    expect((defaultToggle as HTMLButtonElement).disabled).toBe(true);
-  });
-
-  it("puts a Model switch back when the Space refuses", async () => {
-    const onSet = vi.fn(async () => false);
-    const view = renderSection({ onSet });
-    const card = view.container.querySelector<HTMLElement>(".provider-card");
-    if (!card) throw new Error("no Provider card");
-    fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
-    flush();
-    const toggle = within(card).getByRole("switch", { name: "Pause o3" }) as HTMLButtonElement;
-    expect(toggle.getAttribute("aria-checked")).toBe("true");
-    flush(() => fireEvent.click(toggle));
-    await waitFor(() => expect(onSet).toHaveBeenCalledWith("m3", { enabled: false }));
-    await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
-  });
-
-  it("defaults to enabled Models when some are disabled and switches to All on demand", () => {
-    const withDisabled = models.map((entry) =>
-      entry.id === "m3" ? { ...entry, overrides: { enabled: false } } : entry,
-    );
-    const view = renderSection({ models: withDisabled });
-    const card = view.container.querySelector<HTMLElement>(".provider-card");
-    if (!card) throw new Error("no Provider card");
-    fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
-    flush();
-    // Partially curated Providers open on Enabled so disabled Models stay out of the way.
-    expect(within(card).queryByText("o3")).toBeNull();
-    flush(() => fireEvent.click(within(card).getByRole("button", { name: /^All/ })));
-    expect(within(card).getByText("o3")).toBeTruthy();
-    flush(() => fireEvent.click(within(card).getByRole("button", { name: /Enabled/ })));
-    expect(within(card).queryByText("o3")).toBeNull();
-  });
-
-  it("enables every disabled Model even while the card shows only enabled ones", async () => {
-    const onSetModelsEnabled = vi.fn(async () => true);
-    const paused = models.map((entry) =>
-      entry.id === "m3" ? { ...entry, overrides: { enabled: false } } : entry,
-    );
-    const view = renderSection({ models: paused, onSetModelsEnabled });
-    const card = view.container.querySelector<HTMLElement>(".provider-card");
-    if (!card) throw new Error("no Provider card");
-    fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
-    flush();
-    fireEvent.click(within(card).getByRole("button", { name: /Enabled/ }));
-    flush();
-    expect(within(card).queryByText("o3")).toBeNull();
-    fireEvent.click(within(card).getByRole("button", { name: "Enable all" }));
-    await waitFor(() => expect(onSetModelsEnabled).toHaveBeenCalledWith("p1", ["m3"], true));
-  });
-
-  it("keeps the Provider open when a write replaces its record", () => {
-    // A Provider write acknowledges by reading the list again, so the store
-    // hands back fresh objects; the open card must not collapse under the
-    // reader between the write and its answer.
-    const [entries, setEntries] = createSignal(models);
-    const props = defaults();
-    const view = render(() => <ModelSection {...props} models={entries()} />);
-    const card = () => {
-      const found = view.container.querySelector<HTMLElement>(".provider-card");
-      if (!found) throw new Error("no Provider card");
-      return found;
-    };
-    fireEvent.click(within(card()).getByRole("button", { name: /Models/ }));
-    flush();
-    expect(card().querySelector(".model-row")).not.toBeNull();
-
-    setEntries(models.map((entry) => ({ ...entry })));
-    flush();
-    expect(card().querySelector(".model-row")).not.toBeNull();
-  });
-
-  it("sets a Model as the Space default from its row", async () => {
-    const onDefault = vi.fn(async () => true);
-    const view = renderSection({ onDefault });
-    const card = view.container.querySelector<HTMLElement>(".provider-card");
-    if (!card) throw new Error("no Provider card");
-    fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
-    flush();
-    fireEvent.click(within(card).getByRole("button", { name: "Set as default" }));
-    await waitFor(() => expect(onDefault).toHaveBeenCalledWith("m3"));
-  });
-
-  it("opens the one-screen configuration dialog and saves a sparse diff", async () => {
-    const onSet = vi.fn(async () => true);
+  it("opens the Model editor and saves only the changed field", async () => {
+    const onSet = vi.fn(async () => true).mockResolvedValueOnce(false);
     const onReset = vi.fn(async () => true);
     const view = renderSection({ onSet, onReset });
-    const card = view.container.querySelector<HTMLElement>(".provider-card");
-    if (!card) throw new Error("no Provider card");
-    fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
-    flush();
-    fireEvent.click(within(card).getByRole("button", { name: "Configure GPT-4o" }));
-    flush();
-
-    const dialog = document.querySelector<HTMLElement>(".model-config");
-    if (!dialog) throw new Error("no configuration dialog");
+    const dialog = configure(view, "GPT-4o");
     expect(dialog.textContent).toContain("Specs");
     expect(dialog.textContent).toContain("Reasoning");
     // A value the Admin did not touch keeps inheriting.
     const context = dialog.querySelector<HTMLInputElement>('input[name="model_context_limit"]');
     if (!context) throw new Error("no context input");
+    context.focus();
     flush(() => fireEvent.input(context, { target: { value: "200000" } }));
-    const save = within(dialog).getByRole("button", { name: "Save changes" }) as HTMLButtonElement;
+    expect(document.activeElement).toBe(context);
+    const save = within(dialog).getByRole("button", { name: "Save" }) as HTMLButtonElement;
     expect(save.disabled).toBe(false);
     flush(() => fireEvent.click(save));
+    await waitFor(() =>
+      expect(within(dialog).getByRole("alert").textContent).toContain("Could not save"),
+    );
+    expect(context.value).toBe("200000");
+    flush(() => fireEvent.click(save));
+    await waitFor(() => expect(dialog.isConnected).toBe(false));
+    expect(onSet).toHaveBeenCalledTimes(2);
     await waitFor(() => expect(onSet).toHaveBeenCalledWith("m1", { context_limit: 200_000 }));
     expect(onReset).not.toHaveBeenCalled();
   });
 
-  it("resets an overridden field through the dialog", async () => {
+  it("undoes one field of a full restore without undoing the other fields", async () => {
     const onSet = vi.fn(async () => true);
     const onReset = vi.fn(async () => true);
     const customised = models.map((entry) =>
-      entry.id === "m3" ? model("m3", "o3", "p1", { overrides: { context_limit: 64_000 } }) : entry,
+      entry.id === "m3"
+        ? model("m3", "o3", "p1", { overrides: { context_limit: 64_000, max_output: 16_000 } })
+        : entry,
     );
     const view = renderSection({ models: customised, onSet, onReset });
-    const card = view.container.querySelector<HTMLElement>(".provider-card");
-    if (!card) throw new Error("no Provider card");
-    fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
-    flush();
-    fireEvent.click(within(card).getByRole("button", { name: "Configure o3" }));
-    flush();
-    const dialog = document.querySelector<HTMLElement>(".model-config");
-    if (!dialog) throw new Error("no configuration dialog");
-    expect(within(dialog).getByText("Customized")).toBeTruthy();
-    flush(() =>
-      fireEvent.click(
-        within(dialog).getAllByRole("button", { name: /^Reset / })[0] as HTMLButtonElement,
-      ),
-    );
-    flush(() => fireEvent.click(within(dialog).getByRole("button", { name: "Save changes" })));
+    const dialog = configure(view, "o3");
+    const click = (name: string) =>
+      flush(() => fireEvent.click(within(dialog).getByRole("button", { name })));
+    click("Restore all");
+    click("Reset Max output for o3");
+    expect(dialog.querySelector<HTMLInputElement>("#model-max-output")?.disabled).toBe(false);
+    expect(dialog.querySelector<HTMLInputElement>("#model-context-limit")?.disabled).toBe(true);
+    flush(() => fireEvent.click(within(dialog).getByRole("button", { name: "Save" })));
     await waitFor(() => expect(onReset).toHaveBeenCalledWith("m3", ["context_limit"]));
     expect(onSet).not.toHaveBeenCalled();
   });
 });
 
 describe("Model configuration return focus", () => {
-  it("returns to the configured Model's gear in Chinese", async () => {
+  it("returns to the same gear across locale and selector-sensitive ids", async () => {
     setLocale("zh-CN");
-    const heads: Array<SettingsSectionHead | null> = [];
-    const view = renderSection({
-      onHead: (value) => {
-        heads.push(value);
-      },
-    });
-    const card = view.container.querySelector<HTMLElement>(".provider-card");
-    if (!card) throw new Error("no Provider card");
-    flush(() => fireEvent.click(within(card).getByRole("button", { name: /展开 .* 的模型/ })));
-    const configure = within(card).getByRole("button", { name: "配置 o3" });
-    expect(configure.getAttribute("data-model-configure")).toBe("m3");
-    flush(() => fireEvent.click(configure));
-    expect(document.querySelector(".model-config")).toBeTruthy();
-    expect(heads.at(-1)?.backLabel).toBe("返回模型");
-
-    heads.at(-1)?.onBack?.();
-    await waitFor(() => expect(document.querySelector(".model-config")).toBeNull());
-    const restored = view.container.querySelector<HTMLButtonElement>('[data-model-configure="m3"]');
-    expect(restored?.getAttribute("aria-label")).toBe("配置 o3");
-    await waitFor(() => expect(document.activeElement).toBe(restored));
-  });
-
-  it("returns to a Model's gear when its id has selector characters", async () => {
     const specialId = 'm3 "o3" ]\n[1]\\';
-    const heads: Array<SettingsSectionHead | null> = [];
-    const view = renderSection({
-      models: [model(specialId, "o3", "p1")],
-      onHead: (value) => {
-        heads.push(value);
-      },
-    });
-    const card = view.container.querySelector<HTMLElement>(".provider-card");
-    if (!card) throw new Error("no Provider card");
-    flush(() => fireEvent.click(within(card).getByRole("button", { name: /Models for/ })));
-    const configure = within(card).getByRole("button", { name: "Configure o3" });
-    expect(configure.getAttribute("data-model-configure")).toBe(specialId);
-    flush(() => fireEvent.click(configure));
-    expect(document.querySelector(".model-config")).toBeTruthy();
-
-    heads.at(-1)?.onBack?.();
+    const view = renderSection({ models: [model(specialId, "o3", "p1")] });
+    flush(() => requestModelConfig(specialId));
+    await waitFor(() => expect(document.querySelector(".model-config")).toBeTruthy());
+    flush(view.escape);
     await waitFor(() => expect(document.querySelector(".model-config")).toBeNull());
-    const restored = Array.from(
-      view.container.querySelectorAll<HTMLButtonElement>("[data-model-configure]"),
-    ).find((candidate) => candidate.dataset.modelConfigure === specialId);
-    expect(restored).toBeTruthy();
+    const restored = view.container.querySelector<HTMLButtonElement>("[data-model-configure]");
+    expect(restored?.dataset.modelConfigure).toBe(specialId);
     await waitFor(() => expect(document.activeElement).toBe(restored));
   });
 });
 
 describe("Model pricing", () => {
+  it("closes a draft if its Model is replaced by a same-named entry", () => {
+    const onSet = vi.fn(async () => true);
+    const view = renderSection({ onSet });
+    const dialog = configure(view, "o3", true);
+    const rate = dialog.querySelector<HTMLInputElement>("#model-pricing-input");
+    if (!rate) throw new Error("missing input rate");
+    flush(() => fireEvent.input(rate, { target: { value: "1.5" } }));
+    flush(() =>
+      view.setModels(
+        models.map((entry) => (entry.id === "m3" ? { ...entry, id: "replacement" } : entry)),
+      ),
+    );
+    expect(dialog.isConnected).toBe(false);
+    expect(onSet).not.toHaveBeenCalled();
+  });
+
+  it("keeps an invalid price across tabs and never writes or drops it without asking", async () => {
+    const onSet = vi.fn(async () => true);
+    const onReset = vi.fn(async () => true);
+    const view = renderSection({ onSet, onReset });
+    const dialog = configure(view, "o3", true);
+    const input = () => dialog.querySelector<HTMLInputElement>('[name="model_pricing_input"]');
+    const click = (name: string) =>
+      flush(() => fireEvent.click(within(dialog).getByRole("button", { name })));
+    const field = input();
+    if (!field) throw new Error("missing input rate");
+    field.focus();
+    flush(() => fireEvent.input(field, { target: { value: "-" } }));
+    expect(document.activeElement).toBe(field);
+    flush(() => fireEvent.input(field, { target: { value: "-3" } }));
+    expect(input()?.getAttribute("aria-invalid")).toBe("true");
+    click("Specs & capabilities");
+    expect(input()).toBeNull();
+    click("Save");
+    await waitFor(() => expect(document.activeElement).toBe(input()));
+    expect(input()?.value).toBe("-3");
+    flush(view.escape);
+    const page = within(document.body);
+    flush(() => fireEvent.click(page.getByRole("button", { name: "Keep editing" })));
+    expect(input()?.value).toBe("-3");
+    click("Cancel");
+    flush(() => fireEvent.click(page.getByRole("button", { name: "Discard changes" })));
+    await waitFor(() => expect(document.querySelector(".model-config")).toBeNull());
+    expect(onSet).not.toHaveBeenCalled();
+    expect(onReset).not.toHaveBeenCalled();
+  });
+
+  it("stages a full restore, lets the reader undo it, and locks the draft during writes", async () => {
+    const onReset = vi.fn(async () => true);
+    const view = renderSection({
+      models: [model("m3", "o3", "p1", { overrides: { context_limit: 128000 } })],
+      onReset,
+    });
+    const dialog = configure(view, "o3");
+    const click = (name: string) =>
+      flush(() => fireEvent.click(within(dialog).getByRole("button", { name })));
+    click("Restore all");
+    const context = () => dialog.querySelector<HTMLInputElement>("#model-context-limit");
+    expect(context()?.disabled).toBe(true);
+    expect(onReset).not.toHaveBeenCalled();
+    click("Undo restore");
+    expect(context()?.disabled).toBe(false);
+    click("Restore all");
+    flush(() => view.setBusy(true));
+    flush(view.escape);
+    expect(document.querySelector(".model-config__confirm")).toBeNull();
+    expect(dialog.isConnected).toBe(true);
+    flush(() => view.setBusy(false));
+    click("Save");
+    await waitFor(() => expect(onReset).toHaveBeenCalledWith("m3", []));
+  });
+
+  it("keeps the inherited price when both rates are cleared and no override existed", () => {
+    const view = renderSection({
+      models: [model("m3", "o3", "p1", { pricing: { input: 1_000_000, output: 2_000_000 } })],
+    });
+    const dialog = configure(view, "o3", true);
+    for (const id of ["model-pricing-input", "model-pricing-output"]) {
+      const input = dialog.querySelector<HTMLInputElement>(`#${id}`);
+      if (!input) throw new Error(`missing ${id}`);
+      flush(() => fireEvent.input(input, { target: { value: "" } }));
+    }
+    expect(dialog.textContent).toContain("Leave blank to keep the Model's own price.");
+    expect(within(dialog).getByRole<HTMLButtonElement>("button", { name: "Save" }).disabled).toBe(
+      true,
+    );
+  });
+
   it("does not state an override for a free Model the Admin left alone", async () => {
     const onSet = vi.fn(async () => true);
     const onReset = vi.fn(async () => true);
@@ -1377,15 +1218,10 @@ describe("Model pricing", () => {
       entry.id === "m3" ? model("m3", "o3", "p1", { pricing: { input: 0, output: 0 } }) : entry,
     );
     const view = renderSection({ models: priced, onSet, onReset });
-    const card = view.container.querySelector<HTMLElement>(".provider-card");
-    if (!card) throw new Error("no Provider card");
-    fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
-    flush();
-    fireEvent.click(within(card).getByRole("button", { name: "Configure o3" }));
-    flush();
-    const dialog = document.querySelector<HTMLElement>(".model-config");
-    if (!dialog) throw new Error("no configuration dialog");
-    flush(() => fireEvent.click(within(dialog).getByRole("button", { name: "Save changes" })));
+    const dialog = configure(view, "o3", true);
+    const save = within(dialog).getByRole("button", { name: "Save" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    flush(() => fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" })));
     await waitFor(() => expect(document.querySelector(".model-config")).toBeNull());
     expect(onSet).not.toHaveBeenCalled();
     expect(onReset).not.toHaveBeenCalled();
@@ -1399,21 +1235,14 @@ describe("Model pricing", () => {
         : entry,
     );
     const view = renderSection({ models: priced, onSet });
-    const card = view.container.querySelector<HTMLElement>(".provider-card");
-    if (!card) throw new Error("no Provider card");
-    fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
-    flush();
-    fireEvent.click(within(card).getByRole("button", { name: "Configure o3" }));
-    flush();
-    const dialog = document.querySelector<HTMLElement>(".model-config");
-    if (!dialog) throw new Error("no configuration dialog");
+    const dialog = configure(view, "o3", true);
     flush(() => fireEvent.click(within(dialog).getByRole("button", { name: "Cache pricing" })));
     const cacheRead = dialog.querySelector<HTMLInputElement>(
       'input[name="model_pricing_cache_read"]',
     );
     if (!cacheRead) throw new Error("no cache rate");
     flush(() => fireEvent.input(cacheRead, { target: { value: "0" } }));
-    flush(() => fireEvent.click(within(dialog).getByRole("button", { name: "Save changes" })));
+    flush(() => fireEvent.click(within(dialog).getByRole("button", { name: "Save" })));
     await waitFor(() => expect(onSet).toHaveBeenCalled());
     const overrides = (onSet.mock.calls[0] as unknown as [string, ModelOverrides])[1];
     expect(overrides.pricing).toMatchObject({ input: 3_000_000, cache_read: 0 });
@@ -1434,18 +1263,11 @@ describe("Model pricing", () => {
         : entry,
     );
     const view = renderSection({ models: priced, onSet });
-    const card = view.container.querySelector<HTMLElement>(".provider-card");
-    if (!card) throw new Error("no Provider card");
-    fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
-    flush();
-    fireEvent.click(within(card).getByRole("button", { name: "Configure o3" }));
-    flush();
-    const dialog = document.querySelector<HTMLElement>(".model-config");
-    if (!dialog) throw new Error("no configuration dialog");
+    const dialog = configure(view, "o3", true);
     const rate = dialog.querySelector<HTMLInputElement>('input[name="model_pricing_input"]');
     if (!rate) throw new Error("no input rate");
     flush(() => fireEvent.input(rate, { target: { value: "4" } }));
-    flush(() => fireEvent.click(within(dialog).getByRole("button", { name: "Save changes" })));
+    flush(() => fireEvent.click(within(dialog).getByRole("button", { name: "Save" })));
     await waitFor(() => expect(onSet).toHaveBeenCalled());
     const overrides = (onSet.mock.calls[0] as unknown as [string, ModelOverrides])[1];
     expect(overrides.pricing).toMatchObject({
@@ -1467,19 +1289,12 @@ describe("adding a Provider", () => {
 
     fireEvent.click(view.getByRole("button", { name: "Add Provider" }));
     flush();
-    const form = view.container.querySelector<HTMLElement>(".provider-connect");
-    if (!form) throw new Error("no add form");
-    expect(form.querySelector(".provider-catalog__card")).not.toBeNull();
-    expect(within(form).getByRole("button", { name: "Custom endpoint" })).toBeTruthy();
-    // The form takes focus so a phone has scrolled it into view and the reader
-    // is inside the controls they just asked for.
-    await waitFor(() =>
-      expect(document.activeElement).toBe(view.container.querySelector(".model-add")),
-    );
-
-    fireEvent.click(view.getByRole("button", { name: "Cancel" }));
-    flush();
-    expect(view.container.querySelector(".provider-connect")).toBeNull();
+    const dialog = within(document.body).getByRole("dialog", { name: "Add Provider" });
+    expect(dialog.querySelector('input[name="vendor_search"]')).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Custom endpoint" })).toBeTruthy();
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+    flush(view.escape);
+    expect(within(document.body).queryByRole("dialog", { name: "Add Provider" })).toBeNull();
     // Cancel returns the reader to the action that opened the form.
     await waitFor(() =>
       expect(document.activeElement).toBe(view.getByRole("button", { name: "Add Provider" })),
@@ -1488,9 +1303,8 @@ describe("adding a Provider", () => {
 
   it("offers the first connect before anything is configured", () => {
     const view = renderSection({ providers: [], providersStatus: "ready" });
-    expect(view.getByText("No Provider yet")).toBeTruthy();
-    fireEvent.click(view.getByRole("button", { name: "Add Provider" }));
-    flush();
+    expect(view.queryByRole("button", { name: "Add Provider" })).toBeNull();
+    expect(view.container.querySelector(".model-default")).toBeNull();
     expect(view.container.querySelector(".provider-connect")).not.toBeNull();
   });
 
@@ -1500,17 +1314,18 @@ describe("adding a Provider", () => {
     const onConnect = vi.fn(async () => true);
     const props = defaults({
       vendors,
-      providers,
+      providers: providers.slice(1),
       onConnect,
       lastProviderDefault: null,
     });
     const view = renderSection(props);
     flush(() => fireEvent.click(view.getByRole("button", { name: "Add Provider" })));
-    flush(() => fireEvent.click(view.getByRole("button", { name: "OpenAI" })));
-    const key = view.container.querySelector<HTMLInputElement>('[name="api_key"]');
+    const dialog = within(document.body).getByRole("dialog", { name: "Add Provider" });
+    flush(() => fireEvent.click(within(dialog).getByRole("button", { name: "OpenAI" })));
+    const key = dialog.querySelector<HTMLInputElement>('[name="api_key"]');
     if (!key) throw new Error("no API key field");
     flush(() => fireEvent.input(key, { target: { value: "sk-test" } }));
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Connect Provider" })));
+    flush(() => fireEvent.click(within(dialog).getByRole("button", { name: "Connect Provider" })));
     await waitFor(() =>
       expect(view.container.querySelector(".settings-models__note")?.textContent).toBe(
         "Provider added.",
@@ -1557,19 +1372,25 @@ describe("adding a Provider", () => {
         providers={currentProviders()}
         models={currentModels()}
         lastProviderDefault={currentDefault()}
+        lastProviderId="p3"
       />
     ));
     flush(() => fireEvent.click(view.getByRole("button", { name: "Add Provider" })));
-    flush(() => fireEvent.click(view.getByRole("button", { name: /Acme/ })));
-    const key = view.container.querySelector<HTMLInputElement>('[name="api_key"]');
+    const dialog = within(document.body).getByRole("dialog", { name: "Add Provider" });
+    flush(() => fireEvent.click(within(dialog).getByRole("button", { name: /Acme/ })));
+    const key = dialog.querySelector<HTMLInputElement>('[name="api_key"]');
     if (!key) throw new Error("no API key field");
     flush(() => fireEvent.input(key, { target: { value: "sk-test" } }));
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Connect Provider" })));
+    flush(() => fireEvent.click(within(dialog).getByRole("button", { name: "Connect Provider" })));
     await waitFor(() =>
       expect(view.container.querySelector(".settings-models__note")?.textContent).toBe(
         "Provider added. Default Model: Acme · Acme Chat",
       ),
     );
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("data-provider-toggle")).toBe("p3"),
+    );
+    expect(document.activeElement?.getAttribute("aria-expanded")).toBe("true");
   });
 });
 
@@ -1577,11 +1398,11 @@ describe("ModelSection read states", () => {
   it("does not present an unread Provider list as ready-empty", () => {
     const loading = renderSection({ providers: [], providersStatus: "loading" });
     expect(loading.container.querySelector(".rows__empty")?.textContent).toContain("Loading");
-    expect(loading.queryByText("No Provider yet")).toBeNull();
+    expect(loading.container.querySelector(".provider-connect")).toBeNull();
     cleanup();
-
-    const ready = renderSection({ providers: [], providersStatus: "ready" });
+    const ready = renderSection({ providers: [], providersStatus: "ready", admin: false });
     expect(ready.getByText("No Provider yet")).toBeTruthy();
+    expect(ready.container.querySelector(".provider-connect")).toBeNull();
   });
 
   it("keeps known Providers on a failed read and retries that read", async () => {
@@ -1698,29 +1519,34 @@ describe("ModelSection read states", () => {
     });
     const card = view.container.querySelector<HTMLElement>(".provider-card");
     if (!card) throw new Error("expected Provider card");
-    flush(() => fireEvent.click(within(card).getByRole("button", { name: /Models/ })));
+    expandFirstProvider(view);
     const infoBtn = view.container.querySelector<HTMLButtonElement>(".model-note--action");
     if (!infoBtn) throw new Error("expected clickable metadata fallback info button");
     flush(() => fireEvent.click(infoBtn));
 
-    const maxOutInput = view.container.querySelector<HTMLInputElement>("#model-max-output");
+    const maxOutInput = view.baseElement.querySelector<HTMLInputElement>("#model-max-output");
     if (!maxOutInput) throw new Error("expected max output input");
     expect(maxOutInput.value).toBe("");
 
     // Toggling reads_images without touching max_output never writes a fabricated 8192 cap.
-    const visionBox = view.container.querySelector<HTMLInputElement>('[name="model_reads_images"]');
+    const visionBox = view.baseElement.querySelector<HTMLInputElement>(
+      '[name="model_reads_images"]',
+    );
     if (!visionBox) throw new Error("expected reads_images checkbox");
     flush(() => fireEvent.click(visionBox));
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Save changes" })));
+    const editor = () => within(document.body).getByRole("dialog");
+    flush(() => fireEvent.click(within(editor()).getByRole("button", { name: "Save" })));
     await waitFor(() => expect(onSet).toHaveBeenCalledOnce());
     expect(onSet).toHaveBeenCalledWith("m-alias", { reads_images: true });
 
     // Reopen via requestModelConfig deep-link and fill specs from catalog search.
     onSet.mockClear();
     flush(() => requestModelConfig("m-alias"));
-    await waitFor(() => expect(view.container.querySelector(".model-config")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".model-config")).toBeTruthy());
 
-    const catalogTrigger = view.getByRole("button", { name: "Fill specs from catalog" });
+    const catalogTrigger = within(editor()).getByRole("button", {
+      name: "Fill specs from catalog",
+    });
     flush(() => fireEvent.click(catalogTrigger));
     await waitFor(() => expect(onSearchCatalog).toHaveBeenCalled());
     const firstOption = await waitFor(() => {
@@ -1733,7 +1559,7 @@ describe("ModelSection read states", () => {
     // Pick the first hit, then switch to a hit with null max_output to confirm
     // stale limits reset rather than leaking across selections, then pick hit 1.
     flush(() => fireEvent.click(firstOption));
-    expect(view.container.querySelector<HTMLInputElement>("#model-max-output")?.value).toBe(
+    expect(view.baseElement.querySelector<HTMLInputElement>("#model-max-output")?.value).toBe(
       "384000",
     );
     flush(() => fireEvent.click(catalogTrigger));
@@ -1745,7 +1571,7 @@ describe("ModelSection read states", () => {
       return second;
     });
     flush(() => fireEvent.click(sparseOption));
-    expect(view.container.querySelector<HTMLInputElement>("#model-max-output")?.value).toBe("");
+    expect(view.baseElement.querySelector<HTMLInputElement>("#model-max-output")?.value).toBe("");
 
     flush(() => fireEvent.click(catalogTrigger));
     const deepseekOption = await waitFor(() => {
@@ -1757,7 +1583,7 @@ describe("ModelSection read states", () => {
     });
     flush(() => fireEvent.click(deepseekOption));
 
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Save changes" })));
+    flush(() => fireEvent.click(within(editor()).getByRole("button", { name: "Save" })));
     await waitFor(() => expect(onSet).toHaveBeenCalledOnce());
     expect(onSet).toHaveBeenCalledWith("m-alias", {
       context_limit: 1_000_000,
@@ -1804,12 +1630,12 @@ describe("ModelSection read states", () => {
     });
     const card = view.container.querySelector<HTMLElement>(".provider-card");
     if (!card) throw new Error("expected Provider card");
-    flush(() => fireEvent.click(within(card).getByRole("button", { name: /Models/ })));
+    expandFirstProvider(view);
     const configBtn = view.container.querySelector<HTMLButtonElement>("[data-model-configure]");
     if (!configBtn) throw new Error("expected configure button");
     flush(() => fireEvent.click(configBtn));
 
-    const maxOutInput = view.container.querySelector<HTMLInputElement>("#model-max-output");
+    const maxOutInput = view.baseElement.querySelector<HTMLInputElement>("#model-max-output");
     if (!maxOutInput) throw new Error("expected max output input");
     expect(maxOutInput.placeholder).toBe("");
     expect(view.queryByRole("button", { name: "Auto" })).toBeNull();

@@ -388,12 +388,12 @@ describe("In-chat Primary Bot onboarding", () => {
     // Open Settings → Models so a [role="dialog"] is active over the mounted Chat.
     await openSettingsSection(view, "Models");
 
-    // Pick OpenAI inside Settings → Models and connect while the dialog stays open.
-    await waitFor(() => expect(button(view, "Add Provider").disabled).toBe(false));
-    flush(() => fireEvent.click(button(view, "Add Provider")));
+    // Empty settings go straight to the directory. The Chat below also offers
+    // the same vendor, so make the connection from inside Settings.
+    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
     const openaiCard = await waitFor(() => {
       const btn = Array.from(
-        document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+        document.querySelectorAll<HTMLButtonElement>(".settings .model-add button:enabled"),
       ).find((candidate) => candidate.textContent?.includes("OpenAI"));
       expect(btn).toBeTruthy();
       return btn as HTMLButtonElement;

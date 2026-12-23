@@ -34,8 +34,13 @@ pub fn legacy_thinking_levels(
     }
 }
 
-/// Reads a recorded protocol's wire name.
-fn recorded_protocol(wire: &str) -> Option<neha::surface::ProviderProtocol> {
+/// Reads a stored protocol's wire name.
+///
+/// A projection that only holds the stored wire name (a hydrated Hot row or a
+/// Deployment Provider record) reads it through this, so it classifies a Model
+/// exactly as a replay does.
+#[must_use]
+pub fn recorded_protocol(wire: &str) -> Option<neha::surface::ProviderProtocol> {
     use neha::surface::ProviderProtocol;
 
     match wire {
@@ -93,6 +98,10 @@ fn recorded_model(
     } else {
         model.thinking_levels
     };
+    // The record carries no speech flag: the name and the Provider's protocol
+    // are the one authority, so a replay classifies exactly as the voice
+    // routes do.
+    let speech = speech_role_of(&model.name, protocol);
     ModelView {
         id: model.id,
         provider,
@@ -112,6 +121,7 @@ fn recorded_model(
         display_name: model.display_name,
         status: model.status,
         release_date: model.release_date,
+        speech,
         metadata_unavailable: model.metadata_unavailable,
         field_sources: model.field_sources,
         pricing: model.pricing,
@@ -198,11 +208,26 @@ pub(super) fn apply_updated<S: StateAccess>(
     if let Some(base_url) = data.base_url {
         provider.base_url = base_url;
     }
+    let protocol_changed = data
+        .protocol
+        .as_deref()
+        .is_some_and(|protocol| protocol != provider.protocol);
     if let Some(protocol) = data.protocol {
         provider.protocol = protocol;
     }
     if let Some(metadata_vendor) = data.metadata_vendor {
         provider.metadata_vendor = Some(metadata_vendor).filter(|vendor| !vendor.is_empty());
+    }
+    // Protocol edits do not emit a separate Model change. Refresh this
+    // Provider's derived roles here so replay agrees with hydration.
+    if protocol_changed {
+        let protocol = recorded_protocol(&provider.protocol);
+        state.update_models_where(
+            |_, model| model.provider == data.provider,
+            |_, model| {
+                model.speech = speech_role_of(&model.name, protocol);
+            },
+        );
     }
     state.insert_provider(data.provider, provider);
     Ok(())
