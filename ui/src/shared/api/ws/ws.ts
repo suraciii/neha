@@ -818,25 +818,6 @@ export class Commands {
     socket.send(JSON.stringify(frame));
   }
 
-  // A subscription handler that throws has not accepted the frame. Keep the
-  // last committed cursor and close the socket, so the reconnect subscribes
-  // from it and replays the failed page or event instead of skipping it.
-  // Consecutive failures back off further; a frame the handler accepts resets
-  // that count.
-  private failHandler(socket: WebSocket, following: Following, reason: unknown): void {
-    const message =
-      reason instanceof Error && reason.message !== ""
-        ? reason.message
-        : "The record handler failed.";
-    this.handlerFailures += 1;
-    this.handlerReconnect = true;
-    try {
-      following.handlers.onError?.(new ProtocolError("handler_error", message));
-    } finally {
-      socket.close();
-    }
-  }
-
   private async ensureConnected(): Promise<void> {
     if (this.outdated) throw this.outdated;
     if (this.authLost) {
@@ -876,6 +857,29 @@ export class Commands {
       // may be a refused upgrade, which the browser reports only as `error`
       // followed by `close`.
       let greeted = false;
+      // A subscription handler that throws dooms this socket: while the
+      // browser is closing it, buffered frames may still arrive and must not
+      // be accepted past the failed one.
+      let socketFailed = false;
+      // A handler that throws has not accepted the frame. Keep the last
+      // committed cursor and close the socket, so the reconnect subscribes
+      // from it and replays the failed page or event instead of skipping it.
+      // Consecutive failures back off further; a frame the handler accepts
+      // resets that count.
+      const failHandler = (following: Following, reason: unknown): void => {
+        socketFailed = true;
+        const message =
+          reason instanceof Error && reason.message !== ""
+            ? reason.message
+            : "The record handler failed.";
+        this.handlerFailures += 1;
+        this.handlerReconnect = true;
+        try {
+          following.handlers.onError?.(new ProtocolError("handler_error", message));
+        } finally {
+          socket.close();
+        }
+      };
       const timer = window.setTimeout(() => {
         fail(new ProtocolError("hello_timeout", "The Space did not open the session."));
       }, 10_000);
@@ -1013,7 +1017,7 @@ export class Commands {
         }, fail);
       });
       socket.addEventListener("message", (event) => {
-        if (this.socket !== socket) return;
+        if (this.socket !== socket || socketFailed || socket.readyState !== WebSocket.OPEN) return;
         const frame = parse(event);
         if (!frame) return;
         if (frame.type === "hello") return;
@@ -1039,7 +1043,7 @@ export class Commands {
           try {
             following.handlers.onSnapshot?.(frame.events ?? [], cursor, resumed);
           } catch (reason) {
-            this.failHandler(socket, following, reason);
+            failHandler(following, reason);
             return;
           }
           this.handlerFailures = 0;
@@ -1056,7 +1060,7 @@ export class Commands {
           try {
             following.handlers.onEvent?.(event);
           } catch (reason) {
-            this.failHandler(socket, following, reason);
+            failHandler(following, reason);
             return;
           }
           this.handlerFailures = 0;

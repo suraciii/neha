@@ -732,12 +732,24 @@ impl ScreenDriver {
     /// of this reused connection.
     ///
     /// The X server sends `MappingNotify` to every client when the shared
-    /// keyboard map changes, so draining pending events before each use keeps
-    /// a persistent connection's map as current as one opened per event.
+    /// keyboard map changes, so draining pending events after the geometry
+    /// round trip keeps a persistent connection's map as current as one
+    /// opened per event, without leaving a change one operation behind.
     fn prepare(&mut self) -> Result<(), DriverError> {
         use x11rb::protocol::Event;
         use x11rb::protocol::xproto::ConnectionExt as _;
 
+        let geometry = self
+            .connection
+            .get_geometry(self.root)
+            .map_err(|error| DriverError::Refused(error.to_string()))?
+            .reply()
+            .map_err(|error| DriverError::Refused(error.to_string()))?;
+        self.width = geometry.width;
+        self.height = geometry.height;
+        // Drain only after the geometry round trip: anything the server sent
+        // while answering is queued by then and is applied before the caller
+        // uses this connection.
         let mut mapping_changed = false;
         loop {
             match self.connection.poll_for_event() {
@@ -751,14 +763,6 @@ impl ScreenDriver {
                 }
             }
         }
-        let geometry = self
-            .connection
-            .get_geometry(self.root)
-            .map_err(|error| DriverError::Refused(error.to_string()))?
-            .reply()
-            .map_err(|error| DriverError::Refused(error.to_string()))?;
-        self.width = geometry.width;
-        self.height = geometry.height;
         if mapping_changed {
             let keyboard = read_keyboard(&self.connection)?;
             self.keysyms_per_keycode = keyboard.keysyms_per_keycode;

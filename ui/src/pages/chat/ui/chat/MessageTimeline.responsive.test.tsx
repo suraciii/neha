@@ -1,7 +1,7 @@
 // The timeline's reactive boundaries: a Run's tool events must not reparse or
 // rebuild historical Bot Markdown, and audio adds no stream-wide observers.
 import { cleanup, render, waitFor } from "@solidjs/testing-library";
-import { type Accessor, flush } from "solid-js";
+import { type Accessor, createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, Bot, Chat, Commands, Group, Message, RunActivity, User } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
@@ -17,6 +17,7 @@ import { createChatStatus } from "./status";
 import { createMessageTimeline } from "./useMessageTimeline";
 
 const parseCalls = vi.hoisted(() => ({ count: 0 }));
+const failureChecks = vi.hoisted(() => ({ code: 0, quota: 0 }));
 
 vi.mock("@/shared/ui/Markdown/parse", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/shared/ui/Markdown/parse")>();
@@ -25,6 +26,21 @@ vi.mock("@/shared/ui/Markdown/parse", async (importOriginal) => {
     parseMarkdown: (text: string) => {
       parseCalls.count += 1;
       return actual.parseMarkdown(text);
+    },
+  };
+});
+
+vi.mock("@/shared/lib/errors", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/shared/lib/errors")>();
+  return {
+    ...actual,
+    failureCodeOf: (...args: Parameters<typeof actual.failureCodeOf>) => {
+      failureChecks.code += 1;
+      return actual.failureCodeOf(...args);
+    },
+    quotaFailureOf: (...args: Parameters<typeof actual.quotaFailureOf>) => {
+      failureChecks.quota += 1;
+      return actual.quotaFailureOf(...args);
     },
   };
 });
@@ -69,6 +85,7 @@ interface TimelineOptions {
   group?: Group | null;
   activity?: Accessor<RunActivity | null>;
   playback?: AudioPlaybackController;
+  conversation?: Accessor<string>;
 }
 
 function renderTimeline(options: TimelineOptions) {
@@ -76,7 +93,7 @@ function renderTimeline(options: TimelineOptions) {
     const grouped = options.group ?? null;
     const chatValue = grouped ? null : chat;
     const botValue = grouped ? null : bot;
-    const conversationId = grouped ? "g1" : "h1";
+    const conversationId = () => options.conversation?.() ?? (grouped ? "g1" : "h1");
     const messages = options.messages;
     const statusSource = {
       account,
@@ -108,7 +125,9 @@ function renderTimeline(options: TimelineOptions) {
         activity: null,
         activities: [],
         chat: chatValue,
-        conversationId,
+        get conversationId() {
+          return conversationId();
+        },
         conversationLoaded: true,
         group: grouped,
         messages,
@@ -124,7 +143,9 @@ function renderTimeline(options: TimelineOptions) {
       status,
     );
     const props = {
-      conversationId,
+      get conversationId() {
+        return conversationId();
+      },
       conversationLoaded: true,
       account,
       users: [{ id: "u1", display_name: "Ada" }] as unknown as User[],
@@ -288,6 +309,8 @@ function observerCounts() {
 
 beforeEach(() => {
   parseCalls.count = 0;
+  failureChecks.code = 0;
+  failureChecks.quota = 0;
   CountingResizeObserver.instances = [];
   CountingMutationObserver.instances = [];
   CountingIntersectionObserver.instances = [];
@@ -331,7 +354,9 @@ describe("Message timeline responsiveness", () => {
     );
     flush();
     const parsedAtRest = parseCalls.count;
+    const failuresAtRest = { ...failureChecks };
     expect(parsedAtRest).toBeGreaterThanOrEqual(51);
+    expect(failuresAtRest.code).toBeGreaterThan(0);
     const historyRows = history.map((message) => {
       const article = view.container.querySelector(`article[data-message="${message.id}"]`);
       const markdown = article?.querySelector(".chat__text--markdown");
@@ -348,6 +373,10 @@ describe("Message timeline responsiveness", () => {
     flush();
 
     expect(parseCalls.count - parsedAtRest).toBe(0);
+    // A history row's Run activity is the same value after another Run's tool
+    // events, so its text memo does not recompute its failure checks either.
+    expect(failureChecks.code - failuresAtRest.code).toBe(0);
+    expect(failureChecks.quota - failuresAtRest.quota).toBe(0);
     for (const [index, row] of historyRows.entries()) {
       const article = view.container.querySelector(`article[data-message="m${index}"]`);
       expect(article).toBe(row.article);
@@ -451,6 +480,9 @@ describe("Message timeline responsiveness", () => {
     if (!stream) throw new Error("no Group stream");
     const observer = CountingIntersectionObserver.instances[0];
     if (!observer) throw new Error("no sentinel observer");
+    const end = view.container.querySelector<HTMLElement>(".chat__stream-end");
+    if (!end) throw new Error("no end mark");
+    const pin = () => end.style.getPropertyValue("--chat-stream-end-pin");
     const layout: StreamLayout = {
       scrollTop: 0,
       scrollHeight: 2000,
@@ -512,6 +544,7 @@ describe("Message timeline responsiveness", () => {
       flush(() => observer.report(true));
       layout.scrollTop = 1600 - scrollUp;
       flush(() => stream.dispatchEvent(new Event("scroll")));
+      expect(pin()).toBe(`${scrollUp}px`);
       layout.scrollHeight = 2400;
       flush(() => observer.report(false));
       expect(layout.scrollTop).toBe(2400);
@@ -526,6 +559,7 @@ describe("Message timeline responsiveness", () => {
       flush(() => observer.report(true));
       layout.scrollTop = 1600 - scrollUp;
       flush(() => stream.dispatchEvent(new Event("scroll")));
+      expect(pin()).toBe("0px");
       layout.scrollHeight = 2400;
       flush(() => observer.report(false));
       expect(layout.scrollTop).toBe(1600 - scrollUp);
@@ -538,8 +572,112 @@ describe("Message timeline responsiveness", () => {
     flush(() => observer.report(true));
     layout.scrollTop = 200;
     flush(() => stream.dispatchEvent(new Event("scroll")));
+    expect(pin()).toBe("0px");
     layout.scrollHeight = 2600;
     flush(() => observer.report(false));
     expect(layout.scrollTop).toBe(200);
+  });
+
+  it("follows small and two-step asynchronous Group growth at the foot", async () => {
+    const messages = Array.from({ length: 4 }, (_, index) =>
+      botMessage(`m${index}`, `**note ${index}**`, `old-${index}`),
+    );
+    const view = renderTimeline({ messages, group });
+    await Promise.resolve();
+    await Promise.resolve();
+    flush();
+    const stream = view.container.querySelector<HTMLElement>(".chat__stream");
+    if (!stream) throw new Error("no Group stream");
+    const observer = CountingIntersectionObserver.instances[0];
+    if (!observer) throw new Error("no sentinel observer");
+    const layout: StreamLayout = {
+      scrollTop: 0,
+      scrollHeight: 2000,
+      clientHeight: 400,
+      tops: {},
+    };
+    installStreamLayout(stream, layout);
+
+    // Growth smaller than the old 23px shifted band: 12px and 20px at the
+    // exact foot both push the end mark out and return the reader to it.
+    for (const grow of [12, 20]) {
+      layout.scrollHeight = 2000;
+      layout.scrollTop = 1600;
+      flush(() => observer.report(true));
+      layout.scrollHeight = 2000 + grow;
+      flush(() => observer.report(false));
+      expect(layout.scrollTop).toBe(layout.scrollHeight);
+    }
+
+    // Growth #1 asks the timeline to follow; the browser clamps the queued
+    // programmatic scroll to the foot that exists before growth #2 arrives.
+    layout.scrollHeight = 2000;
+    layout.scrollTop = 1600;
+    flush(() => observer.report(true));
+    layout.scrollHeight = 2400;
+    flush(() => observer.report(false));
+    expect(layout.scrollTop).toBe(2400);
+    layout.scrollTop = 2400 - layout.clientHeight;
+
+    // Growth #2 arrives before the queued scroll event; the scroll that then
+    // lands is programmatic, not the reader moving up. Following stays on and
+    // catches up with the new foot instead of being cancelled for good.
+    layout.scrollHeight = 2600;
+    layout.scrollTop = 2000;
+    flush(() => stream.dispatchEvent(new Event("scroll")));
+    expect(layout.scrollTop).toBe(2600);
+    layout.scrollTop = 2600 - layout.clientHeight;
+    flush(() => stream.dispatchEvent(new Event("scroll")));
+    expect(layout.scrollTop).toBe(layout.scrollHeight - layout.clientHeight);
+
+    // The two-step sequence left followFoot on: another growth is followed.
+    layout.scrollHeight = 2800;
+    flush(() => observer.report(false));
+    expect(layout.scrollTop).toBe(2800);
+  });
+
+  it("resets the Group foot reference on a conversation switch and releases the mark on unmount", async () => {
+    const [conversation, setConversation] = createSignal("g1");
+    const messages = Array.from({ length: 4 }, (_, index) =>
+      botMessage(`m${index}`, `**note ${index}**`, `old-${index}`),
+    );
+    const view = renderTimeline({ messages, group, conversation });
+    await Promise.resolve();
+    await Promise.resolve();
+    flush();
+    const stream = view.container.querySelector<HTMLElement>(".chat__stream");
+    if (!stream) throw new Error("no Group stream");
+    const layout: StreamLayout = {
+      scrollTop: 0,
+      scrollHeight: 2000,
+      clientHeight: 400,
+      tops: {},
+    };
+    installStreamLayout(stream, layout);
+    const first = CountingIntersectionObserver.instances[0];
+    if (!first) throw new Error("no sentinel observer");
+    layout.scrollTop = 1600;
+    flush(() => first.report(true));
+
+    // Switching Group: the sentinel effect resets the old Group's foot
+    // reference and re-arms the observer for the new conversation.
+    flush(() => setConversation("g2"));
+    await Promise.resolve();
+    flush();
+    const second = CountingIntersectionObserver.instances[1];
+    if (!second) throw new Error("no replacement sentinel observer");
+    expect(first.observed).toEqual([]);
+    expect(second.observed).toEqual([view.container.querySelector(".chat__stream-end")]);
+
+    // A growth reported before the new Group lands at its foot is not
+    // followed from the previous Group's foot reference.
+    layout.scrollHeight = 2300;
+    layout.scrollTop = 1600;
+    flush(() => second.report(false));
+    expect(layout.scrollTop).toBe(1600);
+
+    // Unmount disconnects the observer and releases the mark.
+    view.unmount();
+    expect(second.observed).toEqual([]);
   });
 });

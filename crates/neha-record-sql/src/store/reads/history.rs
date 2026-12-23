@@ -577,9 +577,9 @@ pub(super) async fn search_conversation_history(
             .bind(sqlite_fts_query(term))
             .push(" AND ");
         } else {
-            q.push("messages m WHERE m.chat_id = ")
-                .bind(request.chat)
-                .push(" AND ");
+            // The chat filter is appended once after the terms, so the
+            // short-word arm does not bind `m.chat_id` twice.
+            q.push("messages m WHERE ");
         }
         for (index, term) in request.terms.iter().enumerate() {
             if index > 0 {
@@ -624,75 +624,33 @@ pub(super) async fn search_conversation_history(
         .push("chat_id = ")
         .bind(request.chat);
 
+    // The SQLite branch above already answered every non-empty word search,
+    // so only a PostgreSQL build reaches this filter; a SQLite build has no
+    // terms left here.
+    #[cfg(feature = "postgres")]
     if !request.terms.is_empty() {
         q.push(" AND ((");
-        match exec.dialect() {
-            Dialect::Sqlite => {
-                // One trigram phrase prefilters the rows before the exact per-word
-                // `instr` checks; a word shorter than three characters cannot be a
-                // trigram and is left to `instr` alone.
-                let fts_term = request
-                    .terms
-                    .iter()
-                    .filter(|term| term.chars().count() >= 3)
-                    .max_by_key(|term| term.chars().count());
-                if let Some(term) = fts_term {
-                    q.push(
-                        "rowid IN (SELECT rowid FROM messages_fts \
-                         WHERE messages_fts MATCH ",
-                    )
-                    .bind(sqlite_fts_query(term))
-                    .push(" AND chat_id = ")
-                    .bind(request.chat)
-                    .push(") AND ");
-                }
-                for (index, term) in request.terms.iter().enumerate() {
-                    if index > 0 {
-                        q.push(" AND ");
-                    }
-                    q.push("instr(text_folded, ")
-                        .bind(term.as_str())
-                        .push(") > 0");
-                }
-                q.push(
-                    ") OR EXISTS (SELECT 1 FROM file_scopes f \
-                     WHERE f.chat_id = messages.chat_id \
-                     AND (f.file_id = messages.file_id OR EXISTS \
-                     (SELECT 1 FROM json_each(messages.files_json) AS attachment \
-                     WHERE attachment.value = f.file_id))",
-                );
-                for term in &request.terms {
-                    q.push(" AND instr(f.name_folded, ")
-                        .bind(term.as_str())
-                        .push(") > 0");
-                }
-                q.push("))");
+        for (index, term) in request.terms.iter().enumerate() {
+            if index > 0 {
+                q.push(" AND ");
             }
-            #[cfg(feature = "postgres")]
-            Dialect::Postgres => {
-                for (index, term) in request.terms.iter().enumerate() {
-                    if index > 0 {
-                        q.push(" AND ");
-                    }
-                    q.push("text_folded LIKE ")
-                        .bind(search_like_pattern(term))
-                        .push(" ESCAPE '\\'");
-                }
-                q.push(") OR EXISTS (SELECT 1 FROM file_scopes f WHERE ")
-                    .join_space("f", "messages")
-                    .push(
-                        "f.chat_id = messages.chat_id AND (f.file_id = messages.file_id OR EXISTS \
-                     (SELECT 1 FROM jsonb_array_elements_text(messages.files_json::jsonb) \
-                     AS attachment(file_id) WHERE attachment.file_id = f.file_id))",
-                    );
-                for term in &request.terms {
-                    q.push(" AND f.name_folded LIKE ")
-                        .bind(search_like_pattern(term))
-                        .push(" ESCAPE '\\'");
-                }
-                q.push("))");
-            }
+            q.push("text_folded LIKE ")
+                .bind(search_like_pattern(term))
+                .push(" ESCAPE '\\'");
         }
+        q.push(") OR EXISTS (SELECT 1 FROM file_scopes f WHERE ")
+            .join_space("f", "messages")
+            .push(
+                "f.chat_id = messages.chat_id AND (f.file_id = messages.file_id OR EXISTS \
+                 (SELECT 1 FROM jsonb_array_elements_text(messages.files_json::jsonb) \
+                 AS attachment(file_id) WHERE attachment.file_id = f.file_id))",
+            );
+        for term in &request.terms {
+            q.push(" AND f.name_folded LIKE ")
+                .bind(search_like_pattern(term))
+                .push(" ESCAPE '\\'");
+        }
+        q.push("))");
     }
 
     if let Some(thread) = request.thread {

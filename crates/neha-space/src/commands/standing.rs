@@ -535,6 +535,10 @@ pub(crate) async fn tool(
             operations
                 .run_now(log.acting, command, fingerprint, work)
                 .await?;
+            // A Watcher Run queues a quiet check without a StandingWorkFired
+            // event or a tick; wake the target Bot's pump here instead of
+            // depending on the asynchronous RunQueued broadcast.
+            log.runs().enqueue_deps(log.deps, bot);
         }
     }
     log.store()

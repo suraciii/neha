@@ -171,11 +171,18 @@ impl PageRoutingCache {
                 }
             }
             None => {
-                // No routing facts: drop any stale entry the event names so
-                // the consumer re-reads the authoritative Page ACL.
-                for event in events {
-                    if let Some(page) = page_of(event) {
-                        state.routes.remove(&page);
+                if cascade {
+                    // A cascade with no routing facts rewrites Page ACLs for
+                    // Pages the event does not name: fail closed for the
+                    // whole cache instead of keeping an unverified ACL.
+                    state.routes.clear();
+                } else {
+                    // No routing facts: drop any stale entry the event names
+                    // so the consumer re-reads the authoritative Page ACL.
+                    for event in events {
+                        if let Some(page) = page_of(event) {
+                            state.routes.remove(&page);
+                        }
                     }
                 }
             }
@@ -1232,6 +1239,17 @@ mod tests {
             cache.get(page).1,
             None,
             "a cascade invalidates the Page so the next subscriber re-reads SQL once"
+        );
+
+        cache.observe(std::slice::from_ref(&saved), Some(&people));
+        assert!(cache.get(page).1.is_some());
+        // A cascade without routing facts rewrites ACLs for Pages the event
+        // does not name, so every cached Page ACL must fail closed.
+        cache.observe(std::slice::from_ref(&cascade), None);
+        assert_eq!(
+            cache.get(page).1,
+            None,
+            "a cascade without routing facts clears every cached Page ACL"
         );
     }
 }

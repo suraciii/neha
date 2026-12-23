@@ -144,8 +144,9 @@ fn next_backoff(current: Duration) -> Duration {
 /// recognises a Standing Work Run from the `RunQueued` events it saw (and
 /// from the active Run IDs each tick reads) instead of reading the record for
 /// every finished Run. A lagged broadcast leaves `reliable` false until the
-/// retained backlog is drained, so an unrecognised finish still consults the
-/// record while that backlog can hold a missed queue event.
+/// active set is rebuilt from the record and the retained backlog is drained,
+/// so an unrecognised finish still consults the record while that backlog can
+/// hold a missed queue event.
 #[derive(Default)]
 struct StandingRunTracker {
     /// Standing Work Run IDs whose `RunFinished` has not arrived yet.
@@ -153,6 +154,9 @@ struct StandingRunTracker {
     /// Whether the watcher has seen every Standing Work `RunQueued` event
     /// since its last active scan.
     reliable: bool,
+    /// Whether a successful tick must rebuild the active set from the record
+    /// before `reliable` may become true again.
+    needs_resync: bool,
 }
 
 impl StandingRunTracker {
@@ -160,6 +164,7 @@ impl StandingRunTracker {
         Self {
             active: HashSet::new(),
             reliable: true,
+            needs_resync: false,
         }
     }
 
@@ -176,6 +181,9 @@ impl StandingRunTracker {
     /// Adds the active Standing Work Run IDs a tick read. After a lag the set
     /// is rebuilt from that authoritative read instead of keeping IDs whose
     /// queue or finish events may have been dropped.
+    ///
+    /// This does not end the resync: a tick that fails after the read must
+    /// still keep the tracker unreliable until [`Self::mark_resynced`].
     fn remember_active(&mut self, active_ids: &[Id]) {
         if !self.reliable {
             self.active.clear();
@@ -183,15 +191,36 @@ impl StandingRunTracker {
         self.active.extend(active_ids.iter().copied());
     }
 
-    fn mark_lagged(&mut self) {
-        self.reliable = false;
+    /// Marks the active-set rebuild complete after the whole tick succeeded.
+    ///
+    /// Clearing the resync only here means a failure after `remember_active`
+    /// cannot let the next ignored event mark the tracker reliable.
+    fn mark_resynced(&mut self) {
+        self.needs_resync = false;
     }
 
-    /// Marks the retained backlog drained, so a later untracked `RunFinished`
-    /// is known to be an ordinary Run again.
-    fn mark_synced(&mut self) {
-        self.reliable = true;
+    fn mark_lagged(&mut self) {
+        self.reliable = false;
+        self.needs_resync = true;
     }
+
+    /// Marks the tracker synced once a successful tick has rebuilt the active
+    /// set and the retained backlog is drained, so a later untracked
+    /// `RunFinished` is known to be an ordinary Run again.
+    fn mark_synced_when_drained(&mut self, drained: bool) {
+        if !self.needs_resync && drained {
+            self.reliable = true;
+        }
+    }
+}
+
+/// What one broadcast event did to the Standing Work watcher.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EventAction {
+    /// The event needed no Standing Work pass.
+    Ignored,
+    /// A Standing Work tick ran and succeeded.
+    Ticked,
 }
 
 /// Whether an event kind can change Standing Work, its schedule, or wake a
@@ -303,6 +332,29 @@ async fn wait_after_failure(
     }
 }
 
+/// Settles the watcher's retry and sync state after one event or tick attempt.
+///
+/// Only a successful tick clears the pending recovery and its backoff; an
+/// ignored event leaves both for the next loop pass to recover. A failed
+/// attempt changes nothing, and the tracker is only marked synced once a
+/// successful tick rebuilt its active set and the broadcast backlog is
+/// drained.
+fn settle_watcher_result(
+    result: Result<EventAction, String>,
+    drained: bool,
+    standing_runs: &mut StandingRunTracker,
+    backoff: &mut Duration,
+    pending_check_recovery: &mut bool,
+) -> Result<(), String> {
+    let action = result?;
+    if action == EventAction::Ticked {
+        *backoff = Duration::ZERO;
+        *pending_check_recovery = false;
+    }
+    standing_runs.mark_synced_when_drained(drained);
+    Ok(())
+}
+
 /// Runs the startup scan and then the record-driven deadline watcher.
 pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, String> {
     spawn_with_halt(server, None).await
@@ -363,7 +415,7 @@ pub(crate) async fn spawn_with_halt(
                         if startup_stopped(&server, halt.as_ref()) {
                             return;
                         }
-                        if let Err(error) =
+                        if let Err(error) = settle_watcher_result(
                             on_event(
                                 &server,
                                 &event,
@@ -371,32 +423,28 @@ pub(crate) async fn spawn_with_halt(
                                 halt.as_ref(),
                                 &mut standing_runs,
                             )
-                                .await
+                            .await,
+                            events.is_empty(),
+                            &mut standing_runs,
+                            &mut backoff,
+                            &mut pending_check_recovery,
+                        ) && wait_after_failure(
+                            &server,
+                            &mut stopping,
+                            &error,
+                            "cannot process Standing Work",
+                            &mut backoff,
+                            &mut pending_check_recovery,
+                        )
+                        .await
                         {
-                            if wait_after_failure(
-                                &server,
-                                &mut stopping,
-                                &error,
-                                "cannot process Standing Work",
-                                &mut backoff,
-                                &mut pending_check_recovery,
-                            )
-                            .await
-                            {
-                                return;
-                            }
-                        } else {
-                            backoff = Duration::ZERO;
-                            pending_check_recovery = false;
-                        }
-                        if !standing_runs.reliable && events.is_empty() {
-                            standing_runs.mark_synced();
+                            return;
                         }
                     }
                     Err(RecvError::Lagged(_)) => {
                         standing_runs.mark_lagged();
                         let _decision = server.standing.lock.lock().await;
-                        if let Err(error) =
+                        if let Err(error) = settle_watcher_result(
                             tick_with_halt(
                                 &server,
                                 &server.standing_ops(),
@@ -404,26 +452,23 @@ pub(crate) async fn spawn_with_halt(
                                 halt.as_ref(),
                                 &mut standing_runs,
                             )
-                                .await
-                        {
-                            if wait_after_failure(
-                                &server,
-                                &mut stopping,
-                                &error,
-                                "cannot scan Standing Work",
-                                &mut backoff,
-                                &mut pending_check_recovery,
-                            )
                             .await
-                            {
-                                return;
-                            }
-                        } else {
-                            backoff = Duration::ZERO;
-                            pending_check_recovery = false;
-                        }
-                        if !standing_runs.reliable && events.is_empty() {
-                            standing_runs.mark_synced();
+                            .map(|()| EventAction::Ticked),
+                            events.is_empty(),
+                            &mut standing_runs,
+                            &mut backoff,
+                            &mut pending_check_recovery,
+                        ) && wait_after_failure(
+                            &server,
+                            &mut stopping,
+                            &error,
+                            "cannot scan Standing Work",
+                            &mut backoff,
+                            &mut pending_check_recovery,
+                        )
+                        .await
+                        {
+                            return;
                         }
                     }
                     Err(RecvError::Closed) => return,
@@ -442,7 +487,7 @@ pub(crate) async fn spawn_with_halt(
                     if startup_stopped(&server, halt.as_ref()) {
                         return;
                     }
-                    if let Err(error) =
+                    if let Err(error) = settle_watcher_result(
                         tick_with_halt(
                             &server,
                             &server.standing_ops(),
@@ -451,22 +496,22 @@ pub(crate) async fn spawn_with_halt(
                             &mut standing_runs,
                         )
                         .await
+                        .map(|()| EventAction::Ticked),
+                        events.is_empty(),
+                        &mut standing_runs,
+                        &mut backoff,
+                        &mut pending_check_recovery,
+                    ) && wait_after_failure(
+                        &server,
+                        &mut stopping,
+                        &error,
+                        "cannot fire Standing Work",
+                        &mut backoff,
+                        &mut pending_check_recovery,
+                    )
+                    .await
                     {
-                        if wait_after_failure(
-                            &server,
-                            &mut stopping,
-                            &error,
-                            "cannot fire Standing Work",
-                            &mut backoff,
-                            &mut pending_check_recovery,
-                        )
-                        .await
-                        {
-                            return;
-                        }
-                    } else {
-                        backoff = Duration::ZERO;
-                        pending_check_recovery = false;
+                        return;
                     }
                 }
             }
@@ -480,22 +525,27 @@ async fn on_event(
     recover_checks: bool,
     halt: Option<&StartupHalt>,
     standing_runs: &mut StandingRunTracker,
-) -> Result<(), String> {
+) -> Result<EventAction, String> {
     if event.kind == EventKind::RunQueued {
         // Remember a Standing Work Run before its end retires it out of Hot
         // state, so a later RunFinished can be classified without a record
-        // read. No other RunQueued needs a tick.
+        // read. A queued Standing Work Run also wakes its Bot here because a
+        // RunQueued-only handoff (a Watcher check) runs no tick. No other
+        // RunQueued needs a tick or wake.
         match serde_json::from_value::<RunQueued>(event.data.clone()) {
             Ok(queued) => {
                 if queued.origin == RunOrigin::StandingWork {
                     standing_runs.record_queued(queued.run);
+                    // No Standing lock is held here, and the wake reads Hot
+                    // state without SQL.
+                    server.runs.enqueue_deps(&server.run_deps(), queued.bot);
                 }
             }
             // A payload this version cannot read might belong to Standing
             // Work; fall back to the record for later finishes.
             Err(_) => standing_runs.mark_lagged(),
         }
-        return Ok(());
+        return Ok(EventAction::Ignored);
     }
 
     let mut finished = None;
@@ -513,7 +563,7 @@ async fn on_event(
             )
         };
         match finished_run_interest(tracked, standing_runs.reliable, queued, work_for_bot) {
-            FinishedRunInterest::Ignore => return Ok(()),
+            FinishedRunInterest::Ignore => return Ok(EventAction::Ignored),
             FinishedRunInterest::ReleaseSlot => {}
             FinishedRunInterest::Standing => handle_finished = true,
             FinishedRunInterest::Lookup => {
@@ -529,30 +579,31 @@ async fn on_event(
                 if run.is_some_and(|run| run.standing_work.is_some()) {
                     handle_finished = true;
                 } else if !queued {
-                    return Ok(());
+                    return Ok(EventAction::Ignored);
                 }
             }
         }
         finished = Some(payload);
     } else if !event_requests_tick(event.kind) {
-        return Ok(());
+        return Ok(EventAction::Ignored);
     }
 
     // An idle watcher pays one read lock and no SQL: with no Automation and
     // no Standing Work Run there is nothing to scan, pause, or wake.
     if !recover_checks && !standing_work_present(server)? {
-        return Ok(());
+        return Ok(EventAction::Ignored);
     }
 
     let _decision = server.standing.lock.lock().await;
     if startup_stopped(server, halt) {
-        return Ok(());
+        return Ok(EventAction::Ignored);
     }
     let ops = server.standing_ops();
     if handle_finished && let Some(finished) = finished.as_ref() {
         handle_run_finished(server, &ops, finished).await?;
     }
-    tick_with_halt(server, &ops, recover_checks, halt, standing_runs).await
+    tick_with_halt(server, &ops, recover_checks, halt, standing_runs).await?;
+    Ok(EventAction::Ticked)
 }
 
 /// Settles the Standing Work side of a finished Standing Work Run.
@@ -694,6 +745,9 @@ async fn tick_with_halt(
         }
     }
     wake_standing_bots(server, halt).await?;
+    // The tick is complete: a later successful settle may mark the tracker
+    // reliable once the broadcast backlog is drained.
+    standing_runs.mark_resynced();
     Ok(())
 }
 
@@ -776,6 +830,33 @@ impl SpaceServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use neha::record::EventDraft;
+    use neha_record_sql::store::AppendRequest;
+
+    async fn open_server() -> (tempfile::TempDir, Arc<SpaceServer>) {
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let server = Arc::new(SpaceServer::open(home).await.unwrap());
+        (directory, server)
+    }
+
+    fn queued_payload(
+        bot: Id,
+        chat: Id,
+        run: Id,
+        command: Id,
+        message: Id,
+        origin: RunOrigin,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "run": run,
+            "chat": chat,
+            "bot": bot,
+            "command": command,
+            "message": message,
+            "origin": origin
+        })
+    }
 
     fn event(
         kind: EventKind,
@@ -961,7 +1042,8 @@ mod tests {
         assert!(tracker.finish(active));
 
         tracker.record_queued(queued);
-        tracker.mark_synced();
+        tracker.mark_resynced();
+        tracker.mark_synced_when_drained(true);
         tracker.remember_active(&[Id::new()]);
         assert!(
             tracker.finish(queued),
@@ -977,5 +1059,380 @@ mod tests {
         assert!(!has_queued_standing_run(&standing, Id::new()));
         let ordinary = state_with_queued_run(bot, RunOrigin::User);
         assert!(!has_queued_standing_run(&ordinary, bot));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_queued_standing_run_event_wakes_its_bot_without_a_tick() {
+        let (_directory, server) = open_server().await;
+        let user = Id::new();
+        let computer = Id::new();
+        let computer_b = Id::new();
+        let (bot_a, chat_a) = (Id::new(), Id::new());
+        let (bot_b, chat_b) = (Id::new(), Id::new());
+        let (message_a, run_a, command_a) = (Id::new(), Id::new(), Id::new());
+        let (message_b, run_b, command_b) = (Id::new(), Id::new(), Id::new());
+        let drafts = vec![
+            EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(user),
+                serde_json::json!({"display_name": "Ada", "is_admin": true}),
+            ),
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(user),
+                serde_json::json!({
+                    "computer": computer,
+                    "owner": user,
+                    "kind": "hosted",
+                    "workspace": "/tmp/workspace"
+                }),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                Author::User(user),
+                serde_json::json!({
+                    "bot": bot_a,
+                    "owner": user,
+                    "name": "Alpha",
+                    "computer": computer,
+                    "chat": chat_a
+                }),
+            ),
+            EventDraft::new(
+                EventKind::ChatCreated,
+                Author::User(user),
+                serde_json::json!({"chat": chat_a, "owner": user, "bot": bot_a}),
+            ),
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(user),
+                serde_json::json!({
+                    "message": message_a,
+                    "chat": chat_a,
+                    "text": "go",
+                    "run": run_a
+                }),
+            ),
+            EventDraft::new(
+                EventKind::RunQueued,
+                Author::Bot(bot_a),
+                queued_payload(
+                    bot_a,
+                    chat_a,
+                    run_a,
+                    command_a,
+                    message_a,
+                    RunOrigin::StandingWork,
+                ),
+            )
+            .acting(user),
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(user),
+                serde_json::json!({
+                    "computer": computer_b,
+                    "owner": user,
+                    "kind": "hosted",
+                    "workspace": "/tmp/workspace-b"
+                }),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                Author::User(user),
+                serde_json::json!({
+                    "bot": bot_b,
+                    "owner": user,
+                    "name": "Beta",
+                    "computer": computer_b,
+                    "chat": chat_b
+                }),
+            ),
+            EventDraft::new(
+                EventKind::ChatCreated,
+                Author::User(user),
+                serde_json::json!({"chat": chat_b, "owner": user, "bot": bot_b}),
+            ),
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(user),
+                serde_json::json!({
+                    "message": message_b,
+                    "chat": chat_b,
+                    "text": "go",
+                    "run": run_b
+                }),
+            ),
+            EventDraft::new(
+                EventKind::RunQueued,
+                Author::Bot(bot_b),
+                queued_payload(bot_b, chat_b, run_b, command_b, message_b, RunOrigin::User),
+            )
+            .acting(user),
+        ];
+        server
+            .store
+            .append(AppendRequest::new(
+                Id::new(),
+                "standing-loop-queued-wake".to_owned(),
+                drafts,
+            ))
+            .await
+            .expect("the queued Runs are recorded");
+        assert_eq!(server.runs.bot_lanes_for_test(), 0);
+
+        let mut tracker = StandingRunTracker::new();
+        let standing = event(
+            EventKind::RunQueued,
+            Author::Bot(bot_a),
+            Some(user),
+            queued_payload(
+                bot_a,
+                chat_a,
+                run_a,
+                command_a,
+                message_a,
+                RunOrigin::StandingWork,
+            ),
+            7,
+        );
+        assert_eq!(
+            on_event(&server, &standing, false, None, &mut tracker)
+                .await
+                .unwrap(),
+            EventAction::Ignored
+        );
+        assert!(tracker.finish(run_a));
+        assert_eq!(
+            server.runs.bot_lanes_for_test(),
+            1,
+            "a queued Standing Work Run wakes its Bot without a tick"
+        );
+
+        let ordinary = event(
+            EventKind::RunQueued,
+            Author::Bot(bot_b),
+            Some(user),
+            queued_payload(bot_b, chat_b, run_b, command_b, message_b, RunOrigin::User),
+            8,
+        );
+        assert_eq!(
+            on_event(&server, &ordinary, false, None, &mut tracker)
+                .await
+                .unwrap(),
+            EventAction::Ignored
+        );
+        assert!(!tracker.finish(run_b));
+        assert_eq!(
+            server.runs.bot_lanes_for_test(),
+            1,
+            "an ordinary RunQueued does not wake a Bot"
+        );
+
+        server.runs.shutdown().await;
+        server.store.drain().await;
+        server.store.checkpoint().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_malformed_queued_event_keeps_the_tracker_unreliable_until_a_tick_resyncs() {
+        let (_directory, server) = open_server().await;
+        let mut tracker = StandingRunTracker::new();
+        let malformed = event(
+            EventKind::RunQueued,
+            Author::Bot(Id::new()),
+            None,
+            serde_json::json!({"run": "not-an-id"}),
+            1,
+        );
+        let action = on_event(&server, &malformed, false, None, &mut tracker)
+            .await
+            .unwrap();
+        assert_eq!(action, EventAction::Ignored);
+
+        let mut backoff = Duration::ZERO;
+        let mut pending_check_recovery = false;
+        settle_watcher_result(
+            Ok(action),
+            true,
+            &mut tracker,
+            &mut backoff,
+            &mut pending_check_recovery,
+        )
+        .unwrap();
+        assert!(
+            !tracker.reliable,
+            "an empty broadcast buffer does not mask a malformed queue event"
+        );
+        assert!(tracker.needs_resync);
+        assert_eq!(
+            finished_run_interest(false, tracker.reliable, false, true),
+            FinishedRunInterest::Lookup,
+            "a later finish consults the record while the resync is pending"
+        );
+
+        tracker.remember_active(&[]);
+        tracker.mark_resynced();
+        settle_watcher_result(
+            Ok(EventAction::Ticked),
+            true,
+            &mut tracker,
+            &mut backoff,
+            &mut pending_check_recovery,
+        )
+        .unwrap();
+        assert!(tracker.reliable, "a successful tick resyncs the tracker");
+        assert_eq!(
+            finished_run_interest(false, tracker.reliable, true, false),
+            FinishedRunInterest::ReleaseSlot
+        );
+        server.store.drain().await;
+        server.store.checkpoint().await.unwrap();
+    }
+
+    #[test]
+    fn a_failed_tick_after_lag_does_not_mark_the_tracker_synced() {
+        let mut tracker = StandingRunTracker::new();
+        let mut backoff = Duration::from_secs(8);
+        let mut pending_check_recovery = true;
+        tracker.mark_lagged();
+        assert!(
+            settle_watcher_result(
+                Err("the active Run read failed".to_owned()),
+                true,
+                &mut tracker,
+                &mut backoff,
+                &mut pending_check_recovery,
+            )
+            .is_err()
+        );
+        assert!(!tracker.reliable);
+        assert!(tracker.needs_resync);
+        assert!(pending_check_recovery);
+        assert_eq!(backoff, Duration::from_secs(8));
+
+        // A tick that rebuilt the active set before failing still waits for a
+        // successful tick to settle its reliability.
+        tracker.remember_active(&[Id::new()]);
+        assert!(
+            tracker.needs_resync,
+            "a failed tick after the active read must keep the resync pending"
+        );
+        assert!(!tracker.reliable);
+        assert!(
+            settle_watcher_result(
+                Err("the tick failed after rebuilding active Runs".to_owned()),
+                true,
+                &mut tracker,
+                &mut backoff,
+                &mut pending_check_recovery,
+            )
+            .is_err()
+        );
+        assert!(
+            !tracker.reliable,
+            "a failed tick must not mark the tracker synced"
+        );
+        assert!(pending_check_recovery);
+        assert_eq!(
+            finished_run_interest(false, tracker.reliable, false, true),
+            FinishedRunInterest::Lookup
+        );
+        // An ignored event after the failed tick must not clear the pending
+        // resync merely because the broadcast buffer is empty.
+        settle_watcher_result(
+            Ok(EventAction::Ignored),
+            true,
+            &mut tracker,
+            &mut backoff,
+            &mut pending_check_recovery,
+        )
+        .unwrap();
+        assert!(
+            !tracker.reliable && tracker.needs_resync,
+            "an ignored event cannot settle a failed tick's resync"
+        );
+        tracker.mark_resynced();
+        settle_watcher_result(
+            Ok(EventAction::Ticked),
+            true,
+            &mut tracker,
+            &mut backoff,
+            &mut pending_check_recovery,
+        )
+        .unwrap();
+        assert!(tracker.reliable);
+        assert!(!pending_check_recovery);
+        assert_eq!(backoff, Duration::ZERO);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ignored_events_leave_a_pending_check_recovery_set() {
+        let (_directory, server) = open_server().await;
+        let mut tracker = StandingRunTracker::new();
+        let mut pending_check_recovery = true;
+        let mut backoff = Duration::from_secs(8);
+        let bot = Id::new();
+        let queued = queued_payload(
+            bot,
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            RunOrigin::User,
+        );
+        let mut recovered = false;
+        for index in 0..10 {
+            let kind = match index % 3 {
+                0 => EventKind::RunStep,
+                1 => EventKind::MessageAdded,
+                _ => EventKind::RunQueued,
+            };
+            let data = if kind == EventKind::RunQueued {
+                queued.clone()
+            } else {
+                serde_json::json!({})
+            };
+            let event = event(kind, Author::User(Id::new()), None, data, index + 1);
+            let action = on_event(&server, &event, pending_check_recovery, None, &mut tracker)
+                .await
+                .unwrap();
+            let before = backoff;
+            settle_watcher_result(
+                Ok(action),
+                true,
+                &mut tracker,
+                &mut backoff,
+                &mut pending_check_recovery,
+            )
+            .unwrap();
+            match action {
+                EventAction::Ignored => {
+                    if !recovered {
+                        assert!(
+                            pending_check_recovery,
+                            "{kind:?} must not clear a pending check recovery"
+                        );
+                        assert_eq!(
+                            backoff, before,
+                            "{kind:?} must not reset the recovery backoff"
+                        );
+                    }
+                }
+                EventAction::Ticked => {
+                    assert!(
+                        !pending_check_recovery,
+                        "a recovery tick settles the pending check recovery"
+                    );
+                    assert_eq!(backoff, Duration::ZERO);
+                    recovered = true;
+                }
+            }
+        }
+        assert!(
+            pending_check_recovery || recovered,
+            "ignored events leave the recovery for the next loop pass or tick immediately"
+        );
+        server.store.drain().await;
+        server.store.checkpoint().await.unwrap();
     }
 }

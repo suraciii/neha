@@ -14,6 +14,7 @@ const SERVER_PROTOCOL_VERSION = PROTOCOL_VERSION;
 class FakeSocket {
   static readonly CONNECTING = 0;
   static readonly OPEN = 1;
+  static readonly CLOSING = 2;
   static readonly CLOSED = 3;
   static instances: FakeSocket[] = [];
   static pages: Array<{ cursor: string }> = [{ cursor: "5" }];
@@ -31,6 +32,9 @@ class FakeSocket {
   // Models a browser where `error` fires first and `close` arrives on a later
   // macrotask instead of synchronously inside `close()`.
   static asyncRefuseUpgrade = false;
+  // Models a browser that moves to CLOSING and delivers already-buffered
+  // message frames before the `close` event arrives.
+  static deferClose = false;
   // When true, the Space transitions the socket to CLOSING right after sending
   // `hello`, before the client's `hello.then` microtask runs.
   static closeAfterHello = false;
@@ -181,6 +185,15 @@ class FakeSocket {
       this.readyState = 2;
       return;
     }
+    if (FakeSocket.deferClose && this.readyState === FakeSocket.OPEN) {
+      this.readyState = FakeSocket.CLOSING;
+      return;
+    }
+    this.readyState = FakeSocket.CLOSED;
+    this.emit("close");
+  }
+
+  finishClose() {
     this.readyState = FakeSocket.CLOSED;
     this.emit("close");
   }
@@ -222,6 +235,7 @@ afterEach(() => {
   FakeSocket.failsToOpen = false;
   FakeSocket.refuseUpgrade = false;
   FakeSocket.asyncRefuseUpgrade = false;
+  FakeSocket.deferClose = false;
   FakeSocket.closeAfterHello = false;
   FakeSocket.release = null;
   FakeSocket.capabilities = [
@@ -816,6 +830,82 @@ describe("record subscription", () => {
       expect(third.sent.find((frame) => frame.type === "subscribe")).toMatchObject({
         cursor: "6",
       });
+      await commands.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops buffered frames while a failed socket is closing", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(Math, "random").mockReturnValue(0.5);
+      FakeSocket.pages = [{ cursor: "5" }];
+      vi.stubGlobal("WebSocket", FakeSocket);
+      FakeSocket.deferClose = true;
+      const onEvent = vi.fn((event: { seq: string }) => {
+        if (event.seq === "6") throw new Error("event handler failed");
+      });
+      const onSnapshot = vi.fn();
+      const onCursor = vi.fn();
+      const onError = vi.fn();
+      const commands = new Commands();
+      const failed = {
+        seq: "6",
+        kind: "neha.message.added",
+        version: 1,
+        at: "2026-01-01T00:00:00.000Z",
+        author: { kind: "user", id: "u1" },
+        data: { chat: "h1", text: "failed" },
+      };
+      const buffered = {
+        ...failed,
+        seq: "7",
+        data: { chat: "h1", text: "buffered while closing" },
+      };
+
+      await commands.subscribe({ onSnapshot, onEvent, onCursor, onError }, { cursor: "2" });
+      await Promise.resolve();
+      expect(onCursor).toHaveBeenCalledWith("5");
+      const first = FakeSocket.instances[0];
+      if (!first) throw new Error("no Space socket");
+
+      // Frame 6 is rejected; the socket enters CLOSING and the browser has not
+      // delivered its close event yet.
+      first.message({ type: "event", event: failed });
+      expect(onEvent).toHaveBeenCalledTimes(1);
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(first.readyState).toBe(FakeSocket.CLOSING);
+
+      // A frame already buffered on the closing socket arrives next. It must
+      // not be accepted: the cursor stays before the failed frame and the
+      // handler failure count is not reset by it.
+      first.message({ type: "event", event: buffered });
+      expect(onEvent).toHaveBeenCalledTimes(1);
+      expect(onCursor).not.toHaveBeenCalledWith("6");
+      expect(onCursor).not.toHaveBeenCalledWith("7");
+      expect(onError).toHaveBeenCalledTimes(1);
+
+      // The close arrives; one handler failure backs off 500ms (a handled
+      // frame would have reset the backoff to the ordinary 0-500ms jitter),
+      // and the reconnect resumes from the last accepted cursor.
+      first.finishClose();
+      FakeSocket.pages = [{ cursor: "6" }];
+      await vi.advanceTimersByTimeAsync(499);
+      expect(FakeSocket.instances).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await settle();
+      const second = FakeSocket.instances[1];
+      if (!second) throw new Error("no replacement socket");
+      expect(second.sent.find((frame) => frame.type === "subscribe")).toMatchObject({
+        cursor: "5",
+      });
+
+      // The failed frame is redelivered and accepted; only then does the
+      // cursor move past it.
+      second.message({ type: "event", event: failed });
+      expect(onEvent).toHaveBeenCalledTimes(2);
+      expect(onCursor).toHaveBeenLastCalledWith("6");
       await commands.close();
     } finally {
       vi.useRealTimers();

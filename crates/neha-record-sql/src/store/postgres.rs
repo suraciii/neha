@@ -289,6 +289,18 @@ impl ReadBackend for PostgresStore {
     }
 }
 
+/// What one archive ledger transaction observed and persisted, carried from
+/// [`PostgresStore::refresh_archive_wakeup_in_tx`] to
+/// [`PostgresStore::commit_archive_ledger`] so nothing is cached before commit.
+#[derive(Default)]
+struct ArchiveLedgerWakeup {
+    /// The effective wakeup written to `space_next_wakeups`, when the value
+    /// changed.
+    wrote: Option<Option<Timestamp>>,
+    /// Ledger rows read inside the transaction, when the cache missed.
+    rows: Option<Vec<archive::ArchiveWakeupRow>>,
+}
+
 impl PostgresStore {
     common_store_inherent_methods!();
 
@@ -719,30 +731,39 @@ impl PostgresStore {
     /// their short resume deadline, so a policy switch or rolling restart
     /// never abandons an in-flight transfer. The default configuration with
     /// no in-flight row keeps the projection deadline byte for byte.
+    /// Returns the effective wakeup and, when the archive cache was empty,
+    /// the ledger rows the transaction read.
+    ///
+    /// The cache is never written here: a caller inside a write transaction
+    /// must remember the rows only after its commit succeeds, so a cancelled
+    /// or rolled-back transaction can never leave uncommitted rows cached.
     async fn effective_wakeup(
         &self,
         exec: &mut DbExec<'_>,
         base: Option<Timestamp>,
         now: Timestamp,
-    ) -> Result<Option<Timestamp>, SqlError> {
+    ) -> Result<(Option<Timestamp>, Option<Vec<archive::ArchiveWakeupRow>>), SqlError> {
         let policy = self.archive_policy();
-        let archive_due = match self.cached_archive_wakeup_rows() {
-            Some(rows) => archive::earliest_archive_due_from_rows(&rows, policy, now),
+        let (archive_due, rows) = match self.cached_archive_wakeup_rows() {
+            Some(rows) => (
+                archive::earliest_archive_due_from_rows(&rows, policy, now),
+                None,
+            ),
             None => {
                 let rows = archive::archive_wakeup_rows(exec).await?;
                 #[cfg(test)]
                 self.archive_wakeup_reads.fetch_add(1, Ordering::Relaxed);
                 let due = archive::earliest_archive_due_from_rows(&rows, policy, now);
-                self.remember_archive_wakeup_rows(rows);
-                due
+                (due, Some(rows))
             }
         };
-        Ok(match (base, archive_due) {
+        let effective = match (base, archive_due) {
             (Some(base), Some(archive)) => Some(base.min(archive)),
             (Some(base), None) => Some(base),
             (None, Some(archive)) => Some(archive),
             (None, None) => None,
-        })
+        };
+        Ok((effective, rows))
     }
 
     fn wakeup_context(&self) -> Option<WakeupContext> {
@@ -769,19 +790,20 @@ impl PostgresStore {
         tx: &mut ScopedPgTx,
         context: Option<&WakeupContext>,
         now: Timestamp,
-    ) -> Result<Option<Option<Timestamp>>, SqlError> {
+    ) -> Result<ArchiveLedgerWakeup, SqlError> {
         // Every archive ledger mutation calls this hook. Invalidate before the
-        // calculation below so it observes the rows this transaction changed
-        // and leaves the cache primed with the committed shape.
+        // calculation below so it observes the rows this transaction changed;
+        // the rows it read stay out of the cache until [`Self::commit_archive_ledger`]
+        // sees the commit succeed.
         self.invalidate_archive_wakeup_rows();
-        let refreshed: Result<Option<Option<Timestamp>>, SqlError> = async {
+        let refreshed: Result<ArchiveLedgerWakeup, SqlError> = async {
             let Some(context) = context else {
-                return Ok(None);
+                return Ok(ArchiveLedgerWakeup::default());
             };
             let Some(base) = (context.base)(now) else {
-                return Ok(None);
+                return Ok(ArchiveLedgerWakeup::default());
             };
-            let effective = self.effective_wakeup(&mut tx.exec(), base, now).await?;
+            let (effective, rows) = self.effective_wakeup(&mut tx.exec(), base, now).await?;
             let persisted = {
                 let mut exec = tx.exec();
                 persisted_wakeup_in_tx(&mut exec).await?
@@ -789,7 +811,10 @@ impl PostgresStore {
             if persisted != effective {
                 cluster::write_next_wakeup(tx.conn_mut(), self.space_id, effective).await?;
             }
-            Ok(Some(effective))
+            Ok(ArchiveLedgerWakeup {
+                wrote: Some(effective),
+                rows,
+            })
         }
         .await;
         if refreshed.is_err() {
@@ -801,11 +826,11 @@ impl PostgresStore {
     }
 
     /// Commits one archive ledger transaction and keeps the wakeup cache in
-    /// step with the value it persisted.
+    /// step with what the transaction actually persisted.
     async fn commit_archive_ledger(
         &self,
         tx: ScopedPgTx,
-        wrote_wakeup: Option<Option<Timestamp>>,
+        wakeup: ArchiveLedgerWakeup,
     ) -> Result<(), SqlError> {
         if let Err(error) = tx.commit().await {
             self.invalidate_archive_wakeup_rows();
@@ -817,7 +842,13 @@ impl PostgresStore {
                 "PostgreSQL archive ledger COMMIT failed: {error}"
             )));
         }
-        if let Some(value) = wrote_wakeup {
+        // Only rows read inside a committed transaction may enter the cache:
+        // a cancelled or rolled-back future must leave it empty so the next
+        // read observes the database's real state.
+        if let Some(rows) = wakeup.rows {
+            self.remember_archive_wakeup_rows(rows);
+        }
+        if let Some(value) = wakeup.wrote {
             *self
                 .last_persisted_wakeup
                 .lock()
@@ -853,14 +884,16 @@ impl PostgresStore {
         }
 
         let mut wrote_wakeup: Option<Option<Timestamp>> = None;
+        let mut archive_rows = None;
         if let Some(plan) = &planned.plan {
             // The archive due joins the one authoritative wakeup calculation
             // instead of writing `space_next_wakeups` behind the projection's
             // back. With archiving off this is the plan's own deadline.
             let base_wakeup = plan.next_wakeup_at();
-            let desired_wakeup = self
+            let (desired_wakeup, rows) = self
                 .effective_wakeup(&mut tx.exec(), base_wakeup, Timestamp::now())
                 .await?;
+            archive_rows = rows;
             let should_write_wakeup = plan.wakeup_affected()
                 || *self
                     .last_persisted_wakeup
@@ -887,6 +920,9 @@ impl PostgresStore {
                     "PostgreSQL COMMIT failed: {error}"
                 )));
             }
+            if let Some(rows) = archive_rows {
+                self.remember_archive_wakeup_rows(rows);
+            }
             if let Some(persisted) = wrote_wakeup {
                 *self
                     .last_persisted_wakeup
@@ -897,6 +933,9 @@ impl PostgresStore {
             }
         } else {
             tx.commit().await?;
+            if let Some(rows) = archive_rows {
+                self.remember_archive_wakeup_rows(rows);
+            }
             *self
                 .last_persisted_wakeup
                 .lock()
@@ -1042,7 +1081,7 @@ impl PostgresStore {
         }
         let now = Timestamp::now();
         let base_wakeup = wakeup.next_wakeup_at(&state, now);
-        let next_wakeup = self
+        let (next_wakeup, archive_rows) = self
             .effective_wakeup(&mut tx.exec(), base_wakeup, now)
             .await?;
         cluster::write_next_wakeup(tx.conn_mut(), self.space_id, next_wakeup).await?;
@@ -1054,6 +1093,9 @@ impl PostgresStore {
             return Err(SqlError::CommitUnknown(format!(
                 "PostgreSQL catch-up marker failed: {error}"
             )));
+        }
+        if let Some(rows) = archive_rows {
+            self.remember_archive_wakeup_rows(rows);
         }
         *self
             .last_persisted_wakeup
@@ -1100,7 +1142,7 @@ impl PostgresStore {
         // Passivation must keep an archive deadline alive: a cold Space with
         // no Standing Work or expiry would otherwise disappear from the wake
         // scanner before its silent Workspace is due.
-        let effective_wakeup = self
+        let (effective_wakeup, archive_rows) = self
             .effective_wakeup(&mut tx.exec(), next_wakeup_at, Timestamp::now())
             .await?;
         cluster::write_next_wakeup(tx.conn_mut(), self.space_id, effective_wakeup).await?;
@@ -1113,6 +1155,9 @@ impl PostgresStore {
                 .lock()
                 .expect("wakeup cache lock") = None;
             return Err(error.into());
+        }
+        if let Some(rows) = archive_rows {
+            self.remember_archive_wakeup_rows(rows);
         }
         *self
             .last_persisted_wakeup
@@ -1271,7 +1316,7 @@ impl RecordBackend for PostgresStore {
                 };
                 let _write = self.write_lock.lock().await;
                 let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
-                let effective = self.effective_wakeup(&mut tx.exec(), base, now).await?;
+                let (effective, rows) = self.effective_wakeup(&mut tx.exec(), base, now).await?;
                 let persisted = {
                     let mut exec = tx.exec();
                     persisted_wakeup_in_tx(&mut exec).await?
@@ -1279,7 +1324,14 @@ impl RecordBackend for PostgresStore {
                 if persisted != effective {
                     cluster::write_next_wakeup(tx.conn_mut(), self.space_id, effective).await?;
                 }
-                self.commit_archive_ledger(tx, Some(effective)).await?;
+                self.commit_archive_ledger(
+                    tx,
+                    ArchiveLedgerWakeup {
+                        wrote: Some(effective),
+                        rows,
+                    },
+                )
+                .await?;
                 Ok(())
             })
             .await
@@ -1301,10 +1353,10 @@ impl RecordBackend for PostgresStore {
                 let _write = self.write_lock.lock().await;
                 let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
                 archive::upsert_workspace_archive(&mut tx.exec(), &row).await?;
-                let wrote = self
+                let wakeup = self
                     .refresh_archive_wakeup_in_tx(&mut tx, context.as_ref(), Timestamp::now())
                     .await?;
-                self.commit_archive_ledger(tx, wrote).await?;
+                self.commit_archive_ledger(tx, wakeup).await?;
                 Ok(())
             })
             .await
@@ -1361,14 +1413,14 @@ impl RecordBackend for PostgresStore {
                 let _write = self.write_lock.lock().await;
                 let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
                 archive::record_workspace_awake(&mut tx.exec(), computer, now).await?;
-                let wrote = self
+                let wakeup = self
                     .refresh_archive_wakeup_in_tx(
                         &mut tx,
                         context.as_ref(),
                         timestamp_from_micros(now),
                     )
                     .await?;
-                self.commit_archive_ledger(tx, wrote).await?;
+                self.commit_archive_ledger(tx, wakeup).await?;
                 Ok(())
             })
             .await
@@ -1394,14 +1446,14 @@ impl RecordBackend for PostgresStore {
                 let _write = self.write_lock.lock().await;
                 let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
                 archive::record_computer_unassigned(&mut tx.exec(), computer, now).await?;
-                let wrote = self
+                let wakeup = self
                     .refresh_archive_wakeup_in_tx(
                         &mut tx,
                         context.as_ref(),
                         timestamp_from_micros(now),
                     )
                     .await?;
-                self.commit_archive_ledger(tx, wrote).await?;
+                self.commit_archive_ledger(tx, wakeup).await?;
                 Ok(())
             })
             .await
@@ -1427,14 +1479,14 @@ impl RecordBackend for PostgresStore {
                 let _write = self.write_lock.lock().await;
                 let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
                 archive::clear_computer_unassigned(&mut tx.exec(), computer, now).await?;
-                let wrote = self
+                let wakeup = self
                     .refresh_archive_wakeup_in_tx(
                         &mut tx,
                         context.as_ref(),
                         timestamp_from_micros(now),
                     )
                     .await?;
-                self.commit_archive_ledger(tx, wrote).await?;
+                self.commit_archive_ledger(tx, wakeup).await?;
                 Ok(())
             })
             .await
@@ -1461,7 +1513,7 @@ impl RecordBackend for PostgresStore {
                 let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
                 let updated =
                     archive::record_workspace_activity(&mut tx.exec(), computer, now).await?;
-                let wrote = if updated {
+                let wakeup = if updated {
                     self.refresh_archive_wakeup_in_tx(
                         &mut tx,
                         context.as_ref(),
@@ -1469,9 +1521,9 @@ impl RecordBackend for PostgresStore {
                     )
                     .await?
                 } else {
-                    None
+                    ArchiveLedgerWakeup::default()
                 };
-                self.commit_archive_ledger(tx, wrote).await?;
+                self.commit_archive_ledger(tx, wakeup).await?;
                 Ok(updated)
             })
             .await
@@ -1498,14 +1550,14 @@ impl RecordBackend for PostgresStore {
                 let generation =
                     archive::begin_workspace_archive(&mut tx.exec(), computer, now, &object_key)
                         .await?;
-                let wrote = self
+                let wakeup = self
                     .refresh_archive_wakeup_in_tx(
                         &mut tx,
                         context.as_ref(),
                         timestamp_from_micros(now),
                     )
                     .await?;
-                self.commit_archive_ledger(tx, wrote).await?;
+                self.commit_archive_ledger(tx, wakeup).await?;
                 Ok(generation)
             })
             .await
@@ -1532,7 +1584,7 @@ impl RecordBackend for PostgresStore {
                 let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
                 let updated =
                     archive::defer_workspace_archive(&mut tx.exec(), computer, now).await?;
-                let wrote = if updated {
+                let wakeup = if updated {
                     self.refresh_archive_wakeup_in_tx(
                         &mut tx,
                         context.as_ref(),
@@ -1540,9 +1592,9 @@ impl RecordBackend for PostgresStore {
                     )
                     .await?
                 } else {
-                    None
+                    ArchiveLedgerWakeup::default()
                 };
-                self.commit_archive_ledger(tx, wrote).await?;
+                self.commit_archive_ledger(tx, wakeup).await?;
                 Ok(updated)
             })
             .await
@@ -1578,14 +1630,14 @@ impl RecordBackend for PostgresStore {
                     now,
                 )
                 .await?;
-                let wrote = self
+                let wakeup = self
                     .refresh_archive_wakeup_in_tx(
                         &mut tx,
                         context.as_ref(),
                         timestamp_from_micros(now),
                     )
                     .await?;
-                self.commit_archive_ledger(tx, wrote).await?;
+                self.commit_archive_ledger(tx, wakeup).await?;
                 Ok(changed)
             })
             .await
@@ -1611,14 +1663,14 @@ impl RecordBackend for PostgresStore {
                 let changed =
                     archive::fail_workspace_archive(&mut tx.exec(), computer, generation, now)
                         .await?;
-                let wrote = self
+                let wakeup = self
                     .refresh_archive_wakeup_in_tx(
                         &mut tx,
                         context.as_ref(),
                         timestamp_from_micros(now),
                     )
                     .await?;
-                self.commit_archive_ledger(tx, wrote).await?;
+                self.commit_archive_ledger(tx, wakeup).await?;
                 Ok(changed)
             })
             .await
@@ -1642,14 +1694,14 @@ impl RecordBackend for PostgresStore {
                 let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
                 let changed =
                     archive::begin_workspace_restore(&mut tx.exec(), computer, now).await?;
-                let wrote = self
+                let wakeup = self
                     .refresh_archive_wakeup_in_tx(
                         &mut tx,
                         context.as_ref(),
                         timestamp_from_micros(now),
                     )
                     .await?;
-                self.commit_archive_ledger(tx, wrote).await?;
+                self.commit_archive_ledger(tx, wakeup).await?;
                 Ok(changed)
             })
             .await
@@ -1673,14 +1725,14 @@ impl RecordBackend for PostgresStore {
                 let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
                 let changed =
                     archive::complete_workspace_restore(&mut tx.exec(), computer, now).await?;
-                let wrote = self
+                let wakeup = self
                     .refresh_archive_wakeup_in_tx(
                         &mut tx,
                         context.as_ref(),
                         timestamp_from_micros(now),
                     )
                     .await?;
-                self.commit_archive_ledger(tx, wrote).await?;
+                self.commit_archive_ledger(tx, wakeup).await?;
                 Ok(changed)
             })
             .await
@@ -1706,14 +1758,14 @@ impl RecordBackend for PostgresStore {
                 let changed =
                     archive::fail_workspace_restore(&mut tx.exec(), computer, bump_generation, now)
                         .await?;
-                let wrote = self
+                let wakeup = self
                     .refresh_archive_wakeup_in_tx(
                         &mut tx,
                         context.as_ref(),
                         timestamp_from_micros(now),
                     )
                     .await?;
-                self.commit_archive_ledger(tx, wrote).await?;
+                self.commit_archive_ledger(tx, wakeup).await?;
                 Ok(changed)
             })
             .await
@@ -1736,10 +1788,10 @@ impl RecordBackend for PostgresStore {
                 let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
                 let changed =
                     archive::delete_computer_workspace_archive(&mut tx.exec(), computer).await?;
-                let wrote = self
+                let wakeup = self
                     .refresh_archive_wakeup_in_tx(&mut tx, context.as_ref(), Timestamp::now())
                     .await?;
-                self.commit_archive_ledger(tx, wrote).await?;
+                self.commit_archive_ledger(tx, wakeup).await?;
                 Ok(changed)
             })
             .await
@@ -1768,10 +1820,10 @@ impl RecordBackend for PostgresStore {
                 // ledger delete with the transaction; already-settled commands are
                 // a harmless no-op.
                 auxiliary::settle_command(&mut tx.exec(), command, &result).await?;
-                let wrote = self
+                let wakeup = self
                     .refresh_archive_wakeup_in_tx(&mut tx, context.as_ref(), Timestamp::now())
                     .await?;
-                self.commit_archive_ledger(tx, wrote).await?;
+                self.commit_archive_ledger(tx, wakeup).await?;
                 Ok(deleted)
             })
             .await
@@ -7426,6 +7478,141 @@ mod runtime_read_tests {
         );
 
         drop(projected);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn uncommitted_archive_ledger_refresh_keeps_the_wakeup_cache_empty() {
+        use std::sync::Arc;
+
+        use neha::time::Timestamp;
+
+        use super::PostgresStore;
+        use crate::db::begin_fenced;
+        use crate::store::archive::{
+            self, ARCHIVE_RESUME_MICROS, WorkspaceArchiveRow, WorkspaceArchiveState,
+        };
+        use crate::store::{RecordBackend, WakeupContext};
+
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL uncommitted archive wakeup cache test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
+        let space = Id::new();
+        let pg = Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap());
+        let now = Timestamp::now().as_microseconds();
+        // Attach a projection context so every ledger mutation recomputes the
+        // effective wakeup. The projection base is empty: only archive rows
+        // contribute a deadline.
+        pg.set_wakeup_context(Some(WakeupContext {
+            write_lock: Arc::new(tokio::sync::Mutex::new(())),
+            base: Arc::new(|_| Some(None)),
+        }));
+        let active = |computer: Id, awake: i64| WorkspaceArchiveRow {
+            computer_id: computer,
+            state: WorkspaceArchiveState::Active,
+            last_awake_at: awake,
+            unassigned_since: None,
+            archive_generation: 0,
+            object_key: None,
+            sha256: None,
+            bytes: None,
+            updated_at: awake,
+        };
+
+        // A committed ledger write primes the cache with its committed rows.
+        pg.upsert_workspace_archive(active(Id::new(), now))
+            .await
+            .unwrap();
+        assert!(
+            pg.cached_archive_wakeup_rows().is_some(),
+            "a committed ledger write primes the wakeup cache"
+        );
+        let primed_reads = pg.archive_wakeup_reads();
+
+        // A ledger transaction writes an in-flight row and refreshes the
+        // wakeup, then is dropped before commit. It scheduled a resume
+        // deadline in the transaction, but neither that write nor its row may
+        // survive the rollback.
+        let rolled_back = Id::new();
+        let mut tx = begin_fenced(&pool, space, &pg.lease).await.unwrap();
+        archive::upsert_workspace_archive(
+            &mut tx.exec(),
+            &WorkspaceArchiveRow {
+                computer_id: rolled_back,
+                state: WorkspaceArchiveState::Archiving,
+                last_awake_at: now,
+                unassigned_since: None,
+                archive_generation: 1,
+                object_key: Some("archives/uncommitted.tar.gz".to_owned()),
+                sha256: None,
+                bytes: None,
+                updated_at: now,
+            },
+        )
+        .await
+        .unwrap();
+        let context = pg.wakeup_context();
+        let wakeup = pg
+            .refresh_archive_wakeup_in_tx(&mut tx, context.as_ref(), Timestamp::now())
+            .await
+            .unwrap();
+        assert!(
+            wakeup
+                .wrote
+                .flatten()
+                .is_some_and(|due| due.as_microseconds() >= now + ARCHIVE_RESUME_MICROS),
+            "the transaction would have scheduled the in-flight resume deadline"
+        );
+        assert!(
+            wakeup.rows.is_some(),
+            "the refresh read the ledger rows inside the transaction"
+        );
+        assert!(
+            pg.archive_wakeup_reads() > primed_reads,
+            "the in-flight refresh read the ledger"
+        );
+        drop(tx);
+        assert!(
+            pg.cached_archive_wakeup_rows().is_none(),
+            "an uncommitted refresh must not leave its rows in the wakeup cache"
+        );
+        assert_eq!(
+            crate::postgres::cluster::next_wakeup(&pool, space)
+                .await
+                .unwrap(),
+            None,
+            "the rolled-back transaction persisted no deadline"
+        );
+
+        // The next committed ledger write re-reads the database and caches
+        // only the real committed rows.
+        let reads_before = pg.archive_wakeup_reads();
+        pg.upsert_workspace_archive(active(Id::new(), now))
+            .await
+            .unwrap();
+        assert_eq!(
+            pg.archive_wakeup_reads(),
+            reads_before + 1,
+            "the next write re-reads the ledger once"
+        );
+        let cached = pg
+            .cached_archive_wakeup_rows()
+            .expect("the committed write primed the cache again");
+        assert_eq!(
+            cached.len(),
+            2,
+            "only the two committed Active rows are cached: {cached:?}"
+        );
+        assert!(
+            !format!("{cached:?}").contains("Archiving"),
+            "the rolled-back in-flight row never entered the cache: {cached:?}"
+        );
+
+        drop(pg);
         pool.close().await;
     }
 

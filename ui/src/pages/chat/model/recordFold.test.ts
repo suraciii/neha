@@ -17,7 +17,7 @@ function bot(description: string): Bot {
 
 function host(known: Bot, opened: string | null = null) {
   const updateChat = vi.fn((patch: Partial<ChatState>) => patch);
-  const refreshBots = vi.fn(() => Promise.resolve());
+  const refreshBots = vi.fn(() => Promise.resolve(true));
   const reloadPageBot = vi.fn(() => Promise.resolve());
   const refreshRules = vi.fn();
   const setRuleEvents = vi.fn();
@@ -186,6 +186,35 @@ describe("User removal events", () => {
 
     expect(world.setPeopleEvents).toHaveBeenCalledTimes(1);
     expect(world.refreshBots).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
+    expect(world.reloadPageBot).not.toHaveBeenCalled();
+  });
+
+  it("does not reload an open Bot page for a cancelled roster read", async () => {
+    const world = host(bot("Old"), "b1");
+    world.refreshBots.mockResolvedValueOnce(false);
+    handleRecordEvent(world.host, {
+      seq: "7",
+      kind: "neha.user.removed",
+      version: 1,
+      at: "2026-01-02T10:00:00.000Z",
+      author: { kind: "user", id: "u1" },
+      data: { user: "u3" },
+    } as unknown as RecordEvent);
+
+    expect(world.refreshBots).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(world.reloadPageBot).not.toHaveBeenCalled();
+  });
+
+  it("does not reload an open Bot page after a cancelled Bot update read", async () => {
+    const world = host(bot("Old"), "b1");
+    world.refreshBots.mockResolvedValueOnce(false);
+    handleRecordEvent(world.host, updatedEvent({ bot: "b1", description: "Runs the parser." }));
+
+    expect(world.refreshBots).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
     await Promise.resolve();
     expect(world.reloadPageBot).not.toHaveBeenCalled();
   });

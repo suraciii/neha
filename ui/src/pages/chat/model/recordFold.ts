@@ -246,7 +246,10 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       // reaches it. The roster and an open Bot page both read the authoritative
       // access and Users again; the page read also replaces `pageUsers`, which
       // is what the sharing editor uses to prune a departed pick.
-      void host.bots.refreshBots({ coalesce: true }).then(() => {
+      void host.bots.refreshBots({ coalesce: true }).then((ok) => {
+        // A cancelled or disposed roster read resolves false; it must not
+        // reload the page it never answered.
+        if (!ok) return;
         const opened = host.pageBotId();
         if (opened) void host.botPage.reloadPageBot(opened);
       });
@@ -297,7 +300,10 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     if (event.kind === "neha.bot.moved") {
       void host.computers.refreshComputers({ coalesce: true });
     }
-    void host.bots.refreshBots({ coalesce: true }).then(() => {
+    void host.bots.refreshBots({ coalesce: true }).then((ok) => {
+      // A cancelled or disposed roster read resolves false; it must not reload
+      // the page it never answered.
+      if (!ok) return;
       const opened = host.pageBotId();
       if (opened) void host.botPage.reloadPageBot(opened);
     });
