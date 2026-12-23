@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import type { ComponentProps } from "solid-js";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -29,9 +29,6 @@ function defaults(overrides: Partial<Props> = {}): Props {
     onProvider: async () => true,
     onRefresh: async () => "endpoint" as const,
     onTest: async () => ({ ok: true, status: "ok", latency_ms: 1 }),
-    onAddModels: async () => true,
-    onRemoveModel: async () => true,
-    onSetModelsEnabled: async () => true,
     onRemove: async () => true,
     onDefault: async () => true,
     onSet: async () => true,
@@ -233,18 +230,18 @@ describe("ModelWorkbench approval model boundary", () => {
     // Request by model name + explicit personal scope must open the Personal
     // model even when a Space model shares the same name.
     flush(() => requestModelConfig("shared-alias", "personal"));
-    await waitFor(() => expect(view.container.querySelector(".model-config")).toBeTruthy());
-    expect(view.container.querySelector<HTMLInputElement>("#model-context-limit")?.value).toBe(
+    await waitFor(() => expect(view.baseElement.querySelector(".model-config")).toBeTruthy());
+    expect(view.baseElement.querySelector<HTMLInputElement>("#model-context-limit")?.value).toBe(
       "200000",
     );
 
     // Return to Space scope, then request a Personal-only model by name with
     // no scope: ModelSection must not swallow the sequence number.
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Cancel" })));
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Cancel" })));
     flush(() => fireEvent.click(view.getByRole("button", { name: "Space" })));
     flush(() => requestModelConfig("private-only-alias"));
-    await waitFor(() => expect(view.container.querySelector(".model-config")).toBeTruthy());
-    expect(view.container.querySelector<HTMLInputElement>("#model-context-limit")?.value).toBe(
+    await waitFor(() => expect(view.baseElement.querySelector(".model-config")).toBeTruthy());
+    expect(view.baseElement.querySelector<HTMLInputElement>("#model-context-limit")?.value).toBe(
       "256000",
     );
     clearModelConfigRequest();

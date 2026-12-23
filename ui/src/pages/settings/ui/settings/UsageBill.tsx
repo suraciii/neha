@@ -2,6 +2,7 @@ import { For, Show } from "solid-js";
 import UsageCounts from "@/entities/usage";
 import type { Usage } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import Button from "@/shared/ui/Button";
 import Disclosure from "@/shared/ui/Disclosure";
 import "./UsageBill.css";
 
@@ -34,7 +35,27 @@ export default function UsageBill(props: {
   note?: string;
   facts: UsageBillFact[];
   usage?: Usage | null;
+  calls?: number;
+  compact?: boolean;
+  onLocateUnpriced?: "current" | (() => void);
 }) {
+  // Reasoning is already included in output; web search counts requests, not tokens.
+  const tokens = () => {
+    const usage = props.usage;
+    return usage ? usage.uncached_input + usage.cache_read + usage.cache_write + usage.output : 0;
+  };
+  function locateUnpriced(event: MouseEvent & { currentTarget: HTMLButtonElement }) {
+    const section =
+      event.currentTarget.closest(".settings-usage-workbench") ??
+      event.currentTarget.closest(".usage-bill")?.parentElement;
+    if (typeof props.onLocateUnpriced === "function") props.onLocateUnpriced();
+    queueMicrotask(() => {
+      const toggle = section?.querySelector<HTMLElement>("[data-unpriced] summary");
+      if (toggle?.closest("details:not([open])")) toggle.click();
+      toggle?.focus({ preventScroll: true });
+      toggle?.scrollIntoView?.({ block: "nearest" });
+    });
+  }
   return (
     <>
       <div class="usage-bill">
@@ -42,6 +63,17 @@ export default function UsageBill(props: {
           <span class="usage-bill__label">{props.label}</span>
           <strong class="usage-bill__value">{props.amount}</strong>
         </p>
+        <Show when={props.calls}>
+          {(calls) => (
+            <p class="usage-bill__hint">
+              {t("settings.usage.callCount", { count: calls().toLocaleString() })}
+              <Show when={tokens() > 0}>
+                {" · "}
+                {t("settings.usage.tokenCount", { count: tokens().toLocaleString() })}
+              </Show>
+            </p>
+          )}
+        </Show>
         <Show when={props.hint}>{(hint) => <p class="usage-bill__hint">{hint()}</p>}</Show>
         <Show when={props.sources.length > 0}>
           <p class="usage-bill__sources">
@@ -67,9 +99,20 @@ export default function UsageBill(props: {
             </For>
           </p>
         </Show>
-        <Show when={props.note}>{(note) => <p class="usage-bill__note">{note()}</p>}</Show>
+        <Show when={props.note}>
+          {(note) => (
+            <p class="usage-bill__note">
+              {note()}
+              <Show when={props.onLocateUnpriced}>
+                <Button variant="link" size="sm" onClick={locateUnpriced}>
+                  {t("settings.usage.viewSource")}
+                </Button>
+              </Show>
+            </p>
+          )}
+        </Show>
       </div>
-      <Show when={props.facts.length > 0 || props.usage}>
+      <Show when={!props.compact && (props.facts.length > 0 || props.usage)}>
         <Disclosure
           class="usage-bill__fold"
           summary={<span class="usage-bill__fold-title">{t("settings.usage.detail.title")}</span>}

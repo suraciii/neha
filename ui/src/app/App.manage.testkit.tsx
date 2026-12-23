@@ -136,10 +136,18 @@ export function openaiPreview(): CatalogPreview {
   };
 }
 
-// The field the test names, by its name. The Settings dialog overlays the
-// shell, so its own fields win over the Chat behind it.
+// Settings overlays Chat, and adding a Provider overlays Settings. Never enter
+// credentials in the Chat behind the foreground form.
+function settingsScope(view: View) {
+  return (
+    view.baseElement.querySelector(".model-connect-dialog") ??
+    view.baseElement.querySelector(".settings") ??
+    view.baseElement
+  );
+}
+
 export function field<T extends HTMLElement>(view: View, name: string): T {
-  const scope = view.baseElement.querySelector(".settings") ?? view.baseElement;
+  const scope = settingsScope(view);
   const found = scope.querySelector<T>(`[name="${name}"]`);
   if (!found) throw new Error(`no [name="${name}"] in the view`);
   return found;
@@ -179,7 +187,7 @@ export function choose(view: View, name: string, value: string) {
 // with `waitFor` when it reads the screen back. The Settings dialog's own
 // button wins over one with the same words behind it.
 export function press(view: View, text: string) {
-  const scope = view.baseElement.querySelector(".settings") ?? view.baseElement;
+  const scope = settingsScope(view);
   const found = Array.from(scope.querySelectorAll<HTMLButtonElement>("button")).find(
     (known) =>
       known.textContent?.trim() === text || known.getAttribute("aria-label")?.trim() === text,
@@ -401,9 +409,9 @@ export function openProvider(view: View, name: string) {
     (known) => known.querySelector(".provider-card__name")?.textContent?.startsWith(name),
   );
   if (!card) throw new Error(`no ${name} Provider card in the view`);
-  if (card.classList.contains("is-open")) return;
-  const action = card.querySelector<HTMLButtonElement>(".provider-card__expand");
+  const action = card.querySelector<HTMLButtonElement>("[data-provider-toggle]");
   if (!action) throw new Error(`no Models control on the ${name} Provider card`);
+  if (action.getAttribute("aria-expanded") === "true") return;
   flush(() => fireEvent.click(action));
 }
 

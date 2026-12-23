@@ -9,6 +9,7 @@ import { setLocale } from "@/shared/i18n";
 import type { UsageKind } from "@/shared/lib/usage";
 import type { SettingsReadStatus } from "../../model/store";
 import UsageSection from "./UsageSection";
+import type { UsageModelPrice } from "./usagePrice";
 
 const emptyUsage = {
   uncached_input: 0,
@@ -151,6 +152,7 @@ function renderSection(
     admin?: boolean;
     isLocalDeployment?: boolean;
     onOpenPersonalModels?: () => void;
+    modelPrice?: UsageModelPrice;
   } = {},
 ) {
   const onPeriod = vi.fn(async () => {});
@@ -167,6 +169,7 @@ function renderSection(
       admin={options.admin ?? true}
       isLocalDeployment={options.isLocalDeployment}
       onOpenPersonalModels={options.onOpenPersonalModels}
+      modelPrice={options.modelPrice}
       onPeriod={onPeriod}
       onKind={onKind}
       onRefresh={onRefresh}
@@ -219,6 +222,34 @@ describe("UsageSection bill", () => {
     expect(view.getByRole("button", { name: "By Bot" }).getAttribute("aria-pressed")).toBe("true");
     expect(view.getByText("Helper")).toBeTruthy();
     expect(view.queryByText("gpt-5")).toBeNull();
+  });
+
+  it("locates unpriced calls from the Bot breakdown without counting reasoning twice", async () => {
+    const view = renderSection({
+      summary: summary({
+        usage: {
+          ...emptyUsage,
+          uncached_input: 4,
+          cache_read: 5,
+          cache_write: 3,
+          output: 7,
+          reasoning: 2,
+          web_search_requests: 2,
+        },
+        unpriced_calls: 1,
+        by_model: [
+          model(),
+          model({ model_name: "private-chat", calls: 1, unpriced_calls: 1, cost_micro_usd: 0 }),
+        ],
+      }),
+    });
+    expect(view.getByRole("button", { name: "By Bot" }).getAttribute("aria-pressed")).toBe("true");
+    expect(view.container.querySelector(".usage-bill__hint")?.textContent).toContain("Tokens: 19");
+    press(view, "View source");
+    await Promise.resolve();
+    expect(document.activeElement).toBe(
+      rowWith(view.container, "private-chat").querySelector("summary"),
+    );
   });
 
   it("states the reference-rate estimate basis in both languages", () => {
@@ -383,6 +414,51 @@ describe("UsageSection bill", () => {
     });
     expect(older.container.querySelector(".usage-ledger__sub")?.textContent).toBe("Space");
     expect(older.container.textContent).not.toContain("#");
+  });
+
+  it("links only an identified billing source to its live price and never recalculates history", () => {
+    const [rate, setRate] = createSignal<number | null>(null);
+    const modelPrice = vi.fn<UsageModelPrice>((target) => {
+      if (target.providerId !== "west") return null;
+      const value = rate();
+      return {
+        pricing: value === null ? null : { input: value, output: 5_000_000 },
+        onEdit: () => setRate(2_000_000),
+      };
+    });
+    const view = renderSection({
+      modelPrice,
+      summary: summary({
+        by_bot: [],
+        by_model: [
+          model(),
+          model({ provider_id: "gone" }),
+          model({ provider_id: "west", provider_scope: "personal" }),
+        ],
+      }),
+    });
+    const rows = ledgerRows(view.container);
+    expect(rows).toHaveLength(3);
+    // A row with no extra counts and no live source has nothing to expand.
+    expect(rows.map((row) => !!row.querySelector("summary"))).toEqual([false, false, true]);
+    const toggle = rows[2]?.querySelector("summary");
+    if (!toggle) throw new Error("missing price for the live source");
+    flush(() => fireEvent.click(toggle));
+    expect(modelPrice).toHaveBeenCalledWith({
+      scope: "personal",
+      providerId: "west",
+      modelName: "gpt-5",
+    });
+    expect(modelPrice.mock.calls.every(([target]) => Boolean(target.providerId))).toBe(true);
+    const amounts = () =>
+      ledgerRows(view.container).map(
+        (row) => row.querySelector(".usage-ledger__amount")?.textContent,
+      );
+    const recorded = amounts();
+    press(view, "Set price");
+    expect(view.getByRole("button", { name: "Edit price" })).toBeTruthy();
+    expect(view.container.textContent).toContain("$2.00 / $5.00");
+    expect(amounts()).toEqual(recorded);
   });
 
   it("keeps same-name Bots distinct and records a deleted Bot as history", () => {

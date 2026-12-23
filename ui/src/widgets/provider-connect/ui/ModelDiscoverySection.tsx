@@ -50,6 +50,10 @@ function PreviewMarks(props: { model: PreviewModel }) {
 
 export default function ModelDiscoverySection(props: { model: ProviderConnectModel }) {
   const m = props.model;
+  // A Settings directory connects every Model the endpoint lists, so it never
+  // asks the reader to pick a starter subset: the disclosure becomes a
+  // read-only list that still proves what arrived.
+  const allEnabled = () => m.directoryMode();
   const showEntry = () =>
     m.mode() === "custom" ||
     (m.mode() === "catalog" &&
@@ -154,25 +158,49 @@ export default function ModelDiscoverySection(props: { model: ProviderConnectMod
                       })}
                 </p>
                 <Show when={preview().models.length > 0}>
-                  <Button
-                    variant="link"
-                    ariaExpanded={m.curateOpen()}
-                    onClick={() => m.setCurateOpen((open) => !open)}
+                  <Show
+                    when={!allEnabled()}
+                    fallback={
+                      <Button
+                        variant="link"
+                        ariaExpanded={m.curateOpen()}
+                        onClick={() => m.setCurateOpen((open) => !open)}
+                      >
+                        <Icon name={m.curateOpen() ? "chevron-up" : "chevron-down"} size="sm" />
+                        {t("settings.models.preview.expandAll", {
+                          total: preview().models.length,
+                        })}
+                      </Button>
+                    }
                   >
-                    <Icon name={m.curateOpen() ? "chevron-up" : "chevron-down"} size="sm" />
-                    {m.isCuratedSubset()
-                      ? m.curateOpen()
-                        ? t("settings.models.preview.curateActive", {
-                            enabled: m.pickedNames().length,
-                            total: preview().models.length,
-                          })
-                        : t("settings.models.preview.expandAll", {
-                            total: preview().models.length,
-                          })
-                      : t("settings.models.preview.curate")}
-                  </Button>
+                    <Button
+                      variant="link"
+                      ariaExpanded={m.curateOpen()}
+                      onClick={() => m.setCurateOpen((open) => !open)}
+                    >
+                      <Icon name={m.curateOpen() ? "chevron-up" : "chevron-down"} size="sm" />
+                      {m.isCuratedSubset()
+                        ? m.curateOpen()
+                          ? t("settings.models.preview.curateActive", {
+                              enabled: m.pickedNames().length,
+                              total: preview().models.length,
+                            })
+                          : t("settings.models.preview.expandAll", {
+                              total: preview().models.length,
+                            })
+                        : t("settings.models.preview.curate")}
+                    </Button>
+                  </Show>
                 </Show>
               </div>
+              {/* A directory connection enables the whole discovered list, so
+                the summary says so where the reader looks, not only after
+                opening the disclosure. */}
+              <Show when={allEnabled() && preview().models.length > 0}>
+                <p class="caption" role="status">
+                  {t("settings.models.quick.allEnabled")}
+                </p>
+              </Show>
               <Show when={preview().suggested_base_url}>
                 {(suggested) => (
                   <div class="provider-test provider-test--warn" role="status">
@@ -211,40 +239,42 @@ export default function ModelDiscoverySection(props: { model: ProviderConnectMod
                     onInput={m.setDiscoveryQuery}
                   />
                 </Show>
-                <div class="provider-preview__tools">
-                  <span class="caption" role="status">
-                    {t("settings.models.preview.selected", {
-                      count: m.pickedNames().length,
-                    })}
-                  </span>
-                  <Button
-                    variant="link"
-                    disabled={m.filteredDiscovery().length === 0 || m.allFilteredPicked()}
-                    onClick={m.selectAllFiltered}
-                  >
-                    {t("settings.models.preview.selectAll")}
-                  </Button>
-                  <Button
-                    variant="link"
-                    disabled={m.onlyDefaultDisabled()}
-                    onClick={m.keepOnlyDefaultModel}
-                  >
-                    {t("settings.models.preview.keepDefault")}
-                  </Button>
-                  <Button
-                    variant="link"
-                    disabled={m.picked().size === 0}
-                    onClick={() => m.setPicked(new Set<string>())}
-                  >
-                    {t("settings.models.preview.clearAll")}
-                  </Button>
-                </div>
-                <Show when={m.hiddenSelectedCount() > 0}>
-                  <p class="caption" role="status">
-                    {t("settings.models.preview.hiddenSelected", {
-                      count: m.hiddenSelectedCount(),
-                    })}
-                  </p>
+                <Show when={!allEnabled()}>
+                  <div class="provider-preview__tools">
+                    <span class="caption" role="status">
+                      {t("settings.models.preview.selected", {
+                        count: m.pickedNames().length,
+                      })}
+                    </span>
+                    <Button
+                      variant="link"
+                      disabled={m.filteredDiscovery().length === 0 || m.allFilteredPicked()}
+                      onClick={m.selectAllFiltered}
+                    >
+                      {t("settings.models.preview.selectAll")}
+                    </Button>
+                    <Button
+                      variant="link"
+                      disabled={m.onlyDefaultDisabled()}
+                      onClick={m.keepOnlyDefaultModel}
+                    >
+                      {t("settings.models.preview.keepDefault")}
+                    </Button>
+                    <Button
+                      variant="link"
+                      disabled={m.picked().size === 0}
+                      onClick={() => m.setPicked(new Set<string>())}
+                    >
+                      {t("settings.models.preview.clearAll")}
+                    </Button>
+                  </div>
+                  <Show when={m.hiddenSelectedCount() > 0}>
+                    <p class="caption" role="status">
+                      {t("settings.models.preview.hiddenSelected", {
+                        count: m.hiddenSelectedCount(),
+                      })}
+                    </p>
+                  </Show>
                 </Show>
                 <Show
                   when={m.filteredDiscovery().length > 0}
@@ -259,24 +289,45 @@ export default function ModelDiscoverySection(props: { model: ProviderConnectMod
                   <div class="provider-preview__list">
                     <For each={m.filteredDiscovery()}>
                       {(entry) => (
-                        <Checkbox
-                          class="provider-preview__row provider-preview__row--pick"
-                          name={`discover_${entry.name}`}
-                          checked={m.picked().has(entry.name)}
-                          onChange={(checked) => m.togglePicked(entry.name, checked)}
+                        <Show
+                          when={!allEnabled()}
+                          fallback={
+                            <div class="provider-preview__row provider-preview__row--read">
+                              <span class="provider-preview__name">
+                                <span>{entry.display_name ?? entry.name}</span>
+                                <Show
+                                  when={entry.display_name && entry.display_name !== entry.name}
+                                >
+                                  <span class="provider-preview__id mono">{entry.name}</span>
+                                </Show>
+                                <Show when={m.activeDefaultModel() === entry.name}>
+                                  <Badge>{t("settings.models.preview.defaultBadge")}</Badge>
+                                </Show>
+                                <PreviewMarks model={entry} />
+                              </span>
+                              <span class="provider-preview__meta">{previewMeta(entry)}</span>
+                            </div>
+                          }
                         >
-                          <span class="provider-preview__name">
-                            <span>{entry.display_name ?? entry.name}</span>
-                            <Show when={entry.display_name && entry.display_name !== entry.name}>
-                              <span class="provider-preview__id mono">{entry.name}</span>
-                            </Show>
-                            <Show when={m.activeDefaultModel() === entry.name}>
-                              <Badge>{t("settings.models.preview.defaultBadge")}</Badge>
-                            </Show>
-                            <PreviewMarks model={entry} />
-                          </span>
-                          <span class="provider-preview__meta">{previewMeta(entry)}</span>
-                        </Checkbox>
+                          <Checkbox
+                            class="provider-preview__row provider-preview__row--pick"
+                            name={`discover_${entry.name}`}
+                            checked={m.picked().has(entry.name)}
+                            onChange={(checked) => m.togglePicked(entry.name, checked)}
+                          >
+                            <span class="provider-preview__name">
+                              <span>{entry.display_name ?? entry.name}</span>
+                              <Show when={entry.display_name && entry.display_name !== entry.name}>
+                                <span class="provider-preview__id mono">{entry.name}</span>
+                              </Show>
+                              <Show when={m.activeDefaultModel() === entry.name}>
+                                <Badge>{t("settings.models.preview.defaultBadge")}</Badge>
+                              </Show>
+                              <PreviewMarks model={entry} />
+                            </span>
+                            <span class="provider-preview__meta">{previewMeta(entry)}</span>
+                          </Checkbox>
+                        </Show>
                       )}
                     </For>
                   </div>

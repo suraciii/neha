@@ -1,0 +1,44 @@
+@layer pages {
+  .model-costs__head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-items: center;
+    gap: var(--gap-cluster);
+  }
+
+  .model-costs__head .settings-workbench__scope {
+    flex: 1;
+    max-width: 100%;
+  }
+
+  .model-costs__head .usage-period {
+    width: auto;
+    max-width: 100%;
+  }
+
+  .model-costs {
+    display: grid;
+    gap: var(--sp-5);
+    min-width: 0;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .model-costs .usage-bill__value {
+    font-size: calc(var(--text-display) * 1.3);
+  }
+
+  .model-costs .usage-bill__note {
+    justify-content: space-between;
+    color: var(--warning);
+  }
+
+  .model-costs .usage-breakdown {
+    padding-top: var(--sp-4);
+    border-top: 1px solid var(--line);
+  }
+
+  .model-costs .usage-ledger__details .usage-ledger__line {
+    padding-block: 0;
+  }
+}

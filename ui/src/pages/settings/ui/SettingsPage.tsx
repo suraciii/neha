@@ -237,9 +237,6 @@ export default function SettingsPage(props: SettingsPageProps) {
     onProvider: settings.connectProvider,
     onProviderTest: settings.testProvider,
     onProviderTestDraft: settings.testProviderDraft,
-    onProviderAddModels: settings.addProviderModels,
-    onProviderRemoveModel: settings.removeProviderModel,
-    onProviderSetModelsEnabled: settings.setProviderModelsEnabled,
     onProviderEdit: settings.editProvider,
     onRemove: settings.removeProvider,
     onRefresh: settings.refreshProviderModels,
@@ -322,6 +319,9 @@ export default function SettingsPage(props: SettingsPageProps) {
           },
           get lastProviderDefault() {
             return props.state.lastProviderDefault;
+          },
+          get lastProviderId() {
+            return props.state.lastProviderId;
           },
           get catalog() {
             return props.state.catalog;

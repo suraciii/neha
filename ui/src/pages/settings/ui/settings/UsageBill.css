@@ -9,10 +9,8 @@
   }
 
   .usage-bill__total {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: var(--sp-2) var(--sp-3);
+    display: grid;
+    gap: var(--sp-1);
     margin: 0;
   }
 
@@ -35,6 +33,7 @@
     margin: 0;
     color: var(--ink-3);
     font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
   }
 
   .usage-bill__sources {
@@ -100,6 +99,10 @@
   }
 
   .usage-bill__note {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
     margin: 0;
     color: var(--ink-3);
     font-size: var(--text-sm);

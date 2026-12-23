@@ -220,8 +220,10 @@
     max-height: min(40dvh, 360px);
     overflow-y: auto;
     overscroll-behavior: contain;
-    /* Keep the outer focus ring visible as Tab scrolls through the directory. */
-    margin: calc(-1 * var(--sp-1));
+    /* A card's focus ring draws outside its own box. The inset gives it room
+       inside the scrolling container, and it never borrows width from the
+       dialog: a negative margin here made this grid four pixels wider than the
+       body on a phone. */
     padding: var(--sp-1);
     scroll-padding: var(--sp-1);
   }
@@ -292,6 +294,159 @@
 
   .provider-catalog__picked .btn--link {
     margin-inline-start: auto;
+  }
+
+  /* The Settings directory: one search field over a compact brand row per
+     Provider. Rows are full-bleed inside the dialog body and only the row list
+     scrolls, so the field stays where the reader left it while a long catalog
+     moves under it. Nothing here widens its box with a negative margin: the
+     directory fits the narrowest phone without borrowing space from the
+     dialog's inset. */
+
+  .provider-directory {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .provider-directory__head {
+    min-width: 0;
+  }
+
+  .provider-directory__rows {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    min-width: 0;
+    min-height: 0;
+    max-height: min(52dvh, 420px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    /* A row's focus ring draws outside its own box, so the scroll container
+       keeps a small inline inset for it. Padding never narrows the row: the
+       container stays exactly its parent's width, with no negative margin to
+       widen it past the dialog body on a phone. */
+    padding-inline: var(--sp-1);
+  }
+
+  .provider-directory__row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+
+  .provider-directory__choice {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: var(--gap-item);
+    min-width: 0;
+    min-height: var(--h-ctl-lg);
+    padding: var(--sp-3) var(--sp-2);
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: var(--text-md);
+    font-weight: 500;
+    text-align: start;
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  .provider-directory__label {
+    display: flex;
+    flex: 1;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 var(--sp-2);
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  /* The alias a search matched is a quiet aside beside the brand name, never a
+     permanent subtitle: it exists only while this query explains the row. */
+  .provider-directory__alias {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 400;
+  }
+
+  .provider-directory__state {
+    flex: none;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 400;
+  }
+
+  .provider-directory__choice > .icon,
+  .provider-directory__choice > .provider-directory__state + .icon {
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  /* A second endpoint on a vendor already connected stays reachable, and stays
+     visibly secondary: it adds a connection instead of opening the existing
+     one. */
+  .provider-directory__attach {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-4);
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
+  }
+
+  .provider-directory__attach:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .provider-directory__empty {
+    padding-block: var(--sp-6);
+    text-align: center;
+  }
+
+  .provider-directory__foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+  }
+
+  .provider-directory__foot .caption {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  @media (hover: hover) {
+    .provider-directory__choice:hover {
+      background: var(--ink-hover-soft);
+    }
+  }
+
+  @media (hover: none) {
+    .provider-directory__choice:active {
+      background: var(--ink-hover-soft);
+    }
+  }
+
+  /* A read-only row states what the endpoint listed; it keeps the same rhythm
+     as a pickable row so the disclosure does not shift height when it opens. */
+  .provider-preview__row--read {
+    padding-block: 10px;
   }
 
   /* The preview starts as one summary line; its Model list is a disclosure. */

@@ -4,17 +4,57 @@ import type {
   Computer,
   CreatedSpaceInvitation,
   DepartureImpact,
+  Model,
   SpaceInvitationKind,
   SshAuthKind,
   SshProbeResult,
 } from "@/shared/api";
+
+// The phone Back stack needs to know when a child dialog owns the next step.
+export function createModelDialogState() {
+  const [open, setOpen] = createSignal(false);
+  return { open, setOpen };
+}
 
 // Section drafts and confirmations live for the whole dialog, not for one
 // mount of its pane. A phone's Back removes the pane from the DOM; reopening a
 // section must restore the state the User already entered.
 export function createModelSectionState() {
   const [armedRemove, setArmedRemove] = createSignal<string | null>(null);
-  return { armedRemove, setArmedRemove };
+  const [configuring, setConfiguring] = createSignal<Model | null>(null);
+  const [adding, setAdding] = createSignal<"all" | "voice" | null>(null);
+  const search = createModelDialogState();
+  const voice = createModelDialogState();
+  const hasDialog = () => !!(configuring() || adding() || search.open() || voice.open());
+  function closeDialogs() {
+    setConfiguring(null);
+    setAdding(null);
+    search.setOpen(false);
+    voice.setOpen(false);
+  }
+  const [openProviders, setOpenProviders] = createSignal<ReadonlySet<string>>(new Set());
+  function toggleProvider(id: string, open: boolean) {
+    setOpenProviders((current) => {
+      const next = new Set(current);
+      if (open) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
+  return {
+    armedRemove,
+    setArmedRemove,
+    openProviders,
+    toggleProvider,
+    configuring,
+    setConfiguring,
+    adding,
+    setAdding,
+    search,
+    voice,
+    hasDialog,
+    closeDialogs,
+  };
 }
 
 export function createComputersSectionState() {

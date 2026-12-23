@@ -23,18 +23,17 @@ import {
 import ActionMenu from "@/shared/ui/ActionMenu";
 import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
-import Checkbox from "@/shared/ui/Checkbox";
-import { Field, Input, Select, Textarea } from "@/shared/ui/Field";
+import { Field, Input, Select } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
-import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import PasswordInput from "@/shared/ui/PasswordInput";
 import ProviderMark from "@/shared/ui/ProviderMark";
 import SearchInput from "@/shared/ui/SearchInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
-import StatePill from "@/shared/ui/StatePill";
 import VendorPicker from "@/shared/ui/VendorPicker";
 import ModelRow from "./ModelRow";
+import { MODEL_ROLES, type ModelRole, modelRole, modelRoleLabel } from "./modelRole";
+import "./ProviderCard.css";
 
 // The protocol a Provider speaks, in the reader's words.
 function protocolLabel(protocol: string): string {
@@ -45,14 +44,26 @@ function protocolLabel(protocol: string): string {
 // metadata-only refresh that touches no network.
 export type ProviderRefreshOutcome = "endpoint" | "metadata" | false;
 
-// One connected Provider: its identity in the head, its Models in the body. The
-// head keeps the two frequent controls (open, more); the menu keeps the
-// maintenance actions out of the row's way. The body owns in-place editing,
-// the connection probe, and the Model list's add/remove/batch controls.
+function matchesText(text: string, query: string): boolean {
+  const words = query
+    .trim()
+    .toLowerCase()
+    .split(/\s+/u)
+    .filter((word) => word !== "");
+  if (words.length === 0) return true;
+  const haystack = text.toLowerCase();
+  return words.every((word) => haystack.includes(word));
+}
+
+// One connected Provider. Collapsed it is a single quiet line: the brand mark,
+// the name a reader knows, the arrow that opens it, and a menu for maintenance.
+// The mark, the name, and the arrow are one hit target. Opened, it lists the
+// Models the Provider offers under the use each serves, indented against a
+// rule that shows what belongs to the Provider above it.
 export default function ProviderCard(props: {
   provider: Provider;
   // The Providers shown beside this one. Two cards may share a name; the
-  // heading then adds the endpoint's host so the cards stay tellable apart.
+  // heading then adds the endpoint's suffix so the cards stay tellable apart.
   siblings?: Provider[];
   models: Model[];
   vendors: CatalogVendor[];
@@ -81,51 +92,37 @@ export default function ProviderCard(props: {
       api_key?: string;
     },
   ) => Promise<boolean>;
-  onAddModels: (provider: string, names: string[]) => Promise<boolean>;
-  onRemoveModel: (provider: string, model: string) => Promise<boolean>;
-  onSetModelsEnabled: (provider: string, models: string[], enabled: boolean) => Promise<boolean>;
   onSet: (model: string, overrides: ModelOverrides) => Promise<boolean>;
   onReset: (model: string, fields: ModelOverrideField[]) => Promise<boolean>;
-  onDefault?: (model: string) => Promise<boolean>;
   // Opens one Model's configuration page in place of the Models pane.
   onConfigure?: (model: Model) => void;
-  // How many of the Provider's Models are enabled, before the reader's filter.
-  enabledCount?: number;
-  // Whether this Provider holds the Space's default Model, which cannot be
-  // paused out from under the Space.
+  // Whether this Provider holds the Space's default Model. It then cannot be
+  // disabled or removed out from under the Space; the menu says why.
   holdsDefault?: boolean;
-  // The surface that lists the cards owns which one is open: a Provider write
+  // The surface that lists the cards owns which are open: a Provider write
   // replaces the record object, and the card must keep the state the reader
   // left it in rather than collapsing under them.
   open: boolean;
   onToggle: (open: boolean) => void;
-  // The card's Enabled filter is owned by the list so a Provider write that
-  // replaces the record does not reset it.
-  onlyEnabled?: boolean;
-  onToggleOnlyEnabled?: (enabled: boolean) => void;
-  // A disabled Personal Provider may still be removed, but not edited or
-  // refreshed until an Admin allows Personal Providers again.
+  // A disabled Personal Provider may still be removed, but not edited,
+  // refreshed, or re-tested until an Admin allows Personal Providers again.
   maintain?: boolean;
-  // The number of Models the Provider holds, before the reader's filter.
-  total?: number;
 }) {
-  const [query, setQuery] = createSignal("");
   const [editing, setEditing] = createSignal(false);
   const [editName, setEditName] = createSignal("");
   const [editBaseUrl, setEditBaseUrl] = createSignal("");
   const [editProtocol, setEditProtocol] = createSignal<ProviderProtocol>("chat_completions");
   const [editMetadataVendor, setEditMetadataVendor] = createSignal("");
   const [editKey, setEditKey] = createSignal("");
-  const [addingModels, setAddingModels] = createSignal(false);
-  const [newModels, setNewModels] = createSignal("");
-  const [discovered, setDiscovered] = createSignal<string[]>([]);
-  const [selectedDiscovered, setSelectedDiscovered] = createSignal<Set<string>>(new Set<string>());
-  const [fetchingModels, setFetchingModels] = createSignal(false);
-  const [fetchError, setFetchError] = createSignal<string | null>(null);
   const [note, setNote] = createSignal<string | null>(null);
   const [testing, setTesting] = createSignal(false);
   const [testResult, setTestResult] = createSignal<ProviderTestResult | null>(null);
   const [saving, setSaving] = createSignal(false);
+  const [query, setQuery] = createSignal("");
+  const [onlyEnabled, setOnlyEnabled] = createSignal(false);
+  // A row disabled while the Enabled filter is on stays put with its own undo,
+  // so the list never jumps under the pointer that just changed it.
+  const [retained, setRetained] = createSignal<ReadonlySet<string>>(new Set<string>());
   let menuTrigger: HTMLButtonElement | undefined;
   // A key draft belongs to the permission that opened it. When the Space stops
   // allowing Personal Provider maintenance, the draft goes with the form.
@@ -135,10 +132,12 @@ export default function ProviderCard(props: {
       if (maintain === false) {
         setEditing(false);
         setEditKey("");
-        setAddingModels(false);
       }
     },
   );
+  // Rows render by `model.id`, so a write that answers by reading the list
+  // again keeps each row's switch, its pending state, and the keyboard.
+  const byId = createMemo(() => new Map(props.models.map((model) => [model.id, model])));
   const name = () =>
     providerSourceName(props.provider, props.vendors, props.siblings ?? [props.provider]);
   const markName = () => providerDisplayName(props.provider, props.vendors);
@@ -146,46 +145,81 @@ export default function ProviderCard(props: {
   const editableName = () => safeProviderName(props.provider.name ?? "");
   const enabled = () => providerEnabled(props.provider);
   const custom = () => props.provider.vendor === null;
-  // A catalog connection may override its endpoint or protocol. Only collapse
-  // an exact catalog match; never hide a gateway behind the vendor's name.
-  const matchesCatalog = () =>
-    props.vendors.some(
-      (vendor) =>
-        vendor.id === props.provider.vendor &&
-        vendor.api === props.provider.base_url &&
-        vendor.protocol === props.provider.protocol,
-    );
-  const total = () => props.total ?? props.models.length;
-  const enabledCount = () =>
-    props.enabledCount ?? props.models.filter((model) => modelEnabled(model)).length;
-  const models = () => props.models;
-  const filteredByState = createMemo(() =>
-    props.onlyEnabled === true ? models().filter((model) => modelEnabled(model)) : models(),
+  const maintainable = () => props.maintain !== false;
+  const total = () => props.models.length;
+  const enabledCount = () => props.models.filter((model) => modelEnabled(model)).length;
+  const long = () => total() > 6;
+  // Only a list long enough to hide rows earns a search, and only a partly
+  // curated Provider earns the state filter.
+  const canFilter = () =>
+    long() && enabled() && (onlyEnabled() || (enabledCount() > 0 && enabledCount() < total()));
+  const failed = () => testResult() !== null && testResult()?.ok === false;
+  const summary = () => {
+    if (!enabled()) return t("settings.providers.disabledState");
+    if (failed()) return providerTestMessage(testResult() as ProviderTestResult);
+    if (total() > 0 && enabledCount() === 0) return t("settings.providers.modelsAllDisabled");
+    return "";
+  };
+  const roles = createMemo<ModelRole[]>(() => {
+    const present = new Set<ModelRole>(props.models.map((model) => modelRole(model)));
+    return MODEL_ROLES.filter((role) => present.has(role));
+  });
+  const matching = createMemo(() =>
+    props.models.filter((model) =>
+      matchesText(
+        `${model.display_name ?? ""} ${model.name} ${modelRoleLabel(modelRole(model))}`,
+        query(),
+      ),
+    ),
   );
-  const shown = () => {
-    const needle = query().trim().toLowerCase();
-    if (needle === "") return filteredByState();
-    return filteredByState().filter(
-      (model) =>
-        model.name.toLowerCase().includes(needle) ||
-        (model.display_name ?? "").toLowerCase().includes(needle),
-    );
-  };
-  const otherModels = () => models().filter((model) => !model.is_default);
-  // The edit form's Save answers only a stated change: a blank key on
-  // unchanged fields is not a write.
-  const editDirty = () => {
-    if (editKey().trim() !== "") return true;
-    if (editName().trim() !== editableName()) return true;
-    if (!custom()) return false;
-    return (
-      (editBaseUrl().trim() !== "" && editBaseUrl().trim() !== props.provider.base_url) ||
-      editProtocol() !== props.provider.protocol ||
-      editMetadataVendor().trim() !== (props.provider.metadata_vendor ?? "")
-    );
-  };
-  const anyOtherEnabled = () => otherModels().some((model) => modelEnabled(model));
-  const canMaintainModels = () => props.admin && props.maintain !== false && enabled();
+  const activeMatching = () => matching().filter((model) => modelEnabled(model));
+  const visible = createMemo(() =>
+    canFilter() && onlyEnabled()
+      ? matching().filter((model) => modelEnabled(model) || retained().has(model.id))
+      : matching(),
+  );
+  const groupIds = (role: ModelRole) =>
+    visible()
+      .filter((model) => modelRole(model) === role)
+      .map((model) => model.id);
+  const onlyEnabledView = () => canFilter() && onlyEnabled();
+
+  function clearRetained() {
+    setRetained(new Set<string>());
+  }
+
+  function search(value: string) {
+    clearRetained();
+    setQuery(value);
+  }
+
+  function selectFilter(next: "all" | "enabled") {
+    clearRetained();
+    setOnlyEnabled(next === "enabled");
+  }
+
+  // A second press belongs to this switch, never to another Model: a row the
+  // Enabled filter would hide stays with its own undo until the reader picks
+  // another view.
+  function flip(model: Model, next: boolean) {
+    if (!onlyEnabledView()) return;
+    setRetained((kept) => {
+      const updated = new Set(kept);
+      if (next) updated.delete(model.id);
+      else updated.add(model.id);
+      return updated;
+    });
+  }
+
+  async function restore(model: Model) {
+    if (props.busy || saving()) return;
+    setRetained((kept) => {
+      const updated = new Set(kept);
+      updated.delete(model.id);
+      return updated;
+    });
+    await props.onSet(model.id, { enabled: true });
+  }
 
   function showNote(text: string | null) {
     setNote(text);
@@ -195,13 +229,12 @@ export default function ProviderCard(props: {
   // only, and an empty field keeps the saved one.
   function openEdit() {
     setEditing(true);
-    setAddingModels(false);
     setNote(null);
     setEditName(editableName());
     // An empty replacement keeps the saved endpoint. Never prefill embedded
     // credentials just because an Admin opened the form to change a name.
     const url = props.provider.base_url;
-    setEditBaseUrl(/[?#@]/.test(url) ? "" : url);
+    setEditBaseUrl(/[?#@]/u.test(url) ? "" : url);
     setEditProtocol((props.provider.protocol as ProviderProtocol) ?? "chat_completions");
     setEditMetadataVendor(props.provider.metadata_vendor ?? "");
     setEditKey("");
@@ -297,224 +330,130 @@ export default function ProviderCard(props: {
     }
   }
 
-  function toggleAddModels() {
-    const next = !addingModels();
-    setAddingModels(next);
-    setEditing(false);
-    if (next) {
-      setNewModels("");
-      setDiscovered([]);
-      setSelectedDiscovered(new Set<string>());
-      setFetchError(null);
-    }
-  }
-
-  async function fetchModels() {
-    if (props.busy || fetchingModels()) return;
-    setFetchingModels(true);
-    setFetchError(null);
-    try {
-      const result = await props.onTest(props.provider.id);
-      const existing = new Set(models().map((model) => model.name));
-      if (!result.ok) {
-        setDiscovered([]);
-        setSelectedDiscovered(new Set<string>());
-        setFetchError(providerTestMessage(result));
-        return;
-      }
-      const fresh = (result.models ?? []).filter((name) => !existing.has(name));
-      setDiscovered(fresh);
-      setSelectedDiscovered(new Set<string>());
-      if (fresh.length === 0) setFetchError(t("settings.providers.addModel.empty"));
-    } catch (reason) {
-      setDiscovered([]);
-      setFetchError(messageFor(providerWriteError(reason)));
-    } finally {
-      setFetchingModels(false);
-    }
-  }
-
-  function toggleDiscovered(name: string) {
-    setSelectedDiscovered((current) => {
-      const next = new Set(current);
-      if (next.has(name)) next.delete(name);
-      else next.add(name);
-      return next;
-    });
-  }
-
-  async function addModels() {
-    if (props.busy || saving()) return;
-    const names = newModels()
-      .split(/[,，\n]+/)
-      .map((entry) => entry.trim())
-      .filter((entry, index, all) => entry !== "" && all.indexOf(entry) === index);
-    const selected = [...selectedDiscovered()];
-    const allNames = [...new Set([...selected, ...names])];
-    if (allNames.length === 0) return;
-    setSaving(true);
-    const saved = await props.onAddModels(props.provider.id, allNames);
-    setSaving(false);
-    if (saved) {
-      setNewModels("");
-      setDiscovered([]);
-      setSelectedDiscovered(new Set<string>());
-      setAddingModels(false);
-      showNote(t("settings.providers.addModel.done"));
-    }
-  }
-
-  async function removeModel(model: string) {
-    if (props.busy || saving()) return;
-    setSaving(true);
-    const saved = await props.onRemoveModel(props.provider.id, model);
-    setSaving(false);
-    if (saved) {
-      showNote(t("settings.providers.removeModel.done"));
-    }
-  }
-
-  async function enableAll() {
-    if (props.busy || saving()) return;
-    setSaving(true);
-    const saved = await props.onSetModelsEnabled(
-      props.provider.id,
-      models()
-        .filter((model) => !modelEnabled(model))
-        .map((model) => model.id),
-      true,
-    );
-    setSaving(false);
-    if (saved) showNote(t("settings.providers.modelsEnabled"));
-  }
-
-  async function keepOnlyDefault() {
-    if (props.busy || saving() || !props.holdsDefault) return;
-    setSaving(true);
-    const saved = await props.onSetModelsEnabled(
-      props.provider.id,
-      otherModels()
-        .filter((model) => modelEnabled(model))
-        .map((model) => model.id),
-      false,
-    );
-    setSaving(false);
-    if (saved) showNote(t("settings.providers.modelsEnabled"));
+  // Folding is the whole header's job. A filter belongs to this visit, so
+  // collapsing returns the card to its plain list.
+  function fold() {
+    clearRetained();
+    props.onToggle(!props.open);
   }
 
   return (
     <article
-      class={["provider-card", props.open ? "is-open" : "", enabled() ? "" : "is-paused"]
+      class={["provider-card", props.open ? "is-open" : "", enabled() ? "" : "is-disabled"]
         .filter(Boolean)
         .join(" ")}
+      data-provider={props.provider.id}
     >
       <header class="provider-card__head">
-        <ProviderMark
-          name={markName()}
-          vendor={props.provider.vendor ?? props.provider.metadata_vendor}
-        />
-        <div class="provider-card__identity">
-          <h3 class="provider-card__name">{name()}</h3>
-          <p class="provider-card__meta">
-            <StatePill
-              state={enabled() ? "connected" : "idle"}
-              label={
-                enabled() ? t("settings.providers.configured") : t("settings.providers.paused")
-              }
-            />
-            <span aria-hidden="true">·</span>
-            <span>
-              {enabledCount() === total()
-                ? total() === 1
-                  ? t("settings.models.providerOneModel")
-                  : t("settings.models.providerModels", { count: total() })
-                : t("settings.models.providerEnabledCount", {
-                    enabled: enabledCount(),
-                    total: total(),
-                  })}
-            </span>
-          </p>
-          <Show when={props.open || !matchesCatalog()}>
-            <p class="provider-card__meta provider-card__address">
-              <Show when={host() && host() !== markName()}>
-                <span class="mono">{host()}</span>
-              </Show>
-              <Badge>{protocolLabel(props.provider.protocol)}</Badge>
-            </p>
-          </Show>
-        </div>
-        <div class="provider-card__actions">
-          <IconButton
-            icon={props.open ? "chevron-up" : "chevron-down"}
-            class="provider-card__expand"
-            ariaExpanded={props.open}
-            label={t(
-              props.open ? "settings.models.provider.collapse" : "settings.models.provider.expand",
-              { name: name() },
-            )}
-            onClick={() => props.onToggle(!props.open)}
+        <button
+          type="button"
+          class="provider-card__toggle"
+          data-provider-toggle={props.provider.id}
+          aria-expanded={props.open ? "true" : "false"}
+          aria-controls={`provider-models-${props.provider.id}`}
+          aria-label={t(
+            props.open ? "settings.models.provider.collapse" : "settings.models.provider.expand",
+            { name: name() },
+          )}
+          onClick={fold}
+        >
+          <ProviderMark
+            name={markName()}
+            vendor={props.provider.vendor ?? props.provider.metadata_vendor}
           />
-          <Show when={props.admin}>
-            <ActionMenu
-              label={t("settings.models.provider.more", { name: name() })}
-              onTrigger={(element) => {
-                menuTrigger = element;
-              }}
-              items={[
-                ...(props.maintain === false
-                  ? []
-                  : [
-                      {
-                        label: t("settings.providers.test"),
-                        icon: "wifi" as const,
-                        disabled: props.busy || testing(),
-                        onSelect: () => {
-                          props.onToggle(true);
-                          void test();
-                        },
-                      },
-                      {
-                        label: t("settings.providers.refresh"),
-                        icon: "repeat" as const,
-                        disabled: props.busy,
-                        onSelect: () => {
-                          props.onToggle(true);
-                          void refresh();
-                        },
-                      },
-                      {
-                        label: t("settings.providers.edit"),
-                        icon: "edit" as const,
-                        disabled: props.busy,
-                        onSelect: () => {
-                          props.onToggle(true);
-                          openEdit();
-                        },
-                      },
-                      {
-                        label:
-                          enabled() && props.holdsDefault
-                            ? t("settings.providers.pause.default")
-                            : enabled()
-                              ? t("settings.providers.pause")
-                              : t("settings.providers.enable"),
-                        icon: enabled() ? ("pause" as const) : ("play" as const),
-                        disabled: props.busy || (enabled() && props.holdsDefault === true),
-                        onSelect: () =>
-                          void props.onEdit(props.provider.id, { enabled: !enabled() }),
-                      },
-                    ]),
-                {
-                  label: t("settings.providers.remove"),
-                  icon: "trash" as const,
-                  danger: true,
-                  disabled: props.busy,
-                  onSelect: () => props.onArmRemove(props.provider.id),
-                },
-              ]}
-            />
+          <span class="provider-card__name">{name()}</span>
+          <Icon name="chevron-down" size="sm" class="provider-card__arrow" />
+          <Show when={summary()}>
+            <span
+              class="provider-card__status"
+              id={`provider-status-${props.provider.id}`}
+              data-error={failed() ? "true" : undefined}
+            >
+              {summary()}
+            </span>
           </Show>
-        </div>
+        </button>
+        <Show when={props.admin}>
+          <Show when={failed() && maintainable()}>
+            <Button variant="quiet" size="sm" disabled={props.busy || testing()} onClick={test}>
+              {t("settings.providers.retry")}
+            </Button>
+          </Show>
+          <ActionMenu
+            label={t("settings.models.provider.more", { name: name() })}
+            header={
+              <>
+                <Show when={host() !== "" && host() !== name()}>
+                  <span class="provider-card__host mono">{host()}</span>
+                </Show>
+                <Show when={props.holdsDefault}>
+                  <span class="provider-card__reason">
+                    {t("settings.providers.disable.defaultHint")}
+                  </span>
+                </Show>
+              </>
+            }
+            onTrigger={(element) => {
+              menuTrigger = element;
+            }}
+            items={[
+              ...(maintainable()
+                ? [
+                    {
+                      label: t("settings.providers.test"),
+                      icon: "wifi" as const,
+                      disabled: props.busy || testing(),
+                      onSelect: () => {
+                        props.onToggle(true);
+                        void test();
+                      },
+                    },
+                    {
+                      label: t("settings.providers.refresh"),
+                      icon: "repeat" as const,
+                      disabled: props.busy,
+                      onSelect: () => {
+                        props.onToggle(true);
+                        void refresh();
+                      },
+                    },
+                    {
+                      label: t("settings.providers.edit"),
+                      icon: "edit" as const,
+                      disabled: props.busy,
+                      onSelect: () => {
+                        props.onToggle(true);
+                        openEdit();
+                      },
+                    },
+                    {
+                      label: enabled()
+                        ? t(
+                            props.holdsDefault
+                              ? "settings.providers.disable.default"
+                              : "settings.providers.disable",
+                          )
+                        : t("settings.providers.enable"),
+                      icon: enabled() ? ("minus" as const) : ("check" as const),
+                      // Taking the Space's default Model away is a change the
+                      // reader makes in the default picker, not here.
+                      disabled: props.busy || (enabled() && props.holdsDefault === true),
+                      onSelect: () => void props.onEdit(props.provider.id, { enabled: !enabled() }),
+                    },
+                  ]
+                : []),
+              {
+                label: t("settings.providers.remove"),
+                icon: "trash" as const,
+                danger: true,
+                // The Space's default Model must keep the Provider that serves
+                // it, so its own removal is refused with the same sentence.
+                disabled: props.busy || props.holdsDefault === true,
+                onSelect: () => props.onArmRemove(props.provider.id),
+              },
+            ]}
+          />
+        </Show>
         <Show when={props.admin}>
           <InlineConfirm
             armed={props.armedRemove === props.provider.id}
@@ -535,15 +474,19 @@ export default function ProviderCard(props: {
         </Show>
       </header>
 
-      <Show when={props.open}>
-        <div class="provider-card__body">
+      <div
+        id={`provider-models-${props.provider.id}`}
+        class="provider-card__body"
+        hidden={!props.open}
+      >
+        <Show when={props.open}>
           <Show when={note()}>
             <p class="panel__note settings-models__note" role="status">
               {note()}
             </p>
           </Show>
 
-          <Show when={editing() && props.maintain !== false}>
+          <Show when={editing() && maintainable()}>
             <form
               class="provider-edit"
               onSubmit={(event) => {
@@ -601,7 +544,7 @@ export default function ProviderCard(props: {
                     name="provider_metadata_vendor"
                     ariaLabel={t("settings.providers.metadataVendor")}
                     emptyLabel={t("settings.providers.metadataVendor.none")}
-                    searchPlaceholder={t("settings.models.quick.search")}
+                    searchPlaceholder={t("settings.models.search")}
                     value={editMetadataVendor()}
                     options={props.vendors.map((vendor) => ({
                       value: vendor.id,
@@ -644,11 +587,7 @@ export default function ProviderCard(props: {
                 >
                   {testing() ? t("common.working") : t("settings.providers.test")}
                 </Button>
-                <Button
-                  variant="primary"
-                  type="submit"
-                  disabled={props.busy || saving() || !editDirty()}
-                >
+                <Button variant="primary" type="submit" disabled={props.busy || saving()}>
                   {props.busy || saving() ? t("common.working") : t("common.save")}
                 </Button>
               </div>
@@ -673,7 +612,7 @@ export default function ProviderCard(props: {
                       : t("settings.providers.test.modelMissing")}
                   </p>
                 </Show>
-                <Show when={props.maintain !== false && custom() && result().suggested_base_url}>
+                <Show when={maintainable() && custom() && result().suggested_base_url}>
                   {(suggested) => (
                     <Button
                       variant="link"
@@ -694,188 +633,97 @@ export default function ProviderCard(props: {
             )}
           </Show>
 
-          <div class="provider-card__tools">
-            <SearchInput
-              size="sm"
-              name={`model_search_${props.provider.id}`}
-              ariaLabel={t("settings.models.search")}
-              placeholder={t("settings.models.search")}
-              value={query()}
-              onInput={setQuery}
-            />
-            <Show when={custom() && canMaintainModels()}>
-              <Button
-                variant="ghost"
+          <div class="provider-card__address">
+            <Show when={host() && host() !== markName()}>
+              <span class="mono">{host()}</span>
+            </Show>
+            <Badge>{protocolLabel(props.provider.protocol)}</Badge>
+          </div>
+
+          <Show when={long()}>
+            <div class="provider-card__tools">
+              <SearchInput
                 size="sm"
-                disabled={props.busy || saving()}
-                onClick={toggleAddModels}
-              >
-                <Icon name="plus" size="sm" />
-                {t("settings.providers.addModel")}
-              </Button>
-            </Show>
-          </div>
-
-          <div class="model-filter provider-card__filters">
-            <SegmentedControl<"all" | "enabled">
-              label={t("settings.models.filter")}
-              value={props.onlyEnabled === true ? "enabled" : "all"}
-              items={[
-                {
-                  value: "all",
-                  label: t("settings.models.filter.allCount", { count: total() }),
-                },
-                {
-                  value: "enabled",
-                  label: t("settings.models.filter.enabledCount", { count: enabledCount() }),
-                },
-              ]}
-              onChange={(value) => props.onToggleOnlyEnabled?.(value === "enabled")}
-            />
-            <Show when={canMaintainModels()}>
-              <span class="provider-card__batch">
-                <Button
-                  variant="link"
-                  disabled={props.busy || saving() || enabledCount() === total()}
-                  onClick={() => void enableAll()}
-                >
-                  {t("settings.providers.enableAll")}
-                </Button>
-                <Button
-                  variant="link"
-                  disabled={props.busy || saving() || !props.holdsDefault || !anyOtherEnabled()}
-                  onClick={() => void keepOnlyDefault()}
-                >
-                  {t("settings.providers.keepDefault")}
-                </Button>
-              </span>
-            </Show>
-          </div>
-
-          <Show when={addingModels() && canMaintainModels()}>
-            <form
-              class="provider-add-model"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void addModels();
-              }}
-            >
-              <div class="provider-add-model__discover">
-                <Button
-                  variant="quiet"
-                  disabled={props.busy || fetchingModels()}
-                  onClick={() => void fetchModels()}
-                >
-                  {fetchingModels()
-                    ? t("settings.providers.addModel.fetching")
-                    : t("settings.providers.addModel.fetch")}
-                </Button>
-                <Show when={fetchError()}>
-                  {(message) => (
-                    <p class="field__hint" role="status">
-                      {message()}
-                    </p>
-                  )}
-                </Show>
-                <Show when={discovered().length > 0}>
-                  <div class="provider-add-model__list">
-                    <For each={discovered()}>
-                      {(name) => (
-                        <Checkbox
-                          checked={selectedDiscovered().has(name)}
-                          onChange={() => toggleDiscovered(name)}
-                        >
-                          <span class="mono">{name}</span>
-                        </Checkbox>
-                      )}
-                    </For>
-                  </div>
-                </Show>
-              </div>
-              <Field
-                label={t("settings.providers.addModel.title")}
-                forId="provider-add-models"
-                hint={t("settings.providers.addModel.hint")}
-              >
-                <Textarea
-                  id="provider-add-models"
-                  class="mono provider-manual__input"
-                  name="new_models"
-                  rows={2}
-                  placeholder={t("settings.providers.addModel.placeholder")}
-                  value={newModels()}
-                  onInput={(event) => setNewModels(event.currentTarget.value)}
+                name={`model_search_${props.provider.id}`}
+                ariaLabel={t("settings.models.search")}
+                placeholder={t("settings.providers.searchModels")}
+                value={query()}
+                onInput={search}
+              />
+              <Show when={canFilter()}>
+                <SegmentedControl<"all" | "enabled">
+                  label={t("settings.models.filter")}
+                  value={onlyEnabled() ? "enabled" : "all"}
+                  items={[
+                    {
+                      value: "all",
+                      label: t("settings.models.filter.allCount", { count: matching().length }),
+                    },
+                    {
+                      value: "enabled",
+                      label: t("settings.models.filter.enabledCount", {
+                        count: activeMatching().length,
+                      }),
+                    },
+                  ]}
+                  onChange={selectFilter}
                 />
-              </Field>
-              <div class="provider-edit__actions">
-                <Button
-                  variant="quiet"
-                  onClick={() => {
-                    setAddingModels(false);
-                    setNewModels("");
-                  }}
-                >
-                  {t("common.cancel")}
-                </Button>
-                <Button
-                  variant="primary"
-                  type="submit"
-                  disabled={
-                    props.busy ||
-                    saving() ||
-                    (newModels().trim() === "" && selectedDiscovered().size === 0)
-                  }
-                >
-                  {t("settings.providers.addModel")}
-                </Button>
-              </div>
-            </form>
-          </Show>
-
-          <Show
-            when={models().length > 0}
-            fallback={
-              <p class="rows__empty">
-                {props.onlyEnabled === true
-                  ? t("settings.models.filter.empty")
-                  : t("settings.models.empty.provider")}
-              </p>
-            }
-          >
-            <div class="model-list">
-              <For each={shown()}>
-                {(model) => (
-                  <ModelRow
-                    model={model}
-                    vendor={props.provider.vendor}
-                    protocol={props.provider.protocol}
-                    admin={props.admin}
-                    busy={props.busy || saving()}
-                    configurable={props.maintain !== false}
-                    providerEnabled={enabled()}
-                    onSet={props.onSet}
-                    onReset={props.onReset}
-                    onDefault={enabled() ? props.onDefault : undefined}
-                    onConfigure={props.onConfigure}
-                    onRemove={
-                      custom() && canMaintainModels() && !model.is_default
-                        ? async () => removeModel(model.name)
-                        : undefined
-                    }
-                  />
-                )}
-              </For>
-              <Show when={shown().length === 0}>
-                <p class="rows__empty" role="status">
-                  {query().trim() !== ""
-                    ? t("search.empty", { query: query().trim() })
-                    : t("settings.models.filter.empty")}
-                </p>
               </Show>
             </div>
           </Show>
-        </div>
-      </Show>
+
+          <Show
+            when={visible().length > 0}
+            fallback={
+              <p class="provider-card__empty" role="status">
+                {total() === 0
+                  ? t("settings.models.empty.provider")
+                  : matching().length > 0
+                    ? t("settings.providers.modelsEmpty.disabled")
+                    : t("settings.providers.modelsEmpty")}
+              </p>
+            }
+          >
+            <div class="provider-card__models">
+              <For each={roles()}>
+                {(role) => (
+                  <Show when={groupIds(role).length > 0}>
+                    <div class="model-group">
+                      <Show when={roles().length > 1}>
+                        <h3 class="model-group__title">{modelRoleLabel(role)}</h3>
+                      </Show>
+                      <For each={groupIds(role)}>
+                        {(id) => (
+                          <Show when={byId().get(id)}>
+                            {(model) => (
+                              <ModelRow
+                                model={model()}
+                                vendor={props.provider.vendor}
+                                protocol={props.provider.protocol}
+                                admin={props.admin}
+                                busy={props.busy || saving()}
+                                configurable={maintainable()}
+                                providerEnabled={enabled()}
+                                showPausedMark={props.provider.scope === "deployment"}
+                                retained={retained().has(model().id)}
+                                onSet={props.onSet}
+                                onReset={props.onReset}
+                                onConfigure={props.onConfigure}
+                                onFlip={flip}
+                                onRestore={() => void restore(model())}
+                              />
+                            )}
+                          </Show>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
+                )}
+              </For>
+            </div>
+          </Show>
+        </Show>
+      </div>
     </article>
   );
 }

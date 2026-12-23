@@ -85,6 +85,8 @@ export interface SettingsState {
   // The default Model the last Provider connect recorded, when it recorded
   // one. Null means the connect kept the existing default.
   lastProviderDefault: string | null;
+  // The write receipt, not the ordering of a concurrent list refresh, identifies the new row.
+  lastProviderId: string | null;
   // Usage & quota reads owned by the Settings dialog.
   usagePeriod: UsagePeriod;
   // Which usage families the personal Usage read aggregates.
@@ -155,6 +157,7 @@ export function emptySettingsState(): SettingsState {
     allowPersonalProviders: true,
     defaultThinking: null,
     lastProviderDefault: null,
+    lastProviderId: null,
     usagePeriod: "month",
     myUsageKind: "all",
     myUsage: null,

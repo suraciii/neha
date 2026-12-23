@@ -12,7 +12,11 @@ Every Provider belongs to one of three scopes:
 
 ## See your Usage and cost
 
-Open **Settings → Usage**. It starts on **My usage**. Choose the period beside the title. Today and This month start at midnight UTC on the first day of the period. The 7-day and 30-day options count back from now. The monthly limit always refers to the current UTC month, regardless of the selected period.
+For Model costs only, open **Settings → Models → Usage & costs**. Choose a period and open a Model to see its recorded charges and current price. Back returns to the Models you were viewing. The amount excludes Hosted Compute; a monthly Space limit can still cover both Models and Hosted Compute.
+
+For the full report, open **Settings → Usage**. It starts on **My usage**.
+
+Choose the period beside the title. Today and This month start at midnight UTC on the first day of the period. The 7-day and 30-day options count back from now. The monthly limit always refers to the current UTC month, regardless of the selected period.
 
 Check the total against its sources. The price already reflects cache savings; do not subtract them again. One Run can make several Model calls. Switch the breakdown by Bot, Model, call type or Computer, then open a row for its counts. **Usage details** shows the period's token counts and cache savings. You can also run `neha usage me` in the CLI.
 
@@ -22,7 +26,7 @@ For both cost and token counts, open [Run details](#run-activity) or **Advanced 
 
 Costs for Personal and Space Providers are estimates derived from the built-in Catalog price table, explicit Model overrides, or native cost values reported by compatible gateways. Deployment hosted Model and hosted web search charges are authoritative debits against the Space's credit balance.
 
-Models without a Catalog price or manual override are marked unpriced: their tokens are still counted, while their monetary amount is reported separately rather than treated as `$0.00`.
+A missing price is not `$0.00`. Unpriced calls still count toward token totals. Choose **View source** to locate an unpriced Model. Open its row to see the current rate and, if you manage that source, set or edit its price. New prices apply to future calls; they do not recalculate earlier charges.
 
 A total that only covers unpriced calls shows Unknown. A total that mixes priced and unpriced calls shows the recorded amount with a plus suffix and keeps the unpriced call count beside it.
 

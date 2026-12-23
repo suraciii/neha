@@ -1,19 +1,18 @@
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api, type VoiceConfig, type VoiceModelOption } from "@/shared/api";
+import type { Model, Provider, VoiceConfig, VoiceModelOption } from "@/shared/api";
 import {
   currentSpeakId,
   dictationVoiceChoice,
-  type SpeakState,
   setDictationVoiceChoice,
   setSpeechVoiceChoice,
   speakText,
   speechVoiceChoice,
   stopSpeak,
 } from "@/shared/audio";
-import { setLocale } from "@/shared/i18n";
-import VoiceModelsFold from "./VoiceModelsFold";
+import { loadAllCatalogs, setLocale } from "@/shared/i18n";
+import VoiceModelsFold, { type VoiceModelsFoldProps } from "./VoiceModelsFold";
 
 vi.mock("@/shared/audio", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/shared/audio")>();
@@ -25,7 +24,9 @@ vi.mock("@/shared/audio", async (importOriginal) => {
   };
 });
 
-const openai: VoiceModelOption = {
+const { api } = await import("@/shared/api");
+
+const openaiTranscribe: VoiceModelOption = {
   provider_id: "p-openai",
   provider_name: "OpenAI",
   provider_scope: "space",
@@ -34,7 +35,7 @@ const openai: VoiceModelOption = {
   display_name: "GPT-4o Transcribe",
 };
 
-const groq: VoiceModelOption = {
+const groqWhisper: VoiceModelOption = {
   provider_id: "p-groq",
   provider_name: "Groq",
   provider_scope: "space",
@@ -43,11 +44,7 @@ const groq: VoiceModelOption = {
   display_name: "Whisper Large v3 Turbo",
 };
 
-function config(overrides: Partial<VoiceConfig> = {}): VoiceConfig {
-  return { available: true, auto: openai, models: [openai, groq], ...overrides };
-}
-
-const tts1: VoiceModelOption = {
+const openaiTts: VoiceModelOption = {
   provider_id: "p-openai",
   provider_name: "OpenAI",
   provider_scope: "space",
@@ -56,7 +53,7 @@ const tts1: VoiceModelOption = {
   display_name: "TTS 1",
 };
 
-const tts2: VoiceModelOption = {
+const groqTts: VoiceModelOption = {
   provider_id: "p-groq",
   provider_name: "Groq",
   provider_scope: "space",
@@ -65,16 +62,48 @@ const tts2: VoiceModelOption = {
   display_name: "PlayAI TTS",
 };
 
-function speech(overrides: Partial<NonNullable<VoiceConfig["tts"]>> = {}) {
-  return { available: true, auto: tts1, models: [tts1, tts2], ...overrides };
+function config(overrides: Partial<VoiceConfig> = {}): VoiceConfig {
+  return {
+    available: true,
+    auto: openaiTranscribe,
+    models: [openaiTranscribe, groqWhisper],
+    tts: { available: true, auto: openaiTts, models: [openaiTts, groqTts] },
+    ...overrides,
+  };
 }
 
-function speechConfig(overrides: Partial<VoiceConfig> = {}): VoiceConfig {
-  return config({ tts: speech(), ...overrides });
+function provider(id: string, name: string, overrides: Partial<Provider> = {}): Provider {
+  return {
+    id,
+    protocol: "openai_responses",
+    base_url: `https://${id}.example.invalid/v1`,
+    vendor: null,
+    name,
+    enabled: true,
+    scope: "space",
+    ...overrides,
+  };
+}
+
+function speechModel(id: string, providerId: string, speech: "transcribe" | "synthesize"): Model {
+  return {
+    id,
+    name: id,
+    provider: providerId,
+    context_limit: 0,
+    max_output: 0,
+    reads_images: false,
+    thinks: false,
+    tools: false,
+    thinking: null,
+    thinking_levels: [],
+    is_default: false,
+    speech,
+  };
 }
 
 let activeId: string | null = null;
-let activeListener: ((state: SpeakState) => void) | undefined;
+let activeListener: ((state: { status: string }) => void) | undefined;
 
 function wireSpeech() {
   activeId = null;
@@ -84,11 +113,9 @@ function wireSpeech() {
   vi.mocked(currentSpeakId).mockReset();
   vi.mocked(currentSpeakId).mockImplementation(() => activeId);
   vi.mocked(speakText).mockImplementation((options) => {
-    const previousListener = activeListener;
     activeId = options.id;
-    activeListener = options.onState;
-    if (previousListener) previousListener({ status: "stopped" });
-    options.onState?.({ status: "loading" });
+    activeListener = options.onState as (state: { status: string }) => void;
+    options.onState?.({ status: "loading" } as never);
   });
   vi.mocked(stopSpeak).mockImplementation(() => {
     const listener = activeListener;
@@ -98,42 +125,57 @@ function wireSpeech() {
   });
 }
 
-function emitSpeech(state: SpeakState) {
+function emitSpeech(status: "playing" | "ended" | "failed" | "stopped") {
   const listener = activeListener;
-  if (state.status === "ended" || state.status === "failed" || state.status === "stopped") {
+  if (status === "ended" || status === "failed" || status === "stopped") {
     activeId = null;
     activeListener = undefined;
   }
-  listener?.(state);
+  listener?.({ status });
 }
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
+function row(view: ReturnType<typeof render>): HTMLButtonElement {
+  const found = view.container.querySelector<HTMLButtonElement>(".voice-models__row");
+  if (!found) throw new Error("no Voice row");
+  return found;
 }
 
-function foldSummary(view: ReturnType<typeof render>): HTMLElement {
-  const summary = view.container.querySelector<HTMLElement>("summary.disclosure__trigger");
-  if (!summary) throw new Error("no Voice models disclosure summary");
-  return summary;
+function dialog(): HTMLElement {
+  const found = document.querySelector<HTMLElement>(".voice-models__dialog");
+  if (!found) throw new Error("no Voice dialog");
+  return found;
 }
 
-function openFold(view: ReturnType<typeof render>) {
-  flush(() => fireEvent.click(foldSummary(view)));
+function openDialog(view: ReturnType<typeof render>) {
+  flush(() => fireEvent.click(row(view)));
 }
 
-async function loadSelect(view: ReturnType<typeof render>): Promise<HTMLSelectElement> {
-  openFold(view);
-  return waitFor(() =>
-    view.getByRole<HTMLSelectElement>("combobox", { name: "Speech-to-text Model" }),
-  );
+function selectOf(role: "transcribe" | "synthesize"): HTMLSelectElement {
+  const found = dialog().querySelector<HTMLSelectElement>(`[data-voice-role="${role}"] select`);
+  if (!found) throw new Error(`no ${role} select`);
+  return found;
 }
 
-beforeEach(() => {
+// The Models page's own records: the two voice Providers with one speech
+// Model each, exactly what makes the row read on its own.
+const pageProviders = [provider("p-openai", "OpenAI"), provider("p-groq", "Groq")];
+const pageModels = [
+  speechModel("m-transcribe", "p-openai", "transcribe"),
+  speechModel("m-whisper", "p-groq", "transcribe"),
+  speechModel("m-tts-1", "p-openai", "synthesize"),
+  speechModel("m-tts-2", "p-groq", "synthesize"),
+];
+
+function renderFold(overrides: Partial<VoiceModelsFoldProps> = {}) {
+  return render(() => (
+    <VoiceModelsFold providers={pageProviders} models={pageModels} {...overrides} />
+  ));
+}
+
+beforeEach(async () => {
   setLocale("en-US");
+  await loadAllCatalogs("en-US");
+  await loadAllCatalogs("zh-CN");
   wireSpeech();
 });
 
@@ -144,266 +186,257 @@ afterEach(() => {
 });
 
 describe("VoiceModelsFold", () => {
-  it("reads the voice Models on first open and shows the automatic choice and candidates", async () => {
-    const pending = deferred<VoiceConfig>();
-    const voice = vi.spyOn(api, "voiceConfig").mockReturnValue(pending.promise);
-    const view = render(() => <VoiceModelsFold />);
+  it("states the automatic voices on its row and reads them once for the dialog", async () => {
+    const voice = vi.spyOn(api, "voiceConfig").mockResolvedValue(config());
+    const view = renderFold();
 
-    const summary = foldSummary(view);
-    expect(voice).not.toHaveBeenCalled();
-    expect(summary.getAttribute("aria-expanded")).toBe("false");
-    expect(summary.textContent).toContain("Auto");
-
-    openFold(view);
+    await waitFor(() => expect(row(view).textContent).toContain("Auto · OpenAI"));
     expect(voice).toHaveBeenCalledOnce();
-    expect(summary.getAttribute("aria-expanded")).toBe("true");
-    expect(view.getByText("Loading…")).toBeTruthy();
+    expect(row(view).getAttribute("aria-haspopup")).toBe("dialog");
+    expect(document.querySelector(".voice-models__dialog")).toBeNull();
 
-    pending.resolve(config());
-    const select = await waitFor(() =>
-      view.getByRole<HTMLSelectElement>("combobox", { name: "Speech-to-text Model" }),
-    );
-    expect(select.value).toBe("auto");
-    expect(Array.from(select.options).map((option) => option.textContent)).toEqual([
+    openDialog(view);
+    expect(document.querySelector(".voice-models__dialog")).toBeTruthy();
+    await waitFor(() => expect(selectOf("transcribe").value).toBe("auto"));
+    expect(Array.from(selectOf("transcribe").options).map((option) => option.textContent)).toEqual([
       "Auto (recommended)",
       "OpenAI · GPT-4o Transcribe · Space",
       "Groq · Whisper Large v3 Turbo · Space",
     ]);
-    expect(view.getByText("Used automatically right now: OpenAI · GPT-4o Transcribe")).toBeTruthy();
-    expect(summary.textContent).toContain("Auto · OpenAI · GPT-4o Transcribe");
+    expect(
+      within(dialog()).getByText("Used automatically right now: OpenAI · GPT-4o Transcribe"),
+    ).toBeTruthy();
+    expect(selectOf("synthesize").value).toBe("auto");
+    expect(voice).toHaveBeenCalledOnce();
   });
 
-  it("stores a chosen Model on this device and clears the override when Auto returns", async () => {
+  it("stores each role's chosen Model on this device and clears it when Auto returns", async () => {
     vi.spyOn(api, "voiceConfig").mockResolvedValue(config());
-    const view = render(() => <VoiceModelsFold />);
-    const select = await loadSelect(view);
-    const groqOption = Array.from(select.options).find((option) =>
-      option.textContent?.includes("Groq"),
+    const view = renderFold();
+    openDialog(view);
+    await waitFor(() => expect(selectOf("transcribe")).toBeTruthy());
+
+    flush(() =>
+      fireEvent.change(selectOf("transcribe"), {
+        target: { value: JSON.stringify(["p-groq", "m-whisper"]) },
+      }),
     );
-    if (!groqOption) throw new Error("missing Groq option");
-
-    flush(() => fireEvent.change(select, { target: { value: groqOption.value } }));
     expect(dictationVoiceChoice()).toEqual({ providerId: "p-groq", modelId: "m-whisper" });
-    expect(JSON.parse(localStorage.getItem("neha.voice.dictation.stt") ?? "null")).toEqual({
-      providerId: "p-groq",
-      modelId: "m-whisper",
-    });
-    expect(foldSummary(view).textContent).toContain("Whisper Large v3 Turbo");
+    flush(() =>
+      fireEvent.change(selectOf("synthesize"), {
+        target: { value: JSON.stringify(["p-groq", "m-tts-2"]) },
+      }),
+    );
+    expect(speechVoiceChoice()).toEqual({ providerId: "p-groq", modelId: "m-tts-2" });
+    expect(row(view).textContent).toContain("Whisper Large v3 Turbo · PlayAI TTS");
 
-    flush(() => fireEvent.change(select, { target: { value: "auto" } }));
+    flush(() => fireEvent.change(selectOf("transcribe"), { target: { value: "auto" } }));
     expect(dictationVoiceChoice()).toBeNull();
     expect(localStorage.getItem("neha.voice.dictation.stt")).toBeNull();
-    expect(foldSummary(view).textContent).toContain("Auto · OpenAI · GPT-4o Transcribe");
   });
 
-  it("keeps a saved choice that is still offered and clears one that is not", async () => {
-    setDictationVoiceChoice({ providerId: "p-groq", modelId: "m-whisper" });
-    vi.spyOn(api, "voiceConfig").mockResolvedValue(config());
-    const kept = render(() => <VoiceModelsFold />);
-    const select = await loadSelect(kept);
-    const groqOption = Array.from(select.options).find((option) =>
-      option.textContent?.includes("Groq"),
-    );
-    expect(select.value).toBe(groqOption?.value);
-    expect(dictationVoiceChoice()).toEqual({ providerId: "p-groq", modelId: "m-whisper" });
-    expect(foldSummary(kept).textContent).toContain("Whisper Large v3 Turbo");
-    kept.unmount();
-
+  it("clears a saved choice the Space no longer offers", async () => {
     setDictationVoiceChoice({ providerId: "p-gone", modelId: "m-gone" });
-    const stale = render(() => <VoiceModelsFold />);
-    expect(foldSummary(stale).textContent).toContain("Chosen model");
-    const staleSelect = await loadSelect(stale);
-    expect(staleSelect.value).toBe("auto");
-    expect(dictationVoiceChoice()).toBeNull();
-    expect(localStorage.getItem("neha.voice.dictation.stt")).toBeNull();
-    expect(foldSummary(stale).textContent).toContain("Auto · OpenAI · GPT-4o Transcribe");
-  });
-
-  it("guides the reader to Models when none is available and refreshes the read", async () => {
-    const voice = vi
-      .spyOn(api, "voiceConfig")
-      .mockResolvedValueOnce({ available: false, auto: null, models: [] });
-    const view = render(() => <VoiceModelsFold />);
-    openFold(view);
-    await waitFor(() =>
-      expect(foldSummary(view).textContent).toContain("No usable voice model yet"),
-    );
-    expect(view.getByText(/Connect a Provider that supports speech-to-text/)).toBeTruthy();
-    expect(view.queryByRole("combobox")).toBeNull();
-
-    voice.mockResolvedValueOnce(config());
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Refresh" })));
-    await waitFor(() =>
-      expect(view.getByRole("combobox", { name: "Speech-to-text Model" })).toBeTruthy(),
-    );
-    expect(voice).toHaveBeenCalledTimes(2);
-  });
-
-  it("shows a gentle error when the read fails and retries it", async () => {
-    const voice = vi
-      .spyOn(api, "voiceConfig")
-      .mockRejectedValueOnce(new Error("offline"))
-      .mockResolvedValueOnce(config());
-    const view = render(() => <VoiceModelsFold />);
-    openFold(view);
-    await waitFor(() =>
-      expect(view.getByText("Could not read the voice models right now.")).toBeTruthy(),
-    );
-    expect(view.queryByRole("combobox")).toBeNull();
-
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Try again" })));
-    await waitFor(() =>
-      expect(view.getByRole("combobox", { name: "Speech-to-text Model" })).toBeTruthy(),
-    );
-    expect(voice).toHaveBeenCalledTimes(2);
-    expect(view.queryByText("Could not read the voice models right now.")).toBeNull();
-  });
-});
-
-describe("VoiceModelsFold speech synthesis", () => {
-  function ttsSelect(view: ReturnType<typeof render>): HTMLSelectElement {
-    return view.getByRole<HTMLSelectElement>("combobox", { name: "Speech synthesis Model" });
-  }
-
-  async function loadSpeech(view: ReturnType<typeof render>): Promise<HTMLSelectElement> {
-    openFold(view);
-    return waitFor(() => ttsSelect(view));
-  }
-
-  it("shows the speech Models, the automatic choice, and the preview control", async () => {
-    vi.spyOn(api, "voiceConfig").mockResolvedValue(speechConfig());
-    const view = render(() => <VoiceModelsFold />);
-    const select = await loadSpeech(view);
-    expect(select.value).toBe("auto");
-    expect(Array.from(select.options).map((option) => option.textContent)).toEqual([
-      "Auto (recommended)",
-      "OpenAI · TTS 1 · Space",
-      "Groq · PlayAI TTS · Space",
-    ]);
-    expect(view.getByText("Used automatically right now: OpenAI · TTS 1")).toBeTruthy();
-    expect(foldSummary(view).textContent).toContain("Auto · OpenAI · TTS 1");
-    expect(view.getByRole("button", { name: "Preview" })).toBeTruthy();
-  });
-
-  it("stores a chosen speech Model on this device and clears it when Auto returns", async () => {
-    vi.spyOn(api, "voiceConfig").mockResolvedValue(speechConfig());
-    const view = render(() => <VoiceModelsFold />);
-    const select = await loadSpeech(view);
-    const playai = Array.from(select.options).find((option) =>
-      option.textContent?.includes("PlayAI TTS"),
-    );
-    if (!playai) throw new Error("missing PlayAI TTS option");
-
-    flush(() => fireEvent.change(select, { target: { value: playai.value } }));
-    expect(speechVoiceChoice()).toEqual({ providerId: "p-groq", modelId: "m-tts-2" });
-    expect(JSON.parse(localStorage.getItem("neha.voice.speech.tts") ?? "null")).toEqual({
-      providerId: "p-groq",
-      modelId: "m-tts-2",
-    });
-    expect(foldSummary(view).textContent).toContain("PlayAI TTS");
-
-    flush(() => fireEvent.change(select, { target: { value: "auto" } }));
-    expect(speechVoiceChoice()).toBeNull();
-    expect(localStorage.getItem("neha.voice.speech.tts")).toBeNull();
-    expect(foldSummary(view).textContent).toContain("Auto · OpenAI · TTS 1");
-  });
-
-  it("keeps a saved speech choice that is still offered and clears one that is not", async () => {
-    setSpeechVoiceChoice({ providerId: "p-groq", modelId: "m-tts-2" });
-    vi.spyOn(api, "voiceConfig").mockResolvedValue(speechConfig());
-    const kept = render(() => <VoiceModelsFold />);
-    const select = await loadSpeech(kept);
-    const playai = Array.from(select.options).find((option) =>
-      option.textContent?.includes("PlayAI TTS"),
-    );
-    expect(select.value).toBe(playai?.value);
-    expect(speechVoiceChoice()).toEqual({ providerId: "p-groq", modelId: "m-tts-2" });
-    kept.unmount();
-
     setSpeechVoiceChoice({ providerId: "p-gone", modelId: "m-gone" });
-    const stale = render(() => <VoiceModelsFold />);
-    const staleSelect = await loadSpeech(stale);
-    expect(staleSelect.value).toBe("auto");
+    vi.spyOn(api, "voiceConfig").mockResolvedValue(config());
+    const view = renderFold();
+
+    await waitFor(() => expect(row(view).textContent).toContain("Auto · OpenAI"));
+    openDialog(view);
+    await waitFor(() => expect(selectOf("transcribe").value).toBe("auto"));
+    expect(dictationVoiceChoice()).toBeNull();
     expect(speechVoiceChoice()).toBeNull();
-    expect(localStorage.getItem("neha.voice.speech.tts")).toBeNull();
   });
 
-  it("previews the sample through the shared player and stops it when asked", async () => {
-    vi.spyOn(api, "voiceConfig").mockResolvedValue(speechConfig());
-    const view = render(() => <VoiceModelsFold />);
-    await loadSpeech(view);
+  it("re-reads the candidates when a speech Model or its Provider changes underneath", async () => {
+    const voice = vi.spyOn(api, "voiceConfig").mockResolvedValue(config());
+    const [models, setModels] = createSignal<Model[]>([
+      speechModel("m-transcribe", "p-openai", "transcribe"),
+    ]);
+    const [providers, setProviders] = createSignal<Provider[]>([provider("p-openai", "OpenAI")]);
+    const view = render(() => <VoiceModelsFold providers={providers()} models={models()} />);
+    await waitFor(() => expect(voice).toHaveBeenCalledOnce());
 
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Preview" })));
-    expect(vi.mocked(speakText)).toHaveBeenCalledTimes(1);
+    // Turning the only dictation Model off in the list below changes what the
+    // automatic choice can be, so the row must not keep the stale provider.
+    flush(() =>
+      setModels([
+        { ...speechModel("m-transcribe", "p-openai", "transcribe"), overrides: { enabled: false } },
+      ]),
+    );
+    await waitFor(() => expect(voice).toHaveBeenCalledTimes(2));
+    expect(view.container).toBeTruthy();
+    flush(() => setProviders([provider("p-openai", "OpenAI", { enabled: false })]));
+    await waitFor(() => expect(voice).toHaveBeenCalledTimes(3));
+  });
+
+  it("explains a paused voice Provider and takes the reader to it", async () => {
+    vi.spyOn(api, "voiceConfig").mockResolvedValue({
+      available: false,
+      auto: null,
+      models: [],
+      tts: { available: false, auto: null, models: [] },
+    });
+    const onShowProvider = vi.fn();
+    const view = renderFold({
+      providers: [provider("p-openai", "OpenAI", { enabled: false })],
+      models: [speechModel("m-transcribe", "p-openai", "transcribe")],
+      onShowProvider,
+    });
+
+    await waitFor(() => expect(row(view).textContent).toContain("No usable voice model yet"));
+    openDialog(view);
+    await waitFor(() => expect(within(dialog()).getByText("OpenAI is disabled.")).toBeTruthy());
+    flush(() => fireEvent.click(within(dialog()).getByRole("button", { name: "View Provider" })));
+    expect(onShowProvider).toHaveBeenCalledWith("p-openai");
+    expect(document.querySelector(".voice-models__dialog")).toBeNull();
+  });
+
+  it("offers to add a Provider when no voice Provider exists", async () => {
+    vi.spyOn(api, "voiceConfig").mockResolvedValue({
+      available: false,
+      auto: null,
+      models: [],
+      tts: { available: false, auto: null, models: [] },
+    });
+    const onAddProvider = vi.fn();
+    const voice = vi.spyOn(api, "voiceConfig").mockResolvedValue({
+      available: false,
+      auto: null,
+      models: [],
+      tts: { available: false, auto: null, models: [] },
+    });
+    const view = renderFold({ providers: [], models: [], onAddProvider });
+
+    // A Models list with no speech Model leaves the voice routes alone until
+    // the reader asks for the dialog.
+    expect(voice).not.toHaveBeenCalled();
+    expect(row(view).textContent).toContain("Auto");
+    openDialog(view);
+    await waitFor(() => expect(row(view).textContent).toContain("No usable voice model yet"));
+    // Both roles are empty for the same reason, so one hint names it once and
+    // one Add Provider is the whole next step.
+    await waitFor(() =>
+      expect(within(dialog()).getByText("No voice Provider is connected yet.")).toBeTruthy(),
+    );
+    expect(within(dialog()).queryAllByText("No voice Provider is connected yet.")).toHaveLength(1);
+    const adds = within(dialog()).getAllByRole("button", { name: "Add Provider" });
+    expect(adds).toHaveLength(1);
+    flush(() => fireEvent.click(adds[0] as HTMLElement));
+    expect(onAddProvider).toHaveBeenCalledOnce();
+    expect(document.querySelector(".voice-models__dialog")).toBeNull();
+  });
+
+  it("keeps a chosen Model on reopen and still describes Auto in words", async () => {
+    vi.spyOn(api, "voiceConfig").mockResolvedValue(config());
+    const view = renderFold();
+    await waitFor(() => expect(row(view).textContent).toContain("Auto · OpenAI"));
+    openDialog(view);
+    await waitFor(() => expect(selectOf("transcribe").value).toBe("auto"));
+
+    // The automatic choice names itself in words, not only by the word Auto.
+    const described = selectOf("transcribe").getAttribute("aria-describedby");
+    expect(described).toBeTruthy();
+    expect(document.getElementById(described ?? "")?.textContent).toBe(
+      "Used automatically right now: OpenAI · GPT-4o Transcribe",
+    );
+
+    flush(() =>
+      fireEvent.change(selectOf("transcribe"), {
+        target: { value: JSON.stringify(["p-groq", "m-whisper"]) },
+      }),
+    );
+    expect(selectOf("transcribe").value).toBe(JSON.stringify(["p-groq", "m-whisper"]));
+    expect(selectOf("transcribe").getAttribute("aria-describedby")).toBeNull();
+
+    // Closing and reopening keeps the reader's stored choice: the device
+    // preference, not the automatic one, is what the field shows.
+    flush(() => fireEvent.click(within(dialog()).getByRole("button", { name: "Close" })));
+    openDialog(view);
+    await waitFor(() => expect(selectOf("transcribe")).toBeTruthy());
+    expect(selectOf("transcribe").value).toBe(JSON.stringify(["p-groq", "m-whisper"]));
+    expect(row(view).textContent).toContain("Whisper Large v3 Turbo");
+    expect(dictationVoiceChoice()).toEqual({ providerId: "p-groq", modelId: "m-whisper" });
+  });
+
+  it("reopens with fresh candidates only after the page bumps reopen", async () => {
+    const voice = vi.spyOn(api, "voiceConfig").mockResolvedValue(config());
+    const [reopen, setReopen] = createSignal(0);
+    const view = render(() => (
+      <VoiceModelsFold providers={pageProviders} models={pageModels} reopen={reopen()} />
+    ));
+    await waitFor(() => expect(voice).toHaveBeenCalledOnce());
+    expect(document.querySelector(".voice-models__dialog")).toBeNull();
+
+    flush(() => setReopen((value) => value + 1));
+    await waitFor(() => expect(document.querySelector(".voice-models__dialog")).toBeTruthy());
+    expect(voice).toHaveBeenCalledTimes(2);
+    // Closing the dialog keeps it closed on an unchanged reopen value.
+    flush(() => fireEvent.click(within(dialog()).getByRole("button", { name: "Close" })));
+    expect(document.querySelector(".voice-models__dialog")).toBeNull();
+    expect(view.container.querySelectorAll(".voice-models__row")).toHaveLength(1);
+  });
+
+  it("guides the reader when no Model matches a role without pretending it works", async () => {
+    vi.spyOn(api, "voiceConfig").mockResolvedValue(
+      config({ tts: { available: false, auto: null, models: [] } }),
+    );
+    const onShowProvider = vi.fn();
+    const view = renderFold({
+      providers: [provider("p-openai", "OpenAI")],
+      models: [
+        {
+          ...speechModel("m-tts-1", "p-openai", "synthesize"),
+          overrides: { enabled: false },
+        },
+      ],
+      onShowProvider,
+    });
+    openDialog(view);
+    await waitFor(() => expect(selectOf("transcribe")).toBeTruthy());
+    expect(within(dialog()).getByText("Read-aloud Models on OpenAI are disabled.")).toBeTruthy();
+    expect(dialog().querySelector('[data-voice-role="synthesize"] select')).toBeNull();
+    // Toggling the Model that the list already turned off is the reader's next
+    // step, and the page owns that Provider's controls.
+    flush(() => fireEvent.click(within(dialog()).getByRole("button", { name: "View Provider" })));
+    expect(onShowProvider).toHaveBeenCalledWith("p-openai");
+  });
+
+  it("previews the sample through the shared player and stops it when the dialog closes", async () => {
+    vi.spyOn(api, "voiceConfig").mockResolvedValue(config());
+    const view = renderFold();
+    openDialog(view);
+    await waitFor(() => expect(selectOf("synthesize")).toBeTruthy());
+
+    flush(() => fireEvent.click(within(dialog()).getByRole("button", { name: "Preview" })));
     expect(vi.mocked(speakText).mock.calls[0]?.[0]).toMatchObject({
       id: "settings-preview",
       text: "This is how I will sound when reading replies.",
     });
-    expect(view.getByRole("button", { name: "Preparing…" })).toBeTruthy();
+    expect(within(dialog()).getByRole("button", { name: "Preparing…" })).toBeTruthy();
 
-    flush(() => emitSpeech({ status: "playing" }));
-    const stop = view.getByRole("button", { name: "Stop" });
-    expect(stop).toBeTruthy();
-    flush(() => fireEvent.click(stop));
-    expect(vi.mocked(stopSpeak)).toHaveBeenCalledTimes(1);
-    expect(view.getByRole("button", { name: "Preview" })).toBeTruthy();
+    flush(() => emitSpeech("playing"));
+    flush(() => fireEvent.click(within(dialog()).getByRole("button", { name: "Stop" })));
+    expect(vi.mocked(stopSpeak)).toHaveBeenCalledOnce();
+    flush(() => fireEvent.click(within(dialog()).getByRole("button", { name: "Close" })));
+    expect(document.querySelector(".voice-models__dialog")).toBeNull();
   });
 
-  it("shows a gentle preview failure and retries it", async () => {
-    vi.spyOn(api, "voiceConfig").mockResolvedValue(speechConfig());
-    const view = render(() => <VoiceModelsFold />);
-    await loadSpeech(view);
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Preview" })));
-    flush(() => emitSpeech({ status: "failed", failure: "upstream" }));
-    expect(view.getByText("Could not play the sample. Try again.")).toBeTruthy();
-
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Preview" })));
-    expect(vi.mocked(speakText)).toHaveBeenCalledTimes(2);
-    expect(view.queryByText("Could not play the sample. Try again.")).toBeNull();
-  });
-
-  it("stops the sample when the fold closes or the page unmounts", async () => {
-    vi.spyOn(api, "voiceConfig").mockResolvedValue(speechConfig());
-    const view = render(() => <VoiceModelsFold />);
-    await loadSpeech(view);
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Preview" })));
-    flush(() => emitSpeech({ status: "playing" }));
-    openFold(view);
-    expect(vi.mocked(stopSpeak)).toHaveBeenCalledTimes(1);
-
-    // Reopen and start another sample; leaving the page stops it too.
-    openFold(view);
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Preview" })));
-    flush(() => emitSpeech({ status: "playing" }));
-    view.unmount();
-    expect(vi.mocked(stopSpeak)).toHaveBeenCalledTimes(2);
-  });
-
-  it("guides the reader when no speech Model is connected without hiding dictation", async () => {
-    vi.spyOn(api, "voiceConfig").mockResolvedValue(
-      config({ tts: speech({ available: false, auto: null, models: [] }) }),
-    );
-    const view = render(() => <VoiceModelsFold />);
-    openFold(view);
+  it("shows a gentle read failure and retries it from the row", async () => {
+    const voice = vi
+      .spyOn(api, "voiceConfig")
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(config());
+    const view = renderFold();
+    await waitFor(() => expect(voice).toHaveBeenCalledOnce());
+    await waitFor(() => expect(voice).toHaveBeenCalledOnce());
+    openDialog(view);
     await waitFor(() =>
-      expect(view.getByRole("combobox", { name: "Speech-to-text Model" })).toBeTruthy(),
+      expect(within(dialog()).getByText("Could not read the voice models right now.")).toBeTruthy(),
     );
-    expect(
-      view.getByText("No speech synthesis Model is connected yet. Add one in Settings → Models."),
-    ).toBeTruthy();
-    expect(view.queryByRole("combobox", { name: "Speech synthesis Model" })).toBeNull();
-    expect(view.queryByRole("button", { name: "Preview" })).toBeNull();
-  });
-
-  it("shows the speech guidance on a Space that omits speech synthesis entirely", async () => {
-    vi.spyOn(api, "voiceConfig").mockResolvedValue(config());
-    const view = render(() => <VoiceModelsFold />);
-    openFold(view);
-    await waitFor(() =>
-      expect(view.getByRole("combobox", { name: "Speech-to-text Model" })).toBeTruthy(),
-    );
-    expect(
-      view.getByText("No speech synthesis Model is connected yet. Add one in Settings → Models."),
-    ).toBeTruthy();
+    flush(() => fireEvent.click(within(dialog()).getByRole("button", { name: "Try again" })));
+    await waitFor(() => expect(selectOf("transcribe")).toBeTruthy());
+    expect(voice).toHaveBeenCalledTimes(2);
+    expect(within(dialog()).queryByText("Could not read the voice models right now.")).toBeNull();
   });
 });

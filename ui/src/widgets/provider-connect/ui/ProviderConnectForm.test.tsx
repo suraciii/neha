@@ -5,6 +5,7 @@ import {
   ApiError,
   type CatalogVendor,
   type PreviewModel,
+  type Provider,
   type ProviderPreviewResult,
   type ProviderProtocol,
   type ProviderTestResult,
@@ -158,6 +159,12 @@ function form(
     onPreviewProvider?: () => Promise<ProviderPreviewResult>;
     previewError?: unknown;
     testResult?: ProviderTestResult | Promise<ProviderTestResult>;
+    // Present on a Settings surface; the directory presentation follows it.
+    connectedProviders?: Provider[];
+    onShowProvider?: (provider: string) => void;
+    voiceOnly?: boolean;
+    // The first connect embeds the directory and has nothing to cancel.
+    omitCancel?: boolean;
   } = {},
 ) {
   const [initialVendor, setInitialVendor] = createSignal(options.initialVendor ?? "");
@@ -183,7 +190,10 @@ function form(
       onboarding={options.onboarding}
       onConnect={onConnect}
       onProvider={onProvider}
-      onCancel={() => undefined}
+      onCancel={options.omitCancel === true ? undefined : () => undefined}
+      connectedProviders={options.connectedProviders}
+      onShowProvider={options.onShowProvider}
+      voiceOnly={options.voiceOnly}
       onPreviewProvider={
         options.previewError === undefined
           ? options.onPreviewProvider
@@ -1359,5 +1369,248 @@ describe("ProviderConnectForm", () => {
     ));
     flush(() => fireEvent.click(view.getByRole("button", { name: /Advanced/ })));
     expect(view.container.querySelector('select[name="connect_thinking"]')).toBeNull();
+  });
+});
+
+// The Settings surface passes the Providers the Space already holds, which turns
+// the catalog into a searchable directory of one compact row per vendor and
+// enables everything a connection discovers.
+describe("ProviderConnectForm in Settings", () => {
+  function connected(vendorId: string, id: string, name?: string): Provider {
+    return {
+      id,
+      protocol: "chat_completions",
+      base_url: `https://api.${vendorId}.test/v1`,
+      vendor: vendorId,
+      ...(name === undefined ? {} : { name }),
+    };
+  }
+
+  // The vendors a Settings directory offers, including the real brand names a
+  // reader types instead of the company that ships them.
+  const brandDirectory: CatalogVendor[] = [
+    vendor("openai", "OpenAI", "https://api.openai.com/v1"),
+    vendor("anthropic", "Anthropic"),
+    vendor("google", "Google"),
+    vendor("alibaba-cn", "Alibaba (China)", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
+    vendor("moonshotai-cn", "Moonshot AI (China)", "https://api.moonshot.cn/v1"),
+  ];
+
+  function rowNames(container: HTMLElement): string[] {
+    return [...container.querySelectorAll<HTMLButtonElement>(".provider-directory__choice")].map(
+      (row) => row.getAttribute("name") ?? "",
+    );
+  }
+
+  it("searches the directory by brand name, common alias, width, and case", () => {
+    const view = form({ vendors: brandDirectory, connectedProviders: [] });
+    expect(rowNames(view.container)).toEqual([
+      "vendor:openai",
+      "vendor:anthropic",
+      "vendor:google",
+      "vendor:alibaba-cn",
+      "vendor:moonshotai-cn",
+    ]);
+
+    const cases: Array<[string, string[]]> = [
+      ["Claude", ["vendor:anthropic"]],
+      ["  ＣｌＡＵ-ｄｅ  ", ["vendor:anthropic"]],
+      ["ChatGPT", ["vendor:openai"]],
+      ["通义千问", ["vendor:alibaba-cn"]],
+      ["通义 千问", ["vendor:alibaba-cn"]],
+      ["谷歌", ["vendor:google"]],
+      ["kimi", ["vendor:moonshotai-cn"]],
+    ];
+    for (const [query, expected] of cases) {
+      input(view.container, "vendor_search", query);
+      expect(rowNames(view.container), query).toEqual(expected);
+    }
+
+    input(view.container, "vendor_search", "没有这个提供商");
+    expect(rowNames(view.container)).toEqual([]);
+    expect(view.container.textContent).toContain("No Provider matches ‘没有这个提供商’.");
+  });
+
+  it("keeps the keyboard in the search field and moves through the rows", () => {
+    const view = form({ vendors: brandDirectory, connectedProviders: [] });
+    const field = view.getByRole("searchbox", { name: "Search Providers" });
+    const rows = (): HTMLButtonElement[] => [
+      ...view.container.querySelectorAll<HTMLButtonElement>(".provider-directory__choice"),
+    ];
+    const row = (index: number): HTMLButtonElement => {
+      const target = rows()[index];
+      if (!target) throw new Error(`no directory row ${index}`);
+      return target;
+    };
+
+    flush(() => fireEvent.keyDown(field, { key: "ArrowDown" }));
+    expect(document.activeElement).toBe(row(0));
+    flush(() => fireEvent.keyDown(row(0), { key: "ArrowDown" }));
+    expect(document.activeElement).toBe(row(1));
+    flush(() => fireEvent.keyDown(row(1), { key: "ArrowUp" }));
+    expect(document.activeElement).toBe(row(0));
+    flush(() => fireEvent.keyDown(row(0), { key: "ArrowUp" }));
+    expect(document.activeElement).toBe(field);
+    flush(() => fireEvent.keyDown(row(0), { key: "End" }));
+    expect(document.activeElement).toBe(row(rows().length - 1));
+    flush(() => fireEvent.keyDown(row(rows().length - 1), { key: "Home" }));
+    expect(document.activeElement).toBe(row(0));
+
+    // Enter takes the only match and lands on its API key.
+    input(view.container, "vendor_search", "Claude");
+    flush(() => fireEvent.keyDown(field, { key: "Enter" }));
+    expect(view.container.textContent).toContain("Anthropic");
+    expect(view.container.querySelector('input[name="api_key"]')).not.toBeNull();
+  });
+
+  it("never submits a form from a query that matched no vendor", () => {
+    const view = form({ vendors: brandDirectory, connectedProviders: [] });
+    input(view.container, "vendor_search", "没有这个提供商");
+    flush(() =>
+      fireEvent.keyDown(view.getByRole("searchbox", { name: "Search Providers" }), {
+        key: "Enter",
+      }),
+    );
+    expect(view.container.querySelector(".provider-directory")).not.toBeNull();
+    expect(view.onConnect).not.toHaveBeenCalled();
+  });
+
+  it("locates an added Provider from search and keeps a second account reachable", () => {
+    const onShowProvider = vi.fn();
+    const view = form({
+      vendors: brandDirectory,
+      connectedProviders: [connected("openai", "p1")],
+      onShowProvider,
+    });
+    // The everyday rows leave the connected vendor out: it is already in the
+    // Space, and the directory adds connections.
+    expect(rowNames(view.container)).not.toContain("vendor:openai");
+    // A plain row owns exactly one add affordance: the row itself. Only an
+    // already-added row carries the secondary "connect another" control.
+    expect(view.container.querySelectorAll(".provider-directory__attach")).toHaveLength(0);
+
+    input(view.container, "vendor_search", "ChatGPT");
+    const located = view.getByRole("button", { name: "View OpenAI, already added" });
+    expect(located.getAttribute("name")).toBe("show:p1");
+    flush(() => fireEvent.click(located));
+    expect(onShowProvider).toHaveBeenCalledWith("p1");
+
+    // One Provider per vendor is a shortcut, not a limit: the same row offers a
+    // second endpoint on that vendor without hiding the first.
+    const another = view.getByRole("button", { name: "Connect another OpenAI" });
+    expect(another.getAttribute("name")).toBe("attach:openai");
+    flush(() => fireEvent.click(another));
+    expect(view.container.querySelector('input[name="api_key"]')).not.toBeNull();
+    expect(onShowProvider).toHaveBeenCalledTimes(1);
+  });
+
+  it("enables every discovered Model without asking for a subset", async () => {
+    const preview = providerPreview(
+      "acme",
+      [
+        previewModel("acme-legal", { release_date: "2026-12-01" }),
+        previewModel("acme-pro", { release_date: "2026-10-01" }),
+        previewModel("acme-flash", { release_date: "2026-09-01" }),
+        previewModel("acme-max", { release_date: "2026-08-01" }),
+        previewModel("acme-mini", { release_date: "2026-07-01" }),
+        previewModel("acme-lite", { release_date: "2026-06-01" }),
+        previewModel("acme-old", { release_date: "2026-05-01" }),
+        previewModel("acme-older", { release_date: "2026-04-01" }),
+      ],
+      "acme-legal",
+    );
+    const view = form({
+      vendors: [vendor("acme", "Acme", "https://api.acme.test/v1")],
+      connectedProviders: [],
+      onPreviewProvider: async () => preview,
+    });
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Acme" })));
+    input(view.container, "api_key", "sk-live-key-123");
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Fetch available models" })));
+    await waitFor(() => expect(view.container.textContent).toContain("Found 8 Models"));
+
+    // The list states what arrived; it is not a set of switches to curate.
+    expect(view.container.textContent).toContain("Every discovered Model is enabled.");
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Show all 8 models" })));
+    expect(view.container.querySelectorAll('input[name^="discover_"]')).toHaveLength(0);
+    expect(view.getByRole("button", { name: "Connect Provider" })).toBeTruthy();
+    submit(view.container);
+    await waitFor(() => expect(view.onConnect).toHaveBeenCalled());
+    const sent = view.onConnect.mock.calls[0]?.[0];
+    expect(sent?.vendor).toBe("acme");
+    // The backend treats an absent subset as every Model enabled.
+    expect(sent?.enabledModels).toBeUndefined();
+    if (!sent) throw new Error("no connect input");
+    expect(vendorConnectArguments(sent).enabled_models).toBeUndefined();
+  });
+
+  it("keeps the whole directory when the catalog states no speech support", () => {
+    const view = form({ vendors: brandDirectory, connectedProviders: [], voiceOnly: true });
+    expect(rowNames(view.container)).toEqual([
+      "vendor:openai",
+      "vendor:anthropic",
+      "vendor:google",
+      "vendor:alibaba-cn",
+      "vendor:moonshotai-cn",
+    ]);
+  });
+
+  it("keeps only the vendors whose catalog entry states speech support", () => {
+    const stated: CatalogVendor[] = brandDirectory.map((entry) => ({
+      ...entry,
+      supports_speech: entry.id === "openai" || entry.id === "google",
+    }));
+    const view = form({
+      vendors: stated,
+      connectedProviders: [connected("anthropic", "p1", "Work")],
+      onShowProvider: vi.fn(),
+      voiceOnly: true,
+    });
+    expect(rowNames(view.container)).toEqual(["vendor:openai", "vendor:google"]);
+    input(view.container, "vendor_search", "Work");
+    expect(rowNames(view.container)).toEqual([]);
+  });
+
+  it("names an empty voice directory and keeps the custom endpoint reachable", () => {
+    const stated: CatalogVendor[] = brandDirectory.map((entry) => ({
+      ...entry,
+      supports_speech: false,
+    }));
+    const view = form({ vendors: stated, connectedProviders: [], voiceOnly: true });
+    // The catalog itself was readable, so the directory states why it is empty
+    // instead of silently turning into the custom form.
+    expect(view.container.querySelector(".provider-directory")).not.toBeNull();
+    expect(rowNames(view.container)).toEqual([]);
+    expect(view.container.textContent).toContain("No Provider here can serve voice.");
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Custom endpoint" })));
+    expect(view.container.querySelector('input[name="base_url"]')).not.toBeNull();
+  });
+
+  it("falls back to the custom endpoint when the catalog names nothing", () => {
+    const view = form({ vendors: [], connectedProviders: [] });
+    expect(view.container.querySelector(".provider-directory")).toBeNull();
+    expect(view.container.querySelector('input[name="base_url"]')).not.toBeNull();
+  });
+
+  it("returns from a picked vendor to the directory when nothing can cancel", () => {
+    const view = form({
+      vendors: brandDirectory,
+      connectedProviders: [],
+      omitCancel: true,
+    });
+    expect(view.container.querySelector(".provider-directory")).not.toBeNull();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Anthropic" })));
+    expect(view.container.querySelector(".provider-directory")).toBeNull();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Back to Providers" })));
+    expect(view.container.querySelector(".provider-directory")).not.toBeNull();
+    expect(rowNames(view.container)).toContain("vendor:anthropic");
+  });
+
+  it("reaches the custom endpoint from the directory and back", () => {
+    const view = form({ vendors: brandDirectory, connectedProviders: [] });
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Custom endpoint" })));
+    expect(view.container.querySelector('input[name="base_url"]')).not.toBeNull();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Back" })));
+    expect(view.container.querySelector(".provider-directory")).not.toBeNull();
   });
 });

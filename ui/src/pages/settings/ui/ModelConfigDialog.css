@@ -1,120 +1,154 @@
 @layer pages {
-  /* One Model's configuration: an in-pane subpage whose sections read top to
-     bottom in the order a reader thinks about a Model — specs, capabilities,
-     reasoning, price. The foot keeps Cancel left of Save. */
+  /* Keep a steady frame when moving between a Model's three tabs. */
 
-  .model-config-page {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--sp-4);
+  .dialog.model-config {
+    height: min(100%, 620px);
+  }
+
+  .dialog.model-config .dialog__body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap-group);
+    padding-block: var(--sp-4);
+  }
+
+  .model-config__title {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0 var(--gap-cluster);
     min-width: 0;
   }
 
-  .model-config {
+  .model-config__provider {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 400;
+    overflow-wrap: anywhere;
+  }
+
+  .model-config__body {
     display: flex;
     flex-direction: column;
     gap: var(--gap-group);
     min-width: 0;
   }
 
-  .model-config__subtitle {
-    margin: 0;
-    color: var(--ink-4);
+  .model-config__notice {
+    color: var(--danger);
     font-size: var(--text-sm);
-    overflow-wrap: anywhere;
+    line-height: var(--lh-snug);
   }
 
-  .model-config__fallback {
-    margin: 0;
-    color: var(--ink-3);
-  }
-
-  .model-config__catalog-fill {
+  .model-config__group {
     display: flex;
     flex-direction: column;
-    gap: var(--sp-2);
-  }
-
-  .model-config__section {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-2);
+    gap: var(--gap-cluster);
+    min-width: 0;
     padding-top: var(--sp-3);
     border-top: 1px solid var(--line);
   }
 
+  .model-config__notice:empty {
+    display: none;
+  }
+
+  .model-config__group:first-of-type {
+    padding-top: 0;
+    border-top: 0;
+  }
+
   .model-config__heading {
-    margin: 0;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    font-weight: 600;
-  }
-
-  .model-config__grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--sp-3);
-  }
-
-  .model-config__field {
     display: flex;
-    flex-direction: column;
-    gap: 4px;
-    min-width: 0;
-  }
-
-  .model-config__field .field {
-    min-width: 0;
-  }
-
-  .model-config__presets {
-    display: flex;
+    align-items: baseline;
     flex-wrap: wrap;
-    gap: 4px;
-  }
-
-  .model-config__preset {
-    min-height: var(--h-ctl-sm);
-    padding: 0 10px;
-    border: 1px solid var(--line);
-    border-radius: var(--r-pill);
-    background: var(--raised);
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    transition:
-      background-color var(--dur-fast) var(--ease-soft),
-      border-color var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft),
-      transform var(--dur-fast) var(--ease-soft);
-  }
-
-  .model-config__preset:hover:not(:disabled) {
-    border-color: var(--line-strong);
-    background: var(--sunken);
+    gap: 0 var(--gap-cluster);
+    min-width: 0;
+    margin: 0;
     color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 600;
+    line-height: var(--lh-snug);
   }
 
-  .model-config__preset:active:not(:disabled) {
-    transform: translateY(1px);
-  }
-
-  .model-config__stated {
-    margin-left: 6px;
-    color: var(--ink-4);
+  .model-config__heading small {
+    color: var(--ink-3);
     font-size: var(--text-sm);
     font-weight: 400;
   }
 
-  .model-config__reset {
-    align-self: flex-start;
+  .model-config__duo {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--gap-group);
+    align-items: start;
+    min-width: 0;
   }
 
-  .model-config__reset[aria-pressed="true"] {
+  .model-config__spec {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap-detail);
+    min-width: 0;
+  }
+
+  .model-config__label-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0 var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .model-config__label-row .field__label {
+    margin: 0;
+  }
+
+  /* The reset stays a quiet link on the label's line; its own box keeps the
+     40px touch height on a phone through the primitive floor. */
+  .model-config__reset {
+    flex: none;
+    padding-inline: 0;
+  }
+
+  .model-config__presets {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: var(--gap-detail);
+  }
+
+  .model-config__preset {
+    display: grid;
+    place-items: center;
+    min-width: 0;
+    min-height: var(--h-ctl-sm);
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: var(--r-sm);
+    background: var(--sidebar);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
+  }
+
+  .model-config__preset[aria-pressed="true"] {
+    background: var(--accent-soft);
     color: var(--ink);
+    font-weight: 500;
+  }
+
+  .model-config__preset:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
   }
 
   .model-config__check {
-    align-items: center;
+    min-width: 0;
   }
 
   .model-config__mode {
@@ -125,7 +159,7 @@
   .model-config__mode .segmented__item {
     flex: 1;
     min-width: 0;
-    padding: 0 8px;
+    padding-inline: var(--sp-2);
     font-size: var(--text-sm);
     white-space: nowrap;
   }
@@ -133,62 +167,174 @@
   .model-config__levels {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding: 8px 10px;
-    border-radius: var(--r-sm);
-    background: var(--sunken);
+    gap: var(--gap-detail);
+    min-width: 0;
   }
 
   .model-config__level {
     display: grid;
-    grid-template-columns: 116px minmax(0, 1fr);
+    grid-template-columns: minmax(96px, 1fr) minmax(0, 1.4fr);
     align-items: center;
-    gap: var(--sp-2);
+    gap: var(--gap-item);
+    min-height: var(--h-ctl-md);
+    min-width: 0;
+  }
+
+  .model-config__level--key {
+    min-height: auto;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 500;
   }
 
   .model-config__level .check {
     min-width: 0;
   }
 
-  .model-config__level .input {
-    height: var(--h-ctl-sm);
+  .model-config__level-static {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
   }
 
-  .model-config__disclosure {
-    align-self: flex-start;
-  }
-
-  .model-config__restore {
+  .model-config__cache {
     display: flex;
-    justify-content: flex-start;
+    flex-direction: column;
+    gap: var(--gap-cluster);
+    min-width: 0;
     padding-top: var(--sp-2);
-    border-top: 1px solid var(--line);
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .model-config__cache-toggle {
+    align-self: flex-start;
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    font-weight: 500;
+  }
+
+  .model-config__cache-fields {
+    gap: var(--gap-group);
+  }
+
+  /* The receipt is the price alone, so the surface only needs the room that
+     form takes; the full editor keeps a steady height across its three tabs. */
+  .dialog.model-config[data-price-only="true"] {
+    height: min(100%, 470px);
+  }
+
+  /* A tab strip, not a segmented pill: the three views read as underlined
+     peers of one form, with the chosen one inked. */
+  .model-config__tabs {
+    display: flex;
+    width: 100%;
+    height: var(--h-ctl-lg);
+    gap: var(--gap-cluster);
+    padding: 0;
+    border-radius: 0;
+    background: none;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .model-config__tabs .segmented__item {
+    flex: 1;
+    min-width: 0;
+    padding-inline: var(--sp-1);
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    background: transparent;
+    color: var(--ink-3);
+    font-size: var(--text-md);
+  }
+
+  .model-config__tabs .segmented__item[aria-pressed="true"] {
+    background: transparent;
+    border-bottom-color: var(--ink);
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  .model-config__tabs .segmented__item:has(.icon) {
+    color: var(--danger);
+  }
+
+  .model-config__tabs .segmented__item .icon {
+    order: 1;
   }
 
   .model-config__foot {
-    display: flex;
-    flex-wrap: wrap;
     justify-content: flex-end;
-    gap: var(--gap-cluster);
-    padding-top: var(--sp-3);
-    border-top: 1px solid var(--line);
+    flex-wrap: wrap;
+  }
+
+  .model-config__foot-action {
+    margin-inline-end: auto;
+  }
+
+  .model-config__restore-note,
+  .model-config__write-error {
+    flex-basis: 100%;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: var(--lh-snug);
+    overflow-wrap: anywhere;
+  }
+
+  .model-config__write-error {
+    color: var(--danger);
+  }
+
+  @media (hover: hover) {
+    .model-config__preset:hover:not(:disabled) {
+      background: var(--sunken);
+      color: var(--ink);
+    }
+
+    .model-config__tabs .segmented__item:hover:not(:disabled) {
+      background: var(--ink-hover-soft);
+      color: var(--ink);
+    }
   }
 
   @media (max-width: 900px) {
+    .dialog.model-config {
+      height: min(640px, calc(100% - var(--sp-4)));
+    }
+
+    .dialog.model-config[data-price-only="true"] {
+      height: min(470px, calc(100% - var(--sp-4)));
+    }
+
+    .model-config__tabs {
+      height: var(--h-ctl-lg);
+    }
+
+    .model-config__tabs .segmented__item {
+      padding-inline: 0;
+    }
+
     .model-config__preset {
       min-height: var(--h-ctl-md);
-    }
-    .model-config__level .input {
-      height: var(--h-ctl-md);
     }
   }
 
   @media (max-width: 560px) {
-    .model-config__grid {
-      grid-template-columns: minmax(0, 1fr);
+    .model-config__duo {
+      gap: var(--gap-cluster);
     }
+
     .model-config__level {
       grid-template-columns: 96px minmax(0, 1fr);
+    }
+  }
+
+  @media (max-width: 360px) {
+    .model-config__duo:has(.model-config__spec) {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .model-config__tabs .segmented__item {
+      gap: var(--sp-1);
+      font-size: var(--text-sm);
     }
   }
 }

@@ -30,21 +30,6 @@
     border-top: 1px solid var(--line-soft);
   }
 
-  .settings-models__usage {
-    margin: 0;
-    line-height: 1.5;
-  }
-
-  .settings-models__usage a {
-    color: inherit;
-    text-decoration: underline;
-    text-underline-offset: 2px;
-  }
-
-  .settings-models__usage a:hover {
-    color: var(--ink);
-  }
-
   /* One fixed head for both columns. Section actions sit next to the active
      title rather than repeating the heading in the scrollable content. */
 
@@ -225,27 +210,6 @@
     min-width: 0;
   }
 
-  /* Speech synthesis sits below speech-to-text in the voice Models fold; the
-     Preview control and its failure note share one wrapping row. */
-
-  .settings__pane .voice-models__body {
-    display: grid;
-    gap: var(--gap-detail);
-  }
-
-  .settings__pane .voice-models__speech {
-    display: grid;
-    gap: var(--sp-3);
-    margin-top: var(--sp-4);
-  }
-
-  .settings__pane .voice-models__preview {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--sp-2);
-  }
-
   .settings__pane .settings-section {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -254,94 +218,6 @@
     margin-top: 0;
     padding-bottom: 0;
     border-bottom: 0;
-  }
-
-  /* The Model section: the current default followed by connected Providers. */
-
-  .model-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-4);
-    padding-bottom: var(--sp-3);
-    border-bottom: 1px solid var(--line);
-  }
-
-  .settings__pane .model-head:not(:has(button)) {
-    display: none;
-  }
-
-  /* The selected Model is the control, not a second box around that control. */
-
-  .model-default-card {
-    display: block;
-    padding-block: var(--sp-2);
-  }
-
-  .model-default-card__text {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    min-width: 0;
-  }
-
-  /* A Space with no default Model is the one state that stops every new Chat
-     from working: its card carries the warning surface, not a quiet line. */
-
-  .model-default-card--empty {
-    padding: var(--sp-4);
-    border-radius: var(--r-md);
-    background: var(--attention-soft);
-  }
-
-  .model-default-card__label {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    font-weight: 500;
-  }
-
-  .model-default-card__mark {
-    color: var(--ink-2);
-  }
-
-  .model-default-card__chooser {
-    min-width: 0;
-  }
-
-  .model-default {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-3);
-    width: 100%;
-    height: auto;
-    min-height: var(--h-ctl-lg);
-    padding: 8px 12px;
-    border: 1px solid transparent;
-    border-radius: var(--r-md);
-    background: var(--sunken);
-    color: var(--ink);
-    font-size: var(--text-md);
-    text-align: start;
-  }
-
-  :where(html:not([data-touch])) .model-default:is(:hover, :active):not(:disabled),
-  .model-default[data-touch-press]:not(:disabled) {
-    background: var(--ink-hover-soft);
-  }
-
-  .model-default:disabled {
-    border-color: transparent;
-    color: var(--ink-3);
-  }
-
-  .model-default-card__hint {
-    margin: 0;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
   }
 
   .model-credit {
@@ -357,73 +233,6 @@
     gap: 8px;
     color: var(--ink-3);
     font-size: var(--text-sm);
-  }
-
-  /* The connected Providers, as cards: a monogram, the name Readers know, the
-     status and size, and one quiet menu for maintenance. The body carries the
-     Models the Provider offers, each a line with its abilities and its own
-     configuration dialog. */
-
-  .model-list-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-3);
-    margin-top: var(--sp-5);
-  }
-
-  .model-list-head__title {
-    margin: 0;
-    color: var(--ink-2);
-    font-size: var(--text-md);
-    font-weight: 600;
-  }
-
-  .provider-cards {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-3);
-  }
-
-  .provider-card {
-    border-top: 1px solid var(--line-soft);
-  }
-
-  .provider-card__head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--sp-3);
-    padding: var(--sp-3) 0;
-  }
-
-  .provider-card__identity {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .provider-card__name {
-    margin: 0;
-    overflow: hidden;
-    font-size: var(--text-md);
-    font-weight: 600;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .provider-card__meta {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin: 2px 0 0;
-    overflow: hidden;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    white-space: nowrap;
-  }
-
-  .provider-card.is-paused .provider-card__name {
-    color: var(--ink-3);
   }
 
   /* The section is a grid; without a shrinkable track a long Model name or
@@ -448,10 +257,6 @@
     max-width: 100%;
   }
 
-  .model-list-head:empty {
-    display: none;
-  }
-
   /* The workbench owns the section frame; the Space or Personal pane it swaps
      in keeps the section's own rhythm without nesting a second section. */
 
@@ -459,108 +264,6 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: var(--sp-4);
-  }
-
-  .model-filter {
-    display: flex;
-    gap: 6px;
-    margin: 0;
-    padding: 0;
-    border: 0;
-  }
-
-  .model-row.is-disabled .model-row__text {
-    opacity: 0.55;
-  }
-
-  .provider-card__actions {
-    display: flex;
-    flex-wrap: wrap;
-    flex: none;
-    align-items: center;
-    gap: 4px;
-  }
-
-  .provider-card__body {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-3);
-    padding: var(--sp-3) var(--sp-4) var(--sp-4);
-    border-top: 1px solid var(--line);
-  }
-
-  .provider-card__tools {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-  }
-
-  .provider-card__tools > .search-input {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .model-list {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .model-row {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-    padding: 8px 6px;
-    border-radius: var(--r-sm);
-  }
-
-  .model-row__text {
-    display: flex;
-    flex: 1;
-    flex-direction: column;
-    gap: 3px;
-    min-width: 0;
-  }
-
-  .model-row__title {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-  }
-
-  .model-row__name {
-    min-width: 0;
-    overflow: hidden;
-    color: var(--ink);
-    font-size: var(--text-md);
-    font-weight: 500;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .model-row__meta {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-  }
-
-  .model-row__id {
-    flex: none;
-    max-width: 46%;
-    overflow: hidden;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .model-row__actions {
-    display: flex;
-    flex: none;
-    align-items: center;
-    gap: 2px;
   }
 
   /* The catalog is one quiet line at the foot of the section; its details open
@@ -629,20 +332,6 @@
 
   .model-catalog .detail-list {
     padding: var(--sp-2) 0 var(--sp-3);
-  }
-
-  /* The add form is the next block of the section, opened in place under the
-   list it adds to. It is not a card, because the dialog is the surface. */
-
-  .model-add {
-    display: grid;
-    gap: var(--sp-3);
-    max-width: 560px;
-  }
-
-  .model-add__title {
-    font-size: var(--text-md);
-    font-weight: 600;
   }
 
   /* One choice row in Preferences: the whole label answers,
@@ -760,10 +449,6 @@
     .settings .row .mono {
       overflow-wrap: anywhere;
     }
-    .settings .model-default {
-      min-height: var(--h-ctl-lg);
-      margin-inline-start: auto;
-    }
     .model-catalog__toggle {
       min-height: var(--h-ctl-md);
     }
@@ -781,7 +466,6 @@
   }
 
   @media (max-width: 560px) {
-    .model-default-card__label,
     .settings-invite-form {
       grid-template-columns: minmax(0, 1fr);
       align-items: stretch;
@@ -790,73 +474,10 @@
     .settings-invite-form > .btn {
       width: 100%;
     }
-
-    /* Model actions move to their own line so the default action and the
-       gear stay inside the card. */
-    .model-row {
-      flex-wrap: wrap;
-    }
-
-    .model-row__text {
-      flex-basis: 100%;
-    }
-
-    .model-row__actions {
-      flex-wrap: wrap;
-      width: 100%;
-      justify-content: flex-start;
-      row-gap: var(--sp-1);
-    }
-
-    /* A Provider card on a phone keeps its name on one line and lets the
-       actions take the room they need, rather than wrapping the address. */
-    .provider-card__head {
-      align-items: flex-start;
-      gap: 10px;
-      padding: var(--sp-3) 0;
-    }
-    .provider-card__actions {
-      gap: 2px;
-    }
-    .provider-card__meta {
-      flex-wrap: wrap;
-      row-gap: 2px;
-    }
   }
 }
 
 @layer pages {
-  /* A Provider's endpoint and protocol sit under its name: the two facts a
-     reader checks when a connection fails. The address truncates rather than
-     widening the dialog. */
-  .provider-card__address {
-    flex-wrap: wrap;
-    min-width: 0;
-  }
-
-  .provider-card__address .mono {
-    overflow: hidden;
-    max-width: 100%;
-    text-overflow: ellipsis;
-  }
-
-  .provider-card.is-open .provider-card__address .mono {
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-
-  .provider-card__filters {
-    flex-wrap: wrap;
-    align-items: center;
-  }
-
-  .provider-card__batch {
-    display: inline-flex;
-    flex-wrap: wrap;
-    gap: var(--sp-2);
-    margin-left: auto;
-  }
-
   /* The one in-place edit form: identity on the left of the reading rhythm and
      the optional key at the end. */
   .provider-edit {
@@ -870,46 +491,5 @@
     flex-wrap: wrap;
     justify-content: flex-end;
     gap: var(--sp-2);
-  }
-
-  .provider-add-model {
-    display: grid;
-    gap: var(--sp-2);
-    min-width: 0;
-    max-width: 100%;
-    padding: var(--sp-2) 0;
-  }
-
-  .provider-add-model__discover {
-    display: grid;
-    gap: var(--sp-2);
-    min-width: 0;
-    max-width: 100%;
-    justify-items: start;
-  }
-
-  .provider-add-model__list {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-2) var(--sp-3);
-    min-width: 0;
-    max-width: 100%;
-    max-height: 12rem;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-  }
-
-  /* A discovered Model ID can be longer than the phone card. It wraps inside
-     its row instead of widening the form and being clipped by the pane. */
-  .provider-add-model__list .check {
-    min-width: 0;
-    max-width: 100%;
-  }
-
-  .provider-add-model__list .mono {
-    min-width: 0;
-    max-width: 100%;
-    overflow-wrap: anywhere;
-    word-break: break-word;
   }
 }

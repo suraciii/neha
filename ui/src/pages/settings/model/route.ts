@@ -4,7 +4,7 @@
 // add flow. The shell's route and the Settings dialog read the same rules, so
 // these live apart from the Settings page's model and views.
 import { createSignal } from "solid-js";
-import type { ProviderScope } from "@/shared/api";
+import type { Model, ProviderScope } from "@/shared/api";
 
 // What a Settings address may name. The dialog lists one flat set of rows and
 // shows the chosen one beside it; the legacy names below survive so a bookmark,
@@ -169,7 +169,7 @@ export function clearComputerDetailRequest(): void {
 }
 
 // A one-shot request from a failure link or image warning to open a specific
-// Model's configuration page inside Settings → Models.
+// Model's configuration dialog inside Settings → Models.
 export interface ModelConfigRequest {
   seq: number;
   model: string;
@@ -188,7 +188,24 @@ export function requestModelConfig(model: string, scope?: ProviderScope): void {
 }
 
 export function modelConfigRequest(): ModelConfigRequest | null {
-  return modelConfigRequestSignal();
+  const request = modelConfigRequestSignal();
+  return request && request.seq > modelConfigConsumed ? request : null;
+}
+
+// Scoped links must never fall through to a same-named Model someone else
+// owns. Historical unscoped names prefer the shared scope.
+export function modelConfigTarget(request: ModelConfigRequest, models: Model[]) {
+  const candidates = request.scope
+    ? models.filter((model) => (model.scope ?? "space") === request.scope)
+    : models;
+  if (request.model === "__default__") {
+    return candidates.find((model) => model.scope !== "personal" && model.is_default);
+  }
+  return (
+    candidates.find((model) => model.id === request.model) ??
+    candidates.find((model) => model.name === request.model && model.scope !== "personal") ??
+    candidates.find((model) => model.name === request.model)
+  );
 }
 
 export function consumeModelConfig(seq: number): boolean {

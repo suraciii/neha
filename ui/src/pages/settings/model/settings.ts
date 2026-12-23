@@ -23,7 +23,6 @@ import type {
   LocalExecutionPolicy,
   MemberQuotaMode,
   Model,
-  ModelDeclaration,
   ModelOverrideField,
   ModelOverrides,
   Provider,
@@ -618,7 +617,11 @@ export function createSettings(deps: SettingsDeps) {
     try {
       const added = await commands.command("provider_connect", vendorConnectArguments(input));
       await refreshProviders();
-      patch({ managing: false, lastProviderDefault: added?.default_model ?? null });
+      patch({
+        managing: false,
+        lastProviderId: added?.provider ?? null,
+        lastProviderDefault: added?.default_model ?? null,
+      });
       return true;
     } catch (reason) {
       fail(providerWriteError(reason));
@@ -631,7 +634,11 @@ export function createSettings(deps: SettingsDeps) {
     try {
       const added = await commands.command("provider_add", customProviderArguments(input));
       await refreshProviders();
-      patch({ managing: false, lastProviderDefault: added?.default_model ?? null });
+      patch({
+        managing: false,
+        lastProviderId: added?.provider ?? null,
+        lastProviderDefault: added?.default_model ?? null,
+      });
       return true;
     } catch (reason) {
       fail(providerWriteError(reason));
@@ -691,58 +698,6 @@ export function createSettings(deps: SettingsDeps) {
       },
       60_000,
     );
-  }
-
-  // Adds Models to a custom Provider without touching the ones it already has.
-  async function addProviderModels(provider: string, names: string[]): Promise<boolean> {
-    const declarations: ModelDeclaration[] = names
-      .map((name) => name.trim())
-      .filter((name, index, all) => name !== "" && all.indexOf(name) === index)
-      .map((name) => ({ name }));
-    if (declarations.length === 0) return false;
-    const fail = beginWrite();
-    try {
-      await commands.command("provider_edit", { provider, add_models: declarations });
-      await refreshProviders();
-      patch({ managing: false });
-      return true;
-    } catch (reason) {
-      fail(providerWriteError(reason));
-      return false;
-    }
-  }
-
-  // Removes one Model from a custom Provider.
-  async function removeProviderModel(provider: string, model: string): Promise<boolean> {
-    const fail = beginWrite();
-    try {
-      await commands.command("provider_edit", { provider, remove_models: [model] });
-      await refreshProviders();
-      patch({ managing: false });
-      return true;
-    } catch (reason) {
-      fail(providerWriteError(reason));
-      return false;
-    }
-  }
-
-  // Enables or disables several Models in one write. The Space keeps its
-  // default Model enabled and names it in the answer.
-  async function setProviderModelsEnabled(
-    provider: string,
-    models: string[],
-    enabled: boolean,
-  ): Promise<boolean> {
-    const fail = beginWrite();
-    try {
-      await commands.command("model_set_enabled", { provider, models, enabled });
-      await refreshProviders();
-      patch({ managing: false });
-      return true;
-    } catch (reason) {
-      fail(providerWriteError(reason));
-      return false;
-    }
   }
 
   async function removeProvider(provider: string): Promise<boolean> {
@@ -1830,9 +1785,6 @@ export function createSettings(deps: SettingsDeps) {
     revokeBotGrant,
     connectVendor,
     connectProvider,
-    addProviderModels,
-    removeProviderModel,
-    setProviderModelsEnabled,
     editProvider,
     testProvider,
     testProviderDraft,

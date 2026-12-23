@@ -84,9 +84,11 @@ export default function Popover(props: PopoverProps) {
     // A caller's min-width yields to the viewport, or the panel would spill
     // past the gutter on a phone.
     const available = Math.max(0, window.innerWidth - gutter * 2);
-    if (props.minWidth) element.style.minWidth = `${Math.min(props.minWidth, available)}px`;
+    const minWidth = untrack(() => props.minWidth);
+    const maxWidth = untrack(() => props.maxWidth ?? Number.POSITIVE_INFINITY);
+    if (minWidth) element.style.minWidth = `${Math.min(minWidth, available)}px`;
     else element.style.removeProperty("min-width");
-    element.style.maxWidth = `${Math.min(props.maxWidth ?? Number.POSITIVE_INFINITY, available)}px`;
+    element.style.maxWidth = `${Math.min(maxWidth, available)}px`;
     const belowSpace = Math.max(0, window.innerHeight - box.bottom - gap - gutter);
     const aboveSpace = Math.max(0, box.top - gap - gutter);
     // An above-anchored panel stays on the side with the room: over the

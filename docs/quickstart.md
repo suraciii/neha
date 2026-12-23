@@ -52,9 +52,11 @@ In your first Chat, connect a Model to start writing. On a phone, use the globe 
 
 ### In the browser
 
-1. Pick a built-in provider from the catalog (such as OpenAI, Anthropic, or another supported provider) or add a custom OpenAI-compatible or Anthropic endpoint.
-2. Paste your API key and save. Your API key is encrypted at rest under the Space's master key.
-3. Choose the Space's default Model under **Settings → Models**.
+1. Choose a Provider such as OpenAI or Anthropic, or choose a custom endpoint.
+2. Paste your API key. If the endpoint cannot list its Models, enter the Model names it accepts. Connect the Provider. Your API key is encrypted at rest under the Space's master key.
+3. Open **Settings → Models** to check the Space default. When you have another enabled Model that can call tools, select the current default to change it. Check the Provider name when two Models have the same name.
+
+To connect another Provider, choose **Add Provider** and search by name. Settings enables all Models the Provider lists. Expand the Provider to turn individual Models on or off. To turn off the default Model or its Provider, choose a different default first. Turning a Provider off keeps its Model choices for when you turn it back on.
 
 ### From the CLI
 

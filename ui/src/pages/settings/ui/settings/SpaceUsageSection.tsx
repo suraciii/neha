@@ -37,6 +37,7 @@ import type { SettingsSectionHead } from "../SettingsDialog";
 import UsageBill, { type UsageBillFact, type UsageBillSource } from "./UsageBill";
 import UsageLedger, { type UsageLedgerRow } from "./UsageLedger";
 import UsagePeriodPicker from "./UsagePeriodPicker";
+import type { UsageModelPrice } from "./usagePrice";
 import { computerUsageRows, modelUsageRows } from "./usageRows";
 import "./SpaceUsageSection.css";
 
@@ -97,6 +98,7 @@ const DIMENSION_LABEL: Record<Dimension, MessageKey> = {
 // succeeded.
 export default function SpaceUsageSection(props: {
   shown: boolean;
+  modelPrice?: UsageModelPrice;
   /** Declares the period control in the Settings head instead of the pane. */
   onHead?: (head: SettingsSectionHead | null) => void;
   account: Account;
@@ -767,14 +769,13 @@ export default function SpaceUsageSection(props: {
     ];
   };
 
-  // Supporting totals stay folded: runs, calls, cache savings, Compute runtime,
+  // Supporting totals stay folded: runs, cache savings, Compute runtime,
   // and the five token counters one action away from the bill.
   const summaryFacts = (): UsageBillFact[] => {
     const answer = summary();
     if (answer == null) return [];
     const facts: UsageBillFact[] = [
       { label: t("settings.usage.col.runs"), value: answer.run_count.toLocaleString() },
-      { label: t("settings.usage.col.calls"), value: answer.call_count.toLocaleString() },
     ];
     if (answer.cache_savings_micro_usd > 0) {
       facts.push({
@@ -882,6 +883,12 @@ export default function SpaceUsageSection(props: {
                 <UsageBill
                   label={billLabel()}
                   amount={billAmount()}
+                  calls={answer().call_count}
+                  onLocateUnpriced={
+                    answer().by_model.some((row) => row.unpriced_calls > 0)
+                      ? () => setDimension("model")
+                      : undefined
+                  }
                   hint={billHint()}
                   sources={billSources()}
                   note={billNote()}
@@ -917,6 +924,7 @@ export default function SpaceUsageSection(props: {
                       <UsageLedger
                         rows={activeRows()}
                         label={t(DIMENSION_LABEL[activeDimension()])}
+                        modelPrice={props.modelPrice}
                       />
                     </Show>
                   </div>

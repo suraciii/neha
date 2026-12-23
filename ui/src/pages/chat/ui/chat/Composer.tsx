@@ -969,7 +969,7 @@ export default function Composer(props: ComposerProps) {
       (props.providers ?? []).map((provider) => [provider.id, provider]),
     );
     return (props.models ?? []).some((model) => {
-      if (!model.reads_images) return false;
+      if (model.speech || !model.reads_images) return false;
       if (model.overrides?.enabled === false) return false;
       if (model.tools === false) return false;
       const provider = providerById.get(model.provider);

@@ -14,6 +14,7 @@ import type { ProviderConnectFormProps } from "./arguments";
 import CustomEndpointStep, { CustomAdvancedStep } from "./CustomEndpointStep";
 import { type ConnectMode, createProviderConnectModel } from "./createProviderConnectModel";
 import ModelDiscoverySection from "./ModelDiscoverySection";
+import ProviderDirectoryStep from "./ProviderDirectoryStep";
 import VendorCatalogStep, { CatalogAdvancedStep } from "./VendorCatalogStep";
 
 export type {
@@ -48,7 +49,11 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
         .join(" ")}
       onSubmit={(event) => void model.connect(event)}
     >
-      <Show when={model.connectable().length > 0 && !model.props.onboarding}>
+      {/* The directory already offers the custom endpoint in its own foot, so a
+        second mode control would ask the same question twice. */}
+      <Show
+        when={model.connectable().length > 0 && !model.props.onboarding && !model.directoryMode()}
+      >
         <div class="provider-modes">
           <SegmentedControl<ConnectMode>
             label={t("setup.provider.mode")}
@@ -62,11 +67,17 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
         </div>
       </Show>
       <Show when={model.mode() === "catalog" && !model.props.onboarding}>
-        <p class="caption provider-connect__mode-hint">{t("settings.providers.addHint")}</p>
+        {/* The directory names itself: a row per Provider and a search field
+          already say what to do, so a sentence above them would only repeat it. */}
+        <Show when={!model.directoryMode()}>
+          <p class="caption provider-connect__mode-hint">{t("settings.providers.addHint")}</p>
+        </Show>
       </Show>
 
       <Show when={model.mode() === "catalog"} fallback={<CustomEndpointStep model={model} />}>
-        <VendorCatalogStep model={model} />
+        <Show when={model.directoryMode()} fallback={<VendorCatalogStep model={model} />}>
+          <ProviderDirectoryStep model={model} />
+        </Show>
       </Show>
 
       <Show when={model.mode() !== "catalog" || model.known() !== undefined}>

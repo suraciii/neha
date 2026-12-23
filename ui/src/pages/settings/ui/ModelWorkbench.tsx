@@ -1,17 +1,16 @@
 // One Models destination for Space and Personal Providers. A Space with
 // personal access keeps the two lists apart with a scope switch; every other
 // Space sees the Space workbench alone.
-import { createEffect, createMemo, createSignal, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, Show, untrack } from "solid-js";
 import type { Provider } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Banner from "@/shared/ui/Banner";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import SwitchRow from "@/shared/ui/SwitchRow";
-import { consumeModelConfig, modelConfigRequest } from "../model/route";
+import { consumeModelConfig, modelConfigRequest, modelConfigTarget } from "../model/route";
 import type { SettingsReadStatus } from "../model/store";
 import ModelSection, { type ModelSectionProps } from "./ModelSection";
-import PersonalModelsSection from "./settings/PersonalModelsSection";
 import "./settings/SettingsGroup.css";
 
 // Whether a Member has a Personal Models scope to manage: they already hold
@@ -130,6 +129,15 @@ export default function ModelWorkbench(
   },
 ) {
   const hasPersonal = () => props.providers.some((provider) => provider.scope === "personal");
+  // An older Model can omit its scope. Keep it with its owning Provider in
+  // both the list and deep links, never under a same-named shared source.
+  const scopedModels = createMemo(() => {
+    const scopes = new Map(props.providers.map((provider) => [provider.id, provider.scope]));
+    return props.models.map((model) => {
+      const scope = model.scope ?? scopes.get(model.provider);
+      return scope && !model.scope ? { ...model, scope } : model;
+    });
+  });
   const personalAvailable = () =>
     personalModelsAvailable(props.providers, props.allowPersonalProviders, props.memberCount);
   const [chosenScope, setChosenScope] = createSignal<"space" | "personal" | null>(null);
@@ -140,44 +148,22 @@ export default function ModelWorkbench(
       : "space";
   });
   const shownScope = () => (personalAvailable() ? (chosenScope() ?? defaultScope()) : "space");
-  // Leaving the Space list drops an armed removal, exactly as changing the
-  // old navigation section did. The Personal list is remounted instead.
+  // A confirmation never travels to a different billing scope.
   const chooseScope = (next: "space" | "personal") => {
-    if (next !== "space") props.state.setArmedRemove(null);
+    props.state.setArmedRemove(null);
+    if (next !== untrack(shownScope)) props.state.closeDialogs();
     setChosenScope(next);
   };
   // When a failure link asks to configure a specific Model, switch to the
-  // scope that owns it so the target section can open its configuration page.
+  // scope that owns it so the target section can open its editor.
   createEffect(
-    () => [modelConfigRequest(), props.providersStatus, props.models] as const,
-    ([request, status, list]) => {
+    () =>
+      [modelConfigRequest(), props.providersStatus, scopedModels(), personalAvailable()] as const,
+    ([request, status, list, available]) => {
       if (!request || status !== "ready") return;
-      if (request.scope === "personal") {
-        if (personalAvailable()) chooseScope("personal");
-        else consumeModelConfig(request.seq);
-        return;
-      }
-      if (request.scope === "space" || request.scope === "deployment") {
-        chooseScope("space");
-        return;
-      }
-      const spaceTarget =
-        request.model === "__default__"
-          ? list.find((entry) => entry.is_default && entry.scope !== "personal")
-          : (list.find((entry) => entry.id === request.model && entry.scope !== "personal") ??
-            list.find((entry) => entry.name === request.model && entry.scope !== "personal"));
-      if (spaceTarget) {
-        chooseScope("space");
-        return;
-      }
-      const personalTarget =
-        request.model === "__default__"
-          ? undefined
-          : (list.find((entry) => entry.id === request.model && entry.scope === "personal") ??
-            list.find((entry) => entry.name === request.model && entry.scope === "personal"));
-      if (personalTarget && personalAvailable()) {
-        chooseScope("personal");
-      }
+      const target = modelConfigTarget(request, list);
+      if (!target || (target.scope === "personal" && !available)) consumeModelConfig(request.seq);
+      else chooseScope(target.scope === "personal" ? "personal" : "space");
     },
   );
 
@@ -185,9 +171,7 @@ export default function ModelWorkbench(
     // The Settings pane already names the section it shows; the workbench is
     // its content, so it never nests a second "Models" section.
     <div class="settings-section settings-models">
-      <div class="model-head">
-        <h2 class="settings-section__title">{t("settings.section.models")}</h2>
-      </div>
+      <h2 class="settings-section__title">{t("settings.section.models")}</h2>
       <Show when={personalAvailable()}>
         <SegmentedControl
           label={t("settings.models.scope")}
@@ -205,87 +189,25 @@ export default function ModelWorkbench(
         </Show>
       </Show>
 
-      <Show when={shownScope() === "space"}>
-        <Show when={props.memberCount > 1}>
-          <PersonalProvidersPolicy
-            admin={props.admin}
-            allowed={props.allowPersonalProviders}
-            loaded={props.policiesLoaded ?? false}
-            status={props.policiesStatus ?? "idle"}
-            busy={props.busy}
-            onChange={props.onAllowPersonalProviders}
-            onRefresh={props.onRefreshPolicies}
+      <Show when={shownScope()} keyed>
+        {(scope) => (
+          <ModelSection
+            {...props}
+            models={scopedModels()}
+            embedded
+            personal={scope === "personal"}
           />
-        </Show>
-        <ModelSection
-          state={props.state}
-          onHead={props.onHead}
-          providers={props.providers}
-          models={props.models}
-          vendors={props.vendors}
-          catalog={props.catalog}
-          catalogLoadStatus={props.catalogLoadStatus}
-          providersStatus={props.providersStatus}
-          deploymentCredit={props.deploymentCredit}
-          defaultThinking={props.defaultThinking}
-          lastProviderDefault={props.lastProviderDefault}
-          failure={props.failure}
-          admin={props.admin}
-          busy={props.busy}
-          onCatalog={props.onCatalog}
-          onRefreshCatalog={props.onRefreshCatalog}
-          onRefreshProviders={props.onRefreshProviders}
-          onNote={props.onNote}
-          onConnect={props.onConnect}
-          onProvider={props.onProvider}
-          onProviderEdit={props.onProviderEdit}
-          onRefresh={props.onRefresh}
-          onTest={props.onTest}
-          onAddModels={props.onAddModels}
-          onRemoveModel={props.onRemoveModel}
-          onSetModelsEnabled={props.onSetModelsEnabled}
-          onRemove={props.onRemove}
-          onDefault={props.onDefault}
-          onSet={props.onSet}
-          onReset={props.onReset}
-          onSearchCatalog={props.onSearchCatalog}
-          onPreviewProvider={props.onPreviewProvider}
-          onTestProvider={props.onTestProvider}
-          commands={props.commands}
-          embedded
-        />
+        )}
       </Show>
-      <Show when={shownScope() === "personal"}>
-        <PersonalModelsSection
-          shown
-          embedded
-          onHead={props.onHead}
-          providers={props.providers}
-          models={props.models}
-          vendors={props.vendors}
-          providersStatus={props.providersStatus}
-          allowPersonalProviders={props.allowPersonalProviders}
-          commands={props.commands}
-          onNote={props.onNote}
+      <Show when={shownScope() === "space" && props.memberCount > 1}>
+        <PersonalProvidersPolicy
+          admin={props.admin}
+          allowed={props.allowPersonalProviders}
+          loaded={props.policiesLoaded ?? false}
+          status={props.policiesStatus ?? "idle"}
           busy={props.busy}
-          failure={props.failure}
-          onRefreshProviders={props.onRefreshProviders}
-          onConnect={props.onConnect}
-          onProvider={props.onProvider}
-          onRefresh={props.onRefresh}
-          onTest={props.onTest}
-          onAddModels={props.onAddModels}
-          onRemoveModel={props.onRemoveModel}
-          onSetModelsEnabled={props.onSetModelsEnabled}
-          onEdit={(provider, changes) =>
-            props.onProviderEdit ? props.onProviderEdit(provider, changes) : Promise.resolve(false)
-          }
-          onRemove={props.onRemove}
-          onSet={props.onSet}
-          onReset={props.onReset}
-          onSearchCatalog={props.onSearchCatalog}
-          onPreviewProvider={props.onPreviewProvider}
-          onTestProvider={props.onTestProvider}
+          onChange={props.onAllowPersonalProviders}
+          onRefresh={props.onRefreshPolicies}
         />
       </Show>
     </div>

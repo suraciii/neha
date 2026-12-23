@@ -1,9 +1,11 @@
 import type { ComputerUsageRow, UsageSummaryResult } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
+import { safeProviderName } from "@/shared/lib/models";
 import {
   formatComputeDuration,
   formatCostCoverage,
   formatMicroUsd,
+  modelProviderId,
   modelSourceLabels,
   usageEntityNames,
 } from "@/shared/lib/usage";
@@ -17,31 +19,36 @@ function scopeLabel(scope: ModelRow["provider_scope"]): string {
 
 /**
  * One presentation for a period's Model rows on both Usage surfaces. A Model
- * name alone is not a source: the shared label keeps the scope readable and
- * only adds the safe Provider short name when one scope repeats the Model name.
+ * name alone is not a source. Show the safe captured name on identified rows,
+ * disambiguating repeated labels without inventing ids for historical rows.
  */
 export function modelUsageRows(rows: readonly ModelRow[]): UsageLedgerRow[] {
   const providers = modelSourceLabels(rows);
   return rows.map((row, index) => {
     const scope = scopeLabel(row.provider_scope);
-    const provider = providers[index] ?? null;
+    const providerId = modelProviderId(row);
+    const provider = providers[index] ?? (providerId && safeProviderName(row.provider_name));
     const sub = provider && provider !== scope ? `${scope} · ${provider}` : scope;
     return {
       key: `model:${row.provider_scope}:${row.provider_id ?? row.model_name}:${index}`,
       name: row.model_name,
+      model:
+        providerId && row.model_name
+          ? { scope: row.provider_scope, providerId, modelName: row.model_name }
+          : undefined,
       sub,
+      calls: row.calls,
+      unpriced: row.unpriced_calls > 0,
       amount: formatCostCoverage(row.cost_micro_usd, row.unpriced_calls, row.calls),
-      facts: [
-        { label: t("settings.usage.col.calls"), value: row.calls.toLocaleString() },
-        ...(row.unpriced_calls > 0
+      facts:
+        row.unpriced_calls > 0
           ? [
               {
                 label: t("settings.usage.detail.unpriced"),
                 value: row.unpriced_calls.toLocaleString(),
               },
             ]
-          : []),
-      ],
+          : [],
       usage: row.usage,
     };
   });

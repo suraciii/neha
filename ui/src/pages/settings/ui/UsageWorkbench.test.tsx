@@ -65,6 +65,26 @@ afterEach(() => {
 });
 
 describe("UsageWorkbench scope switch", () => {
+  it("keeps the Models receipt off the Compute-only filter and reads only Space costs", async () => {
+    const onRefreshMyUsage = vi.fn(async () => {});
+    const onRefreshSpaceUsage = vi.fn(async () => {});
+    const onRefreshSpaceQuota = vi.fn(async () => {});
+    const view = renderWorkbench({
+      modelOnly: true,
+      myUsageKind: "compute",
+      onRefreshMyUsage,
+      onRefreshSpaceUsage,
+      onRefreshSpaceQuota,
+    });
+    await waitFor(() => expect(onRefreshMyUsage).toHaveBeenCalledWith(undefined, "all"));
+    expect(view.container.querySelectorAll(".usage-period")).toHaveLength(1);
+    expect(view.container.querySelector(".personal-usage")).toBeNull();
+    press(view.getByRole("button", { name: "Space usage" }));
+    await waitFor(() => expect(onRefreshSpaceUsage).toHaveBeenCalledTimes(1));
+    expect(onRefreshSpaceQuota).not.toHaveBeenCalled();
+    expect(view.container.querySelector(".space-usage")).toBeNull();
+  });
+
   it("offers the switch only to an Admin in a Space with other Members", () => {
     const view = renderWorkbench();
     const group = within(view.getByRole("group", { name: "Usage shown" }));

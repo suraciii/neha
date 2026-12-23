@@ -380,7 +380,6 @@ describe("i18n", () => {
       "runDetails.duration.hours",
       "runDetails.duration.minutes",
       "settings.account.phone.manualPlaceholder",
-      "settings.providers.addModel.placeholder",
       "spaces.add.placeholder",
       "desktop.remoteAccess.relayUrlPlaceholder",
     ]);

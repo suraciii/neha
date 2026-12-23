@@ -246,9 +246,6 @@ function defaults(): Props {
       onRefresh: async () => "endpoint" as const,
       onProviderTest: async () => ({ ok: true, status: "ok", latency_ms: 1 }),
       onProviderTestDraft: async () => ({ ok: true, status: "ok", latency_ms: 1 }),
-      onProviderAddModels: async () => true,
-      onProviderRemoveModel: async () => true,
-      onProviderSetModelsEnabled: async () => true,
       onRemove: async () => true,
       onDefault: async () => true,
       onSet: async () => true,
@@ -1134,7 +1131,7 @@ describe("SettingsDialog section boundaries", () => {
     );
   });
 
-  it("mounts the Web search fold in both Models scopes and reports a save through the dialog note", async () => {
+  it("switches off Space web search without deleting its key or changing the Personal scope", async () => {
     let settings: WebSearchSettingsView = {
       space: {
         mode: "auto",
@@ -1172,34 +1169,39 @@ describe("SettingsDialog section boundaries", () => {
       return settings;
     });
     const view = renderDialog("models", {
-      state: { users, allowPersonalProviders: true },
+      state: {
+        users,
+        allowPersonalProviders: true,
+        providers: [
+          { id: "p1", protocol: "chat_completions", base_url: "https://one.example", vendor: null },
+          {
+            id: "p2",
+            protocol: "chat_completions",
+            base_url: "https://two.example",
+            vendor: null,
+            scope: "personal",
+          },
+        ],
+      },
       commands: { command } as unknown as Commands,
     });
-    const summary = (scope: "space" | "personal") =>
-      view.baseElement.querySelector<HTMLElement>(`[data-web-search-summary="${scope}"]`)
-        ?.textContent ?? "";
-
-    await waitFor(() => expect(summary("space")).toBe("Automatic · DeepSeek Search · key saved"));
-    const trigger = view.baseElement.querySelector<HTMLElement>(
-      ".web-search__fold .disclosure__trigger",
-    );
-    if (!trigger) throw new Error("missing Web search fold");
-    flush(() => fireEvent.click(trigger));
-    const off = view.baseElement.querySelector<HTMLInputElement>(
-      'input[name="web_search_mode_space"][value="off"]',
-    );
-    if (!off) throw new Error("missing Off mode");
-    flush(() => fireEvent.click(off));
-    flush(() => fireEvent.click(screen.getByRole("button", { name: "Save" })));
+    const toggle = () => screen.getByRole("switch", { name: /web search/i }) as HTMLInputElement;
+    await waitFor(() => expect(toggle().checked).toBe(true));
+    flush(() => fireEvent.click(toggle()));
     await waitFor(() =>
-      expect(view.baseElement.querySelector(".dialog__note")?.textContent).toBe(
-        "Web search settings saved.",
+      expect(command).toHaveBeenCalledWith(
+        "space_web_search_set",
+        expect.objectContaining({
+          config: expect.objectContaining({ mode: "off", provider: "deepseek" }),
+          clear_api_key: false,
+        }),
       ),
     );
-    expect(summary("space")).toBe("Off");
-
+    await waitFor(() => expect(toggle().checked).toBe(false));
+    expect(view.baseElement.textContent).not.toContain("How Bots search");
     flush(() => fireEvent.click(screen.getByRole("button", { name: "My models" })));
-    await waitFor(() => expect(summary("personal")).toBe("Off"));
+    await waitFor(() => expect(toggle().checked).toBe(false));
+    expect(command.mock.calls.some(([name]) => name === "personal_web_search_set")).toBe(false);
     expect(command).toHaveBeenCalledWith("web_search_get");
   });
 
@@ -1237,12 +1239,166 @@ describe("SettingsDialog section boundaries", () => {
     expect(view.baseElement.querySelector(".admin-computers")).toBeNull();
   });
 
-  it("draws one Models section and keeps Add Provider beside its title", () => {
-    const view = renderDialog("models", { state: { users, allowPersonalProviders: true } });
-    expect(view.baseElement.querySelectorAll('section[aria-label="Models"]').length).toBe(1);
-    const head = view.baseElement.querySelector<HTMLElement>(".dialog__head");
-    if (!head) throw new Error("no Settings head");
-    expect(within(head).getByRole("button", { name: "Add Provider" })).toBeTruthy();
+  it.each(["models", "personal-models"] as const)(
+    "opens Usage from %s and returns to the same scope, scroll position and control",
+    async (entry) => {
+      const view = renderDialog(entry, {
+        state: {
+          users,
+          allowPersonalProviders: true,
+          providers: [
+            {
+              id: "provider",
+              protocol: "chat_completions",
+              base_url: "https://one.example",
+              vendor: null,
+            },
+          ],
+        },
+      });
+      expect(view.baseElement.querySelectorAll('section[aria-label="Models"]').length).toBe(1);
+      const head = view.baseElement.querySelector<HTMLElement>(".dialog__head");
+      if (!head) throw new Error("no Settings head");
+      expect(within(head).getByRole("button", { name: "Usage & costs" })).toBeTruthy();
+      expect(within(head).queryByRole("button", { name: "Add Provider" })).toBeNull();
+      if (entry === "models")
+        flush(() => fireEvent.click(screen.getByRole("button", { name: "My models" })));
+      const scope = screen.getByRole("button", { name: "My models" });
+      expect(scope.getAttribute("aria-pressed")).toBe("true");
+      const pane = element(view.baseElement, ".settings__pane");
+      pane.scrollTop = 178;
+      flush(() => fireEvent.click(within(head).getByRole("button", { name: "Usage & costs" })));
+      expect(screen.getByRole("button", { name: "Back to models" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "My models" })).toBeNull();
+      flush(() => expect(closeShortcutLayer()).toBe(true));
+      await waitFor(() =>
+        expect(document.activeElement).toBe(screen.getByRole("button", { name: "Usage & costs" })),
+      );
+      expect(screen.getByRole("button", { name: "My models" })).toBe(scope);
+      expect(scope.getAttribute("aria-pressed")).toBe("true");
+      expect(element(view.baseElement, ".settings__pane").scrollTop).toBe(178);
+      view.open("usage");
+      expect(screen.queryByRole("button", { name: "Back to models" })).toBeNull();
+    },
+  );
+
+  it("edits only the exact billed source and drops its draft when the policy changes", async () => {
+    const usage = {
+      uncached_input: 4,
+      cache_read: 0,
+      cache_write: 0,
+      output: 2,
+      reasoning: 0,
+      web_search_requests: 0,
+    };
+    const providers: Provider[] = ["space", "mine", "other"].map((id) => ({
+      id,
+      name: "Same source",
+      vendor: null,
+      protocol: "chat_completions",
+      base_url: `https://${id}.example`,
+      scope: id === "space" ? "space" : "personal",
+    }));
+    const models: Model[] = providers.map((provider) => ({
+      id: `model-${provider.id}`,
+      name: "atlas",
+      provider: provider.id,
+      scope: provider.scope,
+      context_limit: 128000,
+      max_output: 8192,
+      reads_images: false,
+      thinks: false,
+      tools: true,
+      thinking: null,
+      thinking_levels: [],
+      is_default: provider.id === "space",
+    }));
+    const [allowed, setAllowed] = createSignal(true);
+    const onSet = vi.fn(async () => true);
+    const view = renderDialog("models", {
+      state: {
+        users,
+        account: { ...account, role: "member", is_admin: false },
+        providersStatus: "ready",
+        providers,
+        models,
+        get allowPersonalProviders() {
+          return allowed();
+        },
+        myUsageStatus: "ready",
+        myUsage: {
+          scope: "me",
+          period: "month",
+          usage,
+          run_count: 3,
+          call_count: 3,
+          unpriced_calls: 3,
+          total_cost_micro_usd: 9000000,
+          model_cost_micro_usd: 0,
+          compute_cost_micro_usd: 9000000,
+          compute_seconds: 0,
+          compute_sessions: 0,
+          compute_rate_micro_usd_per_hour: 0,
+          hosted_compute_paused: false,
+          cache_savings_micro_usd: 0,
+          space_provided_cost_micro_usd: 0,
+          space_owned_cost_micro_usd: 0,
+          deployment_cost_micro_usd: 0,
+          personal_cost_micro_usd: 0,
+          daily: [],
+          by_bot: [],
+          by_origin: [],
+          by_model: ["space", "removed", "other"].map((id) => ({
+            provider_id: id,
+            provider_scope: id === "space" ? "space" : "personal",
+            provider_name: "Same source",
+            model_name: "atlas",
+            calls: 1,
+            usage,
+            unpriced_calls: 1,
+            cost_micro_usd: 0,
+            cache_savings_micro_usd: 0,
+          })),
+        },
+      },
+      actions: { onSet },
+    });
+    const root = view.baseElement;
+    flush(() => fireEvent.click(button(root, "Usage & costs")));
+    // A Compute bill is not a known Model price, even when the two came
+    // from the same read. The full Usage report remains a separate page.
+    expect(root.querySelector(".usage-bill__value")?.textContent).toBe("Unknown");
+    expect(root.querySelector(".usage-breakdown__switch")).toBeNull();
+    flush(() => fireEvent.click(button(root, "View source")));
+    await waitFor(() => expect(root.querySelector("[data-unpriced] details[open]")).toBeTruthy());
+    for (const row of root.querySelectorAll(".usage-ledger summary"))
+      if (!row.closest("details[open]")) flush(() => fireEvent.click(row));
+    const edit = () => element(root, ".usage-ledger__rate button");
+    // The shared row is read-only to a Member. The removed connection has
+    // no current price, even though two other sources bear its exact name.
+    expect(root.querySelectorAll(".usage-ledger__rate")).toHaveLength(2);
+    expect(root.querySelectorAll(".usage-ledger__rate button")).toHaveLength(1);
+    flush(() => fireEvent.click(edit()));
+    const editor = () => root.querySelector('.model-config[data-price-only="true"]');
+    expect(editor()).toBeTruthy();
+    expect(editor()?.querySelector("#model-context-limit")).toBeNull();
+    type(field(root, "model_pricing_input"), "7");
+    flush(() => setAllowed(false));
+    expect(editor()).toBeNull();
+    expect(root.querySelector(".usage-ledger__rate button")).toBeNull();
+    flush(() => setAllowed(true));
+    expect(editor()).toBeNull();
+    flush(() => fireEvent.click(edit()));
+    expect(field(root, "model_pricing_input").value).toBe("");
+    type(field(root, "model_pricing_input"), "0.8");
+    type(field(root, "model_pricing_output"), "2");
+    flush(() => fireEvent.click(button(element(root, ".model-config"), "Save")));
+    await waitFor(() =>
+      expect(onSet).toHaveBeenCalledWith("model-other", {
+        pricing: { input: 800000, output: 2000000 },
+      }),
+    );
+    expect(onSet).toHaveBeenCalledTimes(1);
   });
 
   it("drops an armed Provider removal when the scope changes", () => {
@@ -1893,9 +2049,8 @@ describe("SettingsDialog personal Model focus", () => {
     expect(configure.getAttribute("data-model-configure")).toBe("pm1");
     flush(() => fireEvent.click(configure));
     expect(view.baseElement.querySelector(".model-config")).toBeTruthy();
-    expect(view.baseElement.querySelector(".settings__heading")?.textContent).toBe("o3");
-
-    flush(() => fireEvent.click(element(view.baseElement, ".settings__back")));
+    expect(view.baseElement.querySelector(".settings__heading")?.textContent).toBe("模型");
+    flush(() => expect(closeShortcutLayer()).toBe(true));
     await waitFor(() => expect(view.baseElement.querySelector(".model-config")).toBeNull());
     const restored = view.baseElement.querySelector('[data-model-configure="pm1"]');
     await waitFor(() => expect(document.activeElement).toBe(restored));
@@ -1943,7 +2098,7 @@ describe("SettingsDialog personal Model focus", () => {
     flush(() => fireEvent.click(configure));
     expect(view.baseElement.querySelector(".model-config")).toBeTruthy();
 
-    flush(() => fireEvent.click(element(view.baseElement, ".settings__back")));
+    flush(() => expect(closeShortcutLayer()).toBe(true));
     await waitFor(() => expect(view.baseElement.querySelector(".model-config")).toBeNull());
     const restored = Array.from(
       view.baseElement.querySelectorAll<HTMLButtonElement>("[data-model-configure]"),

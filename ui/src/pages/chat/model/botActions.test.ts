@@ -58,6 +58,15 @@ describe("creating a Bot in a Space with only Personal Models", () => {
     expect(canCreateBotWith([personalFlagged], [personalProvider], true)).toBe(true);
   });
 
+  it("never binds a new Bot to dictation or read-aloud, even on a fully enabled Provider", () => {
+    const speech = [
+      modelOf({ speech: "transcribe" }),
+      modelOf({ id: "tts", speech: "synthesize" }),
+    ];
+    expect(canCreateBotWith(speech, [personalProvider], true)).toBe(false);
+    expect(personalBotModel([...speech, personalPlain], [personalProvider], true)).toBe("m-plain");
+  });
+
   it("binds a new Bot to the first usable tool-capable Personal Model without a default", () => {
     expect(
       personalBotModel([defaultModel, personalTooled], [spaceProvider, personalProvider], true),

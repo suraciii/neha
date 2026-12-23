@@ -1,0 +1,23 @@
+@layer pages {
+  /* The connected Providers read as one list of quiet rows, not a stack of
+     boxes: the rule between two Providers is the only line, and each Provider
+     opens its Models in place. */
+
+  .provider-cards {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .provider-cards:empty {
+    display: none;
+  }
+
+  /* Space is at a premium on a phone: the head and its menu stay on one line
+     and the Models below take the full width. */
+  @media (max-width: 560px) {
+    .provider-cards {
+      gap: 0;
+    }
+  }
+}

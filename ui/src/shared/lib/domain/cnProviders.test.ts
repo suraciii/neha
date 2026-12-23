@@ -3,10 +3,12 @@ import { describe, expect, it } from "vitest";
 import type { CatalogVendor } from "@/shared/api";
 import {
   CN_DIRECT_VENDOR_IDS,
+  normalizeVendorTerm,
   POPULAR_VENDOR_LIMIT,
   POPULAR_VENDOR_ORDER,
   popularVendorLimit,
   popularVendorOrder,
+  vendorAliases,
   vendorDisplayName,
   vendorDocUrl,
   vendorMatchedAlias,
@@ -169,5 +171,43 @@ describe("cnProviders", () => {
     const zhipuDoc = "https://docs.bigmodel.cn/cn/guide/start/pricing";
     expect(vendorDocUrl(vendor("zhipuai", "Zhipu AI", zhipuDoc), "zh-CN")).toBe(zhipuDoc);
     expect(vendorDocUrl(vendor("zhipuai", "Zhipu AI", null), "zh-CN")).toBeNull();
+  });
+
+  it("finds a vendor by the product readers type instead of its company name", () => {
+    // The brand a model belongs to is what a reader remembers, in either
+    // language, so the alias list carries both beside the legal names.
+    expect(vendorMatchesQuery(vendor("anthropic", "Anthropic"), "Claude", "zh-CN")).toBe(true);
+    expect(vendorMatchesQuery(vendor("anthropic", "Anthropic"), "克劳德", "zh-CN")).toBe(true);
+    expect(vendorMatchesQuery(vendor("openai", "OpenAI"), "ChatGPT", "en-US")).toBe(true);
+    expect(vendorMatchesQuery(vendor("openai", "OpenAI"), "GPT", "zh-CN")).toBe(true);
+    expect(vendorMatchesQuery(vendor("google", "Google"), "Gemini", "en-US")).toBe(true);
+    expect(vendorMatchesQuery(vendor("google", "Google"), "谷歌", "zh-CN")).toBe(true);
+    expect(vendorMatchesQuery(vendor("alibaba-cn", "Alibaba (China)"), "通义千问", "en-US")).toBe(
+      true,
+    );
+    // A company name still never matches another company's product.
+    expect(vendorMatchesQuery(vendor("zhipuai", "Zhipu AI"), "Claude", "zh-CN")).toBe(false);
+    // A domestic id keeps its Chinese aliases; the overseas fallback does not
+    // borrow them, so one Chinese search reaches one vendor rather than both
+    // endpoints of the same company.
+    expect(vendorAliases("alibaba-cn")).toContain("千问");
+    expect(vendorAliases("alibaba")).not.toContain("千问");
+    expect(vendorAliases("moonshotai-cn")).toContain("kimi");
+    expect(vendorAliases("moonshotai")).not.toContain("kimi");
+  });
+
+  it("folds the spelling variations readers type into one query", () => {
+    expect(normalizeVendorTerm("  Claude ")).toBe("claude");
+    expect(normalizeVendorTerm("ClAu-de")).toBe("claude");
+    expect(normalizeVendorTerm("ＯＰＥＮ　AI")).toBe("openai");
+    expect(normalizeVendorTerm("Open_Router")).toBe("openrouter");
+    // Every typed word must appear: a stray term keeps the row out even when
+    // the rest of the query matches the brand.
+    const moonshot = vendor("moonshotai", "Moonshot AI");
+    expect(vendorMatchesQuery(moonshot, "Moonshot", "en-US")).toBe(true);
+    expect(vendorMatchesQuery(moonshot, "moon rover", "en-US")).toBe(false);
+    const alibaba = vendor("alibaba-cn", "Alibaba (China)");
+    expect(vendorMatchesQuery(alibaba, "通义 千问", "zh-CN")).toBe(true);
+    expect(vendorMatchesQuery(alibaba, "通义　千问", "zh-CN")).toBe(true);
   });
 });

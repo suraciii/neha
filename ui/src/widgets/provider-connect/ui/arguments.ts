@@ -6,6 +6,7 @@ import type {
   CommandArgs,
   ModelDeclaration,
   ModelOverrides,
+  Provider,
   ProviderAdd,
   ProviderPreviewResult,
   ProviderProtocol,
@@ -127,7 +128,8 @@ export interface ProviderConnectFormProps {
     protocol: ProviderProtocol;
     model?: string;
   }) => Promise<ProviderTestResult>;
-  onCancel: () => void;
+  /** Absent on a surface with nothing to cancel: the first connect embeds the directory in place. */
+  onCancel?: () => void;
   cancelInCustom?: boolean;
   submitLabel: string;
   /** First run keeps one quiet form: explanatory hints move to its help panel. */
@@ -141,4 +143,19 @@ export interface ProviderConnectFormProps {
   initialVendor?: string;
   /** The mode a surface already chose; the catalog still wins without one. */
   initialMode?: "catalog" | "custom";
+  /**
+   * The Providers the Space already holds, when the surface can manage them.
+   * Passing it turns the catalog step into the Settings directory: search over
+   * one compact row per vendor, an already-added vendor locatable by search,
+   * and every discovered Model enabled on connect instead of curated by hand.
+   */
+  connectedProviders?: Provider[];
+  /** Shows an already-added Provider's settings instead of connecting it twice. */
+  onShowProvider?: (provider: string) => void;
+  /**
+   * The voice connection narrows the directory to vendors whose catalog entry
+   * states speech support. An older Space that states nothing keeps the whole
+   * directory, and a custom endpoint stays reachable either way.
+   */
+  voiceOnly?: boolean;
 }

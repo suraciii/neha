@@ -14,6 +14,7 @@ import type {
   CatalogVendor,
   ModelOverrides,
   PreviewModel,
+  Provider,
   ProviderPreviewResult,
   ProviderProtocol,
   ProviderTestResult,
@@ -23,12 +24,15 @@ import { locale, t } from "@/shared/i18n";
 import {
   vendorDocUrl as catalogVendorDocUrl,
   deprecated,
+  normalizeVendorTerm,
   popularVendorLimit,
   popularVendorOrder,
   vendorDisplayName,
+  vendorMatchedAlias,
   vendorMatchesQuery,
 } from "@/shared/lib/domain";
 import { messageFor, providerWriteError } from "@/shared/lib/errors";
+import { providerSourceName } from "@/shared/lib/models";
 import type { ProviderConnectFormProps } from "./arguments";
 import { curatePreviewModels, isPreferredDefault, rankPreviewModels } from "./modelCuration";
 
@@ -65,6 +69,24 @@ const CN_VENDOR_FALLBACKS: Readonly<Record<string, string>> = {
 // Wait briefly after the reader stops typing before probing /models automatically.
 const AUTO_PREVIEW_DELAY_MS = 450;
 
+// A Settings directory lists every vendor it can reach; a long catalog scrolls
+// rather than hiding entries the reader cannot search for by name.
+const DIRECTORY_VENDOR_LIMIT = 60;
+
+// One row the Settings directory draws: either a catalog vendor to connect or a
+// Provider already in the Space to reveal.
+export interface DirectoryRow {
+  key: string;
+  label: string;
+  alias: string | null;
+  /** The catalog vendor a new connection would use. */
+  vendor: CatalogVendor | null;
+  /** The Provider an already-added row reveals, when one exists. */
+  provider: Provider | null;
+  /** The vendor is already connected; a second instance stays possible. */
+  connected: boolean;
+}
+
 function sortDiscoveredModels(
   models: PreviewModel[],
   defaultModel: string | null | undefined,
@@ -88,7 +110,21 @@ export function createProviderConnectModel(
   props: ProviderConnectFormProps,
   formRef: () => HTMLFormElement | undefined,
 ) {
-  const connectable = () => props.vendors.filter((entry) => entry.selectable);
+  // A Settings directory lists the Space's own Providers, so its presence is
+  // what marks that surface: the directory presentation, all-Model enablement,
+  // and the reveal action all belong to it.
+  const directoryMode = () => props.connectedProviders !== undefined;
+  const selectableVendors = () => props.vendors.filter((entry) => entry.selectable);
+  // A voice connection shows only the vendors whose catalog entry states speech
+  // support. A catalog that states the capability nowhere predates the field,
+  // so the whole directory stays rather than leaving nothing to connect.
+  const connectable = () => {
+    const entries = selectableVendors();
+    if (props.voiceOnly !== true) return entries;
+    const stated = entries.filter((entry) => entry.supports_speech !== undefined);
+    if (stated.length === 0) return entries;
+    return stated.filter((entry) => entry.supports_speech === true);
+  };
   const initialVendorId = () => {
     const id = props.initialVendor ?? "";
     if (id === "") return "";
@@ -156,7 +192,15 @@ export function createProviderConnectModel(
     return entry ? safeDocUrl(catalogVendorDocUrl(entry, locale())) : null;
   };
   const displayVendorName = (entry: CatalogVendor) => vendorDisplayName(entry, locale());
-  const mode = () => (connectable().length > 0 ? (chosenMode() ?? "catalog") : "custom");
+  // A catalog the Space could not read (or that names nothing connectable) still
+  // has to let a reader connect an endpoint by hand, exactly as the other
+  // surfaces do. A directory whose voice filter merely left the list empty keeps
+  // its empty state instead, because the catalog itself is readable.
+  const catalogAvailable = () => selectableVendors().length > 0;
+  const mode = () => {
+    if (directoryMode() && catalogAvailable()) return chosenMode() ?? "catalog";
+    return connectable().length > 0 ? (chosenMode() ?? "catalog") : "custom";
+  };
   const isOnboardingQuick = () =>
     props.onboarding === true && mode() === "catalog" && known() === undefined && !browseAll();
   const showSubmit = () => mode() === "custom" || known() !== undefined;
@@ -358,10 +402,103 @@ export function createProviderConnectModel(
         return left.name.localeCompare(right.name);
       });
   });
+  const connectedProviders = () => props.connectedProviders ?? [];
+  // Locating an already-added Provider needs the surface's reveal action. A
+  // directory without one is a plain catalog: its rows add a connection, which
+  // is what keeps a second endpoint on the same vendor legitimate.
+  const locatable = () => (props.onShowProvider === undefined ? [] : connectedProviders());
+  const connectedProvider = (vendorId: string) =>
+    locatable().find((provider) => provider.vendor === vendorId);
+  const connectedName = (provider: Provider) =>
+    providerSourceName(provider, props.vendors, connectedProviders());
+  const connectedMatchesQuery = (provider: Provider, query: string) => {
+    const parts = query
+      .split(/\s+/)
+      .map(normalizeVendorTerm)
+      .filter((part) => part !== "");
+    if (parts.length === 0) return false;
+    const folded = normalizeVendorTerm(connectedName(provider));
+    return parts.every((part) => folded.includes(part));
+  };
+  // Lead with common vendors, then sort by localized name. Search includes
+  // the full catalog, even entries beyond the initial list.
+  const directoryOrder = createMemo(() => {
+    const language = locale();
+    const order = popularVendorOrder(language);
+    const rank = new Map(order.map((id, index) => [id, index]));
+    return [...connectable()].sort((left, right) => {
+      const leftRank = rank.get(left.id) ?? order.length;
+      const rightRank = rank.get(right.id) ?? order.length;
+      if (leftRank !== rightRank) return leftRank - rightRank;
+      return vendorDisplayName(left, language).localeCompare(vendorDisplayName(right, language));
+    });
+  });
+  const directoryRows = createMemo<DirectoryRow[]>(() => {
+    const needle = vendorQuery().trim();
+    const language = locale();
+    const entries = directoryOrder();
+    if (needle === "") {
+      return entries
+        .filter((entry) => connectedProvider(entry.id) === undefined)
+        .slice(0, DIRECTORY_VENDOR_LIMIT)
+        .map((entry) => ({
+          key: `vendor:${entry.id}`,
+          label: vendorDisplayName(entry, language),
+          alias: null,
+          vendor: entry,
+          provider: null,
+          connected: false,
+        }));
+    }
+    // An already-added Provider is one row that locates it and, beside it,
+    // offers another account on the same vendor. The vendor therefore appears
+    // once: through its connected Provider when there is one, and as a plain
+    // connect row otherwise.
+    const rows: DirectoryRow[] = [];
+    for (const provider of locatable()) {
+      const entry = entries.find((candidate) => candidate.id === provider.vendor);
+      if (props.voiceOnly && !entry) continue;
+      const vendorHit = entry !== undefined && vendorMatchesQuery(entry, needle, language);
+      if (!vendorHit && !connectedMatchesQuery(provider, needle)) continue;
+      rows.push({
+        key: `provider:${provider.id}`,
+        label: connectedName(provider),
+        alias: entry === undefined ? null : vendorMatchedAlias(entry, needle, language),
+        // The attach action needs the catalog vendor a second connection would
+        // use; a custom endpoint has none, so that Provider only locates.
+        vendor: entry ?? null,
+        provider,
+        connected: true,
+      });
+    }
+    const located = new Set(
+      locatable().flatMap((provider) => (provider.vendor === null ? [] : [provider.vendor])),
+    );
+    for (const entry of entries) {
+      if (located.has(entry.id)) continue;
+      if (!vendorMatchesQuery(entry, needle, language)) continue;
+      rows.push({
+        key: `vendor:${entry.id}`,
+        label: vendorDisplayName(entry, language),
+        alias: vendorMatchedAlias(entry, needle, language),
+        vendor: entry,
+        provider: null,
+        connected: false,
+      });
+    }
+    return rows;
+  });
+  const directoryRemaining = createMemo(() => {
+    if (vendorQuery().trim() !== "") return 0;
+    const available = directoryOrder().filter(
+      (entry) => connectedProvider(entry.id) === undefined,
+    ).length;
+    return Math.max(0, available - DIRECTORY_VENDOR_LIMIT);
+  });
   const officialVendor = createMemo(() => {
     const address = customBaseUrl().trim().replace(/\/+$/, "");
     if (address === "") return undefined;
-    return connectable().find((entry) => entry.api?.replace(/\/+$/, "") === address);
+    return selectableVendors().find((entry) => entry.api?.replace(/\/+$/, "") === address);
   });
   const officialHint = createMemo(() => {
     const entry = officialVendor();
@@ -532,6 +669,7 @@ export function createProviderConnectModel(
     setFailed(false);
     if (next === "catalog") clearCatalog();
     if (props.onboarding) focusStep(next === "custom" ? "base_url" : "custom_endpoint");
+    else if (directoryMode()) focusStep(next === "custom" ? "base_url" : "vendor_search");
   }
 
   function pickVendor(entry: CatalogVendor) {
@@ -546,6 +684,18 @@ export function createProviderConnectModel(
     setErrorField(null);
     setFailed(false);
     focusStep("api_key");
+  }
+
+  // A directory row either opens a vendor's key step or reveals the Provider
+  // the Space already holds. Revealing never connects a second account, so the
+  // reader lands on the settings that hold the one they meant.
+  function activateDirectoryRow(row: DirectoryRow) {
+    if (props.busy) return;
+    if (row.provider !== null) {
+      props.onShowProvider?.(row.provider.id);
+      return;
+    }
+    if (row.vendor !== null) pickVendor(row.vendor);
   }
 
   function changeVendor() {
@@ -598,7 +748,7 @@ export function createProviderConnectModel(
     // First run's Cancel chooses the other way to connect. Settings supplies
     // an onCancel that closes its add form instead.
     setChosenMode("custom");
-    props.onCancel();
+    props.onCancel?.();
   }
 
   function applyPreview(
@@ -606,6 +756,18 @@ export function createProviderConnectModel(
     previewVendorId: string | null,
     openCurator?: boolean,
   ) {
+    // A Settings directory enables what the connection discovers. Curating a
+    // starter subset is the other surfaces' job, and a second copy of that
+    // rule here would silently leave Models paused.
+    if (directoryMode()) {
+      setDiscovery(preview);
+      setCuratedDefault(null);
+      setPicked(new Set(preview.models.map((entry) => entry.name)));
+      if (openCurator !== undefined) setCurateOpen(false);
+      setDiscoveryLoading(false);
+      setDiscoveryError(null);
+      return;
+    }
     const curation = curatePreviewModels(preview.models, preview.default_model, previewVendorId);
     setDiscovery(preview);
     setCuratedDefault(curation.curated ? curation.defaultModel : null);
@@ -830,7 +992,10 @@ export function createProviderConnectModel(
     discoveryRequest += 1;
     const current = mode();
     const chosenModels = pickedNames();
-    const curated = isCuratedSubset();
+    // The Settings directory always enables everything it discovered, so it
+    // never states a subset: an empty `enabled_models` is the backend's own
+    // "every Model stays enabled".
+    const curated = !directoryMode() && isCuratedSubset();
     const defaultChoice = activeDefaultModel();
     if (current === "catalog") {
       if (vendor() === "" || !connectable().some((entry) => entry.id === vendor())) {
@@ -946,6 +1111,9 @@ export function createProviderConnectModel(
     extendedVendors,
     remainingVendorCount,
     filteredVendors,
+    directoryMode,
+    directoryRows,
+    directoryRemaining,
     officialVendor,
     officialHint,
     submitText,
@@ -1023,6 +1191,7 @@ export function createProviderConnectModel(
     pickVendor,
     changeVendor,
     browseVendors,
+    activateDirectoryRow,
     invalidateTest,
     invalidateDiscovery,
     cancel,

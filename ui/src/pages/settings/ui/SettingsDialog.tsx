@@ -56,6 +56,8 @@ import { computerComputeSupported, consoleUrl, isLocalDeployment, isSoloLocal } 
 import { t } from "@/shared/i18n";
 import type { WriteOutcome } from "@/shared/lib/errors";
 import type { LabCopyEntry } from "@/shared/lib/flags";
+import { closeShortcutLayer, openShortcutLayer } from "@/shared/lib/interaction";
+import { modelProviderSource } from "@/shared/lib/models";
 import type { UsageKind } from "@/shared/lib/usage";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
@@ -87,6 +89,7 @@ import {
   recordedSettingsSubpage,
 } from "../model/subpageHistory";
 import ComputersWorkbench from "./ComputersWorkbench";
+import ModelConfigDialog from "./ModelConfigDialog";
 import ModelWorkbench, { personalModelsAvailable } from "./ModelWorkbench";
 import ApprovalsSection from "./settings/ApprovalsSection";
 import ChannelsSection from "./settings/ChannelsSection";
@@ -96,6 +99,7 @@ import MembersSection from "./settings/MembersSection";
 import PreferencesSection from "./settings/PreferencesSection";
 import type { SectionNote } from "./settings/SectionProps";
 import { createSettingsSectionState, disarmSettingsConfirmations } from "./settings/sectionState";
+import type { UsageModelPriceTarget } from "./settings/usagePrice";
 import UsageWorkbench from "./UsageWorkbench";
 import "./SettingsDialog.css";
 
@@ -151,6 +155,7 @@ export interface SettingsDialogState {
   defaultThinking?: ThinkingLevel | null;
   /** From SettingsState.lastProviderDefault. */
   lastProviderDefault?: string | null;
+  lastProviderId?: string | null;
   /** Usage and quota slices. */
   usagePeriod?: UsagePeriod;
   /** From SettingsState.myUsageKind. */
@@ -366,16 +371,6 @@ export interface SettingsDialogActions {
     protocol?: ProviderProtocol;
     model?: string;
   }) => Promise<ProviderTestResult>;
-  /** From createSettings().addProviderModels. */
-  onProviderAddModels: (provider: string, names: string[]) => Promise<boolean>;
-  /** From createSettings().removeProviderModel. */
-  onProviderRemoveModel: (provider: string, model: string) => Promise<boolean>;
-  /** From createSettings().setProviderModelsEnabled. */
-  onProviderSetModelsEnabled: (
-    provider: string,
-    models: string[],
-    enabled: boolean,
-  ) => Promise<boolean>;
   /** From createSettings().editProvider. */
   onProviderEdit?: (
     provider: string,
@@ -569,7 +564,13 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // Every section that owns an action declares it through the same head
   // protocol instead of portaling a control into the dialog header.
   const [usageHead, setUsageHead] = createSignal<SettingsSectionHead | null>(null);
-  const [modelsHead, setModelsHead] = createSignal<SettingsSectionHead | null>(null);
+  // Keep the entry address as well as the mounted workbench. Otherwise a
+  // direct Personal link would switch to the Space scope behind the receipt.
+  const [usageFromModels, setUsageFromModels] = createSignal<"models" | "personal-models" | null>(
+    null,
+  );
+  let modelScroll = 0;
+  let usageTrigger: HTMLButtonElement | undefined;
   const [channelsHead, setChannelsHead] = createSignal<SettingsSectionHead | null>(null);
   const [accountHead, setAccountHead] = createSignal<SettingsSectionHead | null>(null);
   // The one note above the panes. Sections keep their drafts and confirmations,
@@ -619,6 +620,34 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // One declarative head for the right pane: the page title, an optional Back,
   // and at most one action. A section that opens pages of its own names the
   // open one; a plain section contributes only its action, if it has one.
+  const modelsHead: SettingsSectionHead = {
+    action: (
+      <Button
+        ref={(el) => {
+          usageTrigger = el;
+        }}
+        class="models-usage-link"
+        icon="chart"
+        variant="ghost"
+        size="sm"
+        onClick={() => {
+          modelScroll = panel?.querySelector(".settings__pane")?.scrollTop ?? 0;
+          setUsageFromModels(props.section === "personal-models" ? "personal-models" : "models");
+          openSection("usage");
+        }}
+      >
+        {t("settings.models.usage.link")}
+      </Button>
+    ),
+  };
+  function returnToModels() {
+    openSection(usageFromModels() ?? "models");
+    queueMicrotask(() => {
+      const pane = panel?.querySelector(".settings__pane");
+      if (pane) pane.scrollTop = modelScroll;
+      usageTrigger?.focus({ preventScroll: true });
+    });
+  }
   const sectionHead = (): SettingsSectionHead | null => {
     switch (shown()) {
       case "computers":
@@ -626,9 +655,16 @@ export default function SettingsDialog(props: SettingsDialogProps) {
       case "members":
         return managesInvitations() ? invitationHead() : null;
       case "usage":
-        return usageHead();
+        return usageFromModels()
+          ? {
+              title: t("settings.models.usage.link"),
+              backLabel: t("settings.models.usage.back"),
+              onBack: returnToModels,
+              subpageDepth: 1,
+            }
+          : usageHead();
       case "models":
-        return modelsHead();
+        return props.state.providers.length > 0 ? modelsHead : null;
       case "channels":
         return channelsHead();
       case "account":
@@ -643,7 +679,14 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // The phone's subpage stack lives in browser history, so the system Back
   // steps one page at a time and matches the dialog's own Back control.
   const subpageSession = newSettingsSubpageSession();
-  const subpageDepth = (): 0 | 1 | 2 => (props.mobile ? (sectionHead()?.subpageDepth ?? 0) : 0);
+  const modelDialogShown = () =>
+    (shown() === "models" && sections.models.hasDialog()) ||
+    (shown() === "usage" && selectedPrice() !== null);
+  const subpageDepth = (): 0 | 1 | 2 => {
+    if (!props.mobile) return 0;
+    if (modelDialogShown()) return shown() === "usage" && usageFromModels() ? 2 : 1;
+    return sectionHead()?.subpageDepth ?? 0;
+  };
   let pushedSteps = 0;
   let closingAll = false;
   let syncingDepth = false;
@@ -753,6 +796,17 @@ export default function SettingsDialog(props: SettingsDialogProps) {
       pushedSteps = recorded;
       return;
     }
+    if (modelDialogShown()) {
+      // Back belongs to the topmost layer, just like Escape. A busy editor,
+      // an open picker or a discard confirmation still owns the current step.
+      pushedSteps = recorded;
+      closeShortcutLayer();
+      if (modelDialogShown()) {
+        pushSettingsSubpage(subpageSession, depth as 1 | 2);
+        pushedSteps = depth;
+      }
+      return;
+    }
     const head = sectionHead();
     if (depth > 0 && head?.backDisabled) {
       // A write owns the subpage: put its step back so another Back waits too.
@@ -786,6 +840,42 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   const soloLocal = () => props.soloLocal ?? isSoloLocal(props.state.deployment, memberCount());
   const allowPersonal = () => props.state.allowPersonalProviders ?? true;
 
+  // A bill can outlive its Provider. Never resolve an old charge against a
+  // different connection just because its display name happens to match.
+  const [editingPrice, setEditingPrice] = createSignal<
+    (UsageModelPriceTarget & { modelId: string }) | null
+  >(null);
+  function priceSource(target: UsageModelPriceTarget) {
+    const provider = props.state.providers.find(
+      (p) => p.id === target.providerId && (p.scope ?? "space") === target.scope,
+    );
+    if (!provider) return null;
+    const model = props.state.models.find(
+      (m) =>
+        m.provider === provider.id &&
+        m.name === target.modelName &&
+        (m.scope ?? provider.scope ?? "space") === target.scope,
+    );
+    if (!model || model.speech) return null;
+    const editable =
+      target.scope === "personal" ? allowPersonal() : target.scope === "space" && administers();
+    return { provider, model, editable };
+  }
+  function modelPrice(target: UsageModelPriceTarget) {
+    const source = priceSource(target);
+    if (!source) return null;
+    return {
+      pricing: source.model.pricing ?? null,
+      onEdit: source.editable
+        ? () => setEditingPrice({ ...target, modelId: source.model.id })
+        : undefined,
+    };
+  }
+  function selectedPrice() {
+    const target = editingPrice();
+    const source = target && priceSource(target);
+    return source?.editable && source.model.id === target?.modelId ? source : null;
+  }
   const hasSpaceComputers = () =>
     props.state.computersCapability.desktops || props.state.adminComputers.length > 0;
   // Hosted Deployments keep the Account and its security in the Console, so the
@@ -836,6 +926,14 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     const resolved = addressed === null ? null : canonicalSettingsSection(addressed);
     return resolved !== null && reads(resolved) ? resolved : firstVisible();
   };
+  // Leaving Usage, a deleted source or a revoked permission ends the edit.
+  // A later refresh must not bring an old price draft back over another page.
+  createEffect(
+    () => editingPrice() !== null && (shown() !== "usage" || selectedPrice() === null),
+    (stale) => {
+      if (stale) setEditingPrice(null);
+    },
+  );
   // The direct address before it resolves to a navigation row.
   const addressedSection = (): SettingsSection | null =>
     effectiveSettingsSection(props.section, soloLocal());
@@ -878,8 +976,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // sections drops it, so a save from one section never reads as another's.
   createEffect(
     () => shown(),
-    () => {
+    (section) => {
       setNote(null);
+      if (section !== "models") sections.models.closeDialogs();
     },
   );
 
@@ -916,6 +1015,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // returns the keyboard to the row that opened the section.
   function openSection(section: SettingsSection) {
     disarmSettingsConfirmations(sections);
+    if (section !== "usage") setUsageFromModels(null);
     props.onSection(section);
     if (props.mobile) {
       queueMicrotask(() => panel?.querySelector<HTMLElement>(".settings__back")?.focus());
@@ -930,6 +1030,14 @@ export default function SettingsDialog(props: SettingsDialogProps) {
       panel?.querySelector<HTMLElement>(`.settings__item[data-section="${section}"]`)?.focus(),
     );
   }
+
+  // A bill reached from Models is one step deep. Opening Usage directly from
+  // navigation retains the ordinary Settings back stack.
+  createEffect(
+    () => usageFromModels() && shown() === "usage",
+    (nested) =>
+      nested ? openShortcutLayer({ id: "models-usage", close: backOnePage }) : undefined,
+  );
 
   // Registered after the section state above exists: the effect reads the
   // open subpage through the same derived section the pane shows.
@@ -1031,7 +1139,10 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                         type="button"
                         data-section={entry.section}
                         aria-current={active() === entry.section ? "page" : undefined}
-                        onClick={() => openSection(entry.section)}
+                        onClick={() => {
+                          setUsageFromModels(null);
+                          openSection(entry.section);
+                        }}
                       >
                         <Icon name={entry.icon} size="sm" />
                         <span class="settings__item-name">{titleOf(entry.section)}</span>
@@ -1135,6 +1246,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
             <Show when={shown() === "usage"}>
               <UsageWorkbench
                 shown
+                modelOnly={usageFromModels() !== null}
                 onHead={setUsageHead}
                 initialScope={initialUsageScope()}
                 soloLocal={soloLocal()}
@@ -1162,7 +1274,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 }}
                 onOpenPersonalModels={
                   personalModelsAvailable(props.state.providers, allowPersonal(), memberCount())
-                    ? () => openSection("personal-models")
+                    ? () => openSectionFromSubpage("personal-models")
                     : undefined
                 }
                 spaceUsagePeriod={props.state.spaceUsagePeriod ?? "month"}
@@ -1183,54 +1295,79 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 onSetSpaceQuotaMember={async (userId, mode, limit) =>
                   (await props.actions.onSetSpaceQuotaMember?.(userId, mode, limit)) ?? false
                 }
-                onOpenModels={() => openSection("models")}
+                onOpenModels={() => openSectionFromSubpage("models")}
+                modelPrice={modelPrice}
               />
+              <Show when={selectedPrice()}>
+                {(source) => (
+                  <ModelConfigDialog
+                    priceOnly
+                    model={source().model}
+                    vendor={source().provider.vendor}
+                    providerName={modelProviderSource(
+                      source().model,
+                      props.state.models,
+                      props.state.providers,
+                      props.state.vendors,
+                    )}
+                    protocol={source().provider.protocol}
+                    busy={props.state.busy}
+                    failure={props.state.error}
+                    onClose={() => setEditingPrice(null)}
+                    onSet={props.actions.onSet}
+                    onReset={props.actions.onResetModel}
+                  />
+                )}
+              </Show>
             </Show>
 
-            <Show when={shown() === "models"}>
-              <ModelWorkbench
-                onHead={setModelsHead}
-                allowPersonalProviders={allowPersonal()}
-                memberCount={memberCount()}
-                initialScope={addressedSection() === "personal-models" ? "personal" : undefined}
-                lastProviderDefault={props.state.lastProviderDefault}
-                failure={props.state.error}
-                state={sections.models}
-                providers={props.state.providers}
-                models={props.state.models}
-                catalogLoadStatus={props.state.catalogLoadStatus}
-                providersStatus={props.state.providersStatus}
-                deploymentCredit={props.state.quotaStatus?.deployment_credit ?? null}
-                defaultThinking={props.state.defaultThinking}
-                vendors={props.state.vendors}
-                catalog={props.state.catalog}
-                commands={props.commands}
-                admin={props.state.account.is_admin}
-                busy={props.state.busy}
-                policiesStatus={props.state.policiesStatus}
-                policiesLoaded={props.state.spaceSettingsLoaded}
-                onAllowPersonalProviders={props.actions.onAllowPersonalProviders}
-                onRefreshPolicies={props.actions.onRefreshPolicies}
-                onConnect={props.actions.onConnect}
-                onProvider={props.actions.onProvider}
-                onProviderEdit={props.actions.onProviderEdit}
-                onRefresh={props.actions.onRefresh}
-                onTest={props.actions.onProviderTest}
-                onTestProvider={props.actions.onProviderTestDraft}
-                onAddModels={props.actions.onProviderAddModels}
-                onRemoveModel={props.actions.onProviderRemoveModel}
-                onSetModelsEnabled={props.actions.onProviderSetModelsEnabled}
-                onRefreshCatalog={props.actions.onRefreshCatalog}
-                onRefreshProviders={props.actions.onRefreshProviders}
-                onRemove={props.actions.onRemove}
-                onDefault={props.actions.onDefault}
-                onSet={props.actions.onSet}
-                onReset={props.actions.onResetModel}
-                onSearchCatalog={props.actions.onSearchCatalog}
-                onPreviewProvider={props.actions.onPreviewProvider}
-                onCatalog={props.actions.onCatalog}
-                onNote={noteFor("models")}
-              />
+            <Show when={shown() === "models" || (shown() === "usage" && usageFromModels())}>
+              <div hidden={shown() !== "models"}>
+                <ModelWorkbench
+                  allowPersonalProviders={allowPersonal()}
+                  memberCount={memberCount()}
+                  initialScope={
+                    (usageFromModels() ?? addressedSection()) === "personal-models"
+                      ? "personal"
+                      : undefined
+                  }
+                  lastProviderDefault={props.state.lastProviderDefault}
+                  lastProviderId={props.state.lastProviderId}
+                  failure={props.state.error}
+                  state={sections.models}
+                  providers={props.state.providers}
+                  models={props.state.models}
+                  catalogLoadStatus={props.state.catalogLoadStatus}
+                  providersStatus={props.state.providersStatus}
+                  deploymentCredit={props.state.quotaStatus?.deployment_credit ?? null}
+                  defaultThinking={props.state.defaultThinking}
+                  vendors={props.state.vendors}
+                  catalog={props.state.catalog}
+                  commands={props.commands}
+                  admin={props.state.account.is_admin}
+                  busy={props.state.busy}
+                  policiesStatus={props.state.policiesStatus}
+                  policiesLoaded={props.state.spaceSettingsLoaded}
+                  onAllowPersonalProviders={props.actions.onAllowPersonalProviders}
+                  onRefreshPolicies={props.actions.onRefreshPolicies}
+                  onConnect={props.actions.onConnect}
+                  onProvider={props.actions.onProvider}
+                  onProviderEdit={props.actions.onProviderEdit}
+                  onRefresh={props.actions.onRefresh}
+                  onTest={props.actions.onProviderTest}
+                  onTestProvider={props.actions.onProviderTestDraft}
+                  onRefreshCatalog={props.actions.onRefreshCatalog}
+                  onRefreshProviders={props.actions.onRefreshProviders}
+                  onRemove={props.actions.onRemove}
+                  onDefault={props.actions.onDefault}
+                  onSet={props.actions.onSet}
+                  onReset={props.actions.onResetModel}
+                  onSearchCatalog={props.actions.onSearchCatalog}
+                  onPreviewProvider={props.actions.onPreviewProvider}
+                  onCatalog={props.actions.onCatalog}
+                  onNote={noteFor("models")}
+                />
+              </div>
             </Show>
 
             <Show when={shown() === "computers"}>

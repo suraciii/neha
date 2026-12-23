@@ -1,38 +1,59 @@
 @layer pages {
-  /* Web search is the last quiet fold under Models: one line states the
-     current choice, and the controls appear only for a reader who opens it.
-     The body keeps the dialog's field rhythm and never draws its own card. */
-  .web-search__body {
+  /* Web search is one row in the Models workbench: the name and its scope on
+     the left, the instant switch on the right, and — only while search is on —
+     the row that names the method and opens its dialog. The method row stays
+     hidden while search is off, so the pane never offers a choice that cannot
+     take effect. */
+
+  .web-search {
+    --service-indent: calc(var(--sp-7) + var(--gap-item));
     display: grid;
-    gap: var(--gap-cluster);
     min-width: 0;
   }
 
-  .web-search__body > * {
+  .web-search::after {
+    content: "";
+    height: 1px;
+    margin-inline-start: var(--service-indent);
+    background: var(--line);
+  }
+
+  .web-search__row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
     min-width: 0;
+    min-height: var(--h-ctl-lg);
+    padding-block: var(--sp-2);
   }
 
-  .web-search__choices {
-    margin: 0;
-  }
-
-  .web-search__clear {
-    justify-self: start;
-  }
-
-  .web-search__actions {
+  .web-search__label {
     display: flex;
     flex-wrap: wrap;
-    align-items: center;
-    justify-content: flex-start;
-    gap: var(--sp-2);
-    margin-top: var(--sp-1);
+    align-items: baseline;
+    gap: 0 var(--gap-cluster);
+    min-width: 0;
+    margin-inline-end: auto;
+    color: var(--ink);
+    font-size: var(--text-lg);
+    font-weight: 500;
   }
 
-  .web-search__readonly {
+  /* The scope reads as a quiet suffix on the name, never as a second badge:
+     the switch already says whether the setting is on. */
+
+  .web-search__scope {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 400;
+  }
+
+  .web-search__icon {
     display: grid;
-    gap: var(--gap-cluster);
-    min-width: 0;
+    place-items: center;
+    flex: none;
+    width: var(--sp-7);
+    color: var(--ink-2);
   }
 
   .web-search__value {
@@ -40,10 +61,123 @@
     font-size: var(--text-md);
   }
 
-  /* A long summary gives way before the label does: the fold's value may
-     shrink and clip on a wide pane, and wraps under the chevron on a phone. */
-  .web-search .settings-fold__value {
-    flex: 0 1 auto;
-    max-width: 60%;
+  /* The method row sits under the label column, on the same axis as the name,
+     and the whole row answers to open the dialog. */
+
+  .web-search__method {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gap-group);
+    min-height: var(--h-ctl-lg);
+    margin-inline-start: calc(var(--service-indent) - var(--sp-2));
+    padding: var(--sp-1) 0 var(--sp-1) var(--sp-2);
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-2);
+    font-family: var(--font-sans);
+    font-size: var(--text-md);
+    text-align: start;
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  :where(html:not([data-touch])) .web-search__method--action:is(:hover, :active),
+  .web-search__method--action[data-touch-press] {
+    background: var(--ink-hover-soft);
+  }
+
+  .web-search__method-value {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    color: var(--ink-3);
+    text-align: end;
+    overflow-wrap: anywhere;
+  }
+
+  .web-search__method-value > svg {
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  .web-search__note {
+    margin: 0 0 var(--sp-3) var(--service-indent);
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
+  /* The dialog is a draft surface: the choices, then the service they need,
+     the key state, and one line of feedback. */
+
+  .web-search-dialog__body {
+    display: grid;
+    gap: var(--gap-group);
+    min-width: 0;
+  }
+
+  .web-search-dialog__body > * {
+    min-width: 0;
+  }
+
+  .web-search-dialog__method {
+    align-items: start;
+    padding-block: var(--sp-3);
+  }
+
+  .web-search-dialog__method .settings-choice__icon {
+    margin-block-start: var(--sp-1);
+  }
+
+  .web-search-dialog__key {
+    display: grid;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .web-search-dialog__key-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .web-search-dialog__key-status {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-detail);
+    min-width: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .web-search-dialog__caution {
+    margin: 0;
+    color: var(--warning);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
+  /* Test takes the left of the footer and the save pair the right, so testing
+     an unchanged configuration never competes with saving one. */
+
+  .web-search-dialog__foot {
+    align-items: center;
+  }
+
+  .web-search-dialog__test {
+    margin-inline-end: auto;
+  }
+
+  .web-search-dialog__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gap-cluster);
   }
 }
