@@ -8,7 +8,9 @@ Install after User confirmation.
 
 - macOS and Linux: `curl -fsSL https://opencode.ai/v2/install | bash` (installs to `~/.opencode/bin/opencode`, already probed by `neha-computer`).
 - npm: `npm install -g @opencode/cli`
+- Windows: install Node.js and run `npm install -g @opencode/cli`.
 - Homebrew (macOS): `brew install anomalyco/tap/opencode-v2`
+- If several copies are on `PATH`, `which -a opencode` (or `Get-Command -All opencode` in PowerShell) lists them; follow the copy the User actually invokes.
 
 ## Auth and readiness
 
@@ -25,5 +27,10 @@ Install after User confirmation.
 - Or omit `-s` on the first run and read `sessionID` from the first NDJSON event (`{"type":"step_start","sessionID":"ses_...",...}`), then pass `-s <sessionID>` on resume.
 - Pass `--standalone` to run a private server rather than depending on a shared background service, `--auto` to auto-approve non-denied permissions (v2 uses `--auto`, not `--dangerously-skip-permissions`), and `-m <provider/model>` when choosing a specific model.
 - **Completion check**: `opencode run --format json` still exits `0` on validation, quota, and provider errors (`{"type":"error",...}`). Inspect the JSON stream to confirm there is no `"type":"error"` event and a final `"type":"text"` response arrived.
-- `opencode` has no built-in OS write sandbox; permission rules live in `opencode.json`.
+- `opencode` has no built-in OS write sandbox; permission rules live in `opencode.json`. When `opencode` itself runs inside a container or Hosted Worker, rely on that container boundary—there is no separate OS sandbox to nest.
 - Resume in the same `cwd` with the same command and `-s <ses_id>`. The human handoff command is `opencode -s <ses_id>`.
+
+## Observe an existing session (read-only)
+
+- `opencode session list --standalone --format json` lists saved sessions, and `opencode session export --standalone --sanitize <id>` exports one session as sanitized JSON. Both are read-only and ship with the CLI, so they keep working across session-storage schema changes.
+- Read session data only to follow a session the User started outside your run; leave credential and environment files (`.credentials.yaml`, `.env`, or the CLI's auth store) untouched.

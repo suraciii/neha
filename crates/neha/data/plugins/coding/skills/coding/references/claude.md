@@ -18,12 +18,11 @@ Install after User confirmation. The native installer bundles its runtime and ne
 
 ## Run and resume
 
-- First run (optional `--session-id <uuid>` before `-p` lets the Background Processes panel expose `claude --resume <uuid>` on run #1):
-  `claude -p --output-format json --permission-mode acceptEdits "<task>"`
-- Use `--permission-mode plan` for read-only codebase analysis and planning. Non-interactive edits need a suitable permission mode such as `acceptEdits`, `dontAsk`, or `auto`.
-- For streaming NDJSON events, use `--output-format stream-json --verbose` (`stream-json` requires `--verbose`).
-- Read `session_id` and `is_error` from the JSON output; confirm exit `0` and `is_error` is `false`.
+- First run (optional `--session-id <uuid>` before `-p` lets the Background Processes panel expose `claude --resume <uuid>` on run #1; background runs stream NDJSON so a thinking turn never looks silent):
+  `claude -p --output-format stream-json --verbose --permission-mode acceptEdits "<task>"`
+- Use `--permission-mode plan` for read-only codebase analysis and planning. Permission modes differ on shell commands: `acceptEdits` auto-accepts file edits only, so an unattended run denies command prompts it cannot answer; `dontAsk` never prompts and allows only what existing permission rules already authorize; `auto` lets Claude Code's native classifier allow or deny permission requests. Pick `auto`, `dontAsk` with matching allow rules, or `bypassPermissions` (only inside an externally sandboxed environment) when the task needs unattended shell commands.
+- `--output-format stream-json` requires `--verbose`. Read `session_id` from the events and treat the run as complete only when the terminal `type:"result"` event reports `subtype === "success"` and `is_error === false`—exit `0` alone is not enough. With `--output-format json`, verify the same fields on the single result object.
 - Resume (put `--resume <session_id>` before `-p` so the Background Processes panel parses it):
-  `claude --resume <session_id> -p --output-format json --permission-mode acceptEdits "<follow-up>"`
+  `claude --resume <session_id> -p --output-format stream-json --verbose --permission-mode acceptEdits "<follow-up>"`
 - Use `--session-id` together with `--resume` or `--continue` only for an explicit fork, with `--fork-session`.
 - The human handoff command is `claude --resume <session_id>`.
