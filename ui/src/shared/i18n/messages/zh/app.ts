@@ -3436,7 +3436,6 @@ const app: Record<AppKey, string> = {
   "settings.webSearch.test.error": "搜索测试失败。",
   "settings.webSearch.saved": "联网搜索设置已保存。",
   "settings.webSearch.loadFailed": "未能读取联网搜索设置。",
-  "settings.webSearch.unavailable": "不可用",
   "settings.webSearch.readOnly": "只有 Space 管理员可以修改联网搜索设置。",
   "settings.webSearch.personalReadOnly": "是否允许你更改个人联网搜索设置，由 Space 管理员决定。",
   "settings.webSearch.personalUnavailable": "此 Space 不提供个人联网搜索设置。",
@@ -3452,7 +3451,7 @@ const app: Record<AppKey, string> = {
   "settings.webSearch.key.hint.entered": "保存后将用新密钥替换已保存的密钥。",
   "settings.webSearch.key.rebind.back": "保留已保存的密钥",
   "settings.webSearch.key.rebind.message":
-    "已保存的 {provider} 密钥属于之前的搜索服务，保存后会移除。保存后可再填写新密钥。",
+    "保存后会移除原来的 {provider} 密钥，不会把它发送给新服务。",
   "settings.webSearch.key.rebind.save": "保存并移除",
   "settings.webSearch.key.rebind.saveAndTest": "保存、移除并测试",
   "settings.webSearch.key.rebind.title": "移除已保存的密钥？",

@@ -107,6 +107,7 @@
     color: var(--ink-4);
     font-size: var(--text-sm);
     line-height: 1.5;
+    overflow-wrap: anywhere;
   }
 
   /* The dialog is a draft surface: the choices, then the service they need,

@@ -170,6 +170,7 @@ describe("WebSearchSection", () => {
     await waitFor(() => expect(summaryOf(view)).toBe("DeepSeek Search"));
     // The key itself is never in the view: only whether one is saved.
     expect(view.container.textContent).not.toContain("sk-");
+    expect(view.container.textContent).not.toContain("Runs you start here use:");
 
     flush(() => fireEvent.click(toggleOf()));
     await waitFor(() => expect(toggleOf().checked).toBe(false));
@@ -390,14 +391,35 @@ describe("WebSearchSection", () => {
 
   it("shows the method read-only to a reader who cannot edit it", async () => {
     const { commands } = fakeCommands(
-      settings({ can_edit_space: false, can_edit_personal: false, can_configure: false }),
+      settings({
+        can_edit_space: false,
+        can_edit_personal: false,
+        can_configure: false,
+        personal: undefined,
+        space: config({ provider: "auto", has_api_key: false, has_dedicated_key: false }),
+        deployment: config({ provider: "tavily" }),
+        effective: config({ provider: "tavily" }),
+      }),
     );
     const view = renderSection(commands);
-    await waitFor(() => expect(summaryOf(view)).toBe("DeepSeek Search"));
+    await waitFor(() => expect(summaryOf(view)).toBe("Automatic"));
+    expect(view.container.textContent).toContain("Runs you start here use: Tavily · key saved");
     expect(screen.queryByRole("switch", { name: "Web search" })).toBeNull();
     expect(view.container.textContent).toContain(
       "Only a Space Admin can change web search settings.",
     );
+  });
+
+  it("describes a Personal override without claiming the caller's search is off", async () => {
+    const personal = config({ provider: "brave" });
+    const { commands } = fakeCommands(
+      settings({ space: config({ mode: "off" }), personal, effective: personal }),
+    );
+    const view = renderSection(commands);
+    await waitFor(() => expect(toggleOf().checked).toBe(false));
+    const source = toggleOf().getAttribute("aria-describedby");
+    expect(document.getElementById(source ?? "")?.textContent).toContain("Brave");
+    expect(view.container.querySelectorAll(".web-search__note")).toHaveLength(1);
   });
 
   it("keeps the personal profile unavailable without offering a switch", async () => {

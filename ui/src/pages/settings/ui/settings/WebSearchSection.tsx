@@ -3,7 +3,7 @@
 // the dialog that changes it. It reads when the settings appear, reports a
 // failed write without losing what is saved, and never blocks the rest of the
 // Models page. The Space's settings and a reader's own settings share it.
-import { createEffect, createSignal, onCleanup, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, Show, untrack } from "solid-js";
 import type {
   CommandArgs,
   Commands,
@@ -21,7 +21,7 @@ import Switch from "@/shared/ui/Switch";
 import type { SectionProps } from "./SectionProps";
 import { createModelDialogState } from "./sectionState";
 import WebSearchDialog from "./WebSearchDialog";
-import { EMPTY_CONFIG, rowSummary } from "./webSearchLabels";
+import { configSummary, EMPTY_CONFIG, rowSummary } from "./webSearchLabels";
 import "./SettingsGroup.css";
 import "./WebSearchSection.css";
 
@@ -154,12 +154,18 @@ export default function WebSearchSection(props: WebSearchSectionProps) {
     if (config !== undefined && config.mode !== "off") setLastOnMode(config.mode);
   }
 
-  const summary = () => {
-    if (view() === null) {
-      return status() === "error" ? t("settings.webSearch.unavailable") : t("common.loading");
+  const summary = () => rowSummary(stored());
+  // The switch edits this scope. The server resolves the caller's Runs, which
+  // can use a Personal override or the Deployment default instead.
+  const sourceNote = createMemo(() => {
+    const actual = view()?.effective;
+    if (actual && pendingOn() === null) {
+      const value = configSummary(actual);
+      if (value !== configSummary(stored()))
+        return t("settings.webSearch.effectiveDiffers", { value });
     }
-    return rowSummary(stored());
-  };
+    return enabled() ? null : t("settings.webSearch.off.note");
+  });
 
   // Nothing to offer when the embedding surface has no command channel.
   const commands = props.commands;
@@ -196,13 +202,20 @@ export default function WebSearchSection(props: WebSearchSectionProps) {
                 : t("settings.webSearch.scope.space")}
             </span>
           </span>
-          <Show when={editable()} fallback={<span class="web-search__value">{summary()}</span>}>
+          <Show
+            when={editable()}
+            fallback={
+              <Show when={!enabled()}>
+                <span class="web-search__value">{summary()}</span>
+              </Show>
+            }
+          >
             <Switch
               name={`web_search_enabled_${props.scope}`}
               checked={enabled()}
               disabled={writing()}
               ariaLabel={t("settings.webSearch.title")}
-              ariaDescribedBy={enabled() ? undefined : `web-search-off-${props.scope}`}
+              ariaDescribedBy={sourceNote() ? `web-search-source-${props.scope}` : undefined}
               onChange={(next) => void toggle(next)}
             />
           </Show>
@@ -235,9 +248,9 @@ export default function WebSearchSection(props: WebSearchSectionProps) {
             </button>
           </Show>
         </Show>
-        <Show when={!enabled()}>
-          <p class="web-search__note" id={`web-search-off-${props.scope}`}>
-            {t("settings.webSearch.off.note")}
+        <Show when={sourceNote()}>
+          <p class="web-search__note" id={`web-search-source-${props.scope}`}>
+            {sourceNote()}
           </p>
         </Show>
         <Show when={!editable()}>

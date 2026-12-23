@@ -3622,7 +3622,6 @@ const app = {
   "settings.webSearch.test.error": "The search test failed.",
   "settings.webSearch.saved": "Web search settings saved.",
   "settings.webSearch.loadFailed": "Web search settings could not be read.",
-  "settings.webSearch.unavailable": "Unavailable",
   "settings.webSearch.readOnly": "Only a Space Admin can change web search settings.",
   "settings.webSearch.personalReadOnly":
     "A Space Admin decides whether you can change your own web search.",
@@ -3639,7 +3638,7 @@ const app = {
   "settings.webSearch.key.hint.entered": "A new key will replace the saved one when you save.",
   "settings.webSearch.key.rebind.back": "Keep the saved key",
   "settings.webSearch.key.rebind.message":
-    "The saved {provider} key belongs to the previous search service, so saving removes it. Enter a new key after saving.",
+    "Saving removes the {provider} key. It won’t be sent to the new service.",
   "settings.webSearch.key.rebind.save": "Save and remove it",
   "settings.webSearch.key.rebind.saveAndTest": "Save, remove it, and test",
   "settings.webSearch.key.rebind.title": "Remove the saved key?",

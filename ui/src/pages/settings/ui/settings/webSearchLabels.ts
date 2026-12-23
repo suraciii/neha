@@ -148,11 +148,12 @@ export function rowSummary(config: WebSearchConfigView): string {
   return t(METHOD_LABEL[method]);
 }
 
-// The full line the dialog shows when Runs elsewhere resolve differently: the
-// method, the service, and what its key or base URL state is.
+// The effective source when Runs use a different configuration. Direct search
+// is already identified by the service name, not the menu's imperative label.
 export function configSummary(config: WebSearchConfigView): string {
   if (config.mode === "off") return t("settings.webSearch.mode.off");
-  const parts = [t(METHOD_LABEL[methodOf(config)])];
+  const method = methodOf(config);
+  const parts = method === "direct" ? [] : [t(METHOD_LABEL[method])];
   if (config.provider === "searxng") {
     parts.push(providerLabel("searxng"));
     parts.push(
