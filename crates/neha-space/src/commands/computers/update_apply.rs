@@ -253,7 +253,7 @@ pub(super) async fn apply_update(
                 ApiError::invalid_argument("this Space has no update distribution source")
             })?;
             let release = distributor
-                .resolve_desktop(&request_id)
+                .resolve_desktop(&request_id, target_triple.as_deref())
                 .await
                 .map_err(update_source_refusal)?;
             ResolvedUpdate {

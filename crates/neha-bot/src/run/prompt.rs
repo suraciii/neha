@@ -4641,6 +4641,7 @@ mod tests {
             "skills",
             "recommended_plugins",
             "plugin_id",
+            "computer_id",
             "reason",
             "setup_notes",
             "excluded_notes",

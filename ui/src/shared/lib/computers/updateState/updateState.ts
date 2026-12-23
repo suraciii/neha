@@ -232,18 +232,26 @@ export function canApplyComputerUpdate(
   accountId: string,
 ): boolean {
   if (computer.kind !== "local" || computer.owner !== accountId) return false;
-  if (computer.online !== true) return false;
   if (
     computer.update_status !== "update_available" &&
     computer.update_status !== "update_required"
   ) {
     return false;
   }
+  const capability = computer.update_capability?.kind;
+  const remoteApplicable = capability === "one_click" || capability === "desktop_app";
+  if (!remoteApplicable) return false;
+  // A Computer on the update-only maintenance channel reports `online: false`
+  // with `update_status: "update_required"` and its live update capability;
+  // legacy or disconnected machines carry `manual_only` or no capability.
+  if (computer.online !== true && computer.update_status !== "update_required") {
+    return false;
+  }
   // An update the Space still tracks leaves no room for a second one.
   if (computer.update_progress && !isTerminalUpdateStage(computer.update_progress.stage)) {
     return false;
   }
-  return computer.update_capability?.kind === "one_click";
+  return true;
 }
 
 // Whether a Local Computer's owner chooses how the Space updates it. The

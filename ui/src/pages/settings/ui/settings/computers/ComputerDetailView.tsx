@@ -531,13 +531,14 @@ export default function ComputerDetailView(props: {
   // paired and owned earns a command; an update-blocked machine gets only its
   // update guidance.
   const showOfflineRecovery = () =>
-    computer().kind === "local" &&
-    computer().owner === sectionProps.account.id &&
-    computer().paired === true &&
-    !computer().online &&
-    !isThisComputer(computer()) &&
-    !localSpaceOwn(computer()) &&
-    !updateBlocked();
+    shownComputer().kind === "local" &&
+    shownComputer().owner === sectionProps.account.id &&
+    shownComputer().paired === true &&
+    !shownComputer().online &&
+    !isThisComputer(shownComputer()) &&
+    !localSpaceOwn(shownComputer()) &&
+    !updateBlocked() &&
+    updateStatus() !== "updating";
   const missingCapabilities = () => shownComputer().missing_capabilities ?? [];
   // Why an update state stops this Computer, in the reader's language.
   const updateReason = (): string | null => {
@@ -585,9 +586,25 @@ export default function ComputerDetailView(props: {
     shownComputer().update_capability?.kind === "desktop_app" &&
     shownComputer().update_progress?.stage === "installing" &&
     shownComputer().update_status !== "updating";
+  const updateSectionVisible = () => {
+    const shown = shownComputer();
+    const result = updateFollow.result();
+    const refusal = updateFollow.startFailed();
+    const stage = shown.update_progress?.stage;
+    return (
+      updateReason() !== null ||
+      policyEditable() ||
+      desktopHandedOff() ||
+      updateFollow.starting() === shown.id ||
+      (result !== null && result.computer === shown.id) ||
+      (refusal !== null && refusal.computer === shown.id) ||
+      stage === "failed" ||
+      stage === "rolled_back"
+    );
+  };
   function renderUpdateSection() {
     return (
-      <Show when={updateReason() !== null || policyEditable() || desktopHandedOff()}>
+      <Show when={updateSectionVisible()}>
         <section class="computer-policy computer-update" aria-labelledby="computer-update-title">
           <h3 class="computer-bots__title" id="computer-update-title">
             {t("computer.update.section.title")}
@@ -623,18 +640,14 @@ export default function ComputerDetailView(props: {
               </>
             )}
           </Show>
-          <Show when={desktopHandedOff()}>
-            <Banner tone="info">{t("computer.update.outcome.handedOff")}</Banner>
-          </Show>
           {/* The owner's one-click update sits beside the explanation, and
-              keeps its result on screen once the machine is current again. */}
-          <Show when={!desktopHandedOff()}>
-            <ComputerUpdateControls
-              computer={shownComputer}
-              accountId={sectionProps.account.id}
-              follow={updateFollow}
-            />
-          </Show>
+              keeps its result or Desktop handoff banner on screen until
+              dismissed. */}
+          <ComputerUpdateControls
+            computer={shownComputer}
+            accountId={sectionProps.account.id}
+            follow={updateFollow}
+          />
           <ComputerUpdatePolicyControl
             computer={shownComputer}
             accountId={sectionProps.account.id}
@@ -670,9 +683,9 @@ export default function ComputerDetailView(props: {
             >
               {displayName(computer())}
             </h2>
-            <span class={`computer-state is-${statusTone(computer())}`}>
+            <span class={`computer-state is-${statusTone(shownComputer())}`}>
               <span class="computer-state__dot" aria-hidden="true" />
-              {statusText(computer())}
+              {statusText(shownComputer())}
             </span>
             <Show when={isThisComputer(computer())}>
               <Badge>{t("settings.computers.thisComputer")}</Badge>

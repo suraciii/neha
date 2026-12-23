@@ -752,13 +752,22 @@ async fn a_slow_artifact_body_outlives_the_control_timeout_and_still_caches() {
     let space = space_with_upstream(config, &["owner"], None, upstream).await;
     let (owner, _) = space.sessions["owner"].clone();
     let headers = [paired_local_computer(&space, owner).await];
+    let desktop_path = format!("{DESKTOP_PATH_PREFIX}Neha-Setup-9.9.9.exe");
+    // `resolve_desktop` starts warming the selected installer in the background,
+    // so polling `GET` before `wait_for_fills` returns 202 while the slow body
+    // streams, then 200 once cached.
     let desktop = space
         .server
         .computer_updates
-        .resolve_desktop("slow-body")
+        .resolve_desktop("slow-body", Some("x86_64-pc-windows-msvc"))
         .await
         .unwrap();
     assert_eq!(desktop.sha256, sha256(INSTALLER));
+    let ticket = [bearer(&desktop.ticket)];
+    assert_eq!(
+        get(&space, &desktop_path, &ticket).await.status(),
+        StatusCode::ACCEPTED
+    );
 
     let cli_path = format!("{ARTIFACT_PATH_PREFIX}{TARGET}/{CLI_ARTIFACT_KIND}");
     assert_eq!(
@@ -770,23 +779,11 @@ async fn a_slow_artifact_body_outlives_the_control_timeout_and_still_caches() {
         space.server.computer_updates.wait_for_fills(),
     )
     .await
-    .expect("the slow CLI body finishes within its own budget");
+    .expect("the slow CLI and Desktop bodies finish within their own budget");
     let response = get(&space, &cli_path, &headers).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(body(response).await, ARTIFACT);
 
-    let desktop_path = format!("{DESKTOP_PATH_PREFIX}Neha-Setup-9.9.9.exe");
-    let ticket = [bearer(&desktop.ticket)];
-    assert_eq!(
-        get(&space, &desktop_path, &ticket).await.status(),
-        StatusCode::ACCEPTED
-    );
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        space.server.computer_updates.wait_for_fills(),
-    )
-    .await
-    .expect("the slow Desktop body finishes within its own budget");
     let response = get(&space, &desktop_path, &ticket).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(body(response).await, INSTALLER);
@@ -891,7 +888,7 @@ async fn a_desktop_feed_ticket_expires_tampers_and_traverses_nowhere() {
     let resolved = space
         .server
         .computer_updates
-        .resolve_desktop("request-1")
+        .resolve_desktop("request-1", Some("x86_64-pc-windows-msvc"))
         .await
         .unwrap();
     assert_eq!(resolved.sha256, sha256(INSTALLER));
@@ -920,7 +917,7 @@ async fn a_desktop_feed_ticket_expires_tampers_and_traverses_nowhere() {
     let foreign = elsewhere
         .server
         .computer_updates
-        .resolve_desktop("request-elsewhere")
+        .resolve_desktop("request-elsewhere", Some("x86_64-pc-windows-msvc"))
         .await
         .unwrap()
         .ticket;
@@ -940,12 +937,10 @@ async fn a_desktop_feed_ticket_expires_tampers_and_traverses_nowhere() {
     assert_eq!(body(response).await, FEED);
     let via_header = [("x-neha-update-ticket", ticket.clone())];
     let via_query: [(&str, String); 0] = [];
-    assert_eq!(
-        get(&space, &format!("{installer}?ticket={ticket}"), &via_header)
-            .await
-            .status(),
-        StatusCode::ACCEPTED,
-        "an installer fills in the background"
+    let first = get(&space, &format!("{installer}?ticket={ticket}"), &via_header).await;
+    assert!(
+        matches!(first.status(), StatusCode::ACCEPTED | StatusCode::OK),
+        "an installer either warms in the background or is already ready from resolve_desktop"
     );
     let response = until_ready(&space, &format!("{installer}?ticket={ticket}"), &via_query).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -988,7 +983,7 @@ async fn a_desktop_feed_ticket_expires_tampers_and_traverses_nowhere() {
     let cold_ticket = cold
         .server
         .computer_updates
-        .resolve_desktop("request-cold")
+        .resolve_desktop("request-cold", Some("x86_64-pc-windows-msvc"))
         .await
         .unwrap()
         .ticket;
@@ -1037,33 +1032,97 @@ fn a_desktop_release_needs_declared_files_and_exactly_one_installer() {
     )]);
     assert!(
         matches!(
-            super::desktop_installer(&files),
+            super::desktop_installer(&files, None),
             Err(UpdateError::NoArtifact { .. })
         ),
         "a feed without an installer cannot pin expected_sha256"
     );
     files.insert(
-        "Neha-Setup.exe".to_owned(),
+        "Neha-Setup-9.9.9.exe".to_owned(),
         ReleaseArtifact {
-            filename: "Neha-Setup.exe".to_owned(),
+            filename: "Neha-Setup-9.9.9.exe".to_owned(),
             sha256: sha256(INSTALLER),
             size: INSTALLER.len() as u64,
         },
     );
     files.insert(
-        "Neha-Setup-arm64.exe".to_owned(),
+        "Neha-9.9.9-mac-arm64.zip".to_owned(),
         ReleaseArtifact {
-            filename: "Neha-Setup-arm64.exe".to_owned(),
-            sha256: sha256(INSTALLER),
-            size: INSTALLER.len() as u64,
+            filename: "Neha-9.9.9-mac-arm64.zip".to_owned(),
+            sha256: sha256(b"mac-arm64"),
+            size: 9,
+        },
+    );
+    files.insert(
+        "Neha-9.9.9-mac-x64.zip".to_owned(),
+        ReleaseArtifact {
+            filename: "Neha-9.9.9-mac-x64.zip".to_owned(),
+            sha256: sha256(b"mac-x64"),
+            size: 7,
         },
     );
     assert!(
         matches!(
-            super::desktop_installer(&files),
+            super::desktop_installer(&files, None),
             Err(UpdateError::Source(_))
         ),
         "multiple installers are ambiguous without a target and fail closed"
+    );
+    assert_eq!(
+        super::desktop_installer(&files, Some("x86_64-pc-windows-msvc"))
+            .unwrap()
+            .0,
+        "Neha-Setup-9.9.9.exe"
+    );
+    assert_eq!(
+        super::desktop_installer(&files, Some("aarch64-apple-darwin"))
+            .unwrap()
+            .0,
+        "Neha-9.9.9-mac-arm64.zip"
+    );
+    assert_eq!(
+        super::desktop_installer(&files, Some("x86_64-apple-darwin"))
+            .unwrap()
+            .0,
+        "Neha-9.9.9-mac-x64.zip"
+    );
+    // When both .zip and .dmg exist for macOS arm64, prefer .zip for auto-update.
+    files.insert(
+        "Neha-9.9.9-mac-arm64.dmg".to_owned(),
+        ReleaseArtifact {
+            filename: "Neha-9.9.9-mac-arm64.dmg".to_owned(),
+            sha256: sha256(b"mac-arm64-dmg"),
+            size: 13,
+        },
+    );
+    assert_eq!(
+        super::desktop_installer(&files, Some("aarch64-apple-darwin"))
+            .unwrap()
+            .0,
+        "Neha-9.9.9-mac-arm64.zip"
+    );
+    // A single Windows installer must fail closed for a non-Windows target.
+    let windows_only = BTreeMap::from([(
+        "Neha-Setup-9.9.9.exe".to_owned(),
+        ReleaseArtifact {
+            filename: "Neha-Setup-9.9.9.exe".to_owned(),
+            sha256: sha256(INSTALLER),
+            size: INSTALLER.len() as u64,
+        },
+    )]);
+    assert!(
+        matches!(
+            super::desktop_installer(&windows_only, Some("aarch64-apple-darwin")),
+            Err(UpdateError::NoArtifact { .. })
+        ),
+        "a Windows-only manifest must not match macOS"
+    );
+    assert!(
+        matches!(
+            super::desktop_installer(&windows_only, Some("x86_64-unknown-linux-gnu")),
+            Err(UpdateError::NoArtifact { .. })
+        ),
+        "a Windows-only manifest must not match Linux"
     );
 }
 

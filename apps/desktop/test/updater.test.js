@@ -1503,3 +1503,109 @@ test("a staged Space package is rehashed immediately before installation", async
     false,
   );
 });
+
+test("a Space-proxied Beta update keeps its Space feed, requestHeaders, arch filtering, and SHA verification across download()", async (t) => {
+  const h = harness(t);
+  const installer = path.join(h.root, "Neha-0.3.0-beta.1-mac-arm64.zip");
+  fs.writeFileSync(installer, "beta space installer bytes");
+  const digest = createHash("sha256").update(fs.readFileSync(installer)).digest("hex");
+  const fake = fakeUpdater("0.3.0-beta.1", { downloadedFile: installer });
+  /** @type {any[]} */
+  const seenRequestHeaders = [];
+  const origCheck = fake.api.checkForUpdates;
+  fake.api.checkForUpdates = async () => {
+    seenRequestHeaders.push(fake.api.requestHeaders ?? null);
+    await origCheck();
+    return {
+      isUpdateAvailable: true,
+      updateInfo: {
+        version: "0.3.0-beta.1",
+        // Dual-arch latest-mac.yml lists both arm64/x64 .zip and .dmg; Space
+        // probing must only HEAD the host arch's .zip and never .dmg or x64.
+        files: [
+          { url: "Neha-0.3.0-beta.1-mac-arm64.zip" },
+          { url: "Neha-0.3.0-beta.1-mac-arm64.dmg" },
+          { url: "Neha-0.3.0-beta.1-mac-x64.zip" },
+          { url: "Neha-0.3.0-beta.1-mac-x64.dmg" },
+        ],
+      },
+    };
+  };
+  const origDownload = fake.api.downloadUpdate;
+  fake.api.downloadUpdate = async () => {
+    seenRequestHeaders.push(fake.api.requestHeaders ?? null);
+    return origDownload();
+  };
+  /** @type {any[]} */
+  const feeds = [];
+  fake.api.setFeedURL = (options) => feeds.push(options);
+  /** @type {string[]} */
+  const headUrls = [];
+  let headCalls = 0;
+  const fetch = async (url, init) => {
+    assert.equal(init.method, "HEAD");
+    assert.equal(init.headers.authorization, "Bearer beta-ticket-1");
+    headUrls.push(url);
+    headCalls += 1;
+    return {
+      status: headCalls === 1 ? 202 : 200,
+      headers: { get: (name) => (name === "retry-after" ? "1" : null) },
+    };
+  };
+  const { updater } = h.make("0.3.0-beta.1", {
+    fake,
+    deps: { fetch, sleep: async () => {}, platform: "darwin", arch: "arm64" },
+  });
+  updater.setReceiveBeta(true);
+
+  const offered = await updater.applySpaceUpdate({
+    request_id: "beta-1",
+    target_version: "0.3.0-beta.1",
+    space_url: "https://space.example",
+    desktop_feed_ticket: "beta-ticket-1",
+    expected_sha256: digest,
+  });
+  assert.equal(offered.ok, true);
+  assert.equal(updater.getState().status, STATUS.AVAILABLE);
+  assert.equal(fake.api.requestHeaders, null, "requestHeaders cleared after check");
+
+  // Clicking Download must re-apply requestHeaders, poll ONLY mac-arm64.zip
+  // (202 -> 200), and verify SHA-256 before entering READY.
+  const downloaded = await updater.download();
+  assert.equal(downloaded.ok, true);
+  assert.equal(updater.getState().status, STATUS.READY);
+  assert.equal(headCalls, 2);
+  assert.deepEqual(headUrls, [
+    "https://space.example/api/computer/update/desktop/Neha-0.3.0-beta.1-mac-arm64.zip",
+    "https://space.example/api/computer/update/desktop/Neha-0.3.0-beta.1-mac-arm64.zip",
+  ]);
+  assert.deepEqual(seenRequestHeaders, [
+    { authorization: "Bearer beta-ticket-1" },
+    { authorization: "Bearer beta-ticket-1" },
+  ]);
+  assert.equal(fake.api.requestHeaders, null, "requestHeaders cleared after download");
+  assert.equal(feeds.at(-1).provider, "github", "official feed is restored afterwards");
+
+  // A Beta Space download with a mismatched digest must fail with verification-failed.
+  const bad = harness(t);
+  const badInstaller = path.join(bad.root, "Neha-0.3.0-beta.2-mac-arm64.zip");
+  fs.writeFileSync(badInstaller, "tampered beta bytes");
+  const badFake = fakeUpdater("0.3.0-beta.2", { downloadedFile: badInstaller });
+  badFake.api.setFeedURL = () => {};
+  const badUp = bad.make("0.3.0-beta.2", {
+    fake: badFake,
+    deps: { platform: "darwin", arch: "arm64" },
+  }).updater;
+  badUp.setReceiveBeta(true);
+  await badUp.applySpaceUpdate({
+    request_id: "beta-bad",
+    target_version: "0.3.0-beta.2",
+    space_url: "https://space.example",
+    desktop_feed_ticket: "beta-ticket-bad",
+    expected_sha256: "00".repeat(32),
+  });
+  const badResult = await badUp.download();
+  assert.equal(badResult.ok, false);
+  assert.equal(badResult.reason, "verification-failed");
+  assert.equal(badUp.getState().status, STATUS.ERROR);
+});

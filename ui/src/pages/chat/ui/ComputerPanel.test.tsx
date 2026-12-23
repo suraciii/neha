@@ -652,6 +652,33 @@ describe("ComputerPanel Local update states", () => {
     expect(stored).toHaveLength(1);
     expect(stored[0]).toContain("p1");
 
+    // Ignoring an available update also hides its Update button and policy control.
+    const actionable = view({
+      online: true,
+      screen: false,
+      update_status: "update_available",
+      update_capability: { kind: "one_click" },
+      update_policy: "ask",
+      update_target_version: "v9.9.10",
+      update_target_build_id: "build-2",
+    });
+    expect(within(actionable.container).getByRole("button", { name: "Update" })).toBeTruthy();
+    fireEvent.click(element<HTMLButtonElement>(actionable.container, ".computer__update-ignore"));
+    flush();
+    expect(within(actionable.container).queryByRole("button", { name: "Update" })).toBeNull();
+    expect(actionable.container.querySelector(".computer-update-policy")).toBeNull();
+
+    // A Local Computer on the update-only maintenance channel (`online: false`,
+    // `update_status: "update_required"`, live `one_click` capability) still
+    // offers the one-click Update button so stale machines can recover remotely.
+    const maintenance = view({
+      online: false,
+      screen: false,
+      update_status: "update_required",
+      update_capability: { kind: "one_click" },
+    });
+    expect(within(maintenance.container).getByRole("button", { name: "Update" })).toBeTruthy();
+
     // A new target version or build is a new update message.
     for (const target of [
       { update_target_version: "v10.0.0", update_target_build_id: "build-1" },

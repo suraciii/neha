@@ -32,6 +32,14 @@ variable "CARGO_PROFILE" {
   default = "release-fast"
 }
 
+variable "NEHA_BUILD_ID" {
+  default = ""
+}
+
+variable "NEHA_RELEASE_CHANNEL" {
+  default = "stable"
+}
+
 group "default" {
   targets = ["space", "supervisor", "worker"]
 }
@@ -49,7 +57,9 @@ target "space" {
   dockerfile = "deploy/space.Dockerfile"
   target     = "space"
   args = {
-    CARGO_PROFILE = "${CARGO_PROFILE}"
+    CARGO_PROFILE        = "${CARGO_PROFILE}"
+    NEHA_BUILD_ID        = "${NEHA_BUILD_ID}"
+    NEHA_RELEASE_CHANNEL = "${NEHA_RELEASE_CHANNEL}"
   }
   tags = concat(
     [REGISTRY == "" ? "neha-space:${TAG}" : "${REGISTRY}/neha-space:${TAG}"],

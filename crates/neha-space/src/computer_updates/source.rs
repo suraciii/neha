@@ -769,7 +769,13 @@ impl SelfBinary {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let build_id = build_info::build_id().unwrap_or("dev").to_owned();
+        let build_id = match build_info::build_id() {
+            Some(id) => id.to_owned(),
+            None => {
+                let (exe_digest, _) = digest_file(&self.exe).map_err(|_| unreadable())?;
+                format!("self-{}", &exe_digest[..12])
+            }
+        };
         let filename = format!("neha-self-{build_id}-{}.tar.gz", self.target_triple);
         let incoming = cache.incoming_path();
         let pack = || -> std::io::Result<()> {

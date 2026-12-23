@@ -944,12 +944,11 @@ fn scope_text(scope: &neha_space::commands::responses::ApprovalScopeDisplay) -> 
             ApprovalScope::Grant { folder } => Some(format!("writes under {folder}")),
             ApprovalScope::ReadGrant { folder } => Some(format!("reads under {folder}")),
             ApprovalScope::Legacy(said) => (!said.is_empty()).then(|| said.clone()),
-            // A screen, app-control, or Computer-update scope has no sentence
-            // in this build: no Always allow is offered for it (a Computer
-            // update is approved per request by its owner).
-            ApprovalScope::Screen {}
-            | ApprovalScope::AppControl { .. }
-            | ApprovalScope::ComputerUpdate { .. } => None,
+            ApprovalScope::ComputerUpdate { .. } => {
+                Some("updating this Local Computer automatically".to_owned())
+            }
+            // Screen and app-control scopes never offer Always allow.
+            ApprovalScope::Screen {} | ApprovalScope::AppControl { .. } => None,
         },
     }
 }

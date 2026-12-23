@@ -2125,10 +2125,32 @@ describe("Computer update state details", () => {
     if (!detail) throw new Error("no detail");
     expect(detail.textContent).not.toContain("neha computer run");
     expect(detail.textContent).toContain("Needs update");
-    expect(within(detail).queryByRole("button", { name: "Update" })).toBeNull();
+    expect(within(detail).getByRole("button", { name: "Update" })).toBeTruthy();
     expect(detail.textContent).toContain(
       "This computer is managed by the Neha Desktop app. Check for updates from the Neha menu in your menu bar or system tray. Download and restart progress stays in the Desktop app.",
     );
+  });
+
+  it("keeps offline recovery hidden while an update restarts the daemon", () => {
+    const view = renderSection({
+      computers: [
+        makeComputer({
+          kind: "local",
+          name: "Pluto",
+          screen: false,
+          online: false,
+          paired: true,
+          update_status: "updating",
+          update_capability: { kind: "one_click" },
+          update_progress: { stage: "restarting" },
+        }),
+      ],
+    });
+    openDetail(view, "Pluto");
+    const detail = view.container.querySelector<HTMLElement>(".computers-detail");
+    if (!detail) throw new Error("no detail");
+    expect(detail.textContent).not.toContain("neha computer run");
+    expect(detail.textContent).toContain("Restarting Neha on this computer.");
   });
 
   it("keeps the Desktop handoff visible after the Computer returns to its normal status", () => {

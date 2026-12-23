@@ -809,21 +809,29 @@ impl UpdateEngine {
         // before the command has a digest to pin. Installing still always
         // requires the request's expected_sha256.
         let resolved = self.resolve_inner(manifest_path, None, false).await?;
+        let current_build_id = neha::build_info::build_id().map(str::to_owned).or_else(|| {
+            (resolved.source_kind == UpdateSourceKind::SelfBinary
+                && resolved.manifest.build_id.starts_with("self-"))
+            .then(|| self_binary_build_id(&self.current_exe))
+            .flatten()
+        });
+        let update_needed = resolved.manifest.channel_version > neha::computer::CHANNEL_VERSION
+            || neha::computer::build_differs_from_target(
+                Some(neha::build_info::APP_VERSION),
+                current_build_id.as_deref(),
+                &resolved.manifest.version,
+                Some(&resolved.manifest.build_id),
+            );
         Ok(CheckReport {
             current_version: neha::build_info::APP_VERSION.to_owned(),
-            current_build_id: neha::build_info::build_id().map(str::to_owned),
+            current_build_id,
             target_version: resolved.manifest.version.clone(),
             target_build_id: resolved.manifest.build_id.clone(),
             source_kind: resolved.source_kind,
             artifact_key: resolved.artifact_key,
             artifact_sha256: resolved.artifact.sha256,
             artifact_size: resolved.artifact.size,
-            update_needed: neha::computer::build_differs_from_target(
-                Some(neha::build_info::APP_VERSION),
-                neha::build_info::build_id(),
-                &resolved.manifest.version,
-                Some(&resolved.manifest.build_id),
-            ),
+            update_needed,
         })
     }
 
@@ -1437,18 +1445,20 @@ pub fn confirm(computer_home: &Path, pending: &PendingUpdate) {
 
 /// Extracts the single `neha` executable an archive holds into `dest`.
 ///
-/// A release archive may wrap its executable in one directory, so a safe
-/// relative directory prefix is allowed; the final component must still be
-/// `neha` or `neha.exe`. Every other entry is refused: a second file, a
-/// symbolic or hard link, a path that escapes the archive, or any other
-/// regular file. The archive is read streaming, so a decompression bomb is
-/// cut off at `max` bytes rather than read whole.
+/// Official CLI release archives wrap `neha` (or `neha.exe`) and a sibling
+/// `ui/` bundle in one top-level directory (`neha-{version}-{target}/`). Safe
+/// relative regular files inside that sibling `ui/` tree are ignored so the
+/// updater only replaces the executable. Every other entry is refused: a
+/// second executable, any other regular file outside `ui/`, a symbolic or hard
+/// link, or a path that escapes the archive. The executable is read streaming,
+/// so a decompression bomb is cut off at `max` bytes rather than read whole.
 fn extract_executable(archive: &Path, dest: &Path, max: u64) -> Result<(), UpdateError> {
     let artifact = |message: String| UpdateError::Artifact(message);
     let file = std::fs::File::open(archive)
         .map_err(|error| artifact(format!("the archive cannot be read: {error}")))?;
     let mut tar = tar::Archive::new(GzDecoder::new(file));
     let mut found = false;
+    let mut remaining = max;
     let entries = tar
         .entries()
         .map_err(|error| artifact(format!("the archive cannot be read: {error}")))?;
@@ -1459,8 +1469,8 @@ fn extract_executable(archive: &Path, dest: &Path, max: u64) -> Result<(), Updat
             .path()
             .map_err(|error| artifact(format!("an archive entry has no usable path: {error}")))?
             .into_owned();
-        let name = match archive_file_name(&path) {
-            Some(name) => name,
+        let parts = match archive_components(&path) {
+            Some(parts) => parts,
             None => {
                 return Err(artifact(format!(
                     "the archive holds {}, which is an unsafe path",
@@ -1472,12 +1482,24 @@ fn extract_executable(archive: &Path, dest: &Path, max: u64) -> Result<(), Updat
         if kind.is_dir() {
             continue;
         }
+        let name = parts.last().map(String::as_str).unwrap_or("");
         if !kind.is_file() {
             return Err(artifact(format!(
                 "the archive entry {name} is not a regular file"
             )));
         }
-        if name != "neha" && name != "neha.exe" {
+        if is_bundled_ui_asset(&parts) {
+            // Bound total decompressed bytes even for skipped `ui/` assets so
+            // a compressed zero-filled entry cannot bypass the artifact limit.
+            let Some(left) = remaining.checked_sub(entry.size()) else {
+                return Err(artifact(
+                    "the archive holds more decompressed bytes than the artifact limit".to_owned(),
+                ));
+            };
+            remaining = left;
+            continue;
+        }
+        if !is_root_executable(&parts) {
             return Err(artifact(format!(
                 "the archive holds {name}; only the neha executable may be installed"
             )));
@@ -1491,7 +1513,6 @@ fn extract_executable(archive: &Path, dest: &Path, max: u64) -> Result<(), Updat
         let mut output = std::io::BufWriter::new(std::fs::File::create(dest).map_err(|error| {
             UpdateError::Install(format!("cannot stage the executable: {error}"))
         })?);
-        let mut remaining = max;
         let mut buffer = [0_u8; 64 * 1024];
         loop {
             let read = entry.read(&mut buffer).map_err(|error| {
@@ -1534,22 +1555,65 @@ fn extract_executable(archive: &Path, dest: &Path, max: u64) -> Result<(), Updat
     }
 }
 
-/// The final normal component of a safe relative archive path.
+/// Normal components of a safe relative archive path.
 ///
-/// Returns `None` for an absolute path, a parent reference, or a Windows
-/// prefix, so an archive entry can never address a file outside its own tree.
-fn archive_file_name(path: &Path) -> Option<String> {
-    let mut name = None;
+/// Returns `None` for an absolute path, a parent reference, a Windows prefix,
+/// or an empty path, so an archive entry can never address a file outside its
+/// own tree.
+fn archive_components(path: &Path) -> Option<Vec<String>> {
+    let mut parts = Vec::new();
     for component in path.components() {
         match component {
             Component::CurDir => {}
-            Component::Normal(part) => name = Some(part.to_string_lossy().into_owned()),
+            Component::Normal(part) => parts.push(part.to_string_lossy().into_owned()),
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
                 return None;
             }
         }
     }
-    name
+    (!parts.is_empty()).then_some(parts)
+}
+
+/// Whether `parts` names `neha` or `neha.exe` at archive root or one wrapper
+/// directory deep.
+fn is_root_executable(parts: &[String]) -> bool {
+    matches!(
+        parts
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice(),
+        ["neha" | "neha.exe"] | [_, "neha" | "neha.exe"]
+    )
+}
+
+/// Whether `parts` names a regular asset inside the release tarball's sibling
+/// `ui/` bundle (`ui/...` or `<top-dir>/ui/...`).
+fn is_bundled_ui_asset(parts: &[String]) -> bool {
+    (parts.len() >= 2 && parts[0] == "ui") || (parts.len() >= 3 && parts[1] == "ui")
+}
+
+/// Derives the content-based build identifier (`self-<12 hex>`) for an
+/// untagged dev executable so `neha update --check --trust-space-builds`
+/// compares against a Space's `self_binary` build accurately.
+fn self_binary_build_id(path: &Path) -> Option<String> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer).ok()?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    let hex = hasher
+        .finalize()
+        .iter()
+        .take(6)
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    Some(format!("self-{hex}"))
 }
 
 #[cfg(test)]
@@ -2936,6 +3000,62 @@ mod tests {
             error.to_string().contains("302"),
             "a redirect is never followed: {error}"
         );
+    }
+
+    #[test]
+    fn extract_executable_accepts_official_tarball_with_bundled_ui_and_refuses_other_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive_path = dir.path().join("official.tar.gz");
+        {
+            let file = std::fs::File::create(&archive_path).unwrap();
+            let gzip = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+            let mut tar = tar::Builder::new(gzip);
+            for (entry_path, bytes) in [
+                ("neha-2026.12.2-linux-x86_64/neha", SCRIPT),
+                ("neha-2026.12.2-linux-x86_64/ui/index.html", b"<html/>"),
+                (
+                    "neha-2026.12.2-linux-x86_64/ui/assets/app.js",
+                    b"console.log(1);",
+                ),
+            ] {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(bytes.len() as u64);
+                header.set_mode(0o644);
+                header.set_entry_type(tar::EntryType::Regular);
+                tar.append_data(&mut header, entry_path, bytes).unwrap();
+            }
+            tar.into_inner().unwrap().finish().unwrap();
+        }
+        let dest = dir.path().join("neha.new");
+        extract_executable(&archive_path, &dest, 1024 * 1024).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), SCRIPT);
+
+        let stray_path = dir.path().join("stray.tar.gz");
+        {
+            let file = std::fs::File::create(&stray_path).unwrap();
+            let gzip = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+            let mut tar = tar::Builder::new(gzip);
+            for (entry_path, bytes) in [
+                ("neha-2026.12.2-linux-x86_64/neha", SCRIPT),
+                ("neha-2026.12.2-linux-x86_64/other.bin", b"extra"),
+            ] {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(bytes.len() as u64);
+                header.set_mode(0o644);
+                header.set_entry_type(tar::EntryType::Regular);
+                tar.append_data(&mut header, entry_path, bytes).unwrap();
+            }
+            tar.into_inner().unwrap().finish().unwrap();
+        }
+        let err = extract_executable(&stray_path, &dest, 1024 * 1024).unwrap_err();
+        assert!(matches!(err, UpdateError::Artifact(_)), "{err}");
+
+        // An oversized `ui/` entry must still hit the decompressed byte budget
+        // (SCRIPT is 29 bytes, so 39 bytes lets `neha` pass and fails specifically
+        // when accounting for the bundled `ui/` files).
+        let bomb_err =
+            extract_executable(&archive_path, &dest, SCRIPT.len() as u64 + 10).unwrap_err();
+        assert!(matches!(bomb_err, UpdateError::Artifact(_)), "{bomb_err}");
     }
 
     #[test]

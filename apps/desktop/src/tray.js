@@ -81,13 +81,11 @@ function createTray({
     const copy = messages(currentLocale, appName);
     const displayStatus = formatComputerStatus(currentStatus, currentLocale);
     tray.setToolTip(copy.trayTooltip(displayStatus));
-    // A Local Computer that needs an update, has one available, or is older
-    // than its Space names the state in the status line; the one action it
-    // offers is the shell's existing update check, never a silent install.
-    const updateStatus =
-      currentStatus === "Needs update" ||
-      currentStatus === "Space needs update" ||
-      currentStatus === "Update available";
+    // A Local Computer that needs an update or has one available offers the
+    // shell's existing update check, never a silent install. When the Space is
+    // behind the Desktop app (`Space needs update`), updating the Desktop app
+    // would not fix it, so the tray omits Check for Updates.
+    const updateStatus = currentStatus === "Needs update" || currentStatus === "Update available";
     const updateItems =
       updateStatus && typeof checkForUpdate === "function"
         ? [{ label: copy.updateCheck, click: checkForUpdate }]

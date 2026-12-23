@@ -602,9 +602,9 @@ describe("ApprovalCard", () => {
       lasting_scope: { computer_update: { computer: "c2" } },
     };
     const view = card(update, false, true, computers);
-    expect(element(view.container, ".approval__scope").textContent).toBe(
-      "Always allow covers: updating this Local Computer",
-    );
+    // The button label itself states that automatic updates turn on, so the
+    // generic "Always allow covers: ..." boilerplate stays hidden.
+    expect(view.container.querySelector(".approval__scope")).toBeNull();
     expect(buttons(view.container).map((button) => button.textContent)).toEqual([
       "Update this computer",
       "Update automatically from now on",
@@ -614,6 +614,23 @@ describe("ApprovalCard", () => {
     const decided = card({ ...update, decided: true, decidedLasting: true });
     expect(decided.container.querySelector(".approval__outcome")?.textContent).toContain(
       "automatic updates are on",
+    );
+
+    // Even when lasting_scope is withheld (e.g. external taint or shared container),
+    // the card keeps its Computer-update primary action and outcome wording.
+    const onceOnly = card({ ...update, lasting_scope: null }, false, true, computers);
+    expect(buttons(onceOnly.container).map((button) => button.textContent)).toEqual([
+      "Update this computer",
+      "Deny",
+    ]);
+    const onceDecided = card(
+      { ...update, lasting_scope: null, decided: true, decidedLasting: false },
+      false,
+      true,
+      computers,
+    );
+    expect(onceDecided.container.querySelector(".approval__outcome")?.textContent).toContain(
+      "Update started",
     );
   });
 

@@ -451,14 +451,18 @@ test("a Local Computer update state offers the shell's existing update check", (
 
   tray.update({ status: "Space needs update" });
   assert.equal(native.menu[2].label, "Local Computer: Space needs update");
-  const spaceCheck = native.menu.find((item) => item.label === "Check for Updates…");
-  assert.ok(spaceCheck);
-  spaceCheck.click();
-  assert.equal(checks, 2);
+  assert.equal(
+    native.menu.some((item) => item.label === "Check for Updates…"),
+    false,
+    "Space needs update means the Desktop app is already newer than the Space",
+  );
 
   tray.update({ status: "Update available" });
   assert.equal(native.menu[2].label, "Local Computer: Update available");
-  assert.ok(native.menu.find((item) => item.label === "Check for Updates…"));
+  const availCheck = native.menu.find((item) => item.label === "Check for Updates…");
+  assert.ok(availCheck);
+  availCheck.click();
+  assert.equal(checks, 2);
 
   // The same update states read naturally in Chinese.
   tray.update({ locale: "zh-CN", status: "Needs update" });

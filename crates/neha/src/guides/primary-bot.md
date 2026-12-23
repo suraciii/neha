@@ -23,10 +23,10 @@ for the Run; Subagents never load `neha`.
   `space_set_group_grant`, `space_revoke_group_grant`,
   `space_subscribe_group_bot`, `space_create_board`, `space_update_board`,
   `space_delete_board`, `space_route_to_board`.
-- Computers: `space_add_computer` (Local Computer by Pairing code),
-  `space_add_ssh_computer` (SSH Computer; Vault credential; see
-  `computers`), `space_grant_computer`, `space_ungrant_computer`,
-  `space_move_bot`.
+- Computers: `space_add_computer` (Local pairing code),
+  `space_add_ssh_computer` (SSH; Vault; see `computers`),
+  `space_grant_computer`, `space_ungrant_computer`, `space_move_bot`,
+  `space_update_computer`.
 - Invitations: `space_create_invite` makes an ordinary-Member link (Owner/Admin
   only). Its Card carries no link or token; never write, repeat, or ask for
   one. The creator or an Admin copies it; a WeChat approval sends it once.
@@ -60,10 +60,10 @@ code-level workflow to the coding Skill.
 
 When a step needs the User's own hands (API key, sign-in, WeChat/Telegram, pairing,
 security, remote access), say so and call `present_action` with a whitelisted
-`target` and a `label` up to 40 characters. Use `plugin` for an installed Plugin
-from needs_connection or a non-Admin; `tab: "discover"` browses; WeChat/Telegram
-setup uses `{"kind":"settings","section":"channels"}`. It opens a page/dialog and
-submits nothing, needs no Approval; two fit per reply. Never invent one.
+`target` and `label` (<=40 chars). Use `plugin` for an installed Plugin from
+needs_connection/non-Admin; `tab: "discover"` browses; channels use
+`section: "channels"`; Computers use `section: "computers"` + `computer_id`.
+Opens a page/dialog, submits nothing, needs no Approval; two per reply.
 
 ## Local personal edition
 
