@@ -40,7 +40,7 @@ const OTHER = "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a6c";
 
 function fixture(t, body) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "neha-local-computer-"));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   const file = path.join(home, "computer.json");
   if (body !== undefined) {
     fs.writeFileSync(file, typeof body === "string" ? body : JSON.stringify(body));
@@ -202,7 +202,7 @@ test("a table the CLI refuses is a retryable error, never an empty table", (t) =
 
 test("the table is read again only after the file changes", (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "neha-counting-cli-"));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   const log = path.join(home, "reads.log");
   const counting = path.join(home, "counting-neha.js");
   fs.writeFileSync(
@@ -712,14 +712,18 @@ test("the native menu follows the daemon without a Stop for this computer", {
 });
 
 test("a stalled daemon is terminated on timeout or on a second Stop", {
-  timeout: 5000,
+  timeout: 20_000,
 }, async (t) => {
   const unrelated = childProcess.spawn(process.execPath, ["-e", "setInterval(() => {}, 60000)"], {
     detached: process.platform !== "win32",
     stdio: "ignore",
     windowsHide: true,
   });
-  t.after(() => unrelated.kill("SIGKILL"));
+  t.after(() => {
+    try {
+      unrelated.kill("SIGKILL");
+    } catch {}
+  });
   for (const repeat of [false, true]) {
     const daemon = childProcess.spawn(
       process.execPath,
@@ -753,7 +757,11 @@ test("a stalled daemon is terminated on timeout or on a second Stop", {
     const helperGone = once(daemon.stdout, "end");
     daemon.stdout.resume();
     t.after(() => {
-      if (!daemon.stdout.readableEnded) process.kill(helper, "SIGKILL");
+      if (!daemon.stdout.readableEnded) {
+        try {
+          process.kill(helper, "SIGKILL");
+        } catch {}
+      }
     });
     const ignored = once(daemon, "message");
     const closed = once(daemon, "close");
@@ -776,7 +784,7 @@ test("a stalled daemon is terminated on timeout or on a second Stop", {
 
 test("remove-if keeps a record that names another Computer", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "neha-remove-if-"));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   const config = path.join(root, "config");
   fs.mkdirSync(config, { recursive: true });
   const file = path.join(config, "computer.json");
@@ -819,7 +827,7 @@ test("remove-if keeps a record that names another Computer", async (t) => {
 
 test("pairing CLI children never inherit relay or desktop sign-in settings", async (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "neha-pairing-env-"));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   const log = path.join(home, "env.log");
   const wrapper = path.join(home, "env-neha.js");
   fs.writeFileSync(

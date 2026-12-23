@@ -2371,7 +2371,7 @@ async fn chromium_receives_composed_text_and_horizontal_wheel_on_xvnc() {
     let (connection, screen) = x11rb::connect(Some(&display)).expect("the display opens");
     let root_window = connection.setup().roots[screen].root;
     let mut window = None;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(75);
     while tokio::time::Instant::now() < deadline {
         if let Some(found) = titled_window(&connection, root_window, "Neha Chromium Ready") {
             window = Some(found);

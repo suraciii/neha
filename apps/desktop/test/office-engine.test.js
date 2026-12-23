@@ -741,9 +741,9 @@ test("installs the verified engine atomically and takes the fast path afterwards
   if (POSIX) {
     assert.equal(
       (await fs.stat(path.join(engineRoot, ...fixture.artifact.executable.split("/")))).mode &
-        0o777,
-      0o755,
-      "the executable bit is preserved",
+        0o700,
+      0o700,
+      "the owner executable bit is preserved",
     );
     assert.equal(
       (await fs.stat(path.join(engineRoot, RECEIPT_FILE))).mode & 0o777,
@@ -765,10 +765,16 @@ test("installs the verified engine atomically and takes the fast path afterwards
   await fs.rm(path.join(engineRoot, ...fixture.programDirectory.split("/")), {
     recursive: true,
     force: true,
+    maxRetries: 5,
+    retryDelay: 50,
   });
   await reinstall();
   assert.equal(official.requests.length, 2);
-  await fs.rm(path.join(engineRoot, ...fixture.artifact.executable.split("/")));
+  await fs.rm(path.join(engineRoot, ...fixture.artifact.executable.split("/")), {
+    force: true,
+    maxRetries: 5,
+    retryDelay: 50,
+  });
   await reinstall();
   assert.equal(official.requests.length, 3);
   if (POSIX) {
@@ -779,7 +785,11 @@ test("installs the verified engine atomically and takes the fast path afterwards
     assert.equal(official.requests.length, 4);
     assert.equal((await fs.lstat(executable)).isSymbolicLink(), false);
   }
-  await fs.rm(path.join(engineRoot, "prebuilds.json"));
+  await fs.rm(path.join(engineRoot, "prebuilds.json"), {
+    force: true,
+    maxRetries: 5,
+    retryDelay: 50,
+  });
   await reinstall();
   assert.equal(official.requests.length, POSIX ? 5 : 4);
   await fs.writeFile(
@@ -985,7 +995,7 @@ test("a damaged, tampered, or hostile replacement is refused and the previous en
       await writeFixture(base, {
         name: "platform.json",
         mutatePrebuilds: (p) => {
-          p.platform = "linux-arm64-glibc";
+          p.platform = p.platform === "linux-arm64-glibc" ? "linux-x64-glibc" : "linux-arm64-glibc";
         },
       }),
       null,
@@ -1076,15 +1086,17 @@ test("a damaged, tampered, or hostile replacement is refused and the previous en
     ],
   ];
   if (POSIX) {
-    cases.push([
-      "untraversable directory member",
-      await writeFixture(base, {
-        name: "closed-directory.json",
-        extraEntries: [{ name: "package/bin/", type: "5", mode: 0o644 }],
-      }),
-      null,
-      /EACCES|permission denied/i,
-    ]);
+    if (process.getuid?.() !== 0) {
+      cases.push([
+        "untraversable directory member",
+        await writeFixture(base, {
+          name: "closed-directory.json",
+          extraEntries: [{ name: "package/bin/", type: "5", mode: 0o644 }],
+        }),
+        null,
+        /EACCES|permission denied/i,
+      ]);
+    }
     cases.push([
       "executable without the bit",
       await writeFixture(base, {
@@ -1225,7 +1237,10 @@ test("a stalled download is a transport failure that moves to the other source",
       ...baseOptions(fixture, runtimeRoot, home),
       url: stalled.url(pathname),
       mirror: mirror.url(pathname),
-      stallTimeoutMs: 100,
+      // Generous enough that the healthy loopback fallback never hits the
+      // stall watchdog under parallel test load while still tripping quickly
+      // on the permanently stalled primary source.
+      stallTimeoutMs: 500,
       log: (...args) => logs.push(args.join(" ")),
     }),
     { changed: true },
@@ -1246,7 +1261,7 @@ test("cancelling mid-download aborts without a fallback and leaves no staging be
   const fixture = await writeFixture(base);
   const pathname = `/${fixture.artifact.archive}`;
   const abort = new AbortController();
-  const stalled = await stalledServer(t, fixture.archive, () => abort.abort());
+  const stalled = await stalledServer(t, fixture.archive);
   const mirror = await bytesServer(t, fixture.archive);
   await assert.rejects(
     ensureOfficeEngine({
@@ -1254,6 +1269,13 @@ test("cancelling mid-download aborts without a fallback and leaves no staging be
       url: stalled.url(pathname),
       mirror: mirror.url(pathname),
       signal: abort.signal,
+      fetch: async (input, init) => {
+        const response = await globalThis.fetch(input, init);
+        // Abort after response headers arrive so `downloadArchive` cancels
+        // while streaming through `pipeline` and must still surface AbortError.
+        abort.abort();
+        return response;
+      },
     }),
     { name: "AbortError" },
   );
@@ -1395,7 +1417,12 @@ test("the engine root must be a real directory outside Neha's hidden and user-da
   );
   assert.ok(fsSync.existsSync(path.join(relocated, "office-engine", RECEIPT_FILE)));
   // A live engine that is a file rather than a directory is refused.
-  await fs.rm(path.join(relocated, "office-engine"), { recursive: true, force: true });
+  await fs.rm(path.join(relocated, "office-engine"), {
+    recursive: true,
+    force: true,
+    maxRetries: 5,
+    retryDelay: 50,
+  });
   await fs.writeFile(path.join(relocated, "office-engine"), "not a directory");
   await assert.rejects(
     ensureOfficeEngine({

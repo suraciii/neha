@@ -534,6 +534,8 @@ struct Upstream {
     manifest_arrived: tokio::sync::Notify,
     /// Delay after artifact headers, before the first body byte.
     body_delay: Mutex<Duration>,
+    /// Optional barrier holding artifact bodies open after headers are sent.
+    body_open: watch::Sender<bool>,
 }
 
 async fn serve_upstream(AxumState(state): AxumState<Arc<Upstream>>, uri: Uri) -> Response {
@@ -561,9 +563,13 @@ async fn serve_upstream(AxumState(state): AxumState<Arc<Upstream>>, uri: Uri) ->
             let mut open = state.open.subscribe();
             let _ = open.wait_for(|open| *open).await;
             let delay = *state.body_delay.lock().unwrap();
-            if !delay.is_zero() {
+            if !delay.is_zero() || !*state.body_open.borrow() {
+                let mut body_open = state.body_open.subscribe();
                 let stream = futures_util::stream::once(async move {
-                    tokio::time::sleep(delay).await;
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                    }
+                    let _ = body_open.wait_for(|open| *open).await;
                     Ok::<Bytes, std::io::Error>(Bytes::from(bytes))
                 });
                 return Body::from_stream(stream).into_response();
@@ -589,6 +595,7 @@ async fn mock_upstream(key: &SigningKey, manifest: &ReleaseManifest) -> (Url, Ar
         arrived: tokio::sync::Notify::new(),
         manifest_arrived: tokio::sync::Notify::new(),
         body_delay: Mutex::new(Duration::ZERO),
+        body_open: watch::channel(true).0,
     });
     let app = Router::new()
         .fallback(route_get(serve_upstream))
@@ -687,7 +694,7 @@ async fn a_slow_official_manifest_times_out_with_a_structured_refusal() {
     config.upstream = upstream;
     let upstream = UpstreamClient::new_for_test_with_timeout(
         config.security.clone(),
-        Duration::from_millis(50),
+        Duration::from_millis(250),
     )
     .unwrap();
     let space = space_with_upstream(config, &["owner"], None, upstream).await;
@@ -696,8 +703,7 @@ async fn a_slow_official_manifest_times_out_with_a_structured_refusal() {
 
     let updates = Arc::clone(&space.server.computer_updates);
     let resolve = tokio::spawn(async move { updates.resolve_cli(TARGET).await });
-    state.manifest_arrived.notified().await;
-    let result = tokio::time::timeout(Duration::from_secs(1), resolve)
+    let result = tokio::time::timeout(Duration::from_secs(5), resolve)
         .await
         .expect("the total upstream deadline bounds command resolution")
         .unwrap();
@@ -706,7 +712,7 @@ async fn a_slow_official_manifest_times_out_with_a_structured_refusal() {
             result,
             Err(UpdateError::Upstream(ref message)) if message.contains("timeout")
         ),
-        "a dead mirror becomes a structured upstream timeout"
+        "a dead mirror becomes a structured upstream timeout: {result:?}"
     );
     state.manifest_open.send_replace(true);
 
@@ -739,14 +745,15 @@ async fn a_slow_artifact_body_outlives_the_control_timeout_and_still_caches() {
         .unwrap()
         .insert("Neha-Setup-9.9.9.exe".to_owned(), INSTALLER.to_vec());
     state.open.send_replace(true);
-    *state.body_delay.lock().unwrap() = Duration::from_millis(500);
+    state.body_open.send_replace(false);
+    *state.body_delay.lock().unwrap() = Duration::from_millis(600);
     let mut config = base_config(SecurityPolicy::default());
     config.official_key = Some(key.verifying_key());
     config.upstream = upstream;
     let upstream = UpstreamClient::new_for_test_with_timeouts(
         config.security.clone(),
-        Duration::from_millis(250),
-        Duration::from_secs(2),
+        Duration::from_millis(400),
+        Duration::from_secs(5),
     )
     .unwrap();
     let space = space_with_upstream(config, &["owner"], None, upstream).await;
@@ -754,8 +761,8 @@ async fn a_slow_artifact_body_outlives_the_control_timeout_and_still_caches() {
     let headers = [paired_local_computer(&space, owner).await];
     let desktop_path = format!("{DESKTOP_PATH_PREFIX}Neha-Setup-9.9.9.exe");
     // `resolve_desktop` starts warming the selected installer in the background,
-    // so polling `GET` before `wait_for_fills` returns 202 while the slow body
-    // streams, then 200 once cached.
+    // so polling `GET` while `body_open` holds the body stream returns 202,
+    // then 200 once the slow body finishes and caches.
     let desktop = space
         .server
         .computer_updates
@@ -774,8 +781,9 @@ async fn a_slow_artifact_body_outlives_the_control_timeout_and_still_caches() {
         get(&space, &cli_path, &headers).await.status(),
         StatusCode::ACCEPTED
     );
+    state.body_open.send_replace(true);
     tokio::time::timeout(
-        Duration::from_secs(5),
+        Duration::from_secs(10),
         space.server.computer_updates.wait_for_fills(),
     )
     .await

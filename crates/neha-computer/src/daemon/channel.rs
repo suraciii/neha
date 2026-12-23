@@ -44,7 +44,7 @@ use super::update_engine::{confirm, rollback_and_restart};
 use super::update_pending::{
     HANDSHAKE_WINDOW, PendingUpdate, Startup, classify_for_executable, now_ms,
 };
-use super::update_task::{self, Outbound, UpdateChannel};
+use super::update_task::{self, Outbound, UpdateChannel, UpdateSlot};
 use super::{Config, WorkspaceStore};
 
 pub(super) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -1260,6 +1260,7 @@ async fn serve_maintenance(
     // The pending update record lives in the Computer home; a machine whose
     // home cannot be named keeps its heartbeat and refuses an update.
     let computer_home = super::config::config_directory().ok();
+    let update_slot = UpdateSlot::default();
     let mut update_task: Option<tokio::task::JoinHandle<()>> = None;
     let result = loop {
         if *stopped.borrow_and_update() {
@@ -1325,14 +1326,16 @@ async fn serve_maintenance(
                             Ok(HostFrame::Welcome { .. }) => {}
                             Ok(frame @ HostFrame::ApplyUpdate { .. }) => {
                                 let request_id = frame.update_request_id().unwrap_or_default().to_owned();
-                                if update_task.as_ref().is_some_and(|task| !task.is_finished()) {
+                                let Some(permit) = update_slot.try_acquire() else {
                                     let _ = outbound.try_send(&DeviceFrame::UpdateProgress {
                                         request_id,
                                         stage: neha::computer::UpdateStage::Failed,
                                         progress_pct: None,
                                         message: Some("an update is already in progress on this Computer".to_owned()),
                                     });
-                                } else if let Some(computer_home) = computer_home.clone() {
+                                    continue;
+                                };
+                                if let Some(computer_home) = computer_home.clone() {
                                     let channel = UpdateChannel {
                                         config: config.clone(),
                                         outbound: outbound.clone(),
@@ -1342,9 +1345,11 @@ async fn serve_maintenance(
                                         work: Arc::clone(&work),
                                         computer_home,
                                         worker: false,
+                                        permit,
                                     };
                                     update_task = Some(tokio::spawn(update_task::serve_update(channel, frame)));
                                 } else {
+                                    drop(permit);
                                     let _ = outbound.try_send(&DeviceFrame::UpdateProgress {
                                         request_id,
                                         stage: neha::computer::UpdateStage::Failed,
@@ -2073,6 +2078,7 @@ fn spawn_reader(
                     || processes.run_bound_active()
             })
         };
+        let update_slot = UpdateSlot::default();
         let mut update_task: Option<tokio::task::JoinHandle<()>> = None;
         let mut geometry_applied = geometry_applied;
         let geometry_requested = AtomicU64::new(0);
@@ -2462,9 +2468,11 @@ fn spawn_reader(
                                     },
                                 )
                             };
-                            if update_task.as_ref().is_some_and(|task| !task.is_finished()) {
+                            let Some(permit) = update_slot.try_acquire() else {
                                 let _ = refuse("an update is already in progress on this Computer");
-                            } else if let Ok(computer_home) = super::config::config_directory() {
+                                continue;
+                            };
+                            if let Ok(computer_home) = super::config::config_directory() {
                                 let channel = UpdateChannel {
                                     config: screen_config.clone(),
                                     outbound: Outbound::new(
@@ -2477,10 +2485,12 @@ fn spawn_reader(
                                     work: Arc::clone(&shared.work),
                                     computer_home,
                                     worker,
+                                    permit,
                                 };
                                 update_task =
                                     Some(tokio::spawn(update_task::serve_update(channel, frame)));
                             } else {
+                                drop(permit);
                                 let _ = refuse(
                                     "the Computer home is not usable; set NEHA_COMPUTER_HOME",
                                 );

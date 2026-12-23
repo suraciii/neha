@@ -752,7 +752,19 @@ async function fetchThroughRedirects(url, { signal, fetch: fetchImpl, allowInsec
  */
 function downloadFailure(error, { caller, deadline, stall }) {
   if (error instanceof IntegrityError || error instanceof DownloadError) return error;
-  if (caller?.aborted) return error;
+  if (caller?.aborted) {
+    // When the caller aborts after headers arrive, both `fetch` and `pipeline`
+    // react to the composite signal and Node may surface an AggregateError;
+    // unwrap to AbortError so callers see a clean cancellation.
+    if (error instanceof AggregateError) {
+      return (
+        error.errors.find((entry) => entry instanceof Error && entry.name === "AbortError") ??
+        caller.reason ??
+        error
+      );
+    }
+    return error;
+  }
   const failure = /** @type {EngineErrorLike} */ (error);
   if (deadline.aborted || stall.aborted) return new DownloadError("timed out");
   if (failure?.name === "AbortError" || failure?.name === "TimeoutError") {
@@ -796,7 +808,10 @@ async function downloadArchive(url, artifact, target, options) {
     } catch (error) {
       throw downloadFailure(error, { caller: options.signal, deadline, stall: stall.signal });
     }
-    if (!response.ok || !response.body) throw new DownloadError(`HTTP ${response.status}`);
+    if (!response.ok || !response.body) {
+      await response.body?.cancel?.().catch(() => {});
+      throw new DownloadError(`HTTP ${response.status}`);
+    }
     // A fetch implementation that followed redirects on its own still lands on
     // an address that must be HTTPS; the manual walk above checks every hop.
     if (typeof response.url === "string" && response.url !== "") {
@@ -804,6 +819,7 @@ async function downloadArchive(url, artifact, target, options) {
       try {
         finalUrl = new URL(response.url);
       } catch {
+        await response.body?.cancel?.().catch(() => {});
         throw new DownloadError("redirected to an invalid URL");
       }
       const allowedHttp =
@@ -811,6 +827,7 @@ async function downloadArchive(url, artifact, target, options) {
         finalUrl.protocol === "http:" &&
         ["localhost", "127.0.0.1", "[::1]", "::1"].includes(finalUrl.hostname);
       if (finalUrl.protocol !== "https:" && !allowedHttp) {
+        await response.body?.cancel?.().catch(() => {});
         throw new DownloadError("office engine download redirected to a non-https URL");
       }
     }
@@ -940,30 +957,42 @@ async function renameSoon(rename, from, to) {
 async function openDirectories(directory) {
   const stat = await pathKind(directory);
   if (!stat?.isDirectory()) return;
-  if ((stat.mode & 0o700) !== 0o700) await fs.chmod(directory, 0o700);
-  for (const name of await fs.readdir(directory)) {
-    await openDirectories(path.join(directory, name));
+  if ((stat.mode & 0o700) !== 0o700) {
+    try {
+      await fs.chmod(directory, 0o700);
+    } catch (error) {
+      if (/** @type {EngineErrorLike} */ (error)?.code === "ENOENT") return;
+      throw error;
+    }
+  }
+  let entries;
+  try {
+    entries = await fs.readdir(directory, { withFileTypes: true });
+  } catch (error) {
+    if (/** @type {EngineErrorLike} */ (error)?.code === "ENOENT") return;
+    throw error;
+  }
+  for (const entry of entries) {
+    if (entry.isDirectory()) {
+      await openDirectories(path.join(directory, entry.name));
+    }
   }
 }
 
 /**
- * Removes a staging directory. A member with a broken directory mode can
- * leave directories that cannot be traversed; those are opened and the
- * removal tried once more before the failure is logged.
+ * Removes a staging directory. On POSIX, directory permissions are opened
+ * before `fs.rm` starts: Node's recursive `fs.rm` fans out removals with
+ * `Promise.all`, so letting it fail on an untraversable directory first can
+ * leave sibling libuv deletions racing a follow-up `openDirectories` walk.
  * @param {string} directory
  * @param {(message: string, detail?: string) => void} log
  */
 async function removeStaging(directory, log) {
-  const remove = () => fs.rm(directory, { recursive: true, force: true, maxRetries: 5 });
   try {
-    await remove();
-  } catch {
-    try {
-      await openDirectories(directory);
-      await remove();
-    } catch (error) {
-      log("could not clean office engine staging directory:", cleanError(error));
-    }
+    if (process.platform !== "win32") await openDirectories(directory);
+    await fs.rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  } catch (error) {
+    log("could not clean office engine staging directory:", cleanError(error));
   }
 }
 
@@ -1132,7 +1161,7 @@ async function ensureOfficeEngine(options = {}) {
     for (let index = 0; index < pairs.length && !downloaded; index += 1) {
       const candidate = pairs[index];
       options.signal?.throwIfAborted?.();
-      await fs.rm(tarball, { force: true });
+      await fs.rm(tarball, { force: true, maxRetries: 5, retryDelay: 50 });
       try {
         await downloadArchive(candidate.url, artifact, tarball, {
           signal: options.signal,
@@ -1169,7 +1198,7 @@ async function ensureOfficeEngine(options = {}) {
     await fs.mkdir(unpack, { mode: 0o700 });
     await runTar(tar, ["-xzf", tarball, "-C", unpack], tarOptions);
     options.signal?.throwIfAborted?.();
-    await fs.rm(tarball, { force: true });
+    await fs.rm(tarball, { force: true, maxRetries: 5, retryDelay: 50 });
 
     const stage = path.join(unpack, TOP_LEVEL);
     const packageStat = await pathKind(stage);

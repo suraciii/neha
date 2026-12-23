@@ -1009,6 +1009,40 @@ mod tests {
         socket
     }
 
+    /// Keeps a mock Space socket responsive while the test requests daemon
+    /// shutdown: unit tests shrink `SILENT_READ_TIMEOUT` to 1 second, so a
+    /// silent socket under CPU load could otherwise fail with half-open right
+    /// as `stop` arrives.
+    async fn keep_channel_alive(mut socket: TestStream) {
+        loop {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let ping = serde_json::to_string(&HostFrame::Ping).expect("a Ping frame");
+            if socket.send(Message::Text(ping.into())).await.is_err() {
+                break;
+            }
+            loop {
+                match socket.next().await {
+                    Some(Ok(Message::Text(_))) => break,
+                    Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
+                    _ => {
+                        std::future::pending::<()>().await;
+                    }
+                }
+            }
+        }
+        std::future::pending::<()>().await;
+    }
+
+    /// Locks the crate's test environment guard and points `NEHA_COMPUTER_HOME`
+    /// at a fresh temporary directory so concurrent tests mutating `HOME` or
+    /// `NEHA_COMPUTER_HOME` never interfere with a local `serve_space` run.
+    async fn isolated_computer_home() -> (crate::test_env::EnvGuard, tempfile::TempDir) {
+        let mut env = crate::test_env::EnvGuard::lock_async().await;
+        let home = tempfile::tempdir().unwrap();
+        env.set("NEHA_COMPUTER_HOME", &home.path().to_string_lossy());
+        (env, home)
+    }
+
     /// Answers one WebSocket upgrade with an HTTP refusal.
     async fn refuse(mut stream: TcpStream, status: u16) {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -1053,6 +1087,11 @@ mod tests {
     /// the refusal streak so earlier refusals plus one later do not add up to
     /// the fatal count.
     async fn transient_proxy_refusals_recover(worker: bool) {
+        let _env = if worker {
+            None
+        } else {
+            Some(isolated_computer_home().await)
+        };
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let directory = tempfile::tempdir().unwrap();
@@ -1072,9 +1111,9 @@ mod tests {
             drop(served);
             let (stream, _) = listener.accept().await.unwrap();
             refuse(stream, 403).await;
-            let _socket = accept_and_serve(&listener).await;
+            let socket = accept_and_serve(&listener).await;
             let _ = connected_tx.send(());
-            std::future::pending::<()>().await;
+            keep_channel_alive(socket).await;
         });
         let daemon = tokio::spawn(async move {
             super::serve_space(config, worker, Vec::new(), Vec::new(), stopped, None, None).await
@@ -1206,9 +1245,9 @@ mod tests {
             // and drop this socket.
             while first.next().await.is_some_and(|message| message.is_ok()) {}
 
-            let _second = accept_and_serve(&listener).await;
+            let second = accept_and_serve(&listener).await;
             let _ = connected_tx.send(());
-            std::future::pending::<()>().await;
+            keep_channel_alive(second).await;
         });
         let daemon = tokio::spawn(async move {
             super::serve_space(config, true, Vec::new(), Vec::new(), stopped, None, None).await
@@ -1244,9 +1283,8 @@ mod tests {
             drop(blackhole);
             greet(&mut socket).await;
             serve_until_pong(&mut socket).await;
-            let _socket = socket;
             let _ = connected_tx.send(());
-            std::future::pending::<()>().await;
+            keep_channel_alive(socket).await;
         });
         let daemon = tokio::spawn(async move {
             super::serve_space(config, true, Vec::new(), Vec::new(), stopped, None, None).await
@@ -1295,6 +1333,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn an_update_only_greeting_answers_pings_and_reconnects() {
+        let _env = isolated_computer_home().await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let directory = tempfile::tempdir().unwrap();
@@ -1335,9 +1374,9 @@ mod tests {
             // Ending the maintenance channel must return to the Space at the
             // wide backoff pace and not enter the working frame loop first.
             drop(first);
-            let _second = accept_and_serve(&listener).await;
+            let second = accept_and_serve(&listener).await;
             let _ = connected_tx.send(());
-            std::future::pending::<()>().await;
+            keep_channel_alive(second).await;
         });
         let daemon = tokio::spawn(async move {
             super::serve_space(config, false, Vec::new(), Vec::new(), stopped, None, None).await
@@ -1358,6 +1397,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_hello_rejected_greeting_is_retried_at_the_wide_backoff() {
+        let _env = isolated_computer_home().await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let directory = tempfile::tempdir().unwrap();
@@ -1378,9 +1418,9 @@ mod tests {
             )
             .await;
             drop(first);
-            let _second = accept_and_serve(&listener).await;
+            let second = accept_and_serve(&listener).await;
             let _ = connected_tx.send(());
-            std::future::pending::<()>().await;
+            keep_channel_alive(second).await;
         });
         let daemon = tokio::spawn(async move {
             super::serve_space(config, false, Vec::new(), Vec::new(), stopped, None, None).await
@@ -1448,6 +1488,7 @@ mod tests {
     /// build, and heartbeats keep flowing the whole time.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_full_channel_serves_an_update_beside_its_heartbeats() {
+        let _env = isolated_computer_home().await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let directory = tempfile::tempdir().unwrap();
@@ -1482,8 +1523,7 @@ mod tests {
             assert_eq!(stage, crate::UpdateStage::Failed);
             assert!(message.contains("same-origin"), "{message}");
             let _ = done_tx.send(());
-            let _socket = socket;
-            std::future::pending::<()>().await;
+            keep_channel_alive(socket).await;
         });
         let daemon = tokio::spawn(async move {
             super::serve_space(config, false, Vec::new(), Vec::new(), stopped, None, None).await
@@ -1506,6 +1546,7 @@ mod tests {
     /// its heartbeats at the same time, then reconnects when it ends.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_maintenance_channel_serves_an_update_and_keeps_its_heartbeat() {
+        let _env = isolated_computer_home().await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let directory = tempfile::tempdir().unwrap();
@@ -1531,9 +1572,9 @@ mod tests {
             assert!(message.contains("same-origin"), "{message}");
             // Ending the maintenance channel is retried at the wide pace.
             drop(first);
-            let _second = accept_and_serve(&listener).await;
+            let second = accept_and_serve(&listener).await;
             let _ = connected_tx.send(());
-            std::future::pending::<()>().await;
+            keep_channel_alive(second).await;
         });
         let daemon = tokio::spawn(async move {
             super::serve_space(config, false, Vec::new(), Vec::new(), stopped, None, None).await
@@ -1605,15 +1646,7 @@ mod tests {
                 other => panic!("the update report comes first, got {other:?}"),
             }
             let _ = done_tx.send(());
-            // Keep the channel alive while the test stops the daemon: the
-            // crate's unit-test silent-read window is only one second, and a
-            // loaded machine must not turn that into a half-open failure.
-            let mut socket = socket;
-            loop {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                send_host(&mut socket, &HostFrame::Ping).await;
-                let _ = next_text(&mut socket).await;
-            }
+            keep_channel_alive(socket).await;
         });
         let daemon = tokio::spawn(async move {
             super::serve_space(config, false, Vec::new(), Vec::new(), stopped, None, None).await

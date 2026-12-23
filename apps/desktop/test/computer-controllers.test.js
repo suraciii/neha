@@ -2127,41 +2127,51 @@ test("two concurrent remote Actions keep one Space in use until the last finishe
   const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
   seedSpace(main, ACME);
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
-  run(main, ACME);
-  await publish(spawned.children[0], "computer.connected");
-  vm.runInContext("REMOTE_ACTION_ACTIVE_MS = 10;", main.context);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  try {
+    run(main, ACME);
+    await publish(spawned.children[0], "computer.connected");
+    vm.runInContext("REMOTE_ACTION_ACTIVE_MS = 10;", main.context);
 
-  await publishAction(spawned.children[0], computerId("p-acme"), "running", "started");
-  await publishAction(spawned.children[0], computerId("p-acme"), "running", "started");
-  assert.equal(controllerState(main, ACME, "activeActions"), 2);
+    await publishAction(spawned.children[0], computerId("p-acme"), "running", "started");
+    await publishAction(spawned.children[0], computerId("p-acme"), "running", "started");
+    assert.equal(controllerState(main, ACME, "activeActions"), 2);
 
-  await publishAction(spawned.children[0], computerId("p-acme"), "success", "finished");
-  assert.equal(controllerState(main, ACME, "activeActions"), 1);
-  // Wait out the short idle window: the first finish must not have started it,
-  // because the second Action is still working.
-  await new Promise((resolve) => setTimeout(resolve, 80));
-  assert.equal(controllerState(main, ACME, "activeActions"), 1);
-  assert.notEqual(
-    controllerState(main, ACME, "activity"),
-    undefined,
-    "the first finish leaves the second Action working",
-  );
-  assert.equal(
-    vm.runInContext(`controllerInUse(computerController(${JSON.stringify(ACME)}))`, main.context),
-    true,
-  );
+    await publishAction(spawned.children[0], computerId("p-acme"), "success", "finished");
+    assert.equal(controllerState(main, ACME, "activeActions"), 1);
+    // Advance well past the idle window: the first finish must not have started
+    // it, because the second Action is still working.
+    t.mock.timers.tick(80);
+    await flush();
+    assert.equal(controllerState(main, ACME, "activeActions"), 1);
+    assert.notEqual(
+      controllerState(main, ACME, "activity"),
+      undefined,
+      "the first finish leaves the second Action working",
+    );
+    assert.equal(
+      vm.runInContext(`controllerInUse(computerController(${JSON.stringify(ACME)}))`, main.context),
+      true,
+    );
 
-  await publishAction(spawned.children[0], computerId("p-acme"), "success", "finished");
-  assert.equal(controllerState(main, ACME, "activeActions"), 0);
-  assert.notEqual(controllerState(main, ACME, "activity"), undefined);
-  await until(
-    () => controllerState(main, ACME, "activity") === undefined,
-    "the idle window ends after the last Action",
-  );
-  assert.equal(
-    vm.runInContext(`controllerInUse(computerController(${JSON.stringify(ACME)}))`, main.context),
-    false,
-  );
+    await publishAction(spawned.children[0], computerId("p-acme"), "success", "finished");
+    assert.equal(controllerState(main, ACME, "activeActions"), 0);
+    assert.notEqual(controllerState(main, ACME, "activity"), undefined);
+    // `noteRemoteAction` schedules its clear timer at `REMOTE_ACTION_ACTIVE_MS + 50`.
+    t.mock.timers.tick(60);
+    await flush();
+    assert.equal(
+      controllerState(main, ACME, "activity"),
+      undefined,
+      "the idle window ends after the last Action",
+    );
+    assert.equal(
+      vm.runInContext(`controllerInUse(computerController(${JSON.stringify(ACME)}))`, main.context),
+      false,
+    );
+  } finally {
+    t.mock.timers.reset();
+  }
 });
 
 test("a deferred restart waits for an active Action and runs when the Space is idle", async (t) => {
@@ -2170,54 +2180,71 @@ test("a deferred restart waits for an active Action and runs when the Space is i
   const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
   seedSpace(main, ACME);
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
-  run(main, ACME);
-  await publish(spawned.children[0], "computer.connected");
-  vm.runInContext("REMOTE_ACTION_ACTIVE_MS = 10;", main.context);
-  const restart = (defer) =>
-    vm.runInContext(
-      `restartControllerDaemon(computerController(${JSON.stringify(ACME)}), ${
-        defer ? "{ deferIfBusy: true }" : ""
-      })`,
-      main.context,
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  try {
+    run(main, ACME);
+    await publish(spawned.children[0], "computer.connected");
+    vm.runInContext("REMOTE_ACTION_ACTIVE_MS = 10;", main.context);
+    const restart = (defer) =>
+      vm.runInContext(
+        `restartControllerDaemon(computerController(${JSON.stringify(ACME)}), ${
+          defer ? "{ deferIfBusy: true }" : ""
+        })`,
+        main.context,
+      );
+
+    await publishAction(spawned.children[0], computerId("p-acme"), "running", "started");
+    restart(true);
+    assert.equal(controllerState(main, ACME, "pendingRestart"), true);
+    assert.equal(controllerState(main, ACME, "restartRequested"), false);
+    assert.equal(spawned.calls.length, 1);
+
+    await publishAction(spawned.children[0], computerId("p-acme"), "success", "finished");
+    assert.equal(controllerState(main, ACME, "restartRequested"), false);
+    t.mock.timers.tick(60);
+    await flush();
+    assert.equal(
+      controllerState(main, ACME, "restartRequested"),
+      true,
+      "the restart follows the idle window",
     );
+    assert.equal(controllerState(main, ACME, "pendingRestart"), false);
+    spawned.children[0].emit("close", 0, null);
+    await flush();
+    await flush();
+    assert.equal(spawned.calls.length, 2, "the replacement daemon starts");
+    assert.equal(controllerState(main, ACME, "daemon"), spawned.children[1]);
 
-  await publishAction(spawned.children[0], computerId("p-acme"), "running", "started");
-  restart(true);
-  assert.equal(controllerState(main, ACME, "pendingRestart"), true);
-  assert.equal(controllerState(main, ACME, "restartRequested"), false);
-  assert.equal(spawned.calls.length, 1);
+    await publish(spawned.children[1], "computer.connected");
+    await publishAction(spawned.children[1], computerId("p-acme"), "running", "started");
+    restart(true);
+    assert.equal(controllerState(main, ACME, "pendingRestart"), true);
+    await publishAction(spawned.children[1], computerId("p-acme"), "cancelled", "cancelled");
+    assert.equal(controllerState(main, ACME, "activeActions"), 0);
+    assert.equal(controllerState(main, ACME, "activity"), undefined);
+    t.mock.timers.tick(10);
+    await flush();
+    assert.equal(
+      controllerState(main, ACME, "restartRequested"),
+      true,
+      "cancelling the Action lets the restart run after the idle window",
+    );
+    spawned.children[1].emit("close", 0, null);
+    await flush();
+    await flush();
+    assert.equal(spawned.calls.length, 3, "the second replacement daemon starts");
 
-  await publishAction(spawned.children[0], computerId("p-acme"), "success", "finished");
-  assert.equal(controllerState(main, ACME, "restartRequested"), false);
-  await until(
-    () => controllerState(main, ACME, "restartRequested") === true,
-    "the restart follows the idle window",
-  );
-  assert.equal(controllerState(main, ACME, "pendingRestart"), false);
-  spawned.children[0].emit("close", 0, null);
-  await until(() => spawned.calls.length === 2, "the replacement daemon starts");
-  assert.equal(controllerState(main, ACME, "daemon"), spawned.children[1]);
-
-  await publish(spawned.children[1], "computer.connected");
-  await publishAction(spawned.children[1], computerId("p-acme"), "running", "started");
-  restart(true);
-  assert.equal(controllerState(main, ACME, "pendingRestart"), true);
-  await publishAction(spawned.children[1], computerId("p-acme"), "cancelled", "cancelled");
-  assert.equal(controllerState(main, ACME, "activeActions"), 0);
-  assert.equal(controllerState(main, ACME, "activity"), undefined);
-  await until(
-    () => controllerState(main, ACME, "restartRequested") === true,
-    "cancelling the Action lets the restart run after the idle window",
-  );
-  spawned.children[1].emit("close", 0, null);
-  await until(() => spawned.calls.length === 3, "the second replacement daemon starts");
-
-  await publish(spawned.children[2], "computer.connected");
-  restart(true);
-  assert.equal(controllerState(main, ACME, "pendingRestart"), false);
-  assert.equal(controllerState(main, ACME, "restartRequested"), true);
-  spawned.children[2].emit("close", 0, null);
-  await until(() => spawned.calls.length === 4, "an idle controller restarts immediately");
+    await publish(spawned.children[2], "computer.connected");
+    restart(true);
+    assert.equal(controllerState(main, ACME, "pendingRestart"), false);
+    assert.equal(controllerState(main, ACME, "restartRequested"), true);
+    spawned.children[2].emit("close", 0, null);
+    await flush();
+    await flush();
+    assert.equal(spawned.calls.length, 4, "an idle controller restarts immediately");
+  } finally {
+    t.mock.timers.reset();
+  }
 });
 
 test("a deferred restart waits while the screen is watched or controlled", async (t) => {
