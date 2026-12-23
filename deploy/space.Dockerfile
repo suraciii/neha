@@ -51,6 +51,7 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY eng/office-runtime/manifest-v1.json ./eng/office-runtime/manifest-v1.json
+COPY eng/office-runtime/sitecustomize.py ./eng/office-runtime/sitecustomize.py
 # Cluster images need the optional PostgreSQL and Gateway roles; the desktop
 # binary keeps the same features off.
 RUN --mount=type=cache,id=neha-cargo-registry-${TARGETARCH},target=/usr/local/cargo/registry,sharing=locked \
