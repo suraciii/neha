@@ -1,0 +1,572 @@
+//! Fresh-install, expand, converge, and cluster schema initialization.
+
+use sqlx::postgres::PgPool;
+use sqlx::{Connection, PgConnection};
+
+use crate::schema::{SCHEMA_VERSION, SchemaError, V63_TABLES, V64_TABLES, V65_TABLES};
+
+use super::catalog::{
+    acquire_init_lock, baseline_space_catalog_present, check_version, column_exists,
+    existing_column_count, existing_table_count, space_tables_present, table_exists, table_version,
+    unique_index_valid,
+};
+use super::ddl::{
+    BASELINE_SPACE_DDL, FRESH_BASELINE_SQL, OLDEST_SUPPORTED_SPACE_VERSION, V63_SCHEMA, V64_SCHEMA,
+    V65_SCHEMA, V66_SCHEMA, V68_SCHEMA,
+};
+use super::indexes::{
+    BASELINE_SPACE_INDEXES, CLEAN_TABLE_TRGM_INDEXES, V62_ACTIVE_BOT_CHAT_INDEX,
+    clean_space_indexes_valid, ensure_concurrent_space_indexes_locked,
+    ensure_search_extensions_in_tx, trgm_index_ddl,
+};
+use super::security::{
+    enable_space_security, ensure_cross_space_scan, ensure_event_delete_guard,
+    ensure_migrate_reader, finalize_event_delete_guard, grant_runtime_role,
+    preserve_finalized_event_delete_guard,
+};
+
+/// Returns whether the active PostgreSQL schema has no tables or views yet.
+pub async fn schema_is_empty(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    sqlx::query_scalar(
+        "SELECT NOT EXISTS(SELECT 1 \
+         FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relkind IN ('r', 'p', 'v', 'f'))",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)
+}
+
+/// Installs the fresh Space baseline DDL, version row, and RLS policies inside
+/// an existing owner transaction.
+pub async fn install_fresh_space_tables_in_tx(
+    connection: &mut PgConnection,
+) -> Result<(), SchemaError> {
+    let ext = ensure_search_extensions_in_tx(connection).await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(FRESH_BASELINE_SQL.as_str()))
+        .execute(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
+    if let Some(ext) = ext {
+        for (index_name, table, col) in CLEAN_TABLE_TRGM_INDEXES {
+            let ddl = trgm_index_ddl(false, index_name, table, col, &ext);
+            sqlx::query(sqlx::AssertSqlSafe(ddl))
+                .execute(&mut *connection)
+                .await
+                .map_err(crate::schema::schema_database)?;
+        }
+    }
+    Ok(())
+}
+
+/// Installs the event-delete guard, migration reader, runtime/gateway grants,
+/// and immediate event ACL finalization for a fresh schema inside an owner
+/// transaction.
+pub async fn finalize_fresh_space_in_tx(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    ensure_event_delete_guard(connection).await?;
+    ensure_migrate_reader(connection).await?;
+    ensure_cross_space_scan(connection).await?;
+    grant_runtime_role(connection).await?;
+    // A fresh baseline has no N-1 Pod to keep compatible; make its event
+    // log append-only immediately.
+    finalize_event_delete_guard(connection, false).await?;
+    Ok(())
+}
+
+/// Verifies the Space baseline tables, columns, and token index before startup
+/// converges or expands the schema.
+///
+/// A missing baseline object is a damaged or partial schema; a rollout cannot
+/// recreate it and `migrate-schema --expand` cannot repair it.
+pub async fn verify_space_baseline_objects_in_tx(
+    connection: &mut PgConnection,
+    space: i64,
+) -> Result<(), SchemaError> {
+    if !space_tables_present(connection).await?
+        || !baseline_space_catalog_present(connection).await?
+    {
+        return Err(SchemaError::Database(
+            sqlx::Error::Configuration(
+                format!(
+                    "the PostgreSQL schema {space} is missing required Space baseline objects (tables, columns, or the page_public_links token index); restore a supported backup or rebuild the Space schema"
+                )
+                .into(),
+            )
+            .to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Verifies that an existing pre-current Space baseline already has its
+/// required rollout objects before owner startup converges it.
+pub async fn verify_existing_space_objects_in_tx(
+    connection: &mut PgConnection,
+    space: i64,
+) -> Result<(), SchemaError> {
+    verify_space_baseline_objects_in_tx(connection, space).await?;
+    if !v63_schema_present(connection).await?
+        || !v64_schema_present(connection).await?
+        || !v65_schema_present(connection).await?
+        || !v66_schema_present(connection).await?
+        || !v68_schema_present(connection).await?
+        || !clean_space_indexes_valid(connection).await?
+    {
+        return Err(SchemaError::Database(
+            sqlx::Error::Configuration(
+                format!(
+                    "the PostgreSQL schema {space} baseline is missing schema 63/64/65/66 objects, schema 67 indexes, schema 68 update policy, or valid clean indexes; run migrate-schema --expand before startup"
+                )
+                .into(),
+            )
+            .to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Applies idempotent Space-side object upgrades and security policies inside
+/// an existing owner transaction without changing `neha_schema.version`.
+pub async fn upgrade_space_tables_in_tx(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    ensure_cluster_schema(connection).await?;
+    ensure_v62_schema(connection).await?;
+    ensure_v63_schema(connection).await?;
+    ensure_v64_schema(connection).await?;
+    ensure_v65_schema(connection).await?;
+    ensure_v66_schema(connection).await?;
+    ensure_v68_schema(connection).await?;
+    ensure_event_delete_guard(connection).await?;
+    ensure_migrate_reader(connection).await?;
+    enable_space_security(connection).await?;
+    ensure_cross_space_scan(connection).await?;
+    Ok(())
+}
+
+/// Runs the Space-side expand steps inside an owner transaction.
+pub async fn expand_space_in_tx(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if !space_tables_present(connection).await?
+        || !baseline_space_catalog_present(connection).await?
+    {
+        return Err(SchemaError::Database(
+            sqlx::Error::Configuration(
+                "the PostgreSQL Space baseline is missing required baseline objects (tables, columns, or the page_public_links token index); restore a supported backup or rebuild the Space schema"
+                    .into(),
+            )
+            .to_string(),
+        ));
+    }
+    ensure_cluster_schema(connection).await?;
+    ensure_v62_schema(connection).await?;
+    ensure_v63_schema(connection).await?;
+    ensure_v64_schema(connection).await?;
+    ensure_v65_schema(connection).await?;
+    ensure_v66_schema(connection).await?;
+    ensure_v68_schema(connection).await?;
+    ensure_event_delete_guard(connection).await?;
+    ensure_migrate_reader(connection).await?;
+    enable_space_security(connection).await?;
+    ensure_cross_space_scan(connection).await?;
+    grant_runtime_role(connection).await?;
+    Ok(())
+}
+
+/// Converges all Space-side tables, indexes, version metadata, and RLS policies
+/// inside an existing owner transaction.
+pub async fn converge_space_tables_in_tx(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    for group in BASELINE_SPACE_DDL {
+        for statement in *group {
+            sqlx::query(*statement)
+                .execute(&mut *connection)
+                .await
+                .map_err(crate::schema::schema_database)?;
+        }
+    }
+    ensure_v62_schema(connection).await?;
+    ensure_v63_schema(connection).await?;
+    ensure_v64_schema(connection).await?;
+    ensure_v65_schema(connection).await?;
+    ensure_v66_schema(connection).await?;
+    ensure_v68_schema(connection).await?;
+    for statement in BASELINE_SPACE_INDEXES {
+        sqlx::query(statement)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    let ext = ensure_search_extensions_in_tx(connection).await?;
+    if let Some(ext) = ext {
+        for (index_name, table, col) in CLEAN_TABLE_TRGM_INDEXES {
+            let ddl = trgm_index_ddl(false, index_name, table, col, &ext);
+            sqlx::query(sqlx::AssertSqlSafe(ddl))
+                .execute(&mut *connection)
+                .await
+                .map_err(crate::schema::schema_database)?;
+        }
+    }
+    ensure_cluster_schema(connection).await?;
+    ensure_event_delete_guard(connection).await?;
+    check_version(connection, "neha_schema", SCHEMA_VERSION).await?;
+    ensure_migrate_reader(connection).await?;
+    enable_space_security(connection).await?;
+    ensure_cross_space_scan(connection).await?;
+    Ok(())
+}
+
+/// Creates or verifies the Space baseline schema in one transaction.
+pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
+    let mut connection = pool
+        .acquire()
+        .await
+        .map_err(crate::schema::schema_database)?;
+    initialize_connection(&mut connection).await
+}
+
+pub(crate) async fn initialize_connection(
+    connection: &mut PgConnection,
+) -> Result<(), SchemaError> {
+    let mut transaction = connection
+        .begin()
+        .await
+        .map_err(crate::schema::schema_database)?;
+    acquire_init_lock(&mut transaction).await?;
+    if schema_is_empty(&mut transaction).await? {
+        install_fresh_space_tables_in_tx(&mut transaction).await?;
+        finalize_fresh_space_in_tx(&mut transaction).await?;
+        transaction
+            .commit()
+            .await
+            .map_err(crate::schema::schema_database)?;
+        return Ok(());
+    }
+    if let Some(space) = table_version(&mut transaction, "neha_schema").await? {
+        if space > SCHEMA_VERSION {
+            return Err(SchemaError::TooNew {
+                found: space,
+                supported: SCHEMA_VERSION,
+            });
+        }
+        if space < OLDEST_SUPPORTED_SPACE_VERSION {
+            return Err(SchemaError::Database(sqlx::Error::Configuration(
+                format!(
+                    "unsupported PostgreSQL baseline Space {space}; supported Space versions are {} through {}; restore a supported backup or migrate it offline",
+                    OLDEST_SUPPORTED_SPACE_VERSION,
+                    SCHEMA_VERSION,
+                )
+                .into(),
+            ).to_string()));
+        }
+        if space < SCHEMA_VERSION {
+            verify_existing_space_objects_in_tx(&mut transaction, space).await?;
+            // Existing baselines keep their physical version and minimum reader
+            // versions. The presence gates above prevent startup from installing
+            // missing rollout tables or columns.
+            upgrade_space_tables_in_tx(&mut transaction).await?;
+            grant_runtime_role(&mut transaction).await?;
+            // A shared schema 39 is not proof that contract finalized the
+            // event ACL; only the durable marker is.
+            preserve_finalized_event_delete_guard(&mut transaction).await?;
+            transaction
+                .commit()
+                .await
+                .map_err(crate::schema::schema_database)?;
+            ensure_concurrent_space_indexes_locked(connection).await?;
+            return Ok(());
+        }
+        verify_space_baseline_objects_in_tx(&mut transaction, space).await?;
+    }
+    initialize_convergence(&mut transaction).await?;
+    transaction
+        .commit()
+        .await
+        .map_err(crate::schema::schema_database)?;
+    ensure_concurrent_space_indexes_locked(connection).await?;
+    Ok(())
+}
+
+pub(crate) async fn initialize_convergence(
+    connection: &mut PgConnection,
+) -> Result<(), SchemaError> {
+    converge_space_tables_in_tx(connection).await?;
+    grant_runtime_role(connection).await?;
+    preserve_finalized_event_delete_guard(connection).await?;
+    Ok(())
+}
+
+/// The server-local rollout DDL shared by fresh Space baselines and
+/// `--expand` convergence: cluster placement, lease ownership, cleanup
+/// bookkeeping, and the `neha_schema` reader/event-guard columns.
+pub(crate) const CLUSTER_SCHEMA_SQL: &str = "CREATE TABLE IF NOT EXISTS cluster_nodes (pod_id UUID PRIMARY KEY, pod_addr TEXT NOT NULL DEFAULT '', last_heartbeat TIMESTAMPTZ NOT NULL, draining BOOLEAN NOT NULL DEFAULT false, app_version TEXT, compute_pool TEXT NOT NULL DEFAULT 'default');\n\
+     ALTER TABLE cluster_nodes ADD COLUMN IF NOT EXISTS app_version TEXT;\n\
+     ALTER TABLE cluster_nodes ADD COLUMN IF NOT EXISTS compute_pool TEXT NOT NULL DEFAULT 'default';\n\
+     ALTER TABLE cluster_nodes ALTER COLUMN compute_pool SET DEFAULT 'default';\n\
+     ALTER TABLE cluster_nodes ALTER COLUMN compute_pool SET NOT NULL;\n\
+     CREATE TABLE IF NOT EXISTS space_next_wakeups (space_id UUID PRIMARY KEY, next_due_at BIGINT NOT NULL);\n\
+     CREATE INDEX IF NOT EXISTS space_next_wakeups_due ON space_next_wakeups(next_due_at);\n\
+     ALTER TABLE space_leases ADD COLUMN IF NOT EXISTS owner_pod_id UUID;\n\
+     ALTER TABLE space_leases ADD COLUMN IF NOT EXISTS draining BOOLEAN NOT NULL DEFAULT false;\n\
+     CREATE TABLE IF NOT EXISTS space_worker_cleanups (space_id UUID PRIMARY KEY, epoch BIGINT NOT NULL, keep_data BOOLEAN NOT NULL, created_at BIGINT NOT NULL);\n\
+     ALTER TABLE neha_schema ADD COLUMN IF NOT EXISTS min_reader_version BIGINT;\n\
+     UPDATE neha_schema SET min_reader_version = version WHERE min_reader_version IS NULL;\n\
+     ALTER TABLE neha_schema ADD COLUMN IF NOT EXISTS event_guard_finalized BOOLEAN NOT NULL DEFAULT false;\n\
+     CREATE INDEX IF NOT EXISTS cluster_nodes_app_version ON cluster_nodes(app_version);\n\
+     CREATE INDEX IF NOT EXISTS cluster_nodes_compute_pool ON cluster_nodes(compute_pool);\n";
+
+/// Adds the Space Cluster placement tables without rewriting an existing baseline.
+pub async fn ensure_cluster_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    sqlx::raw_sql(CLUSTER_SCHEMA_SQL)
+        .execute(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
+    ensure_cluster_compute_pool_index(connection).await?;
+    Ok(())
+}
+
+/// The exact `cluster_nodes_compute_pool` index shape schema 46 requires.
+const CLUSTER_COMPUTE_POOL_INDEX_PRESENT: &str = "SELECT EXISTS(SELECT 1 \
+     FROM pg_catalog.pg_index i \
+     JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid \
+     JOIN pg_catalog.pg_class tbl ON tbl.oid = i.indrelid \
+     JOIN pg_catalog.pg_namespace n ON n.oid = tbl.relnamespace \
+     JOIN pg_catalog.pg_attribute a ON a.attrelid = tbl.oid AND a.attnum = i.indkey[0] \
+     WHERE n.nspname = current_schema() \
+       AND idx.relname = 'cluster_nodes_compute_pool' \
+       AND tbl.relname = 'cluster_nodes' \
+       AND i.indisvalid AND i.indpred IS NULL AND i.indexprs IS NULL \
+       AND i.indnatts = 1 AND a.attname = 'compute_pool')";
+
+/// Repairs the `cluster_nodes_compute_pool` index if an older or partial
+/// baseline created it under the right name with the wrong key.
+async fn ensure_cluster_compute_pool_index(
+    connection: &mut PgConnection,
+) -> Result<(), SchemaError> {
+    let correct: bool = sqlx::query_scalar(CLUSTER_COMPUTE_POOL_INDEX_PRESENT)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
+    if correct {
+        return Ok(());
+    }
+    sqlx::query("DROP INDEX IF EXISTS cluster_nodes_compute_pool")
+        .execute(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS cluster_nodes_compute_pool ON cluster_nodes(compute_pool)",
+    )
+    .execute(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    Ok(())
+}
+
+/// Creates the additive schema 62 `runs_active_bot_chat` partial index without
+/// changing the baseline.
+pub(crate) async fn ensure_v62_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if !table_exists(connection, "runs").await? {
+        return Ok(());
+    }
+    sqlx::query(V62_ACTIVE_BOT_CHAT_INDEX)
+        .execute(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
+    Ok(())
+}
+
+/// Creates the additive schema 63 `digest_watermarks` preference table without
+/// changing the baseline.
+pub(crate) async fn ensure_v63_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if !table_exists(connection, "events").await? {
+        return Ok(());
+    }
+    for statement in V63_SCHEMA {
+        sqlx::query(*statement)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    Ok(())
+}
+/// Checks whether the schema 63 `digest_watermarks` preference table and its
+/// four columns are present and accessible to the active role.
+pub async fn v63_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    if existing_table_count(connection, &V63_TABLES).await? != V63_TABLES.len() {
+        return Ok(false);
+    }
+    Ok(existing_column_count(
+        connection,
+        "digest_watermarks",
+        &["space_id", "user_id", "seen_seq", "seen_at"],
+    )
+    .await?
+        == 4)
+}
+
+/// Creates the additive schema 64 `p2p_peers` auxiliary table and its indexes
+/// without changing the baseline.
+pub(crate) async fn ensure_v64_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if !table_exists(connection, "events").await? {
+        return Ok(());
+    }
+    for statement in V64_SCHEMA {
+        sqlx::query(*statement)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    Ok(())
+}
+
+/// Checks whether the schema 64 `p2p_peers` auxiliary table and all its columns
+/// are present and accessible to the active role.
+pub async fn v64_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    if existing_table_count(connection, &V64_TABLES).await? != V64_TABLES.len() {
+        return Ok(false);
+    }
+    Ok(existing_column_count(
+        connection,
+        "p2p_peers",
+        &[
+            "space_id",
+            "peer_endpoint_id",
+            "kind",
+            "owner_user_id",
+            "session_id",
+            "computer_id",
+            "device_name",
+            "created_at",
+            "revoked_at",
+        ],
+    )
+    .await?
+        == 9)
+}
+
+/// Creates the additive schema 65 `bot_template_links` projection table, its
+/// unique token index, and the nullable `bots.starter_prompts_json` column
+/// without changing the baseline.
+pub(crate) async fn ensure_v65_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if !table_exists(connection, "events").await? {
+        return Ok(());
+    }
+    for statement in V65_SCHEMA {
+        sqlx::query(*statement)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    Ok(())
+}
+
+/// Checks whether the schema 65 `bot_template_links` projection table, its
+/// columns and valid unique token index, and the nullable
+/// `bots.starter_prompts_json` column are present and accessible to the active
+/// role.
+pub async fn v65_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    if existing_table_count(connection, &V65_TABLES).await? != V65_TABLES.len() {
+        return Ok(false);
+    }
+    if existing_column_count(
+        connection,
+        "bot_template_links",
+        &[
+            "space_id",
+            "bot_id",
+            "token_hash",
+            "published_at",
+            "updated_at",
+            "revoked_at",
+            "seq",
+        ],
+    )
+    .await?
+        != 7
+    {
+        return Ok(false);
+    }
+    if !column_exists(connection, "bots", "starter_prompts_json").await? {
+        return Ok(false);
+    }
+    unique_index_valid(connection, "bot_template_links", "bot_template_links_token").await
+}
+
+/// Creates the additive schema 66 web-search configuration and usage columns
+/// without changing the physical baseline version.
+pub(crate) async fn ensure_v66_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if !table_exists(connection, "events").await? {
+        return Ok(());
+    }
+    for statement in V66_SCHEMA {
+        sqlx::query(*statement)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    Ok(())
+}
+
+/// Checks whether all four schema 66 columns are present and accessible to the
+/// active role.
+pub async fn v66_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    for (table, column) in [
+        ("space_settings", "web_search_json"),
+        ("user_preferences", "web_search_json"),
+        ("runs", "usage_web_search_requests"),
+        ("usage_records", "web_search_requests"),
+    ] {
+        if !column_exists(connection, table, column).await? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Checks whether the seven schema 67 lookup indexes exist and are valid in
+/// the active schema.
+pub async fn v67_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    let names = [
+        "approvals_bot",
+        "compactions_bot",
+        "library_pins_item",
+        "library_pins_scope",
+        "background_processes_owner_key",
+        "p2p_peers_owner",
+        "usage_records_bot_created",
+    ];
+    let valid_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) \
+         FROM pg_catalog.pg_index i \
+         JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = ANY($1) \
+           AND i.indisvalid",
+    )
+    .bind(&names[..])
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    Ok(valid_count == names.len() as i64)
+}
+
+/// Creates the additive schema 68 `computers.update_policy` column without
+/// changing the physical baseline version.
+pub(crate) async fn ensure_v68_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if !table_exists(connection, "computers").await? {
+        return Ok(());
+    }
+    for statement in V68_SCHEMA {
+        sqlx::query(*statement)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    Ok(())
+}
+
+/// Checks whether the schema 68 `computers.update_policy` column is present
+/// and accessible to the active role.
+pub async fn v68_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    Ok(existing_column_count(connection, "computers", &["update_policy"]).await? == 1)
+}
