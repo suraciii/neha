@@ -2329,6 +2329,7 @@ const app: Record<AppKey, string> = {
   "search.scope.label": "范围：{scope}",
   "search.title": "搜索",
   "search.yesterday": "昨天",
+  "search.you": "我",
   "select.title": "选择一个聊天打开。",
   "settings.account.authenticator.invalid": "验证码不正确，请重试。",
   "settings.account.authenticator.tooMany": "错误验证码过多，请稍后重试。",

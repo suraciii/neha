@@ -115,6 +115,43 @@
     line-height: var(--lh-base);
   }
 
+  /* A whole group's source and author sit on the heading line once. The
+     context gives way before the time, so a long name shortens in place
+     instead of widening the dialog on a phone. */
+  .search__group-head {
+    display: flex;
+    align-items: baseline;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    margin: 0 var(--sp-2) var(--sp-1);
+  }
+
+  .search__group-head .search__heading {
+    flex: none;
+    margin: 0;
+  }
+
+  .search__group-context {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: var(--lh-base);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .search__group-time {
+    flex: none;
+    margin-inline-start: auto;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: var(--lh-base);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
   .search__results {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
