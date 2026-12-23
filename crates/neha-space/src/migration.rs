@@ -1504,8 +1504,8 @@ pub async fn verify_target_space_version(
 }
 
 /// Validates that the target Space schema has all baseline Space objects,
-/// schema 63/64/65/66 objects, schema 67 indexes, and valid clean indexes
-/// present.
+/// schema 63/64/65/66 objects, schema 67 indexes, schema 68 update policy,
+/// and valid clean indexes present.
 pub async fn verify_target_space_objects(
     connection: &mut PgConnection,
     space_version: i64,
@@ -1522,6 +1522,8 @@ pub async fn verify_target_space_objects(
         || !postgres::v64_schema_present(connection).await?
         || !postgres::v65_schema_present(connection).await?
         || !postgres::v66_schema_present(connection).await?
+        || !postgres::v67_schema_present(connection).await?
+        || !postgres::v68_schema_present(connection).await?
         || !postgres::clean_space_indexes_valid(connection).await?
     {
         return Err(invalid(format!(
