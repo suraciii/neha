@@ -49,6 +49,8 @@ pub use ddl::{
     OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_SPACE_TABLES, SPACE_TABLES,
 };
 
+#[cfg(any(test, feature = "test-support"))]
+pub use indexes::clean_space_indexes_valid_excluding;
 #[cfg(test)]
 pub(super) use indexes::{
     CLEAN_TABLE_BTREE_INDEXES, V46_FILE_SCOPES_NAME_TRGM_INDEX, V46_FILES_NAME_TRGM_INDEX,

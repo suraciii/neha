@@ -33,6 +33,9 @@ pub use schema::{
 };
 
 #[cfg(any(test, feature = "test-support"))]
+pub use schema::clean_space_indexes_valid_excluding;
+
+#[cfg(any(test, feature = "test-support"))]
 pub use neha_sql::postgres::test_database_url;
 pub use neha_sql::postgres::{Database, space_semaphore};
 pub use neha_sql::postgres::{PgPools, pool_max_connections};

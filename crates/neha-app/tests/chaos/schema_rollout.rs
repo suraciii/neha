@@ -413,6 +413,18 @@ impl Rollout {
             .map_err(Into::into)
     }
 
+    /// Pre-expand N-1/N-2 fixtures predate the schema 69 `runs_started_at`
+    /// index while still carrying every schema 67 lookup index.
+    async fn old_clean_indexes_present(&self) -> Result<bool> {
+        let mut conn = self.admin.acquire().await?;
+        neha_record_sql::postgres::clean_space_indexes_valid_excluding(
+            &mut conn,
+            &["runs_started_at"],
+        )
+        .await
+        .map_err(Into::into)
+    }
+
     async fn v63_objects_present(&self) -> Result<bool> {
         let mut conn = self.admin.acquire().await?;
         Ok(
@@ -483,7 +495,7 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         "the unexpanded old-binary schema 68 fixture must have every baseline object"
     );
     assert!(
-        rollout.v62_objects_present().await?,
+        rollout.old_clean_indexes_present().await?,
         "the unexpanded old-binary schema 68 fixture has the schema 67 lookup indexes"
     );
     assert!(
@@ -678,7 +690,7 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
         "the oldest supported baseline must keep every baseline object"
     );
     assert!(
-        rollout.v62_objects_present().await?,
+        rollout.old_clean_indexes_present().await?,
         "the oldest supported schema 67 fixture carries the schema 67 lookup indexes before expand"
     );
     assert!(

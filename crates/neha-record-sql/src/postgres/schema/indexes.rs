@@ -818,6 +818,53 @@ pub async fn clean_space_indexes_valid(connection: &mut PgConnection) -> Result<
     Ok(valid_count == required as i64)
 }
 
+/// Verifies the clean lookup indexes while ignoring named indexes that did not
+/// exist yet at an older schema fixture (for pre-expand chaos fixtures).
+#[cfg(any(test, feature = "test-support"))]
+pub async fn clean_space_indexes_valid_excluding(
+    connection: &mut PgConnection,
+    excluded: &[&str],
+) -> Result<bool, SchemaError> {
+    let trgm_ready = search_extensions_ready(connection).await?;
+    let mut required = if trgm_ready {
+        CLEAN_SPACE_INDEX_NAMES.len()
+    } else {
+        CLEAN_TABLE_BTREE_INDEXES.len()
+    };
+    required -= absent_lookup_index_count(connection).await?;
+    let valid_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) \
+         FROM pg_catalog.pg_index i \
+         JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = ANY($1) \
+           AND i.indisvalid",
+    )
+    .bind(&CLEAN_SPACE_INDEX_NAMES[..])
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    let excluded_valid: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) \
+         FROM pg_catalog.pg_index i \
+         JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = ANY($1) \
+           AND i.indisvalid",
+    )
+    .bind(excluded)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|error| crate::schema::schema_database(error))?;
+    let excluded_expected = excluded
+        .iter()
+        .filter(|name| CLEAN_SPACE_INDEX_NAMES.contains(name))
+        .count();
+    Ok((valid_count - excluded_valid) == (required as i64 - excluded_expected as i64))
+}
+
 async fn all_concurrent_space_indexes_valid(
     connection: &mut PgConnection,
 ) -> Result<bool, SchemaError> {
