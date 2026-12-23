@@ -4533,9 +4533,16 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
+    // A Hosted runtime is a bubblewrap sandbox, which only Linux has: the
+    // refusal below is the managed fence's, and a macOS or Windows run would
+    // fail at `LocalRuntime::hosted` before it tested anything.
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn managed_symlinked_documents_are_refused() {
+        if std::env::var_os("NEHA_TEST_BWRAP").is_none() {
+            eprintln!("skipping the managed symlink test: NEHA_TEST_BWRAP is not set");
+            return;
+        }
         use std::os::unix::fs::symlink;
         let temp = tempfile::tempdir().unwrap();
         // Canonicalize the temp root so macOS's `/var -> /private/var` symlink
@@ -4546,7 +4553,8 @@ mod tests {
         std::fs::create_dir_all(&workspace).unwrap();
         let outside = root.join("outside.docx");
         std::fs::write(&outside, b"not a zip").unwrap();
-        let runtime = LocalRuntime::hosted(workspace.clone()).unwrap();
+        let runtime = LocalRuntime::hosted(workspace.clone())
+            .expect("NEHA_TEST_BWRAP is set but bubblewrap cannot start a Hosted sandbox");
         symlink(&outside, workspace.join("report.docx")).unwrap();
         let result = runtime
             .document(&DocumentOperation::Render {
