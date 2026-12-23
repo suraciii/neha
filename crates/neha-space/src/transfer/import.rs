@@ -1134,6 +1134,32 @@ impl Backend<'_> {
                 .bind(last)
                 .execute(&mut *conn)
                 .await?;
+                // An expanded schema 70 target (physical schema 70 while the
+                // global minimum reader is still N-1) is still read by schema
+                // 69 Pods and would be reconciled on first schema 70 open or
+                // --contract from bots plus legacy meta. Publish the imported
+                // live owners and tombstones through the N-1 bridge markers so
+                // that reconciliation does not discard the tombstones.
+                let global_minimum: i64 =
+                    sqlx::query_scalar("SELECT min_reader_version FROM neha_schema")
+                        .fetch_one(&mut *conn)
+                        .await?;
+                if global_minimum < neha::schema::BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION {
+                    let seq = last.to_string();
+                    let mut exec = neha_sql::db::DbExec::Postgres {
+                        conn,
+                        space_id: Some(space_uuid),
+                    };
+                    neha_record_sql::schema::rewrite_legacy_workspace_dir_meta(&mut exec, &seq)
+                        .await
+                        .map_err(|error| database_error(error.to_string()))?;
+                    neha_record_sql::schema::set_workspace_dir_table_seq(
+                        &mut exec,
+                        Some(seq.as_str()),
+                    )
+                    .await
+                    .map_err(|error| database_error(error.to_string()))?;
+                }
                 Ok(())
             }
             #[cfg(feature = "postgres")]

@@ -1318,8 +1318,7 @@ pub async fn read_projection_metadata(
         .where_space()
         .push(
             "key IN ('projection_seq', 'hot_state_manifest_version', \
-             'max_authority_kind_version', 'floor_seq', 'rebuild_cursor', \
-             'workspace_dir_table_seq')",
+             'max_authority_kind_version', 'floor_seq', 'rebuild_cursor')",
         );
     let mut projection_seq = None;
     let mut manifest_version = None;
@@ -1335,7 +1334,6 @@ pub async fn read_projection_metadata(
             "max_authority_kind_version" => max_authority_kind_version = Some(value),
             "floor_seq" => floor_seq = parse_meta_seq(&value, "floor_seq")?,
             "rebuild_cursor" => rebuild_cursor = Some(parse_meta_seq(&value, "rebuild_cursor")?),
-            "workspace_dir_table_seq" => {}
             _ => unreachable!("marker query returned an unknown key"),
         }
     }

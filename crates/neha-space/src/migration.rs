@@ -2827,6 +2827,7 @@ async fn verify_space_in_transaction(
             || V64_TABLES.contains(&plan.target.as_str())
             || V65_TABLES.contains(&plan.target.as_str())
             || V69_TABLES.contains(&plan.target.as_str())
+            || V70_TABLES.contains(&plan.target.as_str())
         {
             let (source_checksum, target_checksum) = if rebuilt_projections {
                 (
