@@ -106,6 +106,13 @@ export function ViewConversationButton(props: { onClick: () => void; class?: str
 // text for a reason it does not know.
 const TERMINATED_BY = /^The process was terminated by (.+)$/;
 const DENIED_NAMED = /^The agent was denied permission for: (.+)$/;
+const EXIT_CODE = /^The process exited with code (-?\d+)$/;
+const STOPPED_WITH_REASON = /^The agent stopped with reason "(.*)"$/;
+const STOPPED = /^The agent stopped: (.+)$/;
+const ENDED_WITH_STATUS = /^The agent ended with status "(.*)"$/;
+// dsh names this one as the run, not the agent: it is the `final.reason.kind`
+// its stream reported when it did not complete.
+const ENDED_WITH_REASON = /^The run ended with reason "(.*)"$/;
 
 function failureText(error: string): string {
   if (error === "The run ended without a completion event") {
@@ -114,6 +121,18 @@ function failureText(error: string): string {
   if (error === "The agent was denied permission for an action") {
     return t("chat.processes.conversation.failure.denied");
   }
+  if (error === "The agent reported an error" || error === "The run reported an error") {
+    return t("chat.processes.conversation.failure.reported");
+  }
+  if (error === "The agent did not report a successful status") {
+    return t("chat.processes.conversation.failure.unsuccessfulStatus");
+  }
+  if (error === "The run failed") {
+    return t("chat.processes.conversation.failure.unknown");
+  }
+  if (error === "The run ended without a reason") {
+    return t("chat.processes.conversation.failure.endedWithoutReason");
+  }
   const terminated = TERMINATED_BY.exec(error);
   if (terminated !== null) {
     return t("chat.processes.conversation.failure.terminated", { signal: terminated[1] ?? "" });
@@ -121,6 +140,36 @@ function failureText(error: string): string {
   const denied = DENIED_NAMED.exec(error);
   if (denied !== null) {
     return t("chat.processes.conversation.failure.deniedNamed", { actions: denied[1] ?? "" });
+  }
+  const exitCode = EXIT_CODE.exec(error);
+  if (exitCode !== null) {
+    // A failure line is a sentence, like every other mapping here, so it names
+    // the exit code in a sentence too rather than in the row's own label.
+    return t("chat.processes.conversation.failure.exitCode", {
+      code: Number.parseInt(exitCode[1] ?? "0", 10),
+    });
+  }
+  const stoppedWithReason = STOPPED_WITH_REASON.exec(error);
+  if (stoppedWithReason !== null) {
+    return t("chat.processes.conversation.failure.stoppedWithReason", {
+      reason: stoppedWithReason[1] ?? "",
+    });
+  }
+  const stopped = STOPPED.exec(error);
+  if (stopped !== null) {
+    return t("chat.processes.conversation.failure.stopped", { reason: stopped[1] ?? "" });
+  }
+  const endedWithStatus = ENDED_WITH_STATUS.exec(error);
+  if (endedWithStatus !== null) {
+    return t("chat.processes.conversation.failure.endedWithStatus", {
+      status: endedWithStatus[1] ?? "",
+    });
+  }
+  const endedWithReason = ENDED_WITH_REASON.exec(error);
+  if (endedWithReason !== null) {
+    return t("chat.processes.conversation.failure.endedWithReason", {
+      reason: endedWithReason[1] ?? "",
+    });
   }
   return error;
 }

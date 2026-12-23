@@ -3932,4 +3932,189 @@ mod tests {
         .expect("long prompt");
         assert_eq!(extracted.len(), MAX_PROMPT_BYTES);
     }
+
+    /// Pins every fixed failure sentence this parser writes.
+    ///
+    /// The client answers these sentences in the reader's language, so a
+    /// renamed sentence would silently fall back to English there. This list is
+    /// the authority the client copies from: changing a sentence fails here
+    /// first.
+    /// One fixed failure sentence and the stream that produces it.
+    struct FixedFailure<'a> {
+        sentence: &'a str,
+        kind: CodingAgentKind,
+        stdout: &'a str,
+        exit_code: Option<i32>,
+        signal: Option<i32>,
+        /// `None` names a failure; a finished turn may still report a refused
+        /// action, which is a failure of that action rather than of the run.
+        status: Option<CodingTurnStatus>,
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn every_fixed_failure_sentence_is_produced_exactly_as_the_client_expects() {
+        let mut cases: Vec<FixedFailure<'_>> = vec![
+            FixedFailure {
+                sentence: "The run ended without a completion event",
+                kind: CodingAgentKind::Dsh,
+                stdout: "{\"type\":\"text\",\"text\":\"hi\"}",
+                exit_code: Some(0),
+                signal: None,
+                status: None,
+            },
+            FixedFailure {
+                sentence: "The run reported an error",
+                kind: CodingAgentKind::Dsh,
+                stdout: "{\"type\":\"error\"}",
+                exit_code: Some(0),
+                signal: None,
+                status: None,
+            },
+            FixedFailure {
+                sentence: "The run ended with reason \"cancelled\"",
+                kind: CodingAgentKind::Dsh,
+                stdout: "{\"type\":\"final\",\"reason\":{\"kind\":\"cancelled\"}}",
+                exit_code: Some(0),
+                signal: None,
+                status: None,
+            },
+            FixedFailure {
+                sentence: "The run ended without a reason",
+                kind: CodingAgentKind::Dsh,
+                stdout: "{\"type\":\"final\"}",
+                exit_code: Some(0),
+                signal: None,
+                status: None,
+            },
+            FixedFailure {
+                sentence: "The agent stopped with reason \"error\"",
+                kind: CodingAgentKind::Pi,
+                stdout: concat!(
+                    "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",",
+                    "\"content\":\"partial\",\"stopReason\":\"error\"}}"
+                ),
+                exit_code: Some(0),
+                signal: None,
+                status: None,
+            },
+            FixedFailure {
+                sentence: "The agent did not report a successful status",
+                kind: CodingAgentKind::Agy,
+                stdout: "{\"event\":\"result\",\"result\":{\"response\":\"partial\"}}",
+                exit_code: Some(0),
+                signal: None,
+                status: None,
+            },
+            FixedFailure {
+                sentence: "The agent ended with status \"ERROR\"",
+                kind: CodingAgentKind::Agy,
+                stdout: "{\"event\":\"result\",\"result\":{\"status\":\"ERROR\"}}",
+                exit_code: Some(0),
+                signal: None,
+                status: None,
+            },
+            FixedFailure {
+                sentence: "The agent stopped: print_timeout",
+                kind: CodingAgentKind::Agy,
+                stdout: concat!(
+                    "{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",",
+                    "\"finished_reason\":\"print_timeout\"}}"
+                ),
+                exit_code: Some(0),
+                signal: None,
+                status: None,
+            },
+            FixedFailure {
+                // A denied action fails that action, not the run.
+                sentence: "The agent was denied permission for an action",
+                kind: CodingAgentKind::Agy,
+                stdout: concat!(
+                    "{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",",
+                    "\"denied_actions\":[{\"unknown\":1}]}}"
+                ),
+                exit_code: Some(0),
+                signal: None,
+                status: Some(CodingTurnStatus::Completed),
+            },
+            FixedFailure {
+                sentence: "The process exited with code 3",
+                kind: CodingAgentKind::Opencode,
+                stdout: "{\"type\":\"step_start\",\"sessionID\":\"ses_one\"}",
+                exit_code: Some(3),
+                signal: None,
+                status: None,
+            },
+            FixedFailure {
+                sentence: "The process was terminated by SIGSEGV",
+                kind: CodingAgentKind::Opencode,
+                stdout: "{\"type\":\"step_start\",\"sessionID\":\"ses_one\"}",
+                exit_code: None,
+                signal: Some(11),
+                status: None,
+            },
+            FixedFailure {
+                // A message of only control characters survives the parser's
+                // non-empty check and is then cleaned away, so the generic
+                // sentence is the one a reader gets.
+                sentence: "The run failed",
+                kind: CodingAgentKind::Dsh,
+                stdout: "{\"type\":\"error\",\"message\":\"\\u0000\"}",
+                exit_code: Some(0),
+                signal: None,
+                status: None,
+            },
+        ];
+        // Six parsers write this same sentence, so each one is pinned: a copy
+        // that drifts alone would otherwise stay green.
+        // Four parsers write this same sentence from five places (`agy` keys
+        // its events on `event`, and `codex` writes it for both `turn.failed`
+        // and a top-level `error`), so every copy is pinned: one that drifts
+        // alone would otherwise stay green on both sides. `dsh` writes its own
+        // "run" variant, pinned above, and `pi` reports a stop reason instead.
+        for (kind, stdout) in [
+            (CodingAgentKind::Codex, "{\"type\":\"error\"}"),
+            (
+                CodingAgentKind::Codex,
+                "{\"type\":\"turn.failed\",\"error\":{}}",
+            ),
+            (CodingAgentKind::Claude, "{\"type\":\"error\"}"),
+            (CodingAgentKind::Opencode, "{\"type\":\"error\"}"),
+            (CodingAgentKind::Agy, "{\"event\":\"error\"}"),
+        ] {
+            cases.push(FixedFailure {
+                sentence: "The agent reported an error",
+                kind,
+                stdout,
+                exit_code: Some(0),
+                signal: None,
+                status: None,
+            });
+        }
+        for case in cases {
+            let turn = parse_full(
+                case.kind,
+                case.stdout.as_bytes(),
+                b"",
+                "",
+                "",
+                case.exit_code,
+                case.signal,
+                false,
+                0,
+            );
+            assert_eq!(
+                turn.status,
+                case.status.unwrap_or(CodingTurnStatus::Failed),
+                "{:?} names its own status",
+                case.sentence
+            );
+            assert_eq!(
+                turn.error.as_deref(),
+                Some(case.sentence),
+                "{}",
+                case.stdout
+            );
+        }
+    }
 }

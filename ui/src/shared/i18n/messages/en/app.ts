@@ -1356,6 +1356,16 @@ const app = {
   "chat.processes.conversation.failure.denied": "The agent was denied permission for an action.",
   "chat.processes.conversation.failure.deniedNamed":
     "The agent was denied permission for: {actions}.",
+  "chat.processes.conversation.failure.exitCode": "The process exited with code {code}.",
+  "chat.processes.conversation.failure.unsuccessfulStatus":
+    "The agent did not report a successful status.",
+  "chat.processes.conversation.failure.reported": "The agent reported an error.",
+  "chat.processes.conversation.failure.stopped": "The agent stopped: {reason}.",
+  "chat.processes.conversation.failure.stoppedWithReason":
+    'The agent stopped with reason "{reason}".',
+  "chat.processes.conversation.failure.endedWithStatus": 'The agent ended with status "{status}".',
+  "chat.processes.conversation.failure.endedWithReason": 'The agent ended with reason "{reason}".',
+  "chat.processes.conversation.failure.endedWithoutReason": "The agent ended without a reason.",
   "chat.processes.conversation.failure.terminated": "The process was terminated by {signal}.",
   "chat.processes.conversation.failure.unknown": "The agent's run failed.",
   "chat.processes.conversation.status.completed": "Completed",
