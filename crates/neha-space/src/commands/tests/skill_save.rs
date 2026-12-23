@@ -14,7 +14,8 @@ use neha::record::{
 };
 use neha::role::Role;
 use neha::surface::{CommandCall, SkillDraftConfirm, SkillDraftDismiss, SkillSaveUndo};
-use neha_computer::{ActionResult, ActionStatus as ComputerStatus};
+use neha_computer::{ActionResult, ActionStatus as ComputerStatus, ToolOutput};
+use neha_loop::Recorder as _;
 use neha_loop::tools::{SkillSaveCall, SkillSaveScript};
 use neha_record::state::ActionView;
 
@@ -1468,6 +1469,206 @@ async fn a_save_is_staged_with_the_library_lock_until_the_recorder_appends() {
         1
     );
     assert_eq!(state.skill(skill).unwrap().description, "Second version.");
+}
+
+#[tokio::test]
+async fn the_real_recorder_commits_staged_saves_with_action_finished_and_releases_the_lock() {
+    let fixture = open_fixture(true).await;
+    let model = crate::commands::bot_ports::BareModelClient(
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
+    let mut recorder = super::test_support::vault_recorder(
+        &fixture.space,
+        &model,
+        (fixture.owner.id, fixture.bot, fixture.chat, fixture.run),
+        Vec::new(),
+    );
+    let locks = fixture.space.plane.locks.as_ref();
+    let runtime = vault_runtime(
+        &fixture.space,
+        (fixture.owner.id, fixture.bot, fixture.chat, fixture.run),
+        fixture.space.home.root(),
+    );
+
+    // A script draft: the runtime stages the pending Card under the library
+    // lock, and only the real recorder's ActionFinished append commits it.
+    let before = fixture.space.plane.store.last_seq().await.unwrap();
+    let action = Id::new();
+    recorder
+        .action_started(
+            1,
+            action,
+            "skill_save".to_owned(),
+            json!({}),
+            &neha_loop::Dispatched::default(),
+            &[],
+        )
+        .await
+        .unwrap();
+    let result = runtime
+        .skill_save(
+            &recorder.log,
+            action,
+            call(
+                "run-check",
+                "Run check",
+                "First version.",
+                "First body.",
+                SkillLibrary::Bot,
+                &[("check.sh", "echo first")],
+            ),
+        )
+        .await;
+    let output = succeeded(result);
+    let draft = output["draft"].as_str().unwrap().to_owned();
+    assert_eq!(
+        fixture.space.plane.store.last_seq().await.unwrap(),
+        neha::seq::Seq::from_i64(before.as_i64() + 1).unwrap(),
+        "only the ActionStarted event is recorded before the recorder appends"
+    );
+    assert!(fixture.latest_card(&draft).await.is_none());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), locks.library())
+            .await
+            .is_err(),
+        "the staged Card keeps the library lock until the recorder appends"
+    );
+    recorder
+        .action_finished(
+            1,
+            action,
+            "skill_save".to_owned(),
+            ComputerStatus::Succeeded,
+            ToolOutput::full(output.to_string()),
+            None,
+            None,
+            &[],
+        )
+        .await
+        .unwrap();
+    let events = fixture
+        .space
+        .plane
+        .store
+        .events_from(before, 100)
+        .await
+        .unwrap()
+        .events;
+    assert_eq!(
+        events.iter().map(|event| event.kind).collect::<Vec<_>>(),
+        [
+            EventKind::ActionStarted,
+            EventKind::MessageAdded,
+            EventKind::ActionFinished
+        ],
+        "the Card and the action result commit in one append"
+    );
+    assert_eq!(
+        fixture.latest_card(&draft).await.unwrap().state,
+        SkillSaveCardState::Pending
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), locks.library())
+            .await
+            .is_ok(),
+        "the recorder releases the library lock after the append"
+    );
+
+    // A quiet save: the Skill events and the saved Card ride in the same
+    // ActionFinished append, so a crash before it leaves no partial save.
+    let before_quiet = fixture.space.plane.store.last_seq().await.unwrap();
+    let quiet_action = Id::new();
+    recorder
+        .action_started(
+            1,
+            quiet_action,
+            "skill_save".to_owned(),
+            json!({}),
+            &neha_loop::Dispatched::default(),
+            &[],
+        )
+        .await
+        .unwrap();
+    let quiet = runtime
+        .skill_save(
+            &recorder.log,
+            quiet_action,
+            call(
+                "release-notes",
+                "Release notes",
+                "Draft the release notes.",
+                "List the changes and draft the notes.",
+                SkillLibrary::Bot,
+                &[],
+            ),
+        )
+        .await;
+    let quiet_output = succeeded(quiet);
+    let quiet_skill: Id = serde_json::from_value(quiet_output["skill"].clone()).unwrap();
+    assert_eq!(
+        fixture.space.plane.store.last_seq().await.unwrap(),
+        neha::seq::Seq::from_i64(before_quiet.as_i64() + 1).unwrap(),
+        "the quiet save is staged, not recorded, before the recorder appends"
+    );
+    {
+        let state = fixture.space.plane.state.read().unwrap();
+        assert!(
+            state.skill(quiet_skill).is_none(),
+            "the Skill does not exist before the action append"
+        );
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), locks.library())
+            .await
+            .is_err(),
+        "the staged quiet save keeps the library lock"
+    );
+    recorder
+        .action_finished(
+            1,
+            quiet_action,
+            "skill_save".to_owned(),
+            ComputerStatus::Succeeded,
+            ToolOutput::full(quiet_output.to_string()),
+            None,
+            None,
+            &[],
+        )
+        .await
+        .unwrap();
+    let quiet_events = fixture
+        .space
+        .plane
+        .store
+        .events_from(before_quiet, 100)
+        .await
+        .unwrap()
+        .events;
+    assert_eq!(
+        quiet_events
+            .iter()
+            .map(|event| event.kind)
+            .collect::<Vec<_>>(),
+        [
+            EventKind::ActionStarted,
+            EventKind::SkillAdded,
+            EventKind::BotSkillEnabled,
+            EventKind::MessageAdded,
+            EventKind::ActionFinished
+        ],
+        "the Skill, its enablement, the Card and the result commit together"
+    );
+    {
+        let state = fixture.space.plane.state.read().unwrap();
+        assert!(state.skill(quiet_skill).is_some());
+        assert!(state.bots[&fixture.bot].skills.contains(&quiet_skill));
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), locks.library())
+            .await
+            .is_ok(),
+        "the quiet append releases the library lock"
+    );
 }
 
 #[tokio::test]
