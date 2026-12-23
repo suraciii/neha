@@ -1103,7 +1103,6 @@ jobs:
         uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
         env:
           REGISTRY: ghcr.io/suraciii
-          TAG: ${{ needs.changes.outputs.image_tag }}
           CARGO_PROFILE: release-fast
           PLATFORMS: linux/amd64
           NEHA_BUILD_ID: ${{ needs.changes.outputs.build_id }}
@@ -1113,6 +1112,11 @@ jobs:
           targets: release
           provenance: true
           set: |
+            space.tags=ghcr.io/suraciii/neha-space
+            supervisor.tags=ghcr.io/suraciii/neha-supervisor
+            worker.tags=ghcr.io/suraciii/neha-worker
+            supervisor-k8s.tags=ghcr.io/suraciii/neha-supervisor-k8s
+            relay.tags=ghcr.io/suraciii/neha-relay
             space.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-space-amd64
             space.cache-to=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-space-amd64,mode=max,oci-mediatypes=true,image-manifest=true
             supervisor.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-supervisor-amd64
@@ -1271,7 +1275,6 @@ jobs:
         uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
         env:
           REGISTRY: ghcr.io/suraciii
-          TAG: ${{ needs.changes.outputs.image_tag }}
           CARGO_PROFILE: release-fast
           PLATFORMS: linux/arm64
           NEHA_BUILD_ID: ${{ needs.changes.outputs.build_id }}
@@ -1281,6 +1284,11 @@ jobs:
           targets: release
           provenance: true
           set: |
+            space.tags=ghcr.io/suraciii/neha-space
+            supervisor.tags=ghcr.io/suraciii/neha-supervisor
+            worker.tags=ghcr.io/suraciii/neha-worker
+            supervisor-k8s.tags=ghcr.io/suraciii/neha-supervisor-k8s
+            relay.tags=ghcr.io/suraciii/neha-relay
             space.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-space-arm64
             space.cache-to=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-space-arm64,mode=max,oci-mediatypes=true,image-manifest=true
             supervisor.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-supervisor-arm64

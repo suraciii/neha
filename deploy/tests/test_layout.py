@@ -884,6 +884,8 @@ class NightlyWorkflowTests(unittest.TestCase):
             self.assertIn(f"PLATFORMS: linux/{arch}", job)
             self.assertIn("*.output=type=image,push-by-digest=true,name-canonical=true,push=true", job)
             for target in ("space", "supervisor", "worker", "supervisor-k8s", "relay"):
+                # BuildKit refuses push-by-digest=true when a target tag carries `:tag`.
+                self.assertIn(f"{target}.tags=ghcr.io/suraciii/neha-{target}\n", job)
                 self.assertIn(
                     f"{target}.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-{target}-{arch}",
                     job,
