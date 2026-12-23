@@ -840,5 +840,84 @@ class ReleaseWorkflowTests(unittest.TestCase):
         )
 
 
+class NightlyWorkflowTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.workflow = (REPO_ROOT / ".github" / "workflows" / "nightly.yml").read_text(
+            encoding="utf-8"
+        )
+
+    def test_nightly_publishes_dual_arch_containers_and_linux_archives(self) -> None:
+        for job in (
+            "  changes:\n",
+            "  installer:\n",
+            "  macos:\n",
+            "  macos-intel:\n",
+            "  android:\n",
+            "  linux-amd64:\n",
+            "  linux-arm64:\n",
+            "  containers-amd64:\n",
+            "  containers-arm64:\n",
+            "  containers:\n",
+        ):
+            self.assertIn(job, self.workflow)
+
+        # User-facing nightly workflow artifacts keep a short 5-day retention.
+        self.assertNotIn("retention-days: 14", self.workflow)
+        self.assertEqual(self.workflow.count("retention-days: 5"), 5)
+
+        changes = workflow_job(self.workflow, "changes")
+        self.assertIn("python3 scripts/android_release.py nightly", changes)
+        self.assertIn("image_tag=nightly-${date_utc}-g${short_sha}", changes)
+
+        amd64 = workflow_job(self.workflow, "containers-amd64")
+        arm64 = workflow_job(self.workflow, "containers-arm64")
+        merge = workflow_job(self.workflow, "containers")
+
+        self.assertIn("runs-on: ubuntu-24.04", amd64)
+        self.assertIn("runs-on: ubuntu-24.04-arm", arm64)
+        self.assertNotIn("docker/setup-qemu-action", self.workflow)
+        self.assertNotIn("type=gha", self.workflow)
+
+        for job, arch in ((amd64, "amd64"), (arm64, "arm64")):
+            self.assertIn("CARGO_PROFILE: release-fast", job)
+            self.assertIn("NEHA_RELEASE_CHANNEL: dev", job)
+            self.assertIn(f"PLATFORMS: linux/{arch}", job)
+            self.assertIn("*.output=type=image,push-by-digest=true,name-canonical=true,push=true", job)
+            for target in ("space", "supervisor", "worker", "supervisor-k8s", "relay"):
+                self.assertIn(
+                    f"{target}.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-{target}-{arch}",
+                    job,
+                )
+                self.assertIn(
+                    f"{target}.cache-to=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-{target}-{arch},mode=max,oci-mediatypes=true,image-manifest=true",
+                    job,
+                )
+
+        # Smoke checks verify all five container binaries natively on both architectures
+        # before publishing :nightly.
+        for job in (amd64, arm64):
+            for marker in (
+                'org.neha.egress-guard',
+                '--entrypoint neha "$space_ref" --version',
+                '--entrypoint neha-supervisor-docker "$supervisor_ref" --version',
+                '--entrypoint neha-worker "$worker_ref" --version',
+                '--entrypoint neha-relay "$relay_ref" --version',
+                'neha-supervisor-k8s:',
+            ):
+                self.assertIn(marker, job)
+
+        android = workflow_job(self.workflow, "android")
+        self.assertIn("NEHA_ANDROID_VERSION_NAME: ${{ needs.changes.outputs.version }}", android)
+        self.assertIn("NEHA_ANDROID_VERSION_CODE: ${{ needs.changes.outputs.version_code }}", android)
+
+        self.assertIn("needs: [changes, containers-amd64, containers-arm64]", merge)
+        self.assertIn('-t "ghcr.io/suraciii/${image}:nightly"', merge)
+        self.assertIn('-t "ghcr.io/suraciii/${image}:${IMAGE_TAG}"', merge)
+        self.assertIn("python3 deploy/prune_nightly_images.py", merge)
+        self.assertIn("--best-effort", merge)
+        self.assertNotIn("id-token: write", merge)
+        self.assertNotIn("attestations: write", merge)
+
+
 if __name__ == "__main__":
     unittest.main()
