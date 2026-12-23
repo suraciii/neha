@@ -889,6 +889,37 @@ describe("QuestionCard keyboard", () => {
     expect(firstDecide).not.toHaveBeenCalled();
     expect(secondDecide).not.toHaveBeenCalled();
 
+    // Give the second Card an answer too, from inside that Card. Both Cards can
+    // submit now, so every shortcut guard below would fail if it leaked to the
+    // other Card or to the page.
+    pressKey("b", {}, secondStaging);
+    expect(pressed(secondStaging)).toBe("false");
+    expect(
+      secondView.getByRole("button", { name: "Production" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(pressed(firstStaging)).toBe("true");
+
+    // With nothing focused inside either Card, neither the letter nor the
+    // shortcut reaches a Card that can submit.
+    pressKey("a");
+    pressKey("Enter", { ctrlKey: true });
+    expect(pressed(firstStaging)).toBe("true");
+    expect(
+      secondView.getByRole("button", { name: "Production" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(firstDecide).not.toHaveBeenCalled();
+    expect(secondDecide).not.toHaveBeenCalled();
+
+    secondStaging.focus();
+    pressKey("Enter", { metaKey: true }, secondStaging);
+    expect(secondDecide).toHaveBeenCalledTimes(1);
+    expect(secondDecide).toHaveBeenCalledWith(expect.objectContaining({ question: "q2" }), {
+      kind: "answered",
+      text: "Production",
+      option: 1,
+    });
+    expect(firstDecide).not.toHaveBeenCalled();
+
     firstStaging.focus();
     pressKey("Enter", { metaKey: true }, firstStaging);
     expect(firstDecide).toHaveBeenCalledTimes(1);
@@ -897,7 +928,7 @@ describe("QuestionCard keyboard", () => {
       text: "Staging",
       option: 0,
     });
-    expect(secondDecide).not.toHaveBeenCalled();
+    expect(secondDecide).toHaveBeenCalledTimes(1);
   });
 });
 
