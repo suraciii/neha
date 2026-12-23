@@ -1827,7 +1827,7 @@ fn last_tool_result(request: &serde_json::Value) -> &str {
 /// binds no Bot until its owner enables the Skill, adds one index line to the
 /// system prompt, and serves its body and references through the `skill` tool.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_builtin_coding_package_is_a_pure_skill_enabled_for_one_bot() {
+async fn the_builtin_coding_package_is_a_skill_with_one_read_only_observer_enabled_for_one_bot() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let official = neha_space::builtin_plugins::OFFICIAL;
@@ -1994,7 +1994,19 @@ async fn the_builtin_coding_package_is_a_pure_skill_enabled_for_one_bot() {
     assert_eq!(shown["plugin"], json!(plugin));
     assert_eq!(shown["description"], json!(skill_document.description));
     assert_eq!(shown["body"], json!(skill_document.body));
-    assert!(shown["scripts"].as_array().unwrap().is_empty());
+    let shown_scripts = shown["scripts"].as_array().unwrap();
+    assert_eq!(
+        shown_scripts.len(),
+        1,
+        "the coding Skill offers only its session observer"
+    );
+    assert_eq!(shown_scripts[0]["name"], json!("coding-observe.mjs"));
+    assert!(
+        shown_scripts[0]["content"]
+            .as_str()
+            .is_some_and(|content| content.starts_with("#!/usr/bin/env node")),
+        "the observer is a runnable Node script"
+    );
     let shown_references: Vec<&str> = shown["references"]
         .as_array()
         .unwrap()
@@ -2028,8 +2040,8 @@ async fn the_builtin_coding_package_is_a_pure_skill_enabled_for_one_bot() {
         let names = tool_names(&requests[0]);
         assert!(names.iter().any(|name| name == "skill"), "{names:?}");
         assert!(
-            !names.iter().any(|name| name == "run_skill_script"),
-            "a Skill without scripts offers no script runner: {names:?}"
+            names.iter().any(|name| name == "run_skill_script"),
+            "a Skill with a script offers its runner: {names:?}"
         );
 
         // The system prompt carries one compact index line for Coding and
