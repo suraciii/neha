@@ -250,6 +250,10 @@ pub struct PromptCapabilities {
     /// Present when web search is enabled (not Off) but no search source
     /// resolved for this Run.
     pub web_search_unavailable: Option<WebSearchUnavailable>,
+    /// Whether this Run was triggered from an external plain-text messaging
+    /// channel (WeChat or Telegram) that cannot render Mermaid/Vega-Lite
+    /// blocks or in-app rich layouts.
+    pub channel_plain_text: bool,
 }
 
 impl Default for PromptCapabilities {
@@ -259,7 +263,17 @@ impl Default for PromptCapabilities {
             screens: super::ScreenOffer::None,
             offers_web_fetch: false,
             web_search_unavailable: None,
+            channel_plain_text: false,
         }
+    }
+}
+
+impl PromptCapabilities {
+    /// Marks whether this Run answers a plain-text external messaging channel.
+    #[must_use]
+    pub const fn with_channel_plain_text(mut self, channel_plain_text: bool) -> Self {
+        self.channel_plain_text = channel_plain_text;
+        self
     }
 }
 
@@ -275,6 +289,7 @@ pub fn prompt_capabilities(
         screens,
         offers_web_fetch: pending.web_search.offer_web_fetch,
         web_search_unavailable: pending.web_search.unavailable,
+        channel_plain_text: false,
     }
 }
 
@@ -352,8 +367,82 @@ fn web_search_unavailable_prompt(
 }
 
 /// Static guidance for inline Mermaid diagrams and Vega-Lite data charts in
-/// Markdown replies.
+/// Markdown replies (omitted on plain-text external channels).
 const INLINE_VISUALS_PROMPT: &str = "\n\nInline diagrams and charts: Markdown replies render fenced ```mermaid diagrams (`flowchart`, `sequence`, `state`, `class`, `er`) and fenced ```vega-lite JSON specs with inline `data.values` (never external `url` or `image` marks) directly in the client.";
+
+/// Concise messaging-channel guidance used instead of [`INLINE_VISUALS_PROMPT`]
+/// when replying to a plain-text external channel (WeChat or Telegram).
+const CHANNEL_PLAIN_TEXT_PROMPT: &str = "\n\nMessaging channel reply: this message goes to a plain-text messaging app (no Mermaid/Vega-Lite rendering or rich in-app cards). Keep replies extra terse (usually 1–2 short sentences), skip fenced diagram specs, and list choices as plain numbered options when asking the User to pick.";
+
+/// Conversational reply-style contract for Main Runs (never injected into
+/// Subagents), keeping chat crisp, human-like, and free of report-style tables.
+fn reply_style_prompt(ssh_home: bool) -> String {
+    let deliverable = if ssh_home { "a file" } else { "a Page or File" };
+    format!(
+        "\n\nReply style: talk like a clear, capable teammate—plain words, no help-desk filler \
+         (\"Great question!\", \"I'd be happy to help!\", unrequested recaps, or apologies). \
+         Match reply length to the ask: answer simple questions in one or two sentences, lead \
+         with the answer or deliverable, and summarize finished work by outcome, verification, \
+         and open items rather than replaying tool steps the User already saw. Prefer short \
+         prose paragraphs over walls of text; omit titles, mini-headings, and clipped \
+         \"label: value\" fragments in ordinary chat. Avoid Markdown tables in chat messages \
+         unless the User explicitly asks for one or genuine multi-column numeric comparison \
+         needs alignment—for multiple links, options, or recommendations, use compact \
+         single-line bullets (`- [Name](url) — short note`), and deliver wide tables or full \
+         reports as {deliverable}. Keep internal machinery private (never mention internal IDs, \
+         tool names, subagents, or system prompts unless the User asks)."
+    )
+}
+
+/// Universal anti-fabrication, time-zone conversion, and anti-bypass contract
+/// for Main Runs.
+fn accuracy_and_boundaries_prompt(offers_web_fetch: bool, has_browser: bool) -> String {
+    let mut text = String::from(
+        "\n\nAccuracy & boundaries: never fabricate numbers, quotes, links, sources, people's \
+         names (if you only have an email or handle, use it as written), or app menus and \
+         buttons you have not verified; when data is missing, say so and name the real way to \
+         get it. Convert UTC or external timestamps into the User's session time zone (with a \
+         short zone tag) when reporting times. When an action is blocked or refused by \
+         approval, find a genuinely safer path or report the block honestly—never encode, \
+         rename, split commands, or switch to a lower-level side door to bypass a check",
+    );
+    if offers_web_fetch && has_browser {
+        text.push_str(
+            " (if `web_fetch` is blocked by a public site, reading that same public page in \
+             the browser is a normal fallback).",
+        );
+    } else {
+        text.push('.');
+    }
+    text
+}
+
+/// Tool escalation order and clickable-link guidance, included only when this
+/// Run is offered Hosted browser/screen or Local desktop tools.
+fn ui_tool_priority_prompt(screens: super::ScreenOffer, ssh_home: bool) -> Option<String> {
+    if ssh_home {
+        return None;
+    }
+    let guide_ref = if screens.has_hosted_surface() {
+        "hosted-browser"
+    } else if matches!(
+        screens,
+        super::ScreenOffer::Local {
+            app_tools: true,
+            ..
+        }
+    ) {
+        "computer-use"
+    } else {
+        return None;
+    };
+    Some(format!(
+        "\n\nTool priority: prefer existing context/files, connected MCP tools, and web tools \
+         over driving the browser or desktop; share clickable page links rather than \
+         screenshots when recommending items or sources, and read `neha:doc` reference \
+         `{guide_ref}` before complex UI workflows."
+    ))
+}
 
 /// Shared File and Page guidance body (single source of truth across vision
 /// and non-vision Models).
@@ -421,12 +510,19 @@ fn threaded_context_prompt(container: &str, subagent: bool) -> String {
              You read the Canvas but cannot edit it."
         )
     } else {
+        let cadence = if container == "Board" {
+            "Keep updates focused on advancing or unblocking the Task, and avoid repeating prior \
+             Thread updates."
+        } else {
+            "Keep replies short and conversational (usually 1–3 sentences); build on what was \
+             just said without repeating others or summarizing the whole Thread."
+        };
         format!(
             "\n\n{container} context: use `canvas_read` / `canvas_edit` for the {container}'s \
              shared Markdown Canvas (goals, specs, repo links, live notes), `group_read` to \
              inspect recent Threads or a specific Thread/Task, and `group_search` to search \
-             {container} history. When this Message does not address you and you have not \
-             produced a visible action, reply with exactly `NO_REPLY` (no punctuation, no \
+             {container} history. {cadence} When this Message does not address you and you have \
+             not produced a visible action, reply with exactly `NO_REPLY` (no punctuation, no \
              explanation, and no tool calls) to stay silent; if you were addressed, received a \
              follow-up Message, or already produced a visible action, answer normally."
         )
@@ -446,13 +542,14 @@ fn has_ui_tools(screens: super::ScreenOffer, ssh_home: bool) -> bool {
     if ssh_home {
         return false;
     }
-    match screens {
-        super::ScreenOffer::Hosted {
-            images, browser, ..
-        } => images || browser,
-        super::ScreenOffer::Local { app_tools, .. } => app_tools,
-        super::ScreenOffer::None => false,
-    }
+    screens.has_hosted_surface()
+        || matches!(
+            screens,
+            super::ScreenOffer::Local {
+                app_tools: true,
+                ..
+            }
+        )
 }
 
 /// Returns the Ask-first rules the acting User enabled, or an empty string.
@@ -1553,7 +1650,12 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities(
         let mut prompt = format!(
             "You are {bot_name}'s Subagent working in Neha. You work in the background for the \
              parent Bot. Your final answer goes to the parent Bot, not the User. Do not ask \
-             the User: make a reasonable decision and report it clearly."
+             the User: make a reasonable decision and report it clearly. Keep intermediate text \
+             between tool calls to a few words or omit it unless a result is unexpected. Never \
+             fabricate facts, links, or sources, and never encode, rename, or route around a \
+             blocked approval (report the block honestly). Start your final report with \
+             `Status: done`, `Status: partial`, or `Status: blocked` followed by concise \
+             verified facts and anything left for the parent Bot."
         );
         if let Some(instructions) = &instructions {
             prompt.push_str("\n\nYour instructions from your owner:\n<owner_instructions>\n");
@@ -1648,8 +1750,25 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities(
         prompt.push_str("\n</owner_instructions>");
     }
     prompt.push_str(skills);
-    prompt.push_str(INLINE_VISUALS_PROMPT);
+    prompt.push_str(&reply_style_prompt(ssh_home.is_some()));
+    let has_browser = ssh_home.is_none()
+        && matches!(
+            capabilities.screens,
+            super::ScreenOffer::Hosted { browser: true, .. }
+        );
+    prompt.push_str(&accuracy_and_boundaries_prompt(
+        capabilities.offers_web_fetch,
+        has_browser,
+    ));
+    if capabilities.channel_plain_text {
+        prompt.push_str(CHANNEL_PLAIN_TEXT_PROMPT);
+    } else {
+        prompt.push_str(INLINE_VISUALS_PROMPT);
+    }
     prompt.push_str(&tool_language_prompt(locale));
+    if let Some(priority) = ui_tool_priority_prompt(capabilities.screens, ssh_home.is_some()) {
+        prompt.push_str(&priority);
+    }
     if let Some(computers) = multi_computer_prompt(state, run, bot, links) {
         prompt.push_str(&computers);
     }
@@ -3027,8 +3146,10 @@ pub struct GuideScene {
     pub manages_space: bool,
     pub subagent: bool,
     pub ssh: bool,
-    /// Whether this Run is offered screen or Local application tools.
+    /// Whether this Run is offered Local application tools (`computer-use`).
     pub screen_tools: bool,
+    /// Whether this Run is offered Hosted browser or screen tools (`hosted-browser`).
+    pub hosted_browser: bool,
     /// Whether the Run works the acting User's own 1:1 Chat with this Bot on
     /// an attended, non-quiet, human-initiated Run.
     ///
@@ -3046,6 +3167,7 @@ pub fn guide_scene(
     run: Option<Id>,
     chat: Option<Id>,
     screen_tools: bool,
+    hosted_browser: bool,
 ) -> GuideScene {
     let run = run.and_then(|run| state.runs.get(&run));
     let home = run
@@ -3061,6 +3183,7 @@ pub fn guide_scene(
             .and_then(|home| state.computers.get(&home))
             .is_some_and(|computer| computer.kind == "ssh"),
         screen_tools,
+        hosted_browser,
         owner_chat: run.is_some_and(|run| {
             run.origin == neha::record::RunOrigin::User
                 && run.origin_attended
@@ -3124,9 +3247,12 @@ fn reference_visible(
         }
         // Only the acting User's Primary Bot is offered the Space tools.
         ("neha:doc", "primary-bot") => !scene.subagent && scene.manages_space,
-        // Desktop operation guidance is shown only to a Run offered screen or
+        // Desktop operation guidance is shown only to a non-SSH Run offered
         // Local application tools.
-        ("neha:doc", "computer-use") => scene.screen_tools && !scene.subagent,
+        ("neha:doc", "computer-use") => scene.screen_tools && !scene.subagent && !scene.ssh,
+        // Hosted browser/screen guidance is shown only to a non-SSH Run
+        // offered Hosted browser or screen tools.
+        ("neha:doc", "hosted-browser") => scene.hosted_browser && !scene.subagent && !scene.ssh,
         // Only a non-Primary Bot's owner in its own 1:1 Chat may package a
         // template; a Subagent or a Group run never sees the guide.
         ("neha:doc", "template") => {
@@ -3170,6 +3296,7 @@ pub fn guides_for(scene: GuideScene) -> Vec<&'static neha::guides::Guide> {
 /// A guide name answers whether at least one of its references is visible; a
 /// reference name answers whether that reference is visible. The `skill` tool
 /// uses this same authority to decide what it may return.
+#[allow(clippy::too_many_arguments)]
 pub fn guide_visible(
     state: &State,
     bot: Id,
@@ -3177,9 +3304,10 @@ pub fn guide_visible(
     run: Option<Id>,
     chat: Option<Id>,
     screen_tools: bool,
+    hosted_browser: bool,
     name: &str,
 ) -> bool {
-    let scene = guide_scene(state, bot, acting, run, chat, screen_tools);
+    let scene = guide_scene(state, bot, acting, run, chat, screen_tools, hosted_browser);
     if let Some(guide) = neha::guides::get(name) {
         return !visible_references(scene, guide).is_empty();
     }
@@ -3243,8 +3371,8 @@ pub fn run_tools_and_skills(
             (skills, subagent)
         })
         .unwrap_or_default();
-    // The `computer-use` guide documents the current Local application tools
-    // only; legacy Local and Hosted screen tools have other surfaces.
+    // The `computer-use` guide documents the current Local application tools;
+    // `hosted-browser` documents Hosted browser and screen tools.
     let screen_tools = matches!(
         screens,
         super::ScreenOffer::Local {
@@ -3252,9 +3380,20 @@ pub fn run_tools_and_skills(
             ..
         }
     );
+    let hosted_browser = screens.has_hosted_surface();
     let guides = state
         .read()
-        .map(|state| guides_for(guide_scene(&state, bot, acting, run, chat, screen_tools)))
+        .map(|state| {
+            guides_for(guide_scene(
+                &state,
+                bot,
+                acting,
+                run,
+                chat,
+                screen_tools,
+                hosted_browser,
+            ))
+        })
         .unwrap_or_default();
     let (shell_target, ssh_only) = state
         .read()
@@ -3604,6 +3743,7 @@ mod tests {
                 subagent: false,
                 ssh: false,
                 screen_tools: false,
+                hosted_browser: false,
                 owner_chat: false,
             }),
             vec!["neha:doc"]
@@ -3615,6 +3755,7 @@ mod tests {
                 subagent: false,
                 ssh: false,
                 screen_tools: false,
+                hosted_browser: false,
                 owner_chat: false,
             }),
             vec!["neha:doc"]
@@ -3626,6 +3767,7 @@ mod tests {
                 subagent: false,
                 ssh: false,
                 screen_tools: false,
+                hosted_browser: false,
                 owner_chat: false,
             }),
             vec!["neha:doc"]
@@ -3639,6 +3781,7 @@ mod tests {
                 subagent: true,
                 ssh: false,
                 screen_tools: false,
+                hosted_browser: false,
                 owner_chat: false,
             }),
             vec!["neha:doc"]
@@ -3651,6 +3794,7 @@ mod tests {
                 subagent: false,
                 ssh: true,
                 screen_tools: false,
+                hosted_browser: false,
                 owner_chat: false,
             }),
             vec!["neha:doc"]
@@ -3663,6 +3807,7 @@ mod tests {
                 subagent: true,
                 ssh: true,
                 screen_tools: false,
+                hosted_browser: false,
                 owner_chat: false,
             })
             .is_empty()
@@ -3683,6 +3828,7 @@ mod tests {
             subagent,
             ssh,
             screen_tools: false,
+            hosted_browser: false,
             owner_chat: false,
         };
         assert_eq!(
@@ -3713,33 +3859,48 @@ mod tests {
         );
         let none: Vec<&str> = Vec::new();
         assert_eq!(refs(scene(true, true, true, true)), none);
-        // Desktop guidance appears only when the Run is offered screen or
-        // Local application tools.
+        // Desktop guidance appears only when the Run is offered Local
+        // application tools; Hosted browser/screen guidance appears only when
+        // the Run is offered Hosted browser or screen tools.
         let with_screen = GuideScene {
             threaded: false,
             manages_space: false,
             subagent: false,
             ssh: false,
             screen_tools: true,
+            hosted_browser: false,
             owner_chat: false,
         };
         assert_eq!(
             refs(with_screen),
             ["computers", "collaboration", "computer-use"]
         );
-        // The guide stays hidden from a Subagent even on a screen-capable Run:
-        // Subagents are offered no screen or application tools.
-        assert!(
-            !refs(GuideScene {
-                threaded: true,
-                manages_space: false,
-                subagent: true,
-                ssh: false,
-                screen_tools: true,
-                owner_chat: false,
-            })
-            .contains(&"computer-use")
+        let with_hosted_browser = GuideScene {
+            threaded: false,
+            manages_space: false,
+            subagent: false,
+            ssh: false,
+            screen_tools: false,
+            hosted_browser: true,
+            owner_chat: false,
+        };
+        assert_eq!(
+            refs(with_hosted_browser),
+            ["computers", "collaboration", "hosted-browser"]
         );
+        // Both UI guides stay hidden from a Subagent even on UI-capable Runs:
+        // Subagents are offered no screen, browser, or application tools.
+        let subagent_refs = refs(GuideScene {
+            threaded: true,
+            manages_space: false,
+            subagent: true,
+            ssh: false,
+            screen_tools: true,
+            hosted_browser: true,
+            owner_chat: false,
+        });
+        assert!(!subagent_refs.contains(&"computer-use"));
+        assert!(!subagent_refs.contains(&"hosted-browser"));
     }
 
     #[test]
@@ -3756,6 +3917,7 @@ mod tests {
             subagent: false,
             ssh: false,
             screen_tools: false,
+            hosted_browser: false,
             owner_chat: true,
         };
         assert!(
@@ -3796,6 +3958,7 @@ mod tests {
             Some(fixture.run),
             Some(fixture.chat),
             false,
+            false,
         );
         // A Run queued for a Chat with no user Message is unattended, so it is
         // not the owner-watched Chat either authoring tool is offered in.
@@ -3823,6 +3986,7 @@ mod tests {
             subagent: false,
             ssh: false,
             screen_tools: false,
+            hosted_browser: false,
             owner_chat: true,
         };
         assert!(
@@ -4705,6 +4869,17 @@ mod tests {
             "type",
             "type_secret",
             "wait",
+            // Hosted browser action kinds and argument names used by the
+            // hosted-browser guide.
+            "url",
+            "fill",
+            "fill_secret",
+            "press",
+            "select",
+            "upload",
+            "switch_tab",
+            "back",
+            "hosted-browser",
             // BotTemplate fields, scan-rule fragments, and the `template`
             // reference name used by the template guide.
             "template",
@@ -4757,6 +4932,7 @@ mod tests {
                 assert!(
                     neha_loop::tools::NAMES.contains(&tool)
                         || neha::tool::is_app_tool(tool)
+                        || neha_loop::tools::is_takeover(tool)
                         || NON_TOOL_TERMS.contains(&tool),
                     "{name} names {tool:?}, which is neither a built-in tool nor an allowed term"
                 );
@@ -8551,6 +8727,7 @@ mod tests {
                     missing_provider: Some(WebSearchProviderKind::Tavily),
                     can_configure: true,
                 }),
+                ..PromptCapabilities::default()
             },
         );
         assert!(ordinary.contains(
@@ -8690,5 +8867,230 @@ mod tests {
             subagent.find("Web search:").unwrap() < subagent.find("Prefer metric units.").unwrap(),
             "Subagent static web search note precedes dynamic memory"
         );
+    }
+
+    #[test]
+    fn reply_style_accuracy_channel_and_ui_priority_respect_scope_isolation() {
+        // 1. Hosted Main Run with browser + web_fetch: gets Reply style,
+        // Accuracy & boundaries (with public-web fallback), INLINE_VISUALS, and
+        // Tool priority pointing at `hosted-browser`.
+        let mut base = fixture(false, false);
+        let state = neha_record::state::SharedState::from_state(base.state.hot().clone());
+        let hosted_browser = prompt_for_with_previews_and_memories_and_capabilities(
+            &state,
+            "Scout",
+            base.bot,
+            base.chat,
+            base.run,
+            base.owner,
+            "",
+            "",
+            &[],
+            None,
+            &[],
+            PromptCapabilities {
+                reads_images: true,
+                screens: crate::run::ScreenOffer::Hosted {
+                    takeover: true,
+                    images: true,
+                    browser: true,
+                },
+                offers_web_fetch: true,
+                web_search_unavailable: None,
+                channel_plain_text: false,
+            },
+        );
+        assert!(hosted_browser.contains("Reply style:"));
+        assert!(hosted_browser.contains("Avoid Markdown tables in chat messages"));
+        assert!(hosted_browser.contains("as a Page or File"));
+        assert!(hosted_browser.contains("Accuracy & boundaries:"));
+        assert!(hosted_browser.contains("reading that same public page in the browser"));
+        assert!(hosted_browser.contains(INLINE_VISUALS_PROMPT));
+        assert!(!hosted_browser.contains(CHANNEL_PLAIN_TEXT_PROMPT));
+        assert!(hosted_browser.contains("Tool priority:"));
+        assert!(hosted_browser.contains("`hosted-browser`"));
+
+        // 2. Plain-text messaging channel Run (WeChat / Telegram) on headless
+        // Hosted Bot: replaces INLINE_VISUALS with CHANNEL_PLAIN_TEXT_PROMPT,
+        // and omits Tool priority & browser fallback.
+        let channel_prompt = prompt_for_with_previews_and_memories_and_capabilities(
+            &state,
+            "Scout",
+            base.bot,
+            base.chat,
+            base.run,
+            base.owner,
+            "",
+            "",
+            &[],
+            None,
+            &[],
+            PromptCapabilities {
+                reads_images: true,
+                screens: crate::run::ScreenOffer::None,
+                offers_web_fetch: true,
+                web_search_unavailable: None,
+                channel_plain_text: true,
+            },
+        );
+        assert!(channel_prompt.contains(CHANNEL_PLAIN_TEXT_PROMPT));
+        assert!(!channel_prompt.contains(INLINE_VISUALS_PROMPT));
+        assert!(!channel_prompt.contains("Tool priority:"));
+        assert!(!channel_prompt.contains("reading that same public page in the browser"));
+
+        // Both halves of `offers_web_fetch && has_browser` are required for
+        // the browser-fallback clause.
+        let browser_without_fetch = prompt_for_with_previews_and_memories_and_capabilities(
+            &state,
+            "Scout",
+            base.bot,
+            base.chat,
+            base.run,
+            base.owner,
+            "",
+            "",
+            &[],
+            None,
+            &[],
+            PromptCapabilities {
+                screens: crate::run::ScreenOffer::Hosted {
+                    takeover: false,
+                    images: false,
+                    browser: true,
+                },
+                offers_web_fetch: false,
+                ..PromptCapabilities::default()
+            },
+        );
+        assert!(!browser_without_fetch.contains("reading that same public page in the browser"));
+        assert!(browser_without_fetch.contains("`hosted-browser`"));
+
+        let images_without_browser = prompt_for_with_previews_and_memories_and_capabilities(
+            &state,
+            "Scout",
+            base.bot,
+            base.chat,
+            base.run,
+            base.owner,
+            "",
+            "",
+            &[],
+            None,
+            &[],
+            PromptCapabilities {
+                screens: crate::run::ScreenOffer::Hosted {
+                    takeover: false,
+                    images: true,
+                    browser: false,
+                },
+                offers_web_fetch: true,
+                ..PromptCapabilities::default()
+            },
+        );
+        assert!(!images_without_browser.contains("reading that same public page in the browser"));
+        assert!(images_without_browser.contains("`hosted-browser`"));
+
+        // 3. Local app Run: Tool priority points at `computer-use`.
+        let local_apps = prompt_for_with_previews_and_memories_and_capabilities(
+            &state,
+            "Scout",
+            base.bot,
+            base.chat,
+            base.run,
+            base.owner,
+            "",
+            "",
+            &[],
+            None,
+            &[],
+            PromptCapabilities {
+                reads_images: true,
+                screens: crate::run::ScreenOffer::Local {
+                    app_tools: true,
+                    takeover: true,
+                },
+                ..PromptCapabilities::default()
+            },
+        );
+        assert!(local_apps.contains("Tool priority:"));
+        assert!(local_apps.contains("`computer-use`"));
+
+        // 4. Group vs Board conversational cadence.
+        let group_prompt = prompt(&fixture(true, false));
+        assert!(group_prompt.contains("usually 1–3 sentences"));
+        let mut board_fixture = fixture(true, false);
+        board_fixture.state.boards.insert(
+            board_fixture.chat,
+            neha_record::state::BoardView {
+                board: board_fixture.chat,
+                owner: board_fixture.owner,
+                name: "Launch".to_owned(),
+                description: None,
+                claimants: vec![board_fixture.bot],
+                tags: Vec::new(),
+                created: Timestamp::UNIX_EPOCH,
+                standalone: true,
+                members: Vec::new(),
+                everyone: None,
+                archived: false,
+                canvas: None,
+                canvas_present: None,
+                deleted_bots: Vec::new(),
+            },
+        );
+        board_fixture.state.groups.remove(&board_fixture.chat);
+        let board_prompt = prompt(&board_fixture);
+        assert!(board_prompt.contains("advancing or unblocking the Task"));
+        assert!(!board_prompt.contains("usually 1–3 sentences"));
+
+        // 5. SSH Main Run omits "Page" from Reply style and omits Tool priority.
+        let mut ssh_fixture = fixture(false, false);
+        let computer = ssh_fixture
+            .state
+            .computers
+            .get_mut(&ssh_fixture.computer)
+            .unwrap();
+        computer.kind = "ssh".to_owned();
+        computer.ssh = Some(neha::record::SshComputerConfig {
+            host: "dev.example.com".to_owned(),
+            port: 22,
+            username: "ada".to_owned(),
+            host_key_fingerprint: "SHA256:test".to_owned(),
+            auth_kind: neha::record::SshAuthKind::PrivateKey,
+            read_only: false,
+        });
+        let ssh_prompt = prompt(&ssh_fixture);
+        assert!(ssh_prompt.contains("as a file."));
+        assert!(!ssh_prompt.contains("as a Page or File"));
+        assert!(!ssh_prompt.contains("Tool priority:"));
+
+        // 6. Subagent carries structured Status header + intermediate silence +
+        // anti-bypass, and never receives Main Run reply style or channel prompts.
+        base.state.runs.get_mut(&base.run).unwrap().subagent = Some(Id::new());
+        let subagent_state = neha_record::state::SharedState::from_state(base.state.hot().clone());
+        let subagent = prompt_for_with_previews_and_memories_and_capabilities(
+            &subagent_state,
+            "Scout",
+            base.bot,
+            base.chat,
+            base.run,
+            base.owner,
+            "",
+            "",
+            &[],
+            None,
+            &[],
+            PromptCapabilities {
+                channel_plain_text: true,
+                ..PromptCapabilities::default()
+            },
+        );
+        assert!(subagent.contains("You work in the background for the parent Bot."));
+        assert!(subagent.contains("`Status: done`, `Status: partial`, or `Status: blocked`"));
+        assert!(subagent.contains("Keep intermediate text between tool calls"));
+        assert!(!subagent.contains("Reply style:"));
+        assert!(!subagent.contains("Accuracy & boundaries:"));
+        assert!(!subagent.contains(CHANNEL_PLAIN_TEXT_PROMPT));
+        assert!(!subagent.contains("Tool priority:"));
     }
 }

@@ -1,12 +1,14 @@
 //! Markdown downgrade and message pagination for channels that carry plain
 //! text.
 //!
-//! WeChat renders plain text, so a Markdown reply is downgraded before it is
-//! sent: headings lose their hashes, emphasis loses its markers, fenced code
-//! keeps its body and indentation but loses its fences, links keep their label
-//! and URL, and tables become one pipe-joined line per row. The result is then
-//! split on paragraph, code-block, or line boundaries so one `sendmessage`
-//! request never exceeds the channel's character limit.
+//! WeChat and Telegram render plain text, so a Markdown reply is downgraded
+//! before it is sent: headings lose their hashes, emphasis loses its markers,
+//! fenced code keeps its body and indentation but loses its fences, links keep
+//! their label and URL, and Markdown tables become compact bullet rows (`- Key:
+//! Value` for 2-column tables, `- First — Header: Value; ...` for wider
+//! tables). The result is then split on paragraph, code-block, or line
+//! boundaries so one `sendmessage` request never exceeds the channel's
+//! character limit.
 
 /// The largest number of Unicode characters one outbound message may carry.
 pub const MESSAGE_CHAR_LIMIT: usize = 3500;
@@ -21,9 +23,12 @@ pub fn markdown_to_plain(markdown: &str) -> String {
 
 /// Returns the downgraded lines, optionally keeping code-fence marker lines.
 fn plain_lines(markdown: &str, keep_fences: bool) -> Vec<String> {
+    let raw_lines: Vec<&str> = markdown.lines().collect();
     let mut lines: Vec<String> = Vec::new();
     let mut fence: Option<&'static str> = None;
-    for raw_line in markdown.lines() {
+    let mut index = 0;
+    while index < raw_lines.len() {
+        let raw_line = raw_lines[index];
         let trimmed = raw_line.trim_start();
         if let Some(marker) = fence {
             if trimmed.starts_with(marker) {
@@ -35,6 +40,7 @@ fn plain_lines(markdown: &str, keep_fences: bool) -> Vec<String> {
                 // Code keeps its body and indentation verbatim.
                 lines.push(raw_line.trim_end().to_owned());
             }
+            index += 1;
             continue;
         }
         if let Some(marker) = opening_fence(trimmed) {
@@ -42,9 +48,56 @@ fn plain_lines(markdown: &str, keep_fences: bool) -> Vec<String> {
             if keep_fences {
                 lines.push(marker.to_owned());
             }
+            index += 1;
+            continue;
+        }
+        // Detect a structured Markdown table: header row followed by a `---`
+        // separator row, then zero or more data rows.
+        let header_trimmed = strip_blockquote(trimmed);
+        if !is_table_separator(header_trimmed)
+            && let Some(headers) = table_cells(header_trimmed)
+            && index + 1 < raw_lines.len()
+            && is_table_separator(strip_blockquote(raw_lines[index + 1].trim_start()))
+        {
+            let clean_headers: Vec<String> = headers
+                .into_iter()
+                .map(|cell| strip_inline(cell).trim().to_owned())
+                .collect();
+            index += 2;
+            let mut emitted_body = false;
+            while index < raw_lines.len() {
+                let row_trimmed = strip_blockquote(raw_lines[index].trim_start());
+                if is_table_separator(row_trimmed) {
+                    index += 1;
+                    continue;
+                }
+                let Some(cells) = table_cells(row_trimmed) else {
+                    break;
+                };
+                let clean_cells: Vec<String> = cells
+                    .into_iter()
+                    .map(|cell| strip_inline(cell).trim().to_owned())
+                    .collect();
+                if let Some(formatted) = format_table_row(&clean_headers, &clean_cells) {
+                    lines.push(formatted);
+                    emitted_body = true;
+                }
+                index += 1;
+            }
+            if !emitted_body {
+                let fallback = clean_headers
+                    .into_iter()
+                    .filter(|cell| !cell.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                if !fallback.is_empty() {
+                    lines.push(fallback);
+                }
+            }
             continue;
         }
         if is_table_separator(raw_line) || is_horizontal_rule(trimmed) {
+            index += 1;
             continue;
         }
         let mut content = strip_blockquote(trimmed);
@@ -53,9 +106,11 @@ fn plain_lines(markdown: &str, keep_fences: bool) -> Vec<String> {
         }
         if let Some(row) = table_row(content) {
             lines.push(strip_inline(&row).trim_end().to_owned());
+            index += 1;
             continue;
         }
         lines.push(strip_inline(content).trim_end().to_owned());
+        index += 1;
     }
     lines
 }
@@ -329,17 +384,116 @@ fn is_horizontal_rule(trimmed: &str) -> bool {
         || compact.iter().all(|character| *character == '_')
 }
 
-/// Converts one outer-pipe table row into its plain-text form.
-fn table_row(trimmed: &str) -> Option<String> {
-    if !trimmed.starts_with('|') || trimmed.matches('|').count() < 2 {
+/// Splits one outer-pipe Markdown table row into trimmed cells.
+///
+/// Strips at most one outer pipe per side (preserving adjacent empty cells
+/// like `|| b | c |`) and splits only on unescaped `|` outside matched inline
+/// code spans so `\|` and `` `a | b` `` stay inside their cell.
+fn table_cells(trimmed: &str) -> Option<Vec<&str>> {
+    let trimmed = trimmed.trim();
+    if !trimmed.starts_with('|') {
         return None;
     }
-    let cells = trimmed
-        .trim_matches('|')
-        .split('|')
-        .map(str::trim)
-        .collect::<Vec<_>>();
-    Some(cells.join(" | "))
+    let pipes = unescaped_pipe_offsets(trimmed);
+    if pipes.len() < 2 {
+        return None;
+    }
+    // Strip at most one leading `|` and one trailing unescaped `|`.
+    let start = 1;
+    let has_closing_pipe = pipes.last().copied() == Some(trimmed.len() - 1);
+    let end = if has_closing_pipe {
+        trimmed.len() - 1
+    } else {
+        trimmed.len()
+    };
+    let inner_pipes = pipes
+        .into_iter()
+        .filter(|&offset| offset >= start && offset < end);
+    let mut cells = Vec::new();
+    let mut cell_start = start;
+    for offset in inner_pipes {
+        cells.push(trimmed[cell_start..offset].trim());
+        cell_start = offset + 1;
+    }
+    cells.push(trimmed[cell_start..end].trim());
+    Some(cells)
+}
+
+/// Returns the byte offsets of every unescaped `|` outside matched inline code
+/// spans in `line`.
+fn unescaped_pipe_offsets(line: &str) -> Vec<usize> {
+    let chars: Vec<(usize, char)> = line.char_indices().collect();
+    let plain_chars: Vec<char> = chars.iter().map(|(_, ch)| *ch).collect();
+    let mut offsets = Vec::new();
+    let mut index = 0;
+    while index < chars.len() {
+        let (byte_offset, ch) = chars[index];
+        if ch == '\\' && index + 1 < chars.len() {
+            index += 2;
+            continue;
+        }
+        if ch == '`' {
+            let run = count_run(&plain_chars, index, '`');
+            if let Some(close) = find_code_span_end(&plain_chars, index + run, run) {
+                index = close + run;
+                continue;
+            }
+            index += run;
+            continue;
+        }
+        if ch == '|' {
+            offsets.push(byte_offset);
+        }
+        index += 1;
+    }
+    offsets
+}
+
+/// Formats one body row of a headed Markdown table into a readable plain-text
+/// bullet so narrow messaging screens never wrap wide pipe-delimited rows.
+fn format_table_row(headers: &[String], cells: &[String]) -> Option<String> {
+    if cells.iter().all(|cell| cell.is_empty()) {
+        return None;
+    }
+    if headers.len() == 2 && cells.len() == 2 {
+        return match (cells[0].is_empty(), cells[1].is_empty()) {
+            (false, false) => Some(format!("- {}: {}", cells[0], cells[1])),
+            (false, true) => Some(format!("- {}", cells[0])),
+            (true, false) => Some(format!("- {}", cells[1])),
+            (true, true) => None,
+        };
+    }
+    if headers.len() >= 3 && cells.len() >= 2 {
+        let mut pairs = Vec::new();
+        for (column, value) in cells.iter().enumerate().skip(1) {
+            if value.is_empty() {
+                continue;
+            }
+            match headers.get(column).map(String::as_str) {
+                Some(header) if !header.is_empty() => pairs.push(format!("{header}: {value}")),
+                _ => pairs.push(value.clone()),
+            }
+        }
+        let lead = cells[0].as_str();
+        return match (lead.is_empty(), pairs.is_empty()) {
+            (false, false) => Some(format!("- {lead} — {}", pairs.join("; "))),
+            (false, true) => Some(format!("- {lead}")),
+            (true, false) => Some(format!("- {}", pairs.join("; "))),
+            (true, true) => None,
+        };
+    }
+    let joined = cells
+        .iter()
+        .filter(|cell| !cell.is_empty())
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" | ");
+    (!joined.is_empty()).then(|| format!("- {joined}"))
+}
+
+/// Converts one standalone outer-pipe table row into its plain-text form.
+fn table_row(trimmed: &str) -> Option<String> {
+    table_cells(trimmed).map(|cells| cells.join(" | "))
 }
 
 /// Drops Markdown inline markers, keeping code spans and link targets.
@@ -666,11 +820,60 @@ mod tests {
 
     #[test]
     fn tables_and_links_become_readable_text() {
-        let markdown = "| Name | Value |\n| --- | ---: |\n| alpha | 1 |\n\nSee [the docs](https://example.com/docs) and ![a chart](https://example.com/c.png).";
+        let markdown = "| Name | Value |\n| --- | ---: |\n| alpha | 1 |\n| **beta** | `2` |\n\nSee [the docs](https://example.com/docs) and ![a chart](https://example.com/c.png).";
         assert_eq!(
             markdown_to_plain(markdown),
-            "Name | Value\nalpha | 1\n\nSee the docs (https://example.com/docs) and a chart (https://example.com/c.png)."
+            "- alpha: 1\n- beta: 2\n\nSee the docs (https://example.com/docs) and a chart (https://example.com/c.png)."
         );
+
+        let multi_col = "| Model | Price | Speed |\n| --- | --- | --- |\n| DeepSeek | ¥2/M | Fast |\n| GPT-5 | $5/M |  |\n";
+        assert_eq!(
+            markdown_to_plain(multi_col),
+            "- DeepSeek — Price: ¥2/M; Speed: Fast\n- GPT-5 — Price: $5/M"
+        );
+    }
+
+    #[test]
+    fn table_edge_cases_keep_columns_aligned_and_preserve_fences() {
+        // Adjacent leading/trailing empty cells preserve column alignment.
+        let adjacent_empty =
+            "| Model | Price | Speed |\n| --- | --- | --- |\n|| $5/M | Fast |\n|  |  |  |\n";
+        assert_eq!(
+            markdown_to_plain(adjacent_empty),
+            "- Price: $5/M; Speed: Fast"
+        );
+        let trailing_empty_2col = "| Key | Val |\n| --- | --- |\n| alpha ||\n| beta | 2 |   \n";
+        assert_eq!(markdown_to_plain(trailing_empty_2col), "- alpha\n- beta: 2");
+
+        // Escaped pipes and pipes inside inline code stay within their cell.
+        let escaped_and_code =
+            "| Expr | Meaning | Note |\n| --- | --- | --- |\n| a \\| b | OR | `x | y` |\n";
+        assert_eq!(
+            markdown_to_plain(escaped_and_code),
+            "- a | b — Meaning: OR; Note: x | y"
+        );
+
+        // 1-column table, header-only fallback, and consecutive separators.
+        assert_eq!(markdown_to_plain("| Item |\n| --- |\n| one |\n"), "- one");
+        assert_eq!(
+            markdown_to_plain("| Col A | Col B |\n| --- | --- |\n"),
+            "Col A | Col B"
+        );
+        assert_eq!(
+            markdown_to_plain("| --- | --- |\n| --- | --- |\n| a | b |\n"),
+            "a | b"
+        );
+
+        // Blockquoted table, fenced table (verbatim), and standalone pipe row.
+        assert_eq!(
+            markdown_to_plain("> | Key | Val |\n> | --- | --- |\n> | k | v |\n"),
+            "- k: v"
+        );
+        assert_eq!(
+            markdown_to_plain("```\n| a | b |\n| --- | --- |\n```"),
+            "| a | b |\n| --- | --- |"
+        );
+        assert_eq!(markdown_to_plain("| solo | row |"), "solo | row");
     }
 
     #[test]

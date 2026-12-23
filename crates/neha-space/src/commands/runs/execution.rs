@@ -799,6 +799,12 @@ pub(crate) async fn finish_run(
     offer_subagent_tools(&mut offered, pending.subagent, pending.origin);
     offer_multi_computer_tools(&mut offered, state, pending.run, pending.bot.id);
     let attempted = std::sync::Arc::new(AtomicBool::new(false));
+    let channel_plain_text = store
+        .channel_run_origin(pending.run)
+        .await
+        .ok()
+        .flatten()
+        .is_some();
     let log = RunLog {
         plane: deps.plane.as_ref(),
         deps,
@@ -820,7 +826,8 @@ pub(crate) async fn finish_run(
             skills: offered.skills.clone(),
             unavailable_mcps: offered.unavailable_mcps.clone(),
             prerequisite_evidence,
-            capabilities: neha_bot::run::prompt_capabilities(&pending, offered.screens),
+            capabilities: neha_bot::run::prompt_capabilities(&pending, offered.screens)
+                .with_channel_plain_text(channel_plain_text),
             runtime: deps.plane.runtime.clone(),
         },
         history_cursors: history_cursors.clone(),
@@ -874,6 +881,7 @@ pub(crate) async fn finish_run(
             attempted,
             offered,
             meter: Some(meter),
+            channel_plain_text: Some(channel_plain_text),
         },
     ))
     .await
@@ -896,6 +904,8 @@ pub(crate) struct FinishInput {
     pub(super) attempted: std::sync::Arc<AtomicBool>,
     pub(super) offered: OfferedTools,
     pub(super) meter: Option<Arc<neha_record::billing::RunUsageMeter>>,
+    /// Already-resolved plain-text channel origin when coming from `finish_run`.
+    pub(super) channel_plain_text: Option<bool>,
 }
 
 pub(crate) async fn finish_run_with(
@@ -914,6 +924,7 @@ pub(crate) async fn finish_run_with(
         attempted,
         offered,
         meter,
+        channel_plain_text,
     } = input;
     let store: &ProjectedStore = plane.store.as_ref();
     let state: neha_record::state::StateRef<'_> = &plane.state;
@@ -1174,6 +1185,15 @@ pub(crate) async fn finish_run_with(
     };
     let prerequisite_evidence =
         neha_bot::run::load_prerequisite_evidence(store, state, pending.run).await;
+    let channel_plain_text = match channel_plain_text {
+        Some(value) => value,
+        None => store
+            .channel_run_origin(pending.run)
+            .await
+            .ok()
+            .flatten()
+            .is_some(),
+    };
     let log = RunLog {
         plane: deps.plane.as_ref(),
         deps,
@@ -1195,7 +1215,8 @@ pub(crate) async fn finish_run_with(
             skills: offered.skills.clone(),
             unavailable_mcps: offered.unavailable_mcps.clone(),
             prerequisite_evidence,
-            capabilities: neha_bot::run::prompt_capabilities(&pending, offered.screens),
+            capabilities: neha_bot::run::prompt_capabilities(&pending, offered.screens)
+                .with_channel_plain_text(channel_plain_text),
             runtime: deps.plane.runtime.clone(),
         },
         history_cursors,
