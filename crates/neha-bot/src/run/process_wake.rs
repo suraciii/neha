@@ -231,9 +231,10 @@ pub async fn enqueue(
     if !allowed {
         return WakeOutcome::Refused;
     }
-    // Hold the state lock only for the admission checks and origin-Run locale
-    // lookup; the record reads and the append below must not run under it.
-    let (is_threaded_container, origin_locale) = {
+    // Hold the state lock only for the admission checks, space-owned/solo
+    // checks, and origin-Run locale lookup; the record reads and the append
+    // below must not run under it.
+    let (is_threaded_container, origin_locale, space_owned_computer, solo_owner) = {
         let Ok(state) = plane.state.read() else {
             return WakeOutcome::Failed;
         };
@@ -273,6 +274,11 @@ pub async fn enqueue(
             // would only spend another provider call.
             return WakeOutcome::Refused;
         }
+        let space_owned_computer = state.computers.get(&computer).is_some_and(|view| {
+            view.kind == "hosted" || (view.kind == "local" && view.owner == row.acting_user_id)
+        });
+        let solo_owner =
+            neha_record::state::is_solo_owner_container(&*state, row.chat_id, row.acting_user_id);
         let origin_locale = state
             .runs
             .values()
@@ -284,7 +290,12 @@ pub async fn enqueue(
             })
             .max_by_key(|run| (run.message == row.origin_message_id, run.seq))
             .and_then(|run| run.locale.clone());
-        (is_threaded_container, origin_locale)
+        (
+            is_threaded_container,
+            origin_locale,
+            space_owned_computer,
+            solo_owner,
+        )
     };
     // The anchor Message routes the Run into its Thread. Hot state keeps no
     // Message history (the reducer writes it to the cold projection), so the
@@ -386,6 +397,15 @@ pub async fn enqueue(
             }
         }
     }
+    let (external_taint, origin_standing_work) = resolve_wake_trust(
+        plane,
+        &row,
+        &anchor,
+        subagent_parent,
+        space_owned_computer,
+        solo_owner,
+    )
+    .await;
     let (command, fingerprint) = wake_command(computer, session, &tag);
     let raw_locale = match origin_locale {
         Some(locale) => Some(locale),
@@ -410,7 +430,7 @@ pub async fn enqueue(
         allow_silent: true,
         origin: RunOrigin::ProcessEvent,
         standing_work: None,
-        origin_standing_work: None,
+        origin_standing_work,
         quiet: false,
         standing_command: None,
         standing_interval: None,
@@ -424,7 +444,7 @@ pub async fn enqueue(
         subagent_title: None,
         subagent_parent,
         input: Some(wake_text),
-        external_taint: None,
+        external_taint,
     };
     let Ok(draft) = serde_json::to_value(data) else {
         return WakeOutcome::Failed;
@@ -444,6 +464,235 @@ pub async fn enqueue(
         .bump_background_process_auto_wakes(computer, session.to_owned())
         .await;
     WakeOutcome::Queued(row.bot_id)
+}
+
+/// Resolves `(external_taint, origin_standing_work)` for a queued
+/// `ProcessEvent` wake.
+///
+/// A wake starts external-clean (`Some(false)`) only when it runs on a
+/// Space-owned Hosted or owner-owned Local Computer inside a solo owner
+/// container, its anchor or bound parent proves owner-watched / solo Board
+/// Task / clean owner Schedule lineage, and no originating Run is externally
+/// tainted or a Watcher. Every other wake fails closed to `Some(true)`.
+async fn resolve_wake_trust(
+    plane: &PlaneHolder,
+    row: &BackgroundProcessRow,
+    anchor: &neha_record::state::MessageView,
+    subagent_parent: Option<Id>,
+    space_owned_computer: bool,
+    solo_owner: bool,
+) -> (Option<bool>, Option<Id>) {
+    if !space_owned_computer || !solo_owner {
+        return (Some(true), None);
+    }
+    let anchor_is_owner_user =
+        anchor.author == Author::User(row.acting_user_id) && anchor.acting.is_none();
+    let (hot_parent, hot_origins, hot_ids, anchor_cold_ids) = {
+        let Ok(state) = plane.state.read() else {
+            return (Some(true), None);
+        };
+        let hot_parent = subagent_parent.and_then(|id| state.runs.get(&id).cloned());
+        let hot_origins: Vec<neha_record::state::RunView> = state
+            .runs
+            .values()
+            .filter(|run| {
+                run.chat == row.chat_id
+                    && run.bot == row.bot_id
+                    && run.acting == row.acting_user_id
+                    && run.message == row.origin_message_id
+                    && Some(run.id) != subagent_parent
+            })
+            .cloned()
+            .collect();
+        let mut hot_ids: std::collections::HashSet<Id> =
+            hot_origins.iter().map(|run| run.id).collect();
+        if let Some(parent) = &hot_parent {
+            hot_ids.insert(parent.id);
+        }
+        let mut anchor_cold_ids = Vec::new();
+        if let Some(parent_id) = subagent_parent
+            && hot_parent.is_none()
+        {
+            anchor_cold_ids.push(parent_id);
+        }
+        for id in anchor.run.into_iter().chain(anchor.runs.iter().copied()) {
+            if !state.runs.contains_key(&id) && !anchor_cold_ids.contains(&id) {
+                anchor_cold_ids.push(id);
+            }
+        }
+        (hot_parent, hot_origins, hot_ids, anchor_cold_ids)
+    };
+
+    // Load every projected Run anchored to `row.origin_message_id` for this
+    // `(chat, bot, acting)` scope — including evicted ProcessEvent, Subagent,
+    // SubagentDelivery, StandingWork, User, and BoardTask Runs — so a retired
+    // intermediate wake or child cannot launder external taint.
+    let mut cold_runs: std::collections::HashMap<Id, neha_record::state::RunView> = match plane
+        .store
+        .reader()
+        .runs_for_anchor_message(
+            row.chat_id,
+            row.bot_id,
+            row.acting_user_id,
+            row.origin_message_id,
+        )
+        .await
+    {
+        Ok(batch) => batch
+            .runs
+            .into_iter()
+            .map(|snapshot| (snapshot.run.id, snapshot.run))
+            .collect(),
+        Err(_) => return (Some(true), None),
+    };
+
+    // Also load any cold `subagent_parent` (which may anchor to a different
+    // Message in a Board Task thread) and any cold id named on `anchor` that
+    // was not returned above (for example another Bot's Run on the same
+    // Message, or a missing row that must fail closed).
+    let missing_ids: Vec<Id> = anchor_cold_ids
+        .iter()
+        .copied()
+        .filter(|id| !cold_runs.contains_key(id))
+        .collect();
+    if !missing_ids.is_empty() {
+        match plane.store.reader().runs_by_ids(&missing_ids).await {
+            Ok(batch) => {
+                for snapshot in batch.runs {
+                    cold_runs.insert(snapshot.run.id, snapshot.run);
+                }
+            }
+            Err(_) => return (Some(true), None),
+        }
+    }
+    // Every referenced cold Run must resolve cleanly: a missing origin row
+    // cannot prove itself clean, so fail closed to external taint.
+    if anchor_cold_ids.iter().any(|id| !cold_runs.contains_key(id)) {
+        return (Some(true), None);
+    }
+
+    let mut origin_standing_work: Option<Id> = None;
+    let mut parent_trusted = false;
+
+    if let Some(parent_id) = subagent_parent {
+        let (parent, parent_is_hot) = match hot_parent {
+            Some(view) => (view, true),
+            None => match cold_runs.get(&parent_id).cloned() {
+                Some(view) => (view, false),
+                None => return (Some(true), None),
+            },
+        };
+        if neha_record::state::taint::watcher_trigger(&parent) {
+            return (Some(true), None);
+        }
+        let parent_tainted = if parent_is_hot || !parent.status.is_terminal() {
+            neha_record::state::taint::run_external_tainted(&plane.store, &plane.state, parent_id)
+                .await
+        } else {
+            parent.external_taint != Some(false)
+        };
+        if parent_tainted {
+            return (Some(true), None);
+        }
+        let Ok(state) = plane.state.read() else {
+            return (Some(true), None);
+        };
+        if let Some(work_id) = verified_owner_schedule(&state, &parent, row) {
+            origin_standing_work = Some(work_id);
+        } else {
+            parent_trusted = match parent.origin {
+                RunOrigin::BoardTask => true,
+                RunOrigin::User => {
+                    if parent_is_hot {
+                        state.attended_runs.contains(&parent.id)
+                    } else {
+                        anchor_is_owner_user
+                    }
+                }
+                RunOrigin::Subagent | RunOrigin::SubagentDelivery | RunOrigin::ProcessEvent => {
+                    parent.origin_attended
+                }
+                RunOrigin::StandingWork => false,
+            };
+        }
+    }
+
+    for origin in &hot_origins {
+        if neha_record::state::taint::watcher_trigger(origin) {
+            return (Some(true), None);
+        }
+        if neha_record::state::taint::run_external_tainted(&plane.store, &plane.state, origin.id)
+            .await
+        {
+            return (Some(true), None);
+        }
+        if origin_standing_work.is_none()
+            && let Ok(state) = plane.state.read()
+        {
+            origin_standing_work = verified_owner_schedule(&state, origin, row);
+        }
+    }
+
+    for origin in cold_runs.values().filter(|run| {
+        run.chat == row.chat_id
+            && run.bot == row.bot_id
+            && run.acting == row.acting_user_id
+            && Some(run.id) != subagent_parent
+            && !hot_ids.contains(&run.id)
+    }) {
+        if neha_record::state::taint::watcher_trigger(origin) {
+            return (Some(true), None);
+        }
+        let origin_tainted = if !origin.status.is_terminal() {
+            neha_record::state::taint::run_external_tainted(&plane.store, &plane.state, origin.id)
+                .await
+        } else {
+            origin.external_taint != Some(false)
+        };
+        if origin_tainted {
+            return (Some(true), None);
+        }
+        if origin_standing_work.is_none()
+            && let Ok(state) = plane.state.read()
+        {
+            origin_standing_work = verified_owner_schedule(&state, origin, row);
+        }
+    }
+
+    if anchor_is_owner_user || parent_trusted || origin_standing_work.is_some() {
+        (Some(false), origin_standing_work)
+    } else {
+        (Some(true), None)
+    }
+}
+
+/// Returns the verified owner Schedule Standing Work id carried by `run`, if
+/// any. Watchers, quiet checks, mismatched conversations, and prompts edited by
+/// another user return `None`.
+fn verified_owner_schedule(
+    state: &neha_record::state::State,
+    run: &neha_record::state::RunView,
+    row: &BackgroundProcessRow,
+) -> Option<Id> {
+    if run.quiet || neha_record::state::taint::watcher_trigger(run) {
+        return None;
+    }
+    let work_id = run.origin_standing_work.or_else(|| {
+        (run.origin == RunOrigin::StandingWork)
+            .then_some(run.standing_work)
+            .flatten()
+    })?;
+    state
+        .standing_work
+        .get(&work_id)
+        .is_some_and(|work| {
+            matches!(work.trigger, neha::record::StandingTrigger::Schedule(_))
+                && work.bot == row.bot_id
+                && work.conversation == row.chat_id
+                && work.creator == row.acting_user_id
+                && work.prompt_author == Some(row.acting_user_id)
+        })
+        .then_some(work_id)
 }
 
 /// Returns why one background process may not wake its Bot on `computer`.

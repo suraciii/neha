@@ -392,6 +392,32 @@ pub(super) async fn read_runs(
                 }
             }
         }
+        RunReadRequest::AnchorMessage {
+            chat,
+            bot,
+            acting,
+            message,
+        } => {
+            let mut q = exec.sql();
+            push_run_read_select(&mut q, false);
+            q.push(" WHERE ")
+                .where_space_of("runs")
+                .push("chat_id = ")
+                .bind(chat)
+                .push(" AND bot_id = ")
+                .bind(bot)
+                .push(" AND acting_id = ")
+                .bind(acting)
+                .push(" AND message_id = ")
+                .bind(message);
+            for row in exec.fetch_all(q).await? {
+                snapshots.push(RunReadRow::from_db_row(&row)?.into_snapshot()?);
+            }
+            return Ok(RunSnapshotBatch {
+                runs: snapshots,
+                watermark,
+            });
+        }
         RunReadRequest::Children(children) => {
             let limit = i64::try_from(children.limit)
                 .map_err(|_| corrupt("child Run limit is too large"))?;

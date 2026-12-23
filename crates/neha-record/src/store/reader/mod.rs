@@ -376,6 +376,28 @@ impl StoreReader {
             .runs()
     }
 
+    /// Reads every projected Run anchored to one Message for one
+    /// `(chat, bot, acting)` scope, regardless of origin or status.
+    pub async fn runs_for_anchor_message(
+        &self,
+        chat: Id,
+        bot: Id,
+        acting: Id,
+        message: Id,
+    ) -> Result<read::RunSnapshotBatch, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::Runs(
+                read::RunReadRequest::AnchorMessage {
+                    chat,
+                    bot,
+                    acting,
+                    message,
+                },
+            ))
+            .await?
+            .runs()
+    }
+
     /// Reads Subagent history without scanning Hot Runs or Messages.
     pub async fn subagent_runs(
         &self,

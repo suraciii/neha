@@ -112,11 +112,35 @@ where
                 }
             }
         }
-        neha::record::RunOrigin::StandingWork | neha::record::RunOrigin::ProcessEvent => false,
+        neha::record::RunOrigin::ProcessEvent => {
+            data.external_taint == Some(false)
+                && data.origin_standing_work.is_none()
+                && match &parent_run {
+                    Some(parent) => match parent.origin {
+                        neha::record::RunOrigin::User => {
+                            state.attended_run_contains(&parent.id)
+                                || source_message.is_some_and(|message| {
+                                    matches!(message.author, Author::User(user) if user == acting)
+                                        && message.acting.is_none()
+                                })
+                        }
+                        neha::record::RunOrigin::BoardTask => true,
+                        neha::record::RunOrigin::Subagent
+                        | neha::record::RunOrigin::SubagentDelivery
+                        | neha::record::RunOrigin::ProcessEvent => parent.origin_attended,
+                        neha::record::RunOrigin::StandingWork => false,
+                    },
+                    None => source_message.is_some_and(|message| {
+                        matches!(message.author, Author::User(user) if user == acting)
+                            && message.acting.is_none()
+                    }),
+                }
+        }
+        neha::record::RunOrigin::StandingWork => false,
     };
     // Only a Schedule Standing Work grants scheduled trust: a Watcher, a quiet
     // check, or a derived child of one never carries it. The value is fixed at
-    // enqueue and inherited by the Subagent chain.
+    // enqueue and inherited by the Subagent chain and clean ProcessEvent wakes.
     let is_matching_schedule = |id: &Id| {
         state.standing_work_item(id).is_some_and(|work| {
             matches!(work.trigger, neha::record::StandingTrigger::Schedule(_))
@@ -146,11 +170,16 @@ where
                         })
                 })
             }),
+        neha::record::RunOrigin::ProcessEvent => {
+            data.origin_standing_work.filter(is_matching_schedule)
+        }
         _ => None,
     };
     // A Board Task created in a Run that read outside the Space's own machines
     // starts its claiming Run tainted, so every review and taint scan sees it
-    // from enqueue on.
+    // from enqueue on. A clean ProcessEvent wake carries `Some(false)` so the
+    // external axis distinguishes space-owned wakes from legacy (`None`) and
+    // externally tainted (`Some(true)`) wakes.
     let pre_tainted = data.external_taint == Some(true);
     let app_context = source_message.and_then(|message| {
         ((message.run == Some(data.run) || message.runs.contains(&data.run))
@@ -189,7 +218,7 @@ where
             result: None,
             delivered: false,
             tainted: pre_tainted.then_some(true),
-            external_taint: pre_tainted.then_some(true),
+            external_taint: data.external_taint,
             seq: event.seq,
             started: None,
             started_at: None,

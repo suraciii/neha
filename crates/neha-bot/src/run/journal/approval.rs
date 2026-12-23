@@ -631,19 +631,25 @@ fn plan_approval_bound_with_taint(
         // Run asks the human once before words from an untrusted terminal are
         // typed into the machine. The human's own decision outranks the
         // reviewer model's. When the owner already configured `Allow` on this
-        // machine in their solo container, a `ProcessEvent` wake is past
-        // first-use and falls through to the human `Review` gate below.
+        // machine in their solo container, or the Run is an owner-watched solo
+        // Run that is either clean or on a non-`AskFirst` policy, it skips the
+        // non-lasting `FirstUseLocal` trap here and continues to the policy
+        // gate below (where an un-first-used clean `AskFirst` wake offers the
+        // normal lasting `LocalComputer` first-use card).
+        let policy = state.effective_local_execution_policy(&computer_view);
         let solo_allow_process_wake = local
             && tier != neha_record::state::LocalTrustTier::Shared
             && run.origin == neha::record::RunOrigin::ProcessEvent
-            && state.effective_local_execution_policy(&computer_view)
-                == LocalExecutionPolicy::Allow;
+            && policy == LocalExecutionPolicy::Allow;
+        let watched_fallthrough =
+            watched && (!external || policy != LocalExecutionPolicy::AskFirst);
         if writes
             && cross_run_background
             && first_use
             && !never_ask
             && !scheduled
             && !solo_allow_process_wake
+            && !watched_fallthrough
         {
             return Ok(process_card(
                 ApprovalReason::FirstUseLocal,
@@ -652,18 +658,30 @@ fn plan_approval_bound_with_taint(
                 false,
             ));
         }
-        // A process wake reads a terminal snapshot or output a program wrote,
-        // and that text is exactly how a prompt injection reaches a Model. A
-        // write into the terminal runs on the machine the Bot already has
-        // access to, so it must never run unattended on the strength of text
-        // the machine itself printed: it asks once, with no lasting scope.
+        // An externally tainted, shared, or unwatched process wake writes on
+        // the strength of untrusted output, so it keeps a one-time Review card
+        // (reviewable by Auto review in solo containers, human-only in shared
+        // or non-owner containers). Clean owner-watched and clean
+        // owner-scheduled solo space-owned wakes fall through to the standard
+        // Local/Hosted execution gate below.
+        let hosted_watched = !local
+            && !ssh
+            && run.origin_attended
+            && neha_record::state::StateAccess::is_solo_owner_container(
+                state, run.chat, run.acting,
+            );
         if call.tool == neha_loop::tools::PROCESS_WRITE
             && run.origin == neha::record::RunOrigin::ProcessEvent
+            && (external || !(watched || scheduled || hosted_watched))
         {
-            // A process wake writes on the strength of text a program printed,
-            // which is exactly a prompt-injection path: the human answers this
-            // one, never a reviewer Model.
-            return Ok(process_card(ApprovalReason::Review, None, false, false));
+            let solo = if local {
+                tier != neha_record::state::LocalTrustTier::Shared
+            } else {
+                neha_record::state::StateAccess::is_solo_owner_container(
+                    state, run.chat, run.acting,
+                )
+            };
+            return Ok(process_card(ApprovalReason::Review, None, solo, false));
         }
         // A background write on a Local Computer keeps every gate its process
         // start had: another User's one-time confirmation, the owner's

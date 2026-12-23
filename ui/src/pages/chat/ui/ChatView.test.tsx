@@ -2597,12 +2597,18 @@ describe("ChatView", () => {
     const screen = view({
       approvals: [
         { ...firstUse, approval: "a1", action: "act1", summary: `shell: ${long}` },
-        { ...secondUse, approval: "a2", action: "act2", summary: `write_file: ${long}` },
+        {
+          ...secondUse,
+          approval: "a2",
+          action: "act2",
+          tool: "shell",
+          summary: `shell: second ${long}`,
+        },
       ],
     });
 
-    // Both cards are high risk (first use and no valid intent), so their long
-    // commands start open; the reader explicitly folds the first one.
+    // Both cards have opaque long summaries with no intent, so their details
+    // start open; the reader explicitly folds the first one.
     const summary = () => element<HTMLPreElement>(screen.container, ".approval__summary");
     expect(summary().classList.contains("approval__summary--folded")).toBe(false);
     expect(element(screen.container, ".approval__expand").textContent).toBe("Show less");
@@ -2614,7 +2620,7 @@ describe("ChatView", () => {
     const next = screen.container.querySelectorAll<HTMLButtonElement>(".approval__stack button")[1];
     if (!next) throw new Error("no Next approval control in the view");
     flush(() => fireEvent.click(next));
-    expect(summary().textContent).toContain("Write file:");
+    expect(summary().textContent).toContain("second");
     expect(summary().classList.contains("approval__summary--folded")).toBe(false);
     expect(element(screen.container, ".approval__expand").textContent).toBe("Show less");
   });
@@ -2716,8 +2722,8 @@ describe("ChatView", () => {
       onDeclineCredential,
     });
 
-    expect(element(screen.container, "[data-approval] .approval__tool").textContent).toBe(
-      "Shell command",
+    expect(element(screen.container, "[data-approval] .approval__fact").textContent).toBe(
+      "Run command",
     );
     expect(element(screen.container, "[data-question] h2").textContent).toBe("Pick one");
     expect(element(screen.container, "[data-request] .credential__purpose").textContent).toBe(
@@ -2725,7 +2731,7 @@ describe("ChatView", () => {
     );
     expect(
       screen.container.querySelectorAll(
-        "[data-approval] button, [data-question] button, [data-request] button",
+        "[data-approval] .approval__actions button, [data-approval] .approval__settings, [data-question] button, [data-request] button",
       ),
     ).toHaveLength(0);
     expect(onDecide).not.toHaveBeenCalled();

@@ -70,8 +70,6 @@ export interface SettingsPageProps {
   autoOpenPhoneConnect?: Accessor<boolean>;
   // Opens one Bot's Chat and Screen from its Desktop row.
   onOpenDesktop: (bot: string) => void;
-  // Opens the Plugins surface from the Approvals entry.
-  onOpenPlugins: () => void;
   onSessionExpired: () => void;
   onLeaveSpace: (outcome: "left" | "cleanup_pending") => void;
   onEnterDeviceCode: () => void;
@@ -174,9 +172,6 @@ export default function SettingsPage(props: SettingsPageProps) {
     onRefreshRules: settings.refreshRules,
     onRemoveRules: settings.removeRules,
     onAddRule: settings.addRule,
-    get onOpenPlugins() {
-      return props.onOpenPlugins;
-    },
     get onClose() {
       return props.onClose;
     },

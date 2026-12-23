@@ -1,4 +1,3 @@
-import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type {
   Account,
@@ -38,7 +37,7 @@ import Radio from "@/shared/ui/Radio";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import Switch from "@/shared/ui/Switch";
 import type { SettingsReadStatus } from "../../model/store";
-import { POLICY_CHOICES, policyOrderFor, recordedExecutionPolicy } from "./computers/presentation";
+import { recordedExecutionPolicy } from "./computers/presentation";
 import "./SettingsGroup.css";
 import "./ApprovalsSection.css";
 
@@ -46,7 +45,6 @@ const APPROVAL_CHOICES: Record<
   ApprovalMode,
   {
     label: MessageKey;
-    /** One sentence that answers "what happens now" for this mode. */
     hint: MessageKey;
     icon: IconName;
   }
@@ -56,33 +54,25 @@ const APPROVAL_CHOICES: Record<
     hint: "settings.approvals.standard.hint",
     icon: "shield",
   },
-  never_ask: {
-    label: "settings.approvals.neverAsk",
-    hint: "settings.approvals.neverAsk.hint",
-    icon: "pause",
-  },
   auto: {
     label: "settings.approvals.auto",
     hint: "settings.approvals.auto.hint",
-    icon: "eye",
+    icon: "sparkles",
+  },
+  never_ask: {
+    label: "settings.approvals.neverAsk",
+    hint: "settings.approvals.neverAsk.hint",
+    icon: "check",
   },
 };
-const APPROVAL_ORDER: ApprovalMode[] = ["standard", "never_ask", "auto"];
+// Monotonic progression: cautious -> AI -> hands-off.
+const APPROVAL_ORDER: ApprovalMode[] = ["standard", "auto", "never_ask"];
 
 const SOURCE_LABEL: Record<ReviewModelSource, MessageKey> = {
   space: "settings.approvals.source.space",
   config: "settings.approvals.source.config",
   default: "settings.approvals.source.default",
   personal: "settings.approvals.source.personal",
-};
-
-// What each Local or SSH Computer's execution policy means here, in the words
-// the Personal Computers detail uses, so the summary and the page it opens
-// speak the same language.
-const POLICY_HINT: Record<LocalExecutionPolicy, MessageKey> = {
-  allow: "settings.approvals.computers.policy.allow",
-  ask_first: "settings.approvals.computers.policy.askFirst",
-  ask_every: "settings.approvals.computers.policy.askEvery",
 };
 
 // The built-in payment confirmation is always present on the effective list;
@@ -93,18 +83,6 @@ const BUILTIN_PAYMENTS = "builtin:payments";
 // Bot panel's own rule form.
 const RULE_TOOLS = ["shell", "read_file", "write_file", "list_files"];
 
-// A section subheading inside the Exceptions group: a plain label, never a
-// nested card or colored marker.
-function ExceptionGroup(props: { label: string; note?: string; children: JSX.Element }) {
-  return (
-    <div class="approvals-exceptions__group">
-      <h4 class="approvals-exceptions__title">{props.label}</h4>
-      <Show when={props.note}>{(note) => <p class="approvals-exceptions__note">{note()}</p>}</Show>
-      {props.children}
-    </div>
-  );
-}
-
 export default function ApprovalsSection(props: {
   shown: boolean;
   account: Account;
@@ -114,8 +92,6 @@ export default function ApprovalsSection(props: {
   reviewModelConfigured: string | null;
   reviewModelEffective: EffectiveReviewModel | null;
   approvalExceptions: ApprovalExceptionView[];
-  // The Space's Models and Providers, so the review Model picker offers the
-  // same usable Models the Models page would.
   models: Model[];
   providers: Provider[];
   computers: Computer[];
@@ -129,8 +105,7 @@ export default function ApprovalsSection(props: {
   onAddException: (effect: "ask" | "allow", text: string) => Promise<boolean>;
   onRemoveException: (id: string) => Promise<boolean>;
   onToggleException: (id: string, enabled: boolean) => Promise<boolean>;
-  onOpenPlugins: () => void;
-  /** Opens the owning Computer's detail page, the one place its policy is set. */
+  /** Opens the owning Computer's detail page. */
   onOpenComputer: (computer: string) => void;
   onSetExecutionPolicy: (computer: Computer, policy: LocalExecutionPolicy) => Promise<boolean>;
   onRefreshRules: () => Promise<void>;
@@ -145,6 +120,7 @@ export default function ApprovalsSection(props: {
   }) => Promise<boolean>;
 }) {
   const [approvalError, setApprovalError] = createSignal<MessageKey | null>(null);
+  const [modeDraft, setModeDraft] = createSignal<ApprovalMode | null>(null);
   const [removingRule, setRemovingRule] = createSignal<string | null>(null);
   const [ruleError, setRuleError] = createSignal<MessageKey | null>(null);
   const [armedRule, setArmedRule] = createSignal<string | null>(null);
@@ -157,11 +133,13 @@ export default function ApprovalsSection(props: {
   const [policyError, setPolicyError] = createSignal<MessageKey | null>(null);
   const [adding, setAdding] = createSignal<"ask" | "allow" | null>(null);
   const [draftText, setDraftText] = createSignal("");
-  const [exceptionError, setExceptionError] = createSignal<MessageKey | null>(null);
+  const [exceptionError, setExceptionError] = createSignal<{
+    effect: "ask" | "allow";
+    key: MessageKey;
+  } | null>(null);
   const [exceptionSaving, setExceptionSaving] = createSignal(false);
   const [togglingException, setTogglingException] = createSignal<string | null>(null);
   const [removingException, setRemovingException] = createSignal<string | null>(null);
-  const [allowAdded, setAllowAdded] = createSignal(false);
   const [advancedOpen, setAdvancedOpen] = createSignal(false);
   const [ruleBot, setRuleBot] = createSignal("");
   const [ruleComputer, setRuleComputer] = createSignal("");
@@ -172,7 +150,7 @@ export default function ApprovalsSection(props: {
   const [ruleFormError, setRuleFormError] = createSignal<MessageKey | null>(null);
   const [ruleSaving, setRuleSaving] = createSignal(false);
 
-  let approvalGroup: HTMLDivElement | undefined;
+  let approvalGroup: HTMLFieldSetElement | undefined;
   let reviewSelect: HTMLSelectElement | undefined;
 
   const hintOf = (mode: ApprovalMode) =>
@@ -180,18 +158,23 @@ export default function ApprovalsSection(props: {
       ? t("settings.approvals.unavailable")
       : t(APPROVAL_CHOICES[mode].hint);
 
+  const activeMode = () => modeDraft() ?? props.approvalMode;
+
   async function chooseApprovalMode(mode: ApprovalMode) {
     setApprovalError(null);
+    setModeDraft(mode);
     let saved = false;
     try {
       saved = await props.onApprovalMode(mode);
     } catch {
       saved = false;
+    } finally {
+      setModeDraft(null);
     }
     setApprovalError(saved ? null : "settings.approvals.error");
     if (!saved && approvalGroup) {
-      // The browser already moved the native radio. Put the group back on the
-      // mode the server confirmed, so a refused write cannot look applied.
+      // Put the native radio group back on the mode the server confirmed so a
+      // refused write cannot look applied.
       for (const input of approvalGroup.querySelectorAll<HTMLInputElement>(
         'input[name="approval_mode"]',
       )) {
@@ -204,9 +187,6 @@ export default function ApprovalsSection(props: {
     const label = SOURCE_LABEL[source];
     return label ? t(label) : source;
   };
-  // The effective Model carries the provider's raw name; resolve the id
-  // against the list the picker shows and fall back to the server's name only
-  // when the Model is unknown.
   const effectiveName = () => {
     const current = props.reviewModelEffective;
     if (!current) return null;
@@ -218,10 +198,6 @@ export default function ApprovalsSection(props: {
   const configuredDiffers = () =>
     props.reviewModelConfigured !== null &&
     props.reviewModelConfigured !== props.reviewModelEffective?.id;
-
-  // The review Model only acts under Auto review, so the picker and the
-  // effective-model line appear exactly then.
-  const showModel = () => props.approvalMode === "auto";
 
   const currentLine = (): string | null => {
     const current = props.reviewModelEffective;
@@ -286,6 +262,7 @@ export default function ApprovalsSection(props: {
     (shown) => {
       if (!shown) {
         setApprovalError(null);
+        setModeDraft(null);
         setRemovingRule(null);
         setRuleError(null);
         setArmedRule(null);
@@ -295,7 +272,6 @@ export default function ApprovalsSection(props: {
         setAdding(null);
         setDraftText("");
         setExceptionError(null);
-        setAllowAdded(false);
         setAdvancedOpen(false);
         setRuleFormError(null);
       }
@@ -479,7 +455,9 @@ export default function ApprovalsSection(props: {
     } finally {
       setTogglingException(null);
     }
-    if (!saved) setExceptionError("settings.approvals.exceptions.toggleError");
+    if (!saved) {
+      setExceptionError({ effect: "ask", key: "settings.approvals.exceptions.toggleError" });
+    }
   }
 
   async function removeException(exception: ApprovalExceptionView) {
@@ -494,10 +472,11 @@ export default function ApprovalsSection(props: {
     } finally {
       setRemovingException(null);
     }
-    if (removed) {
-      if (exception.effect === "allow") setAllowAdded(false);
-    } else {
-      setExceptionError("settings.approvals.exceptions.removeError");
+    if (!removed) {
+      setExceptionError({
+        effect: exception.effect,
+        key: "settings.approvals.exceptions.removeError",
+      });
     }
   }
 
@@ -517,7 +496,7 @@ export default function ApprovalsSection(props: {
     const text = draftText().trim();
     if (text === "" || props.busy || exceptionSaving()) return;
     if (Array.from(text).length > 200) {
-      setExceptionError("settings.approvals.exceptions.tooLong");
+      setExceptionError({ effect, key: "settings.approvals.exceptions.tooLong" });
       return;
     }
     setExceptionError(null);
@@ -533,9 +512,8 @@ export default function ApprovalsSection(props: {
     if (saved) {
       setAdding(null);
       setDraftText("");
-      if (effect === "allow") setAllowAdded(true);
     } else {
-      setExceptionError("settings.approvals.exceptions.addError");
+      setExceptionError({ effect, key: "settings.approvals.exceptions.addError" });
     }
   }
 
@@ -669,111 +647,254 @@ export default function ApprovalsSection(props: {
     }
   }
 
-  const showAutoHint = () =>
-    props.approvalMode !== "auto" &&
-    (customExceptions("allow").length > 0 || adding() === "allow" || allowAdded());
-
   return (
     <Show when={props.shown}>
       <section class="settings-section">
         <h2 class="settings-section__title">{t("settings.section.approvals")}</h2>
 
+        {/* Section 1: Approval mode (Standard -> Auto review -> Minimal prompts) */}
         <div class="settings-group">
           <h3 class="settings-group__title">{t("settings.approvals.mode.title")}</h3>
-          <div
-            ref={approvalGroup}
-            class="rows"
-            role="radiogroup"
-            aria-label={t("settings.approvals.mode.title")}
-          >
-            <For each={APPROVAL_ORDER}>
-              {(mode) => (
-                <Radio
-                  class="row settings-choice"
-                  name="approval_mode"
-                  value={mode}
-                  checked={props.approvalMode === mode}
-                  disabled={props.busy}
-                  onChange={() => void chooseApprovalMode(mode)}
-                >
-                  <span class="settings-choice__icon">
-                    <Icon name={APPROVAL_CHOICES[mode].icon} size="sm" />
-                  </span>
-                  <span class="row__text">
-                    <span class="row__name">{t(APPROVAL_CHOICES[mode].label)}</span>
-                    <span class="row__meta">{hintOf(mode)}</span>
-                  </span>
-                </Radio>
-              )}
-            </For>
-          </div>
-          <Show when={approvalError()}>{(key) => <Banner tone="error">{t(key())}</Banner>}</Show>
-
-          <Show when={showModel()}>
-            <div class="approvals-model">
-              <DetailRow
-                label={t("settings.approvals.model.title")}
-                note={props.soloLocal ? undefined : t("settings.approvals.model.spaceScope")}
-                class="detail-row--inline"
-              >
-                <Show
-                  when={props.account.is_admin}
-                  fallback={
-                    <span class="approvals-model__value">
-                      {currentLine() ?? t("settings.approvals.model.none")}
-                    </span>
-                  }
-                >
-                  <div class="approvals-model__control">
-                    <Select
-                      ref={(element) => {
-                        reviewSelect = element;
-                      }}
-                      inline
-                      size="sm"
-                      name="space_review_model"
-                      ariaLabel={t("settings.approvals.model.select")}
-                      value={props.reviewModelConfigured ?? ""}
-                      disabled={props.busy || modelSaving()}
-                      onChange={(event) => void chooseReviewModel(event.currentTarget.value)}
+          <fieldset ref={approvalGroup} class="approvals-mode-fieldset">
+            <legend class="sr-only">{t("settings.approvals.mode.title")}</legend>
+            <div class="rows">
+              <For each={APPROVAL_ORDER}>
+                {(mode) => (
+                  <div class="approvals-mode-item">
+                    <Radio
+                      class="row settings-choice"
+                      name="approval_mode"
+                      value={mode}
+                      checked={activeMode() === mode}
+                      disabled={props.busy}
+                      onChange={() => void chooseApprovalMode(mode)}
                     >
-                      <option value="">{t("settings.approvals.model.follow")}</option>
-                      <For each={usableReviewModels()}>
-                        {(model) => (
-                          <option value={model.id}>{model.display_name ?? model.name}</option>
-                        )}
-                      </For>
-                      <Show when={orphanReviewModel()}>
-                        {(model) => (
-                          <option value={model()}>
-                            {t("settings.approvals.model.configured", { model: model() })}
-                          </option>
-                        )}
-                      </Show>
-                    </Select>
-                    <Show when={currentLine()}>
-                      {(line) => <span class="approvals-model__value">{line()}</span>}
+                      <span class="settings-choice__icon">
+                        <Icon name={APPROVAL_CHOICES[mode].icon} size="sm" />
+                      </span>
+                      <span class="row__text">
+                        <span class="row__name">{t(APPROVAL_CHOICES[mode].label)}</span>
+                        <span class="row__meta">{hintOf(mode)}</span>
+                      </span>
+                    </Radio>
+
+                    <Show when={mode === "auto" && props.approvalMode === "auto"}>
+                      <div class="approvals-auto-nested">
+                        <div class="approvals-model">
+                          <DetailRow
+                            label={t("settings.approvals.model.title")}
+                            note={
+                              props.soloLocal ? undefined : t("settings.approvals.model.spaceScope")
+                            }
+                            class="detail-row--inline"
+                          >
+                            <Show
+                              when={props.account.is_admin}
+                              fallback={
+                                <span class="approvals-model__value">
+                                  {currentLine() ?? t("settings.approvals.model.none")}
+                                </span>
+                              }
+                            >
+                              <div class="approvals-model__control">
+                                <Select
+                                  ref={(element) => {
+                                    reviewSelect = element;
+                                  }}
+                                  inline
+                                  size="sm"
+                                  name="space_review_model"
+                                  ariaLabel={t("settings.approvals.model.select")}
+                                  value={props.reviewModelConfigured ?? ""}
+                                  disabled={props.busy || modelSaving()}
+                                  onChange={(event) =>
+                                    void chooseReviewModel(event.currentTarget.value)
+                                  }
+                                >
+                                  <option value="">{t("settings.approvals.model.follow")}</option>
+                                  <For each={usableReviewModels()}>
+                                    {(model) => (
+                                      <option value={model.id}>
+                                        {model.display_name ?? model.name}
+                                      </option>
+                                    )}
+                                  </For>
+                                  <Show when={orphanReviewModel()}>
+                                    {(model) => (
+                                      <option value={model()}>
+                                        {t("settings.approvals.model.configured", {
+                                          model: model(),
+                                        })}
+                                      </option>
+                                    )}
+                                  </Show>
+                                </Select>
+                                <Show when={currentLine()}>
+                                  {(line) => <span class="approvals-model__value">{line()}</span>}
+                                </Show>
+                              </div>
+                            </Show>
+                          </DetailRow>
+                          <Show when={modelWarning()}>
+                            {(text) => <Banner tone="warning">{text()}</Banner>}
+                          </Show>
+                          <Show when={modelError()}>
+                            {(key) => (
+                              <p class="field__error" role="alert">
+                                {t(key())}
+                              </p>
+                            )}
+                          </Show>
+                        </div>
+
+                        <div class="approvals-auto-allow">
+                          <h4 class="approvals-subhead">
+                            {t("settings.approvals.exceptions.allow.title")}
+                          </h4>
+                          <Show when={customExceptions("allow").length > 0}>
+                            <div class="rows">
+                              <For each={customExceptions("allow")}>
+                                {(exception) => exceptionRow(exception)}
+                              </For>
+                            </div>
+                          </Show>
+                          <div class="approvals-exception-add">{exceptionAddControl("allow")}</div>
+                          <Show
+                            when={
+                              exceptionError()?.effect === "allow" ? exceptionError()?.key : null
+                            }
+                          >
+                            {(key) => (
+                              <p class="field__error" role="alert">
+                                {t(key())}
+                              </p>
+                            )}
+                          </Show>
+                        </div>
+                      </div>
+                    </Show>
+
+                    <Show
+                      when={
+                        mode === "auto" &&
+                        props.approvalMode !== "auto" &&
+                        customExceptions("allow").length > 0
+                      }
+                    >
+                      <div class="approvals-auto-nested approvals-auto-nested--inactive">
+                        <div class="approvals-auto-saved-head">
+                          <span class="row__meta">
+                            {t("settings.approvals.exceptions.allow.autoOnly")}
+                          </span>
+                          <Button
+                            variant="quiet"
+                            size="sm"
+                            disabled={props.busy}
+                            onClick={() => void chooseApprovalMode("auto")}
+                          >
+                            {t("settings.approvals.exceptions.allow.switchAuto")}
+                          </Button>
+                        </div>
+                        <div class="rows">
+                          <For each={customExceptions("allow")}>
+                            {(exception) => exceptionRow(exception)}
+                          </For>
+                        </div>
+                        <Show
+                          when={exceptionError()?.effect === "allow" ? exceptionError()?.key : null}
+                        >
+                          {(key) => (
+                            <p class="field__error" role="alert">
+                              {t(key())}
+                            </p>
+                          )}
+                        </Show>
+                      </div>
                     </Show>
                   </div>
-                </Show>
-              </DetailRow>
-              <Show when={modelWarning()}>
-                {(text) => <Banner tone="warning">{text()}</Banner>}
-              </Show>
-              <Show when={modelError()}>
-                {(key) => (
-                  <p class="field__error" role="alert">
-                    {t(key())}
-                  </p>
                 )}
-              </Show>
+              </For>
             </div>
-          </Show>
+          </fieldset>
+          <Show when={approvalError()}>{(key) => <Banner tone="error">{t(key())}</Banner>}</Show>
         </div>
 
+        {/* Section 2: Personal Computers */}
+        <Show when={personalComputers().length > 0}>
+          <div class="settings-group">
+            <h3 class="settings-group__title">{t("settings.approvals.computers.title")}</h3>
+            <div class="rows">
+              <For each={personalComputers()}>
+                {(computer) => {
+                  const name = () => computerDisplayName(computer, props.computers);
+                  const policy = () => policyOf(computer);
+                  const checked = () => policy() === "allow";
+                  const meta = () => {
+                    const tags: string[] = [];
+                    if (computer.kind === "local" && policy() === "ask_first") {
+                      tags.push(t("settings.approvals.computers.askFirstTag"));
+                    }
+                    if (
+                      computer.kind === "local" &&
+                      props.approvalMode === "never_ask" &&
+                      policy() !== "allow"
+                    ) {
+                      tags.push(t("settings.approvals.computers.directUnderMinimal"));
+                    }
+                    return tags.length > 0 ? tags.join(" · ") : null;
+                  };
+                  return (
+                    <div class="row approvals-computer">
+                      <span class="row__text">
+                        <span class="row__name approvals-computer__name">
+                          {name()}
+                          <span class="approvals-computer__state">
+                            {" "}
+                            · {t(computer.online ? "chat.online" : "chat.offline")}
+                          </span>
+                        </span>
+                        <Show when={meta()}>{(tag) => <span class="row__meta">{tag()}</span>}</Show>
+                      </span>
+                      <div class="row__actions">
+                        <Switch
+                          checked={checked()}
+                          disabled={props.busy || policyDraft()?.computer === computer.id}
+                          ariaLabel={t("settings.approvals.computers.directToggleFor", {
+                            name: name(),
+                          })}
+                          onChange={(next) =>
+                            void choosePolicy(computer, next ? "allow" : "ask_every")
+                          }
+                        >
+                          <span class="approvals-computer__toggle-label" aria-hidden="true">
+                            {t("settings.approvals.computers.directToggle")}
+                          </span>
+                        </Switch>
+                        <IconButton
+                          icon="gear"
+                          size="sm"
+                          label={t("settings.approvals.computers.open")}
+                          onClick={() => props.onOpenComputer(computer.id)}
+                        />
+                      </div>
+                    </div>
+                  );
+                }}
+              </For>
+            </div>
+            <Show when={policyError()}>
+              {(key) => (
+                <p class="field__error" role="alert">
+                  {t(key())}
+                </p>
+              )}
+            </Show>
+          </div>
+        </Show>
+
+        {/* Section 3: Always ask me */}
         <div class="settings-group">
-          <h3 class="settings-group__title">{t("settings.approvals.exceptions.title")}</h3>
-          <p class="settings-group__note">{t("settings.approvals.exceptions.note")}</p>
+          <h3 class="settings-group__title">{t("settings.approvals.exceptions.ask.title")}</h3>
           <Show when={props.rulesStatus === "error"}>
             <Banner
               tone="error"
@@ -784,65 +905,23 @@ export default function ApprovalsSection(props: {
             </Banner>
           </Show>
 
-          <ExceptionGroup
-            label={t("settings.approvals.exceptions.ask.title")}
-            note={t("settings.approvals.exceptions.ask.note")}
-          >
-            <div class="rows">
-              <div class="row approvals-exception">
-                <span class="row__text">
-                  <span class="row__name">{t("settings.approvals.exceptions.payments")}</span>
-                </span>
-                <Switch
-                  checked={paymentsException()?.enabled ?? true}
-                  disabled={props.busy || togglingException() !== null}
-                  ariaLabel={t("settings.approvals.exceptions.payments")}
-                  onChange={() => void toggleException(paymentsException() ?? null)}
-                />
-              </div>
-              <For each={customExceptions("ask")}>{(exception) => exceptionRow(exception)}</For>
-              <For each={deterministicItems("ask")}>{(item) => ruleRow(item)}</For>
+          <div class="rows">
+            <div class="row approvals-exception">
+              <span class="row__text">
+                <span class="row__name">{t("settings.approvals.exceptions.payments")}</span>
+              </span>
+              <Switch
+                checked={paymentsException()?.enabled ?? true}
+                disabled={props.busy || togglingException() !== null}
+                ariaLabel={t("settings.approvals.exceptions.payments")}
+                onChange={() => void toggleException(paymentsException() ?? null)}
+              />
             </div>
-            <div class="approvals-exception-add">
-              {exceptionAddControl("ask")}
-              <Show when={props.approvalMode !== "auto"}>
-                <span class="row__meta">{t("settings.approvals.exceptions.ask.allModes")}</span>
-              </Show>
-            </div>
-          </ExceptionGroup>
-
-          <ExceptionGroup
-            label={t("settings.approvals.exceptions.allow.title")}
-            note={t("settings.approvals.exceptions.allow.note")}
-          >
-            <Show
-              when={customExceptions("allow").length > 0 || deterministicItems("allow").length > 0}
-              fallback={<p class="rows__empty">{t("settings.approvals.exceptions.allow.empty")}</p>}
-            >
-              <div class="rows">
-                <For each={customExceptions("allow")}>{(exception) => exceptionRow(exception)}</For>
-                <For each={deterministicItems("allow")}>{(item) => ruleRow(item)}</For>
-              </div>
-            </Show>
-            <div class="approvals-exception-add">{exceptionAddControl("allow")}</div>
-            <Show when={showAutoHint()}>
-              <div class="row approvals-exception approvals-exception--hint">
-                <span class="row__text">
-                  <span class="row__meta">{t("settings.approvals.exceptions.allow.autoOnly")}</span>
-                </span>
-                <Button
-                  variant="quiet"
-                  size="sm"
-                  disabled={props.busy}
-                  onClick={() => void chooseApprovalMode("auto")}
-                >
-                  {t("settings.approvals.exceptions.allow.switchAuto")}
-                </Button>
-              </div>
-            </Show>
-          </ExceptionGroup>
-
-          <Show when={exceptionError()}>
+            <For each={customExceptions("ask")}>{(exception) => exceptionRow(exception)}</For>
+            <For each={deterministicItems("ask")}>{(item) => ruleRow(item)}</For>
+          </div>
+          <div class="approvals-exception-add">{exceptionAddControl("ask")}</div>
+          <Show when={exceptionError()?.effect === "ask" ? exceptionError()?.key : null}>
             {(key) => (
               <p class="field__error" role="alert">
                 {t(key())}
@@ -852,6 +931,17 @@ export default function ApprovalsSection(props: {
           <Show when={ruleError()}>{(key) => <Banner tone="error">{t(key())}</Banner>}</Show>
         </div>
 
+        {/* Section 4: Remembered allows (only shown when non-empty) */}
+        <Show when={deterministicItems("allow").length > 0}>
+          <div class="settings-group">
+            <h3 class="settings-group__title">{t("settings.approvals.remembered.title")}</h3>
+            <div class="rows">
+              <For each={deterministicItems("allow")}>{(item) => ruleRow(item)}</For>
+            </div>
+          </div>
+        </Show>
+
+        {/* Section 5: Advanced */}
         <div class="settings-group">
           <Disclosure
             class="settings-fold"
@@ -859,10 +949,7 @@ export default function ApprovalsSection(props: {
             open={advancedOpen()}
             onToggle={setAdvancedOpen}
             summary={
-              <span class="settings-fold__text">
-                <span class="settings-fold__label">{t("settings.approvals.advanced.title")}</span>
-                <span class="settings-fold__note">{t("settings.approvals.advanced.note")}</span>
-              </span>
+              <span class="settings-fold__label">{t("settings.approvals.advanced.title")}</span>
             }
           >
             <Show when={advancedOpen()}>
@@ -993,90 +1080,6 @@ export default function ApprovalsSection(props: {
             </Show>
           </Disclosure>
         </div>
-
-        <div class="settings-group">
-          <h3 class="settings-group__title">{t("settings.approvals.plugins.title")}</h3>
-          <div class="rows">
-            <div class="row">
-              <span class="row__text">
-                <span class="row__name">{t("settings.approvals.plugins.name")}</span>
-                <span class="row__meta">{t("settings.approvals.plugins.note")}</span>
-              </span>
-              <Button variant="quiet" size="sm" onClick={() => props.onOpenPlugins()}>
-                {t("settings.approvals.plugins.open")}
-              </Button>
-            </div>
-          </div>
-        </div>
-
-        <Show when={personalComputers().length > 0}>
-          <div class="settings-group">
-            <h3 class="settings-group__title">{t("settings.approvals.computers.title")}</h3>
-            <p class="settings-group__note">{t("settings.approvals.computers.note")}</p>
-            <div class="rows">
-              <For each={personalComputers()}>
-                {(computer) => {
-                  const name = () => computerDisplayName(computer, props.computers);
-                  const policy = () => policyOf(computer);
-                  return (
-                    <div class="row approvals-computer">
-                      <span class="row__text">
-                        <span class="row__name approvals-computer__name">
-                          {name()}
-                          <span class="approvals-computer__state">
-                            {" "}
-                            · {t(computer.online ? "chat.online" : "chat.offline")}
-                          </span>
-                        </span>
-                        <span class="row__meta approvals-computer__hint">
-                          {t(POLICY_HINT[policy()])}
-                        </span>
-                      </span>
-                      <div class="row__actions">
-                        <Select
-                          inline
-                          size="sm"
-                          name={`execution_policy_${computer.id}`}
-                          ariaLabel={t("settings.approvals.computers.policy.select", {
-                            name: name(),
-                          })}
-                          value={policy()}
-                          disabled={props.busy || policyDraft()?.computer === computer.id}
-                          onChange={(event) =>
-                            void choosePolicy(
-                              computer,
-                              event.currentTarget.value as LocalExecutionPolicy,
-                            )
-                          }
-                        >
-                          <For each={policyOrderFor(computer)}>
-                            {(option) => (
-                              <option value={option}>{t(POLICY_CHOICES[option].label)}</option>
-                            )}
-                          </For>
-                        </Select>
-                        <Button
-                          variant="quiet"
-                          size="sm"
-                          onClick={() => props.onOpenComputer(computer.id)}
-                        >
-                          {t("settings.approvals.computers.open")}
-                        </Button>
-                      </div>
-                    </div>
-                  );
-                }}
-              </For>
-            </div>
-            <Show when={policyError()}>
-              {(key) => (
-                <p class="field__error" role="alert">
-                  {t(key())}
-                </p>
-              )}
-            </Show>
-          </div>
-        </Show>
       </section>
     </Show>
   );

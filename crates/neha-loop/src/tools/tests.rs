@@ -1072,9 +1072,17 @@ fn only_broad_tools_advertise_an_optional_summary() {
         start.parameters["properties"].get("summary").is_none(),
         "process_start reuses its label instead of a summary"
     );
-    assert_eq!(
-        start.parameters["properties"]["label"],
-        serde_json::json!({"type": "string", "description": "Short intent phrase shown live on the user's progress bar, process list, and approval cards. Write it in the user's current language; never include a raw command or secret."})
+    let label = start.parameters["properties"]["label"]["description"]
+        .as_str()
+        .expect("the process_start label description");
+    assert_eq!(start.parameters["properties"]["label"]["type"], "string");
+    assert!(label.contains("progress bar"), "{label}");
+    assert!(label.contains("process list"), "{label}");
+    assert!(label.contains("approval cards"), "{label}");
+    assert!(label.contains("user's current language"), "{label}");
+    assert!(
+        label.contains("never include a raw command or secret"),
+        "{label}"
     );
     assert_eq!(start.parameters["required"], serde_json::json!(["command"]));
 }

@@ -329,9 +329,12 @@ describe("ThreadView Subagent panel", () => {
         },
       ],
     });
-    await waitFor(() => expect(view.container.textContent).toContain("Shell command: ls"));
+    await waitFor(() => expect(view.container.textContent).toContain("ls"));
+    expect(view.container.textContent).not.toContain("pwd");
+    const toggle = view.container.querySelector<HTMLButtonElement>(".approval__toggle");
+    if (!toggle) throw new Error("no Details toggle on settled Subagent approval");
+    flush(() => fireEvent.click(toggle));
     expect(view.container.textContent).toContain("From Subagent Research");
-    expect(view.container.textContent).not.toContain("Shell command: pwd");
   });
 
   it("keeps a live answered Subagent Approval Card anchored when background clears before reload", async () => {
@@ -353,11 +356,11 @@ describe("ThreadView Subagent panel", () => {
         },
       ],
     });
-    await waitFor(() => expect(view.container.textContent).toContain("Shell command: live-check"));
+    await waitFor(() => expect(view.container.textContent).toContain("live-check"));
     flush(() => view.setThreadBackground([]));
-    expect(view.container.textContent).toContain("Shell command: live-check");
+    expect(view.container.textContent).toContain("live-check");
     flush(() => view.setThread("t2"));
-    expect(view.container.textContent).not.toContain("Shell command: live-check");
+    expect(view.container.textContent).not.toContain("live-check");
   });
 
   it("shows the credential requests of its own Runs, and only those", async () => {

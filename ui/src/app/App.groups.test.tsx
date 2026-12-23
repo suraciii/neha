@@ -3198,7 +3198,7 @@ describe("App Groups", () => {
     expect(card.textContent).toContain("Scout");
     expect(card.textContent).toContain("Shell command");
     expect(card.textContent).toContain("Waiting for Grace");
-    expect(card.textContent).toContain("shares your data");
+    expect(card.textContent).toContain("Sends data externally");
     expect(card.querySelector(".approval__actions")).toBeNull();
     expect(card.textContent).not.toContain("Always allow");
     expect(element(view, ".chat__attention").textContent).toContain("Waiting for Grace");

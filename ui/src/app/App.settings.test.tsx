@@ -181,7 +181,7 @@ describe("the Settings dialog", () => {
     await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
     const scope = element<HTMLElement>(view, ".settings");
     const payments = within(scope).getByRole("switch", {
-      name: "Ask before paying, ordering, or transferring money",
+      name: "Payments, orders, or transfers",
     }) as HTMLInputElement;
     await waitFor(() => expect(payments.checked).toBe(true));
     flush(() => fireEvent.click(payments));
@@ -191,12 +191,12 @@ describe("the Settings dialog", () => {
     await waitFor(() => expect(payments.checked).toBe(false));
 
     const ask = within(scope)
-      .getByRole("heading", { name: "Ask first" })
-      .closest<HTMLElement>(".approvals-exceptions__group");
-    if (!ask) throw new Error("no Ask first group");
-    flush(() => fireEvent.click(within(ask).getByRole("button", { name: "+ Add rule" })));
+      .getByRole("heading", { name: "Always ask me" })
+      .closest<HTMLElement>(".settings-group");
+    if (!ask) throw new Error("no Always ask me group");
+    flush(() => fireEvent.click(within(ask).getByRole("button", { name: "+ Add" })));
     const input = scope.querySelector<HTMLInputElement>('input[name="approval_exception_ask"]');
-    if (!input) throw new Error("no Ask first input");
+    if (!input) throw new Error("no Always ask me input");
     fireEvent.input(input, { target: { value: "Ask before sending invoices" } });
     flush();
     flush(() => fireEvent.keyDown(input, { key: "Enter" }));
@@ -216,19 +216,18 @@ describe("the Settings dialog", () => {
     );
   });
 
-  it("offers a one-click switch to Auto review after adding a Never ask rule elsewhere", async () => {
+  it("nests Extra allow rules inside Auto review and keeps saved ones switchable outside Auto review", async () => {
+    space.approvalMode = "auto";
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSection(view, "Approvals", "approvals");
     await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
     const scope = element<HTMLElement>(view, ".settings");
-    const never = within(scope)
-      .getByRole("heading", { name: "Never ask" })
-      .closest<HTMLElement>(".approvals-exceptions__group");
-    if (!never) throw new Error("no Never ask group");
-    flush(() => fireEvent.click(within(never).getByRole("button", { name: "+ Add rule" })));
+    const allowBlock = scope.querySelector<HTMLElement>(".approvals-auto-allow");
+    if (!allowBlock) throw new Error("no Extra allow block inside Auto review");
+    flush(() => fireEvent.click(within(allowBlock).getByRole("button", { name: "+ Add" })));
     const input = scope.querySelector<HTMLInputElement>('input[name="approval_exception_allow"]');
-    if (!input) throw new Error("no Never ask input");
+    if (!input) throw new Error("no Extra allow input");
     fireEvent.input(input, { target: { value: "Allow routine status updates" } });
     flush();
     flush(() => fireEvent.keyDown(input, { key: "Enter" }));
@@ -238,18 +237,23 @@ describe("the Settings dialog", () => {
       ]),
     );
     await waitFor(() =>
-      expect(within(never).getByText("Allow routine status updates")).toBeTruthy(),
+      expect(within(allowBlock).getByText("Allow routine status updates")).toBeTruthy(),
+    );
+
+    // Switching back to Standard keeps saved rules visible with a quick switch back.
+    flush(() =>
+      fireEvent.change(within(scope).getByRole("radio", { name: /Standard/ }), {
+        target: { checked: true },
+      }),
+    );
+    await waitFor(() => expect(space.approvalMode).toBe("standard"));
+    await waitFor(() =>
+      expect(within(scope).getByRole("button", { name: "Switch to Auto review" })).toBeTruthy(),
     );
     flush(() =>
-      fireEvent.click(within(never).getByRole("button", { name: "Switch to Auto review" })),
+      fireEvent.click(within(scope).getByRole("button", { name: "Switch to Auto review" })),
     );
     await waitFor(() => expect(space.approvalMode).toBe("auto"));
-    await waitFor(() =>
-      expect(within(scope).getByRole("radio", { name: /Auto review/ })).toHaveProperty(
-        "checked",
-        true,
-      ),
-    );
   });
 
   it("adds a deterministic rule from the Advanced form in Approvals", async () => {
@@ -296,34 +300,21 @@ describe("the Settings dialog", () => {
     );
   });
 
-  it("opens the installed plugins and Bot tools surface from Approvals", async () => {
+  it("toggles a Local Computer's Run directly switch inline from Approvals", async () => {
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSection(view, "Approvals", "approvals");
     await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
     const scope = element<HTMLElement>(view, ".settings");
-    flush(() => fireEvent.click(within(scope).getByRole("button", { name: "Open plugins" })));
-    await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
-    await waitFor(() =>
-      expect(view.baseElement.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
-    );
-  });
-
-  it("changes a Local Computer's execution policy inline from Approvals", async () => {
-    const view = renderApp();
-    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
-    await openSettingsSection(view, "Approvals", "approvals");
-    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
-    const scope = element<HTMLElement>(view, ".settings");
-    const select = within(scope).getByRole("combobox", {
-      name: "Execution policy for Workstation",
-    }) as HTMLSelectElement;
-    expect(select.value).toBe("ask_first");
-    flush(() => fireEvent.change(select, { target: { value: "allow" } }));
+    const toggle = within(scope).getByRole("switch", {
+      name: "Run directly on Workstation",
+    }) as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    flush(() => fireEvent.click(toggle));
     await waitFor(() =>
       expect(space.computerPolicies).toEqual([{ computer: "p1", policy: "allow" }]),
     );
-    await waitFor(() => expect(select.value).toBe("allow"));
+    await waitFor(() => expect(toggle.checked).toBe(true));
   });
 
   it("removes a saved rule from Approvals", async () => {
@@ -515,7 +506,7 @@ describe("the Settings dialog", () => {
     await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
     const scope = element<HTMLElement>(view, ".settings");
     const payments = within(scope).getByRole("switch", {
-      name: "Ask before paying, ordering, or transferring money",
+      name: "Payments, orders, or transfers",
     }) as HTMLInputElement;
     await waitFor(() => expect(payments.checked).toBe(true));
 

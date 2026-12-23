@@ -155,7 +155,6 @@ function defaults(overrides: Partial<Props> = {}): Props {
     onAddException: async () => true,
     onRemoveException: async () => true,
     onToggleException: async () => true,
-    onOpenPlugins: () => {},
     onOpenComputer: () => {},
     onSetExecutionPolicy: async () => true,
     onRefreshRules: async () => {},
@@ -169,10 +168,10 @@ function renderSection(overrides: Partial<Props> = {}) {
   return render(() => <ApprovalsSection {...defaults(overrides)} />);
 }
 
-function exceptionGroup(view: ReturnType<typeof renderSection>, title: string): HTMLElement {
+function settingsGroup(view: ReturnType<typeof renderSection>, title: string): HTMLElement {
   const heading = view.getByRole("heading", { name: title });
-  const group = heading.closest<HTMLElement>(".approvals-exceptions__group");
-  if (!group) throw new Error(`no "${title}" exceptions group`);
+  const group = heading.closest<HTMLElement>(".settings-group");
+  if (!group) throw new Error(`no "${title}" settings group`);
   return group;
 }
 
@@ -210,7 +209,7 @@ describe("ApprovalsSection approval mode", () => {
     const available = renderSection({ approvalMode: "standard", autoReviewAvailable: true });
     expect(
       available.getByRole("radio", { name: /Auto review/ }).closest("label")?.textContent,
-    ).toContain("A review model checks routine writes and changes after reading external content");
+    ).toContain("AI checks routine work; asks when unsure");
     expect(available.queryByText(/no usable review model right now/)).toBeNull();
     available.unmount();
 
@@ -223,21 +222,20 @@ describe("ApprovalsSection approval mode", () => {
     expect(selected.getByText("No usable review model")).toBeTruthy();
   });
 
-  it("explains each mode in one short sentence without old copy", () => {
+  it("orders modes monotonically and explains each in one short line", () => {
     const view = renderSection({ approvalMode: "standard", autoReviewAvailable: true });
+    const radios = view.getAllByRole("radio") as HTMLInputElement[];
+    expect(radios.map((radio) => radio.value)).toEqual(["standard", "auto", "never_ask"]);
     const label = (name: RegExp) =>
       view.getByRole("radio", { name }).closest("label")?.textContent ?? "";
-    expect(label(/Standard/)).toContain(
-      "Sandbox, reads, and allowed personal computers run directly; external writes and risky actions ask.",
-    );
-    expect(label(/Minimal prompts/)).toContain(
-      "Skip routine prompts on your own computers and tools in private Chats and solo Groups or Boards; explicit rules and high-risk boundaries still ask.",
-    );
-    expect(label(/Auto review/)).toContain(
-      "A review model checks routine writes and changes after reading external content, asking you when uncertain.",
-    );
+    expect(label(/Standard/)).toContain("Ask before external or risky actions");
+    expect(label(/Auto review/)).toContain("AI checks routine work; asks when unsure");
+    expect(label(/Minimal prompts/)).toContain("Run routine work directly; keep key safeguards");
     expect(view.container.textContent).not.toContain("config.toml");
-    expect(view.container.textContent).not.toContain("External writes and this machine ask first.");
+    expect(view.container.textContent).not.toContain("Plugins & tools");
+    // Approval modes use a fieldset + native radios rather than role="radiogroup"
+    // wrapping nested selects or buttons.
+    expect(view.container.querySelector('[role="radiogroup"]')).toBeNull();
   });
 });
 
@@ -411,7 +409,7 @@ describe("ApprovalsSection exceptions", () => {
       <ApprovalsSection {...defaults({ approvalExceptions: exceptions(), onToggleException })} />
     ));
     const payments = view.getByRole("switch", {
-      name: "Ask before paying, ordering, or transferring money",
+      name: "Payments, orders, or transfers",
     }) as HTMLInputElement;
     expect(payments.checked).toBe(true);
     flush(() => fireEvent.click(payments));
@@ -419,16 +417,15 @@ describe("ApprovalsSection exceptions", () => {
     await waitFor(() => expect(payments.checked).toBe(false));
   });
 
-  it("adds a custom Ask first rule inline with Enter and a 200-character limit", async () => {
+  it("adds a custom Always ask me rule inline with Enter and a 200-character limit", async () => {
     const onAddException = vi.fn(async () => true);
     const view = renderSection({ onAddException });
-    const ask = exceptionGroup(view, "Ask first");
-    expect(ask.textContent).toContain("Ask before paying, ordering, or transferring money");
-    expect(ask.textContent).toContain("Applies in every approval mode.");
+    const ask = settingsGroup(view, "Always ask me");
+    expect(ask.textContent).toContain("Payments, orders, or transfers");
 
-    flush(() => fireEvent.click(within(ask).getByRole("button", { name: "+ Add rule" })));
+    flush(() => fireEvent.click(within(ask).getByRole("button", { name: "+ Add" })));
     const input = ask.querySelector<HTMLInputElement>('input[name="approval_exception_ask"]');
-    if (!input) throw new Error("no Ask first input");
+    if (!input) throw new Error("no Always ask me input");
     expect(input.maxLength).toBe(200);
     expect(ask.textContent).toContain("Up to 200 characters.");
     fireEvent.input(input, { target: { value: "  Ask before emailing clients  " } });
@@ -445,10 +442,10 @@ describe("ApprovalsSection exceptions", () => {
   it("refuses a rule longer than 200 characters and keeps the draft on refusal", async () => {
     const onAddException = vi.fn(async () => false);
     const view = renderSection({ onAddException });
-    const ask = exceptionGroup(view, "Ask first");
-    flush(() => fireEvent.click(within(ask).getByRole("button", { name: "+ Add rule" })));
+    const ask = settingsGroup(view, "Always ask me");
+    flush(() => fireEvent.click(within(ask).getByRole("button", { name: "+ Add" })));
     const input = ask.querySelector<HTMLInputElement>('input[name="approval_exception_ask"]');
-    if (!input) throw new Error("no Ask first input");
+    if (!input) throw new Error("no Always ask me input");
 
     fireEvent.input(input, { target: { value: "a".repeat(201) } });
     flush();
@@ -468,7 +465,12 @@ describe("ApprovalsSection exceptions", () => {
     expect(input.value).toBe("Ask before sending files");
   });
 
-  it("adds a human Never ask rule and offers a one-click switch to Auto review", async () => {
+  it("nests Extra allow rules inside Auto review and hides the empty add control in other modes", async () => {
+    const standardEmpty = renderSection({ approvalMode: "standard" });
+    expect(standardEmpty.queryByText("Extra allow rules")).toBeNull();
+    expect(standardEmpty.queryByRole("button", { name: "Switch to Auto review" })).toBeNull();
+    standardEmpty.unmount();
+
     const [exceptions, setExceptions] = createSignal([exception()]);
     const onAddException = vi.fn(async (effect: "ask" | "allow", text: string) => {
       setExceptions((current) => [
@@ -477,45 +479,43 @@ describe("ApprovalsSection exceptions", () => {
       ]);
       return true;
     });
-    const onApprovalMode = vi.fn(async () => true);
-    const view = render(() => (
+    const autoView = render(() => (
       <ApprovalsSection
         {...defaults({
-          approvalMode: "standard",
+          approvalMode: "auto",
           approvalExceptions: exceptions(),
           onAddException,
-          onApprovalMode,
         })}
       />
     ));
-    const never = exceptionGroup(view, "Never ask");
-    expect(never.textContent).toContain("No rules saved for Auto review yet.");
-    flush(() => fireEvent.click(within(never).getByRole("button", { name: "+ Add rule" })));
-    const input = never.querySelector<HTMLInputElement>('input[name="approval_exception_allow"]');
-    if (!input) throw new Error("no Never ask input");
-    fireEvent.input(input, { target: { value: "Send routine status updates" } });
+    const nested = autoView.container.querySelector<HTMLElement>(".approvals-auto-allow");
+    if (!nested) throw new Error("no Extra allow rules block inside Auto review");
+    flush(() => fireEvent.click(within(nested).getByRole("button", { name: "+ Add" })));
+    const input = nested.querySelector<HTMLInputElement>('input[name="approval_exception_allow"]');
+    if (!input) throw new Error("no Extra allow input");
+    fireEvent.input(input, { target: { value: "Routine status updates" } });
     flush();
     flush(() => fireEvent.keyDown(input, { key: "Enter" }));
     await waitFor(() =>
-      expect(onAddException).toHaveBeenCalledWith("allow", "Send routine status updates"),
+      expect(onAddException).toHaveBeenCalledWith("allow", "Routine status updates"),
     );
-    await waitFor(() => expect(never.textContent).toContain("Send routine status updates"));
-    expect(never.textContent).toContain(
-      "Never ask rules only guide Auto review; Standard and Minimal prompts do not use them.",
-    );
-    flush(() =>
-      fireEvent.click(within(never).getByRole("button", { name: "Switch to Auto review" })),
-    );
-    await waitFor(() => expect(onApprovalMode).toHaveBeenCalledWith("auto"));
+    await waitFor(() => expect(nested.textContent).toContain("Routine status updates"));
   });
 
-  it("hides the Auto review hint once Auto review is selected", () => {
+  it("keeps saved Extra allow rules visible with a Switch to Auto review button outside Auto review", async () => {
     const existing = [
       exception(),
       exception({ id: "e1", effect: "allow", text: "Send routine status updates", created_at: 1 }),
     ];
-    const standard = renderSection({ approvalMode: "standard", approvalExceptions: existing });
-    expect(standard.getByRole("button", { name: "Switch to Auto review" })).toBeTruthy();
+    const onApprovalMode = vi.fn(async () => true);
+    const standard = renderSection({
+      approvalMode: "standard",
+      approvalExceptions: existing,
+      onApprovalMode,
+    });
+    expect(standard.getByText("Send routine status updates")).toBeTruthy();
+    flush(() => fireEvent.click(standard.getByRole("button", { name: "Switch to Auto review" })));
+    await waitFor(() => expect(onApprovalMode).toHaveBeenCalledWith("auto"));
     standard.unmount();
 
     const auto = renderSection({ approvalMode: "auto", approvalExceptions: existing });
@@ -534,8 +534,12 @@ describe("ApprovalsSection exceptions", () => {
       }),
     ];
     const onRemoveException = vi.fn(async () => false);
-    const view = renderSection({ approvalExceptions: exceptions, onRemoveException });
-    const ask = exceptionGroup(view, "Ask first");
+    const view = renderSection({
+      approvalMode: "auto",
+      approvalExceptions: exceptions,
+      onRemoveException,
+    });
+    const ask = settingsGroup(view, "Always ask me");
     const askRow = within(ask).getByText("Ask before deleting files").closest<HTMLElement>(".row");
     if (!askRow) throw new Error("no custom ask row");
     flush(() => fireEvent.click(within(askRow).getByRole("button", { name: "Remove rule" })));
@@ -545,11 +549,14 @@ describe("ApprovalsSection exceptions", () => {
     );
     expect(within(ask).getByText("Ask before deleting files")).toBeTruthy();
 
-    const never = exceptionGroup(view, "Never ask");
-    expect(within(never).getByText("Allow routine status messages")).toBeTruthy();
+    expect(view.getByText("Allow routine status messages")).toBeTruthy();
   });
 
-  it("removes a deterministic rule from its human-readable row, warning when its target is gone", async () => {
+  it("shows Remembered allowances only when deterministic allow rules exist and removes rules with confirmation", async () => {
+    const empty = renderSection({ rules: [] });
+    expect(empty.queryByRole("heading", { name: "Remembered allowances" })).toBeNull();
+    empty.unmount();
+
     let settle!: (removed: boolean) => void;
     const onRemoveRules = vi.fn(
       () =>
@@ -578,34 +585,33 @@ describe("ApprovalsSection exceptions", () => {
       ],
       onRemoveRules,
     });
-    const ask = exceptionGroup(view, "Ask first");
-    const never = exceptionGroup(view, "Never ask");
+    const ask = settingsGroup(view, "Always ask me");
+    const remembered = settingsGroup(view, "Remembered allowances");
     expect(within(ask).getByText("Shell command · docker")).toBeTruthy();
-    expect(within(never).getByText("Shell command · git · Removed Computer")).toBeTruthy();
-    expect(within(never).getByText("Scout")).toBeTruthy();
-    expect(within(never).getByText("Made by Grace")).toBeTruthy();
-    expect(within(never).getByText("Target Computer removed · not in effect")).toBeTruthy();
+    expect(within(remembered).getByText("Shell command · git · Removed Computer")).toBeTruthy();
+    expect(within(remembered).getByText("Scout")).toBeTruthy();
+    expect(within(remembered).getByText("Made by Grace")).toBeTruthy();
+    expect(within(remembered).getByText("Target Computer removed · not in effect")).toBeTruthy();
 
-    const remove = within(never).getByRole("button", {
+    const remove = within(remembered).getByRole("button", {
       name: "Remove the rule for Shell command · git · Removed Computer",
     }) as HTMLButtonElement;
     flush(() => fireEvent.click(remove));
-    // Arming stays local: nothing is removed until the row confirms.
     expect(onRemoveRules).not.toHaveBeenCalled();
-    const confirm = within(never).getByRole("button", { name: "Remove rule" });
+    const confirm = within(remembered).getByRole("button", { name: "Remove rule" });
     flush(() => fireEvent.click(confirm));
     await waitFor(() => expect(onRemoveRules).toHaveBeenCalledWith(["r1"]));
-    expect(never.querySelector(".row[aria-busy='true']")).toBeTruthy();
-    expect(within(never).getByText("Removing…")).toBeTruthy();
+    expect(remembered.querySelector(".row[aria-busy='true']")).toBeTruthy();
+    expect(within(remembered).getByText("Removing…")).toBeTruthy();
     settle(true);
     await waitFor(() =>
       expect(
-        within(never).getByRole("button", {
+        within(remembered).getByRole("button", {
           name: "Remove the rule for Shell command · git · Removed Computer",
         }),
       ).toBeTruthy(),
     );
-    expect(within(never).queryByText("Removing…")).toBeNull();
+    expect(within(remembered).queryByText("Removing…")).toBeNull();
   });
 
   it("folds a screen-rule family and reports a refused removal", async () => {
@@ -619,18 +625,18 @@ describe("ApprovalsSection exceptions", () => {
       ],
       onRemoveRules,
     });
-    const never = exceptionGroup(view, "Never ask");
-    expect(within(never).getByText("Screen control")).toBeTruthy();
-    const remove = within(never).getByRole("button", {
+    const remembered = settingsGroup(view, "Remembered allowances");
+    expect(within(remembered).getByText("Screen control")).toBeTruthy();
+    const remove = within(remembered).getByRole("button", {
       name: "Remove the rules for Screen control",
     });
     flush(() => fireEvent.click(remove));
-    flush(() => fireEvent.click(within(never).getByRole("button", { name: "Remove rules" })));
+    flush(() => fireEvent.click(within(remembered).getByRole("button", { name: "Remove rules" })));
     await waitFor(() => expect(onRemoveRules).toHaveBeenCalledWith(["r1", "r2"]));
     await waitFor(() =>
       expect(view.getByRole("alert").textContent).toBe("The rule was not removed."),
     );
-    expect(within(never).getByText("Screen control")).toBeTruthy();
+    expect(within(remembered).getByText("Screen control")).toBeTruthy();
   });
 });
 
@@ -773,19 +779,8 @@ describe("ApprovalsSection Advanced rules", () => {
   });
 });
 
-describe("ApprovalsSection Plugins entry", () => {
-  it("opens the installed plugins and Bot tools surface", () => {
-    const onOpenPlugins = vi.fn();
-    const view = renderSection({ onOpenPlugins });
-    expect(view.getByRole("heading", { name: "Plugins & tools" })).toBeTruthy();
-    expect(view.container.textContent).toContain("Manage installed plugins and Bot tools.");
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Open plugins" })));
-    expect(onOpenPlugins).toHaveBeenCalledOnce();
-  });
-});
-
 describe("ApprovalsSection Personal computers", () => {
-  it("lists the reader's Local and SSH Computers with inline execution policies", async () => {
+  it("lists personal Local and SSH Computers with Run directly switches and quiet computer settings buttons", async () => {
     const laptop = computer({ id: "p2", name: "Laptop", execution_policy: "ask_first" });
     const buildBox = computer({
       id: "s1",
@@ -807,52 +802,88 @@ describe("ApprovalsSection Personal computers", () => {
     });
 
     expect(view.getByRole("heading", { name: "Personal Computers" })).toBeTruthy();
-    expect(
-      view.getByText(
-        "Each Computer's execution policy applies only after the approval mode above lets a Bot act.",
-      ),
-    ).toBeTruthy();
-    const localSelect = view.getByRole("combobox", {
-      name: "Execution policy for Workstation",
-    }) as HTMLSelectElement;
-    expect([...localSelect.options].map((option) => option.textContent)).toEqual([
-      "Run directly",
-      "Ask once",
-      "Ask every time",
-    ]);
-    expect(localSelect.value).toBe("allow");
-    const sshSelect = view.getByRole("combobox", {
-      name: "Execution policy for Build Box",
-    }) as HTMLSelectElement;
-    expect([...sshSelect.options].map((option) => option.textContent)).toEqual([
-      "Run directly",
-      "Ask every time",
-    ]);
-    expect(sshSelect.value).toBe("ask_every");
-    expect(view.queryByRole("combobox", { name: "Execution policy for Hosted Box" })).toBeNull();
-    expect(view.queryByRole("combobox", { name: "Execution policy for Other Box" })).toBeNull();
-    expect(view.queryByText("Hosted Box")).toBeNull();
-    expect(view.queryByText("Other Box")).toBeNull();
+    const workstationSwitch = view.getByRole("switch", {
+      name: "Run directly on Workstation",
+    }) as HTMLInputElement;
+    expect(workstationSwitch.checked).toBe(true);
+    const laptopSwitch = view.getByRole("switch", {
+      name: "Run directly on Laptop",
+    }) as HTMLInputElement;
+    expect(laptopSwitch.checked).toBe(false);
+    expect(laptopSwitch.closest(".row")?.textContent).toContain("Ask once");
+    const sshSwitch = view.getByRole("switch", {
+      name: "Run directly on Build Box",
+    }) as HTMLInputElement;
+    expect(sshSwitch.checked).toBe(false);
+    expect(view.queryByRole("switch", { name: "Run directly on Hosted Box" })).toBeNull();
+    expect(view.queryByRole("switch", { name: "Run directly on Other Box" })).toBeNull();
 
     const rowName = view.container.querySelector(".approvals-computer__name")?.textContent;
     expect(rowName).toContain("Workstation");
     expect(rowName).toContain("Online");
-    expect(view.container.querySelector(".approvals-computer__hint")?.textContent).toBe(
-      "All Bots run directly in your private Chats and solo Groups or Boards.",
-    );
-    const workstationRow = view
-      .getByRole("combobox", { name: "Execution policy for Workstation" })
-      .closest<HTMLElement>(".row");
+    const workstationRow = workstationSwitch.closest<HTMLElement>(".row");
     if (!workstationRow) throw new Error("no Workstation row");
-    flush(() =>
-      fireEvent.click(
-        within(workstationRow).getByRole("button", { name: "Open computer settings" }),
-      ),
-    );
+    const settingsBtn = within(workstationRow).getByRole("button", { name: "Computer settings" });
+    expect(settingsBtn.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-gear");
+    flush(() => fireEvent.click(settingsBtn));
     expect(onOpenComputer).toHaveBeenCalledWith("p1");
   });
 
-  it("applies an inline policy optimistically and rolls it back when refused", async () => {
+  it("keeps Local computer switches honest and interactive under Minimal prompts while noting personal chat behavior", async () => {
+    const pcAskEvery = computer({ id: "p1", name: "Workstation", execution_policy: "ask_every" });
+    const pcAskFirst = computer({ id: "p2", name: "Laptop", execution_policy: "ask_first" });
+    const pcAllow = computer({ id: "p3", name: "Studio", execution_policy: "allow" });
+    const ssh = computer({
+      id: "s1",
+      kind: "ssh",
+      name: "Build Box",
+      execution_policy: "ask_every",
+    });
+    const onSetExecutionPolicy = vi.fn(async () => true);
+    const view = renderSection({
+      approvalMode: "never_ask",
+      computers: [pcAskEvery, pcAskFirst, pcAllow, ssh],
+      onSetExecutionPolicy,
+    });
+
+    const localSwitch = view.getByRole("switch", {
+      name: "Run directly on Workstation",
+    }) as HTMLInputElement;
+    expect(localSwitch.checked).toBe(false);
+    expect(localSwitch.disabled).toBe(false);
+    expect(localSwitch.closest(".row")?.textContent).toContain("Direct in personal chats");
+    flush(() => fireEvent.click(localSwitch));
+    await waitFor(() => expect(onSetExecutionPolicy).toHaveBeenCalledWith(pcAskEvery, "allow"));
+
+    const askFirstSwitch = view.getByRole("switch", {
+      name: "Run directly on Laptop",
+    }) as HTMLInputElement;
+    expect(askFirstSwitch.checked).toBe(false);
+    expect(askFirstSwitch.disabled).toBe(false);
+    expect(askFirstSwitch.closest(".row")?.textContent).toContain(
+      "Ask once · Direct in personal chats",
+    );
+
+    const allowSwitch = view.getByRole("switch", {
+      name: "Run directly on Studio",
+    }) as HTMLInputElement;
+    expect(allowSwitch.checked).toBe(true);
+    expect(allowSwitch.disabled).toBe(false);
+    expect(allowSwitch.closest(".row")?.textContent).not.toContain("Direct in personal chats");
+    flush(() => fireEvent.click(allowSwitch));
+    await waitFor(() => expect(onSetExecutionPolicy).toHaveBeenCalledWith(pcAllow, "ask_every"));
+
+    const sshSwitch = view.getByRole("switch", {
+      name: "Run directly on Build Box",
+    }) as HTMLInputElement;
+    expect(sshSwitch.checked).toBe(false);
+    expect(sshSwitch.disabled).toBe(false);
+    expect(sshSwitch.closest(".row")?.textContent).not.toContain("Direct in personal chats");
+    flush(() => fireEvent.click(sshSwitch));
+    await waitFor(() => expect(onSetExecutionPolicy).toHaveBeenCalledWith(ssh, "allow"));
+  });
+
+  it("applies a Run directly toggle optimistically and rolls it back when refused", async () => {
     const pc = computer({ id: "p1", name: "Workstation", execution_policy: "ask_first" });
     let settle!: (saved: boolean) => void;
     const onSetExecutionPolicy = vi.fn(
@@ -865,26 +896,20 @@ describe("ApprovalsSection Personal computers", () => {
       computers: [pc],
       onSetExecutionPolicy,
     });
-    const select = view.getByRole("combobox", {
-      name: "Execution policy for Workstation",
-    }) as HTMLSelectElement;
-    expect(select.value).toBe("ask_first");
-    flush(() => fireEvent.change(select, { target: { value: "allow" } }));
+    const toggle = view.getByRole("switch", {
+      name: "Run directly on Workstation",
+    }) as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    flush(() => fireEvent.click(toggle));
     expect(onSetExecutionPolicy).toHaveBeenCalledWith(pc, "allow");
-    // The optimistic draft moves the picker while the write is in flight.
-    expect(select.value).toBe("allow");
-    expect(select.disabled).toBe(true);
+    expect(toggle.checked).toBe(true);
+    expect(toggle.disabled).toBe(true);
     settle(false);
-    await waitFor(() => expect(select.value).toBe("ask_first"));
+    await waitFor(() => expect(toggle.checked).toBe(false));
     await waitFor(() =>
       expect(view.getByRole("alert").textContent).toBe("The execution policy was not saved."),
     );
-    expect(select.disabled).toBe(false);
-
-    flush(() => fireEvent.change(select, { target: { value: "ask_every" } }));
-    expect(onSetExecutionPolicy).toHaveBeenLastCalledWith(pc, "ask_every");
-    settle(false);
-    await waitFor(() => expect(select.value).toBe("ask_first"));
+    expect(toggle.disabled).toBe(false);
   });
 
   it("hides the whole Personal computers block when the reader has none", () => {

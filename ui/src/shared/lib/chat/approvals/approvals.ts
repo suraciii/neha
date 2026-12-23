@@ -10,7 +10,8 @@ import type {
   GroupApproval,
   RecordEvent,
 } from "@/shared/api";
-import type { MessageKey } from "@/shared/i18n";
+import { type MessageKey, t } from "@/shared/i18n";
+import { escapeControls } from "@/shared/lib/format";
 import { compareSeq } from "@/shared/lib/primitives";
 import { approvalIntent } from "./approvalIntent";
 import { readOutgoingDraft, readOutgoingDraftValues } from "./outgoingDraft";
@@ -392,53 +393,1207 @@ export function cautionsOf(approval: Approval): Caution[] {
   return knownCautions(approval.cautions);
 }
 
-// The only reasons whose card may still fold its real command. Every other
-// reason — review, first-screen use, first-app control, a cross-computer
-// pivot, an SSH action, Space management, or a reason a later build adds —
-// keeps the real command open regardless of the reader's fold preference.
-const LOW_RISK_REASONS: ReadonlySet<string> = new Set(["policy", "rule"]);
-
-// A shell command that reads a secret, a credential store, or the environment
-// stays open even under a policy or rule reason: a friendly Bot note must not
-// hide it behind the fold preference.
-const SENSITIVE_SHELL_COMMAND =
-  /\b(?:printenv|env|set|credentials|secrets)\b|(?:^|[^A-Za-z0-9_])(?:\.ssh|\.env|\.aws|\.gnupg|\.npmrc|\.pypirc|\.netrc|id_rsa|id_ed25519)(?:[^A-Za-z0-9_]|$)|\/etc\/shadow\b/i;
-
-// The card facts that decide whether a real command stays open.
-export interface ApprovalRiskFacts {
+// The card facts shared by ApprovalCard and GroupApprovalCard presentation helpers.
+export interface ApprovalPresentationFacts {
   tool: string;
   server?: string | null;
+  summary?: string | null;
   arguments?: Record<string, unknown> | null;
   reason?: string | null;
   ambiguous?: boolean | null;
   cautions?: Caution[] | null;
+  cwd?: string | null;
+  path_style?: Approval["path_style"] | null;
+  lasting_scope?: ApprovalScope | string | null;
   outgoing_draft?: unknown;
 }
 
-function sensitiveShellCommand(arguments_: ApprovalRiskFacts["arguments"]): boolean {
-  const command = arguments_?.command;
-  return typeof command === "string" && SENSITIVE_SHELL_COMMAND.test(command);
+export type ApprovalRiskFacts = ApprovalPresentationFacts;
+
+export type DestructiveApprovalKind = "deletes_files" | "not_undoable";
+
+export type VisibleApprovalCaution =
+  "deletes_files" | "not_undoable" | "changes_security" | "shares_data";
+
+// Built-in tools whose action permanently deletes an object or credential.
+function isDestructiveBuiltinTool(tool: string): boolean {
+  return (
+    tool.startsWith("space_delete_") || tool === "automation_delete" || tool === "delete_credential"
+  );
+}
+
+const DELETE_FILE_CLIS = new Set(["rm", "rmdir", "shred", "remove-item", "del", "erase"]);
+const IRREVERSIBLE_CLIS = new Set([
+  "dd",
+  "mkfs",
+  "format",
+  "truncate",
+  "chmod",
+  "chown",
+  "kill",
+  "killall",
+  "pkill",
+  "stop-process",
+  "taskkill",
+]);
+const INLINE_SHELL_CLIS = new Set(["sh", "bash", "zsh", "dash", "fish", "ash"]);
+const POWERSHELL_CLIS = new Set(["pwsh", "powershell"]);
+const GIT_GLOBAL_VALUE_FLAGS = new Set([
+  "-C",
+  "-c",
+  "--git-dir",
+  "--work-tree",
+  "--namespace",
+  "--super-prefix",
+  "--config-env",
+]);
+const SUDO_VALUE_FLAGS = new Set([
+  "-u",
+  "-g",
+  "-h",
+  "-p",
+  "-C",
+  "-D",
+  "-R",
+  "-T",
+  "-U",
+  "--user",
+  "--group",
+  "--host",
+  "--prompt",
+  "--chroot",
+  "--chdir",
+]);
+const ENV_VALUE_FLAGS = new Set(["-u", "-C", "-S", "--unset", "--chdir", "--split-string"]);
+const NICE_VALUE_FLAGS = new Set(["-n", "--adjustment"]);
+const TIMEOUT_VALUE_FLAGS = new Set(["-k", "-s", "--kill-after", "--signal"]);
+const STDBUF_VALUE_FLAGS = new Set(["-i", "-o", "-e"]);
+const XARGS_VALUE_FLAGS = new Set([
+  "-I",
+  "-J",
+  "-L",
+  "-n",
+  "-P",
+  "-s",
+  "-d",
+  "-E",
+  "-a",
+  "-R",
+  "--replace",
+  "--max-lines",
+  "--max-args",
+  "--max-procs",
+  "--max-chars",
+  "--delimiter",
+  "--eof",
+  "--arg-file",
+]);
+const SIMPLE_WRAPPERS = new Set(["command", "nohup", "time", "exec", "setsid"]);
+const FACT_ONLY_WRAPPERS = new Set(["npx", "pnpx", "bunx"]);
+
+// Strips a matching ` (in <cwd>)` or truncated ` (in <prefix>…)` suffix when
+// `cwd` is known, keeping literal command parentheticals untouched.
+function stripRecordedCwdSuffix(
+  text: string,
+  cwd: string | null | undefined,
+  escapeCwd = true,
+): string {
+  const cleanCwd = cwd ? (escapeCwd ? escapeControls(cwd) : cwd) : null;
+  if (!cleanCwd) return text;
+  const exactSuffix = ` (in ${cleanCwd})`;
+  if (text.endsWith(exactSuffix)) return text.slice(0, -exactSuffix.length);
+  if (text.endsWith(")")) {
+    const marker = text.lastIndexOf(" (in ");
+    if (marker >= 0) {
+      const inner = text.slice(marker + 5, -1);
+      if (inner.endsWith("…")) {
+        const prefix = inner.slice(0, -1);
+        if (prefix.length > 0 && cleanCwd.startsWith(prefix)) {
+          return text.slice(0, marker);
+        }
+      }
+    }
+  }
+  return text;
+}
+
+function unescapedRawDetail(
+  approval: Pick<ApprovalPresentationFacts, "tool" | "summary" | "cwd">,
+): string {
+  const summary = (approval.summary ?? "").trim();
+  if (summary === "") return "";
+  const withoutCwd = stripRecordedCwdSuffix(summary, approval.cwd, false);
+  const prefix = `${approval.tool}:`;
+  if (withoutCwd.startsWith(prefix)) return withoutCwd.slice(prefix.length).trim();
+  return withoutCwd;
+}
+
+function commandTextOf(approval: ApprovalPresentationFacts): string {
+  if (typeof approval.arguments?.command === "string" && approval.arguments.command.trim() !== "") {
+    return approval.arguments.command.trim();
+  }
+  return unescapedRawDetail(approval);
+}
+
+function findSubshellEnd(command: string, start: number, windows: boolean): number {
+  let depth = 1;
+  let single = false;
+  let double = false;
+  for (let index = start; index < command.length; index++) {
+    const ch = command.charAt(index);
+    if (single) {
+      if (ch === "'") single = false;
+      continue;
+    }
+    if (double) {
+      if (!windows && ch === "\\" && index + 1 < command.length) {
+        index++;
+        continue;
+      }
+      if (ch === '"') double = false;
+      continue;
+    }
+    if (ch === "'") {
+      single = true;
+      continue;
+    }
+    if (ch === '"') {
+      double = true;
+      continue;
+    }
+    if (!windows && ch === "\\" && index + 1 < command.length) {
+      index++;
+      continue;
+    }
+    if (ch === "(") depth += 1;
+    else if (ch === ")") {
+      depth -= 1;
+      if (depth === 0) return index;
+    }
+  }
+  return command.length - 1;
+}
+
+function findBacktickEnd(command: string, start: number, windows: boolean): number {
+  for (let index = start; index < command.length; index++) {
+    const ch = command.charAt(index);
+    if (!windows && ch === "\\" && index + 1 < command.length) {
+      index++;
+      continue;
+    }
+    if (ch === "`") return index;
+  }
+  return command.length - 1;
+}
+
+// Splits a shell command into unquoted stages on `;`, `&&`, `||`, `|`, `&`
+// (outside redirections), `\n`, `\r`, `(`, `)`, while respecting single/double
+// quotes and POSIX backslashes. Also extracts `$(...)` and backtick bodies.
+function splitShellStages(command: string, windows: boolean): string[] {
+  const stages: string[] = [];
+  let current = "";
+  let single = false;
+  let double = false;
+
+  const flush = () => {
+    const trimmed = current.trim();
+    if (trimmed !== "") stages.push(trimmed);
+    current = "";
+  };
+
+  for (let index = 0; index < command.length; index++) {
+    const ch = command.charAt(index);
+    if (single) {
+      current += ch;
+      if (ch === "'") single = false;
+      continue;
+    }
+    if (double) {
+      if (!windows && ch === "\\" && index + 1 < command.length) {
+        current += ch + command.charAt(index + 1);
+        index++;
+        continue;
+      }
+      if (ch === '"') {
+        current += ch;
+        double = false;
+        continue;
+      }
+      if (ch === "$" && command.charAt(index + 1) === "(") {
+        const end = findSubshellEnd(command, index + 2, windows);
+        if (end > index + 2) {
+          stages.push(...splitShellStages(command.slice(index + 2, end), windows));
+        }
+        current += command.slice(index, end + 1);
+        index = end;
+        continue;
+      }
+      if (ch === "`") {
+        const end = findBacktickEnd(command, index + 1, windows);
+        if (end > index + 1) {
+          stages.push(...splitShellStages(command.slice(index + 1, end), windows));
+        }
+        current += command.slice(index, end + 1);
+        index = end;
+        continue;
+      }
+      current += ch;
+      continue;
+    }
+
+    if (ch === "'") {
+      single = true;
+      current += ch;
+      continue;
+    }
+    if (ch === '"') {
+      double = true;
+      current += ch;
+      continue;
+    }
+    if (!windows && ch === "\\" && index + 1 < command.length) {
+      current += ch + command.charAt(index + 1);
+      index++;
+      continue;
+    }
+    if (ch === "$" && command.charAt(index + 1) === "(") {
+      const end = findSubshellEnd(command, index + 2, windows);
+      if (end > index + 2) {
+        stages.push(...splitShellStages(command.slice(index + 2, end), windows));
+      }
+      current += command.slice(index, end + 1);
+      index = end;
+      continue;
+    }
+    if (ch === "`") {
+      const end = findBacktickEnd(command, index + 1, windows);
+      if (end > index + 1) {
+        stages.push(...splitShellStages(command.slice(index + 1, end), windows));
+      }
+      current += command.slice(index, end + 1);
+      index = end;
+      continue;
+    }
+    if (ch === ";" || ch === "\n" || ch === "\r" || ch === "(" || ch === ")") {
+      flush();
+      continue;
+    }
+    if (ch === "|") {
+      flush();
+      if (command.charAt(index + 1) === "|") index++;
+      continue;
+    }
+    if (ch === "&") {
+      const prev = index > 0 ? command.charAt(index - 1) : "";
+      const next = command.charAt(index + 1);
+      if (next === "&") {
+        flush();
+        index++;
+        continue;
+      }
+      if (prev === ">" || prev === "<" || next === ">") {
+        current += ch;
+        continue;
+      }
+      flush();
+      continue;
+    }
+    current += ch;
+  }
+  flush();
+  return stages;
+}
+
+function skipWrapperFlags(
+  tokens: string[],
+  start: number,
+  valueFlags: ReadonlySet<string>,
+): number {
+  let index = start;
+  while (index < tokens.length) {
+    const token = tokens[index] ?? "";
+    if (token === "--") return index + 1;
+    if (!token.startsWith("-") || token === "-") return index;
+    if (valueFlags.has(token)) {
+      index += 2;
+      continue;
+    }
+    index += 1;
+  }
+  return index;
+}
+
+function unwrapCommandTokens(tokens: string[], mode: "destructive" | "fact"): string[] {
+  let index = 0;
+  while (index < tokens.length) {
+    const token = tokens[index] ?? "";
+    if (ENV_ASSIGNMENT.test(token)) {
+      index += 1;
+      continue;
+    }
+    const cli = normalizeFactCli(token);
+    if (cli === "sudo") {
+      index = skipWrapperFlags(tokens, index + 1, SUDO_VALUE_FLAGS);
+      continue;
+    }
+    if (cli === "env") {
+      index = skipWrapperFlags(tokens, index + 1, ENV_VALUE_FLAGS);
+      continue;
+    }
+    if (cli === "nice") {
+      index = skipWrapperFlags(tokens, index + 1, NICE_VALUE_FLAGS);
+      continue;
+    }
+    if (cli === "timeout") {
+      const afterFlags = skipWrapperFlags(tokens, index + 1, TIMEOUT_VALUE_FLAGS);
+      // Skip the positional <duration> argument.
+      index = afterFlags < tokens.length ? afterFlags + 1 : afterFlags;
+      continue;
+    }
+    if (cli === "stdbuf") {
+      index = skipWrapperFlags(tokens, index + 1, STDBUF_VALUE_FLAGS);
+      continue;
+    }
+    if (cli === "xargs" && mode === "destructive") {
+      index = skipWrapperFlags(tokens, index + 1, XARGS_VALUE_FLAGS);
+      continue;
+    }
+    if (SIMPLE_WRAPPERS.has(cli)) {
+      index = skipWrapperFlags(tokens, index + 1, new Set());
+      continue;
+    }
+    if (mode === "fact" && FACT_ONLY_WRAPPERS.has(cli) && index + 1 < tokens.length) {
+      index = skipWrapperFlags(tokens, index + 1, new Set());
+      continue;
+    }
+    break;
+  }
+  return tokens.slice(index);
+}
+
+function classifyDestructiveStage(
+  stageTokens: string[],
+  windows: boolean,
+  depth: number,
+): DestructiveApprovalKind | null {
+  const tokens = unwrapCommandTokens(stageTokens, "destructive");
+  const head = tokens[0];
+  if (!head) return null;
+  const cli = normalizeFactCli(head);
+  if (cli === "") return null;
+
+  if (DELETE_FILE_CLIS.has(cli)) return "deletes_files";
+  if (IRREVERSIBLE_CLIS.has(cli) || cli.startsWith("mkfs.")) return "not_undoable";
+
+  if (cli === "find") {
+    return tokens.slice(1).includes("-delete") ? "deletes_files" : null;
+  }
+
+  if (cli === "git") {
+    const subIndex = skipWrapperFlags(tokens, 1, GIT_GLOBAL_VALUE_FLAGS);
+    const sub = tokens[subIndex]?.toLowerCase();
+    if (sub === "clean") return "deletes_files";
+    if (sub === "reset") {
+      for (const arg of tokens.slice(subIndex + 1)) {
+        if (arg === "--") break;
+        if (arg === "--hard") return "not_undoable";
+      }
+      return null;
+    }
+    if (sub === "push") {
+      for (const arg of tokens.slice(subIndex + 1)) {
+        if (arg === "--") break;
+        if (
+          arg === "--force" ||
+          arg === "--force-with-lease" ||
+          arg.startsWith("--force-with-lease=") ||
+          arg === "-f" ||
+          /^-[A-Za-z]*f[A-Za-z]*$/.test(arg)
+        ) {
+          return "not_undoable";
+        }
+      }
+      return null;
+    }
+    return null;
+  }
+
+  if (depth < 3 && INLINE_SHELL_CLIS.has(cli)) {
+    for (let i = 1; i < tokens.length; i++) {
+      const arg = tokens[i] ?? "";
+      if (arg === "--") break;
+      if (!arg.startsWith("-")) break;
+      if (arg === "-c" || /^-[A-Za-z]*c$/.test(arg)) {
+        const inner = tokens[i + 1];
+        if (inner) return classifyDestructiveCommand(inner, windows, depth + 1);
+        break;
+      }
+    }
+  }
+
+  if (depth < 3 && cli === "cmd") {
+    for (let i = 1; i < tokens.length; i++) {
+      const arg = (tokens[i] ?? "").toLowerCase();
+      if (arg === "/c" || arg === "/k") {
+        const rest = tokens.slice(i + 1);
+        if (rest.length === 1 && rest[0]) {
+          return classifyDestructiveCommand(rest[0], true, depth + 1);
+        }
+        if (rest.length > 1) {
+          return classifyDestructiveStage(rest, true, depth + 1);
+        }
+        break;
+      }
+    }
+  }
+
+  if (depth < 3 && POWERSHELL_CLIS.has(cli)) {
+    for (let i = 1; i < tokens.length; i++) {
+      const arg = (tokens[i] ?? "").toLowerCase();
+      if (arg === "-c" || arg === "-command") {
+        const rest = tokens.slice(i + 1);
+        if (rest.length === 1 && rest[0]) {
+          return classifyDestructiveCommand(rest[0], windows, depth + 1);
+        }
+        if (rest.length > 1) {
+          return classifyDestructiveStage(rest, windows, depth + 1);
+        }
+        break;
+      }
+    }
+  }
+
+  return null;
+}
+
+function classifyDestructiveCommand(
+  command: string,
+  windows: boolean,
+  depth = 0,
+): DestructiveApprovalKind | null {
+  let found: DestructiveApprovalKind | null = null;
+  for (const stage of splitShellStages(command, windows)) {
+    const words =
+      shellWords(stage, windows) ?? tokenizeCommand(stage, windows ? "windows" : "posix");
+    const kind = classifyDestructiveStage(words, windows, depth);
+    if (kind === "deletes_files") return "deletes_files";
+    if (kind !== null) found = kind;
+  }
+  return found;
 }
 
 /**
- * Whether an Approval Card must show the real command regardless of the
- * reader's fold preference. Only a non-ambiguous "policy" or "rule" action
- * with no caution, no screen action, no outgoing draft, no sensitive shell
- * command, and a trustworthy model intent may fold.
+ * Classifies genuinely destructive or irreversible approvals without tagging
+ * routine shell, process_start, write_file, or run_skill_script calls.
+ */
+export function destructiveApprovalKind(
+  approval: ApprovalPresentationFacts,
+): DestructiveApprovalKind | null {
+  if (approval.server !== undefined && approval.server !== null) return null;
+  if (isDestructiveBuiltinTool(approval.tool)) return "not_undoable";
+  if (approval.tool === "shell" || approval.tool === "process_start") {
+    const command = commandTextOf(approval);
+    if (command === "") return null;
+    return classifyDestructiveCommand(command, approval.path_style === "windows");
+  }
+  return null;
+}
+
+export function isDestructiveApproval(approval: ApprovalPresentationFacts): boolean {
+  return destructiveApprovalKind(approval) !== null;
+}
+
+/**
+ * The high-signal cautions shown as pills on an Approval Card. Routine
+ * `not_undoable` markers on ordinary shell/process/file/script calls are
+ * omitted; genuinely destructive actions get a specific warning, and
+ * `changes_security` / `shares_data` are always kept when recorded.
+ */
+export function visibleApprovalCautions(
+  approval: ApprovalPresentationFacts,
+): VisibleApprovalCaution[] {
+  const result: VisibleApprovalCaution[] = [];
+  const destructive = destructiveApprovalKind(approval);
+  if (destructive !== null) result.push(destructive);
+  const raw = knownCautions(approval.cautions);
+  if (raw.includes("changes_security")) result.push("changes_security");
+  if (raw.includes("shares_data")) result.push("shares_data");
+  return result;
+}
+
+// Whether an approval fills a saved Vault credential into a screen or app.
+export function isVaultFillApproval(
+  approval: Pick<ApprovalPresentationFacts, "tool" | "arguments">,
+): boolean {
+  if (approval.tool === "app_type_secret") return true;
+  if (approval.tool !== "screen_act" && approval.tool !== "app_act") return false;
+  const actions = approval.arguments?.actions;
+  if (!Array.isArray(actions)) return false;
+  return actions.some(
+    (action) =>
+      typeof action === "object" &&
+      action !== null &&
+      (action as Record<string, unknown>).kind === "type_secret",
+  );
+}
+
+const URL_PATTERN = /\bhttps?:\/\/[^\s"'`<>()[\]{}]+/gi;
+
+function isLocalHostname(host: string): boolean {
+  const normalized = host
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.$/, "")
+    .toLowerCase();
+  return (
+    normalized === "" ||
+    normalized === "localhost" ||
+    normalized.endsWith(".localhost") ||
+    normalized === "::1" ||
+    normalized === "::" ||
+    normalized === "0.0.0.0" ||
+    /^127\./.test(normalized)
+  );
+}
+
+function hostFromUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim().replace(/[),.;:]+$/, "");
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname
+      .replace(/^\[|\]$/g, "")
+      .replace(/\.$/, "")
+      .toLowerCase();
+    if (isLocalHostname(host)) return null;
+    return escapeControls(host);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Extracts up to 2 unique external hostnames from shell/process commands or
+ * browser_navigate URLs, ignoring loopback hosts (`localhost`, `127.0.0.1`,
+ * `::1`).
+ */
+export function externalHostsOf(approval: ApprovalPresentationFacts): string[] {
+  const hosts: string[] = [];
+  const push = (host: string | null) => {
+    if (!host || hosts.includes(host) || hosts.length >= 2) return;
+    hosts.push(host);
+  };
+  if (approval.tool === "browser_navigate" || approval.tool === "web_fetch") {
+    const rawUrl =
+      typeof approval.arguments?.url === "string"
+        ? approval.arguments.url
+        : unescapedRawDetail(approval);
+    push(hostFromUrl(rawUrl));
+    return hosts;
+  }
+  if (approval.tool === "shell" || approval.tool === "process_start") {
+    const command = commandTextOf(approval);
+    for (const match of command.matchAll(URL_PATTERN)) {
+      push(hostFromUrl(match[0]));
+      if (hosts.length >= 2) break;
+    }
+  }
+  return hosts;
+}
+
+/**
+ * External hostnames shown as `To <host>` pills on an Approval Card.
+ * Suppresses a duplicate pill on `browser_navigate` / `web_fetch` when the
+ * primary fact line already displays that exact hostname.
+ */
+export function visibleExternalHosts(approval: ApprovalPresentationFacts): string[] {
+  const hosts = externalHostsOf(approval);
+  if (
+    hosts.length === 0 ||
+    (approval.tool !== "browser_navigate" && approval.tool !== "web_fetch")
+  ) {
+    return hosts;
+  }
+  const shownFact = approvalFactLine(approval);
+  return shownFact ? hosts.filter((host) => host !== shownFact) : hosts;
+}
+
+// Internal Neha managed storage paths (e.g. `/.neha/local/<uuid>`,
+// `\.neha\local\<uuid>`, `/.neha/workspaces/...`) stay off the primary card.
+const INTERNAL_MANAGED_CWD = /(?:^|[\\/])\.neha[\\/](?:local|workspaces|spaces|bots)(?:[\\/]|$)/i;
+const WINDOWS_DRIVE = /^[A-Za-z]:$/;
+
+/**
+ * Formats a recorded working directory for the primary card surface: hides
+ * internal `.neha/` storage paths and compacts real user folders to their last
+ * 1–2 segments (e.g. `Projects / ticket-app`).
+ */
+export function formatApprovalCwd(cwd: string | null | undefined): string | null {
+  if (typeof cwd !== "string") return null;
+  const trimmed = cwd.trim();
+  if (trimmed === "" || trimmed === ".") return null;
+  if (INTERNAL_MANAGED_CWD.test(trimmed)) return null;
+  const segments = trimmed.split(/[\\/]+/).filter((part) => part !== "" && part !== ".");
+  if (segments.length === 0) return trimmed === "/" ? "/" : null;
+  const withoutDrive =
+    segments.length > 1 && WINDOWS_DRIVE.test(segments[0] ?? "") ? segments.slice(1) : segments;
+  const shown = withoutDrive.slice(-2).map((segment) => escapeControls(segment));
+  return shown.join(" / ");
+}
+
+const SECRET_ACTION_TOOLS = new Set(["screen_act", "app_act", "app_type_secret"]);
+
+function localizeRawDetailClauses(tool: string, text: string, external: boolean): string {
+  let out = text.replace(/… \((\d+) bytes omitted\) …/g, (_match, count: string) =>
+    t("tool.summary.bytesOmitted", { count }),
+  );
+  if (!external && SECRET_ACTION_TOOLS.has(tool)) {
+    if (tool === "app_type_secret") {
+      out = out.replace(
+        /^type secret "([^"]+)" \(([^)]+)\) into (.+)$/,
+        (_match, entry: string, field: string, target: string) =>
+          t("tool.summary.typeSecretFieldInto", { entry, field, target: target.trim() }),
+      );
+      out = out.replace(
+        /^type secret "([^"]+)" into (.+)$/,
+        (_match, entry: string, target: string) =>
+          t("tool.summary.typeSecretInto", { entry, target: target.trim() }),
+      );
+    }
+    out = out.replace(
+      /type secret "([^"]+)" \(([^)]+)\)/g,
+      (_match, entry: string, field: string) => t("tool.summary.typeSecretField", { entry, field }),
+    );
+    out = out.replace(/type secret "([^"]+)"/g, (_match, entry: string) =>
+      t("tool.summary.typeSecret", { entry }),
+    );
+  }
+  return out;
+}
+
+/**
+ * Clean raw command or summary text for the expanded `<pre>` detail block,
+ * stripping any redundant leading `<tool>:` or `<toolLabel>:`/`<toolLabel>：`
+ * prefix and any duplicate trailing ` (in <cwd>)` suffix.
+ */
+export function rawApprovalDetail(
+  approval: Pick<ApprovalPresentationFacts, "tool" | "summary" | "cwd" | "server">,
+  toolLabel: string,
+): string {
+  const raw = (approval.summary ?? "").trim();
+  if (raw === "") return "";
+  const external = approval.server !== undefined && approval.server !== null;
+  const escaped = escapeControls(raw);
+  let body = stripRecordedCwdSuffix(escaped, approval.cwd);
+  if (!external && body === `${approval.tool} on this Computer`) {
+    return t("tool.summary.computer", { tool: toolLabel });
+  }
+  const prefixes = [`${approval.tool}:`, `${toolLabel}:`, `${toolLabel}：`];
+  for (const prefix of prefixes) {
+    if (prefix.length > 1 && body.startsWith(prefix)) {
+      body = body.slice(prefix.length).trim();
+      break;
+    }
+  }
+  return localizeRawDetailClauses(approval.tool, body, external);
+}
+
+const SCRIPT_FILE_EXT = /\.(?:cjs|mjs|js|ts|py|sh|ps1|bat|cmd)$/i;
+const SCRIPT_INTERPRETERS = new Set([
+  "node",
+  "python",
+  "python3",
+  "bash",
+  "sh",
+  "zsh",
+  "pwsh",
+  "powershell",
+  "ruby",
+  "perl",
+  "bun",
+  "deno",
+  "tsx",
+  "ts-node",
+  "cmd",
+]);
+const INTERPRETER_INLINE_FLAGS = new Set(["-e", "--eval", "-p", "--print", "-c", "-m", "-command"]);
+const INTERPRETER_VALUE_FLAGS = new Set([
+  "-r",
+  "--require",
+  "--import",
+  "--env-file",
+  "--conditions",
+  "--loader",
+  "-I",
+  "-W",
+  "-X",
+  "--config",
+  "-o",
+]);
+
+function isScriptInterpreter(cli: string): boolean {
+  return SCRIPT_INTERPRETERS.has(cli) || /^python\d+(?:\.\d+)*$/.test(cli);
+}
+const FACT_SUBCOMMAND_CLIS = new Set([
+  "git",
+  "npm",
+  "pnpm",
+  "yarn",
+  "bun",
+  "cargo",
+  "docker",
+  "kubectl",
+  "gh",
+  "uv",
+  "pip",
+  "pip3",
+  "brew",
+  "apt",
+  "apt-get",
+  "systemctl",
+  "neha",
+  "go",
+  "just",
+  "make",
+]);
+const FACT_RUN_SCRIPT_CLIS = new Set(["npm", "pnpm", "yarn", "bun"]);
+const FACT_RECOGNIZABLE_CLIS = new Set([
+  "dsh",
+  "codex",
+  "claude",
+  "pi",
+  "opencode",
+  "agy",
+  "pytest",
+  "vitest",
+  "jest",
+  "playwright",
+  "eslint",
+  "biome",
+  "tsc",
+  "ruff",
+  "mypy",
+  "rustc",
+  "node",
+  "deno",
+  "python",
+  "python3",
+  "ruby",
+  "perl",
+  "curl",
+  "wget",
+  "ssh",
+  "scp",
+  "rsync",
+  "tar",
+  "zip",
+  "unzip",
+  "rg",
+  "grep",
+  "find",
+  "ls",
+  "cat",
+  "head",
+  "tail",
+  "cp",
+  "mv",
+  "rm",
+  "mkdir",
+  "rmdir",
+  "chmod",
+  "chown",
+  "kill",
+  "pkill",
+  "killall",
+  "powershell",
+  "pwsh",
+  "cmd",
+]);
+
+function basenameOfPath(path: string): string | null {
+  const trimmed = path.trim();
+  if (trimmed === "") return null;
+  if (trimmed === "/" || trimmed === ".") return trimmed;
+  const parts = trimmed.split(/[\\/]+/).filter((part) => part !== "");
+  const last = parts.pop();
+  return last ? escapeControls(last) : null;
+}
+
+function tokenizeCommand(command: string, pathStyle?: Approval["path_style"] | null): string[] {
+  const words = shellWords(command, pathStyle === "windows");
+  if (words !== null && words.length > 0) return words;
+  return command
+    .trim()
+    .split(/\s+/)
+    .map((token) => token.replace(/^["']|["']$/g, ""))
+    .filter(Boolean);
+}
+
+function normalizeFactCli(token: string): string {
+  const base = token.split(/[\\/]/).pop() ?? "";
+  return base.toLowerCase().replace(/\.(?:exe|cmd|bat)$/, "");
+}
+
+function shellCommandFact(
+  command: string,
+  pathStyle?: Approval["path_style"] | null,
+): string | null {
+  const trimmed = command.trim();
+  if (trimmed === "") return null;
+  const tokens = tokenizeCommand(trimmed, pathStyle);
+  if (tokens.length === 0) return null;
+
+  const rest = unwrapCommandTokens(tokens, "fact");
+  const head = rest[0];
+  if (!head) return null;
+
+  // Extract a script filename only when it is the command head itself
+  // (`./deploy.sh`, `dsh-milestones.cjs`) or the first non-flag script argument
+  // of a recognized interpreter — never from unrelated commands like `rm` or `cat`.
+  if (!head.startsWith("-") && !/^https?:\/\//i.test(head) && SCRIPT_FILE_EXT.test(head)) {
+    const name = basenameOfPath(head);
+    if (name) return name;
+  }
+
+  const cli = normalizeFactCli(head);
+  if (cli === "") return null;
+
+  if (isScriptInterpreter(cli)) {
+    let argIndex = 1;
+    if ((cli === "bun" || cli === "deno") && rest[argIndex] === "run") {
+      argIndex += 1;
+    }
+    while (argIndex < rest.length) {
+      const arg = rest[argIndex] ?? "";
+      if (arg === "--") {
+        argIndex += 1;
+        break;
+      }
+      if (cli === "cmd" && /^\/[a-z]$/i.test(arg)) {
+        argIndex += 1;
+        continue;
+      }
+      const lower = arg.toLowerCase();
+      if (INTERPRETER_INLINE_FLAGS.has(lower)) {
+        argIndex = rest.length;
+        break;
+      }
+      if (INTERPRETER_VALUE_FLAGS.has(arg)) {
+        argIndex += 2;
+        continue;
+      }
+      if (arg.startsWith("-")) {
+        argIndex += 1;
+        continue;
+      }
+      break;
+    }
+    const candidate = rest[argIndex];
+    if (
+      candidate &&
+      !candidate.startsWith("-") &&
+      !candidate.startsWith("@") &&
+      !/^https?:\/\//i.test(candidate) &&
+      SCRIPT_FILE_EXT.test(candidate)
+    ) {
+      const name = basenameOfPath(candidate);
+      if (name) return name;
+    }
+  }
+
+  if (FACT_SUBCOMMAND_CLIS.has(cli)) {
+    const second = rest[1];
+    if (second && !second.startsWith("-") && SUBCOMMAND_WORD.test(second)) {
+      if (FACT_RUN_SCRIPT_CLIS.has(cli) && second === "run") {
+        const script = rest[2];
+        if (script && !script.startsWith("-") && SUBCOMMAND_WORD.test(script)) {
+          return escapeControls(`${cli} run ${script}`);
+        }
+      }
+      if (cli === "docker" && second === "compose") {
+        const action = rest[2];
+        if (action && !action.startsWith("-") && SUBCOMMAND_WORD.test(action)) {
+          return escapeControls(`docker compose ${action}`);
+        }
+      }
+      return escapeControls(`${cli} ${second}`);
+    }
+    return escapeControls(cli);
+  }
+
+  if (FACT_RECOGNIZABLE_CLIS.has(cli)) {
+    return escapeControls(cli);
+  }
+
+  return null;
+}
+
+function secretEntryNameOf(approval: ApprovalPresentationFacts): string | null {
+  const argEntry = approval.arguments?.entry;
+  if (typeof argEntry === "string" && argEntry.trim() !== "") {
+    return escapeControls(argEntry.trim());
+  }
+  const actions = approval.arguments?.actions;
+  if (Array.isArray(actions)) {
+    for (const action of actions) {
+      if (
+        typeof action === "object" &&
+        action !== null &&
+        (action as Record<string, unknown>).kind === "type_secret"
+      ) {
+        const entry = (action as Record<string, unknown>).entry;
+        if (typeof entry === "string" && entry.trim() !== "") {
+          return escapeControls(entry.trim());
+        }
+      }
+    }
+  }
+  const match = (approval.summary ?? "").match(/type secret "([^"]+)"/);
+  return match?.[1] ? escapeControls(match[1]) : null;
+}
+
+function mcpServerNameOf(approval: ApprovalPresentationFacts): string {
+  const scope = approval.lasting_scope;
+  if (scope && typeof scope === "object" && "server" in scope && scope.server?.server) {
+    return escapeControls(scope.server.server);
+  }
+  const summary = (approval.summary ?? "").trim();
+  const colon = summary.indexOf(":");
+  if (colon > 0) {
+    const prefix = summary.slice(0, colon).trim();
+    if (prefix !== "" && prefix !== approval.tool) return escapeControls(prefix);
+  }
+  return escapeControls(approval.server ?? "");
+}
+
+function approvalFactInfo(
+  approval: ApprovalPresentationFacts,
+): { text: string; specific: boolean } | null {
+  if (approval.server !== undefined && approval.server !== null) {
+    const serverName = mcpServerNameOf(approval);
+    const toolName = escapeControls(approval.tool);
+    return {
+      text: serverName ? `${serverName} · ${toolName}` : toolName,
+      specific: true,
+    };
+  }
+
+  if (isVaultFillApproval(approval)) {
+    const entry = secretEntryNameOf(approval);
+    return entry ? { text: entry, specific: true } : null;
+  }
+
+  if (FILE_TOOLS.has(approval.tool)) {
+    const rawPath =
+      typeof approval.arguments?.path === "string"
+        ? approval.arguments.path
+        : unescapedRawDetail(approval);
+    if (rawPath !== `${approval.tool} on this Computer`) {
+      const name = basenameOfPath(rawPath);
+      if (name) return { text: name, specific: true };
+    }
+    return null;
+  }
+
+  if (approval.tool === "run_skill_script") {
+    const skill =
+      typeof approval.arguments?.skill === "string" ? approval.arguments.skill.trim() : "";
+    const script =
+      typeof approval.arguments?.script === "string" ? approval.arguments.script.trim() : "";
+    if (skill && script) {
+      return { text: `${escapeControls(skill)} · ${escapeControls(script)}`, specific: true };
+    }
+    const scope = approval.lasting_scope;
+    if (scope && typeof scope === "object" && "script" in scope) {
+      return {
+        text: `${escapeControls(scope.script.skill)} · ${escapeControls(scope.script.script)}`,
+        specific: true,
+      };
+    }
+    const detail = unescapedRawDetail(approval);
+    if (detail !== "" && detail !== "run_skill_script on this Computer") {
+      const slash = detail.match(/^([^/\s]+)\s*\/\s*(.+)$/);
+      if (slash?.[1] && slash[2]) {
+        return {
+          text: `${escapeControls(slash[1].trim())} · ${escapeControls(slash[2].trim())}`,
+          specific: true,
+        };
+      }
+      return { text: escapeControls(detail), specific: true };
+    }
+    return null;
+  }
+
+  if (approval.tool === "browser_navigate" || approval.tool === "web_fetch") {
+    const rawUrl =
+      typeof approval.arguments?.url === "string"
+        ? approval.arguments.url
+        : unescapedRawDetail(approval);
+    const host = hostFromUrl(rawUrl);
+    return host ? { text: host, specific: true } : null;
+  }
+
+  if (approval.tool === "transfer_file") {
+    const candidate = [
+      approval.arguments?.path,
+      approval.arguments?.source,
+      approval.arguments?.src,
+      approval.arguments?.destination,
+      approval.arguments?.dest,
+      approval.arguments?.file,
+    ].find((value): value is string => typeof value === "string" && value.trim() !== "");
+    const rawPath = candidate ?? unescapedRawDetail(approval);
+    if (
+      rawPath !== "" &&
+      rawPath !== "transfer_file on this Computer" &&
+      rawPath !== "transfer_file"
+    ) {
+      const name = basenameOfPath(rawPath);
+      if (name) return { text: name, specific: true };
+    }
+    return null;
+  }
+
+  if (approval.tool === "shell" || approval.tool === "process_start") {
+    const extracted = shellCommandFact(commandTextOf(approval), approval.path_style);
+    if (extracted !== null) return { text: extracted, specific: true };
+    return {
+      text: t(
+        approval.tool === "process_start"
+          ? "approval.fact.backgroundRun"
+          : "approval.fact.runCommand",
+      ),
+      specific: false,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Deterministic, concise 1-line fact for an Approval Card's primary surface.
+ */
+export function approvalFactLine(approval: ApprovalPresentationFacts): string | null {
+  return approvalFactInfo(approval)?.text ?? null;
+}
+
+/**
+ * Whether `approvalFactLine` extracted a specific, readable target (not just a
+ * generic fallback label).
+ */
+export function hasReadableApprovalFact(approval: ApprovalPresentationFacts): boolean {
+  return approvalFactInfo(approval)?.specific === true;
+}
+
+// A shell command that reads a secret, a credential store, or the environment
+// stays open even under a routine rule reason: a friendly Bot note must not
+// hide it behind folded details.
+const SENSITIVE_SHELL_COMMAND =
+  /\b(?:printenv|env|set|credentials|secrets)\b|(?:^|[^A-Za-z0-9_])(?:\.ssh|\.env|\.aws|\.gnupg|\.npmrc|\.pypirc|\.netrc|id_rsa|id_ed25519)(?:[^A-Za-z0-9_]|$)|\/etc\/shadow\b/i;
+
+// Sensitive credential or secret file paths on file or transfer tools.
+const SENSITIVE_FILE_PATH =
+  /(?:^|[\\/\s"'])(?:\.ssh|\.env(?:\.[^\\/\s"']*)?|\.aws|\.gnupg|\.npmrc|\.pypirc|\.netrc|id_rsa|id_ed25519)(?:$|[\\/\s"'.:])|(?:^|[\s"'])\/etc\/shadow(?:$|[\s"'])/i;
+
+// Approval reasons that cross a security boundary and always show full details.
+const HIGH_RISK_REASONS: ReadonlySet<string> = new Set([
+  "ssh_action",
+  "cross_computer_pivot",
+  "space_management",
+]);
+
+/**
+ * Whether an approval targets sensitive shell environment/credential commands
+ * or sensitive file paths (`.ssh`, `.env`, `.aws`, `.gnupg`, `.npmrc`,
+ * `.pypirc`, `.netrc`, `id_rsa`, `id_ed25519`, `/etc/shadow`).
+ */
+export function hasSensitiveTarget(approval: ApprovalPresentationFacts): boolean {
+  if (approval.server !== undefined && approval.server !== null) return false;
+  if (approval.tool === "shell" || approval.tool === "process_start") {
+    const command = commandTextOf(approval);
+    return command !== "" && SENSITIVE_SHELL_COMMAND.test(command);
+  }
+  if (FILE_TOOLS.has(approval.tool)) {
+    const rawPath =
+      typeof approval.arguments?.path === "string"
+        ? approval.arguments.path
+        : unescapedRawDetail(approval);
+    return rawPath !== "" && SENSITIVE_FILE_PATH.test(rawPath);
+  }
+  if (approval.tool === "transfer_file") {
+    const candidates = [
+      approval.arguments?.path,
+      approval.arguments?.source,
+      approval.arguments?.src,
+      approval.arguments?.destination,
+      approval.arguments?.dest,
+      approval.arguments?.file,
+    ].filter((value): value is string => typeof value === "string" && value.trim() !== "");
+    if (candidates.length > 0) {
+      return candidates.some((candidate) => SENSITIVE_FILE_PATH.test(candidate));
+    }
+    const fallback = unescapedRawDetail(approval);
+    return fallback !== "" && SENSITIVE_FILE_PATH.test(fallback);
+  }
+  return false;
+}
+
+/**
+ * Authoritative high-risk predicate shared by default detail disclosure and
+ * headline attribution. Routine actions stay folded and calm; genuine security
+ * traps, destructive commands, sensitive targets, boundary crossings, and
+ * opaque calls never hide behind collapsed details or an unattributed headline.
  */
 export function isHighRiskApproval(
-  approval: ApprovalRiskFacts,
+  approval: ApprovalPresentationFacts,
   intent: string | null = approvalIntent(approval),
 ): boolean {
   if (approval.outgoing_draft !== undefined && approval.outgoing_draft !== null) return true;
-  // Check the raw list before filtering: a caution this client does not know
-  // is still the Space saying the action is risky.
-  if (Array.isArray(approval.cautions) && approval.cautions.length > 0) return true;
-  if (typeof approval.reason !== "string" || !LOW_RISK_REASONS.has(approval.reason)) return true;
+  if (isVaultFillApproval(approval)) return true;
+  if (isDestructiveApproval(approval)) return true;
+  if (hasSensitiveTarget(approval)) return true;
+  const cautions = visibleApprovalCautions(approval);
+  if (cautions.includes("changes_security") || cautions.includes("shares_data")) return true;
+  if (
+    Array.isArray(approval.cautions) &&
+    approval.cautions.some((caution) => !CAUTIONS.has(caution as Caution))
+  ) {
+    return true;
+  }
   if (approval.ambiguous === true) return true;
-  if (approval.tool === "screen_act") return true;
-  if (approval.tool === "shell" && sensitiveShellCommand(approval.arguments)) return true;
-  return intent === null;
+  if (typeof approval.reason === "string" && HIGH_RISK_REASONS.has(approval.reason)) return true;
+  if (approval.reason === "review") {
+    if (
+      (approval.server === undefined || approval.server === null) &&
+      (approval.tool === "shell" || approval.tool === "process_start")
+    ) {
+      const command = commandTextOf(approval);
+      if (command !== "" && hasUnsafeShellSyntax(command, approval.path_style === "windows")) {
+        return true;
+      }
+    }
+    if (externalHostsOf(approval).length > 0) return true;
+    if (intent === null) return true;
+  }
+  if (
+    (approval.server === undefined || approval.server === null) &&
+    approval.tool === "screen_act" &&
+    intent === null
+  ) {
+    return true;
+  }
+  if (intent === null && !hasReadableApprovalFact(approval)) return true;
+  return false;
+}
+
+/**
+ * Whether an Approval Card expands raw command and path details by default.
+ * Delegates to the single authoritative `isHighRiskApproval` predicate so
+ * routine cards fold cleanly while high-risk and opaque cards stay open.
+ */
+export function shouldShowDetailsByDefault(
+  approval: ApprovalPresentationFacts,
+  intent: string | null = approvalIntent(approval),
+): boolean {
+  return isHighRiskApproval(approval, intent);
 }
 
 // The browser preference for showing a low-risk card's real command. It is

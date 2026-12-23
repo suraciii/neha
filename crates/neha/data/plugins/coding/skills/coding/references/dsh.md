@@ -32,6 +32,7 @@ Out of the box, only `DEEPSEEK_API_KEY` (`deepseek-official` / `deepseek-flash`)
 - First run (pass `cwd` in `process_start`, let NDJSON stream to stdout rather than redirecting to a log file, and omit `--session-id` because an unknown ID is an error):
   `dsh --profile headless --json --approval-policy never "<task>"`
 - Once started in the background with `notify_on_exit: true`, reply briefly and end your turn to wait for exit or silence wake.
+- Do not wrap a `dsh` session in an exit-and-restart polling script; stay attached to one background `process_start` with `watch_idle_secs` or check on demand with `process_read`.
 - This keeps the default `workspace-write` OS sandbox and uses `--approval-policy never` so a headless run does not stall on an approval.
 - Add `--add-dir <abs-path>` for extra writable directories. `--permission-mode danger-full-access` disables all OS sandboxing; use it only with explicit User approval or when the environment is already sandboxed.
 - Read `sessionId` from the first NDJSON line `{"type":"session","sessionId":"session-...","cwd":"..."}`.

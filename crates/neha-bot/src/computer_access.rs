@@ -519,10 +519,11 @@ pub fn tainted_outside_computer_with_cold(
     let Some(view) = state.runs.get(&run.id) else {
         return false;
     };
-    // A process wake's input was produced by a program on the Computer, not
-    // by a person. It is text the Bot did not write, so external content is in
-    // play for the rest of the Run.
-    if view.origin == RunOrigin::ProcessEvent {
+    // A process wake from an untrusted or legacy origin (`external_taint != Some(false)`)
+    // fails closed to external. A clean solo space-owned wake (`Some(false)`)
+    // starts external-clean and becomes external only if a later action reads
+    // outside the Space's own machines.
+    if view.origin == RunOrigin::ProcessEvent && view.external_taint != Some(false) {
         return true;
     }
     // A Home action records no target, so an action without one belongs to the

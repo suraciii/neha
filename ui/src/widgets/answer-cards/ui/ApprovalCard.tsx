@@ -1,44 +1,42 @@
-import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js";
+import { createEffect, createSignal, createUniqueId, For, Show, untrack } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
 import type {
   Approval,
   ApprovalScope,
   BotPicture,
-  Caution,
   Computer,
   OutgoingDraftValues,
 } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import {
+  approvalFactLine,
   approvalIntent,
   cautionsOf,
+  clippedText,
+  formatApprovalCwd,
+  hasReadableApprovalFact,
   isHighRiskApproval,
   isLongSummary,
+  isVaultFillApproval,
   isWaitingApproval,
   localScope,
+  oneLine,
+  rawApprovalDetail,
   readApprovalExpandDetails,
   rememberApprovalExpandDetails,
+  shouldShowDetailsByDefault,
+  type VisibleApprovalCaution,
+  visibleApprovalCautions,
+  visibleExternalHosts,
 } from "@/shared/lib/chat";
 import { computerDisplayName, computerKind, computerNameOf } from "@/shared/lib/computers";
 import { escapeControls } from "@/shared/lib/format";
-import { actionSummary, toolDisplayName } from "@/shared/lib/tools";
+import { toolDisplayName } from "@/shared/lib/tools";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import OutgoingDraftCard from "./OutgoingDraftCard";
 import "./ApprovalCard.css";
-
-function isVaultFillApproval(approval: Approval): boolean {
-  if (approval.tool === "app_type_secret") return true;
-  if (approval.tool !== "screen_act" && approval.tool !== "app_act") return false;
-  const actions = approval.arguments?.actions;
-  if (!Array.isArray(actions)) return false;
-  return actions.some(
-    (action) =>
-      typeof action === "object" &&
-      action !== null &&
-      (action as Record<string, unknown>).kind === "type_secret",
-  );
-}
 
 interface ApprovalCardProps {
   approval: Approval;
@@ -99,7 +97,7 @@ interface ApprovalCardProps {
 }
 
 // The built-in tools whose action runs a command on the Computer.
-const COMMAND_TOOLS = new Set(["shell", "run_skill_script"]);
+const COMMAND_TOOLS = new Set(["shell", "process_start", "run_skill_script"]);
 
 // The built-in tools whose action reaches a file.
 const FILE_TOOLS = new Set(["read_file", "write_file", "list_files"]);
@@ -112,13 +110,18 @@ const FILE_TOOLS = new Set(["read_file", "write_file", "list_files"]);
 // disclosure.
 const READ_ONLY_FIRST_USE_TOOLS = new Set(["list_files", "read_file", "shell"]);
 
-// The three cautions the card can show, each with the sentence the reader
-// reads beside it. The record owns the vocabulary; the card owns the words.
-const CAUTIONS: Record<Caution, MessageKey> = {
-  not_undoable: "approval.caution.notUndoable",
+const VISIBLE_CAUTIONS: Record<VisibleApprovalCaution, MessageKey> = {
+  deletes_files: "approval.caution.deletesFiles",
+  not_undoable: "approval.caution.irreversible",
   changes_security: "approval.caution.changesSecurity",
   shares_data: "approval.caution.sharesData",
 };
+
+const DANGER_CAUTIONS: ReadonlySet<VisibleApprovalCaution> = new Set([
+  "deletes_files",
+  "not_undoable",
+  "changes_security",
+]);
 
 function isReadOnlyFirstUse(approval: Approval): boolean {
   if (
@@ -135,9 +138,9 @@ function isReadOnlyFirstUse(approval: Approval): boolean {
   return !cautionsOf(approval).includes("not_undoable");
 }
 
-// The sentence the card opens with. It is about the Bot and what it asks to
-// do. A tool a server owns is named by the server's identity, whatever the
-// tool is called; the built-in tools are judged by their own names.
+// The sentence the card opens with when no model-authored intent serves as
+// headline. A tool a server owns is named by the server's identity, whatever
+// the tool is called; the built-in tools are judged by their own names.
 function headlineOf(approval: Approval, namedTarget: boolean): MessageKey {
   if (approval.server) return "approval.headline.callTool";
   if (approval.reason === "first_app_control") return "approval.headline.controlApps";
@@ -200,46 +203,51 @@ function isAnswerable(approval: Approval): boolean {
 // One action a Bot waits to run until the User answers.
 export default function ApprovalCard(props: ApprovalCardProps) {
   const summaryId = createUniqueId();
-  // A long summary starts open; high-risk cards keep the full command visible
-  // by default, and a reader can still fold the long detail explicitly.
-  const [longOpen, setLongOpen] = createSignal(true);
-  // The remembered browser preference for low-risk cards. A high-risk card
-  // ignores it and always shows its real command.
-  const [detailsOpen, setDetailsOpen] = createSignal(readApprovalExpandDetails());
+  const intent = () => approvalIntent(props.approval);
+  const highRisk = () => isHighRiskApproval(props.approval, intent());
+  const defaultOpen = () => shouldShowDetailsByDefault(props.approval, intent());
 
-  // The stream shows one waiting card at a time, in the same component: a
-  // reader who folded the previous card's long summary does not find the
-  // next card's summary folded, and a new card reads the current preference.
+  // Long summaries start open when details are shown by default, and can be
+  // folded explicitly.
+  const [longOpen, setLongOpen] = createSignal(true);
+  const [detailsOpen, setDetailsOpen] = createSignal(
+    untrack(() => defaultOpen() || readApprovalExpandDetails()),
+  );
+  // Settled cards stay collapsed to one quiet row until the reader opens Details.
+  const [settledOpen, setSettledOpen] = createSignal(false);
+
+  // The stream shows one waiting card at a time, in the same component: reset
+  // local fold state when the displayed approval changes.
   createEffect(
-    () => props.approval.approval,
-    (id, previous) => {
-      if (previous !== undefined && previous !== id) {
+    () => ({ id: props.approval.approval, openByDefault: defaultOpen() }),
+    (next, previous) => {
+      if (previous !== undefined && previous.id !== next.id) {
         setLongOpen(true);
-        setDetailsOpen(readApprovalExpandDetails());
+        setDetailsOpen(next.openByDefault || readApprovalExpandDetails());
+        setSettledOpen(false);
       }
     },
   );
 
-  // The Bot's own phrase when the Space recorded a trustworthy model intent
-  // in the card's arguments. A raw command, path, or kind chain is never
-  // shown as intent.
-  const intent = () => approvalIntent(props.approval);
-  // A card with cautions, a cross-boundary reason, an outgoing draft, or no
-  // trustworthy intent must show the real command regardless of preference.
-  const highRisk = () => isHighRiskApproval(props.approval, intent());
-  // Whether the real command is visible on this card.
-  const commandOpen = () => highRisk() || detailsOpen();
-  const toggleCommand = () => {
-    if (highRisk()) return;
+  const toggleDetails = () => {
     const next = !detailsOpen();
     setDetailsOpen(next);
-    rememberApprovalExpandDetails(next);
+    if (!defaultOpen()) {
+      rememberApprovalExpandDetails(next);
+    }
   };
 
   // A built-in tool is named in the reader's language through the one catalog;
   // the tool names an MCP server chose are external text, so the card shows
   // their control and bidi characters as escapes and the heading wraps them.
-  const tool = () => toolDisplayName(props.approval.tool, Boolean(props.approval.server));
+  const server = () => Boolean(props.approval.server);
+  const tool = () => toolDisplayName(props.approval.tool, server());
+
+  const firstUse = () => props.approval.reason === "first_use_local";
+  const computerUpdate = () =>
+    props.approval.tool === "space_update_computer" ||
+    isComputerUpdateScope(props.approval.lasting_scope);
+  const readOnlyFirstUse = () => isReadOnlyFirstUse(props.approval);
 
   // The machine a first-use card asks about. A copy's first-use answer can
   // name the Local source through its lasting range while its action runs on
@@ -268,15 +276,8 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   const targetName = () => {
     const computer = namedComputerId();
     if (!computer) return null;
-    // The Home record names its own machine when the Chat's list omits it: a
-    // Bot shared with a reader does not list a Computer that reader cannot see.
-    // It still goes through the one naming rule so a factory default or empty
-    // record name reads in the reader's language.
     const known = targetComputer();
     if (known) {
-      // An unnamed record has no readable machine name to weave into the
-      // first-use sentence; the card keeps its nameless wording instead of
-      // printing the generic "Computer" placeholder.
       if (known.name.trim() === "") {
         return firstUse() ? null : computerNameOf(computer, props.computers, props.computerNames);
       }
@@ -288,9 +289,6 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     }
     const named = props.computerNames?.[computer]?.trim();
     if (named) return named;
-    // A first-use headline, reason, and button weave the machine into a
-    // sentence. An unknown identifier is not a readable name, so that card
-    // falls back to its nameless wording rather than exposing the raw id.
     if (firstUse()) return null;
     return computerNameOf(computer, props.computers, props.computerNames);
   };
@@ -299,67 +297,52 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     if (!known) return null;
     return computerKind(known);
   };
-  // The machine's kind, not its word: whether the card must name its Home
-  // machine turns on what that machine is.
   const targetIsSsh = () => targetComputer()?.kind === "ssh";
 
-  // The Cross-Computer Pivot guard: a Run that read outside its local machine
-  // now asks to act on it. The card says so plainly and takes one answer.
   const pivot = () => props.approval.reason === "cross_computer_pivot";
-  // The reviewer's sentence exists only when Auto review actually raised the
-  // card. An empty value is a boundary card that never reached the reviewer.
   const reviewReason = () => {
     const said = props.approval.review_reason;
     return typeof said === "string" && said.trim() !== "" ? said : null;
   };
 
-  // The question the card asks. It names the Bot and what it wants to do.
-  const headline = () =>
+  const fallbackHeadline = () =>
     t(headlineOf(props.approval, targetName() !== null), {
       name: props.botName,
       tool: tool(),
       computer: targetName() ?? "",
     });
 
-  // Whether the action belongs to an MCP server rather than a built-in tool.
-  const server = () => Boolean(props.approval.server);
-  // The first use of a Local Computer has one compact confirmation with three
-  // shapes: the machine owner's own Chat allows that Bot first and every Bot
-  // of theirs second, a shared container keeps the one-time answer first and
-  // that lasting answer second, and a card offering no lasting answer only
-  // allows once.
-  const firstUse = () => props.approval.reason === "first_use_local";
-  // The first use of a Local Computer stays a first-use card under the same
-  // consent gate; only its sentence turns gentle when the Space proved the
-  // action read-only by omitting the `not_undoable` caution (for a shell
-  // command, only when the Space actually sent the cautions list).
-  const readOnlyFirstUse = () => isReadOnlyFirstUse(props.approval);
+  // On routine low-risk personal cards, promote a clean model-authored intent
+  // directly to <h2>. On high-risk, review, or shared-group cards, keep the
+  // system-authored <h2> and render the intent underneath as a quiet quote so
+  // a prompt-injected Bot can never impersonate Neha's own headline.
+  const usesIntentHeadline = () =>
+    intent() !== null &&
+    !highRisk() &&
+    props.approval.reason !== "review" &&
+    !props.group &&
+    !firstUse() &&
+    !computerUpdate() &&
+    props.approval.reason !== "read_grant" &&
+    props.approval.reason !== "grant";
 
-  // The action's summary, in the Space's own words and with its own bound: a
-  // summary over 4096 bytes says how many bytes it left out, and that sentence
-  // must reach the reader rather than a raw argument the Space did not send.
-  // When `cwd` is shown separately on `.approval__cwd`, strip the duplicate
-  // trailing ` (in <cwd>)` suffix from the summary line.
-  const summary = () =>
-    actionSummary(props.approval.tool, props.approval.summary, server(), {
-      cwd: props.approval.cwd || null,
-      stripCwd: true,
-    });
-  const long = () => isLongSummary(props.approval.summary);
-  // A long summary is clipped only after an explicit fold on a high-risk
-  // card; the default state always shows the full command.
-  const folded = () => long() && highRisk() && !longOpen();
-  const collapsed = () => !commandOpen();
+  const headline = () =>
+    usesIntentHeadline() ? (intent() ?? fallbackHeadline()) : fallbackHeadline();
+  const attributedQuote = () => (usesIntentHeadline() ? null : intent());
 
-  // The directory the run works in, when the list named one: the action lands
-  // there, so the card names it next to the action it belongs to. The Space
-  // spells the directory it normalized, and a last name that ends in a space
-  // is its own directory, so the card shows the recorded spelling exactly.
+  const factLine = () => approvalFactLine(props.approval);
+  const displayFact = () => factLine() ?? tool();
   const cwd = () => props.approval.cwd || null;
+  const shortCwd = () => formatApprovalCwd(cwd());
+  const detailText = () => rawApprovalDetail(props.approval, tool());
+  const hasDetails = () => detailText() !== "" || cwd() !== null;
+  const long = () => isLongSummary(detailText());
+  const folded = () => long() && detailsOpen() && !longOpen();
 
-  // Why the Bot asks. The first use of the User's own Computer comes first,
-  // whatever else is true; an ambiguous action has no rule behind it, so it
-  // cannot claim one. A Cross-Computer Pivot has its own plain explanation.
+  const visibleCautions = () => visibleApprovalCautions(props.approval);
+  const externalHosts = () => visibleExternalHosts(props.approval);
+
+  // Why the Bot asks.
   const reason = () => {
     const approval = props.approval;
     if (approval.reason === "cross_computer_pivot") {
@@ -410,23 +393,18 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                       ? isVaultFillApproval(approval)
                         ? t("chat.approval.reason.vaultFill")
                         : reviewReason() !== null
-                          ? t("chat.approval.reason.reviewHeading")
-                          : t("chat.approval.reason.reviewBoundary")
+                          ? escapeControls(reviewReason() ?? "")
+                          : props.group
+                            ? t("chat.approval.reason.sharedConversation")
+                            : t("chat.approval.reason.externalContent")
                       : approval.ambiguous
                         ? t("chat.approval.reason.ambiguous")
                         : t("chat.approval.reason.rule");
   };
 
-  // What an Always allow would cover. A null scope is the Space saying that
-  // no lasting rule can come from this action; a missing one is a Space that
-  // does not say, which leaves this page to name what it can see.
+  // What an Always allow would cover.
   const scope = () => {
     const approval = props.approval;
-    // An explicit `lasting_scope_display`, including an explicit null, is the
-    // Space's own answer and never falls back to the raw scope or a local
-    // derivation. Only a record that omits the display field falls back to
-    // `lasting_scope`, and only when both are absent does this page derive
-    // what it can see.
     const shownScope =
       approval.lasting_scope_display !== undefined
         ? approval.lasting_scope_display
@@ -446,35 +424,24 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     )
       return null;
     if (shownScope !== undefined) {
-      // An empty sentence is a pre-upgrade record spelling "no lasting rule",
-      // and an empty range would offer an answer that covers nothing.
       if (typeof shownScope === "string") {
         return shownScope === "" ? null : t("approval.scope", { scope: scopeText(shownScope) });
       }
       if ("legacy" in shownScope && shownScope.legacy === "") return null;
       return t("approval.scope", { scope: scopeText(shownScope) });
     }
-    // The first use of a Local Computer has no derived range: an old record
-    // without a stated scope still offers no lasting answer.
     if (approval.reason === "first_use_local") return null;
     const local = localScope(approval);
     return local ? t("approval.scope", { scope: t(local.key, local.params) }) : null;
   };
 
-  // Whether the card's machine is the Chat's own Home Computer.
   const onHome = () =>
     Boolean(props.homeComputer) && props.approval.computer === props.homeComputer;
 
-  // Where the action would run, at the top of the card: its machine and kind,
-  // or just its name when the page has names alone.
   const targetLine = () => {
     const name = targetName();
     if (name === null) return null;
-    // The first-use headline names the machine itself, so the badge would
-    // only repeat it.
     if (firstUse()) return null;
-    // Home keeps its older wording unless it is an SSH Computer: that machine
-    // is somewhere else entirely, and the card is the only place naming it.
     if (onHome() && !targetIsSsh()) return null;
     const kind = targetKind();
     return kind === null
@@ -482,11 +449,6 @@ export default function ApprovalCard(props: ApprovalCardProps) {
       : t("chatActions.approval.computer", { computer: name, kind });
   };
 
-  // Whether the card offers a lasting answer. A folder grant on a Local
-  // Computer widens the owner's machine access for later runs, so only the
-  // owner makes one; a User the Bot is shared with allows the action once. A
-  // Cross-Computer Pivot never offers one, because the Run would carry the
-  // taint of what it read into a lasting rule.
   const lastingOffered = () =>
     !pivot() &&
     (!props.group || props.machineOwnerFirstUse === true) &&
@@ -496,13 +458,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     scope() !== null &&
     ((props.approval.reason !== "grant" && props.approval.reason !== "read_grant") ||
       props.canLasting !== false);
-  const computerUpdate = () =>
-    props.approval.tool === "space_update_computer" ||
-    isComputerUpdateScope(props.approval.lasting_scope);
 
-  // The lasting answer names the machine it covers, so a reader never takes it
-  // for one that reaches another Computer. The first-use card words its own
-  // lasting choice below, so this covers the other reasons.
   const lastingLabel = () => {
     if (computerUpdate()) return t("chat.approval.alwaysAllowComputerUpdate");
     const name = onHome() && !targetIsSsh() ? null : targetName();
@@ -516,10 +472,6 @@ export default function ApprovalCard(props: ApprovalCardProps) {
       : t("chatActions.approval.alwaysAllowOn", { computer: name });
   };
 
-  // The sentence an Always allow covers, shown only when the card offers one.
-  // The first-use and Computer-update cards hide the general range: their
-  // buttons already say what lasts, and only a shared container keeps one
-  // clarifying line for first-use.
   const offeredScope = () => {
     if (firstUse()) {
       if (props.group !== true || !lastingOffered()) return null;
@@ -532,7 +484,6 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     return lastingOffered() ? scope() : null;
   };
 
-  // What the answer was. The card shows the outcome in place of its actions.
   const outcome = () => {
     if (props.approval.expired) return t("approval.outcome.expired");
     if (props.approval.decided === true) {
@@ -563,16 +514,11 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     return null;
   };
 
-  // The first-use primary answer always sends lasting=false. In the owner's
-  // own Chat that records the Bot-level first use, so the button names that
-  // Bot; a shared container or a card with no lasting answer covers only this
-  // once. The lasting answer covering every Bot of the owner's is secondary.
   const firstUsePrimaryLabel = () =>
     !props.group && lastingOffered()
       ? t("chat.approval.onlyThisBot", { name: props.botName })
       : t("chat.approval.firstUseAllowOnce");
 
-  // The owner-wide answer names the machine when the card knows it.
   const allowAllBotsLabel = () => {
     const computer = targetName();
     return computer === null
@@ -580,8 +526,6 @@ export default function ApprovalCard(props: ApprovalCardProps) {
       : t("chat.approval.allowAllBotsOn", { computer });
   };
 
-  // What the outcome's mark says: a check for an allow, an x for a deny, and a
-  // clock for an offer that ended. The word beside it carries the meaning.
   const outcomeMark = () => {
     if (props.approval.expired) return "clock";
     if (props.approval.decided === false) return "x";
@@ -589,8 +533,30 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     return "clock";
   };
 
-  // Where the card stands among the cards that wait. The stream shows one at a
-  // time, so a stack of more than one names the place and the way to the rest.
+  const settledTitle = () =>
+    intent() ??
+    (hasReadableApprovalFact(props.approval) ? factLine() : null) ??
+    (!firstUse() && detailText() ? clippedText(oneLine(detailText()), 48) : null) ??
+    headline();
+
+  const hasSettledDetails = () =>
+    hasDetails() ||
+    reviewReason() !== null ||
+    Boolean(props.approval.subagent_title) ||
+    visibleCautions().length > 0;
+
+  const settingsButton = () => (
+    <Show when={!props.readOnly && props.onOpenApprovalsSettings}>
+      <IconButton
+        icon="gear"
+        size="sm"
+        class="approval__settings"
+        label={t("approval.manageSettings")}
+        onClick={() => props.onOpenApprovalsSettings?.()}
+      />
+    </Show>
+  );
+
   const total = () => props.stack?.length ?? 0;
   const place = () => (props.position ?? 0) + 1;
   const stacked = () => total() > 1 && outcome() === null;
@@ -599,128 +565,219 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     <Show
       when={props.approval.outgoing_draft}
       fallback={
-        <article
-          class="approval"
-          aria-live="polite"
-          data-approval={props.approval.approval}
-          tabindex={-1}
+        <Show
+          when={outcome() === null}
+          fallback={
+            <article
+              class="approval approval--settled"
+              aria-live="polite"
+              data-approval={props.approval.approval}
+              tabindex={-1}
+            >
+              <div class="approval__settled-row">
+                <div class="approval__settled-summary">
+                  <span
+                    class={`approval__outcome ${props.approval.decided === false ? "approval__outcome--denied" : ""} ${props.approval.expired ? "approval__outcome--expired" : ""}`}
+                    role="status"
+                  >
+                    <Icon name={outcomeMark()} size="sm" />
+                    {outcome()}
+                  </span>
+                  <span class="approval__settled-sep" aria-hidden="true">
+                    ·
+                  </span>
+                  <span class="approval__settled-title">{settledTitle()}</span>
+                </div>
+                <Show when={hasSettledDetails()}>
+                  <Button
+                    variant="link"
+                    size="sm"
+                    class="approval__toggle"
+                    ariaExpanded={settledOpen()}
+                    ariaControls={summaryId}
+                    iconEnd={settledOpen() ? "chevron-up" : "chevron-down"}
+                    onClick={() => setSettledOpen(!settledOpen())}
+                  >
+                    {settledOpen() ? t("approval.showLess") : t("approval.details")}
+                  </Button>
+                </Show>
+              </div>
+              <Show when={settledOpen() && hasSettledDetails()}>
+                <div id={summaryId} class="approval__settled-details">
+                  <Show when={targetLine()}>
+                    {(line) => <p class="approval__computer">{line()}</p>}
+                  </Show>
+                  <Show when={props.approval.subagent_title}>
+                    {(title) => (
+                      <p class="approval__source">
+                        {t("approval.subagent", { title: escapeControls(title()) })}
+                      </p>
+                    )}
+                  </Show>
+                  <Show when={detailText()}>
+                    {(text) => <pre class="approval__summary">{text()}</pre>}
+                  </Show>
+                  <Show when={cwd()}>
+                    {(path) => (
+                      <p class="approval__cwd">
+                        {t("approval.cwd", { path: escapeControls(path()) })}
+                      </p>
+                    )}
+                  </Show>
+                  <Show when={visibleCautions().length > 0}>
+                    <ul class="approval__cautions">
+                      <For each={visibleCautions()}>
+                        {(caution) => (
+                          <li
+                            class={`approval__caution${DANGER_CAUTIONS.has(caution) ? " approval__caution--danger" : ""}`}
+                          >
+                            {t(VISIBLE_CAUTIONS[caution])}
+                          </li>
+                        )}
+                      </For>
+                    </ul>
+                  </Show>
+                  <Show when={reviewReason()}>
+                    {(reviewed) => <p class="approval__reason">{escapeControls(reviewed())}</p>}
+                  </Show>
+                </div>
+              </Show>
+            </article>
+          }
         >
-          <header class="approval__head">
-            <BotAvatar
-              name={props.botName}
-              picture={props.botPicture}
-              state={outcome() === null ? "waiting" : "idle"}
-              showDot={false}
-              size="sm"
-            />
-            <div class="approval__head-text">
-              <h2>{headline()}</h2>
-              <Show when={targetLine()}>
-                {(line) => <p class="approval__computer">{line()}</p>}
-              </Show>
-              <Show when={server()}>
-                <p class="approval__source">{t("approval.server")}</p>
-              </Show>
-              <Show when={props.approval.subagent_title}>
-                {(title) => (
-                  <p class="approval__source">
-                    {t("approval.subagent", { title: escapeControls(title()) })}
-                  </p>
-                )}
+          <article
+            class="approval"
+            aria-live="polite"
+            data-approval={props.approval.approval}
+            tabindex={-1}
+          >
+            <header class="approval__head">
+              <BotAvatar
+                name={props.botName}
+                picture={props.botPicture}
+                state="waiting"
+                showDot={false}
+                size="sm"
+              />
+              <div class="approval__head-text">
+                <h2>{headline()}</h2>
+                <Show when={attributedQuote()}>
+                  {(said) => (
+                    <p class="approval__quote">
+                      <Icon name="quote" size="sm" />
+                      <span>{said()}</span>
+                    </p>
+                  )}
+                </Show>
+                <Show when={targetLine()}>
+                  {(line) => <p class="approval__computer">{line()}</p>}
+                </Show>
+                <Show when={server()}>
+                  <p class="approval__source">{t("approval.server")}</p>
+                </Show>
+                <Show when={props.approval.subagent_title}>
+                  {(title) => (
+                    <p class="approval__source">
+                      {t("approval.subagent", { title: escapeControls(title()) })}
+                    </p>
+                  )}
+                </Show>
+              </div>
+              {settingsButton()}
+            </header>
+
+            <div class="approval__action">
+              <div class="approval__fact-row">
+                <span class={`approval__fact${server() ? " mono" : ""}`}>
+                  {displayFact()}
+                  <Show when={shortCwd()}>
+                    {(dir) => <span class="approval__fact-cwd"> · {dir()}</span>}
+                  </Show>
+                </span>
+                <Show when={hasDetails()}>
+                  <Button
+                    variant="link"
+                    size="sm"
+                    class="approval__toggle"
+                    ariaExpanded={detailsOpen()}
+                    ariaControls={summaryId}
+                    iconEnd={detailsOpen() ? "chevron-up" : "chevron-down"}
+                    onClick={toggleDetails}
+                  >
+                    {detailsOpen() ? t("approval.showLess") : t("approval.details")}
+                  </Button>
+                </Show>
+              </div>
+              <Show when={hasDetails()}>
+                <div
+                  id={summaryId}
+                  class={`approval__details${detailsOpen() ? "" : " approval__details--collapsed"}`}
+                >
+                  <Show when={detailText()}>
+                    {(text) => (
+                      <pre
+                        class={`approval__summary${folded() ? " approval__summary--folded" : ""}`}
+                      >
+                        {text()}
+                      </pre>
+                    )}
+                  </Show>
+                  <Show when={long() && detailsOpen()}>
+                    <Button
+                      variant="link"
+                      class="approval__expand"
+                      ariaExpanded={longOpen()}
+                      onClick={() => setLongOpen(!longOpen())}
+                    >
+                      {longOpen() ? t("approval.showLess") : t("approval.showFull")}
+                    </Button>
+                  </Show>
+                  <Show when={cwd()}>
+                    {(path) => (
+                      <p class="approval__cwd">
+                        {t("approval.cwd", { path: escapeControls(path()) })}
+                      </p>
+                    )}
+                  </Show>
+                </div>
               </Show>
             </div>
-          </header>
 
-          {/* The Bot's own phrase for the action, marked as the Bot's words
-          so it stays distinct from the system facts around it. */}
-          <Show when={intent()}>
-            {(note) => (
-              <p class="approval__intent">
-                <span class="approval__intent-label">{t("approval.botNote")}</span>
-                <span class="approval__intent-text">{note()}</span>
-              </p>
-            )}
-          </Show>
-
-          {/* The action's identity: its tool, the summary the Space bounded, and
-          the directory it lands in. The tool stays visible, because a server
-          may name a tool after a built-in one and the summary may repeat its
-          tool's name. */}
-          <div class="approval__action">
-            <p class={`approval__tool${server() ? " mono" : ""}`}>{tool()}</p>
-            <pre
-              id={summaryId}
-              class={`approval__summary${collapsed() ? " approval__summary--collapsed" : ""}${folded() ? " approval__summary--folded" : ""}`}
-            >
-              {summary()}
-            </pre>
-            <Show when={long() && highRisk()}>
-              <Button
-                variant="link"
-                class="approval__expand"
-                ariaExpanded={longOpen()}
-                onClick={() => setLongOpen(!longOpen())}
-              >
-                {longOpen() ? t("approval.showLess") : t("approval.showFull")}
-              </Button>
+            <Show when={visibleCautions().length > 0 || externalHosts().length > 0}>
+              <ul class="approval__cautions">
+                <For each={visibleCautions()}>
+                  {(caution) => (
+                    <li
+                      class={`approval__caution${DANGER_CAUTIONS.has(caution) ? " approval__caution--danger" : ""}`}
+                    >
+                      {t(VISIBLE_CAUTIONS[caution])}
+                    </li>
+                  )}
+                </For>
+                <For each={externalHosts()}>
+                  {(host) => (
+                    <li class="approval__caution approval__caution--host">
+                      {t("approval.externalHost", { host })}
+                    </li>
+                  )}
+                </For>
+              </ul>
             </Show>
-            <Show when={!highRisk()}>
-              <Button
-                variant="link"
-                class="approval__toggle"
-                ariaExpanded={commandOpen()}
-                ariaControls={summaryId}
-                iconEnd={commandOpen() ? "chevron-up" : "chevron-down"}
-                onClick={toggleCommand}
-              >
-                {commandOpen() ? t("approval.showLess") : t("approval.showCommand")}
-              </Button>
+
+            <p class="approval__reason">{reason()}</p>
+
+            <Show when={props.approval.reason !== "review" && reviewReason()}>
+              {(reviewed) => <p class="approval__reason">{escapeControls(reviewed())}</p>}
             </Show>
-            <Show when={cwd()}>
-              {(path) => <p class="approval__cwd">{t("approval.cwd", { path: path() })}</p>}
+
+            <Show when={props.approval.review_unavailable === true}>
+              <p class="approval__reason approval__unavailable" role="status">
+                {t("chat.approval.reviewUnavailable")}
+              </p>
             </Show>
-          </div>
 
-          <Show when={cautionsOf(props.approval).length > 0}>
-            <ul class="approval__cautions">
-              <For each={cautionsOf(props.approval)}>
-                {(caution) => <li class="approval__caution">{t(CAUTIONS[caution])}</li>}
-              </For>
-            </ul>
-          </Show>
+            <Show when={offeredScope()}>{(line) => <p class="approval__scope">{line()}</p>}</Show>
 
-          <p class="approval__reason">{reason()}</p>
-
-          <Show when={reviewReason()}>
-            {(reviewed) => (
-              <p class="approval__reason">
-                {t("chat.approval.reason.review", { reason: escapeControls(reviewed()) })}
-              </p>
-            )}
-          </Show>
-
-          {/* The User chose Auto review but no review Model could answer; the
-          card names the switch to human confirmation instead of hiding it. */}
-          <Show when={props.approval.review_unavailable === true}>
-            <p class="approval__reason approval__unavailable" role="status">
-              {t("chat.approval.reviewUnavailable")}
-            </p>
-          </Show>
-
-          <Show when={offeredScope()}>{(line) => <p class="approval__scope">{line()}</p>}</Show>
-
-          <Show
-            when={outcome() === null}
-            fallback={
-              <p
-                class={`approval__outcome ${props.approval.decided === false ? "approval__outcome--denied" : ""} ${props.approval.expired ? "approval__outcome--expired" : ""}`}
-                role="status"
-              >
-                <Icon name={outcomeMark()} size="sm" />
-                {outcome()}
-              </p>
-            }
-          >
             <Show
               when={!props.readOnly}
               fallback={
@@ -792,31 +849,15 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                     {t("approval.stack.next")}
                   </Button>
                   <Show when={props.allowAllOffered !== false && !pivot()}>
-                    <Button
-                      // The page answers one card at a time; allowing all while an
-                      // answer is on its way would start the run with no card to answer.
-                      disabled={props.pending}
-                      onClick={() => props.onAllowAll?.()}
-                    >
+                    <Button disabled={props.pending} onClick={() => props.onAllowAll?.()}>
                       {t("approval.stack.allowAll")}
                     </Button>
                   </Show>
                 </div>
               </Show>
             </Show>
-          </Show>
-          <Show when={!props.readOnly && props.onOpenApprovalsSettings}>
-            <footer class="approval__foot">
-              <Button
-                variant="link"
-                class="approval__manage"
-                onClick={() => props.onOpenApprovalsSettings?.()}
-              >
-                {t("approval.manageSettings")}
-              </Button>
-            </footer>
-          </Show>
-        </article>
+          </article>
+        </Show>
       }
     >
       {(draft) => (
@@ -840,6 +881,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
             botName={props.botName}
             botPicture={props.botPicture}
             subagentTitle={props.approval.subagent_title}
+            headerAction={settingsButton()}
             onSend={(values) =>
               props.onDecide(
                 props.approval,
@@ -862,17 +904,6 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                 {t("approval.stack.next")}
               </Button>
             </div>
-          </Show>
-          <Show when={!props.readOnly && props.onOpenApprovalsSettings}>
-            <footer class="approval__foot">
-              <Button
-                variant="link"
-                class="approval__manage"
-                onClick={() => props.onOpenApprovalsSettings?.()}
-              >
-                {t("approval.manageSettings")}
-              </Button>
-            </footer>
           </Show>
         </article>
       )}

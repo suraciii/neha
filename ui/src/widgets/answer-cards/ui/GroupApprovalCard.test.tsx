@@ -36,54 +36,63 @@ const review: ApprovalAudienceView = {
   can_answer: true,
 };
 
-// A routine Group ask: a rule-asked shell command with a model-authored
-// intent in the scrubbed arguments, no caution, and no boundary reason.
+// A routine Group ask: a rule-asked non-destructive shell command with a
+// model-authored intent in the scrubbed arguments, no high-risk caution, and
+// no boundary reason.
 const routine: ApprovalAudienceView = {
   ...review,
   approval: "a2",
   action: "act2",
-  arguments: { command: "rm -rf build/cache", summary: "清理旧构建缓存" },
-  summary: "shell: rm -rf build/cache",
+  arguments: { command: "npm test", summary: "运行单元测试" },
+  summary: "shell: npm test",
   reason: "rule",
   review_reason: undefined,
   cautions: [],
   cwd: "projects/web",
 };
 
+const destructive: ApprovalAudienceView = {
+  ...routine,
+  approval: "a2-rm",
+  action: "act2-rm",
+  arguments: { command: "rm -rf build/cache", summary: "清理旧构建缓存" },
+  summary: "shell: rm -rf build/cache",
+};
+
 describe("GroupApprovalCard", () => {
-  it("names the built-in tool in the reader's language", () => {
+  it("shows a concise fact row and deduplicated detail block", () => {
     const section = render(() => (
       <GroupApprovalCard approval={review} botName="Scout" waitingName="Ada" canAnswer />
     ));
 
-    expect(section.container.querySelector(".approval__tool")?.textContent).toBe("Shell command");
+    expect(section.container.querySelector(".approval__fact")?.textContent).toBe("Run command");
     expect(section.container.querySelector(".approval__summary")?.textContent).toBe(
-      "Shell command: printf hi > a.txt",
+      "printf hi > a.txt",
     );
   });
 
   it("keeps an external tool's recorded name", () => {
-    const external = { ...review, server: "s1" };
+    const external = { ...review, server: "s1", summary: "docs: shell: printf hi > a.txt" };
     const section = render(() => (
       <GroupApprovalCard approval={external} botName="Scout" waitingName="Ada" canAnswer />
     ));
 
-    expect(section.container.querySelector(".approval__tool")?.textContent).toBe("shell");
+    expect(section.container.querySelector(".approval__fact")?.textContent).toBe("docs · shell");
     expect(section.container.querySelector(".approval__summary")?.textContent).toBe(
-      "shell: printf hi > a.txt",
+      "docs: shell: printf hi > a.txt",
     );
   });
 
-  it("shows the reviewer's escaped reason", () => {
+  it("shows the reviewer's escaped reason directly", () => {
     const section = render(() => (
       <GroupApprovalCard approval={review} botName="Scout" waitingName="Ada" canAnswer />
     ));
 
-    expect(section.getByText(/Auto review asks: the write follows/)).toBeTruthy();
+    expect(section.getByText(/the write follows/)).toBeTruthy();
     expect(section.container.textContent).not.toContain("\u0000");
   });
 
-  it("says when Auto review had no model and switched to human confirmation", () => {
+  it("says concisely when Auto review is unavailable", () => {
     const unavailable = {
       ...review,
       review_unavailable: true,
@@ -92,34 +101,38 @@ describe("GroupApprovalCard", () => {
       <GroupApprovalCard approval={unavailable} botName="Scout" waitingName="Ada" canAnswer />
     ));
 
-    expect(section.container.textContent).toContain(
-      "Review model unavailable — switched to human confirmation",
-    );
+    expect(section.container.textContent).toContain("Auto review is unavailable");
   });
 
-  it("shows the Bot note and folds a low-risk command until asked, remembering the choice", () => {
+  it("keeps the system headline with an attributed quote and folds routine details until asked, remembering the choice", () => {
     localStorage.removeItem(APPROVAL_EXPAND_DETAILS_KEY);
     const section = render(() => (
       <GroupApprovalCard approval={routine} botName="Scout" waitingName="Ada" canAnswer />
     ));
 
-    expect(element(section.container, ".approval__intent-label").textContent).toBe("Bot note");
-    expect(element(section.container, ".approval__intent-text").textContent).toBe("清理旧构建缓存");
-    expect(element(section.container, ".approval__cwd").textContent).toBe("Runs in projects/web");
+    expect(section.container.querySelector(".approval__intent-label")).toBeNull();
+    expect(element(section.container, ".approval__head h2").textContent).toBe(
+      "Scout asks to use Shell command",
+    );
+    expect(element(section.container, ".approval__quote").textContent).toBe("运行单元测试");
+    expect(element(section.container, ".approval__fact").textContent).toBe(
+      "npm test · projects / web",
+    );
+    const details = () => element<HTMLDivElement>(section.container, ".approval__details");
     const summary = () => element<HTMLPreElement>(section.container, ".approval__summary");
-    expect(summary().className).toContain("approval__summary--collapsed");
-    expect(summary().textContent).toBe("Shell command: rm -rf build/cache");
+    expect(details().className).toContain("approval__details--collapsed");
+    expect(summary().textContent).toBe("npm test");
     const toggle = () => element<HTMLButtonElement>(section.container, ".approval__toggle");
-    expect(toggle().textContent).toBe("Show command");
+    expect(toggle().textContent).toBe("Details");
     expect(toggle().getAttribute("aria-expanded")).toBe("false");
 
     flush(() => fireEvent.click(toggle()));
-    expect(summary().className).not.toContain("approval__summary--collapsed");
+    expect(details().className).not.toContain("approval__details--collapsed");
     expect(toggle().textContent).toBe("Show less");
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
     expect(localStorage.getItem(APPROVAL_EXPAND_DETAILS_KEY)).toBe("true");
 
-    // The browser preference opens the next low-risk Group card too.
+    // The browser preference opens the next foldable Group card too.
     section.unmount();
     const next = render(() => (
       <GroupApprovalCard
@@ -129,57 +142,81 @@ describe("GroupApprovalCard", () => {
         canAnswer
       />
     ));
-    expect(element(next.container, ".approval__summary").className).not.toContain(
-      "approval__summary--collapsed",
+    expect(element(next.container, ".approval__details").className).not.toContain(
+      "approval__details--collapsed",
     );
     expect(element(next.container, ".approval__toggle").textContent).toBe("Show less");
   });
 
-  it("forces the real command open on high-risk Group cards despite the preference", () => {
+  it("keeps destructive and opaque Group cards open by default, escapes cwd, and shows cautions in settled details", () => {
     localStorage.setItem(APPROVAL_EXPAND_DETAILS_KEY, "false");
-    const risky: ApprovalAudienceView[] = [
-      { ...routine, approval: "a-caution", cautions: ["not_undoable"] },
-      // The Space's flag alone forces the command open: a rule-reasoned card
-      // whose form defeated the rules is not a routine ask.
-      { ...routine, approval: "a-ambiguous", ambiguous: true },
-      ...(
-        [
-          "cross_computer_pivot",
-          "ssh_action",
-          "first_use_local",
-          "first_app_control",
-          "space_management",
-        ] as const
-      ).map((reason) => ({ ...routine, approval: `a-${reason}`, reason })),
-      { ...routine, approval: "a-no-intent", arguments: { command: "rm -rf build/cache" } },
-      {
-        ...routine,
-        approval: "a-fallback",
-        arguments: { command: "rm -rf build/cache", summary: "git status" },
-      },
-      review,
-    ];
-    for (const approval of risky) {
-      const section = render(() => (
-        <GroupApprovalCard approval={approval} botName="Scout" waitingName="Ada" canAnswer />
-      ));
-      const pre = element(section.container, ".approval__summary");
-      expect(pre.className, approval.approval).not.toContain("approval__summary--collapsed");
-      expect(section.container.querySelector(".approval__toggle"), approval.approval).toBeNull();
-      section.unmount();
-    }
-  });
+    const danger = render(() => (
+      <GroupApprovalCard approval={destructive} botName="Scout" waitingName="Ada" canAnswer />
+    ));
+    expect(element(danger.container, ".approval__head h2").textContent).toBe(
+      "Scout asks to use Shell command",
+    );
+    expect(element(danger.container, ".approval__quote").textContent).toBe("清理旧构建缓存");
+    expect(element(danger.container, ".approval__details").className).not.toContain(
+      "approval__details--collapsed",
+    );
+    danger.unmount();
 
-  it("escapes control characters in the Bot note and localizes it in Chinese", async () => {
-    const escaped = render(() => (
+    const opaque = render(() => (
       <GroupApprovalCard
-        approval={{ ...routine, arguments: { summary: "检查\u202e部署\n配置" } }}
+        approval={{ ...review, cwd: "/Users/ada/.neha/local/uuid-1" }}
         botName="Scout"
         waitingName="Ada"
         canAnswer
       />
     ));
-    expect(element(escaped.container, ".approval__intent-text").textContent).toBe(
+    expect(element(opaque.container, ".approval__details").className).not.toContain(
+      "approval__details--collapsed",
+    );
+    expect(element(opaque.container, ".approval__fact").textContent).toBe("Run command");
+    expect(element(opaque.container, ".approval__cwd").textContent).toBe(
+      "Runs in /Users/ada/.neha/local/uuid-1",
+    );
+    opaque.unmount();
+
+    const settled = render(() => (
+      <GroupApprovalCard
+        approval={{ ...destructive, decided: true, cwd: "projects/\u202eweb" }}
+        botName="Scout"
+        waitingName="Ada"
+        canAnswer={false}
+      />
+    ));
+    expect(settled.container.querySelector(".approval--settled")).not.toBeNull();
+    expect(element(settled.container, ".approval__outcome").textContent).toBe("Action approved");
+    expect(element(settled.container, ".approval__settled-title").textContent).toBe(
+      "清理旧构建缓存",
+    );
+    expect(settled.container.querySelector(".approval__summary")).toBeNull();
+    flush(() => fireEvent.click(element(settled.container, ".approval__toggle")));
+    expect(element(settled.container, ".approval__summary").textContent).toBe("rm -rf build/cache");
+    expect(element(settled.container, ".approval__cwd").textContent).toBe(
+      "Runs in projects/\\u{202e}web",
+    );
+    expect(settled.container.querySelector(".approval__caution")?.textContent).toBe(
+      "Deletes files",
+    );
+  });
+
+  it("escapes control characters in the attributed quote and localizes in Chinese", async () => {
+    const escaped = render(() => (
+      <GroupApprovalCard
+        approval={{
+          ...routine,
+          arguments: { command: "npm test", summary: "检查\u202e部署\n配置" },
+          cwd: "projects/\u202eweb",
+        }}
+        botName="Scout"
+        waitingName="Ada"
+        canAnswer
+      />
+    ));
+    expect(element(escaped.container, ".approval__quote").textContent).toBe(
       "检查\\u{202e}部署 配置",
     );
     expect(escaped.container.textContent).not.toContain("\u202e");
@@ -190,9 +227,9 @@ describe("GroupApprovalCard", () => {
       <GroupApprovalCard approval={routine} botName="Scout" waitingName="Ada" canAnswer />
     ));
     await waitFor(() =>
-      expect(element(section.container, ".approval__intent-label").textContent).toBe("Bot 说明"),
+      expect(element(section.container, ".approval__quote").textContent).toBe("运行单元测试"),
     );
-    expect(element(section.container, ".approval__toggle").textContent).toBe("查看具体命令");
+    expect(element(section.container, ".approval__toggle").textContent).toBe("详情");
     flush(() => fireEvent.click(element(section.container, ".approval__toggle")));
     expect(element(section.container, ".approval__toggle").textContent).toBe("收起");
     expect(section.container.textContent).not.toContain("计算机");
