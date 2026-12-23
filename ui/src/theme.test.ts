@@ -826,13 +826,41 @@ describe("the theme's palette", () => {
     expect(propOf(selection[0]?.declarations ?? [], "background")).toBe("var(--accent-soft)");
     expect(propOf(selection[0]?.declarations ?? [], "color")).toBe("var(--ink)");
 
-    // Inputs and primary controls match the 44px mobile floor and 10px --r-md radius.
-    for (const selector of [".input", ".action", ".scan"]) {
+    // Scanning now shares the full-width action style. The address input
+    // sits inside the field that owns its border and clear control. A minimum
+    // height, not a fixed height, lets large text and wrapped labels grow.
+    expect(androidLight["--control"]).toBe("52px");
+    const short = sheetCustomProps(
+      "apps/android/www/styles.css",
+      androidCss,
+      ":root",
+      "(max-height: 645px)",
+    );
+    expect(short["--control"]).toBe("48px");
+    expect(readAndroid("www", "index.html")).toMatch(
+      /<button\b(?=[^>]*\bid="scan")(?=[^>]*\bclass="[^"]*\baction\b[^"]*")/,
+    );
+    for (const [selector, radius] of [
+      [".field", "var(--r-md)"],
+      [".action", "var(--r-pill)"],
+    ] as const) {
       const rules = flat.filter((entry) => entry.selectors.includes(selector));
       expect(rules.length, `${selector} rule`).toBeGreaterThan(0);
       const decls = rules.flatMap((entry) => entry.declarations);
-      expect(propOf(decls, "height"), `${selector} height`).toBe("44px");
-      expect(propOf(decls, "border-radius"), `${selector} radius`).toBe("var(--r-md)");
+      expect(propOf(decls, "min-height"), `${selector} height`).toBe("var(--control)");
+      expect(propOf(decls, "border-radius"), `${selector} radius`).toBe(radius);
+    }
+    for (const [selector, prop] of [
+      [".field .input", "min-height"],
+      [".field .clear", "height"],
+      [".icon", "height"],
+    ] as const) {
+      const decls = flat
+        .filter((entry) => entry.selectors.includes(selector))
+        .flatMap((entry) => entry.declarations);
+      const size = propOf(decls, prop);
+      expect(size, `${selector} height`).toMatch(/^\d+px$/);
+      expect(Number.parseInt(size ?? "", 10)).toBeGreaterThanOrEqual(44);
     }
 
     // Chinese typography closes display tracking and raises body line-height.

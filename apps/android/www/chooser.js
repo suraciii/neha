@@ -403,7 +403,11 @@
     manageRemove.disabled = busy.removing;
     removeConfirm.disabled = busy.removing;
     removeCancel.disabled = busy.removing;
-    scanLabel.textContent = busy.scanning ? copy.scanning : copy.scan;
+    scanLabel.textContent = busy.scanning
+      ? copy.scanning
+      : busy.connecting && !stack.length
+        ? copy.connecting
+        : copy.scan;
   }
 
   // --- root views -----------------------------------------------------------
@@ -574,7 +578,11 @@
 
   function closeSheet(restoreFocus = true) {
     if (!stack.length) return;
-    const opener = stack[0].opener;
+    // A catalog refresh may have replaced the row while its menu was open.
+    const opener =
+      stack[0].panel === "manage"
+        ? (rows.get(selectedSpace?.origin)?.more ?? (savedEl.hidden ? scanButton : addButton))
+        : stack[0].opener;
     stack = [];
     shade.hidden = true;
     screenEl.removeAttribute("aria-hidden");
@@ -665,6 +673,8 @@
     try {
       const result = await bridge.scanQr();
       if (result && typeof result.value === "string" && result.value.trim()) {
+        // Enable the editable address field before focusing it on a refusal.
+        busy.scanning = false;
         await connectScanned(result.value.trim(), opener);
       } else if (result?.cancelled) {
         showNote(copy.scanCancelled);
@@ -680,6 +690,7 @@
     } finally {
       busy.scanning = false;
       syncControls();
+      if (!busy.connecting && !stack.length) opener.focus();
     }
   }
 

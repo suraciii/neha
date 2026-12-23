@@ -637,6 +637,9 @@ test("a bare direct connect code is handed over untouched and never echoed", asy
   assert.deepEqual(chooser.calls.connect, [code]);
   assert.equal(chooser.el("address").value, "");
   assert.equal(chooser.sheetOpen(), false);
+  assert.equal(chooser.el("scan-label").textContent, "Connecting…");
+  chooser.emit("authEnded");
+  await settle();
   assert.equal(chooser.el("scan-label").textContent, "Scan QR code");
 });
 
@@ -1134,10 +1137,19 @@ test("the chooser merges a Hosted catalog sync and keeps the active Space", asyn
     { origin: "https://team.example.com", label: "team.example.com" },
     { origin: "https://ops.example.com", label: "ops.example.com" },
   ]);
-  const chooser = openChooser({ state: local, syncCatalog: () => merged });
+  let finishSync;
+  const sync = new Promise((resolve) => {
+    finishSync = resolve;
+  });
+  const chooser = openChooser({ state: local, syncCatalog: () => sync });
   await settle();
 
   assert.equal(chooser.calls.sync, 1);
+  chooser.el("spaces").children[0].children[1].fire("click");
+  finishSync(merged);
+  await settle();
+  chooser.back();
+  assert.equal(chooser.active(), chooser.el("spaces").children[0].children[1]);
   assert.equal(chooser.el("spaces").children.length, 2);
   assert.equal(
     chooser.el("spaces").children[1].children[0].children[1].children[0].textContent,
