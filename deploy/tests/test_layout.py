@@ -216,6 +216,24 @@ class DeploymentLayoutTests(unittest.TestCase):
             self.assertIn(cargo_command, stage_blocks[index])
             self.assertIn(copy_command, stage_blocks[index])
 
+        # Every file outside crates/ embedded by neha-app via include_bytes!/include_str!
+        # must be copied into rust-build-space so container builds never drift from Cargo.
+        space_build_stage = stage_blocks[2]
+        external_include = re.compile(
+            r'include_(?:bytes|str)!\s*\(\s*concat!\s*\(\s*env!\s*\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,\s*"/\.\./\.\./([^"]+)"\s*\)\s*\)'
+        )
+        embedded_paths: set[str] = set()
+        for rs_file in (REPO_ROOT / "crates" / "neha-app" / "src").rglob("*.rs"):
+            embedded_paths.update(external_include.findall(rs_file.read_text(encoding="utf-8")))
+        self.assertTrue(embedded_paths, "expected at least one external embedded asset in neha-app")
+        for rel_path in sorted(embedded_paths):
+            self.assertTrue((REPO_ROOT / rel_path).is_file(), rel_path)
+            self.assertIn(
+                f"COPY {rel_path} ./{rel_path}",
+                space_build_stage,
+                f"rust-build-space must copy {rel_path} embedded by neha-app",
+            )
+
         supervisor_stage = stage_blocks[4]
         self.assertIn(
             "COPY --from=rust-build-supervisor /out/neha-supervisor-docker /usr/local/bin/neha-supervisor-docker",
