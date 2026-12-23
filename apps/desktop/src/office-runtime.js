@@ -924,6 +924,7 @@ _CJK_FONTS = (
     "Microsoft YaHei",
     "PingFang SC",
     "Hiragino Sans GB",
+    "WenQuanYi Zen Hei",
     "Noto Sans CJK SC",
     "SimHei",
     "DejaVu Sans",

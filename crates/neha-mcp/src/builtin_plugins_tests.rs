@@ -321,6 +321,7 @@ fn every_official_package_is_valid_embeddable_package_data() {
             coding_body = Some(skill.body.clone());
         } else if office {
             assert_eq!(package.category, "productivity");
+            assert_eq!(package.version, "1.1.0");
             assert!(
                 !package_files.contains_key("mcp.json"),
                 "office carries no mcp.json"
@@ -351,8 +352,8 @@ fn every_official_package_is_valid_embeddable_package_data() {
             assert_eq!(skill.name, "office");
             assert_eq!(
                 skill.description,
-                "Use whenever a task needs a Word, PowerPoint, Excel, or PDF file created, read, \
-                 edited, converted, or validated, then deliver the finished file in chat."
+                "Create, read, edit, convert, or validate Word (.docx/.doc), PowerPoint \
+                 (.pptx/.ppt), Excel (.xlsx/.xls), and PDF files."
             );
             assert!(skill.scripts.is_empty(), "office carries no scripts");
             assert!(skill.assets.is_empty());
@@ -384,13 +385,25 @@ fn every_official_package_is_valid_embeddable_package_data() {
             );
             for needle in [
                 "\"$NEHA_OFFICE_PYTHON\"",
+                "& $env:NEHA_OFFICE_PYTHON",
                 "uv run --with",
                 "python3",
+                "pillow",
+                "matplotlib",
+                "cannot open legacy `.doc`, `.ppt`, `.xls`",
                 "neha chat send --file",
                 "`plan`",
                 "soffice",
                 "pdftoppm",
+                "-env:UserInstallation=",
+                "--outdir",
                 "read_file",
+                "only if your current Model accepts images",
+                "non-vision Models skip the whole visual path",
+                "preview dir:",
+                "rm -rf \"$tmp\"",
+                "Remove-Item -Recurse -Force $tmp",
+                "Keep the original file",
                 "LibreOffice",
                 "Chromium",
                 "Playwright",
@@ -405,6 +418,15 @@ fn every_official_package_is_valid_embeddable_package_data() {
                     "the office Skill covers {needle}"
                 );
             }
+            for delivery in [
+                "Main Chat on a Hosted or Local Computer: deliver with `neha chat send --file <path>`",
+                "Subagent or SSH Computer: never call `neha chat send`; save to the shared Workspace or host path and report the path in your final answer.",
+            ] {
+                assert!(
+                    skill.body.contains(delivery),
+                    "the office Skill carries the delivery branch for {delivery}"
+                );
+            }
             for name in ["pptx.md", "docx.md", "xlsx.md", "pdf.md"] {
                 assert!(
                     skill.body.contains(&format!("`{name}`")[..]),
@@ -416,6 +438,7 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 );
             }
             for (name, needle) in [
+                ("pptx.md", "latin.addnext(ea)"),
                 ("pptx.md", "prs.slide_width = Inches(13.333)"),
                 ("pptx.md", "text_frame.word_wrap = True"),
                 ("pptx.md", "Microsoft YaHei"),
@@ -431,19 +454,42 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 ("xlsx.md", "ws.freeze_panes = \"A2\""),
                 ("xlsx.md", "=SUM(B2:C2)"),
                 ("xlsx.md", "openpyxl"),
+                (
+                    "xlsx.md",
+                    "ws.sheet_properties.pageSetUpPr.fitToPage = True",
+                ),
+                ("xlsx.md", "ws.page_setup.fitToHeight = 0"),
+                ("xlsx.md", "DataFrame.to_excel"),
                 ("pdf.md", "TTFont"),
                 ("pdf.md", "pdfmetrics.registerFont"),
                 ("pdf.md", "wordWrap=\"CJK\""),
-                ("pdf.md", "soffice --headless --convert-to pdf"),
+                (
+                    "pdf.md",
+                    "soffice --headless --norestore --nofirststartwizard -env:UserInstallation=\"file://$tmp/lo\" --convert-to pdf --outdir \"$tmp\" \"<file>\"",
+                ),
+                ("pdf.md", "mv \"$tmp/<stem>.pdf\""),
+                ("pdf.md", "rm -rf \"$tmp\""),
+                ("pdf.md", "Never"),
+                ("pdf.md", "NotoSansCJK-Regular.ttc"),
+                ("pdf.md", "wqy-zenhei.ttc"),
+                ("pdf.md", "UnicodeCIDFont"),
                 ("pdf.md", "pypdf.PdfReader"),
                 ("pdf.md", "/FontFile"),
-                ("pdf.md", "Microsoft YaHei"),
+                ("pdf.md", "C:/Windows/Fonts/msyh.ttc"),
             ] {
                 assert!(
                     reference(name).contains(needle),
                     "office's {name} documents {needle}"
                 );
             }
+            assert!(
+                reference("docx.md").contains("get_or_add_rFonts()"),
+                "docx.md keeps w:rFonts schema-ordered through get_or_add_rFonts()"
+            );
+            assert!(
+                !reference("docx.md").contains("rpr.append(rfonts)"),
+                "docx.md never appends w:rFonts out of schema order"
+            );
             for keyword in ["office", "word", "excel", "powerpoint", "pdf", "document"] {
                 assert!(
                     package.keywords.contains(&keyword),
