@@ -46,6 +46,19 @@ const SPACE_ROUTING_BY_CUSTOM_HOST: &str = "SELECT s.id, s.address, s.status, s.
      LEFT JOIN space_leases l ON l.space_id = s.id::uuid \
      WHERE s.custom_host = $1 AND s.deleted_at IS NULL AND s.status = 'active'";
 
+/// Custom-domain lookup when `host_spaces.custom_host` is present without `compute_pool`.
+const SPACE_ROUTING_BY_CUSTOM_HOST_LEGACY_POOL: &str = "SELECT s.id, s.address, s.status, s.deleted_at, \
+     l.owner_pod_id, 'default' AS compute_pool FROM host_spaces s \
+     LEFT JOIN space_leases l ON l.space_id = s.id::uuid \
+     WHERE s.custom_host = $1 AND s.deleted_at IS NULL AND s.status = 'active'";
+
+/// Address lookup when `host_spaces.custom_host` is present without `compute_pool`.
+const SPACE_ROUTING_BY_ADDRESS_V19_LEGACY_POOL: &str = "SELECT s.id, s.address, s.status, s.deleted_at, \
+     l.owner_pod_id, 'default' AS compute_pool FROM host_spaces s \
+     LEFT JOIN space_leases l ON l.space_id = s.id::uuid \
+     WHERE s.address = $1 AND s.custom_host IS NULL \
+       AND s.deleted_at IS NULL AND s.status = 'active'";
+
 /// Pre-v19 query when `host_spaces.custom_host` has not been expanded yet.
 const SPACE_ROUTING_BY_ADDRESS: &str = "SELECT s.id, s.address, s.status, s.deleted_at, \
      l.owner_pod_id, s.compute_pool FROM host_spaces s \
@@ -356,12 +369,13 @@ impl PostgresDirectory {
         address: &str,
     ) -> Result<Option<SpacePlacement>, DirectoryError> {
         tokio::time::timeout(GATEWAY_QUERY_TIMEOUT, async {
-            let sql = if self.host_spaces_custom_host.load(Ordering::SeqCst) {
-                SPACE_ROUTING_BY_ADDRESS_V19
-            } else if self.host_spaces_compute_pool.load(Ordering::SeqCst) {
-                SPACE_ROUTING_BY_ADDRESS
-            } else {
-                SPACE_ROUTING_BY_ADDRESS_LEGACY
+            let has_pool = self.host_spaces_compute_pool.load(Ordering::SeqCst);
+            let has_custom = self.host_spaces_custom_host.load(Ordering::SeqCst);
+            let sql = match (has_pool, has_custom) {
+                (true, true) => SPACE_ROUTING_BY_ADDRESS_V19,
+                (false, true) => SPACE_ROUTING_BY_ADDRESS_V19_LEGACY_POOL,
+                (true, false) => SPACE_ROUTING_BY_ADDRESS,
+                (false, false) => SPACE_ROUTING_BY_ADDRESS_LEGACY,
             };
             let row = sqlx::query(sql)
                 .bind(address)
@@ -382,7 +396,12 @@ impl PostgresDirectory {
             return Ok(None);
         }
         tokio::time::timeout(GATEWAY_QUERY_TIMEOUT, async {
-            let row = sqlx::query(SPACE_ROUTING_BY_CUSTOM_HOST)
+            let sql = if self.host_spaces_compute_pool.load(Ordering::SeqCst) {
+                SPACE_ROUTING_BY_CUSTOM_HOST
+            } else {
+                SPACE_ROUTING_BY_CUSTOM_HOST_LEGACY_POOL
+            };
+            let row = sqlx::query(sql)
                 .bind(host)
                 .fetch_optional(&self.pool)
                 .await
