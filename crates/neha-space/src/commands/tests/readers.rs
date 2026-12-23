@@ -369,6 +369,83 @@ impl Fixture {
         }
     }
 
+    /// Rebuilds the schema 69 usage summary tables from the raw `runs` and
+    /// `usage_records` rows, so a test that edits canonical rows directly keeps
+    /// the maintained totals consistent with them.
+    async fn refresh_usage_totals(&self) {
+        match self {
+            Self::Sqlite { home, .. } => {
+                let options = sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(home.db_path())
+                    .create_if_missing(false);
+                let mut connection = sqlx::SqliteConnection::connect_with(&options)
+                    .await
+                    .unwrap();
+                let mut exec = neha_record_sql::db::DbExec::Sqlite(&mut connection);
+                neha_record_sql::store::projection_metadata::rebuild_usage_totals_in_tx(&mut exec)
+                    .await
+                    .unwrap();
+            }
+            #[cfg(feature = "postgres")]
+            Self::Postgres { _pool, space, .. } => {
+                let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(_pool, *space)
+                    .await
+                    .unwrap();
+                neha_record_sql::store::postgres::rebuild_usage_totals_in_transaction(
+                    tx.conn_mut(),
+                    *space,
+                )
+                .await
+                .unwrap();
+                tx.commit().await.unwrap();
+            }
+        }
+    }
+
+    /// Writes the raw split `uncached_input` counters of one Bot's totals row
+    /// to exercise corrupt and saturated stored rows.
+    async fn set_bot_usage_total_uncached(&self, bot: Id, hi: i64, lo: i64) {
+        match self {
+            Self::Sqlite { home, .. } => {
+                let options = sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(home.db_path())
+                    .create_if_missing(false);
+                let mut connection = sqlx::SqliteConnection::connect_with(&options)
+                    .await
+                    .unwrap();
+                sqlx::query(
+                    "UPDATE bot_usage_totals \
+                     SET uncached_input_hi = ?, uncached_input_lo = ? WHERE bot_id = ?",
+                )
+                .bind(hi)
+                .bind(lo)
+                .bind(bot.to_string())
+                .execute(&mut connection)
+                .await
+                .unwrap();
+            }
+            #[cfg(feature = "postgres")]
+            Self::Postgres { _pool, space, .. } => {
+                let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(_pool, *space)
+                    .await
+                    .unwrap();
+                sqlx::query(
+                    "UPDATE bot_usage_totals \
+                     SET uncached_input_hi = $2, uncached_input_lo = $3 \
+                     WHERE space_id = $1 AND bot_id = $4",
+                )
+                .bind(*space.as_uuid())
+                .bind(hi)
+                .bind(lo)
+                .bind(bot.to_string())
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+                tx.commit().await.unwrap();
+            }
+        }
+    }
+
     async fn corrupt_standing_firing(&self, work: Id, scheduled_at: i64) {
         match self {
             Self::Sqlite { home, .. } => {
@@ -4665,15 +4742,47 @@ async fn usage_and_plugin_contract(fixture: &Fixture) {
     assert_eq!(shown["bot"]["usage"]["total"]["uncached_input"], 15);
 
     fixture.set_run_started_null(future).await;
+    // The schema 69 fast path reads the maintained all-time totals beside the
+    // bounded trailing-30-day Runs, so a direct `runs` edit is reflected after
+    // the totals are rebuilt from the canonical rows.
+    fixture.refresh_usage_totals().await;
     let aggregate = fixture.reader().bot_usage(base.bot, now).await.unwrap();
     assert_eq!(aggregate.total.uncached_input, 10);
     assert_eq!(aggregate.last_30_days.uncached_input, 9);
     assert_eq!(aggregate.last_7_days.uncached_input, 4);
     fixture.set_run_usage(old, i64::MAX).await;
     fixture.set_run_usage(twenty, i64::MAX).await;
+    fixture.refresh_usage_totals().await;
     let aggregate = fixture.reader().bot_usage(base.bot, now).await.unwrap();
     assert_eq!(aggregate.total.uncached_input, u64::MAX);
-    fixture.set_run_usage(old, -1).await;
+    // Saturation is stored at `(SAT_HI, 0)` and decodes to `u64::MAX`.
+    fixture
+        .set_bot_usage_total_uncached(base.bot, 18_446_744_074, 0)
+        .await;
+    let aggregate = fixture.reader().bot_usage(base.bot, now).await.unwrap();
+    assert_eq!(aggregate.total.uncached_input, u64::MAX);
+    // A stored counter outside the radix invariant is corruption.
+    fixture
+        .set_bot_usage_total_uncached(base.bot, 0, 1_000_000_000)
+        .await;
+    assert!(
+        matches!(
+            fixture.reader().bot_usage(base.bot, now).await,
+            Err(neha_record::store::StoreError::Corrupt(_))
+        ),
+        "a low word at or beyond the radix must surface as StoreError::Corrupt"
+    );
+    fixture.set_bot_usage_total_uncached(base.bot, -1, 0).await;
+    assert!(
+        matches!(
+            fixture.reader().bot_usage(base.bot, now).await,
+            Err(neha_record::store::StoreError::Corrupt(_))
+        ),
+        "a negative stored counter must surface as StoreError::Corrupt"
+    );
+    // A negative usage count inside the bounded window is corruption too.
+    fixture.set_run_usage(twenty, -1).await;
+    fixture.refresh_usage_totals().await;
     assert!(
         matches!(
             fixture.reader().bot_usage(base.bot, now).await,
@@ -4681,7 +4790,13 @@ async fn usage_and_plugin_contract(fixture: &Fixture) {
         ),
         "negative usage counts must surface as StoreError::Corrupt"
     );
+    fixture.set_run_usage(twenty, 2).await;
     fixture.set_run_usage(old, 1).await;
+    fixture.refresh_usage_totals().await;
+    let aggregate = fixture.reader().bot_usage(base.bot, now).await.unwrap();
+    assert_eq!(aggregate.total.uncached_input, 10);
+    assert_eq!(aggregate.last_30_days.uncached_input, 9);
+    assert_eq!(aggregate.last_7_days.uncached_input, 4);
 
     // Billing `bot_usage_costs` SQL aggregation: window cutoffs, acting-user
     // isolation, bot_filter, unpriced counts, and saturating `i64::MAX` sum.
@@ -4775,6 +4890,20 @@ async fn usage_and_plugin_contract(fixture: &Fixture) {
     ] {
         store.record_usage(&row).await.unwrap();
     }
+    // The same idempotency key is the same ledger row: the summary cost totals
+    // must not count it a second time.
+    store
+        .record_usage(&make_usage_row(
+            "cost-1d",
+            base.owner.account.id,
+            base.bot,
+            now_us - DAY,
+            400,
+            40,
+            neha::usage::PricingStatus::Priced,
+        ))
+        .await
+        .unwrap();
     let all_costs = store
         .bot_usage_costs(base.owner.account.id, None, now_us)
         .await
@@ -4963,6 +5092,188 @@ async fn usage_and_plugin_contract(fixture: &Fixture) {
     let plan = fixture.plugin_query_plan().await;
     assert!(plan.contains("events_kind_seq"), "plugin scan plan: {plan}");
     fixture.assert_event_index_idempotent().await;
+}
+
+/// Schema 69 usage summaries maintained by the projection write path.
+///
+/// A zero-token started Run establishes the totals row and `since`; a Run
+/// started earlier moves `since` back; `UserRemoved` deletes the member's
+/// private-chat Run and recomputes the affected Bot (advancing `since`); and
+/// `BotDeleted` removes the Bot's totals row with its Runs.
+async fn usage_summary_contract(fixture: &Fixture) {
+    let base = base(fixture).await;
+    let now = Timestamp::from_microseconds(NOW_MICROS).unwrap();
+    let at = |days: i64| {
+        Timestamp::from_microseconds(NOW_MICROS + days * 24 * 60 * 60 * 1_000_000).unwrap()
+    };
+
+    // Let the member own a private chat with this Bot.
+    fixture
+        .append(
+            vec![draft(
+                EventKind::BotAccessChanged,
+                Author::User(base.owner.account.id),
+                json!({"bot": base.bot, "access": {"kind": "everyone"}}),
+            )],
+            None,
+        )
+        .await;
+
+    let _zero = terminal_run(fixture, &base, RunStatus::Succeeded, usage(0), at(-2), None).await;
+    let summary = fixture.reader().bot_usage(base.bot, now).await.unwrap();
+    assert_eq!(summary.total.uncached_input, 0);
+    assert_eq!(summary.last_30_days.uncached_input, 0);
+    assert_eq!(summary.since, Some(at(-2)));
+
+    let _seven = terminal_run(fixture, &base, RunStatus::Succeeded, usage(7), at(-1), None).await;
+    let _ten = terminal_run(
+        fixture,
+        &base,
+        RunStatus::Succeeded,
+        usage(3),
+        at(-10),
+        None,
+    )
+    .await;
+    let summary = fixture.reader().bot_usage(base.bot, now).await.unwrap();
+    assert_eq!(summary.total.uncached_input, 10);
+    assert_eq!(summary.last_30_days.uncached_input, 10);
+    assert_eq!(summary.last_7_days.uncached_input, 7);
+    assert_eq!(
+        summary.since,
+        Some(at(-10)),
+        "an earlier start moves since back"
+    );
+
+    // A member-owned private chat Run started before every surviving Run.
+    let member_chat = Id::new();
+    fixture
+        .append(
+            vec![draft(
+                EventKind::ChatCreated,
+                Author::User(base.member.account.id),
+                json!({
+                    "chat": member_chat,
+                    "owner": base.member.account.id,
+                    "bot": base.bot,
+                }),
+            )],
+            None,
+        )
+        .await;
+    let member_run = Id::new();
+    let member_command = Id::new();
+    let member_usage = usage(100);
+    fixture
+        .append(
+            vec![
+                draft(
+                    EventKind::RunQueued,
+                    Author::Bot(base.bot),
+                    json!({"run": member_run, "chat": member_chat, "bot": base.bot,
+                           "command": member_command, "message": Id::new(),
+                           "settles_command": false}),
+                )
+                .acting(base.member.account.id),
+                draft(
+                    EventKind::RunStarted,
+                    Author::Bot(base.bot),
+                    json!({"run": member_run, "chat": member_chat, "bot": base.bot,
+                           "command": member_command, "message": Id::new()}),
+                )
+                .acting(base.member.account.id),
+                draft(
+                    EventKind::RunStep,
+                    Author::Bot(base.bot),
+                    json!({"run": member_run, "step": 1, "usage": member_usage,
+                           "tool_calls": 0}),
+                )
+                .acting(base.member.account.id),
+                draft(
+                    EventKind::RunFinished,
+                    Author::Bot(base.bot),
+                    json!({"run": member_run, "status": "succeeded", "reply": null,
+                           "usage": member_usage, "error": null}),
+                )
+                .acting(base.member.account.id),
+            ],
+            Some(at(-40)),
+        )
+        .await;
+    let summary = fixture.reader().bot_usage(base.bot, now).await.unwrap();
+    assert_eq!(summary.total.uncached_input, 110);
+    assert_eq!(summary.since, Some(at(-40)));
+
+    // Remove any Bots the Member owns before recording UserRemoved.
+    let member_bots: Vec<Id> = fixture
+        .command_ok(&base.member, CommandCall::BotList)
+        .await
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|owned| owned["owner"] == json!(base.member.account.id))
+        .map(|owned| serde_json::from_value::<Id>(owned["id"].clone()).unwrap())
+        .collect();
+    for bot in member_bots {
+        fixture
+            .append(
+                vec![draft(
+                    EventKind::BotDeleted,
+                    Author::User(base.member.account.id),
+                    json!({"bot": bot, "deleted_by": base.member.account.id, "groups": []}),
+                )],
+                None,
+            )
+            .await;
+    }
+    fixture
+        .append(
+            vec![draft(
+                EventKind::UserRemoved,
+                Author::User(base.member.account.id),
+                json!({"user": base.member.account.id, "owner": base.owner.account.id}),
+            )],
+            None,
+        )
+        .await;
+    let summary = fixture.reader().bot_usage(base.bot, now).await.unwrap();
+    assert_eq!(summary.total.uncached_input, 10);
+    assert_eq!(summary.last_30_days.uncached_input, 10);
+    assert_eq!(summary.last_7_days.uncached_input, 7);
+    assert_eq!(summary.since, Some(at(-10)), "UserRemoved advances since");
+
+    // Deleting the Bot removes its totals row with its Runs.
+    fixture
+        .append(
+            vec![draft(
+                EventKind::BotDeleted,
+                Author::User(base.owner.account.id),
+                json!({"bot": base.bot, "deleted_by": base.owner.account.id, "groups": []}),
+            )],
+            None,
+        )
+        .await;
+    let gone = fixture.reader().bot_usage(base.bot, now).await.unwrap();
+    assert_eq!(gone.total.uncached_input, 0);
+    assert_eq!(gone.last_30_days.uncached_input, 0);
+    assert_eq!(gone.since, None, "BotDeleted removes the totals row");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_projection_usage_summary_contract() {
+    let fixture = Fixture::sqlite().await;
+    usage_summary_contract(&fixture).await;
+    fixture.shutdown().await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_projection_usage_summary_contract() {
+    let Some(fixture) = Fixture::postgres_isolated().await else {
+        return;
+    };
+    usage_summary_contract(&fixture).await;
+    fixture.shutdown_and_drop_schema().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -8,7 +8,7 @@ use super::{
     SPACE_TABLES, V37_SCHEMA, V38_SCHEMA, V40_SCHEMA, V42_SCHEMA, V44_SCHEMA, V45_SCHEMA,
     V46_FILE_SCOPES_NAME_TRGM_INDEX, V46_FILES_NAME_TRGM_INDEX, V46_MESSAGES_TEXT_TRGM_INDEX,
     V50_SCHEMA, V51_SCHEMA, V52_SCHEMA, V56_SCHEMA, V58_SCHEMA, V59_SCHEMA, V60_SCHEMA, V61_SCHEMA,
-    V63_SCHEMA, V64_SCHEMA, V65_SCHEMA, V66_SCHEMA, V67_SCHEMA, V68_SCHEMA,
+    V63_SCHEMA, V64_SCHEMA, V65_SCHEMA, V66_SCHEMA, V67_SCHEMA, V68_SCHEMA, V69_SCHEMA,
 };
 
 type RlsSnapshotRow = (String, String, String, bool, bool, String, String, String);
@@ -24,7 +24,7 @@ type ChannelCandidateRow = (
 use crate::schema::{
     V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES, V44_TABLES, V45_TABLES,
     V50_TABLES, V51_TABLES, V52_TABLES, V56_TABLES, V58_TABLES, V59_TABLES, V60_TABLES, V61_TABLES,
-    V63_TABLES, V64_TABLES, V65_TABLES,
+    V63_TABLES, V64_TABLES, V65_TABLES, V69_TABLES,
 };
 
 async fn assert_search_indexes(connection: &mut sqlx::postgres::PgConnection) {
@@ -68,6 +68,7 @@ async fn postgres_version_contracts_guard_expand_and_preserve_legacy_baselines()
     assert_v51_core_tables_rls_and_cursor_retirement(&admin).await;
     assert_missing_expanded_objects_require_expand(&runtime, &admin).await;
     assert_v66_probe_refuses_gaps(&admin).await;
+    assert_v69_probe_refuses_gaps(&admin).await;
     assert_v65_probe_refuses_gaps(&admin).await;
     assert_baseline_catalog_probe_refuses_gaps(&runtime, &admin).await;
 
@@ -129,6 +130,7 @@ fn every_space_table_is_selected_for_security_and_starts_with_space_id() {
     let v63_start = v61_start + V61_TABLES.len();
     let v64_start = v63_start + V63_TABLES.len();
     let v65_start = v64_start + V64_TABLES.len();
+    let v69_start = v65_start + V65_TABLES.len();
     assert_eq!(&SPACE_TABLES[v44_start..v45_start], V44_TABLES);
     assert_eq!(&SPACE_TABLES[v45_start..v50_start], V45_TABLES);
     assert_eq!(&SPACE_TABLES[v50_start..v51_start], V50_TABLES);
@@ -141,7 +143,8 @@ fn every_space_table_is_selected_for_security_and_starts_with_space_id() {
     assert_eq!(&SPACE_TABLES[v61_start..v63_start], V61_TABLES);
     assert_eq!(&SPACE_TABLES[v63_start..v64_start], V63_TABLES);
     assert_eq!(&SPACE_TABLES[v64_start..v65_start], V64_TABLES);
-    assert_eq!(&SPACE_TABLES[v65_start..SPACE_TABLES.len() - 1], V65_TABLES);
+    assert_eq!(&SPACE_TABLES[v65_start..v69_start], V65_TABLES);
+    assert_eq!(&SPACE_TABLES[v69_start..SPACE_TABLES.len() - 1], V69_TABLES);
     assert!(
         SPACE_SCHEMA
             .iter()
@@ -170,6 +173,7 @@ fn every_space_table_is_selected_for_security_and_starts_with_space_id() {
             .chain(V66_SCHEMA)
             .chain(V67_SCHEMA)
             .chain(V68_SCHEMA)
+            .chain(V69_SCHEMA)
             .find(|statement| {
                 let prefix = format!("CREATE TABLE IF NOT EXISTS {table} (");
                 statement.starts_with(&prefix)
@@ -346,6 +350,7 @@ async fn sqlite_and_postgres_ddl_have_the_same_portable_shape() {
         .chain(V66_SCHEMA)
         .chain(V67_SCHEMA)
         .chain(V68_SCHEMA)
+        .chain(V69_SCHEMA)
         .copied()
         .collect();
     expand_statements.extend(super::indexes::BASELINE_SPACE_INDEXES);
@@ -662,6 +667,12 @@ async fn assert_missing_expanded_objects_require_expand(
             .await
             .unwrap();
     }
+    for table in V69_TABLES {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+    }
     sqlx::query("ALTER TABLE bots DROP COLUMN starter_prompts_json")
         .execute(&mut *connection)
         .await
@@ -686,6 +697,7 @@ async fn assert_missing_expanded_objects_require_expand(
         "background_processes_owner_key",
         "p2p_peers_owner",
         "usage_records_bot_created",
+        "runs_started_at",
     ] {
         sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX {index}")))
             .execute(&mut *connection)
@@ -746,6 +758,10 @@ async fn assert_missing_expanded_objects_require_expand(
         !super::v68_schema_present(&mut connection).await.unwrap(),
         "startup must not add the missing schema 68 update policy"
     );
+    assert!(
+        !super::v69_schema_present(&mut connection).await.unwrap(),
+        "startup must not add the missing schema 69 usage-total objects"
+    );
 
     // The explicit owner-side expand remains the repair path. It must not
     // consult the startup presence gate that just refused this database.
@@ -764,6 +780,7 @@ async fn assert_missing_expanded_objects_require_expand(
     assert!(super::v65_schema_present(&mut connection).await.unwrap());
     assert!(super::v66_schema_present(&mut connection).await.unwrap());
     assert!(super::v68_schema_present(&mut connection).await.unwrap());
+    assert!(super::v69_schema_present(&mut connection).await.unwrap());
     assert!(
         super::clean_space_indexes_valid(&mut connection)
             .await
@@ -806,6 +823,91 @@ async fn assert_v66_probe_refuses_gaps(admin: &sqlx::PgPool) {
         assert!(
             super::v66_schema_present(&mut connection).await.unwrap(),
             "schema 66 probe rejected restored {table}.{column}"
+        );
+    }
+}
+
+async fn assert_v69_probe_refuses_gaps(admin: &sqlx::PgPool) {
+    let mut connection = admin.acquire().await.unwrap();
+    for case in [
+        "missing-usage-column",
+        "missing-cost-column",
+        "missing-index",
+        "invalid-index",
+    ] {
+        match case {
+            "missing-usage-column" => {
+                sqlx::query("ALTER TABLE bot_usage_totals DROP COLUMN output_lo")
+                    .execute(&mut *connection)
+                    .await
+                    .unwrap();
+            }
+            "missing-cost-column" => {
+                sqlx::query("ALTER TABLE bot_usage_cost_totals DROP COLUMN cache_savings_lo")
+                    .execute(&mut *connection)
+                    .await
+                    .unwrap();
+            }
+            "missing-index" => {
+                sqlx::query("DROP INDEX runs_started_at")
+                    .execute(&mut *connection)
+                    .await
+                    .unwrap();
+            }
+            "invalid-index" => {
+                sqlx::query(
+                    "UPDATE pg_catalog.pg_index SET indisvalid = false \
+                     WHERE indexrelid = 'runs_started_at'::regclass",
+                )
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+            }
+            other => panic!("unknown schema 69 probe case {other}"),
+        }
+        assert!(
+            !super::v69_schema_present(&mut connection).await.unwrap(),
+            "{case}: schema 69 probe accepted a gap"
+        );
+        match case {
+            "missing-usage-column" => {
+                sqlx::query(
+                    "ALTER TABLE bot_usage_totals \
+                     ADD COLUMN output_lo BIGINT NOT NULL DEFAULT 0",
+                )
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+            }
+            "missing-cost-column" => {
+                sqlx::query(
+                    "ALTER TABLE bot_usage_cost_totals \
+                     ADD COLUMN cache_savings_lo BIGINT NOT NULL DEFAULT 0",
+                )
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+            }
+            "missing-index" => {
+                sqlx::query("CREATE INDEX runs_started_at ON runs(space_id, started_at)")
+                    .execute(&mut *connection)
+                    .await
+                    .unwrap();
+            }
+            "invalid-index" => {
+                sqlx::query(
+                    "UPDATE pg_catalog.pg_index SET indisvalid = true \
+                     WHERE indexrelid = 'runs_started_at'::regclass",
+                )
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+            }
+            other => panic!("unknown schema 69 probe case {other}"),
+        }
+        assert!(
+            super::v69_schema_present(&mut connection).await.unwrap(),
+            "{case}: restored schema 69 object must pass the probe"
         );
     }
 }

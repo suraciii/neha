@@ -8,6 +8,8 @@ use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind, RunStatus, ScreenGeometry};
 use neha::seq::Seq;
 use neha::time::Timestamp;
+use neha::usage::{PricingStatus, ProviderScope, Usage, UsageCallKind};
+use neha_record::store::rows::UsageRecordRow;
 use serde_json::json;
 use sqlx::Acquire as _;
 use sqlx::Row;
@@ -24,7 +26,7 @@ use neha_record_sql::store::{AppendRequest, ProjectedStore, Store};
 
 use neha_record::projection::*;
 
-const PROJECTION_TABLES: [&str; 48] = [
+const PROJECTION_TABLES: [&str; 50] = [
     "messages",
     "threads",
     "files",
@@ -73,6 +75,8 @@ const PROJECTION_TABLES: [&str; 48] = [
     "active_run_entries",
     "page_public_links",
     "bot_template_links",
+    "bot_usage_totals",
+    "bot_usage_cost_totals",
 ];
 
 #[test]
@@ -3612,6 +3616,30 @@ async fn sqlite_subagent_answer_and_finished_fields_survive_a_cold_reopen() {
     reloaded_pool.close().await;
 }
 
+fn warmup_cost_usage_row(owner: Id, bot: Id) -> UsageRecordRow {
+    UsageRecordRow {
+        id: Id::new(),
+        idempotency_key: format!("projection:late-cost:{}", Id::new()),
+        created_at: 1_700_000_000_000_000,
+        month_key: "2023-11".to_owned(),
+        day_key: "2023-11-14".to_owned(),
+        acting_user_id: owner,
+        bot_id: Some(bot),
+        bot_name: Some("Warmup".to_owned()),
+        run_id: None,
+        call_kind: UsageCallKind::Chat,
+        provider_scope: ProviderScope::Space,
+        provider_id: Id::new(),
+        provider_name: "Provider".to_owned(),
+        model_name: "model".to_owned(),
+        usage: Usage::default(),
+        cost_micro_usd: 1,
+        cache_savings_micro_usd: 0,
+        pricing_status: PricingStatus::Priced,
+        deployment_synced: true,
+    }
+}
+
 fn late_warmup_drafts(private: &PrivateIds, group: &GroupIds) -> Vec<EventDraft> {
     let warmup_entry = Id::new();
     let warmup_request = Id::new();
@@ -4015,6 +4043,10 @@ async fn sqlite_late_before_commit_failure_rolls_back_all_tables_fts_entities_an
         ))
         .await
         .unwrap();
+    projected
+        .record_usage(warmup_cost_usage_row(group.owner, group.bot))
+        .await
+        .unwrap();
     for table in PROJECTION_TABLES {
         assert!(count(&pool, table).await > 0, "{table} must be populated");
     }
@@ -4373,6 +4405,10 @@ async fn postgres_late_before_commit_failure_rolls_back_projections_and_wakeup()
             "projection:pg-late-warmup".to_owned(),
             late_warmup_drafts(&private, &group),
         ))
+        .await
+        .unwrap();
+    projected
+        .record_usage(warmup_cost_usage_row(group.owner, group.bot))
         .await
         .unwrap();
     let mut tables = PROJECTION_TABLES.to_vec();

@@ -29,8 +29,11 @@ pub use schema::{RETIRED_SPACE_TABLES, SPACE_TABLES, existing_tables};
 pub use schema::{
     baseline_space_catalog_present, clean_space_indexes_valid, space_tables_present,
     v63_schema_present, v64_schema_present, v65_schema_present, v66_schema_present,
-    v67_schema_present, v68_schema_present,
+    v67_schema_present, v68_schema_present, v69_schema_present,
 };
+
+#[cfg(any(test, feature = "test-support"))]
+pub use schema::clean_space_indexes_valid_excluding;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use neha_sql::postgres::test_database_url;
@@ -216,10 +219,11 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
             || !schema::v66_schema_present(&mut connection).await?
             || !schema::v67_schema_present(&mut connection).await?
             || !schema::v68_schema_present(&mut connection).await?
+            || !schema::v69_schema_present(&mut connection).await?
             || !schema::clean_space_indexes_valid(&mut connection).await?
         {
             return Err(PostgresError::Config(
-                "the PostgreSQL schema is missing schema 63/64/65/66 objects, schema 67 indexes, schema 68 update policy, or valid clean indexes; run migrate-schema --expand before startup"
+                "the PostgreSQL schema is missing schema 63/64/65/66 objects, schema 67 indexes, schema 68 update policy, schema 69 usage-total objects, or valid clean indexes; run migrate-schema --expand before startup"
                     .to_owned(),
             ));
         }

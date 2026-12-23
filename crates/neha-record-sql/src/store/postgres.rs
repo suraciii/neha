@@ -2570,6 +2570,28 @@ pub async fn rebuild_projections_in_transaction(
     Ok(())
 }
 
+/// Rebuilds the schema 69 `bot_usage_totals` and `bot_usage_cost_totals`
+/// summary tables inside the offline migration/import transaction.
+///
+/// `bot_usage_totals` is rebuilt from the copied `runs`; `bot_usage_cost_totals`
+/// is rebuilt from `usage_records` (empty after an export/import, which strips
+/// the billing ledger). Calling it after
+/// [`rebuild_projections_in_transaction`] is idempotent: both helpers replace
+/// the summary rows for this Space.
+pub async fn rebuild_usage_totals_in_transaction(
+    transaction: &mut PgConnection,
+    space_id: Id,
+) -> Result<(), SqlError> {
+    let uuid = *space_id.as_uuid();
+    set_space_config(transaction, uuid).await?;
+    let mut exec = DbExec::Postgres {
+        conn: transaction,
+        space_id: Some(uuid),
+    };
+    projection_metadata::rebuild_usage_totals_in_tx(&mut exec).await?;
+    Ok(())
+}
+
 fn timestamp_from_micros(now: i64) -> Timestamp {
     Timestamp::from_microseconds(now).unwrap_or(Timestamp::UNIX_EPOCH)
 }

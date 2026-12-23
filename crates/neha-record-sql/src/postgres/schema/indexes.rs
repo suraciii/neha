@@ -93,14 +93,15 @@ pub(crate) struct CleanIndexSpec {
     pub(crate) ddl: &'static str,
 }
 
-/// Authoritative catalog of all 61 B-tree secondary indexes: the 54 indexes
+/// Authoritative catalog of all 62 B-tree secondary indexes: the 54 indexes
 /// on the 14 canonical tables renamed in schema 54 (including the 3
-/// Bot/handoff/FileScope indexes added in schema 57), plus the 7 schema 67
-/// lookup indexes on canonical and optional auxiliary tables. Built
+/// Bot/handoff/FileScope indexes added in schema 57), the 7 schema 67 lookup
+/// indexes on canonical and optional auxiliary tables, and the schema 69
+/// `runs_started_at` bounded-usage index. Built
 /// non-blockingly with `CREATE INDEX CONCURRENTLY` during `--expand` Phase 3
 /// after backfill, and required `indisvalid = true` before `--contract` may
 /// drop `proj_*` or complete rollout.
-pub(crate) const CLEAN_TABLE_BTREE_INDEXES: [CleanIndexSpec; 61] = [
+pub(crate) const CLEAN_TABLE_BTREE_INDEXES: [CleanIndexSpec; 62] = [
     // messages (6 B-tree)
     CleanIndexSpec {
         name: "messages_chat_seq",
@@ -538,6 +539,12 @@ pub(crate) const CLEAN_TABLE_BTREE_INDEXES: [CleanIndexSpec; 61] = [
         required_columns: &["space_id", "bot_id", "created_at"],
         ddl: V67_USAGE_RECORDS_BOT_CREATED_INDEX,
     },
+    CleanIndexSpec {
+        name: "runs_started_at",
+        table: "runs",
+        required_columns: &["space_id", "started_at"],
+        ddl: "CREATE INDEX IF NOT EXISTS runs_started_at ON runs(space_id, started_at)",
+    },
 ];
 
 /// All 3 `pg_trgm` GIN search indexes on the schema 54 renamed tables.
@@ -783,7 +790,7 @@ pub(crate) fn trgm_index_ddl(
     )
 }
 
-/// Verifies that every required B-tree lookup index (61 on the canonical and
+/// Verifies that every required B-tree lookup index (62 on the canonical and
 /// schema 67 lookup tables, including the schema 57 and schema 60 indexes) and,
 /// when `pg_trgm` and `btree_gin` are installed, the 3 `pg_trgm` GIN search
 /// indexes exist in `current_schema()` and have `indisvalid = true`.
@@ -809,6 +816,53 @@ pub async fn clean_space_indexes_valid(connection: &mut PgConnection) -> Result<
     .await
     .map_err(crate::schema::schema_database)?;
     Ok(valid_count == required as i64)
+}
+
+/// Verifies the clean lookup indexes while ignoring named indexes that did not
+/// exist yet at an older schema fixture (for pre-expand chaos fixtures).
+#[cfg(any(test, feature = "test-support"))]
+pub async fn clean_space_indexes_valid_excluding(
+    connection: &mut PgConnection,
+    excluded: &[&str],
+) -> Result<bool, SchemaError> {
+    let trgm_ready = search_extensions_ready(connection).await?;
+    let mut required = if trgm_ready {
+        CLEAN_SPACE_INDEX_NAMES.len()
+    } else {
+        CLEAN_TABLE_BTREE_INDEXES.len()
+    };
+    required -= absent_lookup_index_count(connection).await?;
+    let valid_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) \
+         FROM pg_catalog.pg_index i \
+         JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = ANY($1) \
+           AND i.indisvalid",
+    )
+    .bind(&CLEAN_SPACE_INDEX_NAMES[..])
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    let excluded_valid: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) \
+         FROM pg_catalog.pg_index i \
+         JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = ANY($1) \
+           AND i.indisvalid",
+    )
+    .bind(excluded)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    let excluded_expected = excluded
+        .iter()
+        .filter(|name| CLEAN_SPACE_INDEX_NAMES.contains(name))
+        .count();
+    Ok((valid_count - excluded_valid) == (required as i64 - excluded_expected as i64))
 }
 
 async fn all_concurrent_space_indexes_valid(
@@ -881,9 +935,10 @@ impl ConcurrentIndexCatalog {
     }
 }
 
-/// Ensures all 66 concurrent Space indexes (all 61 B-tree indexes on canonical
-/// and schema 67 lookup tables plus 3 `pg_trgm` GIN indexes, plus `events_at`
-/// and `commands_created_at`) non-blockingly using `CREATE INDEX CONCURRENTLY`.
+/// Ensures all 67 concurrent Space indexes (all 62 B-tree indexes on canonical,
+/// schema 67 lookup, and schema 69 usage tables plus 3 `pg_trgm` GIN indexes,
+/// plus `events_at` and `commands_created_at`) non-blockingly using
+/// `CREATE INDEX CONCURRENTLY`.
 /// Must run outside a transaction on an autocommit connection while holding
 /// [`CONCURRENT_INDEX_SESSION_LOCK_KEY`].
 pub async fn ensure_concurrent_space_indexes(

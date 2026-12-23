@@ -122,6 +122,8 @@ pub const STRIPPED_TABLES: &[&str] = &[
     "run_continuations",
     "page_public_links",
     "bot_template_links",
+    "bot_usage_totals",
+    "bot_usage_cost_totals",
     "computer_codes",
     "computer_tokens",
     "computer_tickets",
@@ -1613,6 +1615,14 @@ mod tests {
     fn public_template_links_are_stripped_from_exports() {
         assert!(!super::EXPORT_TABLES.contains(&"bot_template_links"));
         assert!(super::STRIPPED_TABLES.contains(&"bot_template_links"));
+    }
+
+    #[test]
+    fn usage_totals_are_stripped_and_rebuilt_from_the_record() {
+        for table in neha_record_sql::schema::V69_TABLES {
+            assert!(!super::EXPORT_TABLES.contains(&table), "{table}");
+            assert!(super::STRIPPED_TABLES.contains(&table), "{table}");
+        }
     }
 
     use super::*;

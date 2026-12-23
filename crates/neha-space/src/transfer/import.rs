@@ -1178,6 +1178,37 @@ impl Backend<'_> {
             Self::PostgresBatched(_) | Self::PostgresTx(_) => Ok(()),
         }
     }
+
+    /// Rebuilds the schema 69 exact usage totals from the imported `runs`
+    /// rows and leaves the (stripped) cost ledger empty.
+    ///
+    /// The archive never carries `events` or `usage_records`, so the only
+    /// authoritative source is the copied `runs` table; the projection
+    /// helper's `DELETE` first makes a repeated import of the same Space
+    /// idempotent.
+    async fn rebuild_usage_totals(&mut self, _new_space_id: Id) -> Result<(), TransferError> {
+        match self {
+            Self::Sqlite(conn) => {
+                let mut exec = neha_record_sql::db::DbExec::Sqlite(conn);
+                neha_record_sql::store::projection_metadata::rebuild_usage_totals_in_tx(&mut exec)
+                    .await
+                    .map_err(|error| database_error(error.to_string()))
+            }
+            #[cfg(feature = "postgres")]
+            Self::PostgresTx(conn) => {
+                neha_record_sql::store::postgres::rebuild_usage_totals_in_transaction(
+                    conn,
+                    _new_space_id,
+                )
+                .await
+                .map_err(|error| database_error(error.to_string()))
+            }
+            #[cfg(feature = "postgres")]
+            Self::PostgresBatched(_) => Err(database_error(
+                "rebuild_usage_totals must run inside the final PostgreSQL transaction",
+            )),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2299,6 +2330,8 @@ async fn finalize_parsed(
     backend
         .insert_row(schema_identities, identity, new_space_id)
         .await?;
+    backend.flush_table().await?;
+    backend.rebuild_usage_totals(new_space_id).await?;
     backend.write_markers(new_space_id, &manifest).await?;
     backend.rebuild_fts().await?;
     Ok(FinalizedImport {
@@ -2909,7 +2942,7 @@ mod tests {
     #[test]
     fn marker_versions_match_the_export_contract() {
         assert_eq!(neha_record::projection::HOT_STATE_MANIFEST_VERSION, "32");
-        assert_eq!(neha_record_sql::schema::SCHEMA_VERSION, 68);
+        assert_eq!(neha_record_sql::schema::SCHEMA_VERSION, 69);
     }
 
     #[test]

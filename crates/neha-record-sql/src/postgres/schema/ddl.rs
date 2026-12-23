@@ -6,6 +6,7 @@ use crate::schema::{
     RETIRED_V39_TABLES, SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES,
     V42_TABLES, V44_TABLES, V45_TABLES, V50_TABLES, V51_TABLES, V52_TABLES, V54_TABLE_RENAMES,
     V56_TABLES, V58_TABLES, V59_TABLES, V60_TABLES, V61_TABLES, V63_TABLES, V64_TABLES, V65_TABLES,
+    V69_TABLES,
 };
 
 use super::indexes::BASELINE_SPACE_INDEXES;
@@ -16,9 +17,9 @@ use super::indexes::BASELINE_SPACE_INDEXES;
 /// The supported rollout window is N-2: every supported baseline already
 /// contains the contracted schema 62 tables and index plus the schema 63
 /// `digest_watermarks` table, schema 64 `p2p_peers` table, and schema 65
-/// `bot_template_links` objects and schema 66 web-search columns, so only the
-/// additive schema 67 lookup indexes and schema 68 update policy are installed
-/// by `--expand`.
+/// `bot_template_links` objects, schema 66 web-search columns, and schema 67
+/// lookup indexes, so only the additive schema 68 update policy and schema 69
+/// usage-total objects are installed by `--expand`.
 pub const OLDEST_SUPPORTED_SPACE_VERSION: i64 = SCHEMA_VERSION - 2;
 
 /// Every retired Space table that may still exist on pre-contract databases.
@@ -94,6 +95,7 @@ const SPACE_TABLE_COUNT: usize = BASELINE_V36_TABLE_NAMES.len()
     + V63_TABLES.len()
     + V64_TABLES.len()
     + V65_TABLES.len()
+    + V69_TABLES.len()
     + 1;
 
 const fn all_space_tables() -> [&'static str; SPACE_TABLE_COUNT] {
@@ -205,6 +207,12 @@ const fn all_space_tables() -> [&'static str; SPACE_TABLE_COUNT] {
     let mut index = v65_base;
     while index < v65_base + V65_TABLES.len() {
         tables[index] = V65_TABLES[index - v65_base];
+        index += 1;
+    }
+    let v69_base = v65_base + V65_TABLES.len();
+    let mut index = v69_base;
+    while index < v69_base + V69_TABLES.len() {
+        tables[index] = V69_TABLES[index - v69_base];
         index += 1;
     }
     tables[tables.len() - 1] = "space_worker_cleanups";
@@ -627,6 +635,115 @@ pub(crate) const V67_SCHEMA: &[&str] = &[
 pub(crate) const V68_SCHEMA: &[&str] =
     &["ALTER TABLE computers ADD COLUMN IF NOT EXISTS update_policy TEXT"];
 
+/// The additive schema 69 usage-total projection tables and the
+/// `runs.started_at` index, also used by `--expand` and convergence.
+///
+/// `bot_usage_totals` keeps one exact all-time usage row per Bot with every
+/// counter split into a `(hi, lo)` pair at radix `1_000_000_000`;
+/// `bot_usage_cost_totals` keeps one exact cost row per `(acting User, Bot)`.
+/// Forced RLS, the runtime grants, and the cold-Space purge follow from
+/// [`SPACE_TABLES`].
+pub(crate) const V69_SCHEMA: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS bot_usage_totals (space_id UUID NOT NULL, bot_id TEXT NOT NULL, since_started_at BIGINT NOT NULL, uncached_input_hi BIGINT NOT NULL DEFAULT 0, uncached_input_lo BIGINT NOT NULL DEFAULT 0, cache_read_hi BIGINT NOT NULL DEFAULT 0, cache_read_lo BIGINT NOT NULL DEFAULT 0, cache_write_hi BIGINT NOT NULL DEFAULT 0, cache_write_lo BIGINT NOT NULL DEFAULT 0, output_hi BIGINT NOT NULL DEFAULT 0, output_lo BIGINT NOT NULL DEFAULT 0, reasoning_hi BIGINT NOT NULL DEFAULT 0, reasoning_lo BIGINT NOT NULL DEFAULT 0, web_search_requests_hi BIGINT NOT NULL DEFAULT 0, web_search_requests_lo BIGINT NOT NULL DEFAULT 0, PRIMARY KEY(space_id, bot_id))",
+    "CREATE TABLE IF NOT EXISTS bot_usage_cost_totals (space_id UUID NOT NULL, acting_user_id TEXT NOT NULL, bot_id TEXT NOT NULL, total_cost_hi BIGINT NOT NULL DEFAULT 0, total_cost_lo BIGINT NOT NULL DEFAULT 0, cache_savings_hi BIGINT NOT NULL DEFAULT 0, cache_savings_lo BIGINT NOT NULL DEFAULT 0, PRIMARY KEY(space_id, acting_user_id, bot_id))",
+    "CREATE INDEX IF NOT EXISTS runs_started_at ON runs(space_id, started_at)",
+];
+
+/// The table locks the schema 69 `Contract` backfill takes before rewriting
+/// each totals table, in the same order as the live writer.
+///
+/// The live `bot_usage_totals` writer updates `runs` before it upserts the
+/// totals row, so the rebuild holds `runs` in SHARE mode and the totals table
+/// in EXCLUSIVE mode: no `runs` row can change between the aggregate's
+/// snapshot and the rewrite, and no concurrent `+delta` upsert can interleave.
+pub const BOT_USAGE_TOTALS_BACKFILL_LOCKS: &str =
+    "LOCK TABLE runs IN SHARE MODE; LOCK TABLE bot_usage_totals IN EXCLUSIVE MODE";
+/// The `usage_records`/`bot_usage_cost_totals` counterpart of
+/// [`BOT_USAGE_TOTALS_BACKFILL_LOCKS`].
+pub const BOT_USAGE_COST_TOTALS_BACKFILL_LOCKS: &str =
+    "LOCK TABLE usage_records IN SHARE MODE; LOCK TABLE bot_usage_cost_totals IN EXCLUSIVE MODE";
+/// Removes one Space's rebuilt usage totals inside the locked transaction.
+pub const BOT_USAGE_TOTALS_BACKFILL_DELETE: &str =
+    "DELETE FROM bot_usage_totals WHERE space_id = $1::uuid";
+/// Rebuilds one Space's exact usage totals from `runs`.
+///
+/// The aggregate splits each counter before summing so no `BIGINT` overflow
+/// is possible, folds the remainder carry into the high word, and clamps the
+/// high word at 18,446,744,074 (`u64::MAX / 1_000_000_000`) with a zero low
+/// word. Never replace this with a raw `SUM(column)`.
+pub const BOT_USAGE_TOTALS_BACKFILL_INSERT: &str = concat!(
+    "INSERT INTO bot_usage_totals (space_id, bot_id, since_started_at, ",
+    "uncached_input_hi, uncached_input_lo, cache_read_hi, cache_read_lo, ",
+    "cache_write_hi, cache_write_lo, output_hi, output_lo, reasoning_hi, reasoning_lo, ",
+    "web_search_requests_hi, web_search_requests_lo) ",
+    "SELECT $1::uuid, bot_id, since_started_at, ",
+    "CASE WHEN uncached_input_hi > 18446744074 THEN 18446744074 ELSE uncached_input_hi END, ",
+    "CASE WHEN uncached_input_hi > 18446744074 THEN 0 ELSE uncached_input_lo END, ",
+    "CASE WHEN cache_read_hi > 18446744074 THEN 18446744074 ELSE cache_read_hi END, ",
+    "CASE WHEN cache_read_hi > 18446744074 THEN 0 ELSE cache_read_lo END, ",
+    "CASE WHEN cache_write_hi > 18446744074 THEN 18446744074 ELSE cache_write_hi END, ",
+    "CASE WHEN cache_write_hi > 18446744074 THEN 0 ELSE cache_write_lo END, ",
+    "CASE WHEN output_hi > 18446744074 THEN 18446744074 ELSE output_hi END, ",
+    "CASE WHEN output_hi > 18446744074 THEN 0 ELSE output_lo END, ",
+    "CASE WHEN reasoning_hi > 18446744074 THEN 18446744074 ELSE reasoning_hi END, ",
+    "CASE WHEN reasoning_hi > 18446744074 THEN 0 ELSE reasoning_lo END, ",
+    "CASE WHEN web_search_requests_hi > 18446744074 THEN 18446744074 ",
+    "ELSE web_search_requests_hi END, ",
+    "CASE WHEN web_search_requests_hi > 18446744074 THEN 0 ",
+    "ELSE web_search_requests_lo END ",
+    "FROM (SELECT bot_id, MIN(started_at) AS since_started_at, ",
+    "SUM(usage_uncached_input / 1000000000) + ",
+    "FLOOR(SUM(usage_uncached_input % 1000000000) / 1000000000)::bigint AS uncached_input_hi, ",
+    "SUM(usage_uncached_input % 1000000000) % 1000000000 AS uncached_input_lo, ",
+    "SUM(usage_cache_read / 1000000000) + ",
+    "FLOOR(SUM(usage_cache_read % 1000000000) / 1000000000)::bigint AS cache_read_hi, ",
+    "SUM(usage_cache_read % 1000000000) % 1000000000 AS cache_read_lo, ",
+    "SUM(usage_cache_write / 1000000000) + ",
+    "FLOOR(SUM(usage_cache_write % 1000000000) / 1000000000)::bigint AS cache_write_hi, ",
+    "SUM(usage_cache_write % 1000000000) % 1000000000 AS cache_write_lo, ",
+    "SUM(usage_output / 1000000000) + ",
+    "FLOOR(SUM(usage_output % 1000000000) / 1000000000)::bigint AS output_hi, ",
+    "SUM(usage_output % 1000000000) % 1000000000 AS output_lo, ",
+    "SUM(usage_reasoning / 1000000000) + ",
+    "FLOOR(SUM(usage_reasoning % 1000000000) / 1000000000)::bigint AS reasoning_hi, ",
+    "SUM(usage_reasoning % 1000000000) % 1000000000 AS reasoning_lo, ",
+    "SUM(usage_web_search_requests / 1000000000) + ",
+    "FLOOR(SUM(usage_web_search_requests % 1000000000) / 1000000000)::bigint ",
+    "AS web_search_requests_hi, ",
+    "SUM(usage_web_search_requests % 1000000000) % 1000000000 ",
+    "AS web_search_requests_lo ",
+    "FROM runs WHERE space_id = $1::uuid AND started_at IS NOT NULL ",
+    "GROUP BY bot_id) split",
+);
+/// Removes one Space's rebuilt cost totals inside the locked transaction.
+pub const BOT_USAGE_COST_TOTALS_BACKFILL_DELETE: &str =
+    "DELETE FROM bot_usage_cost_totals WHERE space_id = $1::uuid";
+/// Rebuilds one Space's exact cost totals from `usage_records`.
+///
+/// Negative ledger amounts clamp to zero exactly like the read path before the
+/// overflow-safe split sum, so a refund row never reduces a Bot's billed cost.
+pub const BOT_USAGE_COST_TOTALS_BACKFILL_INSERT: &str = concat!(
+    "INSERT INTO bot_usage_cost_totals (space_id, acting_user_id, bot_id, ",
+    "total_cost_hi, total_cost_lo, cache_savings_hi, cache_savings_lo) ",
+    "SELECT $1::uuid, acting_user_id, bot_id, ",
+    "CASE WHEN total_cost_hi > 18446744074 THEN 18446744074 ELSE total_cost_hi END, ",
+    "CASE WHEN total_cost_hi > 18446744074 THEN 0 ELSE total_cost_lo END, ",
+    "CASE WHEN cache_savings_hi > 18446744074 THEN 18446744074 ELSE cache_savings_hi END, ",
+    "CASE WHEN cache_savings_hi > 18446744074 THEN 0 ELSE cache_savings_lo END ",
+    "FROM (SELECT acting_user_id, bot_id, ",
+    "SUM(cost / 1000000000) + FLOOR(SUM(cost % 1000000000) / 1000000000)::bigint AS total_cost_hi, ",
+    "SUM(cost % 1000000000) % 1000000000 AS total_cost_lo, ",
+    "SUM(savings / 1000000000) + FLOOR(SUM(savings % 1000000000) / 1000000000)::bigint ",
+    "AS cache_savings_hi, ",
+    "SUM(savings % 1000000000) % 1000000000 AS cache_savings_lo ",
+    "FROM (SELECT acting_user_id, bot_id, ",
+    "CASE WHEN cost_micro_usd > 0 THEN cost_micro_usd ELSE 0 END AS cost, ",
+    "CASE WHEN cache_savings_micro_usd > 0 THEN cache_savings_micro_usd ELSE 0 END ",
+    "AS savings FROM usage_records ",
+    "WHERE space_id = $1::uuid AND bot_id IS NOT NULL) recorded ",
+    "GROUP BY acting_user_id, bot_id) split",
+);
+
 /// Every baseline DDL group installed by a fresh Space schema at the oldest
 /// supported core baseline (schema 62).
 ///
@@ -678,6 +795,9 @@ pub(crate) static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         push(statement);
     }
     for statement in V68_SCHEMA {
+        push(statement);
+    }
+    for statement in V69_SCHEMA {
         push(statement);
     }
     for statement in BASELINE_SPACE_INDEXES {

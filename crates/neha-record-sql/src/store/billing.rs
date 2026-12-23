@@ -22,7 +22,9 @@ use super::rows::{
 };
 use super::sql_error::SqlError as StoreError;
 use super::{
-    CommandRecord, MemberQuotaWrite, QuotaPolicyWrite, push_saturating_sum, read_saturating_sum,
+    CommandRecord, MemberQuotaWrite, QuotaPolicyWrite, push_saturating_sum,
+    push_split_increment_columns, read_saturating_sum, read_split_usage_u64, split_usage_u64,
+    usage_totals_readable,
 };
 
 /// The portable column list of `usage_records`.
@@ -105,6 +107,73 @@ pub async fn record_usage(exec: &mut DbExec<'_>, row: &UsageRecordRow) -> Result
         .finish()
         .on_conflict(&["idempotency_key"])
         .push(" DO NOTHING");
+    let inserted = exec.execute(q).await?;
+    // Only the statement that actually inserted the ledger row may move the
+    // Bot cost total: a duplicate `idempotency_key` is the same recorded call
+    // and must never be counted twice. Rows without a Bot are not part of any
+    // `bot_usage_costs` answer.
+    if inserted == 1
+        && let Some(bot_id) = row.bot_id
+    {
+        add_bot_usage_cost_totals(
+            exec,
+            row.acting_user_id,
+            bot_id,
+            row.cost_micro_usd,
+            row.cache_savings_micro_usd,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Adds one recorded usage row's cost and cache savings to its Bot's totals.
+///
+/// The stored counters use the same `(hi, lo)` radix-`1_000_000_000` split as
+/// `bot_usage_totals`, so a Space whose recorded spend exceeds `i64::MAX`
+/// still aggregates exactly and saturates at `u64::MAX`.
+async fn add_bot_usage_cost_totals(
+    exec: &mut DbExec<'_>,
+    acting_user: Id,
+    bot: Id,
+    cost_micro_usd: u64,
+    cache_savings_micro_usd: u64,
+) -> Result<(), StoreError> {
+    let (cost_hi, cost_lo) = split_usage_u64(cost_micro_usd);
+    let (savings_hi, savings_lo) = split_usage_u64(cache_savings_micro_usd);
+    let mut q = exec.sql();
+    q.push("INSERT INTO bot_usage_cost_totals (")
+        .push_space_col()
+        .push(
+            "acting_user_id, bot_id, total_cost_hi, total_cost_lo, \
+             cache_savings_hi, cache_savings_lo) VALUES (",
+        )
+        .bind_space_col()
+        .bind(acting_user)
+        .push(", ")
+        .bind(bot)
+        .push(", ")
+        .bind(cost_hi)
+        .push(", ")
+        .bind(cost_lo)
+        .push(", ")
+        .bind(savings_hi)
+        .push(", ")
+        .bind(savings_lo)
+        .push(")")
+        .on_conflict(&["acting_user_id", "bot_id"])
+        .push(" DO UPDATE SET ");
+    let prefix: &'static str = if exec.dialect().is_postgres() {
+        "bot_usage_cost_totals."
+    } else {
+        ""
+    };
+    for (index, column) in ["total_cost", "cache_savings"].iter().enumerate() {
+        if index > 0 {
+            q.push(", ");
+        }
+        push_split_increment_columns(&mut q, prefix, column);
+    }
     exec.execute(q).await?;
     Ok(())
 }
@@ -734,8 +803,142 @@ pub async fn run_costs(
     Ok(totals)
 }
 
-/// Aggregates caller-scoped ledger cost totals per Bot directly in SQL.
+/// Aggregates caller-scoped ledger cost totals per Bot.
+///
+/// SQLite always serves the schema 69 summary tables (they migrate on open).
+/// PostgreSQL serves them only once `min_reader_version` reaches 69; until the
+/// `Contract` backfill flips it, the legacy all-time ledger scan stays
+/// authoritative for old Pods and fresh Expand-only schemas.
 pub async fn bot_usage_costs(
+    exec: &mut DbExec<'_>,
+    acting_user: Id,
+    bot_filter: Option<Id>,
+    now_micros: i64,
+) -> Result<HashMap<Id, BotCostTotals>, StoreError> {
+    if usage_totals_readable(exec).await? {
+        bot_usage_costs_from_totals(exec, acting_user, bot_filter, now_micros).await
+    } else {
+        bot_usage_costs_legacy(exec, acting_user, bot_filter, now_micros).await
+    }
+}
+
+/// The schema 69 fast path: all-time cost and savings from
+/// `bot_usage_cost_totals` plus the trailing 30 days of ledger rows for the
+/// bounded week/month windows.
+async fn bot_usage_costs_from_totals(
+    exec: &mut DbExec<'_>,
+    acting_user: Id,
+    bot_filter: Option<Id>,
+    now_micros: i64,
+) -> Result<HashMap<Id, BotCostTotals>, StoreError> {
+    const DAY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
+    let week_cutoff = now_micros.saturating_sub(7 * DAY_MICROS);
+    let month_cutoff = now_micros.saturating_sub(30 * DAY_MICROS);
+    let dialect = exec.dialect();
+    let mut q = exec.sql();
+    q.push(
+        "SELECT bot_id, total_cost_hi, total_cost_lo, cache_savings_hi, cache_savings_lo \
+         FROM bot_usage_cost_totals WHERE ",
+    )
+    .where_space()
+    .push("acting_user_id = ")
+    .bind(acting_user);
+    if let Some(bot) = bot_filter {
+        q.push(" AND bot_id = ").bind(bot);
+    }
+    let mut totals = HashMap::new();
+    for row in exec.fetch_all(q).await? {
+        let bot_id = row
+            .get_str("bot_id")?
+            .parse::<Id>()
+            .map_err(|_| corrupt("usage bot_id"))?;
+        totals.insert(
+            bot_id,
+            BotCostTotals {
+                total_cost_micro_usd: read_split_usage_u64(&row, "total_cost_hi", "total_cost_lo")?,
+                cache_savings_micro_usd: read_split_usage_u64(
+                    &row,
+                    "cache_savings_hi",
+                    "cache_savings_lo",
+                )?,
+                last_30_days_cost_micro_usd: 0,
+                last_7_days_cost_micro_usd: 0,
+            },
+        );
+    }
+    let mut q = exec.sql();
+    q.push("WITH bounds(now_at, cut_30, cut_7) AS (SELECT CAST(")
+        .bind(now_micros)
+        .push(" AS BIGINT), CAST(")
+        .bind(month_cutoff)
+        .push(" AS BIGINT), CAST(")
+        .bind(week_cutoff)
+        .push(" AS BIGINT)) SELECT bot_id");
+    push_saturating_sum(
+        &mut q,
+        dialect,
+        "CASE WHEN created_at <= bounds.now_at AND created_at >= bounds.cut_30 AND cost_micro_usd > 0 THEN cost_micro_usd ELSE 0 END",
+        "month_cost",
+        "month_cost_hi",
+        "month_cost_lo",
+    );
+    push_saturating_sum(
+        &mut q,
+        dialect,
+        "CASE WHEN created_at <= bounds.now_at AND created_at >= bounds.cut_7 AND cost_micro_usd > 0 THEN cost_micro_usd ELSE 0 END",
+        "week_cost",
+        "week_cost_hi",
+        "week_cost_lo",
+    );
+    q.push(" FROM usage_records CROSS JOIN bounds WHERE ")
+        .where_space()
+        .push("acting_user_id = ")
+        .bind(acting_user)
+        .push(
+            " AND bot_id IS NOT NULL AND created_at <= bounds.now_at \
+             AND created_at >= bounds.cut_30",
+        );
+    if let Some(bot) = bot_filter {
+        q.push(" AND bot_id = ").bind(bot);
+    }
+    q.push(" GROUP BY bot_id");
+    for row in exec.fetch_all(q).await? {
+        let bot_id = row
+            .get_str("bot_id")?
+            .parse::<Id>()
+            .map_err(|_| corrupt("usage bot_id"))?;
+        let month = read_saturating_sum(
+            &row,
+            dialect,
+            "month_cost",
+            "month_cost_hi",
+            "month_cost_lo",
+        )?;
+        let week = read_saturating_sum(&row, dialect, "week_cost", "week_cost_hi", "week_cost_lo")?;
+        if let Some(costs) = totals.get_mut(&bot_id) {
+            costs.last_30_days_cost_micro_usd = month;
+            costs.last_7_days_cost_micro_usd = week;
+        } else {
+            // A Bot with window rows but no summary row predates the schema 69
+            // backfill (or the summary is being repaired); the bounded window
+            // is the best exact evidence available.
+            totals.insert(
+                bot_id,
+                BotCostTotals {
+                    total_cost_micro_usd: month,
+                    cache_savings_micro_usd: 0,
+                    last_30_days_cost_micro_usd: month,
+                    last_7_days_cost_micro_usd: week,
+                },
+            );
+        }
+    }
+    Ok(totals)
+}
+
+/// The pre-schema-69 aggregate: one all-time scan of `usage_records`,
+/// clamped non-negative and summed with the split-safe helpers.
+async fn bot_usage_costs_legacy(
     exec: &mut DbExec<'_>,
     acting_user: Id,
     bot_filter: Option<Id>,

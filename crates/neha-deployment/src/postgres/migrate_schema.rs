@@ -5,6 +5,9 @@ use std::fmt;
 use neha::cluster::CLUSTER_LEASE_TTL_SECS;
 use neha_record_sql::postgres::PostgresError;
 use neha_record_sql::postgres::schema::{
+    BOT_USAGE_COST_TOTALS_BACKFILL_DELETE, BOT_USAGE_COST_TOTALS_BACKFILL_INSERT,
+    BOT_USAGE_COST_TOTALS_BACKFILL_LOCKS, BOT_USAGE_TOTALS_BACKFILL_DELETE,
+    BOT_USAGE_TOTALS_BACKFILL_INSERT, BOT_USAGE_TOTALS_BACKFILL_LOCKS,
     CONCURRENT_INDEX_SESSION_LOCK_KEY, EVENT_DELETE_GUARD_SIGNATURES,
     OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_SPACE_TABLES, acquire_schema_session_lock,
     baseline_space_catalog_present, clean_space_indexes_valid, column_exists,
@@ -12,7 +15,7 @@ use neha_record_sql::postgres::schema::{
     expand_space_in_tx, finalize_event_delete_guard, preserve_finalized_event_delete_guard,
     quote_pg_identifier, release_schema_session_lock, space_tables_present, table_exists,
     v63_schema_present, v64_schema_present, v65_schema_present, v66_schema_present,
-    v67_schema_present, v68_schema_present,
+    v67_schema_present, v68_schema_present, v69_schema_present,
 };
 use neha_record_sql::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use sqlx::Connection as _;
@@ -148,9 +151,13 @@ pub async fn migrate_schema(
     run_migrate_schema_on_connection(&mut connection, phase).await
 }
 
-/// Maximum attempts for TX 1 of `migrate-schema --expand` when PostgreSQL
-/// reports a retryable deadlock (`40P01`).
-const EXPAND_TX_DEADLOCK_MAX_ATTEMPTS: usize = 5;
+/// Maximum attempts for the transactional phase of `migrate-schema --expand`
+/// or `--contract` when PostgreSQL reports a retryable deadlock (`40P01`).
+///
+/// Contract now takes explicit table locks for the schema 69 usage-total
+/// backfill in the live writer's lock order, so it can hit `40P01` just like
+/// expand and must retry the whole transaction.
+const TX_DEADLOCK_MAX_ATTEMPTS: usize = 5;
 
 fn is_pg_deadlock(error: &PostgresError) -> bool {
     match error {
@@ -203,9 +210,9 @@ pub(crate) async fn run_migrate_schema_on_connection(
                 match tx_outcome {
                     Ok(report) => break report,
                     Err(err)
-                        if phase == SchemaMigration::Expand
+                        if matches!(phase, SchemaMigration::Expand | SchemaMigration::Contract)
                             && is_pg_deadlock(&err)
-                            && attempt + 1 < EXPAND_TX_DEADLOCK_MAX_ATTEMPTS =>
+                            && attempt + 1 < TX_DEADLOCK_MAX_ATTEMPTS =>
                     {
                         attempt += 1;
                         tokio::time::sleep(std::time::Duration::from_millis(10 * attempt as u64))
@@ -354,6 +361,13 @@ async fn apply(
                             "contract refused: {old_nodes} active N-1 Cluster Pods still heartbeat"
                         )));
                     }
+                    // Schema 69 advances `min_reader_version` to 69 below, so
+                    // every exact usage/cost total must be rebuilt in this same
+                    // transaction first. Live Schema-69 Pods still write
+                    // `runs`/`usage_records`; hold the live writer's lock order
+                    // (source SHARE, totals EXCLUSIVE) so no +delta write can
+                    // interleave and no concurrent upsert can raise 23505.
+                    backfill_usage_totals(connection).await?;
                     drop_retired_space_tables(connection).await?;
                     write_versions(connection, SCHEMA_VERSION, HOST_SCHEMA_VERSION).await?;
                     let updated_spaces = align_space_meta(connection, SCHEMA_VERSION).await?;
@@ -421,6 +435,7 @@ async fn verify_contract_objects_present(
         || !v66_schema_present(connection).await?
         || !v67_schema_present(connection).await?
         || !v68_schema_present(connection).await?
+        || !v69_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
         || !host_v15_schema_present(connection).await?
         || !host_v16_schema_present(connection).await?
@@ -429,7 +444,7 @@ async fn verify_contract_objects_present(
         || !host_v19_schema_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires Space rollout objects (schema 63/64/65/66/67/68 objects and valid clean indexes) and Host schema 15/16/17/18/19 objects; run migrate-schema --expand first"
+            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69 objects and valid clean indexes) and Host schema 15/16/17/18/19 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -475,6 +490,69 @@ async fn drop_retired_space_tables(connection: &mut PgConnection) -> Result<(), 
         .execute(&mut *connection)
         .await?;
     }
+    Ok(())
+}
+
+/// Rebuilds both schema 69 totals tables for every Space in one contract
+/// transaction.
+///
+/// The caller holds the schema owner session lock and is about to advance
+/// `min_reader_version` to 69, so the rebuild is the final hand-off from the
+/// legacy full scans to the exact totals tables. Table locks follow the live
+/// writer order: `runs` SHARE then `bot_usage_totals` EXCLUSIVE for usage, and
+/// `usage_records` SHARE then `bot_usage_cost_totals` EXCLUSIVE for cost.
+/// Forced row-level security scopes each statement to one Space, so the
+/// rebuild walks `host_spaces` and sets `neha.space_id` before each rewrite.
+pub(crate) async fn backfill_usage_totals(
+    connection: &mut PgConnection,
+) -> Result<(), PostgresError> {
+    let spaces: Vec<String> = sqlx::query_scalar("SELECT id FROM host_spaces ORDER BY id")
+        .fetch_all(&mut *connection)
+        .await?;
+
+    sqlx::raw_sql(sqlx::AssertSqlSafe(BOT_USAGE_TOTALS_BACKFILL_LOCKS))
+        .execute(&mut *connection)
+        .await?;
+    for space in &spaces {
+        let space = space.parse::<Uuid>().map_err(|error| {
+            PostgresError::Config(format!("host_spaces contains an invalid Space id: {error}"))
+        })?;
+        set_space_scope(connection, space).await?;
+        sqlx::query(BOT_USAGE_TOTALS_BACKFILL_DELETE)
+            .bind(space)
+            .execute(&mut *connection)
+            .await?;
+        sqlx::query(BOT_USAGE_TOTALS_BACKFILL_INSERT)
+            .bind(space)
+            .execute(&mut *connection)
+            .await?;
+    }
+
+    sqlx::raw_sql(sqlx::AssertSqlSafe(BOT_USAGE_COST_TOTALS_BACKFILL_LOCKS))
+        .execute(&mut *connection)
+        .await?;
+    for space in &spaces {
+        let space = space.parse::<Uuid>().map_err(|error| {
+            PostgresError::Config(format!("host_spaces contains an invalid Space id: {error}"))
+        })?;
+        set_space_scope(connection, space).await?;
+        sqlx::query(BOT_USAGE_COST_TOTALS_BACKFILL_DELETE)
+            .bind(space)
+            .execute(&mut *connection)
+            .await?;
+        sqlx::query(BOT_USAGE_COST_TOTALS_BACKFILL_INSERT)
+            .bind(space)
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(())
+}
+
+async fn set_space_scope(connection: &mut PgConnection, space: Uuid) -> Result<(), PostgresError> {
+    sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+        .bind(space.to_string())
+        .execute(&mut *connection)
+        .await?;
     Ok(())
 }
 
@@ -567,7 +645,7 @@ mod tests {
     use neha_record_sql::postgres::{PostgresError, drop_test_schema};
     use neha_record_sql::schema::{
         SCHEMA_VERSION, V37_TABLES, V38_TABLES, V56_TABLES, V58_TABLES, V59_TABLES, V60_TABLES,
-        V61_TABLES, V63_TABLES, V64_TABLES, V65_TABLES,
+        V61_TABLES, V63_TABLES, V64_TABLES, V65_TABLES, V69_TABLES,
     };
     use neha_space::test_support::postgres::purge_space_for_test as purge;
     use sqlx::Connection as _;
@@ -1120,6 +1198,7 @@ mod tests {
             .chain(V63_TABLES)
             .chain(V64_TABLES)
             .chain(V65_TABLES)
+            .chain(V69_TABLES)
         {
             let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
                 .bind(table)
@@ -1142,6 +1221,10 @@ mod tests {
         assert!(
             super::v68_schema_present(&mut transaction).await.unwrap(),
             "expand must add the schema 68 computers.update_policy column"
+        );
+        assert!(
+            super::v69_schema_present(&mut transaction).await.unwrap(),
+            "expand must add the schema 69 usage-total objects"
         );
         assert!(
             super::column_exists(&mut transaction, "bots", "starter_prompts_json")
@@ -1939,17 +2022,23 @@ mod tests {
         drop_test_schema(&url, &schema).await.unwrap();
     }
 
+    /// Proves the schema 68/69 rollout end to end on a real PostgreSQL schema:
+    /// `--expand` installs the additive schema 68 update policy, schema 69
+    /// usage-total tables, and `runs_started_at` index while the physical
+    /// baseline stays at the oldest supported version, and `--contract`
+    /// rebuilds both exact totals tables from the record in the same
+    /// transaction that advances `min_reader_version` to 69.
     #[tokio::test]
-    async fn postgres_v66_expand_installs_v67_v68_and_advances_until_contract() {
+    async fn postgres_v67_expand_installs_v68_v69_and_backfills_until_contract() {
         let Some(url) = test_database_url() else {
-            eprintln!("skipping PostgreSQL v66 rollout test: NEHA_TEST_DATABASE_URL is not set");
+            eprintln!("skipping PostgreSQL v67 rollout test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        const CHILD_ENV: &str = "NEHA_TEST_V66_ROLLOUT_CHILD";
+        const CHILD_ENV: &str = "NEHA_TEST_V67_ROLLOUT_CHILD";
         if std::env::var_os(CHILD_ENV).is_none() {
             let output = Command::new(std::env::current_exe().unwrap())
                 .args([
-                    "postgres_v66_expand_installs_v67_v68_and_advances_until_contract",
+                    "postgres_v67_expand_installs_v68_v69_and_backfills_until_contract",
                     "--nocapture",
                 ])
                 .env(CHILD_ENV, "1")
@@ -1959,7 +2048,7 @@ mod tests {
                 .unwrap();
             assert!(
                 output.status.success(),
-                "v66 rollout child failed:\n{}\n{}",
+                "v67 rollout child failed:\n{}\n{}",
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
@@ -1970,23 +2059,18 @@ mod tests {
         let admin = test_admin_pool(&url, &schema).await.unwrap();
         let mut conn = admin.acquire().await.unwrap();
 
-        // Rewind to an authentic N-2 (66/66) baseline predating schema 67/68.
-        for statement in ["ALTER TABLE computers DROP COLUMN update_policy"] {
-            sqlx::query(statement).execute(&mut *conn).await.unwrap();
-        }
-        for index in [
-            "approvals_bot",
-            "compactions_bot",
-            "library_pins_item",
-            "library_pins_scope",
-            "background_processes_owner_key",
-            "p2p_peers_owner",
-            "usage_records_bot_created",
-        ] {
-            sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX {index}")))
+        // Rewind to an authentic N-2 (67/67) baseline predating schema 68/69.
+        for table in ["bot_usage_totals", "bot_usage_cost_totals"] {
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
                 .execute(&mut *conn)
                 .await
                 .unwrap();
+        }
+        for statement in [
+            "DROP INDEX runs_started_at",
+            "ALTER TABLE computers DROP COLUMN update_policy",
+        ] {
+            sqlx::query(statement).execute(&mut *conn).await.unwrap();
         }
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
             .bind(OLDEST_SUPPORTED_SPACE_VERSION)
@@ -1995,22 +2079,51 @@ mod tests {
             .unwrap();
         assert!(
             super::space_tables_present(&mut conn).await.unwrap(),
-            "the schema 66 baseline keeps every baseline table"
+            "the schema 67 baseline keeps every baseline table"
         );
         assert!(
             super::baseline_space_catalog_present(&mut conn)
                 .await
                 .unwrap(),
-            "the schema 66 baseline keeps every baseline catalog object"
+            "the schema 67 baseline keeps every baseline catalog object"
         );
         assert!(super::v63_schema_present(&mut conn).await.unwrap());
         assert!(super::v64_schema_present(&mut conn).await.unwrap());
         assert!(super::v65_schema_present(&mut conn).await.unwrap());
         assert!(super::v66_schema_present(&mut conn).await.unwrap());
-        assert!(!super::v67_schema_present(&mut conn).await.unwrap());
+        assert!(
+            !super::v68_schema_present(&mut conn).await.unwrap(),
+            "the schema 67 baseline lacks the schema 68 update policy"
+        );
+        assert!(
+            !super::v69_schema_present(&mut conn).await.unwrap(),
+            "the schema 67 baseline lacks the schema 69 usage-total objects"
+        );
+
+        // One Space with a started Run pair whose counters carry, a zero-token
+        // started Run, an unstarted Run, and two ledger rows.
+        let space = neha::id::Id::new();
+        sqlx::query(
+            "INSERT INTO host_spaces \
+             (id, address, name, owner_account_id, status, created_at) \
+             VALUES ($1, 'v69-backfill', 'V69 Backfill', 'owner', 'active', 0)",
+        )
+        .bind(space.to_string())
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&admin, space)
+                .await
+                .unwrap();
+            seed_usage_totals_source_rows(tx.conn_mut(), space).await;
+            tx.commit().await.unwrap();
+        }
 
         // 1. Expand keeps the N-2 physical baseline and installs the additive
-        //    schema 67 indexes and schema 68 update policy.
+        //    schema 68 update policy plus the schema 69 objects. The totals
+        //    tables stay empty until contract, so an N-1 reader keeps scanning
+        //    the record.
         let expanded = super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
             .await
             .unwrap();
@@ -2019,50 +2132,17 @@ mod tests {
             expanded.space_min_reader_version,
             OLDEST_SUPPORTED_SPACE_VERSION
         );
-        assert!(super::v63_schema_present(&mut conn).await.unwrap());
-        assert!(super::v64_schema_present(&mut conn).await.unwrap());
-        assert!(super::v65_schema_present(&mut conn).await.unwrap());
-        assert!(super::v66_schema_present(&mut conn).await.unwrap());
-        assert!(super::v67_schema_present(&mut conn).await.unwrap());
         assert!(super::v68_schema_present(&mut conn).await.unwrap());
+        assert!(super::v69_schema_present(&mut conn).await.unwrap());
         assert!(super::clean_space_indexes_valid(&mut conn).await.unwrap());
+        let expanded_totals = count_space_rows(&mut conn, space, "bot_usage_totals").await;
+        assert_eq!(
+            expanded_totals, 0,
+            "expand must not backfill before the reader gate flips"
+        );
 
-        // The expanded 66/66 record keeps the strict draining-only purge guard.
-        let resume_space = neha::id::Id::new();
-        sqlx::query(
-            "INSERT INTO events \
-             (space_id, seq, kind, class, version, at, author, command, data) \
-             VALUES ($1, 1, 'x', 'presentation', 1, 0, '{}', NULL, '{}')",
-        )
-        .bind(*resume_space.as_uuid())
-        .execute(&mut *conn)
-        .await
-        .unwrap();
-        {
-            let mut tx = runtime.begin().await.unwrap();
-            sqlx::query("SELECT set_config('neha.space_id', $1, true)")
-                .bind(resume_space.to_string())
-                .execute(&mut *tx)
-                .await
-                .unwrap();
-            sqlx::query("SELECT set_config('neha.migration_resume', 'events', true)")
-                .execute(&mut *tx)
-                .await
-                .unwrap();
-            let err = sqlx::query_scalar::<_, i64>("SELECT neha_purge_space_events($1::uuid)")
-                .bind(*resume_space.as_uuid())
-                .fetch_one(&mut *tx)
-                .await
-                .unwrap_err();
-            assert!(
-                err.to_string().contains("not draining"),
-                "expanded 66/66 keeps the finalized guard: {err}"
-            );
-            tx.rollback().await.unwrap();
-        }
-
-        // 2. Contract advances the physical baseline to 66/66 and drops every
-        //    retired Space table.
+        // 2. Contract rebuilds both totals tables in the transaction that
+        //    advances `min_reader_version` to 69 and drops retired tables.
         let contracted =
             super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
                 .await
@@ -2077,9 +2157,14 @@ mod tests {
                 .unwrap();
             assert!(dropped, "contract must drop {table}");
         }
+        assert_usage_totals_backfill(&mut conn, space).await;
 
-        // Re-running expand on the contracted 66/66 record keeps the strict
-        // guard and changes nothing.
+        // Re-running contract on the contracted 69/69 record leaves the exact
+        // totals untouched, and a repeated expand is a no-op.
+        super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
+            .await
+            .unwrap();
+        assert_usage_totals_backfill(&mut conn, space).await;
         super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
             .await
             .unwrap();
@@ -2087,42 +2172,179 @@ mod tests {
             read_version(&mut conn, "neha_schema").await.unwrap(),
             (SCHEMA_VERSION, Some(SCHEMA_VERSION))
         );
-        sqlx::query(
-            "INSERT INTO events \
-             (space_id, seq, kind, class, version, at, author, command, data) \
-             VALUES ($1, 2, 'x', 'presentation', 1, 0, '{}', NULL, '{}')",
-        )
-        .bind(*resume_space.as_uuid())
-        .execute(&mut *conn)
-        .await
-        .unwrap();
-        {
-            let mut tx = runtime.begin().await.unwrap();
-            sqlx::query("SELECT set_config('neha.space_id', $1, true)")
-                .bind(resume_space.to_string())
-                .execute(&mut *tx)
-                .await
-                .unwrap();
-            sqlx::query("SELECT set_config('neha.migration_resume', 'events', true)")
-                .execute(&mut *tx)
-                .await
-                .unwrap();
-            let err = sqlx::query("SELECT neha_purge_space_events($1::uuid)")
-                .bind(*resume_space.as_uuid())
-                .execute(&mut *tx)
-                .await
-                .unwrap_err();
-            assert!(
-                err.to_string().contains("not draining"),
-                "contracted 66/66 must reject neha.migration_resume: {err}"
-            );
-            tx.rollback().await.unwrap();
-        }
+        assert_usage_totals_backfill(&mut conn, space).await;
 
         drop(conn);
         admin.close().await;
         runtime.close().await;
         drop_test_schema(&url, &schema).await.unwrap();
+    }
+
+    /// Seeds the record rows the schema 69 contract backfill aggregates.
+    async fn seed_usage_totals_source_rows(conn: &mut sqlx::PgConnection, space: neha::id::Id) {
+        for (run, bot, started_at, usage) in [
+            (
+                "run-carry-1",
+                "bot-carry",
+                Some(100_i64),
+                [600_000_000_i64, 0, 0, 0, 0, 0],
+            ),
+            (
+                "run-carry-2",
+                "bot-carry",
+                Some(50),
+                [600_000_000, 0, 0, 0, 0, 0],
+            ),
+            ("run-zero", "bot-zero", Some(10), [0, 0, 0, 0, 0, 0]),
+            ("run-unstarted", "bot-unstarted", None, [7, 7, 7, 7, 7, 7]),
+            ("run-sat-1", "bot-sat", Some(20), [i64::MAX, 0, 0, 0, 0, 0]),
+            ("run-sat-2", "bot-sat", Some(20), [i64::MAX, 0, 0, 0, 0, 0]),
+            ("run-sat-3", "bot-sat", Some(20), [i64::MAX, 0, 0, 0, 0, 0]),
+        ] {
+            sqlx::query(
+                "INSERT INTO runs (\
+                 space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, \
+                 quiet, status, started_at, seq, usage_seq, cwd_writable, \
+                 usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, \
+                 usage_reasoning, usage_web_search_requests, steps_json, plan_json) \
+                 VALUES ($1, $2, 'chat-1', $3, 'user-1', 'command-1', 'message-1', 'chat', \
+                 0, 'succeeded', $4, 1, 1, 0, $5, $6, $7, $8, $9, $10, '[]', '[]')",
+            )
+            .bind(*space.as_uuid())
+            .bind(run)
+            .bind(bot)
+            .bind(started_at)
+            .bind(usage[0])
+            .bind(usage[1])
+            .bind(usage[2])
+            .bind(usage[3])
+            .bind(usage[4])
+            .bind(usage[5])
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        }
+        for (id, bot, cost, savings) in [
+            ("usage-carry-1", Some("bot-carry"), 600_000_000_i64, 5_i64),
+            ("usage-carry-2", Some("bot-carry"), 600_000_000, 7),
+            ("usage-neg", Some("bot-carry"), -5, -7),
+            ("usage-no-bot", None, 9, 9),
+        ] {
+            sqlx::query(
+                "INSERT INTO usage_records (\
+                 space_id, id, idempotency_key, created_at, month_key, day_key, \
+                 acting_user_id, bot_id, call_kind, provider_scope, provider_id, \
+                 provider_name, model_name, uncached_input, cache_read, cache_write, output, \
+                 reasoning, cost_micro_usd, cache_savings_micro_usd, pricing_status) \
+                 VALUES ($1, $2, $2, 1, '2026-12', '2026-12-01', 'user-1', $3, 'chat', \
+                 'deployment', 'provider', 'Provider', 'model', 0, 0, 0, 0, 0, $4, $5, 'priced')",
+            )
+            .bind(*space.as_uuid())
+            .bind(id)
+            .bind(bot)
+            .bind(cost)
+            .bind(savings)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        }
+    }
+
+    async fn count_space_rows(
+        conn: &mut sqlx::PgConnection,
+        space: neha::id::Id,
+        table: &'static str,
+    ) -> i64 {
+        let mut tx = conn.begin().await.unwrap();
+        sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+            .bind(space.to_string())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM {table} WHERE space_id = $1::uuid"
+        )))
+        .bind(*space.as_uuid())
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        tx.rollback().await.unwrap();
+        count
+    }
+
+    /// Asserts the contract backfill produced the exact split totals.
+    async fn assert_usage_totals_backfill(conn: &mut sqlx::PgConnection, space: neha::id::Id) {
+        let carry: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT since_started_at, uncached_input_hi, uncached_input_lo, cache_read_hi \
+             FROM bot_usage_totals WHERE space_id = $1::uuid AND bot_id = 'bot-carry'",
+        )
+        .bind(*space.as_uuid())
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(
+            carry,
+            (50, 1, 200_000_000, 0),
+            "the remainder carry folds into the high word; since_started_at keeps the MIN"
+        );
+        let zero: (i64, i64, i64) = sqlx::query_as(
+            "SELECT since_started_at, uncached_input_hi, uncached_input_lo \
+             FROM bot_usage_totals WHERE space_id = $1::uuid AND bot_id = 'bot-zero'",
+        )
+        .bind(*space.as_uuid())
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(
+            zero,
+            (10, 0, 0),
+            "a zero-token started Run still establishes since_started_at"
+        );
+        let saturated: (i64, i64) = sqlx::query_as(
+            "SELECT uncached_input_hi, uncached_input_lo FROM bot_usage_totals \
+             WHERE space_id = $1::uuid AND bot_id = 'bot-sat'",
+        )
+        .bind(*space.as_uuid())
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(
+            saturated,
+            (18_446_744_074, 0),
+            "a total past u64::MAX clamps to the exact saturation high word"
+        );
+        let unstarted: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM bot_usage_totals \
+             WHERE space_id = $1::uuid AND bot_id = 'bot-unstarted'",
+        )
+        .bind(*space.as_uuid())
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(unstarted, 0, "an unstarted Run never contributes usage");
+        let costs: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT total_cost_hi, total_cost_lo, cache_savings_hi, cache_savings_lo \
+             FROM bot_usage_cost_totals \
+             WHERE space_id = $1::uuid AND acting_user_id = 'user-1' AND bot_id = 'bot-carry'",
+        )
+        .bind(*space.as_uuid())
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(
+            costs,
+            (1, 200_000_000, 0, 12),
+            "negative ledger amounts clamp to zero before the split sum"
+        );
+        let no_bot: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM bot_usage_cost_totals \
+             WHERE space_id = $1::uuid AND bot_id <> 'bot-carry'",
+        )
+        .bind(*space.as_uuid())
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(no_bot, 0, "ledger rows without a Bot never aggregate");
     }
 
     #[tokio::test]
@@ -2629,7 +2851,7 @@ mod tests {
             matches!(&contract_error, PostgresError::Config(_))
                 && contract_error
                     .to_string()
-                    .contains("schema 63/64/65/66/67/68 objects")
+                    .contains("schema 63/64/65/66/67/68/69 objects")
                 && contract_error
                     .to_string()
                     .contains("migrate-schema --expand"),

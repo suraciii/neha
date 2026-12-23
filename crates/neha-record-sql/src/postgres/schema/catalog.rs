@@ -4,7 +4,7 @@ use sqlx::PgConnection;
 
 use crate::schema::{
     SchemaError, V56_TABLES, V58_TABLES, V59_TABLES, V60_TABLES, V61_TABLES, V63_TABLES,
-    V64_TABLES, V65_TABLES,
+    V64_TABLES, V65_TABLES, V69_TABLES,
 };
 
 use super::ddl::SPACE_TABLES;
@@ -262,12 +262,13 @@ pub async fn table_version(
 /// Checks that every baseline Space table (plus `cluster_nodes`) exists and is
 /// visible to `current_user` in `current_schema()`.
 ///
-/// The additive schema 63 `digest_watermarks`, schema 64 `p2p_peers`, and
-/// schema 65 `bot_template_links` tables are gated separately by
-/// [`v63_schema_present`], [`v64_schema_present`], and [`v65_schema_present`];
-/// schema 66 columns are gated by [`v66_schema_present`] so unexpanded
-/// N-1/N-2 databases report the exact rollout requirement; schema 67 lookup
-/// indexes are enforced by [`clean_space_indexes_valid`].
+/// The additive schema 63 `digest_watermarks`, schema 64 `p2p_peers`, schema
+/// 65 `bot_template_links`, and schema 69 usage-total tables are gated
+/// separately by [`v63_schema_present`], [`v64_schema_present`],
+/// [`v65_schema_present`], and [`v69_schema_present`]; schema 66 columns are
+/// gated by [`v66_schema_present`] so unexpanded N-1/N-2 databases report the
+/// exact rollout requirement; schema 67 lookup indexes are enforced by
+/// [`clean_space_indexes_valid`].
 pub async fn space_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
     let mut required: Vec<&str> = SPACE_TABLES
         .iter()
@@ -276,6 +277,7 @@ pub async fn space_tables_present(connection: &mut PgConnection) -> Result<bool,
             !V63_TABLES.contains(table)
                 && !V64_TABLES.contains(table)
                 && !V65_TABLES.contains(table)
+                && !V69_TABLES.contains(table)
         })
         .collect();
     required.push("cluster_nodes");

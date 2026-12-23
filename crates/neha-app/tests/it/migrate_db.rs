@@ -10,7 +10,10 @@ use std::sync::Arc;
 
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
+use neha::usage::{PricingStatus, ProviderScope, Usage, UsageCallKind};
 use neha_host::HOST_SCHEMA_VERSION;
+use neha_record::store::rows::UsageRecordRow;
+use neha_record_sql::store::ProjectedStore;
 use neha_space::secrets::Secrets;
 use neha_space::{Home, Store};
 use serde_json::json;
@@ -872,6 +875,435 @@ async fn migrating_pruned_spaces_verifies_events_checksum_and_preserves_overdue_
         stdout(&resumed)
     );
     assert_success(&migrate(&target, &root, true, false, &[]));
+    target.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_schema_sixty_eight_source_backfills_usage_totals_on_migration() {
+    let Some(target) = PgTarget::new().await else {
+        eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let seed = seed_space(&directory.path().join("home"), Id::new()).await;
+    let home = Home::open(&seed.root).unwrap();
+    // Certify the source through the real projection pipeline so the N-1
+    // migration copies its tables directly and exercises the target backfill
+    // instead of a seq0 projection rebuild.
+    let store = Store::open_with_space(&home, Some(&seed.space.to_string()))
+        .await
+        .unwrap();
+    let owner: Id = {
+        let mut query = open_sqlite(&home.db_path()).await;
+        let raw: String = sqlx::query_scalar("SELECT id FROM accounts LIMIT 1")
+            .fetch_one(&mut query)
+            .await
+            .unwrap();
+        query.close().await.unwrap();
+        raw.parse().unwrap()
+    };
+    let projected = ProjectedStore::open(store.backend()).await.unwrap();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let message = Id::new();
+    let run = Id::new();
+    let run_data = json!({
+        "run": run,
+        "chat": chat,
+        "bot": bot,
+        "command": Id::new(),
+        "message": message,
+    });
+    projected
+        .append(neha_space::AppendRequest::new(
+            Id::new(),
+            "schema-68-source".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/migration",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": message, "chat": chat, "text": "go"}),
+                ),
+                EventDraft::new(EventKind::RunQueued, Author::Bot(bot), run_data.clone())
+                    .acting(owner),
+                EventDraft::new(EventKind::RunStarted, Author::Bot(bot), run_data.clone())
+                    .acting(owner),
+                EventDraft::new(
+                    EventKind::RunReply,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "step": 1,
+                        "content": "Working",
+                        "calls": [{
+                            "call": "call-1",
+                            "tool": "shell",
+                            "arguments": {"command": "true"},
+                        }],
+                        "usage": {
+                            "uncached_input": 600_000_000_u64,
+                            "cache_read": 2_u64,
+                            "cache_write": 3_u64,
+                            "output": 4_u64,
+                            "reasoning": 5_u64,
+                        },
+                    }),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    drop(projected);
+    store
+        .record_usage(&UsageRecordRow {
+            id: Id::new(),
+            idempotency_key: "schema-68-source:usage".to_owned(),
+            created_at: 1,
+            month_key: "2026-12".to_owned(),
+            day_key: "2026-12-01".to_owned(),
+            acting_user_id: owner,
+            bot_id: Some(bot),
+            bot_name: Some("Scout".to_owned()),
+            run_id: Some(run),
+            call_kind: UsageCallKind::Chat,
+            provider_scope: ProviderScope::Space,
+            provider_id: Id::new(),
+            provider_name: "Provider".to_owned(),
+            model_name: "model".to_owned(),
+            usage: Usage::default(),
+            cost_micro_usd: 600_000_000,
+            cache_savings_micro_usd: 5,
+            pricing_status: PricingStatus::Priced,
+            deployment_synced: true,
+        })
+        .await
+        .unwrap();
+    store.close().await.unwrap();
+    let mut source = open_sqlite(&home.db_path()).await;
+    let source_started_at: Option<i64> =
+        sqlx::query_scalar("SELECT started_at FROM runs WHERE run_id = ?")
+            .bind(run.to_string())
+            .fetch_one(&mut source)
+            .await
+            .unwrap();
+    let source_started_at = source_started_at.expect("the started Run records started_at");
+    // Rewind the source to an authentic N-1 schema 68 Space: no schema 69
+    // usage-total objects.
+    for statement in [
+        "DROP INDEX runs_started_at",
+        "DROP TABLE bot_usage_totals",
+        "DROP TABLE bot_usage_cost_totals",
+        "PRAGMA user_version = 68",
+        "UPDATE meta SET value = '68' WHERE key = 'min_reader_version'",
+    ] {
+        sqlx::query(statement).execute(&mut source).await.unwrap();
+    }
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&mut source)
+        .await
+        .unwrap();
+    source.close().await.unwrap();
+
+    let migrated = migrate(&target, &seed.root, false, false, &[]);
+    assert_success(&migrated);
+
+    let totals: (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT since_started_at, uncached_input_hi, uncached_input_lo, cache_read_lo \
+         FROM bot_usage_totals WHERE space_id = $1 AND bot_id = $2",
+    )
+    .bind(*seed.space.as_uuid())
+    .bind(bot.to_string())
+    .fetch_one(&target.admin)
+    .await
+    .unwrap();
+    assert_eq!(
+        totals,
+        (source_started_at, 0, 600_000_000, 2),
+        "an N-1 source backfills exact split usage totals on the PostgreSQL target"
+    );
+    let costs: (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT total_cost_hi, total_cost_lo, cache_savings_hi, cache_savings_lo \
+         FROM bot_usage_cost_totals WHERE space_id = $1 AND bot_id = $2",
+    )
+    .bind(*seed.space.as_uuid())
+    .bind(bot.to_string())
+    .fetch_one(&target.admin)
+    .await
+    .unwrap();
+    assert_eq!(
+        costs,
+        (0, 600_000_000, 0, 5),
+        "an N-1 source backfills cost totals from the copied ledger"
+    );
+    let index_present: bool =
+        sqlx::query_scalar("SELECT to_regclass('runs_started_at') IS NOT NULL")
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+    assert!(index_present, "the target carries the schema 69 index");
+    target.cleanup().await;
+}
+
+/// Seeds a certified N-1 schema 68 Space with one started Run and one usage
+/// ledger row so `migrate-db` must backfill both schema 69 totals.
+async fn seed_schema_68_usage_source(root: &Path) -> (Seed, Id, Option<i64>) {
+    let seed = seed_space(root, Id::new()).await;
+    let home = Home::open(&seed.root).unwrap();
+    let store = Store::open_with_space(&home, Some(&seed.space.to_string()))
+        .await
+        .unwrap();
+    let owner: Id = {
+        let mut query = open_sqlite(&home.db_path()).await;
+        let raw: String = sqlx::query_scalar("SELECT id FROM accounts LIMIT 1")
+            .fetch_one(&mut query)
+            .await
+            .unwrap();
+        query.close().await.unwrap();
+        raw.parse().unwrap()
+    };
+    let projected = ProjectedStore::open(store.backend()).await.unwrap();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let message = Id::new();
+    let run = Id::new();
+    let run_data = json!({
+        "run": run,
+        "chat": chat,
+        "bot": bot,
+        "command": Id::new(),
+        "message": message,
+    });
+    projected
+        .append(neha_space::AppendRequest::new(
+            Id::new(),
+            "schema-68-cleanup-source".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/migration-cleanup",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": message, "chat": chat, "text": "go"}),
+                ),
+                EventDraft::new(EventKind::RunQueued, Author::Bot(bot), run_data.clone())
+                    .acting(owner),
+                EventDraft::new(EventKind::RunStarted, Author::Bot(bot), run_data.clone())
+                    .acting(owner),
+                EventDraft::new(
+                    EventKind::RunReply,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "step": 1,
+                        "content": "Working",
+                        "calls": [{
+                            "call": "call-1",
+                            "tool": "shell",
+                            "arguments": {"command": "true"},
+                        }],
+                        "usage": {
+                            "uncached_input": 600_000_000_u64,
+                            "cache_read": 2_u64,
+                            "cache_write": 3_u64,
+                            "output": 4_u64,
+                            "reasoning": 5_u64,
+                        },
+                    }),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    drop(projected);
+    store
+        .record_usage(&UsageRecordRow {
+            id: Id::new(),
+            idempotency_key: "schema-68-cleanup-source:usage".to_owned(),
+            created_at: 1,
+            month_key: "2026-12".to_owned(),
+            day_key: "2026-12-01".to_owned(),
+            acting_user_id: owner,
+            bot_id: Some(bot),
+            bot_name: Some("Scout".to_owned()),
+            run_id: Some(run),
+            call_kind: UsageCallKind::Chat,
+            provider_scope: ProviderScope::Space,
+            provider_id: Id::new(),
+            provider_name: "Provider".to_owned(),
+            model_name: "model".to_owned(),
+            usage: Usage::default(),
+            cost_micro_usd: 600_000_000,
+            cache_savings_micro_usd: 5,
+            pricing_status: PricingStatus::Priced,
+            deployment_synced: true,
+        })
+        .await
+        .unwrap();
+    store.close().await.unwrap();
+    let mut source = open_sqlite(&home.db_path()).await;
+    let started_at: Option<i64> =
+        sqlx::query_scalar("SELECT started_at FROM runs WHERE run_id = ?")
+            .bind(run.to_string())
+            .fetch_one(&mut source)
+            .await
+            .unwrap();
+    for statement in [
+        "DROP INDEX runs_started_at",
+        "DROP TABLE bot_usage_totals",
+        "DROP TABLE bot_usage_cost_totals",
+        "PRAGMA user_version = 68",
+        "UPDATE meta SET value = '68' WHERE key = 'min_reader_version'",
+    ] {
+        sqlx::query(statement).execute(&mut source).await.unwrap();
+    }
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&mut source)
+        .await
+        .unwrap();
+    source.close().await.unwrap();
+    (seed, bot, started_at)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_chunked_migration_purges_backfilled_usage_totals() {
+    let Some(target) = PgTarget::new().await else {
+        eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    // Initialize an empty target schema so a trigger can be installed before
+    // the source under test migrates.
+    let init = Command::new(BIN)
+        .args(["migrate-schema", "--expand"])
+        .env("NEHA_LOG", "off")
+        .envs(target.env())
+        .output()
+        .unwrap();
+    assert_success(&init);
+
+    let directory = tempfile::tempdir().unwrap();
+    let (seed, bot, _started_at) =
+        seed_schema_68_usage_source(&directory.path().join("home")).await;
+
+    // Rewriting one copied user row makes the table checksum fail only after
+    // the schema 69 totals backfill transaction has committed.
+    sqlx::query(
+        "CREATE OR REPLACE FUNCTION corrupt_space_user() RETURNS trigger AS $$ \
+         BEGIN \
+           NEW.display_name := NEW.display_name || ' (tampered)'; \
+           RETURN NEW; \
+         END $$ LANGUAGE plpgsql",
+    )
+    .execute(&target.admin)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER corrupt_space_user_trigger BEFORE INSERT ON space_users \
+         FOR EACH ROW EXECUTE FUNCTION corrupt_space_user()",
+    )
+    .execute(&target.admin)
+    .await
+    .unwrap();
+
+    let failed = migrate(&target, &seed.root, false, false, &[]);
+    assert!(
+        !failed.status.success(),
+        "tampered target row must fail verification\nstdout:\n{}\nstderr:\n{}",
+        stdout(&failed),
+        stderr(&failed)
+    );
+    for table in ["bot_usage_totals", "bot_usage_cost_totals"] {
+        let left: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM {table} WHERE space_id = $1"
+        )))
+        .bind(*seed.space.as_uuid())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(
+            left, 0,
+            "a failed chunked migration must purge backfilled {table} rows"
+        );
+    }
+
+    sqlx::query("DROP TRIGGER corrupt_space_user_trigger ON space_users")
+        .execute(&target.admin)
+        .await
+        .unwrap();
+    sqlx::query("DROP FUNCTION corrupt_space_user()")
+        .execute(&target.admin)
+        .await
+        .unwrap();
+    // The next fresh migration must not be rejected for leftover totals.
+    let retried = migrate(&target, &seed.root, false, false, &[]);
+    assert_success(&retried);
+    let total: (i64, i64) = sqlx::query_as(
+        "SELECT uncached_input_lo, cache_read_lo FROM bot_usage_totals \
+         WHERE space_id = $1 AND bot_id = $2",
+    )
+    .bind(*seed.space.as_uuid())
+    .bind(bot.to_string())
+    .fetch_one(&target.admin)
+    .await
+    .unwrap();
+    assert_eq!(
+        total,
+        (600_000_000, 2),
+        "a clean retry backfills the exact totals"
+    );
     target.cleanup().await;
 }
 

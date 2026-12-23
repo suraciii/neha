@@ -154,10 +154,12 @@ pub enum ProjectionTable {
     ActiveRunEntries,
     ApprovalExceptions,
     LabsOverrides,
+    BotUsageTotals,
+    BotUsageCostTotals,
 }
 
 impl ProjectionTable {
-    pub const ALL: [Self; 48] = [
+    pub const ALL: [Self; 50] = [
         Self::Messages,
         Self::Files,
         Self::FileScopes,
@@ -206,6 +208,8 @@ impl ProjectionTable {
         Self::ActiveRunEntries,
         Self::ApprovalExceptions,
         Self::LabsOverrides,
+        Self::BotUsageTotals,
+        Self::BotUsageCostTotals,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -258,6 +262,8 @@ impl ProjectionTable {
             Self::ActiveRunEntries => "active_run_entries",
             Self::ApprovalExceptions => "approval_exceptions",
             Self::LabsOverrides => "labs_overrides",
+            Self::BotUsageTotals => "bot_usage_totals",
+            Self::BotUsageCostTotals => "bot_usage_cost_totals",
         }
     }
 
@@ -279,9 +285,10 @@ impl ProjectionTable {
 
     /// Returns the first projection table `known` does not contain.
     ///
-    /// Every projection table, including `file_scopes`, belongs to the schema
-    /// 60 baseline; a database missing any of them is corrupt or unverified,
-    /// never a fresh Space.
+    /// Every projection table belongs to the schema 69 baseline; a database
+    /// missing any of them is corrupt or unverified, never a fresh Space.
+    /// The offline migrator exempts the tables a trusted N-1/N-2 SQLite source
+    /// predates.
     pub fn missing_core(known: impl Fn(&str) -> bool) -> Option<&'static str> {
         Self::ALL
             .iter()
@@ -340,6 +347,8 @@ impl ProjectionTable {
             Self::ActiveRunEntries => &["run_id", "entry_kind", "entry_key"],
             Self::ApprovalExceptions => &["user_id", "id"],
             Self::LabsOverrides => &["scope", "user_id", "flag_key"],
+            Self::BotUsageTotals => &["bot_id"],
+            Self::BotUsageCostTotals => &["acting_user_id", "bot_id"],
         }
     }
 
@@ -470,6 +479,26 @@ impl ProjectionTable {
             Self::ApprovalExceptions => matches!(column, "enabled" | "created_at"),
             Self::LabsOverrides => matches!(column, "enabled" | "updated_seq"),
             Self::ScreenGenerations => matches!(column, "generation"),
+            Self::BotUsageTotals => matches!(
+                column,
+                "since_started_at"
+                    | "uncached_input_hi"
+                    | "uncached_input_lo"
+                    | "cache_read_hi"
+                    | "cache_read_lo"
+                    | "cache_write_hi"
+                    | "cache_write_lo"
+                    | "output_hi"
+                    | "output_lo"
+                    | "reasoning_hi"
+                    | "reasoning_lo"
+                    | "web_search_requests_hi"
+                    | "web_search_requests_lo"
+            ),
+            Self::BotUsageCostTotals => matches!(
+                column,
+                "total_cost_hi" | "total_cost_lo" | "cache_savings_hi" | "cache_savings_lo"
+            ),
         }
     }
 }

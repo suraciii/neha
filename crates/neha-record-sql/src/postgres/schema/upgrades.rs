@@ -3,7 +3,7 @@
 use sqlx::postgres::PgPool;
 use sqlx::{Connection, PgConnection};
 
-use crate::schema::{SCHEMA_VERSION, SchemaError, V63_TABLES, V64_TABLES, V65_TABLES};
+use crate::schema::{SCHEMA_VERSION, SchemaError, V63_TABLES, V64_TABLES, V65_TABLES, V69_TABLES};
 
 use super::catalog::{
     acquire_init_lock, baseline_space_catalog_present, check_version, column_exists,
@@ -12,7 +12,7 @@ use super::catalog::{
 };
 use super::ddl::{
     BASELINE_SPACE_DDL, FRESH_BASELINE_SQL, OLDEST_SUPPORTED_SPACE_VERSION, V63_SCHEMA, V64_SCHEMA,
-    V65_SCHEMA, V66_SCHEMA, V68_SCHEMA,
+    V65_SCHEMA, V66_SCHEMA, V68_SCHEMA, V69_SCHEMA,
 };
 use super::indexes::{
     BASELINE_SPACE_INDEXES, CLEAN_TABLE_TRGM_INDEXES, V62_ACTIVE_BOT_CHAT_INDEX,
@@ -112,12 +112,13 @@ pub async fn verify_existing_space_objects_in_tx(
         || !v65_schema_present(connection).await?
         || !v66_schema_present(connection).await?
         || !v68_schema_present(connection).await?
+        || !v69_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
     {
         return Err(SchemaError::Database(
             sqlx::Error::Configuration(
                 format!(
-                    "the PostgreSQL schema {space} baseline is missing schema 63/64/65/66 objects, schema 67 indexes, schema 68 update policy, or valid clean indexes; run migrate-schema --expand before startup"
+                    "the PostgreSQL schema {space} baseline is missing schema 63/64/65/66 objects, schema 67 indexes, schema 68 update policy, schema 69 usage-total objects, or valid clean indexes; run migrate-schema --expand before startup"
                 )
                 .into(),
             )
@@ -137,6 +138,7 @@ pub async fn upgrade_space_tables_in_tx(connection: &mut PgConnection) -> Result
     ensure_v65_schema(connection).await?;
     ensure_v66_schema(connection).await?;
     ensure_v68_schema(connection).await?;
+    ensure_v69_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -164,6 +166,7 @@ pub async fn expand_space_in_tx(connection: &mut PgConnection) -> Result<(), Sch
     ensure_v65_schema(connection).await?;
     ensure_v66_schema(connection).await?;
     ensure_v68_schema(connection).await?;
+    ensure_v69_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -189,6 +192,7 @@ pub async fn converge_space_tables_in_tx(connection: &mut PgConnection) -> Resul
     ensure_v65_schema(connection).await?;
     ensure_v66_schema(connection).await?;
     ensure_v68_schema(connection).await?;
+    ensure_v69_schema(connection).await?;
     for statement in BASELINE_SPACE_INDEXES {
         sqlx::query(statement)
             .execute(&mut *connection)
@@ -569,4 +573,85 @@ pub(crate) async fn ensure_v68_schema(connection: &mut PgConnection) -> Result<(
 /// and accessible to the active role.
 pub async fn v68_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
     Ok(existing_column_count(connection, "computers", &["update_policy"]).await? == 1)
+}
+
+/// Creates the additive schema 69 `bot_usage_totals` and
+/// `bot_usage_cost_totals` projection tables and the `runs_started_at` index
+/// without changing the physical baseline version.
+pub(crate) async fn ensure_v69_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if !table_exists(connection, "runs").await? {
+        return Ok(());
+    }
+    for statement in V69_SCHEMA {
+        sqlx::query(*statement)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    Ok(())
+}
+
+/// Checks whether both schema 69 projection tables carry all their columns and
+/// the `runs_started_at` index exists and is valid in the active schema.
+pub async fn v69_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    if existing_table_count(connection, &V69_TABLES).await? != V69_TABLES.len() {
+        return Ok(false);
+    }
+    if existing_column_count(
+        connection,
+        "bot_usage_totals",
+        &[
+            "space_id",
+            "bot_id",
+            "since_started_at",
+            "uncached_input_hi",
+            "uncached_input_lo",
+            "cache_read_hi",
+            "cache_read_lo",
+            "cache_write_hi",
+            "cache_write_lo",
+            "output_hi",
+            "output_lo",
+            "reasoning_hi",
+            "reasoning_lo",
+            "web_search_requests_hi",
+            "web_search_requests_lo",
+        ],
+    )
+    .await?
+        != 15
+    {
+        return Ok(false);
+    }
+    if existing_column_count(
+        connection,
+        "bot_usage_cost_totals",
+        &[
+            "space_id",
+            "acting_user_id",
+            "bot_id",
+            "total_cost_hi",
+            "total_cost_lo",
+            "cache_savings_hi",
+            "cache_savings_lo",
+        ],
+    )
+    .await?
+        != 7
+    {
+        return Ok(false);
+    }
+    let valid_index: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) \
+         FROM pg_catalog.pg_index i \
+         JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = 'runs_started_at' \
+           AND i.indisvalid",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    Ok(valid_index == 1)
 }

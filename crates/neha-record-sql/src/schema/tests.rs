@@ -1,11 +1,11 @@
 use super::{
-    BASELINE_V66_STATEMENTS, REQUIRED_AUXILIARY_COLUMNS, REQUIRED_AUXILIARY_INDEXES,
+    BASELINE_V67_STATEMENTS, REQUIRED_AUXILIARY_COLUMNS, REQUIRED_AUXILIARY_INDEXES,
     REQUIRED_AUXILIARY_TABLES, RETIRED_V39_TABLES, SCHEMA_VERSION, SchemaError, V37_TABLES,
     V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES, V44_TABLES, V45_TABLES, V50_TABLES,
     V51_TABLES, V52_TABLES, V56_TABLES, V58_TABLES, V59_TABLES, V60_TABLES, V61_TABLES, V63_TABLES,
-    V64_TABLES, V65_TABLES, VERSION_SIXTY_EIGHT_STATEMENTS, VERSION_SIXTY_SEVEN_STATEMENTS,
-    build_schema_version, migrate, parse_schema_build_label, schema_build_label,
-    verify_current_reader,
+    V64_TABLES, V65_TABLES, V69_TABLES, VERSION_SIXTY_EIGHT_STATEMENTS,
+    VERSION_SIXTY_NINE_STATEMENTS, build_schema_version, migrate, parse_schema_build_label,
+    schema_build_label, verify_current_reader,
 };
 use std::collections::BTreeSet;
 
@@ -57,7 +57,7 @@ async fn index_exists(connection: &mut SqliteConnection, name: &str) -> bool {
 }
 
 #[tokio::test]
-async fn a_fresh_database_creates_the_schema_sixty_six_baseline_and_additive_objects() {
+async fn a_fresh_database_creates_the_schema_sixty_seven_baseline_and_additive_objects() {
     let mut connection = connection().await;
 
     migrate(&mut connection).await.unwrap();
@@ -90,6 +90,7 @@ async fn a_fresh_database_creates_the_schema_sixty_six_baseline_and_additive_obj
         .chain(V63_TABLES)
         .chain(V64_TABLES)
         .chain(V65_TABLES)
+        .chain(V69_TABLES)
     {
         assert!(table_exists(&mut connection, table).await, "{table}");
     }
@@ -99,6 +100,7 @@ async fn a_fresh_database_creates_the_schema_sixty_six_baseline_and_additive_obj
     assert!(index_exists(&mut connection, "p2p_peers_session").await);
     assert!(index_exists(&mut connection, "p2p_peers_computer").await);
     assert!(index_exists(&mut connection, "bot_template_links_token").await);
+    assert!(index_exists(&mut connection, "runs_started_at").await);
     for index in [
         "approvals_bot",
         "compactions_bot",
@@ -116,6 +118,17 @@ async fn a_fresh_database_creates_the_schema_sixty_six_baseline_and_additive_obj
     assert_bots_starter_prompts_shape(&mut connection).await;
     assert_web_search_shapes(&mut connection).await;
     assert_computer_update_policy_shape(&mut connection).await;
+    assert_usage_totals_shapes(&mut connection).await;
+    let totals: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bot_usage_totals")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(totals, 0, "a fresh Space has no usage totals");
+    let cost_totals: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bot_usage_cost_totals")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(cost_totals, 0, "a fresh Space has no cost totals");
     for retired in RETIRED_V39_TABLES.into_iter().chain([
         "space_entities",
         "proj_message_cursors",
@@ -216,6 +229,139 @@ async fn assert_computer_update_policy_shape(connection: &mut SqliteConnection) 
         (0, None),
         "update_policy is nullable with no default"
     );
+}
+
+async fn table_columns(
+    connection: &mut SqliteConnection,
+    table: &str,
+) -> Vec<(String, String, i64, Option<String>, i64)> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info('{table}') \
+         ORDER BY cid"
+    )))
+    .fetch_all(&mut *connection)
+    .await
+    .unwrap()
+}
+
+/// Schema 69 adds the two exact `(hi, lo)` usage-total projection tables. A
+/// `lo` word is always non-negative and below the 1_000_000_000 radix; every
+/// counter column is `BIGINT NOT NULL DEFAULT 0` so a writer that omits one
+/// still stores an exact zero.
+async fn assert_usage_totals_shapes(connection: &mut SqliteConnection) {
+    let counter = |name: &str| {
+        [
+            (
+                format!("{name}_hi"),
+                "BIGINT".to_owned(),
+                1,
+                Some("0".to_owned()),
+                0,
+            ),
+            (
+                format!("{name}_lo"),
+                "BIGINT".to_owned(),
+                1,
+                Some("0".to_owned()),
+                0,
+            ),
+        ]
+    };
+    let mut expected = vec![
+        ("bot_id".to_owned(), "TEXT".to_owned(), 1, None, 1),
+        (
+            "since_started_at".to_owned(),
+            "BIGINT".to_owned(),
+            1,
+            None,
+            0,
+        ),
+    ];
+    for name in [
+        "uncached_input",
+        "cache_read",
+        "cache_write",
+        "output",
+        "reasoning",
+        "web_search_requests",
+    ] {
+        expected.extend(counter(name));
+    }
+    assert_eq!(
+        table_columns(connection, "bot_usage_totals").await,
+        expected,
+        "bot_usage_totals carries the six exact (hi, lo) usage pairs"
+    );
+    let mut expected = vec![
+        ("acting_user_id".to_owned(), "TEXT".to_owned(), 1, None, 1),
+        ("bot_id".to_owned(), "TEXT".to_owned(), 1, None, 2),
+    ];
+    expected.extend(counter("total_cost"));
+    expected.extend(counter("cache_savings"));
+    assert_eq!(
+        table_columns(connection, "bot_usage_cost_totals").await,
+        expected,
+        "bot_usage_cost_totals carries the exact cost and savings pairs"
+    );
+}
+
+/// Inserts the minimum columns of one Run, including its recorded usage.
+async fn insert_run(
+    connection: &mut SqliteConnection,
+    run_id: &str,
+    bot_id: &str,
+    started_at: Option<i64>,
+    usage: [i64; 6],
+) {
+    sqlx::query(
+        "INSERT INTO runs (\
+         run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet, status, \
+         started_at, seq, usage_seq, cwd_writable, \
+         usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, \
+         usage_reasoning, usage_web_search_requests, steps_json, plan_json) \
+         VALUES (?1, 'chat-1', ?2, 'user-1', 'command-1', 'message-1', 'chat', 0, \
+         'succeeded', ?3, 1, 1, 0, ?4, ?5, ?6, ?7, ?8, ?9, '[]', '[]')",
+    )
+    .bind(run_id)
+    .bind(bot_id)
+    .bind(started_at)
+    .bind(usage[0])
+    .bind(usage[1])
+    .bind(usage[2])
+    .bind(usage[3])
+    .bind(usage[4])
+    .bind(usage[5])
+    .execute(&mut *connection)
+    .await
+    .unwrap();
+}
+
+/// Inserts the minimum columns of one usage ledger row.
+async fn insert_usage_record(
+    connection: &mut SqliteConnection,
+    id: &str,
+    acting_user_id: &str,
+    bot_id: Option<&str>,
+    cost_micro_usd: i64,
+    cache_savings_micro_usd: i64,
+) {
+    sqlx::query(
+        "INSERT INTO usage_records (\
+         id, idempotency_key, created_at, month_key, day_key, acting_user_id, bot_id, \
+         call_kind, provider_scope, provider_id, provider_name, model_name, \
+         uncached_input, cache_read, cache_write, output, reasoning, \
+         cost_micro_usd, cache_savings_micro_usd, pricing_status) \
+         VALUES (?1, ?1, 1, '2026-12', '2026-12-01', ?2, ?3, 'chat', 'deployment', \
+         'provider', 'Provider', 'model', 0, 0, 0, 0, 0, ?4, ?5, 'priced')",
+    )
+    .bind(id)
+    .bind(acting_user_id)
+    .bind(bot_id)
+    .bind(cost_micro_usd)
+    .bind(cache_savings_micro_usd)
+    .execute(&mut *connection)
+    .await
+    .unwrap();
 }
 
 async fn assert_digest_watermark_shape(connection: &mut SqliteConnection) {
@@ -332,58 +478,81 @@ async fn assert_bots_starter_prompts_shape(connection: &mut SqliteConnection) {
 }
 
 #[tokio::test]
-async fn upgrades_a_schema_sixty_six_database_through_sixty_seven_and_sixty_eight() {
+async fn upgrades_a_schema_sixty_seven_database_through_sixty_eight_and_sixty_nine() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
-    for index in [
-        "approvals_bot",
-        "compactions_bot",
-        "library_pins_item",
-        "library_pins_scope",
-        "background_processes_owner_key",
-        "p2p_peers_owner",
-        "usage_records_bot_created",
-    ] {
-        sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX {index}")))
-            .execute(&mut connection)
-            .await
-            .unwrap();
-    }
-    sqlx::query("ALTER TABLE computers DROP COLUMN update_policy")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    sqlx::query("PRAGMA user_version = 66")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE meta SET value = '66' WHERE key = 'min_reader_version'")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO digest_watermarks (user_id, seen_seq, seen_at) VALUES ('u1', 5, 100)")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO p2p_peers \
-         (peer_endpoint_id, kind, owner_user_id, device_name, created_at) \
-         VALUES ('endpoint-kept', 'client', 'owner-1', 'Laptop', 100)",
+    // Seed record rows that the schema 69 backfill must aggregate. `bot-a`
+    // accumulates the 600M + 600M counter pair so the remainder carry has to
+    // fold into the high word; `bot-zero` is a started Run with no tokens
+    // (it must still establish `since_started_at`); `bot-sat` sums three
+    // i64::MAX counters past u64::MAX and must clamp; the unstarted Run must be
+    // ignored entirely.
+    insert_run(
+        &mut connection,
+        "run-a1",
+        "bot-a",
+        Some(100),
+        [600_000_000, 0, 0, 0, 0, 0],
     )
-    .execute(&mut connection)
-    .await
-    .unwrap();
+    .await;
+    insert_run(
+        &mut connection,
+        "run-a2",
+        "bot-a",
+        Some(50),
+        [600_000_000, 0, 0, 0, 0, 0],
+    )
+    .await;
+    insert_run(&mut connection, "run-zero", "bot-zero", Some(10), [0; 6]).await;
+    insert_run(
+        &mut connection,
+        "run-unstarted",
+        "bot-unstarted",
+        None,
+        [9, 9, 9, 9, 9, 9],
+    )
+    .await;
+    for run in ["run-sat1", "run-sat2", "run-sat3"] {
+        insert_run(
+            &mut connection,
+            run,
+            "bot-sat",
+            Some(20),
+            [i64::MAX, 0, 0, 0, 0, 0],
+        )
+        .await;
+    }
+    insert_usage_record(
+        &mut connection,
+        "usage-a1",
+        "user-a",
+        Some("bot-a"),
+        600_000_000,
+        5,
+    )
+    .await;
+    insert_usage_record(
+        &mut connection,
+        "usage-a2",
+        "user-a",
+        Some("bot-a"),
+        600_000_000,
+        7,
+    )
+    .await;
+    insert_usage_record(
+        &mut connection,
+        "usage-neg",
+        "user-a",
+        Some("bot-a"),
+        -5,
+        -7,
+    )
+    .await;
+    insert_usage_record(&mut connection, "usage-nobot", "user-a", None, 9, 9).await;
     sqlx::query(
         "INSERT INTO accounts (id, display_name, password_hash, is_admin, created_at) \
          VALUES ('kept', 'Kept', 'hash', 1, 0)",
-    )
-    .execute(&mut connection)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO bot_template_links \
-         (bot_id, token_hash, published_at, updated_at, seq) \
-         VALUES ('bot-1', 'token-1', 1, 1, 1)",
     )
     .execute(&mut connection)
     .await
@@ -397,70 +566,110 @@ async fn upgrades_a_schema_sixty_six_database_through_sixty_seven_and_sixty_eigh
     .await
     .unwrap();
 
+    // Rewind to an authentic schema 67 Space: the schema 68 update policy and
+    // the schema 69 usage-total objects are absent, while the schema 67
+    // lookup indexes and every older baseline object stay in place.
+    for statement in [
+        "DROP INDEX runs_started_at",
+        "DROP TABLE bot_usage_totals",
+        "DROP TABLE bot_usage_cost_totals",
+        "ALTER TABLE computers DROP COLUMN update_policy",
+        "PRAGMA user_version = 67",
+        "UPDATE meta SET value = '67' WHERE key = 'min_reader_version'",
+    ] {
+        sqlx::query(statement)
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    }
+
     migrate(&mut connection).await.unwrap();
 
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
     assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
-    assert!(table_exists(&mut connection, "p2p_peers").await);
-    assert!(table_exists(&mut connection, "bot_template_links").await);
-    assert_digest_watermark_shape(&mut connection).await;
-    assert_p2p_peer_shape(&mut connection).await;
-    assert_bot_template_link_shape(&mut connection).await;
-    assert_bots_starter_prompts_shape(&mut connection).await;
-    assert_web_search_shapes(&mut connection).await;
-    assert_computer_update_policy_shape(&mut connection).await;
-    for index in [
-        "approvals_bot",
-        "compactions_bot",
-        "library_pins_item",
-        "library_pins_scope",
-        "background_processes_owner_key",
-        "p2p_peers_owner",
-        "usage_records_bot_created",
-    ] {
-        assert!(index_exists(&mut connection, index).await, "{index}");
+    for table in V69_TABLES {
+        assert!(table_exists(&mut connection, table).await, "{table}");
     }
-    let watermark: (i64, i64) =
-        sqlx::query_as("SELECT seen_seq, seen_at FROM digest_watermarks WHERE user_id = 'u1'")
-            .fetch_one(&mut connection)
-            .await
-            .unwrap();
-    assert_eq!(watermark, (5, 100), "upgrade preserves the watermark row");
+    assert!(index_exists(&mut connection, "runs_started_at").await);
+    assert_usage_totals_shapes(&mut connection).await;
+    assert_computer_update_policy_shape(&mut connection).await;
     let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts WHERE id = 'kept'")
         .fetch_one(&mut connection)
         .await
         .unwrap();
     assert_eq!(kept, 1, "upgrade preserves existing rows");
-    let peers: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM p2p_peers WHERE peer_endpoint_id = 'endpoint-kept'",
+
+    let totals: (i64, i64, i64) = sqlx::query_as(
+        "SELECT since_started_at, uncached_input_hi, uncached_input_lo \
+         FROM bot_usage_totals WHERE bot_id = 'bot-a'",
     )
     .fetch_one(&mut connection)
     .await
     .unwrap();
-    assert_eq!(peers, 1, "upgrade preserves existing p2p peers");
-    let links: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM bot_template_links WHERE bot_id = 'bot-1'")
+    assert_eq!(
+        totals,
+        (50, 1, 200_000_000),
+        "the remainder carry folds into the high word and since_started_at keeps the MIN"
+    );
+    let zero: (i64, i64, i64) = sqlx::query_as(
+        "SELECT since_started_at, uncached_input_hi, uncached_input_lo \
+         FROM bot_usage_totals WHERE bot_id = 'bot-zero'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        zero,
+        (10, 0, 0),
+        "a zero-token started Run still establishes since_started_at"
+    );
+    let saturated: (i64, i64) = sqlx::query_as(
+        "SELECT uncached_input_hi, uncached_input_lo FROM bot_usage_totals \
+         WHERE bot_id = 'bot-sat'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        saturated,
+        (18_446_744_074, 0),
+        "a total past u64::MAX clamps to the exact saturation high word"
+    );
+    let unstarted: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM bot_usage_totals WHERE bot_id = 'bot-unstarted'")
             .fetch_one(&mut connection)
             .await
             .unwrap();
-    assert_eq!(links, 1, "upgrade preserves existing template links");
-    let policy: Option<Option<String>> = sqlx::query_scalar(
-        "SELECT update_policy FROM computers WHERE computer_id = 'computer-kept'",
+    assert_eq!(unstarted, 0, "an unstarted Run never contributes usage");
+
+    let costs: (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT total_cost_hi, total_cost_lo, cache_savings_hi, cache_savings_lo \
+         FROM bot_usage_cost_totals WHERE acting_user_id = 'user-a' AND bot_id = 'bot-a'",
     )
     .fetch_one(&mut connection)
     .await
     .unwrap();
-    assert_eq!(policy, None, "an old Computer keeps the Ask default");
+    assert_eq!(
+        costs,
+        (1, 200_000_000, 0, 12),
+        "negative cost and savings clamp to zero exactly like the read path"
+    );
+    let no_bot: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM bot_usage_cost_totals WHERE bot_id IS NULL")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+    assert_eq!(no_bot, 0, "ledger rows without a Bot never aggregate");
+
+    // A repeated open keeps the upgraded schema and the backfilled rows.
+    migrate(&mut connection).await.unwrap();
+    assert!(verify_current_reader(&mut connection).await.unwrap());
 }
 
 #[tokio::test]
-async fn upgrades_a_schema_sixty_seven_database_to_sixty_eight_and_adds_update_policy() {
+async fn upgrades_a_schema_sixty_eight_database_to_sixty_nine_and_backfills_usage_totals() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
-    sqlx::query("ALTER TABLE computers DROP COLUMN update_policy")
-        .execute(&mut connection)
-        .await
-        .unwrap();
     sqlx::query(
         "INSERT INTO space_settings \
          (singleton, standing_work_paused, user_order_json, computer_order_json, \
@@ -470,82 +679,81 @@ async fn upgrades_a_schema_sixty_seven_database_to_sixty_eight_and_adds_update_p
     .execute(&mut connection)
     .await
     .unwrap();
-    sqlx::query(
-        "INSERT INTO user_preferences \
-         (user_id, primary_bot_initialized) VALUES ('user-1', 0)",
+    insert_run(
+        &mut connection,
+        "run-b1",
+        "bot-b",
+        Some(200),
+        [1_500_000_000, 2, 0, 0, 0, 0],
     )
-    .execute(&mut connection)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO p2p_peers \
-         (peer_endpoint_id, kind, owner_user_id, device_name, created_at) \
-         VALUES ('endpoint-kept', 'client', 'owner-1', 'Laptop', 100)",
+    .await;
+    insert_usage_record(
+        &mut connection,
+        "usage-b1",
+        "user-b",
+        Some("bot-b"),
+        2_500_000_000,
+        3,
     )
-    .execute(&mut connection)
-    .await
-    .unwrap();
-    sqlx::query("PRAGMA user_version = 67")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE meta SET value = '67' WHERE key = 'min_reader_version'")
-        .execute(&mut connection)
-        .await
-        .unwrap();
+    .await;
+    insert_usage_record(&mut connection, "usage-b2", "user-b", Some("bot-b"), 0, 0).await;
+
+    // Rewind to an authentic schema 68 Space, which already has the update
+    // policy column but none of the schema 69 objects.
+    for statement in [
+        "DROP INDEX runs_started_at",
+        "DROP TABLE bot_usage_totals",
+        "DROP TABLE bot_usage_cost_totals",
+        "PRAGMA user_version = 68",
+        "UPDATE meta SET value = '68' WHERE key = 'min_reader_version'",
+    ] {
+        sqlx::query(statement)
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    }
 
     migrate(&mut connection).await.unwrap();
 
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
     assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
-    assert!(table_exists(&mut connection, "bot_template_links").await);
-    assert!(index_exists(&mut connection, "bot_template_links_token").await);
-    for index in [
-        "approvals_bot",
-        "compactions_bot",
-        "library_pins_item",
-        "library_pins_scope",
-        "background_processes_owner_key",
-        "p2p_peers_owner",
-        "usage_records_bot_created",
-    ] {
-        assert!(index_exists(&mut connection, index).await, "{index}");
+    for table in V69_TABLES {
+        assert!(table_exists(&mut connection, table).await, "{table}");
     }
-    assert_web_search_shapes(&mut connection).await;
+    assert!(index_exists(&mut connection, "runs_started_at").await);
+    assert_usage_totals_shapes(&mut connection).await;
     assert_computer_update_policy_shape(&mut connection).await;
-    let space_web_search: Option<String> = sqlx::query_scalar(
-        "SELECT web_search_json FROM space_settings WHERE singleton = 'default'",
+    let totals: (i64, i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT since_started_at, uncached_input_hi, uncached_input_lo, cache_read_hi, \
+         cache_read_lo FROM bot_usage_totals WHERE bot_id = 'bot-b'",
     )
     .fetch_one(&mut connection)
     .await
     .unwrap();
     assert_eq!(
-        space_web_search, None,
-        "existing Space settings start unconfigured"
+        totals,
+        (200, 1, 500_000_000, 0, 2),
+        "schema 68 rows backfill with normalized carry"
     );
-    let user_web_search: Option<String> =
-        sqlx::query_scalar("SELECT web_search_json FROM user_preferences WHERE user_id = 'user-1'")
-            .fetch_one(&mut connection)
-            .await
-            .unwrap();
-    assert_eq!(
-        user_web_search, None,
-        "existing User preferences start unconfigured"
-    );
-    let peers: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM p2p_peers WHERE peer_endpoint_id = 'endpoint-kept'",
+    let costs: (i64, i64) = sqlx::query_as(
+        "SELECT total_cost_hi, total_cost_lo FROM bot_usage_cost_totals \
+         WHERE acting_user_id = 'user-b' AND bot_id = 'bot-b'",
     )
     .fetch_one(&mut connection)
     .await
     .unwrap();
-    assert_eq!(peers, 1, "upgrade preserves existing p2p peers");
+    assert_eq!(
+        costs,
+        (2, 500_000_000),
+        "schema 68 ledger rows backfill into cost totals"
+    );
+
     migrate(&mut connection).await.unwrap();
     assert!(verify_current_reader(&mut connection).await.unwrap());
 }
-
 #[tokio::test]
 async fn refuses_a_schema_older_than_the_supported_baseline() {
-    assert_eq!(OLDEST_SUPPORTED, 66);
+    assert_eq!(OLDEST_SUPPORTED, 67);
     for version in [1_i64, 42, OLDEST_SUPPORTED - 1] {
         let mut connection = connection().await;
         sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -756,8 +964,8 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
         "a refused migrate must not record the current reader gate"
     );
 
-    // An upgrade that would advance a schema 66 database with a missing
-    // baseline table is rolled back instead of committing schema 67/68 over
+    // An upgrade that would advance a schema 67 database with a missing
+    // baseline table is rolled back instead of committing schema 68/69 over
     // damage.
     let mut opened = connection().await;
     migrate(&mut opened).await.unwrap();
@@ -765,36 +973,34 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
         .execute(&mut opened)
         .await
         .unwrap();
-    for index in [
-        "approvals_bot",
-        "compactions_bot",
-        "library_pins_item",
-        "library_pins_scope",
-        "background_processes_owner_key",
-        "p2p_peers_owner",
-        "usage_records_bot_created",
-    ] {
-        sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX {index}")))
-            .execute(&mut opened)
-            .await
-            .unwrap();
-    }
+    sqlx::query("DROP INDEX runs_started_at")
+        .execute(&mut opened)
+        .await
+        .unwrap();
+    sqlx::query("DROP TABLE bot_usage_totals")
+        .execute(&mut opened)
+        .await
+        .unwrap();
+    sqlx::query("DROP TABLE bot_usage_cost_totals")
+        .execute(&mut opened)
+        .await
+        .unwrap();
     sqlx::query("ALTER TABLE computers DROP COLUMN update_policy")
         .execute(&mut opened)
         .await
         .unwrap();
-    sqlx::query("PRAGMA user_version = 66")
+    sqlx::query("PRAGMA user_version = 67")
         .execute(&mut opened)
         .await
         .unwrap();
-    sqlx::query("UPDATE meta SET value = '66' WHERE key = 'min_reader_version'")
+    sqlx::query("UPDATE meta SET value = '67' WHERE key = 'min_reader_version'")
         .execute(&mut opened)
         .await
         .unwrap();
     let error = migrate(&mut opened).await.unwrap_err();
     assert!(error.to_string().contains("user_locales"), "{error}");
-    assert_eq!(user_version(&mut opened).await, 66);
-    assert_eq!(min_reader_version(&mut opened).await, 66);
+    assert_eq!(user_version(&mut opened).await, 67);
+    assert_eq!(min_reader_version(&mut opened).await, 67);
     assert!(
         table_exists(&mut opened, "p2p_peers").await,
         "the rolled-back upgrade keeps the schema 64 baseline table"
@@ -825,8 +1031,12 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
         "the rolled-back upgrade keeps the schema 66 baseline column"
     );
     assert!(
-        !index_exists(&mut opened, "approvals_bot").await,
-        "the rolled-back upgrade must not keep the additive schema 67 index"
+        index_exists(&mut opened, "approvals_bot").await,
+        "the rolled-back upgrade keeps the schema 67 baseline index"
+    );
+    assert!(
+        !table_exists(&mut opened, "bot_usage_totals").await,
+        "the rolled-back upgrade must not keep the additive schema 69 table"
     );
     assert!(
         !computer_columns(&mut opened)
@@ -844,6 +1054,8 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
         "file_scopes",
         "page_public_links",
         "bot_template_links",
+        "bot_usage_totals",
+        "bot_usage_cost_totals",
     ] {
         let mut opened = connection().await;
         migrate(&mut opened).await.unwrap();
@@ -861,8 +1073,8 @@ async fn required_auxiliary_catalog_matches_the_fresh_schema_and_old_repairs() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
 
-    // Every static index in the folded schema 66 baseline and the additive
-    // schema 67/68 steps must be in the required catalog (and no stale entry
+    // Every static index in the folded schema 67 baseline and the additive
+    // schema 68/69 steps must be in the required catalog (and no stale entry
     // may remain), so adding an index to the baseline DDL without extending the
     // catalog fails this test.
     let actual_indexes: Vec<(String, String)> = sqlx::query_as(
@@ -873,11 +1085,11 @@ async fn required_auxiliary_catalog_matches_the_fresh_schema_and_old_repairs() {
     .fetch_all(&mut connection)
     .await
     .unwrap();
-    let baseline_statements = BASELINE_V66_STATEMENTS
+    let baseline_statements = BASELINE_V67_STATEMENTS
         .iter()
         .copied()
-        .chain(VERSION_SIXTY_SEVEN_STATEMENTS.iter().copied())
-        .chain(VERSION_SIXTY_EIGHT_STATEMENTS.iter().copied());
+        .chain(VERSION_SIXTY_EIGHT_STATEMENTS.iter().copied())
+        .chain(VERSION_SIXTY_NINE_STATEMENTS.iter().copied());
     let mut baseline_indexes = BTreeSet::new();
     for statement in baseline_statements {
         let lower = statement.to_ascii_lowercase();

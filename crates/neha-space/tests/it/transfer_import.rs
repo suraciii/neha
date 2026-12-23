@@ -537,6 +537,7 @@ async fn fixture() -> Fixture {
             "origin": "chat",
             "quiet": 0,
             "status": "running",
+            "started_at": 1_700_000_000_000_000_i64,
             "computer_id": ids.old_local.to_string(),
             "cwd": "/old/ada/workspace/project",
             "access_json": json!({
@@ -1173,7 +1174,7 @@ async fn import_sqlite_archive_round_trip_sanitizes_and_verifies() {
     );
     assert_eq!(
         meta.get("min_reader_version").map(String::as_str),
-        Some("68")
+        Some(neha_record_sql::schema::SCHEMA_VERSION.to_string().as_str())
     );
     assert_eq!(
         meta.get("space_scope").map(String::as_str),
@@ -1324,6 +1325,39 @@ async fn import_sqlite_archive_round_trip_sanitizes_and_verifies() {
         .unwrap();
         assert_eq!(count, 0, "{stripped} must stay stripped across transfer");
     }
+    // The archive strips both schema 69 totals tables and the immutable
+    // ledger: the imported Space rebuilds usage totals from its copied `runs`
+    // rows (including a started Run with zero tokens, which still establishes
+    // `since_started_at`) and leaves cost totals empty because `usage_records`
+    // never travels.
+    let cost_totals: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bot_usage_cost_totals")
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(
+        cost_totals, 0,
+        "stripped usage_records leave no cost totals"
+    );
+    let totals: Vec<(String, i64)> =
+        sqlx::query_as("SELECT bot_id, since_started_at FROM bot_usage_totals ORDER BY bot_id")
+            .fetch_all(&mut conn)
+            .await
+            .unwrap();
+    assert_eq!(
+        totals,
+        vec![(fixture.ids.bot_owner.to_string(), 1_700_000_000_000_000_i64)],
+        "an imported started Run rebuilds its Bot's usage totals"
+    );
+    let zero_counters: i64 = sqlx::query_scalar(
+        "SELECT uncached_input_hi + uncached_input_lo + cache_read_hi + cache_read_lo \
+                + cache_write_hi + cache_write_lo + output_hi + output_lo \
+                + reasoning_hi + reasoning_lo + web_search_requests_hi + web_search_requests_lo \
+         FROM bot_usage_totals",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(zero_counters, 0);
 
     let identities: Vec<(String, String, String)> =
         sqlx::query_as("SELECT account_id, issuer, subject FROM account_identities")

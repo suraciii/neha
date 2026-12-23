@@ -1438,8 +1438,15 @@ pub async fn read_projection_metadata(
     // starts empty on the target and must not fail the source read.
     let legacy_source = sqlite_version
         .is_some_and(|version| version < neha::schema::BOT_TEMPLATE_LINKS_SCHEMA_VERSION);
+    // A trusted schema 67/68 SQLite source predates the schema 69 summary
+    // tables; the offline migrator recreates them on the target, so their
+    // absence on the source is not a missing projection.
+    let legacy_usage_source = sqlite_version
+        .is_some_and(|version| version < neha::schema::BOT_USAGE_TOTALS_SCHEMA_VERSION);
     if let Some(missing) = ProjectionTable::missing_core(|name| {
-        tables.contains(name) || (legacy_source && name == ProjectionTable::BotTemplateLinks.name())
+        tables.contains(name)
+            || (legacy_source && name == ProjectionTable::BotTemplateLinks.name())
+            || (legacy_usage_source && matches!(name, "bot_usage_totals" | "bot_usage_cost_totals"))
     }) {
         return Err(corrupt(format!(
             "the projection table {missing} is missing; this Space must be restored or rebuilt"
@@ -1686,6 +1693,20 @@ async fn read_used_bot_workspace_dir_owners_by_computer(
     parse_used_bot_workspace_dir_owners_by_computer(&value)
 }
 
+/// Rebuilds the schema 69 usage summary tables from their canonical sources
+/// inside the caller's open write transaction.
+///
+/// `bot_usage_totals` is derived from the started Runs (split-safe sums, never
+/// a raw `SUM`); `bot_usage_cost_totals` is derived from the immutable
+/// `usage_records` ledger, so it is empty on an import whose ledger was
+/// stripped. The projection rebuild and the offline import both call this
+/// helper before they stamp trust.
+pub async fn rebuild_usage_totals_in_tx(exec: &mut DbExec<'_>) -> Result<(), StoreError> {
+    writer::rebuild_bot_usage_totals(exec).await?;
+    writer::rebuild_bot_usage_cost_totals(exec).await?;
+    Ok(())
+}
+
 /// Writes the initial `space_settings` singleton when no events were applied,
 /// stamps the projection trust marker at `last_seq`, and clears any resumable
 /// `rebuild_cursor`.
@@ -1711,6 +1732,7 @@ pub async fn finalize_rebuild_in_tx(
         by_computer: Some(&state.used_bot_workspace_dirs_by_computer),
         owners_by_computer: Some(&state.used_bot_workspace_dir_owners_by_computer),
     };
+    rebuild_usage_totals_in_tx(exec).await?;
     writer::write_marker_with_workspace_dirs(exec, last_seq, &workspace_dirs).await?;
     auxiliary::clear_rebuild_cursor(exec).await?;
     Ok(())

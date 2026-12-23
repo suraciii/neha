@@ -3,6 +3,7 @@
 use neha::id::Id;
 use neha::seq::Seq;
 use neha::time::Timestamp;
+use neha::usage::Usage;
 
 use super::{
     ActionRow, ActiveRunEntryRow, ActiveRunRow, ApprovalExceptionRow, ApprovalRow, ApprovalRuleRow,
@@ -82,6 +83,17 @@ pub enum ProjectionMutation {
     /// scoped predicate instead of one `RunDelete` per Run.
     RunScopeDelete {
         scope: RunScope,
+    },
+    /// Adds one started Run's usage to its Bot's all-time total and moves the
+    /// Bot's `since_started_at` back to its earliest started Run.
+    ///
+    /// `run` names the mutation so one commit emits at most one delta for a
+    /// Run; the writer applies the delta atomically to `bot_usage_totals`.
+    BotUsageTotalDelta {
+        run: Id,
+        bot: Id,
+        started_at: Timestamp,
+        delta: Usage,
     },
     /// Resolves a run's thread from the already written message row by its
     /// primary key, without scanning the in-memory message history.
@@ -381,6 +393,7 @@ impl ProjectionMutation {
             | Self::RunDelete { .. }
             | Self::RunScopeDelete { .. }
             | Self::ResolveRunThread { .. } => ProjectionTable::Runs,
+            Self::BotUsageTotalDelta { .. } => ProjectionTable::BotUsageTotals,
             Self::RunActionsReconcile { .. }
             | Self::RunClearScreenshotGenerations { .. }
             | Self::ActionUpsert(_) => ProjectionTable::Actions,
@@ -547,6 +560,10 @@ impl ProjectionMutation {
             Self::RunScopeDelete { scope } => ProjectionRowKey {
                 table: ProjectionTable::Runs,
                 parts: vec![ProjectionKey::Reconcile(scope.key())],
+            },
+            Self::BotUsageTotalDelta { run, .. } => ProjectionRowKey {
+                table: ProjectionTable::BotUsageTotals,
+                parts: vec![ProjectionKey::Reconcile(format!("run:{run}"))],
             },
             Self::RunActionsReconcile { run_id, .. } => ProjectionRowKey {
                 table: ProjectionTable::Actions,

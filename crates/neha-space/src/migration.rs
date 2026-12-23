@@ -34,13 +34,18 @@ use neha_crypto::kek;
 use neha_record::projection::{ProjectionTable, ProjectionTrust};
 use neha_record::state::cold_read::{ColdReadBatch, ColdReadRequest};
 use neha_record::state::{ReplayState, State, WakeupState};
+use neha_record_sql::postgres::schema::{
+    BOT_USAGE_COST_TOTALS_BACKFILL_DELETE, BOT_USAGE_COST_TOTALS_BACKFILL_INSERT,
+    BOT_USAGE_TOTALS_BACKFILL_DELETE, BOT_USAGE_TOTALS_BACKFILL_INSERT,
+};
 use neha_record_sql::postgres::schema::{MIGRATE_READER_ROLE, MIGRATE_READER_TABLES};
 use neha_record_sql::postgres::{self, PostgresError};
 use neha_record_sql::schema::{
-    BOT_TEMPLATE_LINKS_SCHEMA_VERSION, DIGEST_WATERMARKS_SCHEMA_VERSION, P2P_PEERS_SCHEMA_VERSION,
-    RETIRED_V39_TABLES, SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES,
-    V42_TABLES, V44_TABLES, V45_TABLES, V50_TABLES, V51_TABLES, V52_TABLES, V54_TABLE_RENAMES,
-    V56_TABLES, V58_TABLES, V59_TABLES, V60_TABLES, V61_TABLES, V63_TABLES, V64_TABLES, V65_TABLES,
+    BOT_TEMPLATE_LINKS_SCHEMA_VERSION, BOT_USAGE_TOTALS_SCHEMA_VERSION,
+    DIGEST_WATERMARKS_SCHEMA_VERSION, P2P_PEERS_SCHEMA_VERSION, RETIRED_V39_TABLES, SCHEMA_VERSION,
+    V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES, V44_TABLES, V45_TABLES,
+    V50_TABLES, V51_TABLES, V52_TABLES, V54_TABLE_RENAMES, V56_TABLES, V58_TABLES, V59_TABLES,
+    V60_TABLES, V61_TABLES, V63_TABLES, V64_TABLES, V65_TABLES, V69_TABLES,
 };
 use neha_record_sql::store::{Projection, StoreError, postgres as postgres_store, sqlite};
 
@@ -101,6 +106,7 @@ fn optional_source_tables() -> impl Iterator<Item = &'static str> {
         .chain(V63_TABLES)
         .chain(V64_TABLES)
         .chain(V65_TABLES)
+        .chain(V69_TABLES)
 }
 
 const COPY_BATCH_ROWS: usize = 500;
@@ -272,6 +278,12 @@ impl SourceSpace {
     /// event feeds.
     fn can_copy_v65(&self) -> bool {
         self.schema_version >= BOT_TEMPLATE_LINKS_SCHEMA_VERSION
+    }
+    /// A source older than schema 69 has no usage-total tables; the target
+    /// starts them empty and the migrate path backfills both from the copied
+    /// `runs` and `usage_records` rows.
+    fn can_copy_v69(&self) -> bool {
+        self.schema_version >= BOT_USAGE_TOTALS_SCHEMA_VERSION
     }
     /// Validates that the source Space's database file exists at `root/db/space.db`.
     pub fn require_database_present(root: &Path) -> Result<(), MigrationError> {
@@ -570,6 +582,7 @@ impl SourceSpace {
             self.can_copy_v63(),
             self.can_copy_v64(),
             self.can_copy_v65(),
+            self.can_copy_v69() && self.can_copy_projections(),
         )
         .await
     }
@@ -874,6 +887,8 @@ fn primary_key(table: &str) -> Result<&'static [&'static str], MigrationError> {
         "digest_watermarks" => Ok(&["user_id"]),
         "p2p_peers" => Ok(&["peer_endpoint_id"]),
         "bot_template_links" => Ok(&["bot_id"]),
+        "bot_usage_totals" => Ok(&["bot_id"]),
+        "bot_usage_cost_totals" => Ok(&["acting_user_id", "bot_id"]),
         other => Err(invalid(format!("no primary key for {other}"))),
     }
 }
@@ -1279,8 +1294,9 @@ async fn build_space_plans(
     include_v63: bool,
     include_v64: bool,
     include_v65: bool,
+    include_v69: bool,
 ) -> Result<Vec<TablePlan>, MigrationError> {
-    let tables: Vec<&str> = SPACE_SOURCE_TABLES
+    let mut tables: Vec<&str> = SPACE_SOURCE_TABLES
         .into_iter()
         .chain(SPACE_TARGET_ONLY_TABLES)
         .chain(V37_TABLES)
@@ -1302,6 +1318,9 @@ async fn build_space_plans(
         .chain(V64_TABLES)
         .chain(V65_TABLES)
         .collect();
+    if include_v69 {
+        tables.extend(V69_TABLES);
+    }
     let mut columns_by_table = target_columns_map(connection, &tables).await?;
     let mut plans = Vec::with_capacity(tables.len());
     for table in tables {
@@ -1505,7 +1524,7 @@ pub async fn verify_target_space_version(
 
 /// Validates that the target Space schema has all baseline Space objects,
 /// schema 63/64/65/66 objects, schema 67 indexes, schema 68 update policy,
-/// and valid clean indexes present.
+/// schema 69 usage-total objects, and valid clean indexes present.
 pub async fn verify_target_space_objects(
     connection: &mut PgConnection,
     space_version: i64,
@@ -1524,10 +1543,11 @@ pub async fn verify_target_space_objects(
         || !postgres::v66_schema_present(connection).await?
         || !postgres::v67_schema_present(connection).await?
         || !postgres::v68_schema_present(connection).await?
+        || !postgres::v69_schema_present(connection).await?
         || !postgres::clean_space_indexes_valid(connection).await?
     {
         return Err(invalid(format!(
-            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} is missing schema 63/64/65/66/67/68 objects (schema 67 indexes, schema 68 update policy) or valid clean indexes; run migrate-schema --expand before migration"
+            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} is missing schema 63/64/65/66/67/68/69 objects (schema 67 indexes, schema 68 update policy, schema 69 usage-total objects) or valid clean indexes; run migrate-schema --expand before migration"
         )));
     }
     Ok(())
@@ -1667,6 +1687,7 @@ pub async fn target_spaces_have_data(
         .chain(V63_TABLES)
         .chain(V64_TABLES)
         .chain(V65_TABLES)
+        .chain(V69_TABLES)
         .chain(SPACE_SKIPPED_TABLES)
         .chain(V54_TABLE_RENAMES.into_iter().map(|(legacy, _)| legacy))
         .collect();
@@ -1777,6 +1798,83 @@ async fn set_space_scope(connection: &mut PgConnection, space: Id) -> Result<(),
         .bind(space.to_string())
         .execute(&mut *connection)
         .await?;
+    Ok(())
+}
+
+/// Rebuilds both schema 69 usage-total tables for one Space from the copied
+/// record rows.
+///
+/// An N-1/N-2 SQLite source predates schema 69 and carries no totals rows, so
+/// its copy plan leaves the target tables empty. This backfill applies the same
+/// overflow-safe split SUM as the SQLite migration and the PostgreSQL contract
+/// backfill: `/ 1000000000` and `% 1000000000` per counter with carry
+/// normalization and the `u64::MAX` high-word clamp. It runs inside the
+/// caller's Space-scoped transaction after `runs` and `usage_records` landed.
+async fn backfill_usage_totals(
+    connection: &mut PgConnection,
+    space: Id,
+) -> Result<(), MigrationError> {
+    let uuid = *space.as_uuid();
+    sqlx::query(BOT_USAGE_TOTALS_BACKFILL_DELETE)
+        .bind(uuid)
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query(BOT_USAGE_TOTALS_BACKFILL_INSERT)
+        .bind(uuid)
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query(BOT_USAGE_COST_TOTALS_BACKFILL_DELETE)
+        .bind(uuid)
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query(BOT_USAGE_COST_TOTALS_BACKFILL_INSERT)
+        .bind(uuid)
+        .execute(&mut *connection)
+        .await?;
+    verify_usage_totals_backfill(connection, space).await
+}
+
+/// Asserts the rebuilt totals hold exactly one row per derived group.
+async fn verify_usage_totals_backfill(
+    connection: &mut PgConnection,
+    space: Id,
+) -> Result<(), MigrationError> {
+    let uuid = *space.as_uuid();
+    let totals: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM bot_usage_totals WHERE space_id = $1::uuid")
+            .bind(uuid)
+            .fetch_one(&mut *connection)
+            .await?;
+    let expected: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM (SELECT 1 FROM runs \
+         WHERE space_id = $1::uuid AND started_at IS NOT NULL GROUP BY bot_id) groups",
+    )
+    .bind(uuid)
+    .fetch_one(&mut *connection)
+    .await?;
+    require(totals == expected, || {
+        format!(
+            "Space {space} bot_usage_totals backfill has {totals} rows for {expected} started Bot groups"
+        )
+    })?;
+    let costs: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM bot_usage_cost_totals WHERE space_id = $1::uuid")
+            .bind(uuid)
+            .fetch_one(&mut *connection)
+            .await?;
+    let expected: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM (SELECT 1 FROM usage_records \
+         WHERE space_id = $1::uuid AND bot_id IS NOT NULL \
+         GROUP BY acting_user_id, bot_id) groups",
+    )
+    .bind(uuid)
+    .fetch_one(&mut *connection)
+    .await?;
+    require(costs == expected, || {
+        format!(
+            "Space {space} bot_usage_cost_totals backfill has {costs} rows for {expected} ledger groups"
+        )
+    })?;
     Ok(())
 }
 
@@ -2150,6 +2248,36 @@ async fn delete_space_rows_chunked(
             }
         }
     }
+    // Schema 69 totals are not in `plans` for an N-1/N-2 source, yet the
+    // chunked migration may have backfilled them in their own committed
+    // transaction before verify failed. Purge them explicitly so no unverified
+    // totals remain and the next fresh migration is not rejected.
+    for table in V69_TABLES {
+        let mut check = owner.acquire().await?;
+        let exists = table_exists(&mut check, table).await?;
+        drop(check);
+        if !exists {
+            continue;
+        }
+        let quoted = quote_ident(table);
+        let sql = format!(
+            "DELETE FROM {quoted} WHERE space_id = $1::uuid AND ctid IN \
+             (SELECT ctid FROM {quoted} WHERE space_id = $1::uuid LIMIT $2)"
+        );
+        loop {
+            let mut tx = owner.begin().await?;
+            set_space_scope(&mut tx, space).await?;
+            let result = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(*space.as_uuid())
+                .bind(i64::from(DELETE_BATCH_ROWS))
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            if result.rows_affected() < u64::try_from(DELETE_BATCH_ROWS).unwrap_or(u64::MAX) {
+                break;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -2201,6 +2329,10 @@ pub async fn migrate_space(
         _ => None,
     };
 
+    // An N-1/N-2 source predates schema 69 and carries no totals rows, and a
+    // rebuilt projection chain recreates them from the record. Only a direct
+    // copy of a schema 69 source lands exact totals rows on its own.
+    let backfill_totals = !source.can_copy_v69() || source.should_rebuild_projections();
     let atomic_small_resume =
         options.resume && source.total_source_rows() <= RESUME_ATOMIC_ROW_LIMIT;
     let counts = if atomic_small_resume {
@@ -2235,6 +2367,9 @@ pub async fn migrate_space(
             .await?;
         if source.should_rebuild_projections() {
             postgres_store::rebuild_projections_in_transaction(&mut transaction, source.id).await?;
+        }
+        if backfill_totals {
+            backfill_usage_totals(&mut transaction, source.id).await?;
         }
         let counts = verify_space_in_transaction(
             source,
@@ -2282,6 +2417,12 @@ pub async fn migrate_space(
             if source.should_rebuild_projections() {
                 let mut tx = runtime.begin().await?;
                 postgres_store::rebuild_projections_in_transaction(&mut tx, source.id).await?;
+                tx.commit().await?;
+            }
+            if backfill_totals {
+                let mut tx = runtime.begin().await?;
+                set_space_scope(&mut tx, source.id).await?;
+                backfill_usage_totals(&mut tx, source.id).await?;
                 tx.commit().await?;
             }
             let mut verify_tx = runtime.begin().await?;
@@ -2555,6 +2696,7 @@ async fn verify_space_in_transaction(
             || V63_TABLES.contains(&plan.target.as_str())
             || V64_TABLES.contains(&plan.target.as_str())
             || V65_TABLES.contains(&plan.target.as_str())
+            || V69_TABLES.contains(&plan.target.as_str())
         {
             let (source_checksum, target_checksum) = if rebuilt_projections {
                 (
@@ -3113,7 +3255,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn schema_sixty_four_and_sixty_five_sources_are_refused_and_schema_sixty_six_rebuilds_when_public_links_missing()
+    async fn schema_sixty_five_and_sixty_six_sources_are_refused_and_schema_sixty_seven_rebuilds_when_public_links_missing()
      {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
@@ -3138,9 +3280,9 @@ mod tests {
         store.close().await.unwrap();
 
         let db_path = dir.path().join("db").join(DATABASE_FILE);
-        // 1. Schema 64 and 65 sources are older than the supported source floor
-        //    (schema 66) and must be refused.
-        for (version, expected) in [(64_i64, "schema version 64"), (65_i64, "schema version 65")] {
+        // 1. Schema 65 and 66 sources are older than the supported source floor
+        //    (schema 67) and must be refused.
+        for (version, expected) in [(65_i64, "schema version 65"), (66_i64, "schema version 66")] {
             let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
                 .await
                 .unwrap();
@@ -3161,60 +3303,53 @@ mod tests {
             assert!(refused.contains(expected), "unexpected refusal: {refused}");
         }
 
-        // 2. An authentic N-2 schema 66 source (without the additive schema 67
-        //    indexes or schema 68 update policy) loads cleanly without rebuilding.
+        // 2. An authentic N-2 schema 67 source (without the additive schema 68
+        //    update policy or schema 69 usage totals) loads cleanly without rebuilding.
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
             .unwrap();
         for sql in [
+            "DROP INDEX runs_started_at",
+            "DROP TABLE bot_usage_totals",
+            "DROP TABLE bot_usage_cost_totals",
             "ALTER TABLE computers DROP COLUMN update_policy",
-            "PRAGMA user_version = 66",
-            "UPDATE meta SET value = '66' WHERE key = 'min_reader_version'",
+            "PRAGMA user_version = 67",
+            "UPDATE meta SET value = '67' WHERE key = 'min_reader_version'",
         ] {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
-        }
-        for index in [
-            "approvals_bot",
-            "compactions_bot",
-            "library_pins_item",
-            "library_pins_scope",
-            "background_processes_owner_key",
-            "p2p_peers_owner",
-            "usage_records_bot_created",
-        ] {
-            sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX {index}")))
-                .execute(&mut conn)
-                .await
-                .unwrap();
         }
         conn.close().await.unwrap();
 
         let source = SourceSpace::load(dir.path(), None)
             .await
-            .expect("a certified N-2 schema 66 source loads");
-        assert_eq!(source.schema_version, 66);
+            .expect("a certified N-2 schema 67 source loads");
+        assert_eq!(source.schema_version, 67);
         assert!(
             !source.rebuild_projections,
-            "certified N-2 schema 66 source copies directly without rebuild"
+            "certified N-2 schema 67 source copies directly without rebuild"
         );
         assert!(
             source
                 .columns
                 .get("runs")
                 .is_some_and(|cols| cols.contains("finished_at")),
-            "v66 source keeps runs.finished_at"
+            "v67 source keeps runs.finished_at"
         );
         assert!(
             source.can_copy_v63(),
-            "a schema 66 source carries digest_watermarks"
+            "a schema 67 source carries digest_watermarks"
         );
         assert!(
             source.can_copy_v64(),
-            "a schema 66 source carries p2p_peers"
+            "a schema 67 source carries p2p_peers"
         );
         assert!(
             source.can_copy_v65(),
-            "a schema 66 source carries bot_template_links"
+            "a schema 67 source carries bot_template_links"
+        );
+        assert!(
+            !source.can_copy_v69(),
+            "a schema 67 source predates the schema 69 usage totals"
         );
         assert!(source.columns.contains_key("p2p_peers"));
         assert!(source.columns.contains_key("bot_template_links"));
@@ -3223,24 +3358,24 @@ mod tests {
                 .columns
                 .get("bots")
                 .is_some_and(|cols| cols.contains("starter_prompts_json")),
-            "a schema 66 source carries bots.starter_prompts_json"
+            "a schema 67 source carries bots.starter_prompts_json"
         );
         assert!(
             source
                 .columns
                 .get("runs")
                 .is_some_and(|cols| cols.contains("usage_web_search_requests")),
-            "a schema 66 source carries the schema 66 web-search columns"
+            "a schema 67 source carries the schema 66 web-search columns"
         );
         assert!(
             !source
                 .columns
                 .get("computers")
                 .is_some_and(|cols| cols.contains("update_policy")),
-            "a schema 66 source predates the schema 68 update policy"
+            "a schema 67 source predates the schema 68 update policy"
         );
 
-        // 3. A schema 66 source missing `page_public_links` triggers projection
+        // 3. A schema 67 source missing `page_public_links` triggers projection
         //    rebuild cleanly instead of failing plan validation.
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
@@ -3253,10 +3388,10 @@ mod tests {
 
         let rebuilt = SourceSpace::load(dir.path(), None)
             .await
-            .expect("a schema 66 source missing page_public_links falls back to rebuild");
+            .expect("a schema 67 source missing page_public_links falls back to rebuild");
         assert!(
             rebuilt.rebuild_projections,
-            "missing page_public_links on schema 66 must trigger projection rebuild"
+            "missing page_public_links on schema 67 must trigger projection rebuild"
         );
         assert!(
             !rebuilt.columns.contains_key("page_public_links"),
@@ -3271,7 +3406,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_schema_sixty_six_source_without_newer_optional_columns_copies_directly() {
+    async fn a_schema_sixty_seven_source_without_newer_optional_columns_copies_directly() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
         let store = neha_record_sql::store::Store::open(&home).await.unwrap();
@@ -3294,76 +3429,70 @@ mod tests {
         drop(projected);
         store.close().await.unwrap();
 
-        // A stopped schema 66 Space predates the schema 68 update policy: the
-        // target starts it empty and the certified markers still copy directly.
+        // A stopped schema 67 Space predates the schema 68 update policy and
+        // schema 69 usage-total objects: the target starts them empty and the
+        // certified markers still copy directly.
         let db_path = dir.path().join("db").join(DATABASE_FILE);
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
             .unwrap();
         for sql in [
+            "DROP INDEX runs_started_at",
+            "DROP TABLE bot_usage_totals",
+            "DROP TABLE bot_usage_cost_totals",
             "ALTER TABLE computers DROP COLUMN update_policy",
-            "PRAGMA user_version = 66",
-            "UPDATE meta SET value = '66' WHERE key = 'min_reader_version'",
+            "PRAGMA user_version = 67",
+            "UPDATE meta SET value = '67' WHERE key = 'min_reader_version'",
         ] {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
-        }
-        for index in [
-            "approvals_bot",
-            "compactions_bot",
-            "library_pins_item",
-            "library_pins_scope",
-            "background_processes_owner_key",
-            "p2p_peers_owner",
-            "usage_records_bot_created",
-        ] {
-            sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX {index}")))
-                .execute(&mut conn)
-                .await
-                .unwrap();
         }
         conn.close().await.unwrap();
 
         let source = SourceSpace::load(dir.path(), None)
             .await
-            .expect("a schema 66 source without newer optional objects loads");
-        assert_eq!(source.schema_version, 66);
+            .expect("a schema 67 source without newer optional objects loads");
+        assert_eq!(source.schema_version, 67);
         assert!(
             !source.rebuild_projections,
             "the missing newer columns are treated as empty instead of forcing a rebuild"
         );
         assert!(
             source.columns.contains_key("p2p_peers"),
-            "schema 66 carries p2p_peers"
+            "schema 67 carries p2p_peers"
         );
         assert!(
             source.columns.contains_key("bot_template_links"),
-            "schema 66 carries bot_template_links"
+            "schema 67 carries bot_template_links"
         );
         assert!(
             source.can_copy_v63(),
-            "a schema 66 source still carries digest_watermarks"
+            "a schema 67 source still carries digest_watermarks"
         );
         assert!(
             source.can_copy_v64(),
-            "a schema 66 source carries p2p_peers"
+            "a schema 67 source carries p2p_peers"
         );
         assert!(
             source.can_copy_v65(),
-            "a schema 66 source carries template links"
+            "a schema 67 source carries template links"
+        );
+        assert!(
+            !source.can_copy_v69(),
+            "a schema 67 source predates the schema 69 usage totals"
         );
         assert!(
             source
                 .columns
                 .get("bots")
                 .is_some_and(|cols| cols.contains("starter_prompts_json")),
-            "a schema 66 source carries starter prompts"
+            "a schema 67 source carries starter prompts"
         );
         assert!(
             source
                 .columns
                 .get("runs")
                 .is_some_and(|cols| cols.contains("usage_web_search_requests")),
-            "a schema 66 source carries the web-search usage column"
+            "a schema 67 source carries the web-search usage column"
         );
         assert!(
             !source
@@ -3375,8 +3504,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_pruned_schema_sixty_six_source_without_newer_optional_columns_still_copies_directly()
-    {
+    async fn a_pruned_schema_sixty_seven_source_without_newer_optional_columns_still_copies_directly()
+     {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
         let store = neha_record_sql::store::Store::open(&home).await.unwrap();
@@ -3405,19 +3534,22 @@ mod tests {
         drop(projected);
         store.close().await.unwrap();
 
-        // A pruned schema 66 Space still treats the absent schema 68 column as
-        // empty: floor_seq > 0 forbids a rebuild, so trusted markers carry the
-        // direct copy.
+        // A pruned schema 67 Space still treats the absent schema 68 column and
+        // schema 69 objects as empty: floor_seq > 0 forbids a rebuild, so
+        // trusted markers carry the direct copy.
         let db_path = dir.path().join("db").join(DATABASE_FILE);
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
             .unwrap();
         for sql in [
+            "DROP INDEX runs_started_at",
+            "DROP TABLE bot_usage_totals",
+            "DROP TABLE bot_usage_cost_totals",
             "ALTER TABLE computers DROP COLUMN update_policy",
             "DELETE FROM events WHERE seq <= 1",
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('floor_seq', '1')",
-            "PRAGMA user_version = 66",
-            "UPDATE meta SET value = '66' WHERE key = 'min_reader_version'",
+            "PRAGMA user_version = 67",
+            "UPDATE meta SET value = '67' WHERE key = 'min_reader_version'",
         ] {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
@@ -3425,34 +3557,34 @@ mod tests {
 
         let source = SourceSpace::load(dir.path(), None)
             .await
-            .expect("a pruned schema 66 source without schema 68 columns loads");
-        assert_eq!(source.schema_version, 66);
+            .expect("a pruned schema 67 source without schema 68 columns loads");
+        assert_eq!(source.schema_version, 67);
         assert_eq!(source.floor_seq, Seq::from_i64(1).unwrap());
         assert!(
             !source.rebuild_projections,
-            "pruned schema 66 source copies directly without rebuilding"
+            "pruned schema 67 source copies directly without rebuilding"
         );
         assert!(
             source.columns.contains_key("p2p_peers"),
-            "schema 66 carries p2p_peers"
+            "schema 67 carries p2p_peers"
         );
         assert!(
             source.columns.contains_key("bot_template_links"),
-            "schema 66 carries bot_template_links"
+            "schema 67 carries bot_template_links"
         );
         assert!(
             source
                 .columns
                 .get("bots")
                 .is_some_and(|cols| cols.contains("starter_prompts_json")),
-            "schema 66 carries starter prompts"
+            "schema 67 carries starter prompts"
         );
         assert!(
             source
                 .columns
                 .get("runs")
                 .is_some_and(|cols| cols.contains("usage_web_search_requests")),
-            "the schema 66 usage column remains present"
+            "the schema 67 usage column remains present"
         );
         assert!(
             !source
@@ -3464,10 +3596,11 @@ mod tests {
         assert!(source.can_copy_v63());
         assert!(source.can_copy_v64());
         assert!(source.can_copy_v65());
+        assert!(!source.can_copy_v69());
     }
 
     #[tokio::test]
-    async fn a_schema_sixty_six_source_without_runs_active_bot_chat_index_copies_directly() {
+    async fn a_schema_sixty_seven_source_without_runs_active_bot_chat_index_copies_directly() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
         let store = neha_record_sql::store::Store::open(&home).await.unwrap();
@@ -3490,7 +3623,7 @@ mod tests {
         drop(projected);
         store.close().await.unwrap();
 
-        // A stopped schema 66 Space missing the additive schema 62 index still
+        // A stopped schema 67 Space missing the additive schema 62 index still
         // copies directly: the target recreates the index, so its absence never
         // forces a projection rebuild.
         let db_path = dir.path().join("db").join(DATABASE_FILE);
@@ -3498,10 +3631,13 @@ mod tests {
             .await
             .unwrap();
         for sql in [
+            "DROP INDEX runs_started_at",
+            "DROP TABLE bot_usage_totals",
+            "DROP TABLE bot_usage_cost_totals",
             "ALTER TABLE computers DROP COLUMN update_policy",
             "DROP INDEX IF EXISTS runs_active_bot_chat",
-            "PRAGMA user_version = 66",
-            "UPDATE meta SET value = '66' WHERE key = 'min_reader_version'",
+            "PRAGMA user_version = 67",
+            "UPDATE meta SET value = '67' WHERE key = 'min_reader_version'",
         ] {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
@@ -3509,8 +3645,8 @@ mod tests {
 
         let source = SourceSpace::load(dir.path(), None)
             .await
-            .expect("a schema 66 source without runs_active_bot_chat loads");
-        assert_eq!(source.schema_version, 66);
+            .expect("a schema 67 source without runs_active_bot_chat loads");
+        assert_eq!(source.schema_version, 67);
         assert!(
             !source.rebuild_projections,
             "the missing schema 62 index does not force a rebuild"
@@ -3518,5 +3654,6 @@ mod tests {
         assert!(source.can_copy_v63());
         assert!(source.can_copy_v64());
         assert!(source.can_copy_v65());
+        assert!(!source.can_copy_v69());
     }
 }

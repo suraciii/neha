@@ -3969,6 +3969,78 @@ async fn billing_ledger_aggregates_and_quota_configuration<F: ContractFixture>()
     assert!(fixture.store.member_quotas().await.unwrap().is_empty());
 }
 
+/// Schema 69 Bot cost totals: an inserted ledger row moves the summary once,
+/// a repeated idempotency key never counts twice, Bot-less rows stay out, and
+/// a projection rebuild lands on the same summary.
+async fn bot_usage_cost_totals_follow_recorded_ledger<F: ContractFixture>() {
+    use neha::usage::{PricingStatus, ProviderScope, UsageCallKind};
+
+    let fixture = F::open().await;
+    let user = Id::new();
+    let bot = Id::new();
+    let provider = Id::new();
+    let now = 1_800_000_000_000_000_i64;
+    const DAY: i64 = 24 * 60 * 60 * 1_000_000;
+    let row = |key: &str, bot_id: Option<Id>, created_at: i64, cost: u64, savings: u64| {
+        neha_record::store::rows::UsageRecordRow {
+            id: Id::new(),
+            idempotency_key: key.to_owned(),
+            created_at,
+            month_key: "2026-12".to_owned(),
+            day_key: "2026-12-10".to_owned(),
+            acting_user_id: user,
+            bot_id,
+            bot_name: bot_id.map(|_| "Scout".to_owned()),
+            run_id: None,
+            call_kind: UsageCallKind::Chat,
+            provider_scope: ProviderScope::Space,
+            provider_id: provider,
+            provider_name: "Provider".to_owned(),
+            model_name: "model".to_owned(),
+            usage: Usage::default(),
+            cost_micro_usd: cost,
+            cache_savings_micro_usd: savings,
+            pricing_status: PricingStatus::Priced,
+            deployment_synced: false,
+        }
+    };
+    for entry in [
+        row("cost-old", Some(bot), now - 31 * DAY, 100, 10),
+        row("cost-recent", Some(bot), now - DAY, 400, 40),
+        // The same ledger row recorded twice is one call, not two.
+        row("cost-recent", Some(bot), now - DAY, 400, 40),
+        // A call without a Bot has no Bot cost summary.
+        row("cost-unattributed", None, now - DAY, 50, 5),
+    ] {
+        fixture.store.record_usage(&entry).await.unwrap();
+    }
+    let expected = neha_record::store::rows::BotCostTotals {
+        total_cost_micro_usd: 500,
+        last_30_days_cost_micro_usd: 400,
+        last_7_days_cost_micro_usd: 400,
+        cache_savings_micro_usd: 50,
+    };
+    let costs = fixture
+        .store
+        .bot_usage_costs(user, None, now)
+        .await
+        .unwrap();
+    assert_eq!(costs.len(), 1, "only the Bot-bearing ledger row counts");
+    assert_eq!(costs[&bot], expected);
+
+    fixture.rebuild_projections().await;
+    assert_eq!(
+        fixture
+            .store
+            .bot_usage_costs(user, Some(bot), now)
+            .await
+            .unwrap()
+            .get(&bot),
+        Some(&expected),
+        "the rebuild derives the same cost totals from the ledger"
+    );
+}
+
 /// A Message's whole File list survives the projection and loads into one
 /// history snapshot, which is what the Model reads for that Message.
 async fn projection_reads_serve_every_file_of_a_message<F: ContractFixture>() {
@@ -12900,6 +12972,8 @@ macro_rules! contract_tests {
             contract_case!(unsynced_deployment_spend_tracks_only_unsynced_deployment_rows);
 
             contract_case!(billing_ledger_aggregates_and_quota_configuration);
+
+            contract_case!(bot_usage_cost_totals_follow_recorded_ledger);
 
             contract_case!(compute_ledger_merges_monthly_and_unsynced_spend);
 
