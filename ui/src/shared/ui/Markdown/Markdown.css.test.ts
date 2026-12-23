@@ -33,6 +33,33 @@ function ruleFor(rules: Rule[], selector: string): Rule {
 }
 
 describe("Markdown stylesheet", () => {
+  it("keeps prose links inline with a hairline underline and a quiet globe", () => {
+    const rules: Rule[] = [];
+    sheet.root.walkRules((rule) => {
+      rules.push(rule);
+    });
+    const link = declarationsOf(ruleFor(rules, ".md-link"));
+    expect(link.get("display")).not.toBe("inline-flex");
+    expect(link.get("color")).toBe("var(--ink)");
+    expect(link.get("text-decoration")).toBe("underline");
+    expect(link.get("text-decoration-color")).toBe("var(--line-strong)");
+    expect(link.get("text-underline-offset")).toBe("2px");
+    expect(link.get("border-radius")).toBe("4px");
+
+    const hover = declarationsOf(ruleFor(rules, ".md-link:hover"));
+    expect(hover.get("background")).toBe("var(--ink-hover-soft)");
+    expect(hover.get("text-decoration-color")).toBe("var(--ink)");
+
+    // The selector outranks Icon.css's `.icon` size rule in the same layer.
+    const globe = declarationsOf(ruleFor(rules, ".icon.md-link__icon"));
+    expect(globe.get("display")).toBe("inline-block");
+    expect(globe.get("width")).toBe("0.9em");
+    expect(globe.get("height")).toBe("0.9em");
+    expect(globe.get("margin-inline-end")).toBe("0.25em");
+    expect(globe.get("vertical-align")).toBe("-0.12em");
+    expect(globe.get("color")).toBe("var(--ink-3)");
+  });
+
   it("draws the copy button's focus ring on the button, not the code frame", () => {
     const rules = rulesInMedia(/forced-colors:\s*none/);
     const copy = declarationsOf(ruleFor(rules, ".md-code__copy:focus-visible"));

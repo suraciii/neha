@@ -1084,6 +1084,8 @@ const app: Record<AppKey, string> = {
   "chat.card.failed": "无法加载这个应用。",
   "chat.card.fullscreen.enter": "全屏",
   "chat.card.fullscreen.exit": "退出全屏",
+  "chat.card.image": "卡片图片",
+  "chat.card.imageUnavailable": "图片暂不可用",
   "chat.card.loading": "正在加载应用…",
   "chat.card.placeholder": "无法显示这个内容。",
   "chat.card.title": "应用窗口",

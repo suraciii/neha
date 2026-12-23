@@ -56,6 +56,11 @@ shell injection; use the Space-side tools there instead.
 - `neha page get <page> [--out FILE]` downloads a Page.
 - `neha page save --file <path> [--title TITLE] [--page PAGE]` writes a Page.
 - `neha file get <file> [--out FILE]` downloads a File.
+- `neha file put <path> [--json]` uploads a File into the current Chat without
+  sending a Message and prints `Uploaded <id> (<name>, <media_type>, <size>
+  bytes)`; `--json` prints the File record. Use the id for an image node in a
+  `present_card`. The media type follows the extension, so name an image `.png`,
+  `.jpg`, `.webp`, or `.gif` and check the printed type.
 - `neha chat send --file <file> "<text>"` delivers a File to the current Chat.
 
 Use the Workspace for intermediate files and the Library for durable output.

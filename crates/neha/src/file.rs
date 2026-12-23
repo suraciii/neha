@@ -50,6 +50,36 @@ pub fn is_sha256(digest: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+/// The media types a Card, a client preview, or another inline surface may
+/// paint directly: safe raster images only.
+///
+/// SVG is intentionally absent because it can carry script and share an origin
+/// with the Space. This is the single authority for that allowlist.
+pub const SAFE_RASTER_MEDIA_TYPES: &[&str] =
+    &["image/png", "image/jpeg", "image/webp", "image/gif"];
+
+/// Returns whether one recorded media type is a safe raster image.
+///
+/// Matching ignores case and parameters, so a recorded
+/// `IMAGE/PNG; charset=binary` still passes while `image/svg+xml` and every
+/// non-image type stay out.
+#[must_use]
+pub fn is_safe_raster_image_media_type(media_type: &str) -> bool {
+    let normalized = normalized_media_type(media_type);
+    SAFE_RASTER_MEDIA_TYPES.contains(&normalized.as_str())
+}
+
+/// Returns the media type without parameters, trimmed and lowercased.
+#[must_use]
+pub fn normalized_media_type(media_type: &str) -> String {
+    media_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{MAX_FILE_BYTES, is_sha256};
@@ -92,6 +122,34 @@ mod tests {
         assert!(!is_sha256(&"AB".repeat(32)));
         assert!(!is_sha256(&"ab".repeat(31)));
         assert!(!is_sha256("not a digest"));
+    }
+
+    #[test]
+    fn safe_rasters_cover_the_four_paintable_image_types_only() {
+        use super::is_safe_raster_image_media_type;
+        for media_type in [
+            "image/png",
+            "image/jpeg",
+            "image/webp",
+            "image/gif",
+            "IMAGE/PNG; charset=binary",
+            " image/webp ",
+        ] {
+            assert!(is_safe_raster_image_media_type(media_type), "{media_type}");
+        }
+        for media_type in [
+            "image/svg+xml",
+            "application/pdf",
+            "application/octet-stream",
+            "text/plain",
+            "image/png, text/html",
+            "",
+        ] {
+            assert!(
+                !is_safe_raster_image_media_type(media_type),
+                "{media_type:?} must not inline"
+            );
+        }
     }
 
     #[test]

@@ -2300,6 +2300,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                             <Match when={card().kind === VIEW_CARD_KIND}>
                               <ViewCard
                                 card={card()}
+                                files={props.files}
                                 onPrompt={
                                   (props.onPrompt ?? props.onSuggest) &&
                                   !unavailable() &&

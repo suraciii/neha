@@ -847,6 +847,11 @@ fn shell_prefix_derivation_is_tight_and_shared_with_the_card_scope() {
             PathStyle::Posix,
             Some("neha page show"),
         ),
+        (
+            "neha file put checkout.png",
+            PathStyle::Posix,
+            Some("neha file put"),
+        ),
         ("make all", PathStyle::Posix, Some("make")),
         ("/usr/bin/make all", PathStyle::Posix, Some("make")),
         (
@@ -1932,6 +1937,8 @@ mod read_tests {
             "neha library list --bad",
             "neha file list",
             "neha file get 0195a3c4-7b1e-7000-8000-000000000001",
+            "neha file put checkout.png",
+            "neha file put --json checkout.png",
             "neha page save --file page.html --title Report",
             "neha page get",
             "neha page get 0195a3c4-7b1e-7000-8000-000000000001",

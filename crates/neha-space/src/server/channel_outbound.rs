@@ -21,7 +21,7 @@ use neha::record::{
     PageCardReference, QuestionRequested, RunFinished, RunOrigin, RunStatus, RunWaitReason,
     RunWaiting, SKILL_SAVE_CARD_KIND, SkillLibrary, SkillSaveCardReference, SkillSaveCardState,
     SkillSaveReason, StandingTrigger, TaskState, TaskStateChanged, VIEW_CARD_KIND, VaultRequested,
-    ViewCardInput, ViewCardNode,
+    ViewCardInput,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;

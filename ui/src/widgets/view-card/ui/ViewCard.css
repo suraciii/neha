@@ -170,6 +170,59 @@
     text-align: start;
   }
 
+  /* A linked Detail row is one full-width hit area: symmetric vertical padding
+     and a quiet full-bleed hover wash keep the hairline above aligned with the
+     rows around it. Only the label picks up an underline, on hover. */
+  .view-card__detail--link {
+    align-items: center;
+    padding-block: var(--sp-2);
+  }
+
+  .view-card__detail--link:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  .view-card__detail--link .detail-row__value {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+
+  .view-card__detail-text {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .view-card__detail-arrow {
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  .view-card__detail--success .detail-row__value {
+    color: var(--success);
+  }
+
+  .view-card__detail--danger .detail-row__value {
+    color: var(--danger);
+  }
+
+  /* A row without a right-hand value is one column instead of a half-empty
+     two-column grid. A link with no value keeps its arrow in a trailing auto
+     column so the arrow never drops under the title on a phone. */
+  .view-card__detail--novalue {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .view-card__detail--novalue.view-card__detail--link {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .view-card__row > .view-card__detail--link {
+    margin-top: 0;
+    padding-block: var(--sp-2);
+  }
+
   .view-card__badge {
     justify-self: start;
     max-width: 100%;
@@ -258,6 +311,54 @@
     min-width: 0;
   }
 
+  .view-card__image-frame {
+    display: grid;
+    gap: var(--gap-detail);
+    min-width: 0;
+    margin: 0;
+  }
+
+  /* The thumbnail is a control: it keeps the shared control height and one
+     hairline edge. The image inside owns the 280px reading cap. */
+  .view-card__image-btn {
+    width: 100%;
+    min-height: var(--h-ctl-sm);
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--sunken);
+    overflow: hidden;
+  }
+
+  .view-card__image {
+    display: block;
+    width: 100%;
+    height: auto;
+    max-height: 280px;
+    object-fit: contain;
+  }
+
+  .view-card__image-caption {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .view-card__image-unavailable {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    padding: var(--sp-2) var(--sp-3);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--sunken);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+
   .view-card__actions {
     display: flex;
     flex-wrap: wrap;
@@ -299,6 +400,10 @@
     .view-card__detail .detail-row__value {
       justify-self: start;
       text-align: start;
+    }
+
+    .view-card__detail--novalue.view-card__detail--link {
+      grid-template-columns: minmax(0, 1fr) auto;
     }
   }
 

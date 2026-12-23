@@ -3,6 +3,8 @@
 
 use super::*;
 
+use neha::record::ViewCardAction;
+
 /// The Run fields one finished result reads from the projection.
 pub(super) struct FinishedRun {
     pub(super) chat: Id,
@@ -14,8 +16,9 @@ pub(super) struct FinishedRun {
     /// Optional BCP-47 locale captured on the Run.
     locale: Option<String>,
     reply_text: Option<String>,
-    /// Every File attached to the final reply or sent mid-Run via `neha file send`.
-    reply_files: Vec<FileView>,
+    /// Every File attached to the final reply, sent mid-Run via `neha file
+    /// send`, or embedded in one of the Run's view Cards.
+    pub(super) reply_files: Vec<FileView>,
     /// The last Page Card the Run's reply Messages carried, when one did.
     page: Option<FinishedRunPage>,
     /// The last action Card the Run's reply Messages carried, when one did.
@@ -504,8 +507,56 @@ pub(super) async fn finished_run(
     }
     let mut reply_files = Vec::new();
     for file_id in file_ids.into_iter().take(MAX_MESSAGE_FILES) {
-        if let Ok(Some(file)) = reader.file_by_id(file_id).await {
+        if let Ok(Some(file)) = reader.file_by_id(file_id).await
+            && !reply_files
+                .iter()
+                .any(|existing: &FileView| existing.id == file.id)
+        {
             reply_files.push(file);
+        }
+    }
+    // Images a view Card embeds are part of the Run's result: resolve them
+    // strictly inside the Run's own Conversation, keep only safe raster
+    // images, and deduplicate them against the Files already on the reply.
+    let mut card_image_ids = Vec::new();
+    for card in &view_cards {
+        for file_id in card.image_ids() {
+            if !card_image_ids.contains(&file_id) {
+                card_image_ids.push(file_id);
+            }
+        }
+    }
+    if !card_image_ids.is_empty() && reply_files.len() < MAX_MESSAGE_FILES {
+        let scoped = match reader
+            .files_in_scope(run.chat, card_image_ids.clone())
+            .await
+        {
+            Ok(scoped) => scoped,
+            Err(error) => {
+                // The reply text already carries the Card's links; a read
+                // failure only costs the pictures, never the whole answer.
+                tracing::warn!(
+                    target: "neha::channel",
+                    event = "channel.card_image_scope_fail",
+                    error = %error,
+                    "a failed Card image lookup leaves the pictures out of the reply"
+                );
+                Default::default()
+            }
+        };
+        for file_id in card_image_ids {
+            if reply_files.len() >= MAX_MESSAGE_FILES {
+                break;
+            }
+            let Some(file) = scoped.get(&file_id) else {
+                continue;
+            };
+            if !neha::file::is_safe_raster_image_media_type(&file.media_type)
+                || reply_files.iter().any(|existing| existing.id == file.id)
+            {
+                continue;
+            }
+            reply_files.push(file.clone());
         }
     }
     // A silent Standing Work Run that chose NO_REPLY has no Message, File, or
@@ -561,6 +612,7 @@ pub(super) fn compose_finished_reply_text_for(
         blocks.push(reply.to_owned());
     }
     let mut any_interactive_view = false;
+    let mut link_lines: Vec<String> = Vec::new();
     for card in view_cards {
         if view_card_is_interactive(card) {
             any_interactive_view = true;
@@ -569,6 +621,10 @@ pub(super) fn compose_finished_reply_text_for(
         if !plain.trim().is_empty() {
             blocks.push(plain);
         }
+        link_lines.extend(view_card_link_lines(card));
+    }
+    if !link_lines.is_empty() {
+        blocks.push(link_lines.join("\n"));
     }
     if any_interactive_view {
         blocks.push(copy::interactive_view_card_hint(locale, origin));
@@ -581,4 +637,15 @@ pub(super) fn compose_finished_reply_text_for(
     } else {
         blocks.join("\n\n")
     }
+}
+
+/// Returns the footer link actions of one view Card as `label: url` lines.
+fn view_card_link_lines(card: &ViewCardInput) -> Vec<String> {
+    card.actions
+        .iter()
+        .filter_map(|action| match action {
+            ViewCardAction::Link { label, url } => Some(format!("{label}: {url}")),
+            ViewCardAction::Prompt { .. } | ViewCardAction::Copy { .. } => None,
+        })
+        .collect()
 }

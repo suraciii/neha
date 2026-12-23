@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setTheme } from "@/shared/lib/interaction";
+import { resetTooltipModality } from "@/shared/ui/Tooltip";
 import Markdown from "./Markdown";
 import { MARKDOWN_TEXT_LIMIT } from "./parse";
 
@@ -23,6 +24,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetTooltipModality();
   cleanup();
   setTheme("light");
 });
@@ -138,6 +140,37 @@ echo hi
     expect(links.every((link) => link.target === "_blank")).toBe(true);
     expect(links.every((link) => link.rel === "noopener noreferrer")).toBe(true);
     expect(screen.container.querySelectorAll(".md-link-refused")).toHaveLength(2);
+  });
+
+  it("marks web links with a quiet globe without changing their text and leaves mailto bare", () => {
+    const screen = view(
+      "[safe](https://example.com/a) [local](http://localhost:7337/x) [mail](mailto:team@example.com)",
+    );
+    const links = [...screen.container.querySelectorAll<HTMLAnchorElement>("a.md-link")];
+    expect(links.map((link) => link.textContent)).toEqual(["safe", "local", "mail"]);
+    expect(links.every((link) => link.getAttribute("title") === null)).toBe(true);
+    const globeHref = (link: HTMLAnchorElement | undefined) =>
+      link?.querySelector("use")?.getAttribute("href") ?? null;
+    expect(globeHref(links[0])).toBe("/sprite.svg#i-globe");
+    expect(globeHref(links[1])).toBe("/sprite.svg#i-globe");
+    expect(links[0]?.querySelector(".md-link__icon")?.getAttribute("aria-hidden")).toBe("true");
+    expect(globeHref(links[2])).toBeNull();
+    expect(links[2]?.querySelector("svg")).toBeNull();
+  });
+
+  it("reveals a web link's destination through the shared tooltip on keyboard focus", () => {
+    const screen = view("[site](https://example.com/a)");
+    const link = screen.container.querySelector<HTMLAnchorElement>("a.md-link");
+    if (!link) throw new Error("missing link");
+    fireEvent.keyDown(document, { key: "Tab" });
+    link.focus();
+    flush();
+    const tooltip = document.querySelector<HTMLElement>('[role="tooltip"]');
+    expect(tooltip?.textContent).toBe("https://example.com/a");
+    expect(link.getAttribute("aria-describedby")).toBe(tooltip?.id);
+    fireEvent.blur(link);
+    flush();
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
   });
 
   it("resolves a reference link through the same policy", () => {

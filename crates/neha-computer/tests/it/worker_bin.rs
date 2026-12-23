@@ -2,7 +2,7 @@
 //!
 //! The test runs the real `neha-worker` executable against a local HTTP server
 //! that records what the Bot's shell sends. It covers the commands a
-//! Hosted Worker's scoped Bot shell provides — `library list`, `file get`,
+//! Hosted Worker's scoped Bot shell provides — `library list`, `file get`, `file put`,
 //! `chat send --file`, `page get`, `page save`, `board read`, `task list`,
 //! `task get`, `thread read`, and `guide` (see `specs/client/cli.md`) — and the worker
 //! daemon entry, which must ask for the container's
@@ -142,7 +142,12 @@ fn answer(request: &Request) -> Vec<u8> {
                 "the file's bytes".as_bytes().to_vec(),
             )
         } else if request.path.starts_with("/api/bot/files") {
-            ("application/json", file_summary().to_string().into_bytes())
+            (
+                "application/json",
+                uploaded_file_summary(&request.path, request.body.len())
+                    .to_string()
+                    .into_bytes(),
+            )
         } else if request.path.starts_with("/api/bot/library") && request.method == "GET" {
             (
                 "application/json",
@@ -235,6 +240,42 @@ fn file_summary() -> Value {
         "at": "2026-01-01T00:00:00Z",
         "seq": "1",
     })
+}
+
+/// The Space's answer to a Bot File upload: the File it recorded under the
+/// name and media type the Bot sent, as large as the bytes it received.
+fn uploaded_file_summary(path: &str, size: usize) -> Value {
+    let mut summary = file_summary();
+    if let Some(name) = query_value(path, "name") {
+        summary["name"] = json!(name);
+    }
+    if let Some(media_type) = query_value(path, "media_type") {
+        summary["media_type"] = json!(percent_decoded(media_type));
+    }
+    summary["size"] = json!(size);
+    summary
+}
+
+/// Decodes the percent-escapes a query value carries, such as the `/` of a
+/// media type.
+fn percent_decoded(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let hex = bytes.get(index + 1..index + 3);
+        if bytes[index] == b'%'
+            && let Some(high) = hex.and_then(|hex| (hex[0] as char).to_digit(16))
+            && let Some(low) = hex.and_then(|hex| (hex[1] as char).to_digit(16))
+        {
+            decoded.push(u8::try_from(high * 16 + low).unwrap());
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded).unwrap()
 }
 
 /// The Board answer the stub Space returns for `board read`.
@@ -840,13 +881,18 @@ async fn a_double_dash_sends_help_as_literal_caption_text() {
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(stdout(&output).contains("Sent"), "{}", stdout(&output));
     assert!(!stdout(&output).contains("Usage"), "{}", stdout(&output));
-    // The sent File's line names what the Space recorded, not the local path.
+    // The sent File's line names what the Space recorded — the bare file
+    // name — never the local path.
     assert!(
-        stdout(&output).contains(&format!("  file {STUB_FILE_ID} (notes.txt)")),
+        stdout(&output).contains(&format!("  file {STUB_FILE_ID} (source.txt)")),
         "{}",
         stdout(&output)
     );
-    assert!(!stdout(&output).contains("(source.txt)"));
+    assert!(
+        !stdout(&output).contains(&notes.parent().unwrap().display().to_string()),
+        "{}",
+        stdout(&output)
+    );
 
     let requests = stub.requests();
     let message = requests
@@ -855,6 +901,120 @@ async fn a_double_dash_sends_help_as_literal_caption_text() {
         .expect("the caption Message");
     let body: Value = serde_json::from_slice(&message.body).unwrap();
     assert_eq!(body["text"], json!("--help"));
+}
+
+#[tokio::test]
+async fn a_bot_uploads_a_file_with_file_put_and_sends_no_message() {
+    let stub = StubSpace::start().await;
+    let home = tempfile::tempdir().unwrap();
+    let workspace = home.path().join("bot-folder");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let chat = Id::new();
+    const PNG_BYTES: &str = "png-bytes";
+    let shot = bot_file(&workspace, "checkout.png", PNG_BYTES);
+    let path = shot.to_string_lossy().into_owned();
+
+    // The one line names the File a Card can reference, with the media type
+    // its extension gave it and the size the Space received.
+    let output = run_bot_command(&workspace, &stub.url, chat, &["file", "put", &path]).await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "Uploaded {STUB_FILE_ID} (checkout.png, image/png, {} bytes)\n",
+            PNG_BYTES.len()
+        )
+    );
+    // Only the upload reached the Space: no Message follows it.
+    let requests = stub.requests();
+    let [upload] = requests.as_slice() else {
+        panic!("one request, not {requests:?}");
+    };
+    assert_eq!(upload.method, "POST");
+    assert!(
+        upload.path.starts_with("/api/bot/files?"),
+        "{}",
+        upload.path
+    );
+    assert_eq!(query_value(&upload.path, "name"), Some("checkout.png"));
+    assert_eq!(query_value(&upload.path, "media_type"), Some("image%2Fpng"));
+    assert_eq!(upload.body, PNG_BYTES.as_bytes());
+    assert_eq!(
+        upload.headers.get("authorization").map(String::as_str),
+        Some("Bearer run-token")
+    );
+
+    // `--json` prints the File record alone, before or after the path.
+    for arguments in [
+        ["file", "put", "--json", path.as_str()],
+        ["file", "put", path.as_str(), "--json"],
+    ] {
+        let output = run_bot_command(&workspace, &stub.url, chat, &arguments).await;
+        assert!(
+            output.status.success(),
+            "{arguments:?}: {}",
+            stderr(&output)
+        );
+        let text = stdout(&output);
+        assert!(!text.contains("Uploaded"), "{arguments:?}: {text}");
+        let record: Value = serde_json::from_str(&text).expect("valid File JSON");
+        assert_eq!(record["id"], json!(STUB_FILE_ID));
+        assert_eq!(record["name"], json!("checkout.png"));
+        assert_eq!(record["media_type"], json!("image/png"));
+        assert_eq!(record["size"], json!(PNG_BYTES.len()));
+    }
+    // Every request so far was an upload; none was a Message.
+    let requests = stub.requests();
+    assert_eq!(requests.len(), 3, "{requests:?}");
+    assert!(
+        requests.iter().all(|request| {
+            request.method == "POST" && request.path.starts_with("/api/bot/files?")
+        }),
+        "{requests:?}"
+    );
+
+    // Outside a Bot's shell the command needs the token environment.
+    let output = run_binary(Path::new(BIN), &["file", "put", &path]).await;
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("NEHA_BOT_TOKEN"),
+        "{}",
+        stderr(&output)
+    );
+    // A missing path, an unknown option, and a file that is not there are
+    // refused before any request.
+    let missing = workspace.join("missing.png");
+    for (arguments, refusal) in [
+        (vec!["file", "put"], "needs the path"),
+        (
+            vec!["file", "put", "--unknown", path.as_str()],
+            "unknown option",
+        ),
+        (
+            vec!["file", "put", missing.to_string_lossy().as_ref()],
+            "cannot read",
+        ),
+    ] {
+        let output = run_bot_command(&workspace, &stub.url, chat, &arguments).await;
+        assert!(!output.status.success(), "{arguments:?} was accepted");
+        assert!(
+            stderr(&output).contains(refusal),
+            "{arguments:?}: {}",
+            stderr(&output)
+        );
+    }
+    assert_eq!(
+        stub.requests().len(),
+        3,
+        "a refused command reached the Space"
+    );
+
+    // The `file` help lists the upload beside the download.
+    let output = run_binary(Path::new(BIN), &["file", "--help"]).await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    let help = stdout(&output);
+    assert!(help.contains("neha file get <id>"), "{help}");
+    assert!(help.contains("neha file put [--json] <path>"), "{help}");
 }
 
 #[tokio::test]
@@ -874,6 +1034,8 @@ async fn every_worker_command_has_its_own_help_without_starting_the_daemon() {
         &["file", "--help"][..],
         &["file", "get", "--help"][..],
         &["file", "get", "-h"][..],
+        &["file", "put", "--help"][..],
+        &["file", "put", "-h"][..],
         &["chat", "--help"][..],
         &["chat", "send", "--help"][..],
         &["chat", "send", "-h"][..],

@@ -2,7 +2,7 @@
 //!
 //! The Worker image installs this binary as `/usr/local/bin/neha-worker` and
 //! links `/usr/local/bin/neha` to it, so a Bot's scoped shell provides
-//! `neha library list [--json]`, `neha file get <id>`,
+//! `neha library list [--json]`, `neha file get <id>`, `neha file put <path> [--json]`,
 //! `neha chat send --file <path>`, `neha page get <id>`, and
 //! `neha page save --file <path> --title <title>` (one positional path is
 //! accepted too), plus the read-only pull
@@ -89,6 +89,8 @@ enum Command {
     LibraryList { json: bool },
     /// `neha file get <id> [--out <path>]`.
     FileGet { file: Id, out: Option<PathBuf> },
+    /// `neha file put [--json] <path>`.
+    FilePut { path: PathBuf, json: bool },
     /// `neha chat send --file <path> [--chat <id>] [text]`.
     ChatSend {
         file: PathBuf,
@@ -142,6 +144,10 @@ fn run(command: Command) -> Result<ExitCode> {
         Command::FileGet { file, out } => {
             diag::init(Mode::Cli)?;
             block_on(async { BotSession::from_env()?.file_get(file, out.as_deref()).await })?;
+        }
+        Command::FilePut { path, json } => {
+            diag::init(Mode::Cli)?;
+            block_on(async { BotSession::from_env()?.file_put(&path, json).await })?;
         }
         Command::ChatSend { file, chat, text } => {
             diag::init(Mode::Cli)?;
@@ -350,14 +356,17 @@ fn parse(program: &str, args: &[String]) -> Result<Command> {
         },
         "file" => match args.get(1).map(String::as_str) {
             Some("get") => file_get(&args[2..]),
+            Some("put") => file_put(&args[2..]),
             Some(word) if is_help_word(word) => {
                 print_file_help();
                 Ok(Command::Help)
             }
-            Some(other) => {
-                bail!("unknown file command {other:?}; a Bot's shell runs `file get <id>`")
-            }
-            None => bail!("`file` needs a command; a Bot's shell runs `file get <id>`"),
+            Some(other) => bail!(
+                "unknown file command {other:?}; a Bot's shell runs `file get <id>` or `file put <path>`"
+            ),
+            None => bail!(
+                "`file` needs a command; a Bot's shell runs `file get <id>` or `file put <path>`"
+            ),
         },
         "chat" => match args.get(1).map(String::as_str) {
             Some("send") => chat_send(&args[2..]),
@@ -429,7 +438,7 @@ fn parse(program: &str, args: &[String]) -> Result<Command> {
             Ok(Command::Help)
         }
         other => bail!(
-            "unknown command {other:?}; neha-worker runs the Worker daemon or a Bot's `guide`, `library list`, `file get`, `chat send --file`, `page get`, `page save`, `board read`, `task list`, `task get`, and `thread read`"
+            "unknown command {other:?}; neha-worker runs the Worker daemon or a Bot's `guide`, `library list`, `file get`, `file put`, `chat send --file`, `page get`, `page save`, `board read`, `task list`, `task get`, and `thread read`"
         ),
     }
 }
@@ -563,6 +572,44 @@ fn file_get(args: &[String]) -> Result<Command> {
     Ok(Command::FileGet {
         file: file.context("`file get` needs a File id")?,
         out,
+    })
+}
+
+/// Parses `file put [--json] <path>`.
+///
+/// `--json` goes before or after the path; every other option is refused.
+fn file_put(args: &[String]) -> Result<Command> {
+    if wants_help(args) {
+        print_file_help();
+        return Ok(Command::Help);
+    }
+    let mut path = None;
+    let mut json = false;
+    let mut options = true;
+    let mut index = 0;
+    while let Some(arg) = args.get(index) {
+        if options && arg == "--" {
+            options = false;
+        } else if options && arg.starts_with("--") {
+            let Some((name, inline)) = long_flag(arg) else {
+                bail!("unknown option {arg:?} for `file put`");
+            };
+            match name {
+                "json" if inline.is_none() => json = true,
+                _ => bail!("unknown option `--{name}` for `file put`"),
+            }
+        } else if options && arg.starts_with('-') {
+            bail!("unknown option {arg} for `file put`");
+        } else if path.is_none() {
+            path = Some(PathBuf::from(arg));
+        } else {
+            bail!("unknown argument {arg:?} for `file put`");
+        }
+        index += 1;
+    }
+    Ok(Command::FilePut {
+        path: path.context("`file put` needs the path of a file to upload")?,
+        json,
     })
 }
 
@@ -884,9 +931,13 @@ fn print_guide_help() {
 /// Prints the `file` command's syntax.
 fn print_file_help() {
     println!("neha file get <id> [--out <path>]");
+    println!("neha file put [--json] <path>");
     println!();
     println!("  <id>        the File to download into the Bot's directory");
     println!("  --out PATH  write here instead of $HOME/<name>");
+    println!("  <path>      the file to upload into the Chat without a Message;");
+    println!("              prints its id, name, media type, and size");
+    println!("  --json      print the uploaded File record as JSON");
 }
 
 /// Prints the `chat` command's syntax.
@@ -948,6 +999,7 @@ fn print_help() {
     println!("  neha guide [<name-or-reference>]");
     println!("  neha library list [--json]");
     println!("  neha file get <id> [--out <path>]");
+    println!("  neha file put [--json] <path>");
     println!("  neha chat send --file <path> [--chat <id>] [text]");
     println!("  neha page get <id> [--out <path>]");
     println!("  neha page save --file <path> --title <title> [--page <id>]");
@@ -1078,6 +1130,7 @@ mod tests {
             "computer worker help",
             "file --help",
             "file get --help",
+            "file put --help",
             "chat --help",
             "chat send --help",
             "page --help",
@@ -1214,6 +1267,44 @@ mod tests {
         };
         assert_eq!(file, file_id);
         assert_eq!(out, Some(std::path::PathBuf::from("/tmp/out.md")));
+    }
+
+    #[test]
+    fn a_file_put_names_one_path_and_takes_json_before_or_after_it() {
+        for line in [
+            "file put checkout.png",
+            "file put --json checkout.png",
+            "file put checkout.png --json",
+            // After `--` a dash word is the path, not an option or help.
+            "file put --json -- --help",
+        ] {
+            let Command::FilePut { path, json } = parse("neha-worker", &args(line)).unwrap() else {
+                panic!("a file put: {line}");
+            };
+            let expected = if line.ends_with("-- --help") {
+                "--help"
+            } else {
+                "checkout.png"
+            };
+            assert_eq!(path, std::path::PathBuf::from(expected), "{line}");
+            assert_eq!(json, line.contains("--json"), "{line}");
+        }
+
+        // A missing path, an unknown or valued option, and a second path are
+        // refused; help prints the syntax.
+        assert!(matches!(
+            parse("neha-worker", &args("file put --help")).unwrap(),
+            Command::Help
+        ));
+        for line in [
+            "file put",
+            "file put --unknown checkout.png",
+            "file put -j checkout.png",
+            "file put --json=yes checkout.png",
+            "file put one.png two.png",
+        ] {
+            assert!(parse("neha-worker", &args(line)).is_err(), "{line}");
+        }
     }
 
     #[test]

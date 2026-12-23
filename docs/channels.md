@@ -21,7 +21,7 @@ All channel system replies, waiting cards, buttons, and summaries follow your Ne
 | A Page Card in a Run reply | A Page link, a preview image, or a short notice |
 | A typing indicator | The current target Bot works on the request |
 
-An inbound attachment larger than 32 MiB on WeChat (or 20 MiB download / 50 MiB upload on Telegram) is refused and records no File. Multi-file messages (including Telegram photo albums via `media_group_id`) are combined into a single Message carrying up to 10 Files, and a Bot's reply delivers all generated Files, App Cards, and View Cards cleanly. A WeChat reply carries at most 3500 Unicode characters (4000 on Telegram); a longer reply is split into parts that end with `[i/N]`.
+An inbound attachment larger than 32 MiB on WeChat (or 20 MiB download / 50 MiB upload on Telegram) is refused and records no File. Multi-file messages (including Telegram photo albums via `media_group_id`) are combined into a single Message carrying up to 10 Files, and a Bot's reply delivers all generated Files, App Cards, and View Cards cleanly. A View Card's link actions arrive as `label: url` text and its embedded images as attachments, so the phone keeps the links and pictures without the Card's local tabs or controls. A WeChat reply carries at most 3500 Unicode characters (4000 on Telegram); a longer reply is split into parts that end with `[i/N]`.
 
 A card from a Board starts with `[Board name · Task title]`; one from a Group starts with `[Group name · Topic]` (localized to your Neha UI language). Only an Approval or Question the User may answer comes from a Board or Group. Ordinary Board and Group results stay in Neha, and a Control or Credential request comes only from the target Bot's Chat.
 

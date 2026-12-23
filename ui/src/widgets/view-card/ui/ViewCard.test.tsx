@@ -1,8 +1,13 @@
-import { fireEvent, render, screen } from "@solidjs/testing-library";
-import { createSignal } from "solid-js";
-import { describe, expect, it, vi } from "vitest";
-import type { Card } from "@/shared/api";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Card, FileSummary } from "@/shared/api";
+import { resetTooltipModality } from "@/shared/ui/Tooltip";
 import { VIEW_CARD_KIND, ViewCard, viewCardReference } from "..";
+
+const FIRST_IMAGE = "11111111-1111-4111-8111-111111111111";
+const SECOND_IMAGE = "22222222-2222-4222-8222-222222222222";
+const THIRD_IMAGE = "33333333-3333-4333-8333-333333333333";
 
 function cardOf(input: unknown): Card {
   return {
@@ -13,6 +18,34 @@ function cardOf(input: unknown): Card {
     csp: null,
   };
 }
+
+function fileOf(id: string, name: string): FileSummary {
+  return {
+    id,
+    chat: "c1",
+    name,
+    media_type: "image/png",
+    size: 2048,
+    sha256: "ab".repeat(32),
+    author: { kind: "user", id: "u1" },
+    at: "2026-01-01T00:00:00.000Z",
+    seq: "1",
+  };
+}
+
+function filesOf(...files: FileSummary[]): Record<string, FileSummary> {
+  return Object.fromEntries(files.map((file) => [file.id, file]));
+}
+
+function iconHref(scope: ParentNode, name: string): string | null {
+  return scope.querySelector(`use[href$="#i-${name}"]`)?.getAttribute("href") ?? null;
+}
+
+afterEach(() => {
+  resetTooltipModality();
+  cleanup();
+  document.body.replaceChildren();
+});
 
 describe("ViewCard", () => {
   it("renders all nine primitives and handles local tab switching and fold disclosure", async () => {
@@ -132,6 +165,7 @@ describe("ViewCard", () => {
       actions: [
         { kind: "prompt", text: "Follow up" },
         { kind: "copy", label: "Copy status", text: "Done" },
+        { kind: "link", label: "Open archive", url: "https://example.com/archive" },
       ],
     });
 
@@ -139,6 +173,7 @@ describe("ViewCard", () => {
 
     expect(screen.queryByRole("button", { name: "Follow up" })).toBeNull();
     expect(screen.getByRole("button", { name: "Copy status" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open archive" })).toBeTruthy();
   });
 
   it("tolerantly skips unknown future node kinds and falls back when no known nodes remain", () => {
@@ -185,5 +220,235 @@ describe("ViewCard", () => {
       body: [{ kind: "sparkline", points: [1, 2, 3] }],
     });
     expect(viewCardReference(invalid)).toBeNull();
+  });
+});
+
+describe("ViewCard details and actions", () => {
+  it("makes a linked detail row one anchor with a trailing arrow and degrades refused URLs quietly", () => {
+    render(() => (
+      <ViewCard
+        card={cardOf({
+          title: "Today",
+          body: [
+            {
+              kind: "detail",
+              label: "Launch notes",
+              value: "512 points",
+              note: "Top",
+              url: "https://news.ycombinator.com/item?id=1",
+              tone: "success",
+            },
+            {
+              kind: "detail",
+              label: "Read later",
+              url: "https://example.com/reading",
+            },
+            {
+              kind: "detail",
+              label: "Broken",
+              value: "still visible",
+              url: "javascript:alert(1)",
+            },
+            { kind: "detail", label: "Standalone" },
+          ],
+        })}
+      />
+    ));
+
+    const linked = screen.getByRole("link", { name: /Launch notes/ });
+    expect(linked.tagName).toBe("A");
+    expect(linked.classList.contains("detail-row")).toBe(true);
+    expect(linked.classList.contains("detail-row--link")).toBe(true);
+    expect(linked.classList.contains("view-card__detail--link")).toBe(true);
+    expect(linked.classList.contains("view-card__detail--success")).toBe(true);
+    expect(linked.getAttribute("href")).toBe("https://news.ycombinator.com/item?id=1");
+    expect(linked.getAttribute("target")).toBe("_blank");
+    expect(linked.getAttribute("rel")).toBe("noopener noreferrer");
+    // The destination is a shared tooltip, never a native title attribute.
+    expect(linked.getAttribute("title")).toBeNull();
+    expect(iconHref(linked, "arrow-up-right")).toBe("/sprite.svg#i-arrow-up-right");
+    expect(linked.querySelector(".view-card__detail-arrow")?.getAttribute("aria-hidden")).toBe(
+      "true",
+    );
+    expect(linked.textContent).toContain("512 points");
+
+    // No value + URL keeps a single content column with the arrow in a trailing auto column.
+    const valueLess = screen.getByRole("link", { name: /Read later/ });
+    expect(valueLess.classList.contains("view-card__detail--novalue")).toBe(true);
+    expect(valueLess.querySelector(".view-card__detail-text")).toBeNull();
+    expect(
+      iconHref(valueLess.querySelector(".detail-row__value") ?? valueLess, "arrow-up-right"),
+    ).toBe("/sprite.svg#i-arrow-up-right");
+
+    // A refused URL falls back to the plain two-column row with no arrow.
+    const refused = screen.getByText("still visible").closest(".detail-row");
+    expect(refused?.tagName).toBe("DIV");
+    expect(refused?.classList.contains("detail-row--link")).toBe(false);
+    expect(iconHref(refused ?? document, "arrow-up-right")).toBeNull();
+
+    // A detail with neither a value nor a URL renders one column and no empty value cell.
+    const standalone = screen.getByText("Standalone").closest(".detail-row");
+    expect(standalone?.tagName).toBe("DIV");
+    expect(standalone?.classList.contains("view-card__detail--novalue")).toBe(true);
+    expect(standalone?.querySelector(".detail-row__value")).toBeNull();
+
+    // Keyboard focus reveals the destination URL through the shared tooltip.
+    fireEvent.keyDown(document, { key: "Tab" });
+    linked.focus();
+    flush();
+    const tooltip = document.querySelector<HTMLElement>('[role="tooltip"]');
+    expect(tooltip?.textContent).toBe("https://news.ycombinator.com/item?id=1");
+    expect(linked.getAttribute("aria-describedby")).toBe(tooltip?.id);
+    fireEvent.blur(linked);
+    flush();
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
+  });
+
+  it("uses a real button anchor for a link action and a non-external icon for a prompt", () => {
+    const onPrompt = vi.fn();
+    render(() => (
+      <ViewCard
+        card={cardOf({
+          title: "Actions",
+          body: [{ kind: "detail", label: "Status", value: "Ready" }],
+          actions: [
+            { kind: "prompt", text: "Generate report" },
+            { kind: "copy", label: "Copy summary", text: "Ready" },
+            {
+              kind: "link",
+              label: "Open Hacker News",
+              url: "https://news.ycombinator.com/",
+            },
+          ],
+        })}
+        onPrompt={onPrompt}
+      />
+    ));
+
+    const link = screen.getByRole("link", { name: "Open Hacker News" });
+    expect(link.tagName).toBe("A");
+    expect(link.classList.contains("btn")).toBe(true);
+    expect(link.getAttribute("href")).toBe("https://news.ycombinator.com/");
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(iconHref(link, "arrow-up-right")).toBe("/sprite.svg#i-arrow-up-right");
+
+    const prompt = screen.getByRole("button", { name: "Generate report" });
+    expect(prompt.tagName).toBe("BUTTON");
+    expect(iconHref(prompt, "message")).toBe("/sprite.svg#i-message");
+    expect(iconHref(prompt, "arrow-up-right")).toBeNull();
+
+    const copy = screen.getByRole("button", { name: "Copy summary" });
+    expect(iconHref(copy, "copy")).toBe("/sprite.svg#i-copy");
+  });
+});
+
+describe("ViewCard images", () => {
+  it("renders authorized inline thumbnails, captions, and one stepping lightbox with the real file name", async () => {
+    const view = render(() => (
+      <ViewCard
+        card={cardOf({
+          title: "Checkout",
+          body: [
+            {
+              kind: "image",
+              file_id: FIRST_IMAGE,
+              alt: "Checkout page",
+              caption: "Before ordering",
+            },
+            { kind: "image", file_id: SECOND_IMAGE, alt: "Receipt" },
+          ],
+        })}
+        files={filesOf(fileOf(FIRST_IMAGE, "checkout.png"), fileOf(SECOND_IMAGE, "receipt.jpg"))}
+      />
+    ));
+
+    const triggers = [
+      ...view.container.querySelectorAll<HTMLButtonElement>(".view-card__image-btn"),
+    ];
+    expect(triggers).toHaveLength(2);
+    const firstImage = triggers[0]?.querySelector<HTMLImageElement>(".view-card__image");
+    expect(firstImage?.getAttribute("src")).toBe(`/api/files/${FIRST_IMAGE}?inline=1`);
+    expect(firstImage?.getAttribute("alt")).toBe("Checkout page");
+    expect(view.container.querySelector(".view-card__image-caption")?.textContent).toBe(
+      "Before ordering",
+    );
+    expect(triggers[0]?.getAttribute("aria-label")).toBe("View image 1 of 2: checkout.png");
+    expect(triggers[1]?.getAttribute("aria-label")).toBe("View image 2 of 2: receipt.jpg");
+
+    const secondTrigger = triggers[1];
+    if (!secondTrigger) throw new Error("missing second image trigger");
+    flush(() => fireEvent.click(secondTrigger, { detail: 1 }));
+    const dialog = await waitFor(() => screen.getByRole("dialog"));
+    expect(dialog.querySelector("img")?.getAttribute("src")).toBe(
+      `/api/files/${SECOND_IMAGE}?inline=1`,
+    );
+    expect(dialog.querySelector(".file-lightbox__counter")?.textContent).toBe("2 of 2");
+    expect(screen.getByRole("heading", { name: "receipt.jpg" })).toBeTruthy();
+
+    flush(() => fireEvent.keyDown(document, { key: "ArrowLeft" }));
+    expect(dialog.querySelector("img")?.getAttribute("src")).toBe(
+      `/api/files/${FIRST_IMAGE}?inline=1`,
+    );
+    expect(dialog.querySelector(".file-lightbox__counter")?.textContent).toBe("1 of 2");
+
+    await fireEvent.click(screen.getByRole("button", { name: "Close image" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(triggers[1]));
+  });
+
+  it("labels images from their caption, alt, then the quiet fallback when no File metadata arrives", () => {
+    const view = render(() => (
+      <ViewCard
+        card={cardOf({
+          title: "Receipts",
+          body: [
+            { kind: "image", file_id: FIRST_IMAGE, caption: "Receipt", alt: "Alt receipt" },
+            { kind: "image", file_id: SECOND_IMAGE, alt: "After" },
+            { kind: "image", file_id: THIRD_IMAGE },
+          ],
+        })}
+      />
+    ));
+
+    const labels = [
+      ...view.container.querySelectorAll<HTMLButtonElement>(".view-card__image-btn"),
+    ].map((trigger) => trigger.getAttribute("aria-label"));
+    expect(labels).toEqual([
+      "View image 1 of 3: Receipt",
+      "View image 2 of 3: After",
+      "View image 3 of 3: Card image",
+    ]);
+  });
+
+  it("replaces a broken image with a quiet placeholder while keeping its caption", () => {
+    const view = render(() => (
+      <ViewCard
+        card={cardOf({
+          title: "Checkout",
+          body: [
+            {
+              kind: "image",
+              file_id: FIRST_IMAGE,
+              alt: "Checkout page",
+              caption: "Before ordering",
+            },
+          ],
+        })}
+        files={filesOf(fileOf(FIRST_IMAGE, "checkout.png"))}
+      />
+    ));
+
+    const image = view.container.querySelector<HTMLImageElement>(".view-card__image");
+    if (!image) throw new Error("missing card image");
+    flush(() => fireEvent.error(image));
+
+    expect(view.container.querySelector(".view-card__image-btn")).toBeNull();
+    const placeholder = view.container.querySelector(".view-card__image-unavailable");
+    expect(placeholder?.textContent).toContain("Image unavailable");
+    expect(iconHref(placeholder ?? document, "image")).toBe("/sprite.svg#i-image");
+    expect(view.container.querySelector(".view-card__image-caption")?.textContent).toBe(
+      "Before ordering",
+    );
   });
 });

@@ -15,6 +15,7 @@ import {
   type Accessor,
   createContext,
   createMemo,
+  createSignal,
   For,
   Match,
   Show,
@@ -23,6 +24,8 @@ import {
 } from "solid-js";
 import { t } from "@/shared/i18n";
 import { externalLink } from "@/shared/lib/domain";
+import Icon from "@/shared/ui/Icon";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import CodeBlock from "./CodeBlock";
 import MermaidBlock from "./MermaidBlock";
 import { parseMarkdown } from "./parse";
@@ -277,12 +280,46 @@ function LinkReferenceBlock(props: { node: LinkReference; children: JSX.Element 
 
 function MarkdownLink(props: { url: string; children: JSX.Element }) {
   const href = () => externalLink(props.url);
+  const globe = () => {
+    const link = href();
+    return link !== null && (link.startsWith("https:") || link.startsWith("http:"));
+  };
+  const [anchor, setAnchor] = createSignal<HTMLAnchorElement>();
+  const tip = useTooltip({
+    content: () => href() ?? undefined,
+    anchor,
+    describe: () => true,
+    keyboardFocusOnly: true,
+  });
   return (
-    <Show when={href()} fallback={<span class="md-link-refused">{props.children}</span>}>
-      <a href={href() ?? undefined} target="_blank" rel="noopener noreferrer">
-        {props.children}
-      </a>
-    </Show>
+    <>
+      <Show when={href()} fallback={<span class="md-link-refused">{props.children}</span>}>
+        <a
+          ref={setAnchor}
+          class="md-link"
+          href={href() ?? undefined}
+          target="_blank"
+          rel="noopener noreferrer"
+          onMouseEnter={tip.onMouseEnter}
+          onMouseLeave={tip.onMouseLeave}
+          onPointerDown={tip.onPointerDown}
+          onFocus={tip.onFocusIn}
+          onBlur={tip.onFocusOut}
+        >
+          <Show when={globe()}>
+            <Icon name="globe" class="md-link__icon" />
+          </Show>
+          {props.children}
+        </a>
+      </Show>
+      <TooltipPopover
+        anchor={anchor()}
+        open={tip.open()}
+        tooltipId={tip.tooltipId}
+        content={href() ?? undefined}
+        onClose={tip.hide}
+      />
+    </>
   );
 }
 

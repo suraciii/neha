@@ -1467,6 +1467,7 @@ export default function TaskThread(props: TaskThreadProps) {
                               <Match when={card().kind === VIEW_CARD_KIND}>
                                 <ViewCard
                                   card={card()}
+                                  files={props.files}
                                   onPrompt={canPost() ? props.onUsePrompt : undefined}
                                 />
                               </Match>

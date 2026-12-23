@@ -215,21 +215,20 @@ fn app_card_summary(message: &MessageView) -> Option<AppCardSummary> {
     Some(AppCardSummary { title })
 }
 
-/// Returns whether a declarative `ViewCardInput` contains interactive actions,
-/// tabs, or collapsible folds that degrade to summary + link on chat channels.
+/// Returns whether a declarative `ViewCardInput` offers an action a chat
+/// channel cannot reproduce, so its plain-text fallback needs a hint to open
+/// Neha.
+///
+/// Only a prompt draft fill or a copy button needs the client: a link action
+/// travels as `label: url` in the reply text, so a Card whose only actions are
+/// links stays quiet on the channel.
 pub(super) fn view_card_is_interactive(card: &ViewCardInput) -> bool {
-    if !card.actions.is_empty() {
-        return true;
-    }
-    card.body.iter().any(node_is_interactive)
-}
-
-fn node_is_interactive(node: &ViewCardNode) -> bool {
-    match node {
-        ViewCardNode::Tabs { .. } | ViewCardNode::Fold { .. } => true,
-        ViewCardNode::Row { items } => items.iter().any(node_is_interactive),
-        _ => false,
-    }
+    card.actions.iter().any(|action| match action {
+        neha::record::ViewCardAction::Prompt { .. } | neha::record::ViewCardAction::Copy { .. } => {
+            true
+        }
+        neha::record::ViewCardAction::Link { .. } => false,
+    })
 }
 
 /// The Cards and intermediate Files one finished Run carried for external

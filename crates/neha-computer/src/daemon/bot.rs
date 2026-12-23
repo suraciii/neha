@@ -4,7 +4,7 @@
 //! Space address in `NEHA_BOT_TOKEN` and `NEHA_SPACE_URL`, and acts only
 //! through the `/api/bot/*` endpoints. The multicall `neha-worker` binary
 //! exposes exactly the commands the system prompt names — `guide [<name>]` for
-//! the read-only built-in guides, `library list`, `file get`,
+//! the read-only built-in guides, `library list`, `file get`, `file put`,
 //! `chat send --file`, `page get`, `page save --file`, and the read-only pulls
 //! `board read`, `task list`, `task get`, and `thread read` (with `--before-seq`
 //! paging) — so a Worker image can leave the whole Space, database, and HTTP
@@ -330,6 +330,13 @@ impl BotSession {
         Ok(())
     }
 
+    /// Uploads one File into the token's Chat without sending a Message, so a
+    /// Card or another reference can name the File id instead of posting a
+    /// second copy; prints what the Space recorded.
+    pub async fn file_put(&self, path: &Path, json_output: bool) -> Result<()> {
+        print_file_put(&self.upload(path).await?, json_output)
+    }
+
     /// Saves one Page version, creating the Page when `page` is absent.
     pub async fn page_save(
         &self,
@@ -409,6 +416,36 @@ impl BotSession {
             .await
             .context("the Space's answer does not describe a File")
     }
+}
+
+/// Prints what `neha file put` uploaded: the one line a Bot reads the File id
+/// from, or the File record as JSON.
+///
+/// Both Bot CLIs print through this one function, so `neha-app` and the
+/// Worker's `neha` link stay byte-for-byte the same.
+pub fn print_file_put(file: &FileSummary, json_output: bool) -> Result<()> {
+    if json_output {
+        println!("{}", serde_json::to_string_pretty(file)?);
+    } else {
+        println!("{}", file_put_line(file));
+    }
+
+    Ok(())
+}
+
+/// Formats the one-line `neha file put` result.
+///
+/// The Space's File name and media type are untrusted text: escape them like
+/// `library list` does so a constructed name cannot forge a line or inject a
+/// terminal escape into the Bot's output.
+fn file_put_line(file: &FileSummary) -> String {
+    format!(
+        "Uploaded {} ({}, {}, {} bytes)",
+        file.id,
+        escape_text(&file.name),
+        escape_text(&file.media_type),
+        file.size
+    )
 }
 
 /// Formats the text lines for `library list`, escaping control characters so
@@ -861,8 +898,9 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        default_download_dir_from, disposition_name, format_library_lines, format_task_lines,
-        format_thread_lines, is_one_component, space_file_name, truncation_notice,
+        default_download_dir_from, disposition_name, file_put_line, format_library_lines,
+        format_task_lines, format_thread_lines, is_one_component, space_file_name,
+        truncation_notice,
     };
 
     /// One Message in the shape a pull endpoint returns.
@@ -881,6 +919,26 @@ mod tests {
             "mentions": [],
             "all_bots": false,
         })
+    }
+
+    #[test]
+    fn a_file_put_line_escapes_an_untrusted_name() {
+        let file = neha::surface::FileSummary {
+            id: neha::id::Id::new(),
+            chat: neha::id::Id::new(),
+            name: "shot\n\u{1b}[31m.png".to_owned(),
+            media_type: "IMAGE/PNG; charset=binary".to_owned(),
+            size: 9,
+            sha256: "a".repeat(64),
+            author: neha::record::Author::User(neha::id::Id::new()),
+            acting: None,
+            at: neha::time::Timestamp::UNIX_EPOCH,
+            seq: neha::seq::Seq::from_i64(1).unwrap(),
+        };
+        let line = file_put_line(&file);
+        assert_eq!(line.lines().count(), 1, "{line}");
+        assert!(line.contains("shot\\n\\u{001b}[31m.png"), "{line}");
+        assert!(line.contains("IMAGE/PNG; charset=binary"), "{line}");
     }
 
     #[test]
