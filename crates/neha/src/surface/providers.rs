@@ -266,6 +266,20 @@ pub enum WebSearchProviderKind {
     Searxng,
 }
 
+impl WebSearchProviderKind {
+    /// Returns the human-readable display name of this web search backend.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Automatic",
+            Self::DeepSeek => "DeepSeek Search",
+            Self::Tavily => "Tavily",
+            Self::Brave => "Brave Search",
+            Self::Searxng => "SearXNG",
+        }
+    }
+}
+
 /// The web search configuration a Space, User, or Deployment stores.
 ///
 /// The API key is never part of this value: it lives sealed in

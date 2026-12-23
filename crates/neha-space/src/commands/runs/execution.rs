@@ -291,7 +291,7 @@ pub(crate) async fn finish_quiet_run(
             prerequisite_evidence: HashMap::new(),
             capabilities: neha_bot::run::PromptCapabilities {
                 reads_images: false,
-                screens: neha_bot::run::ScreenOffer::None,
+                ..Default::default()
             },
             runtime: deps.plane.runtime.clone(),
         },
@@ -817,10 +817,7 @@ pub(crate) async fn finish_run(
             skills: offered.skills.clone(),
             unavailable_mcps: offered.unavailable_mcps.clone(),
             prerequisite_evidence,
-            capabilities: neha_bot::run::PromptCapabilities {
-                reads_images: pending.model.reads_images,
-                screens: offered.screens,
-            },
+            capabilities: neha_bot::run::prompt_capabilities(&pending, offered.screens),
             runtime: deps.plane.runtime.clone(),
         },
         history_cursors: history_cursors.clone(),
@@ -1194,10 +1191,7 @@ pub(crate) async fn finish_run_with(
             skills: offered.skills.clone(),
             unavailable_mcps: offered.unavailable_mcps.clone(),
             prerequisite_evidence,
-            capabilities: neha_bot::run::PromptCapabilities {
-                reads_images: pending.model.reads_images,
-                screens: offered.screens,
-            },
+            capabilities: neha_bot::run::prompt_capabilities(&pending, offered.screens),
             runtime: deps.plane.runtime.clone(),
         },
         history_cursors,

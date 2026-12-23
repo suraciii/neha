@@ -323,7 +323,7 @@ fn every_official_package_is_valid_embeddable_package_data() {
             coding_body = Some(skill.body.clone());
         } else if office {
             assert_eq!(package.category, "productivity");
-            assert_eq!(package.version, "1.2.0");
+            assert_eq!(package.version, "1.2.1");
             assert!(
                 !package_files.contains_key("mcp.json"),
                 "office carries no mcp.json"
@@ -463,7 +463,7 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 "the document tools live only in section 3"
             );
             for delivery in [
-                "Main Chat on a Hosted or Local Computer: deliver with `neha chat send --file <path>`",
+                "Main Run (Chat, Group, or Board) on a Hosted or Local Computer: deliver with `neha chat send --file <path>`",
                 "Subagent or SSH Computer: never call `neha chat send`; save to the shared Workspace or host path and report the path in your final answer.",
             ] {
                 assert!(

@@ -1590,7 +1590,7 @@ impl PlaneModel {
             native_web_search: plan.native_web_search,
             offer_web_search: plan.offer_web_search,
             offer_web_fetch: plan.offer_web_fetch,
-            note: plan.note,
+            unavailable: plan.unavailable,
         }
     }
 

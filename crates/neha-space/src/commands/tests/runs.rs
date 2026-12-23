@@ -10760,6 +10760,76 @@ async fn a_run_freezes_its_instruction_until_a_compaction_refreshes_it() {
 }
 
 #[tokio::test]
+async fn web_search_unavailable_note_survives_flush_and_mid_run_compaction_refresh() {
+    use neha::record::{PlanEntry, PlanState};
+    use neha::surface::WebSearchProviderKind;
+
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let model = crate::commands::bot_ports::BareModelClient(
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
+    let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
+    recorder.log.parts.capabilities = neha_bot::run::PromptCapabilities {
+        reads_images: true,
+        screens: neha_bot::run::ScreenOffer::None,
+        offers_web_fetch: true,
+        web_search_unavailable: Some(neha_bot::run::WebSearchUnavailable {
+            missing_provider: Some(WebSearchProviderKind::Tavily),
+            can_configure: true,
+        }),
+    };
+
+    let frozen = recorder.start_instruction().await;
+    assert!(
+        frozen.contains(
+            "Web search: the configured Tavily web search backend has no usable API key."
+        ),
+        "start_instruction carries the static web search note: {frozen}"
+    );
+    assert!(
+        !frozen.contains("cannot browse the web"),
+        "start_instruction must not contradict web_fetch: {frozen}"
+    );
+
+    // Pre-run flush prepends the exact same system prompt bytes as start_instruction.
+    let flushed = recorder
+        .log
+        .flushed_conversation(&[neha_loop::model::Message::user("hello")], "")
+        .await;
+    assert_eq!(
+        flushed[0].content.as_deref(),
+        Some(frozen.as_str()),
+        "flushed_conversation must match start_instruction byte-for-byte for KV-cache parity"
+    );
+
+    // Mid-run compaction rebuilds the system prompt via refresh_instruction; the
+    // web search note must remain intact and precede the dynamic plan section.
+    space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .get_mut(&run)
+        .unwrap()
+        .plan = vec![PlanEntry {
+        title: "Verify latest docs".to_owned(),
+        state: PlanState::Doing,
+    }];
+    let refreshed = recorder.refresh_instruction().await;
+    let ws_pos = refreshed
+        .find("Web search: the configured Tavily web search backend has no usable API key.")
+        .expect("refresh_instruction must preserve the web search note after mid-run compaction");
+    let plan_pos = refreshed
+        .find("- doing: Verify latest docs")
+        .expect("refresh_instruction includes the updated plan");
+    assert!(
+        ws_pos < plan_pos,
+        "static web search note stays before dynamic plan after compaction refresh"
+    );
+}
+
+#[tokio::test]
 async fn stopping_a_waiting_run_atomically_expires_its_pending_approval() {
     let (space, owner, bot, chat, run) = vault_recorder_space().await;
     let computer = space.plane.state.read().unwrap().bots[&bot].computer;

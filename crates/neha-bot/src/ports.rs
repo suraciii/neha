@@ -561,9 +561,10 @@ pub struct RunWebSearchPlan {
     pub offer_web_search: bool,
     /// Whether the built-in `web_fetch` tool is offered.
     pub offer_web_fetch: bool,
-    /// A one-line factual note for the Run's system instruction, when the Run
-    /// has no search source or its configured one is unavailable.
-    pub note: Option<String>,
+    /// Structured reason why live web search is unavailable for this Run
+    /// (when web search is not explicitly turned off), so the prompt builder
+    /// renders role- and capability-scoped guidance in one place.
+    pub unavailable: Option<neha::model::WebSearchUnavailable>,
 }
 
 /// The resolved Model a Run starts with.
