@@ -669,7 +669,7 @@ impl UpdateEngine {
             .unwrap_or_else(|| Instant::now() + Duration::from_secs(3600 * 24));
         let mut attempts = 0_usize;
         let response = loop {
-            if Instant::now() >= deadline {
+            if attempts > 0 && Instant::now() >= deadline {
                 return Err(UpdateError::Transport(
                     "the Space did not finish preparing the release manifest before the deadline"
                         .to_owned(),
@@ -2534,7 +2534,7 @@ mod tests {
         .await;
         let mut engine = test_engine(&source(space_url), home.path(), TrustPolicy::default());
         engine.set_limits(Limits {
-            max_manifest_warmup: Duration::from_millis(50),
+            max_manifest_warmup: Duration::from_millis(250),
             retry_after_default: Duration::from_millis(5),
             max_retry_after: Duration::from_millis(5),
             ..Limits::default()

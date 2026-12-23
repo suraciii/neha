@@ -162,7 +162,7 @@ function harness(t, options = {}) {
   }
   t.after(() => {
     for (const updater of updaters) updater.dispose();
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
   return {
     root,

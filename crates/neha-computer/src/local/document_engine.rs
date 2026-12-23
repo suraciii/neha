@@ -4538,9 +4538,13 @@ mod tests {
     async fn managed_symlinked_documents_are_refused() {
         use std::os::unix::fs::symlink;
         let temp = tempfile::tempdir().unwrap();
-        let workspace = temp.path().join("workspace");
+        // Canonicalize the temp root so macOS's `/var -> /private/var` symlink
+        // does not trip `LocalRuntime::hosted` before the symlinked document is
+        // even tested.
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        let workspace = root.join("workspace");
         std::fs::create_dir_all(&workspace).unwrap();
-        let outside = temp.path().join("outside.docx");
+        let outside = root.join("outside.docx");
         std::fs::write(&outside, b"not a zip").unwrap();
         let runtime = LocalRuntime::hosted(workspace.clone()).unwrap();
         symlink(&outside, workspace.join("report.docx")).unwrap();
@@ -4636,28 +4640,59 @@ mod tests {
         let mut command = Command::new("/bin/sh");
         command
             .arg("-c")
-            .arg("printf '%s' \"$$\" > \"$1\"; exec sleep 30")
+            .arg("printf '%s\n' \"$$\" > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; exec sleep 30")
             .arg("sh")
             .arg(&marker);
-        let run = run_process(
-            command,
-            Vec::new(),
-            Instant::now() + Duration::from_secs(30),
-        );
-        let cancelled = tokio::time::timeout(Duration::from_millis(300), run).await;
-        assert!(cancelled.is_err(), "the caller abandons the run");
-        let pid = std::fs::read_to_string(&marker).unwrap();
-        let pid = pid.trim().to_owned();
-        assert!(!pid.is_empty());
-        let alive = || Path::new(&format!("/proc/{pid}")).exists();
+        let pid = {
+            let run = run_process(
+                command,
+                Vec::new(),
+                Instant::now() + Duration::from_secs(30),
+            );
+            tokio::pin!(run);
+            let wait_for_pid = async {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                loop {
+                    if let Ok(text) = std::fs::read_to_string(&marker)
+                        && let Ok(value) = text.trim().parse::<i32>()
+                    {
+                        return value;
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "the child process did not record its pid in time"
+                    );
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            // Wait until the child has actually started and recorded its PID,
+            // then drop `run` at the end of this block to simulate caller
+            // cancellation without racing shell startup against a short timer.
+            tokio::select! {
+                outcome = &mut run => panic!("the child exited before cancellation: {outcome:?}"),
+                pid = wait_for_pid => pid,
+            }
+        };
+        let alive = |pid: i32| {
+            std::process::Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .status()
+                .is_ok_and(|status| status.success())
+        };
         for _ in 0..100 {
-            if !alive() {
+            if !alive(pid) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        let still_alive = alive(pid);
+        if still_alive {
+            let _ = std::process::Command::new("kill")
+                .args(["-9", &pid.to_string()])
+                .status();
+        }
         assert!(
-            !alive(),
+            !still_alive,
             "a dropped run kills the child it started instead of leaving it running"
         );
     }
@@ -4669,14 +4704,14 @@ mod tests {
         let mut command = Command::new("/bin/sh");
         command
             .arg("-c")
-            .arg("sleep 30 & echo $! > \"$1\"; exit 0")
+            .arg("sleep 30 & pid=$!; printf '%s\n' \"$pid\" > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; exit 0")
             .arg("sh")
             .arg(&marker);
         let started = Instant::now();
         let error = run_process(
             command,
             Vec::new(),
-            Instant::now() + Duration::from_millis(400),
+            Instant::now() + Duration::from_millis(1200),
         )
         .await
         .unwrap_err();

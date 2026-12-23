@@ -1047,6 +1047,7 @@ async function downloadArchive(url, artifact, options) {
     throw new DownloadError(cleanError(error));
   }
   if (!response.ok || !response.body) {
+    await response.body?.cancel?.().catch(() => {});
     throw new DownloadError(`HTTP ${response.status}`);
   }
   // A fetch implementation that followed redirects on its own still lands on
@@ -1056,11 +1057,13 @@ async function downloadArchive(url, artifact, options) {
     try {
       finalUrl = new URL(response.url);
     } catch {
+      await response.body?.cancel?.().catch(() => {});
       throw new DownloadError("redirected to an invalid URL");
     }
     const allowedHttp =
       allowInsecureHttp && finalUrl.protocol === "http:" && isLoopbackHost(finalUrl.hostname);
     if (finalUrl.protocol !== "https:" && !allowedHttp) {
+      await response.body?.cancel?.().catch(() => {});
       throw new Error("uv download redirected to a non-https URL");
     }
   }
@@ -1413,7 +1416,14 @@ async function ensureOfficeRuntime(options = {}) {
       let lastError = null;
       for (let index = 0; index < modes.length; index += 1) {
         const mode = modes[index];
-        if (resetOffice) await fs.rm(stagedOffice, { recursive: true, force: true });
+        if (resetOffice) {
+          await fs.rm(stagedOffice, {
+            recursive: true,
+            force: true,
+            maxRetries: 5,
+            retryDelay: 50,
+          });
+        }
         const commandEnv = buildUvEnvironment(baseEnv, {
           runtimeRoot,
           manifest,

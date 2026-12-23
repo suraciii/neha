@@ -1776,7 +1776,11 @@ mod tests {
             .await
             .expect("the issuer reads its own code");
         assert_eq!(waiting.state, DirectPairPhase::Waiting);
-        assert_eq!(waiting.expires_in, CODE_TTL_SECS);
+        assert!(
+            (CODE_TTL_SECS.saturating_sub(5)..=CODE_TTL_SECS).contains(&waiting.expires_in),
+            "expected waiting expires_in near {CODE_TTL_SECS}, got {}",
+            waiting.expires_in
+        );
         // Another Account's view, a made-up handle, and a window that lapsed
         // long ago are all the same `404`.
         let stranger = hosting

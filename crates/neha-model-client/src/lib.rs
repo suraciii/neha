@@ -2870,7 +2870,7 @@ mod tests {
         task.abort();
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn a_watched_abort_ends_a_pending_stream_without_a_poll_tick() {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -2916,9 +2916,12 @@ mod tests {
             _ = chat.as_mut() => panic!("the stream stays open until the signal changes"),
             _ = arrived.notified() => {}
         }
-        // With the clock paused, a poll-based abort has to advance a full
-        // GUARD_POLL tick before it can notice; the watch must wake the
-        // attempt without advancing the clock at all.
+        // Pause only after the loopback TCP stream is open so reqwest's own
+        // connect/read timers cannot auto-advance during socket I/O. With the
+        // clock paused, a poll-based abort has to advance a full GUARD_POLL
+        // tick before it can notice; the watch must wake the attempt without
+        // advancing the clock at all.
+        tokio::time::pause();
         let started = tokio::time::Instant::now();
         refused.store(true, Ordering::SeqCst);
         sender.send_replace(true);
@@ -2935,9 +2938,10 @@ mod tests {
         task.abort();
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn a_watched_stop_ends_a_retry_wait_without_a_poll_tick() {
         use std::sync::Arc;
+        use std::sync::Mutex;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         let attempts = Arc::new(AtomicUsize::new(0));
@@ -2967,19 +2971,27 @@ mod tests {
         client.policy.base_delay = Duration::from_secs(30);
         // The first three checks are the attempt boundary, the pre-attempt
         // check, and the post-attempt refusal check; the fourth is the first
-        // wait iteration. Returning Ok for the first three lets the retry wait
-        // start, and the watched stop must end that wait without a poll.
+        // wait iteration. Pause the clock on the post-attempt check (after the
+        // HTTP 429 loopback I/O has finished) so reqwest timers cannot
+        // auto-advance during the request, then verify the watched stop wakes
+        // the retry wait without advancing the paused clock.
         let guard_calls = Arc::new(AtomicUsize::new(0));
         let calls_in_guard = Arc::clone(&guard_calls);
+        let wait_started = Arc::new(Mutex::new(None));
+        let wait_started_in_guard = Arc::clone(&wait_started);
         let guard = move || {
-            if calls_in_guard.fetch_add(1, Ordering::SeqCst) < 3 {
+            let call = calls_in_guard.fetch_add(1, Ordering::SeqCst);
+            if call == 2 {
+                tokio::time::pause();
+                *wait_started_in_guard.lock().unwrap() = Some(tokio::time::Instant::now());
+            }
+            if call < 3 {
                 Ok(())
             } else {
                 Err("the Run was stopped".to_owned())
             }
         };
         let abort = || Ok(());
-        let started = tokio::time::Instant::now();
         let error = client
             .chat_with_controls_and_abort_watch(
                 request(&base, "sk-test"),
@@ -2990,6 +3002,10 @@ mod tests {
             )
             .await
             .expect_err("the stop ends the retry wait");
+        let started = wait_started
+            .lock()
+            .unwrap()
+            .expect("the retry wait started after the post-attempt guard");
         assert!(
             error.is_budget_exceeded(),
             "the stop is the call's outcome: {error}"

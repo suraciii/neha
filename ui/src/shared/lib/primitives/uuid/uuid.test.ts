@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { isEntityId, uuidv7 } from "./uuid";
 
 const uuidv7Pattern = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -8,11 +8,17 @@ describe("uuidv7", () => {
     expect(uuidv7()).toMatch(uuidv7Pattern);
   });
 
-  it("sorts by creation time", async () => {
-    const first = uuidv7();
-    await new Promise((resolve) => setTimeout(resolve, 2));
-    const second = uuidv7();
-    expect(first < second).toBe(true);
+  it("sorts by creation time", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-23T00:00:00.000Z"));
+      const first = uuidv7();
+      vi.advanceTimersByTime(1);
+      const second = uuidv7();
+      expect(first < second).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

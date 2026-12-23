@@ -117,13 +117,13 @@ function errorMessage(error) {
  * @returns {Promise<string>}
  */
 async function sha256File(file, filesystem) {
-  return new Promise((resolve, reject) => {
-    const hash = createHash("sha256");
-    const stream = filesystem.createReadStream(file);
-    stream.on("data", (/** @type {Buffer} */ chunk) => hash.update(chunk));
-    stream.on("error", reject);
-    stream.on("end", () => resolve(hash.digest("hex")));
-  });
+  const hash = createHash("sha256");
+  // Wait for async iteration (and underlying stream close) rather than `"end"`
+  // so Windows releases the file handle before callers overwrite or delete it.
+  for await (const chunk of filesystem.createReadStream(file)) {
+    hash.update(chunk);
+  }
+  return hash.digest("hex");
 }
 
 /**

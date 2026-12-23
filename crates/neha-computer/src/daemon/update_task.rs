@@ -14,7 +14,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use neha::computer::{ComputerUpdateCapability, UpdateStage, UpdateUnavailableReason};
@@ -95,12 +95,56 @@ pub(super) struct UpdateChannel {
     pub(super) computer_home: PathBuf,
     /// Whether this channel serves a Hosted Worker, which never updates itself.
     pub(super) worker: bool,
+    /// One-shot permit for this channel's single in-flight update slot.
+    pub(super) permit: UpdatePermit,
+}
+
+/// Tracks the single in-flight update slot owned by one channel.
+#[derive(Default)]
+pub(super) struct UpdateSlot(Arc<AtomicBool>);
+
+impl UpdateSlot {
+    /// Claims the slot when no update is in flight; returns `None` when busy.
+    pub(super) fn try_acquire(&self) -> Option<UpdatePermit> {
+        self.0
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .ok()
+            .map(|_| UpdatePermit {
+                slot: Arc::clone(&self.0),
+                released: AtomicBool::new(false),
+            })
+    }
+}
+
+/// One-shot permit for a single in-flight update task.
+///
+/// Releasing before a terminal frame hits the wire lets an immediate follow-up
+/// `ApplyUpdate` proceed without racing task unwinding, while the per-permit
+/// `released` flag ensures `Drop` never clears a later update's permit.
+pub(super) struct UpdatePermit {
+    slot: Arc<AtomicBool>,
+    released: AtomicBool,
+}
+
+impl UpdatePermit {
+    fn release(&self) {
+        if !self.released.swap(true, Ordering::SeqCst) {
+            self.slot.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Drop for UpdatePermit {
+    fn drop(&mut self) {
+        self.release();
+    }
 }
 
 /// The progress sink of one request.
 struct Sink<'a> {
     outbound: &'a Outbound,
     request_id: &'a str,
+    permit: &'a UpdatePermit,
 }
 
 impl ProgressSink for Sink<'_> {
@@ -111,6 +155,12 @@ impl ProgressSink for Sink<'_> {
 
 impl Sink<'_> {
     fn send(&self, stage: UpdateStage, progress_pct: Option<u8>, message: Option<String>) {
+        if stage.is_terminal() {
+            // Release this task's permit before queuing the terminal frame so a
+            // Space sending a follow-up `ApplyUpdate` as soon as it reads
+            // `Failed` never races this task's drop/return epilogue.
+            self.permit.release();
+        }
         self.outbound.try_send(&DeviceFrame::UpdateProgress {
             request_id: self.request_id.to_owned(),
             stage,
@@ -138,6 +188,7 @@ pub(super) async fn serve_update(channel: UpdateChannel, frame: HostFrame) {
     let sink = Sink {
         outbound: &outbound,
         request_id: &request_id,
+        permit: &channel.permit,
     };
     let failed = |sink: &Sink<'_>, message: &str| {
         sink.send(UpdateStage::Failed, None, Some(scrub(message)));
@@ -389,8 +440,8 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::{
-        IDLE_POLL, IDLE_TIMEOUT, Outbound, Sink, UpdateChannel, UpdateRequest, manual_reason,
-        serve_update, wait_for_idle,
+        IDLE_POLL, IDLE_TIMEOUT, Outbound, Sink, UpdateChannel, UpdateRequest, UpdateSlot,
+        manual_reason, serve_update, wait_for_idle,
     };
     use crate::daemon::test_support::config;
     use crate::{DeviceFrame, HostFrame, UpdateStage};
@@ -418,6 +469,9 @@ mod tests {
             work: Arc::new(crate::daemon::WorkTracker::default()),
             computer_home: tempfile::tempdir().unwrap().path().to_path_buf(),
             worker: false,
+            permit: UpdateSlot::default()
+                .try_acquire()
+                .expect("a fresh update slot is free"),
         };
         (channel, stop_tx)
     }
@@ -506,6 +560,7 @@ mod tests {
         let sink = Sink {
             outbound: &outbound,
             request_id: "update-1",
+            permit: &channel.permit,
         };
         // Still busy at the deadline: Failed, and the Run is left alone.
         assert!(!wait_for_idle(&channel, &sink, Instant::now()).await);
@@ -552,6 +607,7 @@ mod tests {
         let sink = Sink {
             outbound: &channel.outbound,
             request_id: "update-1",
+            permit: &channel.permit,
         };
         let work = channel
             .work
@@ -625,5 +681,48 @@ mod tests {
             "{written}"
         );
         assert!(!written.contains("secret-feed-ticket"), "{written}");
+    }
+
+    #[test]
+    fn terminal_progress_releases_the_in_flight_slot_before_queuing() {
+        let (outbound, mut frames) = outbound();
+        let slot = UpdateSlot::default();
+        let first = slot.try_acquire().expect("first update claims the slot");
+        {
+            let sink = Sink {
+                outbound: &outbound,
+                request_id: "update-1",
+                permit: &first,
+            };
+            sink.send(UpdateStage::Queued, None, None);
+            assert!(
+                slot.try_acquire().is_none(),
+                "non-terminal progress must keep the update slot busy"
+            );
+            sink.send(UpdateStage::Failed, None, Some("refused".to_owned()));
+        }
+        // A follow-up request can claim the slot as soon as the terminal frame
+        // is queued, and dropping the first task's permit afterwards must never
+        // clobber the second update's busy state.
+        let second = slot
+            .try_acquire()
+            .expect("terminal progress must release the slot before any follow-up sees it");
+        drop(first);
+        assert!(
+            slot.try_acquire().is_none(),
+            "dropping a released permit must not clear a later update's slot"
+        );
+        drop(second);
+        assert!(
+            slot.try_acquire().is_some(),
+            "dropping the active permit frees the slot"
+        );
+        let mut received = Vec::new();
+        while let Ok(frame) = frames.try_recv() {
+            received.push(frame);
+        }
+        let (stage, message) = terminal(&received, "update-1");
+        assert_eq!(stage, UpdateStage::Failed);
+        assert_eq!(message.as_deref(), Some("refused"));
     }
 }

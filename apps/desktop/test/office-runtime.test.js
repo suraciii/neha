@@ -121,7 +121,7 @@ const OFFICIAL_UV = {
 
 async function tempDir(t, prefix) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
-  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  t.after(() => fs.rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   return directory;
 }
 
@@ -2175,7 +2175,7 @@ test("refuses symlinked managed paths and hidden Neha directories before writing
   await fs.mkdir(protectedDir, { recursive: true });
   const runtimeRoot = path.join(home, ".neha", "runtime");
   await fs.mkdir(path.dirname(runtimeRoot), { recursive: true });
-  await fs.symlink(protectedDir, runtimeRoot, "dir");
+  await fs.symlink(protectedDir, runtimeRoot, process.platform === "win32" ? "junction" : "dir");
   const fixture = await writeFixture(base, { name: "symlink.json", binary: Buffer.from("uv") });
   const options = makeOptions(fixture, undefined, home, {
     env: { HOME: home },
@@ -2227,7 +2227,7 @@ test("refuses symlinked managed paths and hidden Neha directories before writing
   // NEHA_HOME: the nearest existing ancestor and the resolved target are both
   // checked.
   const linkedParent = path.join(base, "linked-parent");
-  await fs.symlink(protectedDir, linkedParent, "dir");
+  await fs.symlink(protectedDir, linkedParent, process.platform === "win32" ? "junction" : "dir");
   const linkedOptions = makeOptions(fixture, path.join(linkedParent, "runtime"), home, {
     env: { HOME: home, NEHA_HOME: protectedDir },
     fetch: async () => {
