@@ -202,6 +202,7 @@ export default function SpaceComputersSection(props: {
 
   function adminComputerState(computer: AdminComputer): string {
     if (computer.restoring === true) return hostedWorkerStateLabel("restoring");
+    if (computer.queued === true) return hostedWorkerStateLabel("queued");
     if (computer.starting) return hostedWorkerStateLabel("starting");
     if (computer.asleep) return hostedWorkerStateLabel("asleep");
     return hostedWorkerStateLabel("awake");

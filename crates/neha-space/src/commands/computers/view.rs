@@ -117,6 +117,9 @@ pub(crate) fn viewed_computer(
     meter: Option<&std::sync::Arc<crate::compute_meter::ComputeMeter>>,
 ) -> ComputerView {
     let mut computer = computer.clone();
+    // Queue state is process-local Worker observation; only the hosted
+    // Worker overlay below may set it.
+    computer.queued = None;
     // Update state comes only from a Local Computer's live channel facts;
     // Hosted and SSH Computers never report any.
     computer.update_status = None;
@@ -184,10 +187,15 @@ pub(crate) fn viewed_computer(
             .filter(|worker| worker.is_workspace_restoring(computer.id))
             .is_some();
         computer.restoring = restoring.then_some(true);
+        let queued = phase == WorkerPhase::Queued;
+        computer.queued = queued.then_some(true);
         // An older client only knows the starting flag, so a restoring
         // Computer keeps it set while the optional restoring flag tells a
-        // newer client which kind of start is in progress.
-        computer.starting = !computer.online && (phase == WorkerPhase::Starting || restoring);
+        // newer client which kind of start is in progress. A queued Worker
+        // keeps the legacy starting flag set and asleep clear so an older
+        // client still shows wake progress while it waits for a slot.
+        computer.starting =
+            queued || (!computer.online && (phase == WorkerPhase::Starting || restoring));
         computer.asleep = !computer.online && !computer.starting;
         if !computer.online
             && !computer.starting

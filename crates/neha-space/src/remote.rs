@@ -23,7 +23,7 @@ use crate::computer_link::{
 };
 use neha_record::wait_window::WaitWindow;
 
-use crate::workers::{RunDemandGuard, WorkerRuntime};
+use crate::workers::{QUEUE_EXHAUSTED_MESSAGE, RunDemandGuard, WorkerPhase, WorkerRuntime};
 
 /// How long past the tool timeout a real Computer may take to answer.
 ///
@@ -45,6 +45,19 @@ pub const DOCUMENT_ACTION_TIMEOUT: Duration = Duration::from_secs(75);
 const WAKE_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a Worker image pull can extend that wait.
 const PULL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// How long an interactive Run waits in the Supervisor's Hosted Worker queue.
+const QUEUE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// How long an unattended Watcher check waits in the queue before giving up.
+const WATCHER_QUEUE_TIMEOUT: Duration = Duration::from_secs(2 * 60);
+
+/// The metric/log outcome and user-facing message for a wake that timed out.
+fn timeout_result(queued: bool) -> (&'static str, &'static str) {
+    if queued {
+        ("queue_timeout", QUEUE_EXHAUSTED_MESSAGE)
+    } else {
+        ("timeout", "the Computer did not come online in time")
+    }
+}
 
 /// What one lazy Computer bind needs from its Space.
 ///
@@ -71,6 +84,8 @@ pub struct RemoteConnector {
     wake_timeout: Duration,
     /// The overall budget a held image pull may consume.
     pull_timeout: Duration,
+    /// A test override for the Hosted Worker queue budget.
+    queue_timeout: Option<Duration>,
 }
 
 impl RemoteConnector {
@@ -108,6 +123,7 @@ impl RemoteConnector {
             budget,
             wake_timeout: WAKE_TIMEOUT,
             pull_timeout: PULL_TIMEOUT,
+            queue_timeout: None,
         }
     }
 
@@ -118,6 +134,25 @@ impl RemoteConnector {
         self.wake_timeout = wake;
         self.pull_timeout = pull;
         self
+    }
+
+    /// Overrides the Hosted Worker queue budget, for a deterministic test.
+    #[must_use]
+    #[cfg(test)]
+    pub(crate) fn with_queue_timeout(mut self, queue: Duration) -> Self {
+        self.queue_timeout = Some(queue);
+        self
+    }
+
+    /// How long this demand may wait in the Supervisor's Worker queue.
+    fn queue_limit(&self) -> Duration {
+        self.queue_timeout.unwrap_or_else(|| {
+            if self.reason == "watcher" {
+                WATCHER_QUEUE_TIMEOUT
+            } else {
+                QUEUE_TIMEOUT
+            }
+        })
     }
 
     /// Binds the first live channel or explains why this turn cannot.
@@ -192,8 +227,14 @@ impl RemoteConnector {
         let mut status_tick = tokio::time::interval(Duration::from_millis(100));
         status_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut window =
-            WaitWindow::new(tokio::time::Instant::now(), wake_timeout, self.pull_timeout);
-        window.observe(worker.pulling(self.computer), tokio::time::Instant::now());
+            WaitWindow::new(tokio::time::Instant::now(), wake_timeout, self.pull_timeout)
+                .with_queue_limit(self.queue_limit());
+        let queued = worker.phase(self.computer) == WorkerPhase::Queued;
+        window.observe(
+            worker.pulling(self.computer),
+            queued,
+            tokio::time::Instant::now(),
+        );
         let budget_deadline = self.budget.map(|budget| {
             let remaining = budget
                 .as_microseconds()
@@ -249,21 +290,31 @@ impl RemoteConnector {
                             }
                         }
                         _ = admission_pull.changed() => {
-                            window.observe(worker.pulling(self.computer), tokio::time::Instant::now());
+                            window.observe(
+                                worker.pulling(self.computer),
+                                worker.phase(self.computer) == WorkerPhase::Queued,
+                                tokio::time::Instant::now(),
+                            );
                         }
                         _ = status_tick.tick() => {
-                            window.observe(worker.pulling(self.computer), tokio::time::Instant::now());
+                            window.observe(
+                                worker.pulling(self.computer),
+                                worker.phase(self.computer) == WorkerPhase::Queued,
+                                tokio::time::Instant::now(),
+                            );
                             if let Some((outcome, message)) = self.stopped_or_inactive() {
                                 self.record(kind, outcome, started.elapsed().as_millis() as u64);
                                 return Err(message);
                             }
                         }
                         _ = tokio::time::sleep_until(admission_deadline) => {
-                            // The pull may have started or finished in this
+                            // The pull or queue phase may have changed in this
                             // select turn. Re-read it before ending the wait;
-                            // a just-finished pull gets its full attach window.
+                            // a just-finished pull gets its full attach window
+                            // and leaving the queue starts from that moment.
                             window.observe(
                                 worker.pulling(self.computer),
+                                worker.phase(self.computer) == WorkerPhase::Queued,
                                 tokio::time::Instant::now(),
                             );
                             let extended = budget_deadline.map_or(window.deadline(), |budget| {
@@ -272,21 +323,27 @@ impl RemoteConnector {
                             if tokio::time::Instant::now() < extended {
                                 continue;
                             }
-                            self.record(kind, "timeout", started.elapsed().as_millis() as u64);
-                            return Err("the Computer did not come online in time".to_owned());
+                            let (outcome, message) = timeout_result(window.is_queued());
+                            self.record(kind, outcome, started.elapsed().as_millis() as u64);
+                            return Err(message.to_owned());
                         }
                     }
                 }
             }
             None => false,
         };
-        window.observe(worker.pulling(self.computer), tokio::time::Instant::now());
+        window.observe(
+            worker.pulling(self.computer),
+            worker.phase(self.computer) == WorkerPhase::Queued,
+            tokio::time::Instant::now(),
+        );
         let now = tokio::time::Instant::now();
         let wait_deadline =
             budget_deadline.map_or(window.deadline(), |budget| budget.min(window.deadline()));
         if now >= wait_deadline {
-            self.record(kind, "timeout", started.elapsed().as_millis() as u64);
-            return Err("the Computer did not come online in time".to_owned());
+            let (outcome, message) = timeout_result(window.is_queued());
+            self.record(kind, outcome, started.elapsed().as_millis() as u64);
+            return Err(message.to_owned());
         }
         if let Some((outcome, message)) = self.stopped_or_inactive() {
             self.record(kind, outcome, started.elapsed().as_millis() as u64);
@@ -323,11 +380,13 @@ impl RemoteConnector {
             self.record(kind, outcome, started.elapsed().as_millis() as u64);
             return Err(message);
         }
-        // Subscribe before reading start-failure generation and acquiring
-        // demand so a failure observed on this demand is never missed, while
-        // any failure recorded before this wake attempt is ignored.
+        // Subscribe before reading failure generations and acquiring demand
+        // so a failure observed on this demand is never missed, while any
+        // failure recorded before this wake attempt is ignored.
         let mut start_failure = worker.start_failure_changes();
         let start_failure_generation = worker.start_failure_generation(self.computer);
+        let mut queue_rejected = worker.queue_rejected_changes();
+        let queue_rejected_generation = worker.queue_rejected_generation(self.computer);
         let guard = worker.acquire_run_demand(self.computer, self.run, self.acting);
         let mut links = self.links.changes();
         let mut pull = worker.pull_changes();
@@ -340,15 +399,37 @@ impl RemoteConnector {
                 drop(guard);
                 return Err(message);
             }
-            window.observe(worker.pulling(self.computer), tokio::time::Instant::now());
+            let queued = worker.phase(self.computer) == WorkerPhase::Queued;
+            window.observe(
+                worker.pulling(self.computer),
+                queued,
+                tokio::time::Instant::now(),
+            );
+            if let Some((detail, generation)) = worker.queue_rejected(self.computer)
+                && Some(generation) != queue_rejected_generation
+            {
+                tracing::info!(
+                    target: "neha::worker",
+                    event = "worker.demand.queue_rejected",
+                    computer_id = %self.computer,
+                    run_id = %self.run,
+                    reason = self.reason,
+                    error_message = detail.as_str(),
+                    "a lazy Computer bind ended because the Hosted Worker queue refused the start"
+                );
+                self.record(kind, "queue_rejected", started.elapsed().as_millis() as u64);
+                drop(guard);
+                return Err(QUEUE_EXHAUSTED_MESSAGE.to_owned());
+            }
             let deadline =
                 budget_deadline.map_or(window.deadline(), |budget| budget.min(window.deadline()));
             // A ready link and the deadline can become ready in the same
             // select turn; the deadline wins so a bind never exceeds its wait.
             if tokio::time::Instant::now() >= deadline {
-                self.record(kind, "timeout", started.elapsed().as_millis() as u64);
+                let (outcome, message) = timeout_result(window.is_queued());
+                self.record(kind, outcome, started.elapsed().as_millis() as u64);
                 drop(guard);
-                return Err("the Computer did not come online in time".to_owned());
+                return Err(message.to_owned());
             }
             if let Some(link) = self.links.link(self.computer)
                 && !link.is_closed()
@@ -404,12 +485,14 @@ impl RemoteConnector {
                 _ = drain.changed() => {}
                 _ = pull.changed() => {}
                 _ = start_failure.changed() => {}
+                _ = queue_rejected.changed() => {}
                 _ = status_tick.tick() => {}
                 _ = tokio::time::sleep_until(deadline) => {
-                    // A pull transition in the same select turn may have
-                    // extended the window; re-read before timing out.
+                    // A pull or queue transition in the same select turn may
+                    // have extended the window; re-read before timing out.
                     window.observe(
                         worker.pulling(self.computer),
+                        worker.phase(self.computer) == WorkerPhase::Queued,
                         tokio::time::Instant::now(),
                     );
                     let extended = budget_deadline
@@ -417,9 +500,10 @@ impl RemoteConnector {
                     if tokio::time::Instant::now() < extended {
                         continue;
                     }
-                    self.record(kind, "timeout", started.elapsed().as_millis() as u64);
+                    let (outcome, message) = timeout_result(window.is_queued());
+                    self.record(kind, outcome, started.elapsed().as_millis() as u64);
                     drop(guard);
-                    return Err("the Computer did not come online in time".to_owned());
+                    return Err(message.to_owned());
                 }
             }
         }

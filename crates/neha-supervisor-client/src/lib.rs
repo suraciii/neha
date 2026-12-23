@@ -16,8 +16,11 @@ mod tests;
 pub use client::{SupervisorClient, build_http_client, stop_space_workers};
 pub use config::{
     CreateOutcome, DEFAULT_COMPUTE_SETTLE_INTERVAL, ERROR_BACKOFF_MAX, START_RETRY_BACKOFF,
-    StartError, WARN_REPEAT_INTERVAL, WorkerConfig, WorkspaceArchiveTimings,
+    StartError, StartOutcome, WARN_REPEAT_INTERVAL, WorkerConfig, WorkspaceArchiveTimings,
     workers_disabled_from_env,
+};
+pub use neha::cluster::{
+    CapacityPressure, CapacitySnapshot, StartPriority, StartWorkerRequest, StartWorkerStatus,
 };
 pub use reset::{
     ResetError, ResetPoll, ResetPostOutcome, ResetStatus, ResetStatusError, ResetTracking,

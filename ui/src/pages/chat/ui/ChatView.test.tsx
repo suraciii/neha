@@ -287,6 +287,9 @@ interface Overrides {
   vendors?: CatalogVendor[];
   onBotModel?: ChatViewProps["onBotModel"];
   onOpenModelsSettings?: ChatViewProps["onOpenModelsSettings"];
+  computers?: ChatViewProps["computers"];
+  onOpenComputerSettings?: ChatViewProps["onOpenComputerSettings"];
+  onOpenComputers?: ChatViewProps["onOpenComputers"];
   chat?: Chat | null;
   group?: Group | Accessor<Group>;
   users?: User[];
@@ -366,6 +369,9 @@ function view(overrides: Overrides = {}) {
     vendors: overrides.vendors,
     onBotModel: overrides.onBotModel,
     onOpenModelsSettings: overrides.onOpenModelsSettings,
+    computers: overrides.computers,
+    onOpenComputerSettings: overrides.onOpenComputerSettings,
+    onOpenComputers: overrides.onOpenComputers,
     commands: overrides.commands ?? commands,
     featureFlags: overrides.featureFlags,
     pageEvents: 0,
@@ -6107,5 +6113,77 @@ describe("a Page another surface asked for", () => {
       ),
     );
     await waitFor(() => expect(onBotModel).toHaveBeenCalledWith("m2", null));
+  });
+});
+
+describe("ChatView queued Hosted Computer hint", () => {
+  it("opens the Computer settings from the hint without stopping the queued Run", () => {
+    vi.useFakeTimers();
+    try {
+      const onStop = vi.fn();
+      const onOpenComputerSettings = vi.fn();
+      const onOpenComputers = vi.fn();
+      const queued: Computer = {
+        ...computer,
+        id: "p5",
+        name: "Default Computer",
+        kind: "hosted",
+        space: false,
+        screen: true,
+        online: false,
+        asleep: false,
+        starting: true,
+        queued: true,
+      };
+      const local: Computer = { ...computer, id: "p1", name: "Studio Laptop", online: true };
+      const activity: RunActivity = {
+        run: "r1",
+        bot: "b1",
+        step: 1,
+        actions: [
+          {
+            action: "a1",
+            step: 1,
+            tool: "shell",
+            server: null,
+            computer: "p5",
+            status: "running",
+            error: null,
+            image: null,
+            summary: "检查部署配置",
+          } as RunActivity["actions"][number],
+        ],
+        plan: [],
+        files: [],
+        error: null,
+        usage: null,
+      };
+      const screen = view({
+        busy: true,
+        status: "working",
+        canStop: true,
+        onStop,
+        computer: queued,
+        bot: { ...bot, computer: "p5" },
+        computers: [queued, local],
+        onOpenComputerSettings,
+        onOpenComputers,
+        activity,
+      });
+      vi.advanceTimersByTime(5000);
+      flush();
+      const hint = screen.container.querySelector<HTMLElement>(".activity__queue-hint");
+      expect(hint?.dataset.queueHint).toBe("useLocal");
+      const link = screen.container.querySelector<HTMLButtonElement>(".activity__queue-link");
+      expect(link).not.toBeNull();
+      flush(() => fireEvent.click(link as HTMLButtonElement));
+      expect(onOpenComputerSettings).toHaveBeenCalledTimes(1);
+      expect(onOpenComputerSettings).toHaveBeenCalledWith("p5");
+      expect(onStop).not.toHaveBeenCalled();
+      expect(onOpenComputers).not.toHaveBeenCalled();
+      expect(screen.container.querySelector(".activity--working")).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

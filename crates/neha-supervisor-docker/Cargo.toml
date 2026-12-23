@@ -27,6 +27,7 @@ clap = { workspace = true, optional = true }
 futures-util.workspace = true
 json-subscriber = { workspace = true, optional = true }
 neha = { path = "../neha", features = ["cluster"] }
+neha-telemetry = { path = "../neha-telemetry" }
 reqwest = { workspace = true, features = ["json", "rustls", "stream"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

@@ -19,4 +19,4 @@ pub use http::{
     serve_with_shutdown,
 };
 pub use leader::{FORWARDED_HEADER, FORWARDED_VALUE, LeaderRuntime, LeaderTasks};
-pub use supervisor::Supervisor;
+pub use supervisor::{StartWorkerOutcome, Supervisor};

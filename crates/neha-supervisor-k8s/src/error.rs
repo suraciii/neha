@@ -16,6 +16,9 @@ pub enum Error {
     /// The Supervisor has reached its bounded in-flight capacity.
     #[error("the Supervisor is at capacity; retry")]
     TooManyRequests,
+    /// Every active slot and queue position is occupied.
+    #[error("hosted compute queue is full")]
+    CapacityExhausted,
     /// A previous write may still be reaching the Kubernetes API server.
     #[error("a previous operation is unresolved; retry")]
     UnresolvedOperation,
@@ -53,6 +56,7 @@ impl Error {
             Self::BadRequest(_) => StatusCode::BAD_REQUEST,
             Self::Unauthorized => StatusCode::UNAUTHORIZED,
             Self::TooManyRequests => StatusCode::TOO_MANY_REQUESTS,
+            Self::CapacityExhausted => StatusCode::SERVICE_UNAVAILABLE,
             Self::UnresolvedOperation => StatusCode::SERVICE_UNAVAILABLE,
             Self::PreparationTimeout => StatusCode::SERVICE_UNAVAILABLE,
             Self::RequestBudgetExhausted => StatusCode::SERVICE_UNAVAILABLE,
@@ -69,8 +73,18 @@ impl Error {
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
         let status = self.status();
-        let mut response =
-            (status, axum::Json(json!({ "error": self.to_string() }))).into_response();
+        let mut response = if matches!(self, Self::CapacityExhausted) {
+            (
+                status,
+                axum::Json(json!({
+                    "code": neha::cluster::CAPACITY_EXHAUSTED_CODE,
+                    "error": "hosted compute queue is full",
+                })),
+            )
+                .into_response()
+        } else {
+            (status, axum::Json(json!({ "error": self.to_string() }))).into_response()
+        };
         if matches!(
             self,
             Self::UnresolvedOperation
@@ -133,6 +147,24 @@ mod tests {
         assert_eq!(
             response.headers().get(axum::http::header::RETRY_AFTER),
             Some(&axum::http::HeaderValue::from_static("5"))
+        );
+    }
+
+    #[tokio::test]
+    async fn an_exhausted_queue_names_the_stable_code() {
+        let response = Error::CapacityExhausted.into_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let bytes = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .expect("the error body is readable");
+        let body: serde_json::Value =
+            serde_json::from_slice(&bytes).expect("the error body is JSON");
+        assert_eq!(
+            body,
+            json!({
+                "code": neha::cluster::CAPACITY_EXHAUSTED_CODE,
+                "error": "hosted compute queue is full",
+            })
         );
     }
 }

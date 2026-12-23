@@ -112,6 +112,8 @@ export function errorText(message: string, code?: string): string {
       return t("screen.note.failed");
     case "image_pull_failed":
       return t("screen.error.imagePullFailed");
+    case "queue_exhausted":
+      return t("screen.error.queueExhausted");
     case "not_controlling":
       return t("screen.error.notControlling");
     case "vault_fill_failed":

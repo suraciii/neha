@@ -91,6 +91,7 @@ fn new_hosted(
         // The projection does not know a worker's phase; the view overlays it.
         asleep: false,
         starting: false,
+        queued: None,
         start_failed: None,
         restoring: None,
         // The projection does not bill or drain either; the view overlay
@@ -396,6 +397,7 @@ fn default_local_computer(context: &CommandContext<'_>, account: &Account) -> Op
         mcp_error: None,
         asleep: false,
         starting: false,
+        queued: None,
         start_failed: None,
         restoring: None,
         awake_since: None,

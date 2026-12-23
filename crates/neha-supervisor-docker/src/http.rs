@@ -14,14 +14,15 @@ use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::{Path, Query, Request, State};
-use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use neha::cluster::{
-    CreateWorkerRequest, CreateWorkerResponse, ResetAcceptedResponse, ResetStatusResponse,
-    SpaceWorkersQuery, WorkerQuery, valid_identifier,
+    CAPACITY_PRESSURE_HEADER, CreateWorkerRequest, CreateWorkerResponse, ResetAcceptedResponse,
+    ResetStatusResponse, SpaceWorkersQuery, StartWorkerRequest, StartWorkerResponse,
+    StartWorkerStatus, WorkerQuery, valid_identifier,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -30,7 +31,7 @@ use subtle::ConstantTimeEq as _;
 
 use crate::config::RuntimeMode;
 use crate::error::Error;
-use crate::supervisor::Supervisor;
+use crate::supervisor::{StartWorkerOutcome, Supervisor};
 use crate::worker::CreateWorker;
 
 /// How long `POST /reset` waits for the background clear before answering
@@ -87,9 +88,11 @@ impl AppState {
 pub fn router(state: Arc<AppState>) -> Router {
     let mut app = Router::new()
         .route("/healthz", get(health))
+        .route("/metrics", get(metrics))
         .route("/v1/workers", post(create_worker))
         .route("/v1/workers/{computer}/start", post(start_worker))
         .route("/v1/workers/{computer}/stop", post(stop_worker))
+        .route("/v1/capacity", get(capacity))
         .route(
             "/v1/workers/{computer}/reset",
             get(reset_status).post(reset_worker),
@@ -108,6 +111,24 @@ pub fn router(state: Arc<AppState>) -> Router {
 
 async fn health() -> Response {
     Json(json!({"ok": true})).into_response()
+}
+
+async fn metrics() -> Response {
+    match neha_telemetry::metrics::install().render() {
+        Ok(body) => {
+            let mut response = body.into_response();
+            response.headers_mut().insert(
+                header::CONTENT_TYPE,
+                header::HeaderValue::from_static("text/plain; version=0.0.4; charset=utf-8"),
+            );
+            response
+        }
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the Supervisor metrics could not be rendered",
+        )
+            .into_response(),
+    }
 }
 
 async fn authorize(State(state): State<Arc<AppState>>, request: Request, next: Next) -> Response {
@@ -163,15 +184,74 @@ async fn start_worker(
     headers: HeaderMap,
     Path(computer): Path<String>,
     query: Result<Query<WorkerQuery>, axum::extract::rejection::QueryRejection>,
-) -> Result<StatusCode, Error> {
+    body: Bytes,
+) -> Result<Response, Error> {
     let epoch = request_epoch(&headers)?;
     let computer = identifier(&computer, "computer")?;
     let space_id = worker_space_id(query)?;
-    state
+    // An empty body is a legacy Space that does not understand queued starts;
+    // a non-empty body must be a valid StartWorkerRequest. Unknown fields stay
+    // accepted so a newer Space can add optional fields.
+    let (request, queue_capable) = if body.is_empty() {
+        (StartWorkerRequest::default(), false)
+    } else {
+        let request: StartWorkerRequest = request_body(&body)?;
+        request.validate().map_err(Error::BadRequest)?;
+        (request, true)
+    };
+    let outcome = state
         .supervisor
-        .start_worker(&computer, space_id.as_deref(), epoch)
+        .start_worker_with_request(&computer, space_id.as_deref(), epoch, &request)
         .await?;
-    Ok(StatusCode::NO_CONTENT)
+    let pressure_header = HeaderName::from_static(CAPACITY_PRESSURE_HEADER);
+    match outcome {
+        StartWorkerOutcome::Started => {
+            let pressure = state.supervisor.capacity_snapshot().pressure;
+            let mut response = StatusCode::NO_CONTENT.into_response();
+            response
+                .headers_mut()
+                .insert(pressure_header, HeaderValue::from_static(pressure.as_str()));
+            Ok(response)
+        }
+        StartWorkerOutcome::Queued {
+            retry_after,
+            reason,
+            pressure,
+        } => {
+            if queue_capable {
+                let body = StartWorkerResponse {
+                    status: StartWorkerStatus::Queued,
+                    retry_after_ms: u64::try_from(retry_after.as_millis()).unwrap_or(u64::MAX),
+                    pressure,
+                    reason: Some(reason),
+                };
+                let mut response = (StatusCode::ACCEPTED, Json(body)).into_response();
+                response
+                    .headers_mut()
+                    .insert(pressure_header, HeaderValue::from_static(pressure.as_str()));
+                Ok(response)
+            } else {
+                // A legacy Space treats any 2xx as started, so a queued start
+                // must stay a retryable 503 without the queue-full code.
+                let mut response = (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({"error": "hosted compute capacity is full; retry shortly"})),
+                )
+                    .into_response();
+                response
+                    .headers_mut()
+                    .insert(header::RETRY_AFTER, HeaderValue::from_static("2"));
+                response
+                    .headers_mut()
+                    .insert(pressure_header, HeaderValue::from_static(pressure.as_str()));
+                Ok(response)
+            }
+        }
+    }
+}
+
+async fn capacity(State(state): State<Arc<AppState>>) -> Response {
+    Json(state.supervisor.capacity_snapshot()).into_response()
 }
 
 async fn stop_worker(
@@ -362,10 +442,18 @@ mod tests {
     use axum::http::{HeaderValue, Method, Request as HttpRequest};
     use futures_util::future::BoxFuture;
     use http_body_util::BodyExt as _;
+    use neha::cluster::{
+        CapacityPressure, CapacitySnapshot, StartWorkerResponse, StartWorkerStatus,
+    };
     use serde_json::Value;
     use tower::ServiceExt as _;
 
     const COMPUTER: &str = "01a22339-d491-72c4-96c4-aa076e308e2e";
+    const OTHER: &str = "01a22339-d491-72c4-96c4-aa076e308e2d";
+    const THIRD: &str = "01a22339-d491-72c4-96c4-aa076e308e2c";
+    const FOURTH: &str = "01a22339-d491-72c4-96c4-aa076e308e2b";
+    const FIFTH: &str = "01a22339-d491-72c4-96c4-aa076e308e2a";
+    const SIXTH: &str = "01a22339-d491-72c4-96c4-aa076e308e29";
     const TOKEN: &str = "supervisor-secret";
 
     type Handler = Box<dyn Fn(&DockerRequest) -> Result<Value, DockerError> + Send + Sync>;
@@ -451,6 +539,31 @@ mod tests {
         Arc<FakeDocker>,
         Arc<crate::bridge::BridgeState>,
     ) {
+        supervisor_with_stream_limits(handler, stream_handler, None, None)
+    }
+
+    fn supervisor_with_limits(
+        handler: Handler,
+        max_active: Option<usize>,
+        max_queue: Option<usize>,
+    ) -> (
+        Arc<Supervisor>,
+        Arc<FakeDocker>,
+        Arc<crate::bridge::BridgeState>,
+    ) {
+        supervisor_with_stream_limits(handler, None, max_active, max_queue)
+    }
+
+    fn supervisor_with_stream_limits(
+        handler: Handler,
+        stream_handler: Option<Handler>,
+        max_active: Option<usize>,
+        max_queue: Option<usize>,
+    ) -> (
+        Arc<Supervisor>,
+        Arc<FakeDocker>,
+        Arc<crate::bridge::BridgeState>,
+    ) {
         let docker = Arc::new(FakeDocker {
             calls: Mutex::new(Vec::new()),
             handler,
@@ -471,6 +584,8 @@ mod tests {
             space_url: None,
             public_host: None,
             resources: Resources::default(),
+            max_active,
+            max_queue,
         };
         let supervisor = Arc::new(Supervisor::new(docker.clone(), settings, registration));
         let bridge = Arc::new(
@@ -659,6 +774,168 @@ mod tests {
         )
     }
 
+    fn start_request(computer: &str, epoch: u64, body: Option<&str>) -> HttpRequest<Body> {
+        let request = HttpRequest::builder()
+            .method(Method::POST)
+            .uri(format!("/v1/workers/{computer}/start"))
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .header(neha::cluster::EPOCH_HEADER, epoch.to_string());
+        match body {
+            Some(body) => request.body(Body::from(body.to_owned())).unwrap(),
+            None => request.body(Body::empty()).unwrap(),
+        }
+    }
+
+    fn pressure_of(response: &Response) -> &str {
+        response
+            .headers()
+            .get(neha::cluster::CAPACITY_PRESSURE_HEADER)
+            .expect("the response carries the capacity pressure header")
+            .to_str()
+            .unwrap()
+    }
+
+    #[derive(Clone)]
+    struct EngineContainer {
+        id: String,
+        computer: String,
+        running: bool,
+    }
+
+    /// A tiny stateful Docker engine: two containers per test Computer, with
+    /// the inspect, start, stop, and delete calls the start/stop routes use.
+    #[derive(Default)]
+    struct TestEngine {
+        containers: Vec<EngineContainer>,
+    }
+
+    impl TestEngine {
+        fn with_computers(computers: &[&str]) -> Self {
+            Self {
+                containers: computers
+                    .iter()
+                    .enumerate()
+                    .map(|(index, computer)| EngineContainer {
+                        id: format!("container-{index}"),
+                        computer: (*computer).to_owned(),
+                        running: false,
+                    })
+                    .collect(),
+            }
+        }
+
+        fn is_running(&self, computer: &str) -> bool {
+            self.containers
+                .iter()
+                .any(|container| container.computer == computer && container.running)
+        }
+
+        fn handle(&mut self, request: &DockerRequest) -> Result<Value, DockerError> {
+            let path = request.path.as_str();
+            if let Some(name) = path
+                .strip_prefix("/containers/")
+                .and_then(|rest| rest.strip_suffix("/json"))
+            {
+                let computer = name.strip_prefix("neha-worker-");
+                let Some(container) = computer.and_then(|computer| {
+                    self.containers
+                        .iter()
+                        .find(|container| container.computer == computer)
+                }) else {
+                    return Err(DockerError::http(request, 404, "no such container"));
+                };
+                return Ok(json!({
+                    "Id": container.id,
+                    "Name": format!("/neha-worker-{}", container.computer),
+                    "Image": "image-sha",
+                    "Config": {
+                        "Image": "neha-worker:test",
+                        "Labels": {
+                            "neha.worker": "1",
+                            "neha.computer": container.computer,
+                            "neha.local.supervisor": "1",
+                        },
+                    },
+                    "State": {"Running": container.running},
+                }));
+            }
+            if let Some(id) = path
+                .strip_prefix("/containers/")
+                .and_then(|rest| rest.strip_suffix("/start"))
+            {
+                let container = self
+                    .containers
+                    .iter_mut()
+                    .find(|container| container.id == id)
+                    .ok_or_else(|| DockerError::http(request, 404, "no such container"))?;
+                container.running = true;
+                return Ok(Value::Null);
+            }
+            if let Some(id) = path
+                .strip_prefix("/containers/")
+                .and_then(|rest| rest.strip_suffix("/stop?t=3"))
+            {
+                let container = self
+                    .containers
+                    .iter_mut()
+                    .find(|container| container.id == id)
+                    .ok_or_else(|| DockerError::http(request, 404, "no such container"))?;
+                container.running = false;
+                return Ok(Value::Null);
+            }
+            if let Some(id) = path
+                .strip_prefix("/containers/")
+                .and_then(|rest| rest.strip_suffix("?force=1"))
+            {
+                let before = self.containers.len();
+                self.containers.retain(|container| container.id != id);
+                return if self.containers.len() == before {
+                    Err(DockerError::http(request, 404, "no such container"))
+                } else {
+                    Ok(Value::Null)
+                };
+            }
+            if path.starts_with("/containers/json") {
+                return Ok(Value::Array(
+                    self.containers
+                        .iter()
+                        .map(|container| {
+                            json!({
+                                "Id": container.id,
+                                "Labels": {
+                                    "neha.worker": "1",
+                                    "neha.computer": container.computer,
+                                    "neha.local.supervisor": "1",
+                                },
+                                "State": if container.running { "running" } else { "exited" },
+                            })
+                        })
+                        .collect(),
+                ));
+            }
+            if path.starts_with("/volumes/") {
+                return Err(DockerError::http(request, 404, "no such volume"));
+            }
+            Err(DockerError::http(request, 500, "unexpected request"))
+        }
+    }
+
+    fn engine_app(
+        max_active: Option<usize>,
+        max_queue: Option<usize>,
+        computers: &[&str],
+    ) -> (Router, Arc<FakeDocker>, Arc<Mutex<TestEngine>>) {
+        let engine = Arc::new(Mutex::new(TestEngine::with_computers(computers)));
+        let handler_engine = std::sync::Arc::clone(&engine);
+        let (supervisor, docker, _) = supervisor_with_limits(
+            Box::new(move |request| handler_engine.lock().unwrap().handle(request)),
+            max_active,
+            max_queue,
+        );
+        let app = router(Arc::new(AppState::new(supervisor, TOKEN)));
+        (app, docker, engine)
+    }
+
     #[tokio::test]
     async fn health_is_public_and_everything_else_needs_the_token() {
         let (app, _, _) = app(true);
@@ -708,6 +985,38 @@ mod tests {
             response.status(),
             StatusCode::UNAUTHORIZED,
             "missing token header must be refused"
+        );
+
+        let response = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .uri("/metrics")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let response = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .uri("/metrics")
+                    .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(
+            response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.starts_with("text/plain")),
+            "the Supervisor metrics answer Prometheus text"
         );
 
         // Even if AppState is constructed with an empty token, `"Bearer "` is refused.
@@ -1411,6 +1720,8 @@ mod tests {
             space_url: Some("http://space:7337".to_owned()),
             public_host: Some("neha.example.com".to_owned()),
             resources: Resources::default(),
+            max_active: None,
+            max_queue: None,
         };
         let sup = Arc::new(Supervisor::new(
             docker,
@@ -1482,5 +1793,277 @@ mod tests {
             std::fs::read_to_string(space_ws.join("sentinel.txt")).unwrap(),
             "keep"
         );
+    }
+
+    #[tokio::test]
+    async fn a_full_limit_queues_a_new_client_and_promotes_it_after_stop() {
+        let (app, _, engine) = engine_app(Some(1), Some(4), &[COMPUTER, OTHER]);
+        let response = app
+            .clone()
+            .oneshot(start_request(COMPUTER, 0, None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(pressure_of(&response), "full");
+
+        let response = app
+            .clone()
+            .oneshot(start_request(
+                OTHER,
+                0,
+                Some(r#"{"priority":"interactive","fair_key":"owner","future_field":true}"#),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        assert_eq!(pressure_of(&response), "full");
+        let queued: StartWorkerResponse = serde_json::from_str(&body_text(response).await).unwrap();
+        assert_eq!(
+            queued,
+            StartWorkerResponse {
+                status: StartWorkerStatus::Queued,
+                retry_after_ms: 2_000,
+                pressure: CapacityPressure::Full,
+                reason: Some("capacity_limit".to_owned()),
+            }
+        );
+        assert!(!engine.lock().unwrap().is_running(OTHER));
+
+        // Stopping the active Worker promotes the waiter into a reservation;
+        // its Space's next poll claims the slot.
+        let response = app
+            .clone()
+            .oneshot(epoch_request(
+                Method::POST,
+                &format!("/v1/workers/{COMPUTER}/stop"),
+                0,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert!(!engine.lock().unwrap().is_running(COMPUTER));
+
+        let response = app
+            .clone()
+            .oneshot(start_request(OTHER, 0, Some(r#"{"fair_key":"owner"}"#)))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(pressure_of(&response), "full");
+        assert!(engine.lock().unwrap().is_running(OTHER));
+    }
+
+    #[tokio::test]
+    async fn a_full_limit_answers_a_legacy_start_with_retryable_503() {
+        let (app, _, engine) = engine_app(Some(1), Some(4), &[COMPUTER, OTHER]);
+        let response = app
+            .clone()
+            .oneshot(start_request(COMPUTER, 0, None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+        let response = app
+            .clone()
+            .oneshot(start_request(OTHER, 0, None))
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "a legacy Space must never mistake a queued start for success"
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok()),
+            Some("2")
+        );
+        let value: Value = serde_json::from_str(&body_text(response).await).unwrap();
+        assert!(
+            value.get("error").and_then(Value::as_str).is_some(),
+            "{value}"
+        );
+        assert_ne!(
+            value.get("code").and_then(Value::as_str),
+            Some("capacity_exhausted"),
+            "{value}"
+        );
+        assert!(!engine.lock().unwrap().is_running(OTHER));
+    }
+
+    #[tokio::test]
+    async fn a_full_queue_refuses_new_and_legacy_starts_with_capacity_exhausted() {
+        let (app, _, engine) = engine_app(Some(1), Some(1), &[COMPUTER, OTHER, THIRD]);
+        let response = app
+            .clone()
+            .oneshot(start_request(COMPUTER, 0, None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let response = app
+            .clone()
+            .oneshot(start_request(OTHER, 0, Some("{}")))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+
+        for body in [Some("{}"), None] {
+            let response = app
+                .clone()
+                .oneshot(start_request(THIRD, 0, body))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(response.headers().get(header::RETRY_AFTER), None);
+            let value: Value = serde_json::from_str(&body_text(response).await).unwrap();
+            assert_eq!(
+                value,
+                json!({
+                    "code": "capacity_exhausted",
+                    "error": "hosted compute queue is full",
+                })
+            );
+        }
+        assert!(!engine.lock().unwrap().is_running(THIRD));
+    }
+
+    #[tokio::test]
+    async fn capacity_endpoint_requires_a_bearer_token_and_no_epoch() {
+        let (app, _, _) = engine_app(Some(1), Some(4), &[COMPUTER]);
+        let response = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method(Method::GET)
+                    .uri("/v1/capacity")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body_text(response).await).unwrap(),
+            json!({"error": "a Supervisor Bearer token is required"})
+        );
+
+        let response = app
+            .clone()
+            .oneshot(request(Method::GET, "/v1/capacity"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let snapshot: CapacitySnapshot = serde_json::from_str(&body_text(response).await).unwrap();
+        assert_eq!(
+            snapshot,
+            CapacitySnapshot {
+                active: 0,
+                limit: Some(1),
+                queued: 0,
+                pressure: CapacityPressure::Normal,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn capacity_reports_active_limit_queued_queue_and_pressure() {
+        let (app, _, _) = engine_app(
+            Some(5),
+            Some(4),
+            &[COMPUTER, OTHER, THIRD, FOURTH, FIFTH, SIXTH],
+        );
+        let snapshot = |app: Router| async move {
+            let response = app
+                .oneshot(request(Method::GET, "/v1/capacity"))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            serde_json::from_str::<CapacitySnapshot>(&body_text(response).await).unwrap()
+        };
+
+        assert_eq!(
+            snapshot(app.clone()).await,
+            CapacitySnapshot {
+                active: 0,
+                limit: Some(5),
+                queued: 0,
+                pressure: CapacityPressure::Normal,
+            }
+        );
+        for (computer, expected_header) in [
+            (COMPUTER, "normal"),
+            (OTHER, "normal"),
+            (THIRD, "normal"),
+            (FOURTH, "high"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(start_request(computer, 0, None))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NO_CONTENT, "{computer}");
+            assert_eq!(pressure_of(&response), expected_header, "{computer}");
+        }
+        assert_eq!(
+            snapshot(app.clone()).await,
+            CapacitySnapshot {
+                active: 4,
+                limit: Some(5),
+                queued: 0,
+                pressure: CapacityPressure::High,
+            }
+        );
+
+        let response = app
+            .clone()
+            .oneshot(start_request(FIFTH, 0, None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(pressure_of(&response), "full");
+        let response = app
+            .clone()
+            .oneshot(start_request(
+                SIXTH,
+                0,
+                Some(r#"{"priority":"unattended","fair_key":"owner","queued_since_ms":1}"#),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        assert_eq!(pressure_of(&response), "full");
+        assert_eq!(
+            snapshot(app).await,
+            CapacitySnapshot {
+                active: 5,
+                limit: Some(5),
+                queued: 1,
+                pressure: CapacityPressure::Full,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn start_request_bodies_are_validated_and_unknown_fields_stay_accepted() {
+        let (app, _, _) = app(true);
+        let long_fair_key = format!(r#"{{"fair_key":"{}"}}"#, "x".repeat(129));
+        for (body, message) in [
+            ("not json", "not a valid JSON object"),
+            ("[]", "not a valid JSON object"),
+            (r#"{"priority":"urgent"}"#, "not a valid JSON object"),
+            (r#"{"fair_key":""}"#, "fair_key"),
+            (long_fair_key.as_str(), "fair_key"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(start_request(COMPUTER, 0, Some(body)))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body}");
+            let text = body_text(response).await;
+            assert!(text.contains(message), "{body}: {text}");
+        }
     }
 }

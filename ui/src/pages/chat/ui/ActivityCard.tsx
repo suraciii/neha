@@ -28,6 +28,7 @@ import {
   failureKey,
   failureLooksLikeModel,
   failureLooksLikeOfflineComputer,
+  failureLooksLikeQueueExhausted,
   offlineFailureBelongsToComputer,
   quotaFailureKey,
   quotaFailureOf,
@@ -100,6 +101,18 @@ export interface ActivityCardProps {
   homeComputer?: string | null;
   // The Bot's Home Computer snapshot, when known.
   homeComputerView?: Computer | null;
+  // The signed-in User's id, so a queued wake can tell whether the reader
+  // owns the Bot and may change its Computer.
+  viewerId?: string;
+  // The Bot's owner, so only that reader is offered a Computer change while
+  // its Hosted Computer queues.
+  botOwner?: string | null;
+  // Opens Settings → Computers at the Bot's Computer detail, from a queued
+  // Hosted Computer's hint. It never stops the Run or its queue entry.
+  onOpenComputerSettings?: (computer: string) => void;
+  // Opens Settings → Computers at its add-a-Computer flow, from a queued
+  // Hosted Computer's hint. It never stops the Run or its queue entry.
+  onOpenComputers?: () => void;
   // The Chat's Home Computer is this machine, and it is offline.
   thisComputerOffline?: boolean;
   // The id of that machine, to keep another Computer's action out.
@@ -126,9 +139,16 @@ type FlowWebItem = {
 };
 type FlowItem = FlowActionItem | FlowSubagentItem | FlowWebItem;
 
+type QueueHintKind = "useLocal" | "addLocal" | "leave";
+
 // How many sources a folded row names before the rest are counted. The run
 // details show the whole list.
 const CARD_SOURCE_LIMIT = 3;
+
+// How long a queued wake keeps the ordinary waking phrase before the row says
+// it is waiting in the queue. It absorbs a hot-idle slot freed in that window
+// so the line never flickers between states.
+const QUEUE_SETTLE_MS = 5000;
 
 // How many of the newest flow entries stay visible before the reader opens the
 // earlier ones: the desktop column holds a few more than a phone.
@@ -361,11 +381,15 @@ export default function ActivityCard(props: ActivityCardProps) {
       failureLooksLikeOfflineComputer(why)
     );
   };
+  const isQueueExhausted = () => failureLooksLikeQueueExhausted(failure());
   const reason = () => {
     const why = failure();
     if (!why) return null;
     if (isOfflineComputerFailure()) {
       return t("chat.computerOfflineReason");
+    }
+    if (failureLooksLikeQueueExhausted(why)) {
+      return t("chat.activity.queueExhausted");
     }
     const quota = quotaFailureOf(props.activity.errorCode, why);
     if (quota !== null) {
@@ -394,6 +418,40 @@ export default function ActivityCard(props: ActivityCardProps) {
   // state, and the panel then freezes what the record holds.
   const working = () => !props.failed && !props.stopped && !props.activity.completed;
 
+  // The reader's own online Local Computer, when they have one to switch to.
+  const onlineLocalComputer = (): Computer | null => {
+    const viewer = props.viewerId;
+    if (viewer === undefined) return null;
+    return (
+      props.computers?.find(
+        (computer) =>
+          computer.kind === "local" && computer.online === true && computer.owner === viewer,
+      ) ?? null
+    );
+  };
+  const isBotOwner = (): boolean =>
+    props.viewerId !== undefined && props.viewerId === props.botOwner;
+  const botComputerId = (): string | null =>
+    props.homeComputer ?? props.homeComputerView?.id ?? null;
+  // The quiet hint under a queued wake, chosen by who the reader is and what
+  // they have at hand. A missing link target falls back to the plain sentence.
+  const queueHintKind = (): QueueHintKind | null => {
+    const live = working();
+    if (live) {
+      if (!queueSettled()) return null;
+      if (!isBotOwner()) return "leave";
+    } else if (!isQueueExhausted() || !isBotOwner()) {
+      return null;
+    }
+    if (onlineLocalComputer() !== null) {
+      return props.onOpenComputerSettings && botComputerId() !== null ? "useLocal" : "leave";
+    }
+    if (narrow()) return live ? "leave" : null;
+    return props.onOpenComputers ? "addLocal" : "leave";
+  };
+  const liveQueueHint = (): QueueHintKind | null => (working() ? queueHintKind() : null);
+  const failedQueueHint = (): QueueHintKind | null => (props.failed ? queueHintKind() : null);
+
   // The Hosted Computer one running action is waiting to wake, when any.
   const wakingTargetOf = (action: ToolAction): Computer | null => {
     if (!working() || action.status !== "running") return null;
@@ -408,7 +466,9 @@ export default function ActivityCard(props: ActivityCardProps) {
       props.computers?.find((computer) => computer.id === targetId) ??
       (props.homeComputerView?.id === targetId ? props.homeComputerView : null);
     const state = hostedWorkerState(known, false);
-    if (state === "restoring" || state === "starting" || state === "asleep") return known;
+    if (state === "restoring" || state === "queued" || state === "starting" || state === "asleep") {
+      return known;
+    }
     return null;
   };
   const wakingComputer = (): Computer | null => {
@@ -421,10 +481,30 @@ export default function ActivityCard(props: ActivityCardProps) {
     }
     return null;
   };
+  // A queued wake keeps the ordinary phrase for the first five seconds. A
+  // target change, leaving the queue, or the Run ending cancels the wait.
+  const queuedTargetKey = createMemo(() => {
+    if (!working()) return null;
+    const computer = wakingComputer();
+    if (!computer || hostedWorkerState(computer, false) !== "queued") return null;
+    return `${props.activity.run}:${computer.id}`;
+  });
+  const [settledQueue, setSettledQueue] = createSignal<string | null>(null);
+  createEffect(queuedTargetKey, (key) => {
+    setSettledQueue(null);
+    if (key === null) return;
+    const timer = setTimeout(() => setSettledQueue(key), QUEUE_SETTLE_MS);
+    return () => clearTimeout(timer);
+  });
+  const queueSettled = () => {
+    const key = queuedTargetKey();
+    return key !== null && settledQueue() === key;
+  };
   const wakingLabel = (): string | null => {
     const computer = wakingComputer();
     if (!computer) return null;
     const name = computer.space ? t("computer.space") : computer.name;
+    if (queueSettled()) return t("chat.activity.queued", { computer: name });
     return t("chat.activity.waking", { computer: name });
   };
 
@@ -901,6 +981,47 @@ export default function ActivityCard(props: ActivityCardProps) {
     );
   };
 
+  // One quiet line below a queued or queue-exhausted row. It has no frame:
+  // the leave sentence stays muted text and only the offered next step is a
+  // plain text button, which opens Settings without ending the Run or queue.
+  const QueueHintBody = (hint: { kind: () => QueueHintKind }) => {
+    const local = () => onlineLocalComputer();
+    const openLocalSettings = () => {
+      const computer = botComputerId();
+      if (computer === null) return;
+      props.onOpenComputerSettings?.(computer);
+    };
+    return (
+      <>
+        <span>{t("chat.activity.queuedHint.leave")}</span>
+        <Show when={hint.kind() !== "leave"}>
+          <Show
+            when={hint.kind() === "useLocal"}
+            fallback={
+              <>
+                <span>{t("chat.activity.queuedHint.addLocal.before")}</span>
+                <button
+                  type="button"
+                  class="activity__queue-link"
+                  onClick={() => props.onOpenComputers?.()}
+                >
+                  {t("chat.activity.queuedHint.addLocal.link")}
+                </button>
+                <span>{t("chat.activity.queuedHint.addLocal.after")}</span>
+              </>
+            }
+          >
+            <button type="button" class="activity__queue-link" onClick={openLocalSettings}>
+              {t("chat.activity.queuedHint.useLocal", {
+                computer: local()?.name ?? "",
+              })}
+            </button>
+          </Show>
+        </Show>
+      </>
+    );
+  };
+
   return (
     <article
       class={`activity activity--${
@@ -951,6 +1072,13 @@ export default function ActivityCard(props: ActivityCardProps) {
           </Show>
         </Show>
       </div>
+      <Show when={liveQueueHint()}>
+        {(kind) => (
+          <p class="activity__queue-hint" data-queue-hint={kind()}>
+            <QueueHintBody kind={kind} />
+          </p>
+        )}
+      </Show>
       <Show when={props.expanded && hasDetails()}>
         <div
           id={panelId}
@@ -1033,6 +1161,13 @@ export default function ActivityCard(props: ActivityCardProps) {
             {(why) => (
               <p class="activity__reason" role="alert">
                 {t("chat.activity.reason", { reason: why() })}
+              </p>
+            )}
+          </Show>
+          <Show when={failedQueueHint()}>
+            {(kind) => (
+              <p class="activity__queue-hint activity__queue-hint--panel" data-queue-hint={kind()}>
+                <QueueHintBody kind={kind} />
               </p>
             )}
           </Show>

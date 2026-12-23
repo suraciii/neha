@@ -66,6 +66,70 @@ function subagent(overrides: Partial<SubagentActivity> = {}): SubagentActivity {
   };
 }
 
+function queuedComputer(overrides: Partial<Computer> = {}): Computer {
+  return {
+    id: "p5",
+    name: "Default Computer",
+    kind: "hosted",
+    owner: "u1",
+    online: false,
+    asleep: false,
+    starting: true,
+    queued: true,
+    ...overrides,
+  } as Computer;
+}
+
+function localComputer(overrides: Partial<Computer> = {}): Computer {
+  return {
+    id: "l1",
+    name: "Studio Laptop",
+    kind: "local",
+    owner: "u1",
+    online: true,
+    asleep: false,
+    starting: false,
+    ...overrides,
+  } as Computer;
+}
+
+function queuedActivity(computerId = "p5"): RunActivity {
+  return activity({
+    actions: [
+      toolAction({
+        tool: "shell",
+        status: "running",
+        computer: computerId,
+        summary: "检查部署配置",
+      }),
+    ],
+  });
+}
+
+// jsdom has no matchMedia; this stands in as a narrow phone viewport.
+function withNarrowViewport(run: () => void): void {
+  const original = Object.getOwnPropertyDescriptor(window, "matchMedia");
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    value: (query: string) => ({
+      matches: query.includes("900px"),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }),
+  });
+  try {
+    run();
+  } finally {
+    if (original) Object.defineProperty(window, "matchMedia", original);
+    else Reflect.deleteProperty(window, "matchMedia");
+  }
+}
+
 interface RenderOptions {
   expanded?: boolean;
   failed?: boolean;
@@ -75,6 +139,7 @@ interface RenderOptions {
   jobline?: boolean;
   voiceJobline?: boolean;
   onOpenRun?: (run: string, trigger: HTMLElement, focusAction?: string) => void;
+  onOpenPlan?: (run: string, trigger: HTMLElement) => void;
   onOpenSettingsModels?: () => void;
   onContinue?: () => unknown;
   continueDisabled?: boolean;
@@ -83,6 +148,10 @@ interface RenderOptions {
   computerNames?: Record<string, string>;
   homeComputer?: string | null;
   homeComputerView?: Computer | null;
+  viewerId?: string;
+  botOwner?: string | null;
+  onOpenComputerSettings?: (computer: string) => void;
+  onOpenComputers?: () => void;
   thisComputerOffline?: boolean;
   thisComputerId?: string | null;
   botName?: string;
@@ -107,6 +176,7 @@ function renderCard(activityValue: RunActivity, options: RenderOptions = {}) {
       jobline={options.jobline}
       voiceJobline={options.voiceJobline}
       onOpenRun={options.onOpenRun}
+      onOpenPlan={options.onOpenPlan}
       onOpenSettingsModels={options.onOpenSettingsModels}
       onContinue={options.onContinue}
       continueDisabled={options.continueDisabled}
@@ -114,6 +184,10 @@ function renderCard(activityValue: RunActivity, options: RenderOptions = {}) {
       computerNames={options.computerNames}
       homeComputer={options.homeComputer}
       homeComputerView={options.homeComputerView}
+      viewerId={options.viewerId}
+      botOwner={options.botOwner}
+      onOpenComputerSettings={options.onOpenComputerSettings}
+      onOpenComputers={options.onOpenComputers}
       thisComputerOffline={options.thisComputerOffline}
       thisComputerId={options.thisComputerId}
       viewerIsAdmin={options.viewerIsAdmin}
@@ -1929,5 +2003,411 @@ describe("ActivityCard web activity", () => {
     const fold = view.container.querySelector<HTMLElement>(".activity__sources");
     fireEvent.click(fold?.querySelector("summary") as HTMLElement);
     expect(fold?.querySelector("a")?.getAttribute("href")).toBe("https://example.com/lisbon");
+  });
+});
+
+describe("ActivityCard queued Hosted Computer wake", () => {
+  const waking = () => t("chat.activity.waking", { computer: "Default Computer" });
+  const queued = () => t("chat.activity.queued", { computer: "Default Computer" });
+
+  it("keeps the waking phrase for five seconds, then names the queue and adds its quiet hint", () => {
+    vi.useFakeTimers();
+    const { view } = renderCard(queuedActivity(), {
+      computers: [queuedComputer(), localComputer()],
+      homeComputer: "p5",
+      viewerId: "u1",
+      botOwner: "u1",
+      onOpenComputerSettings: vi.fn(),
+      onOpenComputers: vi.fn(),
+    });
+    expect(titleOf(view)).toBe(waking());
+    expect(view.container.querySelector(".activity__queue-hint")).toBeNull();
+
+    vi.advanceTimersByTime(4999);
+    flush();
+    expect(titleOf(view)).toBe(waking());
+    expect(view.container.querySelector(".activity__queue-hint")).toBeNull();
+
+    vi.advanceTimersByTime(1);
+    flush();
+    expect(titleOf(view)).toBe(queued());
+    const hint = view.container.querySelector<HTMLElement>(".activity__queue-hint");
+    expect(hint?.dataset.queueHint).toBe("useLocal");
+    expect(hint?.textContent).toBe(
+      `${t("chat.activity.queuedHint.leave")}${t("chat.activity.queuedHint.useLocal", {
+        computer: "Studio Laptop",
+      })}`,
+    );
+    // The hint is static text, not a banner, dialog, or toast.
+    expect(view.container.querySelector('[role="dialog"], [role="alert"]')).toBeNull();
+  });
+
+  it("offers the Bot's owner their online Local Computer and changes settings without ending the Run", () => {
+    vi.useFakeTimers();
+    const onOpenComputerSettings = vi.fn();
+    const onOpenComputers = vi.fn();
+    const onContinue = vi.fn();
+    const onOpenRun = vi.fn();
+    const onOpenPlan = vi.fn();
+    const { view } = renderCard(queuedActivity(), {
+      computers: [queuedComputer(), localComputer()],
+      homeComputer: "p5",
+      viewerId: "u1",
+      botOwner: "u1",
+      onOpenComputerSettings,
+      onOpenComputers,
+      onContinue,
+      onOpenRun,
+      onOpenPlan,
+    });
+    vi.advanceTimersByTime(5000);
+    flush();
+    const link = view.container.querySelector<HTMLButtonElement>(".activity__queue-link");
+    expect(link?.textContent).toBe(
+      t("chat.activity.queuedHint.useLocal", { computer: "Studio Laptop" }),
+    );
+    fireEvent.click(link as HTMLButtonElement);
+    expect(onOpenComputerSettings).toHaveBeenCalledTimes(1);
+    expect(onOpenComputerSettings).toHaveBeenCalledWith("p5");
+    expect(onOpenComputers).not.toHaveBeenCalled();
+    expect(onContinue).not.toHaveBeenCalled();
+    expect(onOpenRun).not.toHaveBeenCalled();
+    expect(onOpenPlan).not.toHaveBeenCalled();
+    // Opening settings left the Run working and the queue state untouched.
+    expect(view.container.querySelector(".activity--working")).not.toBeNull();
+    expect(view.container.querySelector(".activity--stopped")).toBeNull();
+    expect(titleOf(view)).toBe(queued());
+  });
+
+  it("keeps the Local Computer switch on a phone when the owner has one online", () => {
+    vi.useFakeTimers();
+    withNarrowViewport(() => {
+      const { view } = renderCard(queuedActivity(), {
+        computers: [queuedComputer(), localComputer()],
+        homeComputer: "p5",
+        viewerId: "u1",
+        botOwner: "u1",
+        onOpenComputerSettings: vi.fn(),
+      });
+      vi.advanceTimersByTime(5000);
+      flush();
+      const hint = view.container.querySelector<HTMLElement>(".activity__queue-hint");
+      expect(hint?.dataset.queueHint).toBe("useLocal");
+      expect(view.container.querySelector(".activity__queue-link")?.textContent).toBe(
+        t("chat.activity.queuedHint.useLocal", { computer: "Studio Laptop" }),
+      );
+    });
+  });
+
+  it("offers a desktop owner to add a Local Computer when none is online, ignoring offline or others' machines", () => {
+    vi.useFakeTimers();
+    const onOpenComputerSettings = vi.fn();
+    const onOpenComputers = vi.fn();
+    const { view } = renderCard(queuedActivity(), {
+      computers: [
+        queuedComputer(),
+        localComputer({ id: "offline", name: "Offline Mac", online: false }),
+        localComputer({ id: "other", name: "Other Mac", owner: "u2" }),
+      ],
+      homeComputer: "p5",
+      viewerId: "u1",
+      botOwner: "u1",
+      onOpenComputerSettings,
+      onOpenComputers,
+    });
+    vi.advanceTimersByTime(5000);
+    flush();
+    const hint = view.container.querySelector<HTMLElement>(".activity__queue-hint");
+    expect(hint?.dataset.queueHint).toBe("addLocal");
+    expect(hint?.textContent).toBe(
+      `${t("chat.activity.queuedHint.leave")}${t("chat.activity.queuedHint.addLocal")}`,
+    );
+    const link = view.container.querySelector<HTMLButtonElement>(".activity__queue-link");
+    expect(link?.textContent).toBe(t("chat.activity.queuedHint.addLocal.link"));
+    fireEvent.click(link as HTMLButtonElement);
+    expect(onOpenComputers).toHaveBeenCalledTimes(1);
+    expect(onOpenComputerSettings).not.toHaveBeenCalled();
+  });
+
+  it("keeps the hint to the leave sentence on a phone with no online Local Computer", () => {
+    vi.useFakeTimers();
+    withNarrowViewport(() => {
+      const onOpenComputers = vi.fn();
+      const { view } = renderCard(queuedActivity(), {
+        computers: [queuedComputer()],
+        homeComputer: "p5",
+        viewerId: "u1",
+        botOwner: "u1",
+        onOpenComputers,
+      });
+      vi.advanceTimersByTime(5000);
+      flush();
+      const hint = view.container.querySelector<HTMLElement>(".activity__queue-hint");
+      expect(hint?.dataset.queueHint).toBe("leave");
+      expect(hint?.textContent).toBe(t("chat.activity.queuedHint.leave"));
+      expect(view.container.querySelector(".activity__queue-link")).toBeNull();
+      expect(onOpenComputers).not.toHaveBeenCalled();
+    });
+  });
+
+  it("shows only the leave sentence to someone other than the Bot's owner", () => {
+    vi.useFakeTimers();
+    const onOpenComputerSettings = vi.fn();
+    const onOpenComputers = vi.fn();
+    const { view } = renderCard(queuedActivity(), {
+      computers: [
+        queuedComputer(),
+        localComputer(),
+        localComputer({ id: "u2-local", name: "Grace's Mac", owner: "u2" }),
+      ],
+      homeComputer: "p5",
+      viewerId: "u2",
+      botOwner: "u1",
+      onOpenComputerSettings,
+      onOpenComputers,
+    });
+    vi.advanceTimersByTime(5000);
+    flush();
+    const hint = view.container.querySelector<HTMLElement>(".activity__queue-hint");
+    expect(hint?.dataset.queueHint).toBe("leave");
+    expect(hint?.textContent).toBe(t("chat.activity.queuedHint.leave"));
+    expect(view.container.querySelector(".activity__queue-link")).toBeNull();
+  });
+
+  it("falls back to the leave sentence when the settings action is unavailable", () => {
+    vi.useFakeTimers();
+    const withLocal = renderCard(queuedActivity(), {
+      computers: [queuedComputer(), localComputer()],
+      homeComputer: "p5",
+      viewerId: "u1",
+      botOwner: "u1",
+    });
+    vi.advanceTimersByTime(5000);
+    flush();
+    expect(
+      withLocal.view.container.querySelector<HTMLElement>(".activity__queue-hint")?.textContent,
+    ).toBe(t("chat.activity.queuedHint.leave"));
+    expect(withLocal.view.container.querySelector(".activity__queue-link")).toBeNull();
+    withLocal.view.unmount();
+
+    const desktop = renderCard(queuedActivity(), {
+      computers: [queuedComputer()],
+      homeComputer: "p5",
+      viewerId: "u1",
+      botOwner: "u1",
+    });
+    vi.advanceTimersByTime(5000);
+    flush();
+    expect(
+      desktop.view.container.querySelector<HTMLElement>(".activity__queue-hint")?.textContent,
+    ).toBe(t("chat.activity.queuedHint.leave"));
+    expect(desktop.view.container.querySelector(".activity__queue-link")).toBeNull();
+  });
+
+  it("writes the queued hint as one calm Chinese sentence around its link", () => {
+    useLocale("zh-CN");
+    vi.useFakeTimers();
+    const { view } = renderCard(queuedActivity(), {
+      computers: [queuedComputer()],
+      homeComputer: "p5",
+      viewerId: "u1",
+      botOwner: "u1",
+      onOpenComputers: vi.fn(),
+    });
+    vi.advanceTimersByTime(5000);
+    flush();
+    expect(titleOf(view)).toBe("正在排队唤醒 Default Computer…");
+    const hint = view.container.querySelector<HTMLElement>(".activity__queue-hint");
+    expect(hint?.textContent).toBe("可以先离开，完成后会通知你。也可以添加本地电脑来运行。");
+    expect(hint?.textContent).toContain(t("chat.activity.queuedHint.addLocal"));
+    expect(view.container.querySelector(".activity__queue-link")?.textContent).toBe("添加本地电脑");
+  });
+
+  it("clears the wait on leaving the queue or stopping, and restarts for another target", () => {
+    vi.useFakeTimers();
+    const [computers, setComputers] = createSignal<Computer[]>([queuedComputer()]);
+    const [value, setValue] = createSignal(queuedActivity());
+    const [stopped, setStopped] = createSignal(false);
+    const view = render(() => (
+      <ActivityCard
+        activity={value()}
+        expanded={false}
+        onExpandChange={() => {}}
+        botName="Scout"
+        files={{}}
+        failed={false}
+        stopped={stopped()}
+        computers={computers()}
+        homeComputer="p5"
+        viewerId="u1"
+        botOwner="u1"
+      />
+    ));
+    flush();
+    // The slot opened before five seconds: the timer is cancelled.
+    setComputers([{ ...queuedComputer(), queued: false }]);
+    flush();
+    vi.advanceTimersByTime(5000);
+    flush();
+    expect(titleOf(view)).toBe(waking());
+    expect(view.container.querySelector(".activity__queue-hint")).toBeNull();
+
+    // It queues again and settles, then the owner stops the Run.
+    setComputers([queuedComputer()]);
+    flush();
+    vi.advanceTimersByTime(5000);
+    flush();
+    expect(titleOf(view)).toBe(queued());
+    expect(view.container.querySelector(".activity__queue-hint")).not.toBeNull();
+    setStopped(true);
+    flush();
+    expect(titleOf(view)).toBe(t("chat.stopped"));
+    expect(view.container.querySelector(".activity__queue-hint")).toBeNull();
+
+    // Another queued target starts its own fresh five-second wait.
+    setStopped(false);
+    setComputers([queuedComputer({ id: "p6", name: "Team Computer" })]);
+    setValue(queuedActivity("p6"));
+    flush();
+    expect(titleOf(view)).toBe(t("chat.activity.waking", { computer: "Team Computer" }));
+    vi.advanceTimersByTime(4999);
+    flush();
+    expect(titleOf(view)).toBe(t("chat.activity.waking", { computer: "Team Computer" }));
+    vi.advanceTimersByTime(1);
+    flush();
+    expect(titleOf(view)).toBe(t("chat.activity.queued", { computer: "Team Computer" }));
+  });
+
+  it("clears its queue timer when the card unmounts", () => {
+    vi.useFakeTimers();
+    const { view } = renderCard(queuedActivity(), {
+      computers: [queuedComputer()],
+      homeComputer: "p5",
+      viewerId: "u1",
+      botOwner: "u1",
+    });
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    view.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("ActivityCard queue-exhausted failure", () => {
+  const QUEUE_BUSY = "the Hosted Computer is busy and could not start right now";
+
+  it("words the busy failure for the reader and offers Continue plus the same quiet hint", () => {
+    const onContinue = vi.fn();
+    const onOpenComputerSettings = vi.fn();
+    const onOpenComputers = vi.fn();
+    const { view } = renderCard(activity({ error: QUEUE_BUSY }), {
+      failed: true,
+      expanded: true,
+      viewerId: "u1",
+      botOwner: "u1",
+      homeComputer: "p5",
+      computers: [localComputer()],
+      onContinue,
+      onOpenComputerSettings,
+      onOpenComputers,
+    });
+    expect(view.container.querySelector(".activity__reason")?.textContent).toBe(
+      t("chat.activity.reason", { reason: t("chat.activity.queueExhausted") }),
+    );
+    expect(titleOf(view)).toBe(t("chat.failed"));
+    expect(cardText(view)).not.toContain(QUEUE_BUSY);
+    expect(cardText(view)).not.toContain(t("chat.activity.queued"));
+
+    const continueButton = view.getByRole("button", { name: t("chat.activity.continue") });
+    fireEvent.click(continueButton);
+    expect(onContinue).toHaveBeenCalledTimes(1);
+
+    const hint = view.container.querySelector<HTMLElement>(".activity__queue-hint");
+    expect(hint?.dataset.queueHint).toBe("useLocal");
+    expect(hint?.textContent).toBe(
+      `${t("chat.activity.queuedHint.leave")}${t("chat.activity.queuedHint.useLocal", {
+        computer: "Studio Laptop",
+      })}`,
+    );
+    const link = view.container.querySelector<HTMLButtonElement>(".activity__queue-link");
+    fireEvent.click(link as HTMLButtonElement);
+    expect(onOpenComputerSettings).toHaveBeenCalledTimes(1);
+    expect(onOpenComputerSettings).toHaveBeenCalledWith("p5");
+    expect(onOpenComputers).not.toHaveBeenCalled();
+    // Clicking the hint never retries or ends the failed Run.
+    expect(onContinue).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers adding a Local Computer on desktop, hides the hint on a phone with none, and hides it from non-owners", () => {
+    const onOpenComputers = vi.fn();
+    const desktop = renderCard(activity({ error: QUEUE_BUSY }), {
+      failed: true,
+      expanded: true,
+      viewerId: "u1",
+      botOwner: "u1",
+      homeComputer: "p5",
+      onOpenComputers,
+    });
+    const desktopHint = desktop.view.container.querySelector<HTMLElement>(".activity__queue-hint");
+    expect(desktopHint?.dataset.queueHint).toBe("addLocal");
+    expect(desktopHint?.textContent).toBe(
+      `${t("chat.activity.queuedHint.leave")}${t("chat.activity.queuedHint.addLocal")}`,
+    );
+    fireEvent.click(
+      desktop.view.container.querySelector(".activity__queue-link") as HTMLButtonElement,
+    );
+    expect(onOpenComputers).toHaveBeenCalledTimes(1);
+    desktop.view.unmount();
+
+    withNarrowViewport(() => {
+      const phone = renderCard(activity({ error: QUEUE_BUSY }), {
+        failed: true,
+        expanded: true,
+        viewerId: "u1",
+        botOwner: "u1",
+        homeComputer: "p5",
+        onOpenComputers: vi.fn(),
+      });
+      expect(phone.view.container.querySelector(".activity__queue-hint")).toBeNull();
+    });
+
+    const other = renderCard(activity({ error: QUEUE_BUSY }), {
+      failed: true,
+      expanded: true,
+      viewerId: "u2",
+      botOwner: "u1",
+      homeComputer: "p5",
+      computers: [localComputer()],
+      onOpenComputerSettings: vi.fn(),
+      onOpenComputers: vi.fn(),
+    });
+    expect(other.view.container.querySelector(".activity__queue-hint")).toBeNull();
+  });
+
+  it("keeps other failures and near-miss sentences on their ordinary reason", () => {
+    const nearMiss = renderCard(activity({ error: "the Hosted Computer is busy" }), {
+      failed: true,
+      expanded: true,
+      viewerId: "u1",
+      botOwner: "u1",
+      homeComputer: "p5",
+      computers: [localComputer()],
+      onOpenComputerSettings: vi.fn(),
+    });
+    expect(nearMiss.view.container.querySelector(".activity__reason")?.textContent).toBe(
+      t("chat.activity.reason", { reason: "the Hosted Computer is busy" }),
+    );
+    expect(nearMiss.view.container.querySelector(".activity__queue-hint")).toBeNull();
+
+    const other = renderCard(activity({ error: "the shell exited with code 1" }), {
+      failed: true,
+      expanded: true,
+      viewerId: "u1",
+      botOwner: "u1",
+      onOpenComputers: vi.fn(),
+    });
+    expect(other.view.container.querySelector(".activity__reason")?.textContent).toBe(
+      t("chat.activity.reason", { reason: "the shell exited with code 1" }),
+    );
+    expect(other.view.container.querySelector(".activity__queue-hint")).toBeNull();
   });
 });

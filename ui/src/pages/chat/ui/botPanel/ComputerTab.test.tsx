@@ -302,9 +302,10 @@ describe("ComputerTab Computer kinds", () => {
 });
 
 describe("ComputerTab Hosted worker phases", () => {
-  it("shows Asleep, Restoring working directory, Setting up, and Could not start instead of Offline for Hosted Computers", () => {
+  it("shows Asleep, Restoring working directory, Queued, Setting up, and Could not start instead of Offline for Hosted Computers", () => {
     const asleep: Computer = { ...hosted, online: false, asleep: true, starting: false };
     const starting: Computer = { ...hosted, online: false, asleep: false, starting: true };
+    const queued: Computer = { ...starting, queued: true };
     const restoring: Computer = { ...starting, restoring: true };
     const failed: Computer = {
       ...hosted,
@@ -328,6 +329,12 @@ describe("ComputerTab Hosted worker phases", () => {
     expect(restoringView.view.container.textContent).toContain(t("computer.state.restoring"));
     expect(restoringView.view.container.textContent).not.toContain(t("computer.state.starting"));
     expect(restoringView.view.container.textContent).not.toContain(t("chat.offline"));
+    cleanup();
+
+    const queuedView = renderTab({ ...bot, computer: hosted.id }, [queued]);
+    expect(queuedView.view.container.textContent).toContain(t("computer.state.queued"));
+    expect(queuedView.view.container.textContent).not.toContain(t("computer.state.starting"));
+    expect(queuedView.view.container.textContent).not.toContain(t("chat.offline"));
     cleanup();
 
     const failedView = renderTab({ ...bot, computer: hosted.id }, [failed]);

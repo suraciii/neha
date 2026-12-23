@@ -7,13 +7,18 @@
 //! operation would outlive the caller's deadline.
 
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use neha::cluster::{ResetState, valid_identifier};
+use neha::cluster::admission::{
+    AdmissionConfig, AdmitDecision, MAX_QUEUED_SINCE_AGE, WorkerAdmissionQueue, WorkerKey,
+};
+use neha::cluster::{
+    CapacityPressure, CapacitySnapshot, ResetState, StartWorkerRequest, valid_identifier,
+};
 use serde_json::Value;
 use tokio::sync::{
     Mutex as AsyncMutex, OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard,
@@ -30,7 +35,7 @@ use crate::worker::{
     CreateWorker, LOCAL_OWNER_LABEL, LOCAL_OWNER_VALUE, WORKER_EGRESS_GUARD_ENV,
     WORKER_EGRESS_GUARD_LABEL, WORKER_EGRESS_GUARD_LABEL_VALUE, WorkerTarget, container_name,
     local_worker_filters, owner_labels, owns_volume, plan_worker, reset_container_config,
-    reset_helper_filters, space_volume_filters, space_worker_filters, volume_name,
+    reset_helper_filters, space_volume_filters, space_worker_filters, volume_name, worker_filters,
 };
 use crate::workspace;
 
@@ -54,6 +59,9 @@ const EGRESS_GUARD_GRACE: Duration = Duration::from_millis(if cfg!(test) { 20 } 
 
 /// How often [`Supervisor::verify_egress_guard`] samples the starting Worker.
 const EGRESS_GUARD_POLL: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 100 });
+
+/// How often the Supervisor reconciles its active Worker set with Docker.
+pub(crate) const ACTIVE_RECONCILE_INTERVAL: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug)]
 struct ResetEntry {
@@ -145,9 +153,64 @@ pub struct Settings {
     pub public_host: Option<String>,
     /// The resources every Worker receives.
     pub resources: Resources,
+    /// The maximum active Hosted Workers (`NEHA_MAX_ACTIVE_WORKERS`), or
+    /// `None` for no hard limit.
+    pub max_active: Option<usize>,
+    /// The maximum Hosted Workers waiting for a slot
+    /// (`NEHA_MAX_QUEUE_SIZE`); `None` derives the default from `max_active`.
+    pub max_queue: Option<usize>,
 }
 
 type ComputerKey = (Option<String>, String);
+
+/// What one accepted `start_worker` request decided.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StartWorkerOutcome {
+    /// A capacity slot was granted and the Worker is running.
+    Started,
+    /// No capacity slot is free; the Space should ask again after `retry_after`.
+    Queued {
+        /// How long the Space should wait before asking again.
+        retry_after: Duration,
+        /// Why the Worker waits: `capacity_limit` for this Supervisor.
+        reason: String,
+        /// The capacity pressure at the time of the answer.
+        pressure: CapacityPressure,
+    },
+}
+
+/// Releases an admitted start's in-flight slot on every exit path.
+///
+/// A successful start inserts its Worker into the active set before releasing
+/// the in-flight slot, so the next capacity snapshot counts it. Any error,
+/// panic, or cancelled request drops the guard without inserting the Worker and
+/// still releases the slot.
+struct StartGuard<'a> {
+    supervisor: &'a Supervisor,
+    key: WorkerKey,
+    succeeded: bool,
+}
+
+impl<'a> StartGuard<'a> {
+    fn new(supervisor: &'a Supervisor, key: WorkerKey) -> Self {
+        Self {
+            supervisor,
+            key,
+            succeeded: false,
+        }
+    }
+
+    fn mark_started(&mut self) {
+        self.succeeded = true;
+    }
+}
+
+impl Drop for StartGuard<'_> {
+    fn drop(&mut self) {
+        self.supervisor
+            .finish_start_attempt(&self.key, self.succeeded);
+    }
+}
 
 /// The per-Space and per-Computer lifecycle lock tables.
 ///
@@ -365,6 +428,10 @@ pub struct Supervisor {
     image_pull_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     /// Tells in-flight pulls to stop before the process exits.
     image_pull_shutdown: watch::Sender<bool>,
+    /// The Hosted Workers this process observed active, keyed by Space and Computer.
+    active_workers: Mutex<HashSet<WorkerKey>>,
+    /// The admission queue shared by every start request.
+    admission: Mutex<WorkerAdmissionQueue>,
     registration: Arc<RwLock<Option<LocalSpace>>>,
     /// Per-Space monotonic epoch high-water marks (`None` is the unscoped Local / single-Space key).
     ///
@@ -403,6 +470,10 @@ impl Supervisor {
         settings: Settings,
         registration: Arc<RwLock<Option<LocalSpace>>>,
     ) -> Self {
+        let mut admission_config = AdmissionConfig::new(settings.max_active);
+        if let Some(max_queue) = settings.max_queue {
+            admission_config.max_queue = max_queue;
+        }
         Self {
             docker,
             settings,
@@ -412,6 +483,8 @@ impl Supervisor {
             image_locks: Mutex::new(HashMap::new()),
             image_pull_tasks: Mutex::new(Vec::new()),
             image_pull_shutdown: watch::channel(false).0,
+            active_workers: Mutex::new(HashSet::new()),
+            admission: Mutex::new(WorkerAdmissionQueue::new(admission_config)),
             registration,
             epochs: Mutex::new(HashMap::new()),
             last_epoch: AtomicU64::new(0),
@@ -516,6 +589,160 @@ impl Supervisor {
     #[must_use]
     pub fn last_epoch(&self) -> u64 {
         self.last_epoch.load(Ordering::SeqCst)
+    }
+
+    fn lock_active_workers(&self) -> std::sync::MutexGuard<'_, HashSet<WorkerKey>> {
+        self.active_workers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn lock_admission(&self) -> std::sync::MutexGuard<'_, WorkerAdmissionQueue> {
+        self.admission
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Returns how many Hosted Workers this Supervisor currently counts active.
+    #[must_use]
+    pub fn observed_active(&self) -> usize {
+        self.lock_active_workers().len()
+    }
+
+    /// Returns this Supervisor's live Hosted Worker capacity.
+    ///
+    /// Docker has no cluster-unschedulable state, so pressure follows the
+    /// active count, limit, and queue only.
+    #[must_use]
+    pub fn capacity_snapshot(&self) -> CapacitySnapshot {
+        let now = Instant::now();
+        // Both locks are taken in the active-set -> admission order so the
+        // count handed to the state machine matches the set it describes.
+        let active = self.lock_active_workers();
+        let observed = active.len();
+        let snapshot;
+        let (interactive, unattended);
+        {
+            let mut admission = self.lock_admission();
+            snapshot = admission.snapshot(observed, false, now);
+            (interactive, unattended) = admission.queue_depths(now);
+        }
+        drop(active);
+        neha_telemetry::metrics::install().supervisor_capacity(
+            snapshot.active,
+            snapshot.limit,
+            interactive,
+            unattended,
+        );
+        snapshot
+    }
+
+    /// Ends one admitted start: records the active Worker on success and
+    /// releases the in-flight slot on every exit path.
+    fn finish_start_attempt(&self, key: &WorkerKey, succeeded: bool) {
+        let mut active = self.lock_active_workers();
+        if succeeded {
+            active.insert(key.clone());
+        }
+        let observed = active.len();
+        self.lock_admission()
+            .finish_in_flight(key, observed, Instant::now());
+    }
+
+    /// Forgets a stopped Worker and releases any admission state it held.
+    fn worker_stopped(&self, key: &WorkerKey) {
+        let mut active = self.lock_active_workers();
+        active.remove(key);
+        let observed = active.len();
+        self.lock_admission()
+            .on_worker_stopped(key, observed, Instant::now());
+    }
+
+    /// Lists the Workers of this Supervisor's mode that Docker reports active.
+    ///
+    /// `running` and `restarting` Workers occupy a slot. A `created` container
+    /// has not started and consumes no Worker resources: a queued start that
+    /// the Space cancels before admission must not strand a slot, and the
+    /// in-flight guard covers the start window itself. The filter is scoped to
+    /// this deployment's ownership
+    /// marker, so a Local Supervisor and a containerized deployment that share
+    /// one engine never count each other's Workers.
+    async fn list_active_workers(&self) -> Result<HashSet<WorkerKey>, Error> {
+        let filters = worker_filters(self.settings.mode);
+        let query = serde_json::to_string(&filters)
+            .map_err(|error| Error::Internal(format!("the label filter is not JSON: {error}")))?;
+        let path = format!("/containers/json?all=1&filters={}", encode_query(&query));
+        let list = self.docker.call(DockerRequest::get(path)).await?;
+        let Some(containers) = list.as_array() else {
+            return Err(Error::Docker(
+                "Docker returned no container list".to_owned(),
+            ));
+        };
+        let mut active = HashSet::new();
+        for container in containers {
+            let state = container
+                .get("State")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if !matches!(state, "running" | "restarting") {
+                continue;
+            }
+            if let Some(key) = worker_key_from_labels(container.get("Labels"), self.settings.mode) {
+                active.insert(key);
+            }
+        }
+        Ok(active)
+    }
+
+    /// Reconciles the active Worker set with Docker.
+    ///
+    /// A failed listing keeps the previous set, so a transient daemon error
+    /// cannot make the Supervisor under-count active Workers and over-admit. A
+    /// successful listing replaces the set: a vanished container releases its
+    /// slot and promotes the next queued Worker, and a newly observed active
+    /// container enters the set (clearing any stale queued state for it).
+    pub async fn sync_active_workers(&self) {
+        let observed = match self.list_active_workers().await {
+            Ok(observed) => observed,
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::supervisor",
+                    event = "supervisor.workers.reconcile_failed",
+                    error_message = %error,
+                    "the active Worker set could not be reconciled with Docker; keeping the previous set"
+                );
+                return;
+            }
+        };
+        let now = Instant::now();
+        let mut current = self.lock_active_workers();
+        let changed: Vec<WorkerKey> = current.symmetric_difference(&observed).cloned().collect();
+        *current = observed;
+        let active = current.len();
+        if changed.is_empty() {
+            return;
+        }
+        let mut admission = self.lock_admission();
+        for key in &changed {
+            admission.on_worker_stopped(key, active, now);
+        }
+    }
+
+    /// Reconciles active Workers every `interval` until shutdown is requested.
+    pub(crate) async fn reconcile_active_workers(
+        self: Arc<Self>,
+        mut shutdown: watch::Receiver<bool>,
+        interval: Duration,
+    ) {
+        let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                biased;
+                () = wait_for_shutdown(&mut shutdown) => break,
+                _ = ticker.tick() => self.sync_active_workers().await,
+            }
+        }
     }
 
     /// Cancels every in-flight Worker image pull.
@@ -753,7 +980,24 @@ impl Supervisor {
         computer: &str,
         space_id: Option<&str>,
         epoch: u64,
-    ) -> Result<(), Error> {
+    ) -> Result<StartWorkerOutcome, Error> {
+        self.start_worker_with_request(computer, space_id, epoch, &StartWorkerRequest::default())
+            .await
+    }
+
+    /// Starts a Computer's existing Worker under Hosted Worker admission.
+    ///
+    /// Admission runs after the Worker and reset state are confirmed and
+    /// before Docker is asked to start anything. An admitted start holds an
+    /// in-flight slot until it returns; a queued start records the demand and
+    /// reports `retry_after` without touching Docker.
+    pub async fn start_worker_with_request(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+        epoch: u64,
+        request: &StartWorkerRequest,
+    ) -> Result<StartWorkerOutcome, Error> {
         let _operation = self.locks.computer(space_id, computer)?;
         self.enforce_epoch(space_id, epoch)?;
         let (state, _) = self.reset_snapshot(computer, space_id)?;
@@ -766,9 +1010,50 @@ impl Supervisor {
             return Err(Error::Docker("no such worker".to_owned()));
         };
         let id = container_id(&info)?;
+        let key = WorkerKey::new(space_id, computer);
+        let running = info.pointer("/State/Running").and_then(Value::as_bool) == Some(true);
+        let now = Instant::now();
+        let queued_since = queued_since_instant(request.queued_since_ms, unix_now_ms(), now);
+        // Lock the active set before admission so the observed count and the
+        // slot decision cannot interleave with another start finishing.
+        let decision = {
+            let active = self.lock_active_workers();
+            let already_active = running || active.contains(&key);
+            let observed_active = active.len();
+            self.lock_admission().try_admit(
+                key.clone(),
+                already_active,
+                request.priority,
+                request.fair_key.as_deref(),
+                queued_since,
+                observed_active,
+                now,
+            )
+        };
+        let mut guard = match decision {
+            AdmitDecision::Allow => StartGuard::new(self, key.clone()),
+            AdmitDecision::Queued {
+                retry_after,
+                pressure,
+            } => {
+                return Ok(StartWorkerOutcome::Queued {
+                    retry_after,
+                    reason: "capacity_limit".to_owned(),
+                    pressure,
+                });
+            }
+            AdmitDecision::QueueFull { .. } => {
+                neha_telemetry::metrics::install().supervisor_queue_rejection();
+                return Err(Error::CapacityExhausted);
+            }
+        };
+        if let Some(since) = queued_since {
+            neha_telemetry::metrics::install()
+                .supervisor_queue_wait(now.saturating_duration_since(since).as_secs_f64());
+        }
         // A running Worker installed its guard when it started; starting it
         // again is a Docker no-op, and there is nothing to verify.
-        if info.pointer("/State/Running").and_then(Value::as_bool) == Some(true) {
+        if running {
             if self.egress_guard() {
                 self.ensure_egress_guard_image(container_image(&info)?)
                     .await?;
@@ -778,6 +1063,7 @@ impl Supervisor {
                     // installed the policy. Remove it; the Space's retry
                     // creates a guarded Worker instead of reusing this one.
                     self.remove_container(&id).await?;
+                    self.worker_stopped(&key);
                     return Err(Error::Docker(
                         "the running Worker was created without the egress guard; it was removed \
                          so the next create starts a guarded Worker"
@@ -785,7 +1071,8 @@ impl Supervisor {
                     ));
                 }
             }
-            return Ok(());
+            guard.mark_started();
+            return Ok(StartWorkerOutcome::Started);
         }
         if self.egress_guard() {
             self.ensure_egress_guard_image(container_image(&info)?)
@@ -795,6 +1082,7 @@ impl Supervisor {
                 // guard, so starting it now would serve unguarded. Remove it;
                 // the Space's retry creates a guarded Worker instead.
                 self.remove_container(&id).await?;
+                self.worker_stopped(&key);
                 return Err(Error::Docker(
                     "the stopped Worker was created without the egress guard; it was removed so \
                      the next create starts a guarded Worker"
@@ -803,10 +1091,15 @@ impl Supervisor {
             }
         }
         self.container_action(&id, "start").await?;
-        if self.egress_guard() {
-            self.verify_egress_guard(computer, space_id, &id).await?;
+        if self.egress_guard()
+            && let Err(error) = self.verify_egress_guard(computer, space_id, &id).await
+        {
+            // A failed guard removes the container, so it occupies no slot.
+            self.worker_stopped(&key);
+            return Err(error);
         }
-        Ok(())
+        guard.mark_started();
+        Ok(StartWorkerOutcome::Started)
     }
 
     /// Whether Workers start through the `auto` egress guard.
@@ -935,7 +1228,9 @@ impl Supervisor {
         let _operation = self.locks.computer(space_id, computer)?;
         self.enforce_epoch(space_id, epoch)?;
         let id = self.worker_id(computer, space_id).await?;
-        self.stop_container(&id).await.map_err(Error::from)
+        self.stop_container(&id).await.map_err(Error::from)?;
+        self.worker_stopped(&WorkerKey::new(space_id, computer));
+        Ok(())
     }
 
     /// Starts a reset and returns its generation.
@@ -1116,10 +1411,12 @@ impl Supervisor {
     ) -> Result<bool, Error> {
         let _operation = self.locks.computer(space_id, computer)?;
         self.enforce_epoch(space_id, epoch)?;
+        let key = WorkerKey::new(space_id, computer);
         let existing = self.find_worker_info(computer, space_id).await?;
         if let Some(info) = &existing {
             let id = container_id(info)?;
             self.remove_container(&id).await?;
+            self.worker_stopped(&key);
         }
         match &self.settings.storage {
             StorageBackend::PerComputerVolume { volume_prefix } => {
@@ -1155,6 +1452,9 @@ impl Supervisor {
             }
         }
         self.forget_reset(computer, space_id)?;
+        if existing.is_none() {
+            self.worker_stopped(&key);
+        }
         Ok(existing.is_some())
     }
 
@@ -1180,6 +1480,7 @@ impl Supervisor {
                 "Docker returned no container list".to_owned(),
             ));
         };
+        let mut listed_keys = HashSet::new();
         for container in containers {
             // Standalone mode must never stop or delete a Local Supervisor's
             // container sharing the same Docker engine.
@@ -1190,6 +1491,9 @@ impl Supervisor {
                     .is_some()
             {
                 continue;
+            }
+            if let Some(key) = worker_key_from_labels(container.get("Labels"), self.settings.mode) {
+                listed_keys.insert(key);
             }
             let id = container
                 .get("Id")
@@ -1224,6 +1528,30 @@ impl Supervisor {
                 }
             }
             self.forget_space_resets(space_id)?;
+        }
+        // The Space's Workers are gone: release every active key and every
+        // queued request the listing named, then promote whatever ordered
+        // behind them.
+        {
+            let mut active = self.lock_active_workers();
+            let mut keys = HashSet::new();
+            active.retain(|key| {
+                if key.space_id() == Some(space_id) {
+                    keys.insert(key.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            keys.extend(listed_keys);
+            if !keys.is_empty() {
+                let observed = active.len();
+                let now = Instant::now();
+                let mut admission = self.lock_admission();
+                for key in &keys {
+                    admission.on_worker_stopped(key, observed, now);
+                }
+            }
         }
         tracing::info!(
             target: "neha::supervisor",
@@ -2282,6 +2610,59 @@ fn container_id(info: &Value) -> Result<String, Error> {
         .ok_or_else(|| Error::Docker("no such worker".to_owned()))
 }
 
+/// Reads one Worker's identity from a container summary's labels.
+///
+/// The label set must prove this mode owns the Worker, exactly as the other
+/// ownership checks do: Local mode requires its marker and Standalone mode
+/// refuses a Local-owned container on a shared engine.
+fn worker_key_from_labels(labels: Option<&Value>, mode: RuntimeMode) -> Option<WorkerKey> {
+    let labels = labels?.as_object()?;
+    let label = |name: &str| labels.get(name).and_then(Value::as_str);
+    if label("neha.worker") != Some("1") {
+        return None;
+    }
+    match mode {
+        RuntimeMode::Local => {
+            if label(LOCAL_OWNER_LABEL) != Some(LOCAL_OWNER_VALUE) {
+                return None;
+            }
+        }
+        RuntimeMode::Standalone => {
+            if label(LOCAL_OWNER_LABEL).is_some() {
+                return None;
+            }
+        }
+    }
+    let computer = label("neha.computer").filter(|computer| !computer.is_empty())?;
+    let space_id = label("neha.space_id").filter(|space_id| !space_id.is_empty());
+    Some(WorkerKey::new(space_id, computer))
+}
+
+/// The current Unix time in milliseconds.
+fn unix_now_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis())
+        .unwrap_or(0)
+}
+
+/// Converts a client-supplied queue timestamp into a monotonic instant.
+///
+/// The age is clamped to the fifteen-minute protocol window before it is
+/// subtracted, and a future timestamp becomes "now". Admission applies the
+/// same clamp again, so the state machine remains the single authority.
+fn queued_since_instant(
+    queued_since_ms: Option<u64>,
+    now_unix_ms: u128,
+    now: Instant,
+) -> Option<Instant> {
+    let queued_since_ms = queued_since_ms?;
+    let age_ms = now_unix_ms.saturating_sub(u128::from(queued_since_ms));
+    let age =
+        Duration::from_millis(u64::try_from(age_ms).unwrap_or(u64::MAX)).min(MAX_QUEUED_SINCE_AGE);
+    now.checked_sub(age)
+}
+
 /// The immutable image id one Worker container was created from.
 fn container_image(info: &Value) -> Result<&str, Error> {
     info.get("Image")
@@ -2686,6 +3067,9 @@ mod tests {
         /// Panic when the next reset helper container is created, as a bug in
         /// an earlier step of the Supervisor's clear would.
         panic_on_reset_helper: bool,
+        /// When set, `GET /containers/json` fails with this HTTP status, as a
+        /// transient daemon error during a reconcile does.
+        container_list_error: Option<u16>,
     }
 
     struct Fake {
@@ -2743,6 +3127,31 @@ mod tests {
         /// Seeds a Worker whose configuration matches the registered Space.
         fn seed_worker(&self, computer: &str, running: bool, image_id: &str) {
             self.push_container(worker_info(computer, None, running, image_id));
+        }
+
+        /// Seeds a Worker in a specific Docker state (`created`, `restarting`, ...).
+        fn seed_worker_in_state(&self, computer: &str, state: &str) {
+            let mut info = worker_info(computer, None, state == "running", "image-sha");
+            info["State"]["Status"] = json!(state);
+            self.push_container(info);
+        }
+
+        /// Moves a seeded Worker to `exited`, as a crashed container does.
+        fn crash_worker(&self, computer: &str) {
+            let name = format!("/{}", container_name(computer));
+            let mut state = self.state.lock().unwrap();
+            let container = state
+                .containers
+                .iter_mut()
+                .find(|info| info.get("Name").and_then(Value::as_str) == Some(name.as_str()))
+                .expect("the seeded worker exists");
+            container["State"]["Running"] = json!(false);
+            container["State"]["Status"] = json!("exited");
+        }
+
+        /// Makes `GET /containers/json` fail with the given HTTP status.
+        fn fail_container_list(&self, status: u16) {
+            self.state.lock().unwrap().container_list_error = Some(status);
         }
 
         fn seed_space_worker(&self, space_id: &str, computer: &str, running: bool, image_id: &str) {
@@ -3017,6 +3426,9 @@ mod tests {
             if path.starts_with("/containers/json") {
                 let wanted = label_filter(path);
                 let state = self.state.lock().unwrap();
+                if let Some(status) = state.container_list_error {
+                    return Err(DockerError::http(request, status, "container list failed"));
+                }
                 let list: Vec<Value> = state
                     .containers
                     .iter()
@@ -3032,11 +3444,23 @@ mod tests {
                         })
                     })
                     .map(|info| {
+                        let current = info
+                            .pointer("/State/Status")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| {
+                                if info.pointer("/State/Running").and_then(Value::as_bool)
+                                    == Some(true)
+                                {
+                                    "running".to_owned()
+                                } else {
+                                    "exited".to_owned()
+                                }
+                            });
                         json!({
                             "Id": info.get("Id"),
                             "Labels": info.pointer("/Config/Labels"),
-                            "State": if info.pointer("/State/Running").and_then(Value::as_bool)
-                                == Some(true) { "running" } else { "exited" },
+                            "State": current,
                         })
                     })
                     .collect();
@@ -3332,6 +3756,15 @@ mod tests {
     }
 
     fn supervisor(fake: Arc<Fake>, registered: bool) -> Arc<Supervisor> {
+        supervisor_with_limits(fake, registered, None, None)
+    }
+
+    fn supervisor_with_limits(
+        fake: Arc<Fake>,
+        registered: bool,
+        max_active: Option<usize>,
+        max_queue: Option<usize>,
+    ) -> Arc<Supervisor> {
         let registration = Arc::new(RwLock::new(None));
         let supervisor = Arc::new(Supervisor::new(
             fake,
@@ -3349,6 +3782,8 @@ mod tests {
                 space_url: None,
                 public_host: None,
                 resources: crate::config::Resources::default(),
+                max_active,
+                max_queue,
             },
             registration,
         ));
@@ -3356,6 +3791,36 @@ mod tests {
             supervisor.register_space(SPACE_URL, HOST).unwrap();
         }
         supervisor
+    }
+
+    fn standalone_supervisor(
+        fake: Arc<Fake>,
+        max_active: Option<usize>,
+        max_queue: Option<usize>,
+    ) -> Arc<Supervisor> {
+        Arc::new(Supervisor::new(
+            fake,
+            Settings {
+                mode: RuntimeMode::Standalone,
+                image: IMAGE.to_owned(),
+                pull_missing: false,
+                storage: StorageBackend::HostBind {
+                    host_data_dir: PathBuf::from("/tmp/neha-test-host-data"),
+                    workspaces_dir: PathBuf::from("/workspaces"),
+                    spaces_dir: PathBuf::from("/spaces"),
+                },
+                network: "neha-workers".to_owned(),
+                egress: Some(EgressMode::Auto),
+                extra_hosts: Vec::new(),
+                bridge_port: 0,
+                space_url: Some("http://space:7337".to_owned()),
+                public_host: None,
+                resources: crate::config::Resources::default(),
+                max_active,
+                max_queue,
+            },
+            Arc::new(RwLock::new(None)),
+        ))
     }
 
     /// Waits until a pull reaches a state, letting the spawned task run.
@@ -4740,6 +5205,229 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn active_workers_start_from_the_docker_scan_and_respect_mode_ownership() {
+        let fake = Fake::new();
+        fake.seed_worker(COMPUTER, true, "image-sha");
+        fake.seed_worker_in_state(OTHER, "created");
+        fake.seed_worker_in_state(FOREIGN, "restarting");
+        fake.seed_worker_in_state(SPACE, "exited");
+        // A containerized deployment's Worker on the same engine carries no
+        // local ownership marker.
+        fake.seed_compose_worker(SPACE, true);
+
+        let local = supervisor(Arc::clone(&fake), true);
+        local.sync_active_workers().await;
+        // A second reconcile must not add a queued-or-cancelled `created`
+        // container back: only running and restarting Workers hold a slot.
+        local.sync_active_workers().await;
+        let snapshot = local.capacity_snapshot();
+        assert_eq!(
+            snapshot.active, 2,
+            "running and restarting Local Workers occupy slots; a created container does not"
+        );
+        assert_eq!(snapshot.limit, None);
+        assert_eq!(snapshot.queued, 0);
+        assert_eq!(snapshot.pressure, CapacityPressure::Normal);
+        {
+            let active = local.lock_active_workers();
+            assert_eq!(active.len(), 2);
+            assert!(active.contains(&WorkerKey::new(None, COMPUTER)));
+            assert!(active.contains(&WorkerKey::new(None, FOREIGN)));
+            assert!(!active.contains(&WorkerKey::new(None, OTHER)));
+        }
+
+        let standalone = standalone_supervisor(Arc::clone(&fake), None, None);
+        standalone.sync_active_workers().await;
+        let active = standalone.lock_active_workers();
+        assert_eq!(
+            active.len(),
+            1,
+            "Standalone counts only containers without the Local marker"
+        );
+        assert!(active.contains(&WorkerKey::new(None, SPACE)));
+    }
+
+    #[tokio::test]
+    async fn a_failed_reconcile_keeps_the_active_worker_set() {
+        let fake = Fake::new();
+        fake.seed_worker(COMPUTER, true, "image-sha");
+        let supervisor = supervisor_with_limits(Arc::clone(&fake), true, Some(1), None);
+        supervisor.sync_active_workers().await;
+        assert_eq!(supervisor.observed_active(), 1);
+
+        fake.fail_container_list(500);
+        supervisor.sync_active_workers().await;
+        assert_eq!(
+            supervisor.observed_active(),
+            1,
+            "a transient Docker listing failure must not under-count active Workers"
+        );
+        assert_eq!(supervisor.capacity_snapshot().active, 1);
+    }
+
+    #[tokio::test]
+    async fn the_reconcile_loop_ends_when_shutdown_is_requested() {
+        let fake = Fake::new();
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let (shutdown, receiver) = watch::channel(false);
+        let task = tokio::spawn(
+            Arc::clone(&supervisor).reconcile_active_workers(receiver, ACTIVE_RECONCILE_INTERVAL),
+        );
+        let _ = shutdown.send(true);
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("the reconcile task must end with shutdown")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_crashed_worker_releases_its_slot_and_promotes_the_next_start() {
+        let fake = Fake::new();
+        fake.seed_worker(COMPUTER, true, "image-sha");
+        fake.seed_worker(OTHER, false, "image-sha");
+        let supervisor = supervisor_with_limits(Arc::clone(&fake), true, Some(1), Some(4));
+        supervisor.sync_active_workers().await;
+        assert_eq!(supervisor.observed_active(), 1);
+
+        assert_eq!(
+            supervisor.start_worker(OTHER, None, 0).await.unwrap(),
+            StartWorkerOutcome::Queued {
+                retry_after: Duration::from_secs(2),
+                reason: "capacity_limit".to_owned(),
+                pressure: CapacityPressure::Full,
+            }
+        );
+        let snapshot = supervisor.capacity_snapshot();
+        assert_eq!(
+            (snapshot.active, snapshot.limit, snapshot.queued),
+            (1, Some(1), 1)
+        );
+        assert_eq!(snapshot.pressure, CapacityPressure::Full);
+        assert!(
+            fake.calls_matching("/start").is_empty(),
+            "a queued start must not ask Docker to start anything"
+        );
+
+        // The active Worker crashes outside the Supervisor; the next
+        // reconcile frees its slot and promotes the queued Worker into a
+        // reservation its Space's next poll claims.
+        fake.crash_worker(COMPUTER);
+        supervisor.sync_active_workers().await;
+        let snapshot = supervisor.capacity_snapshot();
+        assert_eq!(
+            (snapshot.active, snapshot.queued, snapshot.pressure),
+            (0, 0, CapacityPressure::Normal),
+            "the crashed Worker released its slot and the waiter was promoted"
+        );
+        assert_eq!(
+            supervisor.start_worker(OTHER, None, 0).await.unwrap(),
+            StartWorkerOutcome::Started
+        );
+        let snapshot = supervisor.capacity_snapshot();
+        assert_eq!((snapshot.active, snapshot.queued), (1, 0));
+        assert!(
+            supervisor
+                .lock_active_workers()
+                .contains(&WorkerKey::new(None, OTHER))
+        );
+    }
+
+    #[tokio::test]
+    async fn stopping_or_deleting_a_worker_releases_its_slot_and_promotes() {
+        for delete in [false, true] {
+            let fake = Fake::new();
+            fake.seed_worker(COMPUTER, true, "image-sha");
+            fake.seed_worker(OTHER, false, "image-sha");
+            let supervisor = supervisor_with_limits(Arc::clone(&fake), true, Some(1), Some(4));
+            supervisor.sync_active_workers().await;
+            assert_eq!(supervisor.observed_active(), 1);
+            assert_eq!(
+                supervisor.start_worker(OTHER, None, 0).await.unwrap(),
+                StartWorkerOutcome::Queued {
+                    retry_after: Duration::from_secs(2),
+                    reason: "capacity_limit".to_owned(),
+                    pressure: CapacityPressure::Full,
+                }
+            );
+
+            if delete {
+                assert!(supervisor.delete_worker(COMPUTER, None, 0).await.unwrap());
+            } else {
+                supervisor.stop_worker(COMPUTER, None, 0).await.unwrap();
+            }
+            let snapshot = supervisor.capacity_snapshot();
+            assert_eq!(
+                (snapshot.active, snapshot.queued),
+                (0, 0),
+                "delete={delete}: the stopped Worker released its slot and promoted the waiter"
+            );
+            assert_eq!(
+                supervisor.start_worker(OTHER, None, 0).await.unwrap(),
+                StartWorkerOutcome::Started,
+                "delete={delete}"
+            );
+            let snapshot = supervisor.capacity_snapshot();
+            assert_eq!(
+                (snapshot.active, snapshot.queued),
+                (1, 0),
+                "delete={delete}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn deleting_a_space_releases_its_active_and_queued_workers() {
+        let fake = Fake::new();
+        fake.seed_space_worker(SPACE, COMPUTER, true, "image-sha");
+        fake.seed_space_worker(SPACE, OTHER, false, "image-sha");
+        let supervisor = supervisor_with_limits(Arc::clone(&fake), true, Some(1), Some(4));
+        supervisor.sync_active_workers().await;
+        assert_eq!(supervisor.observed_active(), 1);
+        assert!(matches!(
+            supervisor
+                .start_worker_with_request(OTHER, Some(SPACE), 0, &StartWorkerRequest::default())
+                .await
+                .unwrap(),
+            StartWorkerOutcome::Queued { .. }
+        ));
+        let snapshot = supervisor.capacity_snapshot();
+        assert_eq!((snapshot.active, snapshot.queued), (1, 1));
+
+        supervisor
+            .delete_space_workers(SPACE, true, 0)
+            .await
+            .unwrap();
+        let snapshot = supervisor.capacity_snapshot();
+        assert_eq!(
+            (snapshot.active, snapshot.queued),
+            (0, 0),
+            "the Space cleanup released both the active Worker and the queued request"
+        );
+        assert!(supervisor.lock_active_workers().is_empty());
+    }
+
+    #[test]
+    fn client_queue_timestamps_become_clamped_instants() {
+        let now = Instant::now() + Duration::from_secs(3600);
+        let now_ms = 1_000_000_000_000_u128;
+        assert_eq!(queued_since_instant(None, now_ms, now), None);
+        assert_eq!(
+            queued_since_instant(Some(999_999_994_500), now_ms, now),
+            Some(now - Duration::from_millis(5_500))
+        );
+        assert_eq!(
+            queued_since_instant(Some(1_000_000_001_000), now_ms, now),
+            Some(now),
+            "a future client timestamp is treated as now"
+        );
+        assert_eq!(
+            queued_since_instant(Some(1), now_ms, now),
+            Some(now - MAX_QUEUED_SINCE_AGE),
+            "an old client timestamp is clamped to the fifteen-minute window"
+        );
+    }
+
+    #[tokio::test]
     async fn shutdown_stops_only_the_running_workers_this_supervisor_created() {
         let fake = Fake::new();
         fake.seed_worker(COMPUTER, true, "image-sha");
@@ -4987,7 +5675,10 @@ mod tests {
                 )
                 .await
                 .map(|_| ()),
-            supervisor.start_worker(COMPUTER, Some(SPACE), 4).await,
+            supervisor
+                .start_worker(COMPUTER, Some(SPACE), 4)
+                .await
+                .map(|_| ()),
             supervisor.stop_worker(COMPUTER, Some(SPACE), 4).await,
             supervisor
                 .reset_worker(COMPUTER, Some(SPACE), 4)
@@ -5204,6 +5895,8 @@ mod tests {
                         space_url: Some("http://space:7337".to_owned()),
                         public_host: public_host.map(str::to_owned),
                         resources: Resources::default(),
+                        max_active: None,
+                        max_queue: None,
                     },
                     Arc::new(RwLock::new(None)),
                 ))
@@ -5229,6 +5922,8 @@ mod tests {
                         space_url: Some("http://space:7337".to_owned()),
                         public_host: Some("neha.example.com".to_owned()),
                         resources: Resources::default(),
+                        max_active: None,
+                        max_queue: None,
                     },
                     Arc::new(RwLock::new(None)),
                 ))
@@ -5716,7 +6411,7 @@ mod tests {
                 )
                 .await
                 .map(|_| ()),
-                sup.start_worker(COMPUTER, None, 0).await,
+                sup.start_worker(COMPUTER, None, 0).await.map(|_| ()),
                 sup.stop_worker(COMPUTER, None, 0).await,
                 sup.reset_worker(COMPUTER, None, 0).await.map(|_| ()),
                 sup.delete_worker(COMPUTER, None, 0).await.map(|_| ()),
@@ -6306,6 +7001,8 @@ mod tests {
                         space_url: Some("http://space:7337".to_owned()),
                         public_host: None,
                         resources: Resources::default(),
+                        max_active: None,
+                        max_queue: None,
                     },
                     Arc::new(RwLock::new(None)),
                 );

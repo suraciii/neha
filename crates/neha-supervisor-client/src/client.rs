@@ -9,14 +9,18 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use neha::cluster::{CreateWorkerRequest, ResetAcceptedResponse, ResetState, ResetStatusResponse};
+use neha::cluster::{
+    CAPACITY_EXHAUSTED_CODE, CAPACITY_PRESSURE_HEADER, CapacityPressure, CapacitySnapshot,
+    CreateWorkerRequest, ResetAcceptedResponse, ResetState, ResetStatusResponse,
+    StartWorkerRequest, StartWorkerResponse, StartWorkerStatus,
+};
 use neha::diagnostics::scrub_error;
 use neha::id::Id;
 
 use crate::config::{
     ConnectRetryPolicy, CreateOutcome, DEFAULT_IMAGE_PULL_RETRY, IMAGE_PULL_RETRY_MAX,
     RESET_POLL_BASE, RESET_POLL_MAX, RESET_TIMEOUT, SUPERVISOR_ATTEMPTS, SUPERVISOR_RETRY_BASE,
-    SUPERVISOR_RETRY_MAX, StartError, WorkerConfig,
+    SUPERVISOR_RETRY_MAX, StartError, StartOutcome, WorkerConfig,
 };
 use crate::reset::{
     ResetError, ResetPoll, ResetPostOutcome, ResetStatus, ResetStatusError, ResetTracking,
@@ -79,6 +83,12 @@ pub enum SupervisorReply {
         /// The `Retry-After` the Supervisor published, when it did.
         retry_after: Duration,
     },
+    /// The Hosted Worker queue is full. Asking again inside this request only
+    /// repeats the refusal, so the Space reports it without burning retries.
+    CapacityExhausted {
+        /// The readable detail the Supervisor published.
+        detail: String,
+    },
 }
 
 impl SupervisorReply {
@@ -92,6 +102,9 @@ impl SupervisorReply {
             Self::Response(response) => Ok(response),
             Self::ImagePulling { .. } => Err(format!(
                 "the Supervisor {operation} request answered 503: the Worker image is being pulled"
+            )),
+            Self::CapacityExhausted { .. } => Err(format!(
+                "the Supervisor {operation} request answered 503: the Hosted Worker queue is full"
             )),
         }
     }
@@ -162,6 +175,10 @@ impl SupervisorClient {
             SupervisorReply::ImagePulling { retry_after } => {
                 Ok(CreateOutcome::ImagePulling { retry_after })
             }
+            SupervisorReply::CapacityExhausted { .. } => Err(
+                "the Supervisor create request answered 503: the Hosted Worker queue is full"
+                    .to_owned(),
+            ),
             SupervisorReply::Response(response) => {
                 if response.status().is_success() {
                     Ok(CreateOutcome::Created)
@@ -183,32 +200,108 @@ impl SupervisorClient {
         }
     }
 
-    pub async fn start(&self, computer: Id, epoch: u64) -> Result<(), StartError> {
+    /// Starts a Worker with the default interactive request.
+    ///
+    /// This convenience wrapper still sends a request body, so a Supervisor
+    /// that knows queued starts answers with the real outcome.
+    pub async fn start(&self, computer: Id, epoch: u64) -> Result<StartOutcome, StartError> {
+        self.start_with(computer, epoch, &StartWorkerRequest::default())
+            .await
+    }
+
+    /// Starts a Worker and reports whether it started or waits for a slot.
+    pub async fn start_with(
+        &self,
+        computer: Id,
+        epoch: u64,
+        start: &StartWorkerRequest,
+    ) -> Result<StartOutcome, StartError> {
         let mut request = self
             .client
             .post(format!("{}/v1/workers/{computer}/start", self.base))
             .bearer_auth(&self.token)
-            .header(neha::cluster::EPOCH_HEADER, epoch.to_string());
+            .header(neha::cluster::EPOCH_HEADER, epoch.to_string())
+            .json(start);
         if let Some(space_id) = &self.space_id {
             request = request.query(&[("space_id", space_id)]);
         }
-        let response = self
+        let reply = self
             .send("start", request)
             .await
-            .map_err(StartError::Failed)?
-            .response("start")
             .map_err(StartError::Failed)?;
-        if response.status().is_success() {
-            Ok(())
-        } else if response.status() == reqwest::StatusCode::NOT_FOUND {
-            Err(StartError::MissingContainer(
-                supervisor_response_failure("start", response).await,
-            ))
-        } else {
-            Err(StartError::Failed(
-                supervisor_response_failure("start", response).await,
-            ))
+        let response = match reply {
+            SupervisorReply::Response(response) => response,
+            SupervisorReply::CapacityExhausted { detail } => {
+                return Err(StartError::CapacityExhausted(scrub_error(&detail)));
+            }
+            SupervisorReply::ImagePulling { .. } => {
+                return Err(StartError::Failed(
+                    "the Supervisor start request answered 503: the Worker image is being pulled"
+                        .to_owned(),
+                ));
+            }
+        };
+        let status = response.status();
+        if status == reqwest::StatusCode::ACCEPTED {
+            let body = response.text().await.unwrap_or_default();
+            let queued: StartWorkerResponse = serde_json::from_str(&body).map_err(|_| {
+                StartError::Failed("the Supervisor start answer was not a queued answer".to_owned())
+            })?;
+            if queued.status != StartWorkerStatus::Queued {
+                return Err(StartError::Failed(
+                    "the Supervisor start answer named an unknown status".to_owned(),
+                ));
+            }
+            return Ok(StartOutcome::Queued {
+                retry_after: Duration::from_millis(queued.retry_after_ms),
+                pressure: queued.pressure,
+                reason: queued.reason,
+            });
         }
+        if status.is_success() {
+            let pressure = response
+                .headers()
+                .get(CAPACITY_PRESSURE_HEADER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(CapacityPressure::parse);
+            return Ok(StartOutcome::Started { pressure });
+        }
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Err(StartError::MissingContainer(
+                supervisor_response_failure("start", response).await,
+            ));
+        }
+        Err(StartError::Failed(
+            supervisor_response_failure("start", response).await,
+        ))
+    }
+
+    /// Reads the Supervisor's live Hosted Worker capacity.
+    ///
+    /// An older Supervisor without the route answers `404`, which this reports
+    /// as `Ok(None)` so callers treat capacity pressure as unknown.
+    pub async fn capacity(&self) -> Result<Option<CapacitySnapshot>, String> {
+        let request = self
+            .client
+            .get(format!("{}/v1/capacity", self.base))
+            .bearer_auth(&self.token);
+        let response = self.send("capacity", request).await?;
+        let response = match response {
+            SupervisorReply::Response(response) => response,
+            SupervisorReply::ImagePulling { .. } | SupervisorReply::CapacityExhausted { .. } => {
+                return Err("the Supervisor capacity request answered 503".to_owned());
+            }
+        };
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !response.status().is_success() {
+            return Err(supervisor_response_failure("capacity", response).await);
+        }
+        let body = response.text().await.unwrap_or_default();
+        serde_json::from_str::<CapacitySnapshot>(&body)
+            .map(Some)
+            .map_err(|_| "the Supervisor capacity answer was invalid".to_owned())
     }
 
     pub async fn stop(&self, computer: Id, epoch: u64) -> Result<(), String> {
@@ -284,7 +377,9 @@ impl SupervisorClient {
         }
         let response = match self.send("read reset", request).await {
             Ok(SupervisorReply::Response(response)) => response,
-            Ok(SupervisorReply::ImagePulling { .. }) | Err(_) => {
+            Ok(SupervisorReply::ImagePulling { .. })
+            | Ok(SupervisorReply::CapacityExhausted { .. })
+            | Err(_) => {
                 return Err(ResetStatusError::Unavailable);
             }
         };
@@ -669,6 +764,11 @@ impl SupervisorClient {
                     "the Supervisor {operation} request answered 503: the Worker image is being pulled"
                 ));
             }
+            Ok(SupervisorReply::CapacityExhausted { .. }) => {
+                return TransferPostOutcome::Unavailable(format!(
+                    "the Supervisor {operation} request answered 503: the Hosted Worker queue is full"
+                ));
+            }
             Err(error) => return TransferPostOutcome::Unavailable(error),
         };
         let status = response.status();
@@ -701,6 +801,11 @@ impl SupervisorClient {
             Ok(SupervisorReply::ImagePulling { .. }) => {
                 return TransferStatusOutcome::Unavailable(format!(
                     "the Supervisor {operation} request answered 503: the Worker image is being pulled"
+                ));
+            }
+            Ok(SupervisorReply::CapacityExhausted { .. }) => {
+                return TransferStatusOutcome::Unavailable(format!(
+                    "the Supervisor {operation} request answered 503: the Hosted Worker queue is full"
                 ));
             }
             Err(error) => return TransferStatusOutcome::Unavailable(error),
@@ -907,6 +1012,19 @@ impl SupervisorClient {
                     retry_after: retry_after
                         .unwrap_or(DEFAULT_IMAGE_PULL_RETRY)
                         .min(IMAGE_PULL_RETRY_MAX),
+                });
+            }
+            // A full Hosted Worker queue is a settled refusal: the Space
+            // reports it as its own outcome instead of retrying inside the
+            // request. Reading the body first is what distinguishes it from the
+            // image wait above.
+            if status == reqwest::StatusCode::SERVICE_UNAVAILABLE
+                && supervisor_body_code(&body).as_deref() == Some(CAPACITY_EXHAUSTED_CODE)
+            {
+                let detail = supervisor_body_error(&body)
+                    .unwrap_or_else(|| "the Hosted Compute queue is full".to_owned());
+                return Ok(SupervisorReply::CapacityExhausted {
+                    detail: scrub_error(&detail),
                 });
             }
             if attempt == SUPERVISOR_ATTEMPTS {

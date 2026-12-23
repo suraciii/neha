@@ -1491,6 +1491,7 @@ export default function App() {
         onOpenChannels: openChannelsSettings,
         onAutomations: () => selectView("automations"),
         onOpenComputers: openComputerPairing,
+        onOpenComputerSettings: openComputerSettings,
         onOpenAttentionSheet: () => boardInbox.show(),
         peopleEvents,
         onOpenAction: openActionTarget,

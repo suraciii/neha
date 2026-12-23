@@ -22,7 +22,7 @@ use crate::config::{
     DEFAULT_BRIDGE_PORT, DEFAULT_INTERNAL_NETWORK, DEFAULT_NETWORK, DEFAULT_PORT,
     DEFAULT_PUBLIC_NETWORK, DEFAULT_SPACE_URL, DEFAULT_SPACES_DIR, DEFAULT_STANDALONE_IMAGE,
     DEFAULT_VOLUME_PREFIX, DEFAULT_WORKSPACES_DIR, default_image, parse_bind,
-    parse_orphan_disconnect,
+    parse_orphan_disconnect, parse_worker_limit,
 };
 use crate::{Config, EgressMode, Resources, RuntimeMode, StandaloneConfig, StorageBackend};
 
@@ -142,6 +142,14 @@ pub struct Supervisor {
     /// and lets the Worker keep its own default.
     #[arg(long, env = "NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS")]
     pub orphan_disconnect_seconds: Option<String>,
+    /// Maximum active Hosted Workers; a positive integer. Unset makes Local
+    /// mode unlimited and Standalone mode estimate a conservative ceiling.
+    #[arg(long, env = "NEHA_MAX_ACTIVE_WORKERS")]
+    pub max_active_workers: Option<String>,
+    /// Maximum Hosted Workers waiting for a slot; a positive integer. Unset
+    /// derives the queue size from the active ceiling.
+    #[arg(long, env = "NEHA_MAX_QUEUE_SIZE")]
+    pub max_queue_size: Option<String>,
     /// The Docker endpoint; defaults to probing the well-known sockets.
     #[arg(long, env = "DOCKER_HOST")]
     pub docker_host: Option<String>,
@@ -248,6 +256,14 @@ pub fn config(command: Supervisor) -> Result<Config, String> {
     resources.orphan_disconnect_seconds =
         parse_orphan_disconnect(command.orphan_disconnect_seconds.as_deref())
             .map_err(|error| error.to_string())?;
+    let max_active_workers = parse_worker_limit(
+        command.max_active_workers.as_deref(),
+        "NEHA_MAX_ACTIVE_WORKERS",
+    )
+    .map_err(|error| error.to_string())?;
+    let max_queue_size =
+        parse_worker_limit(command.max_queue_size.as_deref(), "NEHA_MAX_QUEUE_SIZE")
+            .map_err(|error| error.to_string())?;
     let image = command.image.unwrap_or_else(|| match mode {
         RuntimeMode::Local => default_image(),
         RuntimeMode::Standalone => DEFAULT_STANDALONE_IMAGE.to_owned(),
@@ -307,6 +323,8 @@ pub fn config(command: Supervisor) -> Result<Config, String> {
         network: command.network,
         standalone,
         resources,
+        max_active_workers,
+        max_queue_size,
         docker_host: non_empty(command.docker_host.as_deref()).map(str::to_owned),
     }
     .validate()

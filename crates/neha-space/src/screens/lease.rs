@@ -403,6 +403,7 @@ mod tests {
             mcp_error: None,
             asleep: false,
             starting: false,
+            queued: None,
             start_failed: None,
             restoring: None,
             awake_since: None,

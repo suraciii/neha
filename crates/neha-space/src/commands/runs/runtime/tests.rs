@@ -312,6 +312,7 @@ fn computer_view(id: Id, kind: &str) -> neha_record::state::ComputerView {
         mcp_error: None,
         asleep: false,
         starting: false,
+        queued: None,
         start_failed: None,
         restoring: None,
         awake_since: None,

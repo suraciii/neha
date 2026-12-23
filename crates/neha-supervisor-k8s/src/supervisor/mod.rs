@@ -47,6 +47,7 @@ use std::time::Duration;
 use k8s_openapi::api::batch::v1::Job;
 use k8s_openapi::api::core::v1::{ConfigMap, PersistentVolumeClaim, Pod, Secret};
 use kube::api::Api;
+use neha::cluster::admission::WorkerAdmissionQueue;
 use tokio::sync::OwnedMutexGuard;
 
 use crate::cache::ReflectorCache;
@@ -144,6 +145,7 @@ pub struct Supervisor {
     jobs: Api<Job>,
     config_maps: Api<ConfigMap>,
     cache: Arc<ReflectorCache>,
+    admission: Arc<Mutex<WorkerAdmissionQueue>>,
     locks: Arc<SpaceLocks>,
     leader: Arc<LeaderRuntime>,
 }
@@ -189,6 +191,7 @@ impl Supervisor {
 }
 
 mod api;
+mod capacity;
 mod fencing;
 mod intents;
 mod lifecycle;
@@ -200,6 +203,8 @@ mod reset;
 mod resources;
 mod transfer;
 mod workers;
+
+pub use capacity::StartWorkerOutcome;
 
 #[cfg(test)]
 mod tests;

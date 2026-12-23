@@ -130,6 +130,8 @@ Edit `.env`:
 | `NEHA_WORKER_ALWAYS_ON` | `0` to wake a worker when it has work; `1` to keep every worker running and disable working directory archiving |
 | `NEHA_WORKER_IDLE_SECONDS` | How long a worker with no work stays running; the default is 600 seconds |
 | `NEHA_WORKER_WATCHER_IDLE_SECONDS` | How long a worker stays up after a silent Watcher check woke it with no other work; the default is 60 seconds, clamped to `NEHA_WORKER_IDLE_SECONDS` |
+| `NEHA_MAX_ACTIVE_WORKERS` | Optional cap on concurrently active workers; a Standalone Supervisor without a value estimates one from the host's memory (at least 2), while a Local Supervisor leaves it unlimited. Full capacity queues a wake instead of overloading the host, and pressure first sleeps hot-idle workers |
+| `NEHA_MAX_QUEUE_SIZE` | Optional cap on workers waiting for an active slot; defaults to twice `NEHA_MAX_ACTIVE_WORKERS` with a floor of 16. A wake that finds the queue full reports the Hosted Computer as busy |
 | `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` | Archive a Hosted Computer's working directory to S3 and release its volume after this many days without use; `0` (the default) disables it, and `0` through `3650` is accepted. Only a Cluster deployment with S3 storage and the Kubernetes Supervisor archives; the Docker and Compose Supervisor has no archive or restore route, and an enabled start without S3 storage or a Supervisor is refused |
 | `NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS` | How long a Worker that cannot reach any Space waits before exiting for the Supervisor to replace it; the default is 1800 seconds |
 | `NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR` | The default hourly rate for worker runtime when the Control Plane names no rate; `0` is Free. `neha operator compute price` sets the rate on the Control Plane |
@@ -140,6 +142,8 @@ Edit `.env`:
 | `NEHA_METRICS_TOKEN` | A 32+ character token that enables `GET /metrics`; empty keeps it closed |
 
 `NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` set the deployment defaults; an Admin may override both in Settings → Computers → Space computers. `NEHA_WORKER_IMAGE` is the image the Space asks the Supervisor to run.
+
+The Supervisor's `GET /metrics` serves Prometheus text to an Operator holding its Bearer token: `neha_supervisor_workers_active`, `neha_supervisor_workers_limit` (0 means unlimited), `neha_supervisor_queue_depth{priority}`, `neha_supervisor_queue_wait_seconds`, and `neha_supervisor_queue_rejections_total`. The Space's own `GET /metrics` (enabled by `NEHA_METRICS_TOKEN`) reports `neha_space_worker_pressure_evictions_total` for hot-idle Workers it stopped under capacity pressure.
 
 This Compose stack is a SingleOrigin deployment and its one compute pool must
 be `default`. The Host and Gateway pool settings (`NEHA_LOCAL_COMPUTE_POOLS`,

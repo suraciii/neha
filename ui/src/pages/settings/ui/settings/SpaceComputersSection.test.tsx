@@ -505,6 +505,25 @@ describe("SpaceComputersSection managed inventory", () => {
     expect(within(starting).queryByText(/Restoring working directory/)).toBeNull();
   });
 
+  it("names a queued managed Computer apart from Setting up", () => {
+    const view = renderSection({
+      adminComputers: [
+        makeAdminComputer({
+          id: "queued",
+          name: "Queued",
+          owner_name: "Ada",
+          online: false,
+          starting: true,
+          queued: true,
+        }),
+      ],
+    });
+    const row = view.container.querySelector<HTMLElement>(".admin-computers .row");
+    if (!row) throw new Error("missing queued managed Computer row");
+    expect(row.textContent).toContain("Ada · Queued");
+    expect(row.textContent).not.toContain("Setting up");
+  });
+
   it("offers Stop only for online or starting managed Computers", () => {
     const view = renderSection({
       adminComputers: [

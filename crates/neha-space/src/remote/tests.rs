@@ -3602,3 +3602,348 @@ async fn a_pinned_workspace_travels_on_every_request_and_stays_after_a_change() 
     );
     assert_eq!(starter.await.unwrap().status, ActionStatus::Succeeded);
 }
+
+/// Builds one Hosted connector with an explicit demand reason.
+fn hosted_connector_reason(
+    computer: Id,
+    run: Id,
+    worker: Arc<crate::workers::WorkerRuntime>,
+    runs: &Arc<neha_bot::run::RunQueue>,
+    state: neha_record::state::SharedState,
+    links: &Arc<ComputerLinks>,
+    reason: &'static str,
+) -> RemoteConnector {
+    RemoteConnector::new(
+        computer,
+        Id::new(),
+        Id::new(),
+        run,
+        true,
+        reason,
+        Arc::clone(links),
+        Some(worker),
+        None,
+        runs.drain_changes(),
+        state,
+        runs.stop_changes(),
+        None,
+    )
+}
+
+/// A queued Hosted bind waits for its Supervisor slot beyond the ordinary
+/// attach window and keeps its Run demand until the channel comes up.
+#[tokio::test]
+async fn a_queued_hosted_bind_waits_for_a_slot_and_keeps_demand() {
+    let (worker, runs, state, links, computer, run) = hosted_bind_fixture();
+    worker.set_phase(computer, crate::workers::WorkerPhase::Queued);
+    let connector = hosted_connector_reason(
+        computer,
+        run,
+        Arc::clone(&worker),
+        &runs,
+        state,
+        &links,
+        "action",
+    )
+    .with_wait_timeouts(Duration::from_millis(100), Duration::from_secs(3))
+    .with_queue_timeout(Duration::from_secs(2));
+    let runtime = Arc::new(RemoteRuntime::lazy(
+        Arc::new(connector),
+        Id::new(),
+        links.ids(),
+        Duration::from_millis(50),
+    ));
+    let call = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::Shell {
+                    command: "echo hi".to_owned(),
+                })
+                .await
+        }
+    });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    while !worker.has_run_demand(computer) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the bind never acquired demand"
+        );
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    // Past the ordinary attach window, still queued.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(!call.is_finished(), "the queued bind timed out at attach");
+    let (frames, mut outgoing) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link = links.connect(
+        computer,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    let HostFrame::Action { id, .. } =
+        tokio::time::timeout(Duration::from_secs(1), outgoing.recv())
+            .await
+            .expect("the bind reaches the channel after the queue")
+            .unwrap()
+    else {
+        panic!("expected an action frame");
+    };
+    link.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("hi")),
+            picture: None,
+        },
+    );
+    assert_eq!(call.await.unwrap().status, ActionStatus::Succeeded);
+    assert!(
+        worker.has_run_demand(computer),
+        "the bound runtime keeps the Run's demand for its next action"
+    );
+    drop(runtime);
+    assert!(
+        !worker.has_run_demand(computer),
+        "dropping the bound runtime releases its demand"
+    );
+}
+
+/// A fresh queue refusal ends the bind at once with the fixed busy message
+/// and releases the demand; a refusal recorded before the bind is ignored.
+#[tokio::test]
+async fn a_fresh_queue_rejection_ends_the_bind_with_the_busy_message() {
+    let (worker, runs, state, links, computer, run) = hosted_bind_fixture();
+    let connector = hosted_connector_reason(
+        computer,
+        run,
+        Arc::clone(&worker),
+        &runs,
+        state,
+        &links,
+        "action",
+    )
+    .with_wait_timeouts(Duration::from_secs(2), Duration::from_secs(3))
+    .with_queue_timeout(Duration::from_secs(2));
+    let runtime = RemoteRuntime::lazy(
+        Arc::new(connector),
+        Id::new(),
+        links.ids(),
+        Duration::from_millis(50),
+    );
+    let call = tokio::spawn(async move {
+        runtime
+            .execute(Action::Shell {
+                command: "echo hi".to_owned(),
+            })
+            .await
+    });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    while !worker.has_run_demand(computer) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the bind never acquired demand"
+        );
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    worker.set_queue_rejected_for_test(computer, "the Hosted Worker queue is full");
+    let result = tokio::time::timeout(Duration::from_secs(1), call)
+        .await
+        .expect("a queue refusal ends the wait at once")
+        .unwrap();
+    assert_eq!(result.status, ActionStatus::Failed);
+    assert_eq!(result.output.text, crate::workers::QUEUE_EXHAUSTED_MESSAGE);
+    assert!(
+        !result.output.text.contains("did not come online"),
+        "a queue refusal must not read as an attach timeout: {}",
+        result.output.text
+    );
+    assert!(
+        !worker.has_run_demand(computer),
+        "a refused bind releases its demand"
+    );
+
+    // A refusal recorded before the next bind is stale and ignored.
+    let (worker, runs, state, links, computer, run) = hosted_bind_fixture();
+    worker.set_queue_rejected_for_test(computer, "an earlier queue refusal");
+    let connector = hosted_connector_reason(
+        computer,
+        run,
+        Arc::clone(&worker),
+        &runs,
+        state,
+        &links,
+        "action",
+    )
+    .with_wait_timeouts(Duration::from_secs(2), Duration::from_secs(3));
+    let runtime = RemoteRuntime::lazy(
+        Arc::new(connector),
+        Id::new(),
+        links.ids(),
+        Duration::from_millis(50),
+    );
+    let call = tokio::spawn(async move {
+        runtime
+            .execute(Action::Shell {
+                command: "echo hi".to_owned(),
+            })
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let (frames, mut outgoing) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link = links.connect(
+        computer,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    let HostFrame::Action { id, .. } =
+        tokio::time::timeout(Duration::from_secs(1), outgoing.recv())
+            .await
+            .expect("the stale refusal does not end the new bind")
+            .unwrap()
+    else {
+        panic!("expected an action frame");
+    };
+    link.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("hi")),
+            picture: None,
+        },
+    );
+    assert_eq!(call.await.unwrap().status, ActionStatus::Succeeded);
+}
+
+/// A bind that is still queued when its queue budget runs out fails with the
+/// fixed busy message and releases its demand.
+#[tokio::test]
+async fn a_queued_bind_times_out_with_the_busy_message() {
+    let (worker, runs, state, links, computer, run) = hosted_bind_fixture();
+    worker.set_phase(computer, crate::workers::WorkerPhase::Queued);
+    let connector = hosted_connector_reason(
+        computer,
+        run,
+        Arc::clone(&worker),
+        &runs,
+        state,
+        &links,
+        "watcher",
+    )
+    .with_wait_timeouts(Duration::from_secs(2), Duration::from_secs(3))
+    .with_queue_timeout(Duration::from_millis(60));
+    let runtime = RemoteRuntime::lazy(
+        Arc::new(connector),
+        Id::new(),
+        links.ids(),
+        Duration::from_millis(50),
+    );
+    let result = tokio::time::timeout(
+        Duration::from_secs(1),
+        runtime.execute(Action::Shell {
+            command: "echo hi".to_owned(),
+        }),
+    )
+    .await
+    .expect("the queue budget ends the wait");
+    assert_eq!(result.status, ActionStatus::Failed);
+    assert_eq!(result.output.text, crate::workers::QUEUE_EXHAUSTED_MESSAGE);
+    assert!(!worker.has_run_demand(computer));
+}
+
+/// Interactive Runs get ten minutes in the queue and quiet Watcher checks two.
+#[test]
+fn queue_limits_follow_the_demand_reason() {
+    let (worker, runs, state, links, computer, run) = hosted_bind_fixture();
+    let action = hosted_connector_reason(
+        computer,
+        run,
+        Arc::clone(&worker),
+        &runs,
+        state.clone(),
+        &links,
+        "action",
+    );
+    assert_eq!(action.queue_limit(), Duration::from_secs(10 * 60));
+    let watcher = hosted_connector_reason(computer, run, worker, &runs, state, &links, "watcher");
+    assert_eq!(watcher.queue_limit(), Duration::from_secs(2 * 60));
+    assert_eq!(
+        watcher
+            .with_queue_timeout(Duration::from_millis(25))
+            .queue_limit(),
+        Duration::from_millis(25)
+    );
+}
+
+/// Leaving the queue gives the bind a fresh attach window from that moment.
+#[tokio::test]
+async fn leaving_the_queue_gives_the_bind_a_full_attach_window() {
+    let (worker, runs, state, links, computer, run) = hosted_bind_fixture();
+    worker.set_link_table(Arc::downgrade(&links));
+    worker.set_phase(computer, crate::workers::WorkerPhase::Queued);
+    let connector = hosted_connector_reason(
+        computer,
+        run,
+        Arc::clone(&worker),
+        &runs,
+        state,
+        &links,
+        "action",
+    )
+    .with_wait_timeouts(Duration::from_millis(100), Duration::from_secs(3))
+    .with_queue_timeout(Duration::from_secs(2));
+    let runtime = Arc::new(RemoteRuntime::lazy(
+        Arc::new(connector),
+        Id::new(),
+        links.ids(),
+        Duration::from_millis(50),
+    ));
+    let call = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::Shell {
+                    command: "echo hi".to_owned(),
+                })
+                .await
+        }
+    });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    while !worker.has_run_demand(computer) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the bind never acquired demand"
+        );
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    // Past the ordinary attach window while still queued.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(!call.is_finished());
+    // The Supervisor admits the Worker: the attach window restarts here.
+    worker.set_phase(computer, crate::workers::WorkerPhase::Starting);
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(
+        !call.is_finished(),
+        "the old attach deadline still ended the admitted bind"
+    );
+    let (frames, mut outgoing) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link = links.connect(
+        computer,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    let HostFrame::Action { id, .. } =
+        tokio::time::timeout(Duration::from_secs(1), outgoing.recv())
+            .await
+            .expect("the bind reaches the channel inside the fresh attach window")
+            .unwrap()
+    else {
+        panic!("expected an action frame");
+    };
+    link.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("hi")),
+            picture: None,
+        },
+    );
+    assert_eq!(call.await.unwrap().status, ActionStatus::Succeeded);
+    drop(runtime);
+}

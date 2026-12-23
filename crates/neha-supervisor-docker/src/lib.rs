@@ -31,4 +31,4 @@ pub use config::{Config, EgressMode, Resources, RuntimeMode, StandaloneConfig, S
 pub use error::Error;
 pub use neha::cluster::ResetState;
 pub use startup::{Running, StartupError, start};
-pub use supervisor::{Settings, Supervisor};
+pub use supervisor::{Settings, StartWorkerOutcome, Supervisor};

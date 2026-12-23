@@ -564,6 +564,19 @@ pub fn local_worker_filters() -> serde_json::Value {
     json!({"label": ["neha.worker=1", local_owner_label()]})
 }
 
+/// The label filter that lists every Worker this Supervisor mode owns.
+///
+/// Local mode scopes the list to its ownership marker on the engine. Standalone
+/// mode lists every Worker and filters out Local-owned containers locally, so a
+/// shared Docker engine never counts another deployment's Workers.
+#[must_use]
+pub fn worker_filters(mode: RuntimeMode) -> serde_json::Value {
+    match mode {
+        RuntimeMode::Local => local_worker_filters(),
+        RuntimeMode::Standalone => json!({"label": ["neha.worker=1"]}),
+    }
+}
+
 /// The label filter that lists every Workspace volume of one Space that a Local
 /// Supervisor created.
 #[must_use]

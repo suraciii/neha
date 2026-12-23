@@ -484,6 +484,7 @@ describe("the screen panel's controls", () => {
       ["not_taking_work", "The Computer is not taking new work. Try again in a moment."],
       ["taken", "Another viewer is using this screen."],
       ["not_started", "The screen could not be shown."],
+      ["queue_exhausted", "Hosted computers are busy and could not start right now."],
       [
         "image_pull_failed",
         "The Computer runtime image could not be downloaded. Try again in a moment.",
@@ -620,6 +621,48 @@ describe("the screen panel's starting note", () => {
     } as Computer;
     const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} computer={starting} />);
     expect(note(view)).toBe("Waking up the computer…");
+  });
+
+  it("names a queued Hosted Computer in the state pill and the wait note", () => {
+    const queued: Computer = {
+      kind: "hosted",
+      screen: true,
+      asleep: false,
+      starting: true,
+      queued: true,
+    } as Computer;
+    const [computer, setComputer] = createSignal<Computer>(queued);
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} computer={computer()} />);
+    expect(note(view)).toBe("Hosted computers are busy. Waiting for a slot…");
+    expect(view.container.querySelector(".screen__state")?.textContent).toBe("Queued");
+
+    flush(() => setLocale("zh-CN"));
+    expect(note(view)).toBe("托管电脑正忙，正在排队唤醒…");
+    expect(view.container.querySelector(".screen__state")?.textContent).toBe("排队中");
+    flush(() => setLocale("en-US"));
+
+    // The slot opened: the record keeps `starting` and drops `queued`, so the
+    // panel returns to its ordinary waking note.
+    flush(() => setComputer({ ...queued, queued: false }));
+    expect(note(view)).toBe("Waking up the computer…");
+    expect(view.container.querySelector(".screen__state")?.textContent).toBe("Starting…");
+
+    live();
+    expect(view.container.querySelector(".screen__note")).toBeNull();
+    expect(view.container.querySelector(".screen__state")?.textContent).toBe("Live");
+  });
+
+  it("uses a queued phase from the Space while the wait has no picture", () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    expect(note(view)).toBe("The screen is starting…");
+    expect(view.container.querySelector(".screen__state")?.textContent).toBe("Starting…");
+    flush(() => current().callbacks.onPhase?.("queued"));
+    expect(note(view)).toBe("Hosted computers are busy. Waiting for a slot…");
+    expect(view.container.querySelector(".screen__state")?.textContent).toBe("Queued");
+    // A later stage replaces the queue wait once the Space moves on.
+    flush(() => current().callbacks.onPhase?.("starting_desktop"));
+    expect(note(view)).toBe("Starting the Hosted Computer and browser…");
+    expect(view.container.querySelector(".screen__state")?.textContent).toBe("Starting…");
   });
 
   it("keeps the generic note for a Local Computer's own running display", () => {

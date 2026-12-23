@@ -98,6 +98,38 @@ pub(super) fn pod_is_terminal(pod: &Pod) -> bool {
     )
 }
 
+/// Whether Kubernetes reported this Pending Pod as unschedulable.
+pub(super) fn pod_is_unschedulable(pod: &Pod) -> bool {
+    let Some(status) = pod.status.as_ref() else {
+        return false;
+    };
+    if status.phase.as_deref() != Some("Pending") {
+        return false;
+    }
+    status.conditions.as_ref().is_some_and(|conditions| {
+        conditions.iter().any(|condition| {
+            condition.type_ == "PodScheduled"
+                && condition.status == "False"
+                && condition.reason.as_deref() == Some("Unschedulable")
+        })
+    })
+}
+
+/// Whether this Pod is one of the Supervisor's managed Worker Pods.
+///
+/// Transfer Job Pods carry the transfer role and reset Job child Pods have
+/// Job-derived names, so the Worker role, canonical labels, and deterministic
+/// Worker Pod name keep them out of capacity accounting.
+pub(super) fn is_managed_worker_pod(pod: &Pod) -> bool {
+    if managed_role(pod.meta()).ok() != Some(ManagedRole::Worker) {
+        return false;
+    }
+    let Ok((computer, _)) = canonical_worker(pod.meta()) else {
+        return false;
+    };
+    pod.name_any() == pod_name(&computer)
+}
+
 pub(super) fn pod_owned_by(pod: &Pod, uid: &str) -> bool {
     pod.metadata
         .owner_references

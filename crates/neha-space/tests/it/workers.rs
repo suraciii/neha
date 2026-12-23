@@ -2720,6 +2720,7 @@ async fn admin_inventory_lists_every_managed_computer() {
         mcp_error: None,
         asleep: false,
         starting: false,
+        queued: None,
         start_failed: None,
         restoring: None,
         awake_since: None,
@@ -3217,6 +3218,7 @@ async fn desktops_can_be_renamed() {
         mcp_error: None,
         asleep: false,
         starting: false,
+        queued: None,
         start_failed: None,
         restoring: None,
         awake_since: None,
@@ -3757,6 +3759,7 @@ fn hosted_view(computer: Id, owner: Id, name: &str) -> neha_space::ComputerView 
         mcp_error: None,
         asleep: true,
         starting: false,
+        queued: None,
         start_failed: None,
         restoring: None,
         awake_since: None,
@@ -6520,5 +6523,128 @@ async fn a_transfer_wakes_a_sleeping_hosted_destination_with_a_narrow_write() {
     device.close(None).await.ok();
     source_device.close(None).await.ok();
     _provider_task.abort();
+    running.shutdown().await;
+}
+
+/// A worker-backed watch announces the Supervisor queue stage, then ends at
+/// once with the fixed busy refusal when the queue rejects the Worker instead
+/// of waiting out the attach limit as an offline Computer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_watch_reports_the_queue_then_the_busy_refusal() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let creates = Arc::new(AtomicUsize::new(0));
+    let starts = Arc::new(AtomicUsize::new(0));
+    let create_counter = Arc::clone(&creates);
+    let start_counter = Arc::clone(&starts);
+    let app = axum::Router::new()
+        .route(
+            "/v1/workers",
+            axum::routing::post(move |axum::Json(_body): axum::Json<Value>| {
+                let creates = Arc::clone(&create_counter);
+                async move {
+                    creates.fetch_add(1, Ordering::SeqCst);
+                    (
+                        axum::http::StatusCode::CREATED,
+                        axum::Json(json!({"container": "fake-worker"})),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/v1/workers/{computer}/start",
+            axum::routing::post(move |axum::Json(_body): axum::Json<Value>| {
+                let starts = Arc::clone(&start_counter);
+                async move {
+                    if starts.fetch_add(1, Ordering::SeqCst) == 0 {
+                        (
+                            axum::http::StatusCode::ACCEPTED,
+                            axum::Json(json!({
+                                "status": "queued",
+                                "retry_after_ms": 200,
+                                "pressure": "full",
+                                "reason": "capacity_limit",
+                            })),
+                        )
+                    } else {
+                        (
+                            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                            axum::Json(json!({
+                                "code": "capacity_exhausted",
+                                "error": "hosted compute queue is full",
+                            })),
+                        )
+                    }
+                }
+            }),
+        )
+        .route(
+            "/v1/workers/{computer}/stop",
+            axum::routing::post(|| async { axum::http::StatusCode::NO_CONTENT }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let supervisor_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let running = start_with_worker_config(
+        worker_home(&dir),
+        0,
+        Some(WorkerConfig::for_test(
+            format!("http://{address}"),
+            "supervisor-secret",
+            false,
+            Duration::from_secs(3600),
+        )),
+    )
+    .await
+    .unwrap();
+    let session = neha_space::test_support::server::sign_in(&running, "Ada").await;
+    let token = session["token"].as_str().unwrap().to_owned();
+    let mut socket = open_socket(&running.url(), &token).await;
+    let bot = command(
+        &mut socket,
+        CommandCall::BotCreate(BotCreate {
+            description: None,
+            name: "Queued".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+            instructions: None,
+        }),
+    )
+    .await;
+    let bot: Id = serde_json::from_value(bot["bot"]["id"].clone()).unwrap();
+
+    let mut request = format!("ws://{}/api/screens/{bot}", running.addr)
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    let (mut viewer, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    assert_eq!(next_viewer_phase(&mut viewer).await, "waking");
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), next_viewer_phase(&mut viewer))
+            .await
+            .expect("the watch announces the Supervisor queue stage"),
+        "queued"
+    );
+    let told = tokio::time::timeout(Duration::from_secs(5), next_viewer_text(&mut viewer))
+        .await
+        .expect("the queue refusal ends the watch instead of waiting out the attach limit");
+    assert_eq!(told["code"], json!("queue_exhausted"));
+    assert_eq!(
+        told["error"],
+        json!("the Hosted Computer is busy and could not start right now")
+    );
+    assert_eq!(creates.load(Ordering::SeqCst), 1);
+    assert_eq!(starts.load(Ordering::SeqCst), 2);
+
+    viewer.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    supervisor_task.abort();
     running.shutdown().await;
 }

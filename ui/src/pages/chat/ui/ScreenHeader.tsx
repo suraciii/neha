@@ -13,6 +13,8 @@ export default function ScreenHeader(props: {
   immersive: boolean;
   title: string;
   state: ScreenState;
+  // A Hosted Computer still waiting for an active slot while the screen opens.
+  queued?: boolean;
   readOnly: boolean;
   controlled: boolean;
   claiming: boolean;
@@ -69,7 +71,11 @@ export default function ScreenHeader(props: {
       <StatePill
         class="screen__state"
         state={props.state === "live" ? "connected" : props.state === "failed" ? "failed" : "idle"}
-        label={t(`screen.state.${props.state}`)}
+        label={
+          props.state === "starting" && props.queued === true
+            ? t("computer.state.queued")
+            : t(`screen.state.${props.state}`)
+        }
       />
       <span class="screen__spacer" />
       <Show when={props.state === "live"}>
