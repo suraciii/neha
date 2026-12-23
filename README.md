@@ -2,9 +2,12 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
+[![CI](https://github.com/suraciii/neha/actions/workflows/ci.yml/badge.svg)](https://github.com/suraciii/neha/actions/workflows/ci.yml)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
+
 *Neha is here.*
 
-Neha is an open-source, self-hosted AI assistant built for everyday work and real machines. Run it locally on your own computer or self-host it for yourself and your team, using your own model providers. Its Bots work on real computers—isolated containers, your own desktop, or SSH hosts—turn messy tasks into clean interactive Cards and Pages on mobile and desktop, keep running while you are away, and pause whenever they need your approval or decision.
+An open-source alternative to Grok Bot. Run it local-only on your own computer or self-host it for a team—bring your own LLM providers and computers, continue your work from your phone or Telegram, and share your Bots with others.
 
 [Get started](#get-started) · [Why Neha](#why-neha) · [See it in action](#see-it-in-action) · [How it works](#how-it-works) · [Platforms](#platforms) · [Security & privacy](#privacy-and-security) · [Documentation](#documentation) · [Vision](specs/VISION.md)
 
@@ -12,40 +15,81 @@ Neha is an open-source, self-hosted AI assistant built for everyday work and rea
 
 ## Why Neha
 
-- **Interactive Cards and Pages, built for mobile and desktop**: Instead of burying you in long text walls, Bots answer with structured inline Cards (metrics, tabs, progress meters, and one-tap actions) and shareable interactive Pages—designed to read and act on in seconds from your phone or desktop.
-- **Real computers, live control**: Bots run shells, files, browsers, native apps, and coding tools (such as Codex or `pi`) inside isolated Hosted Computers, on your own Local Computer, or over SSH. Watch a Bot's screen live and take control at any moment.
-- **Always on, with human guardrails**: Bots keep Memory across conversations, run scheduled Automations and command watchers in the background, deliver Files and Pages, and pause for your Approval, Question, or Credential request when an action crosses a boundary.
-- **Vault that keeps secrets out of model context**: Store credentials and personal details in the Space Vault. Secrets are injected only into approved tool executions and scrubbed from every output the model sees.
-- **Solo by default, team when you need it**: Start in a one-to-one Chat with your Primary Bot; expand to shared Groups, Boards, Tasks, and shared Bots whenever work involves teammates or parallel tracks.
-- **Your models, your tools, your channels**: Connect major model providers, custom OpenAI-compatible or Anthropic endpoints, and local models. Extend Bots with MCP servers, Skills, and Plugins, export or import offline Bot templates, and talk to your Bots through Web, Desktop, Android, CLI, WeChat, or Telegram.
-- **Reach your computer from anywhere**: Pair a phone or laptop over encrypted Direct Access on your local network, or connect through a self-hosted Relay, Tailscale Serve, or your own HTTPS reverse proxy.
-- **Full CLI parity & bilingual UI**: Every action available in the browser and desktop UI works from the `neha` CLI for scripting and automation. The interface speaks English and Simplified Chinese out of the box.
+- **Local-only or self-hosted**: Start on your own computer with zero server setup, or self-host for a team with Docker Compose or Kubernetes.
+- **Bring your own models and computers**: Connect major, custom, or local LLM providers, and let Bots work on isolated Hosted Computers, your own Local Computer, or SSH hosts—with live [Screen viewing and takeover](docs/screen.md).
+- **Continue on your phone**: Pair the [Android app](docs/android.md) directly over your local network or Tailscale, or reach your Space from the Android app or any mobile browser via Tailscale Serve, a self-hosted Relay, or your own domain.
+- **Chat on Telegram**: Talk to your Bots, receive deliverables, and answer Approvals directly in [Telegram](docs/channels.md).
+- **Share your Bots with others**: Start solo in a 1:1 Chat, expand to shared [Groups](docs/groups.md) and [Boards](docs/boards.md), or share stripped `.neha-bot` [Bot templates](docs/bot-templates.md) offline or via public links.
+- **Interactive Cards, Pages, and guardrails**: Bots reply with scannable Cards and versioned [Pages](docs/pages.md) instead of text walls, support [voice](docs/voice.md), Office documents, MCP servers, Skills, and Plugins, keep secrets in a [Vault](docs/vault.md) outside model context, and pause before irreversible actions.
+- **Full CLI parity & bilingual UI**: Every action in the web and desktop UI works from the `neha` CLI for scripting and automation; the interface supports English and Simplified Chinese out of the box.
 
 ## See it in action
 
-### Inline custom Cards and interactive Pages
+| Inline Cards and interactive Pages | One-tap draft review and decisions |
+| --- | --- |
+| Scannable Cards with tabs and one-tap actions in Chat, plus full versioned [Pages](docs/pages.md) side by side. ![Neha desktop view with an inline headphone comparison Card alongside an interactive Amazon Headphone Picks Page](docs/assets/hero-desktop.webp) | Clean draft summaries and one-tap choices before sending mail or crossing a boundary ([Email](docs/email.md), [Approvals](docs/approvals.md)). ![Inbox Bot presenting a Reply to Sarah Chen draft Card and a two-option confirmation Card](docs/assets/email-card.webp) |
 
-Ask a Bot to compare options or compile research: it posts a scannable inline Card with tabs and one-tap actions right in Chat, and opens a full versioned [Page](docs/pages.md) side by side when you want deeper detail.
+| Humans and Bots in one Group | Shared four-lane Boards |
+| --- | --- |
+| Mention Bots in a shared [Group](docs/groups.md) to post structured research Cards in a focused Thread. ![Product Group conversation with a structured User Interviews Card inside the open Thread](docs/assets/team-group.webp) | Bots pick up ready Tasks on a [Board](docs/boards.md) and pause in **Needs attention** whenever a decision waits on you. ![Q2 Plan four-lane Board highlighting a Waiting on you decision Task](docs/assets/product-board.webp) |
 
-![Neha desktop view with an inline headphone comparison Card alongside an interactive Amazon Headphone Picks Page](docs/assets/hero-desktop.webp)
+## Get started
 
-### One-tap draft review and decisions
+Download a published build from [GitHub Releases](https://github.com/suraciii/neha/releases), deploy a server with Docker Compose, or build from source.
 
-Before a Bot sends mail or takes an important step, it presents a clean summary Card alongside one-tap choices so you can confirm or adjust in seconds—on desktop or from your phone. See [Email](docs/email.md) and [Approvals](docs/approvals.md).
+### Desktop and Android
 
-![Inbox Bot presenting a Reply to Sarah Chen draft Card and a two-option confirmation Card](docs/assets/email-card.webp)
+- **macOS** (Apple Silicon & Intel): download `Neha-<version>-mac-arm64.dmg` or `Neha-<version>-mac-x64.dmg` and choose **Start on this computer** for a Local Space, or **Connect to Neha remotely** to join an existing Space. See [Use Neha Desktop](docs/desktop.md).
+- **Windows**: download `Neha-Setup-<version>.exe` to run a Local Space or join an existing Space. See [Use Neha Desktop](docs/desktop.md).
+- **Android**: install `Neha-<version>-release.apk` and pair by scanning your Space's QR code. See [Use Neha on Android](docs/android.md).
 
-### Humans and Bots in one Group
+### Linux single binary
 
-Bring teammates and specialized Bots into a shared [Group](docs/groups.md). Mention a Bot to research or draft in a focused Thread while everyone keeps the full context.
+```bash
+VERSION=2026.12.0
+tar -xzf "neha-v${VERSION}-linux-x86_64.tar.gz"
+cd "neha-${VERSION}-linux-x86_64"
+NEHA_HOME="$HOME/.local/state/neha" ./neha serve
+```
 
-![Product Group conversation with a structured User Interviews Card inside the open Thread](docs/assets/team-group.webp)
+Open the one-time `Setup:` link printed on startup to create your account and connect a model provider.
 
-### Shared Boards that move work forward
+### Self-hosted server (Docker Compose)
 
-Track parallel work on a four-lane [Board](docs/boards.md). Bots pick up ready Tasks automatically and pause in **Needs attention** whenever a decision waits on you.
+Run an always-on Space with HTTPS (Caddy), PostgreSQL, and isolated Hosted Computers:
 
-![Q2 Plan four-lane Board highlighting a Waiting on you decision Task](docs/assets/product-board.webp)
+```bash
+git clone https://github.com/suraciii/neha.git
+cd neha/deploy
+cp .env.example .env
+# Set NEHA_DOMAIN, NEHA_HOST_DATA_DIR, NEHA_SUPERVISOR_TOKEN, and NEHA_POSTGRES_PASSWORD
+docker compose pull && docker compose up -d
+```
+
+Then read `docker compose logs space` for the one-time setup link. See [Install Neha](docs/install.md) for full instructions, release channels, and [Kubernetes deployment](docs/cluster.md).
+
+### From source
+
+Build and install `neha` and its web client into `~/.local`:
+
+```bash
+git clone https://github.com/suraciii/neha.git
+cd neha
+just doctor && just install
+NEHA_HOME="$HOME/.local/state/neha" neha serve
+```
+
+See [Building and verification](docs/building.md) for toolchain requirements.
+
+### Verify downloads
+
+Every release archive, installer, and APK ships with a GitHub build provenance attestation (and `.sha256` checksums for Linux archives):
+
+```bash
+VERSION=2026.12.0
+sha256sum -c "neha-v${VERSION}-linux-x86_64.tar.gz.sha256"
+gh attestation verify "neha-v${VERSION}-linux-x86_64.tar.gz" --repo suraciii/neha
+```
 
 ## How it works
 
@@ -54,7 +98,7 @@ flowchart LR
   subgraph Clients["Clients"]
     Web["Web / Desktop / Android"]
     CLI["neha CLI"]
-    IM["WeChat / Telegram"]
+    IM["Telegram / Channels"]
   end
 
   subgraph Space["Neha Space (Local or Self-Hosted)"]
@@ -76,49 +120,6 @@ flowchart LR
   Space --> Local
   Space --> SSH
   Space --> Models
-```
-
-## Get started
-
-Download a published build from [GitHub Releases](https://github.com/suraciii/neha/releases), or deploy a server with Docker Compose.
-
-### Desktop and mobile
-
-- **macOS** (Apple Silicon & Intel): download `Neha-<version>-mac-arm64.dmg` or `Neha-<version>-mac-x64.dmg` and choose **Start on this computer** for a Local Space, or **Connect to Neha remotely** to join an existing Space. See [Use Neha Desktop](docs/desktop.md).
-- **Windows**: download `Neha-Setup-<version>.exe` to run a Local Space or join an existing Space. See [Use Neha Desktop](docs/desktop.md).
-- **Android**: install `Neha-<version>-release.apk` and connect by scanning your Space's QR code. See [Use Neha on Android](docs/android.md).
-
-### Linux single binary
-
-```bash
-tar -xzf neha-v<version>-linux-x86_64.tar.gz
-cd neha-<version>-linux-x86_64
-NEHA_HOME="$HOME/.local/state/neha" ./neha serve
-```
-
-Open the one-time `Setup:` link printed on startup to create your account and connect a model provider.
-
-### Self-hosted server (Docker Compose)
-
-Run an always-on Space with HTTPS (Caddy), PostgreSQL, and isolated Hosted Computers:
-
-```bash
-git clone https://github.com/suraciii/neha.git
-cd neha/deploy
-cp .env.example .env
-# Set NEHA_DOMAIN, NEHA_HOST_DATA_DIR, NEHA_SUPERVISOR_TOKEN, and NEHA_POSTGRES_PASSWORD
-docker compose pull && docker compose up -d
-```
-
-Then read `docker compose logs space` for the one-time setup link. See [Install Neha](docs/install.md) for full instructions, release channels, and [Kubernetes deployment](docs/cluster.md).
-
-### Verify downloads
-
-Every release archive, installer, and APK ships with a GitHub build provenance attestation (and `.sha256` checksums for Linux archives):
-
-```bash
-sha256sum -c neha-v<version>-linux-x86_64.tar.gz.sha256
-gh attestation verify neha-v<version>-linux-x86_64.tar.gz --repo suraciii/neha
 ```
 
 ## Platforms
@@ -165,14 +166,6 @@ Repository layout:
 - `ui/` — Web client (SolidJS, TypeScript) served directly by the Space
 - `apps/` — Desktop (Electron) and Android shells
 - `deploy/` — Docker Compose and Kubernetes manifests
-
-Build and install from source:
-
-```bash
-just doctor
-just install
-NEHA_HOME="$HOME/.local/state/neha" neha serve
-```
 
 Run `just ci` for the full verification suite. See [Building and verification](docs/building.md) and [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
 
