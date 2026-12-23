@@ -105,6 +105,21 @@ pub struct RunRequest {
     pub native_web_search: Option<NativeWebSearchSpec>,
 }
 
+/// The web tools one Model step offers, returned by [`Recorder::web_search_plan`].
+///
+/// The loop applies a plan before every step, so a Run can switch from a
+/// vendor-native search that a Provider refused to its own built-in tools (or
+/// back) without losing the rest of its search and page-reading ability.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WebSearchStepPlan {
+    /// The vendor-native web tools the step enables, when any.
+    pub native_web_search: Option<NativeWebSearchSpec>,
+    /// Whether the built-in `web_search` tool is offered.
+    pub offer_web_search: bool,
+    /// Whether the built-in `web_fetch` tool is offered.
+    pub offer_web_fetch: bool,
+}
+
 impl RunRequest {
     /// Builds a request with the built-in tools.
     #[must_use]
@@ -831,6 +846,20 @@ pub trait Recorder {
     fn budget_exceeded(&mut self) -> impl Future<Output = Option<BudgetExceeded>> + Send {
         std::future::ready(None)
     }
+
+    /// Returns the web tools the next Model step offers, or `None` to keep
+    /// the current offer.
+    ///
+    /// The loop asks before every step, a resumed step included. A plan that
+    /// differs from the current offer swaps only the built-in `web_search`
+    /// and `web_fetch` schemas and the native web setting; every other tool
+    /// keeps its order, and an unchanged plan touches nothing, so a Provider's
+    /// cached prompt prefix stays warm.
+    fn web_search_plan(
+        &mut self,
+    ) -> impl Future<Output = Result<Option<WebSearchStepPlan>, LoopError>> + Send {
+        std::future::ready(Ok(None))
+    }
 }
 
 /// Which of a Run's two compaction slots one compaction call spends.
@@ -1030,6 +1059,37 @@ fn runs_on_computer(call: &Result<tools::Call, String>) -> bool {
     )
 }
 
+/// Applies one step's web route to the Run's tool table and native web fields.
+///
+/// Only the built-in `web_search` and `web_fetch` schemas move; every other
+/// tool keeps its place, and a plan matching the current table changes
+/// nothing, so a Provider's cached prompt prefix stays warm.
+fn apply_web_search_step_plan(
+    tools: &mut Vec<ToolSpec>,
+    native_web_search: &mut Option<NativeWebSearchSpec>,
+    plan: &WebSearchStepPlan,
+) {
+    *native_web_search = plan.native_web_search;
+    let is_web = |name: &str| name == tools::WEB_SEARCH || name == tools::WEB_FETCH;
+    let has_search = tools.iter().any(|tool| tool.name == tools::WEB_SEARCH);
+    let has_fetch = tools.iter().any(|tool| tool.name == tools::WEB_FETCH);
+    if has_search == plan.offer_web_search && has_fetch == plan.offer_web_fetch {
+        return;
+    }
+    let position = tools.iter().position(|tool| is_web(&tool.name));
+    tools.retain(|tool| !is_web(&tool.name));
+    let wanted: Vec<ToolSpec> = tools::web_specs()
+        .into_iter()
+        .filter(|spec| match spec.name.as_str() {
+            tools::WEB_SEARCH => plan.offer_web_search,
+            tools::WEB_FETCH => plan.offer_web_fetch,
+            _ => false,
+        })
+        .collect();
+    let at = position.unwrap_or(tools.len());
+    tools.splice(at..at, wanted);
+}
+
 /// How many consecutive failures of one signature earn a convergence hint.
 const FAILURE_STREAK_THRESHOLD: u8 = 3;
 
@@ -1161,6 +1221,9 @@ where
     // A load appends schemas to the run's tools; the earlier declarations
     // keep their order so the prompt prefix stays stable.
     let mut tools = tools;
+    // A Run's web routing is re-planned before every step; the request's
+    // initial plan is the first step's.
+    let mut native_web_search = native_web_search;
     let mut messages = Vec::with_capacity(history.len() + 8);
     messages.push(Message::system(system));
     messages.extend(history);
@@ -1209,6 +1272,12 @@ where
         }
         if let Some(outcome) = budget_outcome(recorder, usage).await {
             return Ok(outcome);
+        }
+        // The Space re-plans the web tools before every step, so a native
+        // refusal or a client-search cooldown changes the next request instead
+        // of leaving the whole Run without search and page reading.
+        if let Some(plan) = recorder.web_search_plan().await? {
+            apply_web_search_step_plan(&mut tools, &mut native_web_search, &plan);
         }
         let PreparedStep {
             calls,

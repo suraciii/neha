@@ -444,7 +444,7 @@ describe("Settings read state", () => {
     expect(inventoryReads()).toBe(2);
   });
 
-  it("refreshes only the Admin inventory on a direct Space Computers address event", async () => {
+  it("refreshes both lists on a direct Space Computers address event", async () => {
     const readComputers = vi.fn(async () => [computer]);
     const { state, setComputerEvents, command } = harness({
       readComputers,
@@ -459,7 +459,7 @@ describe("Settings read state", () => {
 
     setComputerEvents(1);
     await vi.waitFor(() => expect(inventoryReads()).toBe(2));
-    expect(readComputers).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(readComputers).toHaveBeenCalledTimes(2));
   });
 
   it("reads again when the shared Computer reader was superseded", async () => {

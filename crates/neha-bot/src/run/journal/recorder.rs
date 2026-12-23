@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 
 use crate::approval::{cautions_for_call_with_script, skill_script_is_read_only};
 use crate::memory::{MemoryWrite, memory_entries_for_call, plan_memory_with_entries};
-use crate::ports::BotToolFailureStatus;
+use crate::ports::{BotToolFailureStatus, RunWebSearchRefresh};
 
 use super::RunLog;
 use super::answers::{approval_summary, created_bot_from_output};
@@ -152,6 +152,11 @@ pub struct RunRecorder<'a> {
     /// The system Message this Run sends, and whether a compaction asked the
     /// next request to carry a rebuilt one.
     pub instruction: InstructionState,
+    /// The web routing context the loop re-plans before every Model step.
+    ///
+    /// A recorder that does not drive a conversational Model loop leaves it
+    /// `None`; the loop then keeps the plan the Run started with.
+    pub web_search: Option<RunWebSearchRefresh>,
 }
 
 impl RunRecorder<'_> {
@@ -662,6 +667,32 @@ impl Recorder for RunRecorder<'_> {
             .lock()
             .ok()
             .and_then(|mut runtime| runtime.take_resume_note(&state, self.log.run)))
+    }
+
+    async fn web_search_plan(&mut self) -> Result<Option<neha_loop::WebSearchStepPlan>, LoopError> {
+        let Some(refresh) = self.web_search.as_ref() else {
+            return Ok(None);
+        };
+        let Some(plan) = self
+            .log
+            .deps
+            .model
+            .refresh_run_web_search(
+                self.log.state(),
+                &refresh.provider,
+                &refresh.model,
+                refresh.chat,
+                refresh.acting,
+            )
+            .await
+        else {
+            return Ok(None);
+        };
+        Ok(Some(neha_loop::WebSearchStepPlan {
+            native_web_search: plan.native_web_search,
+            offer_web_search: plan.offer_web_search,
+            offer_web_fetch: plan.offer_web_fetch,
+        }))
     }
 
     async fn steers(&mut self) -> Result<Vec<neha_loop::Steer>, LoopError> {

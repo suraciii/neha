@@ -561,6 +561,14 @@ const console: Record<ConsoleKey, string> = {
   "console.admin.webSearch.title": "部署联网搜索",
   "console.admin.webSearch.hint":
     "为没有单独联网搜索设置的 Space 选择搜索后端。每次调用按你设置的价格计入 Space 额度。",
+  "console.admin.webSearch.mode": "模式",
+  "console.admin.webSearch.mode.auto": "自动",
+  "console.admin.webSearch.mode.auto.hint": "模型自带免费搜索时先用它，否则选择可用的最省来源。",
+  "console.admin.webSearch.mode.preferNative": "优先使用模型自带搜索",
+  "console.admin.webSearch.mode.preferNative.hint":
+    "模型支持自带搜索时就用它，否则使用可用的搜索来源。",
+  "console.admin.webSearch.mode.off": "关闭",
+  "console.admin.webSearch.mode.off.hint": "Bot 不能搜索网页，也不能读取网页。",
   "console.admin.webSearch.provider": "搜索后端",
   "console.admin.webSearch.provider.auto": "自动",
   "console.admin.webSearch.provider.auto.hint":
@@ -596,14 +604,11 @@ const console: Record<ConsoleKey, string> = {
   "console.admin.webSearch.key.placeholder": "粘贴 API 密钥",
   "console.admin.webSearch.key.status.saved": "密钥已保存",
   "console.admin.webSearch.key.status.missing": "未保存密钥",
-  "console.admin.webSearch.key.status.available": "密钥已保存或可用",
+  "console.admin.webSearch.key.status.reused": "正在使用部署提供商密钥",
   "console.admin.webSearch.key.hint.saved": "已保存密钥。留空则保持不变。",
   "console.admin.webSearch.key.hint.none": "此来源尚未保存密钥。请输入密钥并保存。",
-  "console.admin.webSearch.key.hint.available":
-    "已保存密钥，或有可用的部署 DeepSeek 提供商。输入新密钥可替换已保存的密钥。",
-  "console.admin.webSearch.key.hint.notNeeded": "SearXNG 不需要 API 密钥。",
-  "console.admin.webSearch.key.hint.auto":
-    "自动模式复用已启用的官方 DeepSeek 部署提供商，不读取保存的密钥。",
+  "console.admin.webSearch.key.hint.reused":
+    "当前后端复用已连接的 DeepSeek 部署提供商密钥。在此输入密钥可保存自己的密钥。",
   "console.admin.webSearch.key.hint.saveFirst": "请先保存后端，再设置密钥。",
   "console.admin.webSearch.key.save": "保存密钥",
   "console.admin.webSearch.key.clear": "清除密钥",
@@ -619,6 +624,8 @@ const console: Record<ConsoleKey, string> = {
   "console.admin.webSearch.test.ok.one": "{provider} 返回了 1 条结果。",
   "console.admin.webSearch.test.ok.many": "{provider} 返回了 {count} 条结果。",
   "console.admin.webSearch.test.error": "部署联网搜索测试失败。",
+  "console.admin.webSearch.test.off":
+    "联网搜索已关闭。请选择自动或优先使用模型自带搜索，保存后再测试。",
   "console.admin.webSearch.loadFailed": "未能读取部署联网搜索设置。",
 };
 

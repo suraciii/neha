@@ -1,6 +1,8 @@
 //! The upgraded WebSocket tunnel between a client and a Space.
 
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use hyper::upgrade::OnUpgrade as HyperOnUpgrade;
@@ -8,6 +10,37 @@ use hyper::upgrade::Upgraded;
 use hyper_util::rt::tokio::WithTokioIo;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::Instant;
+
+/// Lock-free shared last-activity timestamp for both halves of a WebSocket
+/// tunnel, so active data chunks neither churn Tokio's timer wheel nor wake
+/// the opposite copy direction.
+pub(super) struct TunnelActivity {
+    origin: Instant,
+    last_nanos: AtomicU64,
+}
+
+impl TunnelActivity {
+    pub(super) fn new() -> Self {
+        Self {
+            origin: Instant::now(),
+            last_nanos: AtomicU64::new(0),
+        }
+    }
+
+    fn touch(&self) {
+        let elapsed = u64::try_from(
+            Instant::now()
+                .saturating_duration_since(self.origin)
+                .as_nanos(),
+        )
+        .unwrap_or(u64::MAX);
+        self.last_nanos.fetch_max(elapsed, Ordering::Relaxed);
+    }
+
+    fn last(&self) -> Instant {
+        self.origin + Duration::from_nanos(self.last_nanos.load(Ordering::Relaxed))
+    }
+}
 
 const TUNNEL_BUFFER: usize = 16 * 1024;
 
@@ -38,14 +71,14 @@ pub(super) async fn tunnel(
     let backend = backend.map_err(|error| std::io::Error::other(error.to_string()))?;
     let (mut client_read, mut client_write) = upgraded_io(client)?;
     let (mut backend_read, mut backend_write) = upgraded_io(backend)?;
-    let (activity, _) = tokio::sync::watch::channel(Instant::now());
+    let activity = Arc::new(TunnelActivity::new());
     let mut frames = FrameProgress::default();
     let outcome = {
         let to_backend = copy_direction(
             &mut client_read,
             &mut backend_write,
             idle_timeout,
-            activity.clone(),
+            Arc::clone(&activity),
         );
         let to_client = copy_to_client(
             &mut backend_read,
@@ -53,7 +86,7 @@ pub(super) async fn tunnel(
             &mut frames,
             &mut shutdown,
             idle_timeout,
-            activity.clone(),
+            activity,
         );
         tokio::select! {
             result = to_backend => TunnelOutcome::Ended(result),
@@ -262,15 +295,16 @@ pub(super) async fn copy_to_client<R, W>(
     frames: &mut FrameProgress,
     shutdown: &mut tokio::sync::watch::Receiver<bool>,
     idle_timeout: Duration,
-    activity: tokio::sync::watch::Sender<Instant>,
+    activity: Arc<TunnelActivity>,
 ) -> std::io::Result<CopyOutcome>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
     let mut buffer = [0_u8; TUNNEL_BUFFER];
-    let mut changed = activity.subscribe();
     let mut close_started: Option<Instant> = None;
+    let idle = tokio::time::sleep_until(activity.last() + idle_timeout);
+    tokio::pin!(idle);
     loop {
         if close_started.is_none() && *shutdown.borrow() {
             close_started = Some(Instant::now());
@@ -287,20 +321,19 @@ where
             if read == 0 {
                 return Ok(CopyOutcome::Ended);
             }
-            activity.send_replace(Instant::now());
+            activity.touch();
             writer.write_all(&buffer[..read]).await?;
             writer.flush().await?;
             frames.advance(&buffer[..read]);
             continue;
         }
-        let deadline = *changed.borrow() + idle_timeout;
         tokio::select! {
             result = reader.read(&mut buffer) => {
                 let read = result?;
                 if read == 0 {
                     return Ok(CopyOutcome::Ended);
                 }
-                activity.send_replace(Instant::now());
+                activity.touch();
                 writer.write_all(&buffer[..read]).await?;
                 writer.flush().await?;
                 frames.advance(&buffer[..read]);
@@ -312,14 +345,15 @@ where
                     close_started = Some(Instant::now());
                 }
             }
-            _ = changed.changed() => {}
-            _ = tokio::time::sleep_until(deadline) => {
-                if Instant::now() >= *changed.borrow() + idle_timeout {
+            () = &mut idle => {
+                let next_deadline = activity.last() + idle_timeout;
+                if Instant::now() >= next_deadline {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::TimedOut,
                         "WebSocket idle timeout",
                     ));
                 }
+                idle.as_mut().reset(next_deadline);
             }
         }
     }
@@ -339,35 +373,36 @@ async fn copy_direction<R, W>(
     reader: &mut R,
     writer: &mut W,
     idle_timeout: Duration,
-    activity: tokio::sync::watch::Sender<Instant>,
+    activity: Arc<TunnelActivity>,
 ) -> std::io::Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
     let mut buffer = [0_u8; TUNNEL_BUFFER];
-    let mut changed = activity.subscribe();
+    let idle = tokio::time::sleep_until(activity.last() + idle_timeout);
+    tokio::pin!(idle);
     loop {
-        let deadline = *changed.borrow() + idle_timeout;
         tokio::select! {
             result = reader.read(&mut buffer) => {
                 let read = result?;
                 if read == 0 {
                     return Ok(());
                 }
-                activity.send_replace(Instant::now());
+                activity.touch();
                 writer.write_all(&buffer[..read]).await?;
                 writer.flush().await?;
             }
-            _ = tokio::time::sleep_until(deadline) => {
-                if Instant::now() >= *changed.borrow() + idle_timeout {
+            () = &mut idle => {
+                let next_deadline = activity.last() + idle_timeout;
+                if Instant::now() >= next_deadline {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::TimedOut,
                         "WebSocket idle timeout",
                     ));
                 }
+                idle.as_mut().reset(next_deadline);
             }
-            _ = changed.changed() => {}
         }
     }
 }

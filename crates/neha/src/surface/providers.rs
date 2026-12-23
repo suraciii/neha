@@ -380,6 +380,10 @@ pub struct WebSearchConfigView {
     /// read, so an export or copy can never carry a stale flag.
     #[serde(default)]
     pub has_api_key: bool,
+    /// Whether this scope stores its own sealed Search API key (not one reused
+    /// from a DeepSeek Model Provider).
+    #[serde(default)]
+    pub has_dedicated_key: bool,
     /// The Deployment's per-call hosted search price, when one is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -395,8 +399,16 @@ impl WebSearchConfigView {
             provider: config.provider,
             base_url: config.base_url.clone(),
             has_api_key,
+            has_dedicated_key: false,
             price_per_1k_micro_usd: config.price_per_1k_micro_usd,
         }
+    }
+
+    /// Sets whether this scope stores its own sealed Search API key.
+    #[must_use]
+    pub const fn with_dedicated_key(mut self, has_dedicated_key: bool) -> Self {
+        self.has_dedicated_key = has_dedicated_key;
+        self
     }
 
     /// Returns the default view: automatic mode with no dedicated backend or key.

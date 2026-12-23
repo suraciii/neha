@@ -13,7 +13,7 @@ use neha::model::{NativeWebSearchSpec, WebSearchUnavailable};
 use neha::surface::{
     StoredWebSearchConfig, WebSearchConfigView, WebSearchMode, WebSearchProviderKind,
 };
-use neha::usage::ProviderScope;
+use neha::usage::{DEEPSEEK_SEARCH_PRICE_PER_1K_MICRO_USD, ProviderScope};
 use neha_model_client::web::{
     NativeSearchCapability, NativeSearchCost, NativeSearchStrategy, SearchBackend,
 };
@@ -22,9 +22,6 @@ use neha_record::state::{ProviderView, State, StateCollections as _};
 
 /// The most vendor-native web calls one reply may make.
 pub(crate) const NATIVE_WEB_SEARCH_MAX_USES: u32 = 6;
-
-/// DeepSeek's standalone search price in micro-USD per 1,000 successful calls.
-pub(crate) const DEEPSEEK_SEARCH_PRICE_PER_1K_MICRO_USD: u64 = 750_000;
 
 /// The DeepSeek API base address a dedicated Search key uses.
 const DEEPSEEK_DEFAULT_BASE_URL: &str = "https://api.deepseek.com";
@@ -418,11 +415,28 @@ async fn resolve_client_search_inner(
 ) -> Option<ResolvedClientSearch> {
     let personal_allowed = solo
         && scope.allow_personal_providers
-        && matches!(
-            effective_scope,
-            WebSearchScope::Personal | WebSearchScope::Default
-        );
-    let space_allowed = !matches!(effective_scope, WebSearchScope::Deployment);
+        && match effective_scope {
+            // A Space that saved only the default Automatic configuration did
+            // not choose a provider; its solo owner may still reuse a
+            // Personal DeepSeek Provider.
+            WebSearchScope::Space => !config.names_provider(),
+            WebSearchScope::Personal | WebSearchScope::Default | WebSearchScope::Deployment => true,
+        };
+    if effective_scope == WebSearchScope::Deployment {
+        // The Deployment backend is an inherited hosted fallback, never a
+        // local choice: reuse the local DeepSeek Providers first so a hosted
+        // backend never overrides a Space's or Person's own DeepSeek key.
+        return resolve_automatic_search(
+            scope,
+            secrets,
+            delegated,
+            acting,
+            personal_allowed,
+            respect_cooldown,
+            config.names_provider().then_some(config.provider),
+        )
+        .await;
+    }
     match config.provider {
         WebSearchProviderKind::Auto => {
             resolve_automatic_search(
@@ -431,21 +445,13 @@ async fn resolve_client_search_inner(
                 delegated,
                 acting,
                 personal_allowed,
-                space_allowed,
                 respect_cooldown,
+                None,
             )
             .await
         }
         WebSearchProviderKind::DeepSeek => {
-            resolve_explicit_deepseek(
-                scope,
-                secrets,
-                delegated,
-                acting,
-                personal_allowed,
-                space_allowed,
-            )
-            .await
+            resolve_explicit_deepseek(scope, secrets, delegated, acting, personal_allowed).await
         }
         WebSearchProviderKind::Tavily | WebSearchProviderKind::Brave => {
             resolve_explicit_keyed(
@@ -454,7 +460,6 @@ async fn resolve_client_search_inner(
                 delegated,
                 acting,
                 personal_allowed,
-                space_allowed,
                 config.provider,
             )
             .await
@@ -473,8 +478,8 @@ async fn resolve_automatic_search(
     delegated: Option<(Id, &Arc<dyn DelegatedModels>)>,
     acting: Id,
     personal_allowed: bool,
-    space_allowed: bool,
     respect_cooldown: bool,
+    deployment_expected: Option<WebSearchProviderKind>,
 ) -> Option<ResolvedClientSearch> {
     use WebSearchProviderKind::DeepSeek;
 
@@ -507,31 +512,28 @@ async fn resolve_automatic_search(
             ));
         }
     }
-    if space_allowed {
-        if let Some(api_key) =
-            dedicated_key(secrets, None, scope.space_config.as_ref(), DeepSeek).await
-            && !(respect_cooldown && provider_is_cooling_down(DeepSeek, DEEPSEEK_DEFAULT_BASE_URL))
-        {
-            return Some(dedicated_supply(
-                DeepSeek,
-                DEEPSEEK_DEFAULT_BASE_URL.to_owned(),
-                api_key,
-                ProviderScope::Space,
-            ));
-        }
-        if let Some(provider) = scope.space_provider.as_ref()
-            && !(respect_cooldown && provider_is_cooling_down(DeepSeek, &provider.base_url))
-            && let Ok(api_key) = secrets.provider_key(provider.id).await
-        {
-            return Some(provider_supply(
-                provider.base_url.clone(),
-                api_key,
-                ProviderScope::Space,
-                provider.id,
-            ));
-        }
+    if let Some(api_key) = dedicated_key(secrets, None, scope.space_config.as_ref(), DeepSeek).await
+        && !(respect_cooldown && provider_is_cooling_down(DeepSeek, DEEPSEEK_DEFAULT_BASE_URL))
+    {
+        return Some(dedicated_supply(
+            DeepSeek,
+            DEEPSEEK_DEFAULT_BASE_URL.to_owned(),
+            api_key,
+            ProviderScope::Space,
+        ));
     }
-    let resolved = resolve_deployment_search(delegated, None).await?;
+    if let Some(provider) = scope.space_provider.as_ref()
+        && !(respect_cooldown && provider_is_cooling_down(DeepSeek, &provider.base_url))
+        && let Ok(api_key) = secrets.provider_key(provider.id).await
+    {
+        return Some(provider_supply(
+            provider.base_url.clone(),
+            api_key,
+            ProviderScope::Space,
+            provider.id,
+        ));
+    }
+    let resolved = resolve_deployment_search(delegated, deployment_expected).await?;
     if respect_cooldown && provider_is_cooling_down(resolved.provider, &resolved.base_url) {
         return None;
     }
@@ -546,7 +548,6 @@ async fn resolve_explicit_deepseek(
     delegated: Option<(Id, &Arc<dyn DelegatedModels>)>,
     acting: Id,
     personal_allowed: bool,
-    space_allowed: bool,
 ) -> Option<ResolvedClientSearch> {
     use WebSearchProviderKind::DeepSeek;
 
@@ -577,27 +578,24 @@ async fn resolve_explicit_deepseek(
             ));
         }
     }
-    if space_allowed {
-        if let Some(api_key) =
-            dedicated_key(secrets, None, scope.space_config.as_ref(), DeepSeek).await
-        {
-            return Some(dedicated_supply(
-                DeepSeek,
-                DEEPSEEK_DEFAULT_BASE_URL.to_owned(),
-                api_key,
-                ProviderScope::Space,
-            ));
-        }
-        if let Some(provider) = scope.space_provider.as_ref()
-            && let Ok(api_key) = secrets.provider_key(provider.id).await
-        {
-            return Some(provider_supply(
-                provider.base_url.clone(),
-                api_key,
-                ProviderScope::Space,
-                provider.id,
-            ));
-        }
+    if let Some(api_key) = dedicated_key(secrets, None, scope.space_config.as_ref(), DeepSeek).await
+    {
+        return Some(dedicated_supply(
+            DeepSeek,
+            DEEPSEEK_DEFAULT_BASE_URL.to_owned(),
+            api_key,
+            ProviderScope::Space,
+        ));
+    }
+    if let Some(provider) = scope.space_provider.as_ref()
+        && let Ok(api_key) = secrets.provider_key(provider.id).await
+    {
+        return Some(provider_supply(
+            provider.base_url.clone(),
+            api_key,
+            ProviderScope::Space,
+            provider.id,
+        ));
     }
     resolve_deployment_search(delegated, Some(DeepSeek)).await
 }
@@ -610,7 +608,6 @@ async fn resolve_explicit_keyed(
     delegated: Option<(Id, &Arc<dyn DelegatedModels>)>,
     acting: Id,
     personal_allowed: bool,
-    space_allowed: bool,
     provider: WebSearchProviderKind,
 ) -> Option<ResolvedClientSearch> {
     let base_url = match provider {
@@ -634,9 +631,7 @@ async fn resolve_explicit_keyed(
             ProviderScope::Personal,
         ));
     }
-    if space_allowed
-        && let Some(api_key) =
-            dedicated_key(secrets, None, scope.space_config.as_ref(), provider).await
+    if let Some(api_key) = dedicated_key(secrets, None, scope.space_config.as_ref(), provider).await
     {
         return Some(dedicated_supply(
             provider,
@@ -754,14 +749,27 @@ fn native_usable(capability: NativeSearchCapability, blocked: bool) -> bool {
         && capability.strategy != NativeSearchStrategy::SeparateApi
 }
 
+/// Whether a resolved configuration names a local provider itself.
+///
+/// Only a Space or Personal configuration that names a dedicated backend is a
+/// local privacy and cost choice that outweighs the Model's own `$0` native
+/// search. A backend inherited from the Deployment is a hosted fallback and
+/// never suppresses the Model's free native search.
+fn explicit_local_provider(config: &StoredWebSearchConfig, scope: WebSearchScope) -> bool {
+    config.names_provider() && matches!(scope, WebSearchScope::Personal | WebSearchScope::Space)
+}
+
 /// Decides one Model step's web tools from the effective configuration.
 ///
 /// `client_search` is the dedicated search supply this container may use, or
 /// `None` when no key or hosted backend resolved. `can_configure` says whether
-/// the acting User can open Settings -> Models themselves.
+/// the acting User can open Settings -> Models themselves. `scope` says where
+/// the effective configuration came from: a Deployment backend inherited by a
+/// Space does not override the Model's own free native search.
 #[must_use]
 pub(crate) fn plan_step_web_tools(
     config: &StoredWebSearchConfig,
+    scope: WebSearchScope,
     capability: NativeSearchCapability,
     client_search: Option<ClientSearchSource>,
     native_blocked: bool,
@@ -772,7 +780,7 @@ pub(crate) fn plan_step_web_tools(
     }
     let native = native_usable(capability, native_blocked);
     let client_available = client_search.is_some();
-    let explicit_provider = config.names_provider();
+    let explicit_provider = explicit_local_provider(config, scope);
 
     let use_native = match config.mode {
         WebSearchMode::Off => false,
@@ -828,7 +836,8 @@ pub(crate) fn plan_step_web_tools(
             offer_web_fetch: true,
             client_search: None,
             unavailable: Some(WebSearchUnavailable {
-                missing_provider: config.names_provider().then_some(config.provider),
+                missing_provider: (scope != WebSearchScope::Deployment && config.names_provider())
+                    .then_some(config.provider),
                 can_configure,
             }),
         }
@@ -892,6 +901,7 @@ mod tests {
     fn off_turns_off_both_built_in_web_tools() {
         let plan = plan_step_web_tools(
             &config(WebSearchMode::Off, WebSearchProviderKind::Auto),
+            WebSearchScope::Default,
             deepseek(),
             Some(dedicated(
                 WebSearchProviderKind::DeepSeek,
@@ -908,6 +918,7 @@ mod tests {
     fn free_native_search_wins_in_automatic_mode() {
         let plan = plan_step_web_tools(
             &config(WebSearchMode::Auto, WebSearchProviderKind::Auto),
+            WebSearchScope::Default,
             deepseek(),
             Some(dedicated(
                 WebSearchProviderKind::DeepSeek,
@@ -927,6 +938,7 @@ mod tests {
     fn paid_native_search_yields_to_a_cheap_client_supply() {
         let plan = plan_step_web_tools(
             &config(WebSearchMode::Auto, WebSearchProviderKind::Auto),
+            WebSearchScope::Default,
             openai(),
             Some(deployment(WebSearchProviderKind::DeepSeek)),
             false,
@@ -944,6 +956,7 @@ mod tests {
     fn paid_native_search_is_used_when_no_client_supply_exists() {
         let plan = plan_step_web_tools(
             &config(WebSearchMode::Auto, WebSearchProviderKind::Auto),
+            WebSearchScope::Default,
             openai(),
             None,
             false,
@@ -960,6 +973,7 @@ mod tests {
     fn explicit_provider_is_respected_even_before_native_search() {
         let plan = plan_step_web_tools(
             &config(WebSearchMode::Auto, WebSearchProviderKind::DeepSeek),
+            WebSearchScope::Space,
             deepseek(),
             Some(dedicated(
                 WebSearchProviderKind::DeepSeek,
@@ -983,6 +997,7 @@ mod tests {
             let source = dedicated(provider, ProviderScope::Space);
             let plan = plan_step_web_tools(
                 &config(WebSearchMode::Auto, provider),
+                WebSearchScope::Space,
                 deepseek(),
                 Some(source.clone()),
                 false,
@@ -1007,6 +1022,7 @@ mod tests {
         ] {
             let plan = plan_step_web_tools(
                 &config(WebSearchMode::Auto, provider),
+                WebSearchScope::Space,
                 deepseek(),
                 None,
                 false,
@@ -1022,6 +1038,90 @@ mod tests {
                 }),
                 "{provider:?}"
             );
+        }
+    }
+
+    #[test]
+    fn an_inherited_deployment_provider_never_suppresses_free_native_search() {
+        for provider in [
+            WebSearchProviderKind::Tavily,
+            WebSearchProviderKind::Brave,
+            WebSearchProviderKind::Searxng,
+            WebSearchProviderKind::DeepSeek,
+        ] {
+            let plan = plan_step_web_tools(
+                &config(WebSearchMode::Auto, provider),
+                WebSearchScope::Deployment,
+                deepseek(),
+                Some(deployment(provider)),
+                false,
+                true,
+            );
+            let spec = plan.native_web_search.expect("free native search wins");
+            assert!(spec.enable_search && spec.enable_fetch, "{provider:?}");
+            assert!(
+                !plan.offer_web_search,
+                "never two search supplies: {provider:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unavailable_inherited_deployment_falls_back_to_paid_native_search() {
+        let plan = plan_step_web_tools(
+            &config(WebSearchMode::Auto, WebSearchProviderKind::Searxng),
+            WebSearchScope::Deployment,
+            openai(),
+            None,
+            false,
+            true,
+        );
+        let spec = plan.native_web_search.expect("paid native search is used");
+        assert!(spec.enable_search && !spec.enable_fetch);
+        assert!(!plan.offer_web_search);
+        assert!(plan.offer_web_fetch, "built-in fetch fills the gap");
+    }
+
+    #[test]
+    fn an_unavailable_inherited_deployment_does_not_blame_a_local_key() {
+        let plan = plan_step_web_tools(
+            &config(WebSearchMode::Auto, WebSearchProviderKind::Tavily),
+            WebSearchScope::Deployment,
+            NativeSearchCapability::default(),
+            None,
+            false,
+            false,
+        );
+        assert_eq!(
+            plan.unavailable,
+            Some(WebSearchUnavailable {
+                // The inherited Deployment gap is not a missing local key; the
+                // prompt names a provider only for a local explicit backend.
+                missing_provider: None,
+                can_configure: false,
+            })
+        );
+    }
+
+    #[test]
+    fn an_explicit_local_provider_still_suppresses_free_native_search() {
+        for scope in [WebSearchScope::Space, WebSearchScope::Personal] {
+            let plan = plan_step_web_tools(
+                &config(WebSearchMode::Auto, WebSearchProviderKind::Searxng),
+                scope,
+                deepseek(),
+                Some(dedicated(
+                    WebSearchProviderKind::Searxng,
+                    ProviderScope::Space,
+                )),
+                false,
+                true,
+            );
+            assert!(
+                plan.native_web_search.is_none(),
+                "an explicit local backend is respected: {scope:?}"
+            );
+            assert!(plan.offer_web_search && plan.offer_web_fetch);
         }
     }
 
@@ -1101,6 +1201,7 @@ mod tests {
     fn an_unusable_explicit_provider_explains_the_truth() {
         let plan = plan_step_web_tools(
             &config(WebSearchMode::Auto, WebSearchProviderKind::DeepSeek),
+            WebSearchScope::Space,
             deepseek(),
             None,
             false,
@@ -1122,6 +1223,7 @@ mod tests {
     fn a_member_without_config_authority_is_told_to_ask_an_admin() {
         let plan = plan_step_web_tools(
             &config(WebSearchMode::Auto, WebSearchProviderKind::Auto),
+            WebSearchScope::Default,
             capability(
                 false,
                 false,
@@ -1145,6 +1247,7 @@ mod tests {
     fn prefer_native_uses_native_when_available_and_falls_back_otherwise() {
         let native = plan_step_web_tools(
             &config(WebSearchMode::PreferNative, WebSearchProviderKind::Auto),
+            WebSearchScope::Default,
             openai(),
             Some(dedicated(
                 WebSearchProviderKind::DeepSeek,
@@ -1156,6 +1259,7 @@ mod tests {
         assert!(native.native_web_search.is_some());
         let fallback = plan_step_web_tools(
             &config(WebSearchMode::PreferNative, WebSearchProviderKind::Auto),
+            WebSearchScope::Default,
             openai(),
             Some(dedicated(
                 WebSearchProviderKind::DeepSeek,
@@ -1172,6 +1276,7 @@ mod tests {
     fn prefer_native_without_any_search_source_keeps_fetch_and_explains_the_gap() {
         let plan = plan_step_web_tools(
             &config(WebSearchMode::PreferNative, WebSearchProviderKind::Auto),
+            WebSearchScope::Default,
             NativeSearchCapability::default(),
             None,
             false,
@@ -1193,6 +1298,7 @@ mod tests {
     fn a_kimi_separate_api_never_enters_the_model_loop() {
         let plan = plan_step_web_tools(
             &config(WebSearchMode::Auto, WebSearchProviderKind::Auto),
+            WebSearchScope::Default,
             capability(
                 true,
                 false,
@@ -1212,6 +1318,7 @@ mod tests {
     fn a_blocked_provider_falls_back_to_the_built_in_tools() {
         let plan = plan_step_web_tools(
             &config(WebSearchMode::Auto, WebSearchProviderKind::Auto),
+            WebSearchScope::Default,
             deepseek(),
             None,
             true,

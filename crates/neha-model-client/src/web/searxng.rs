@@ -34,7 +34,12 @@ pub(super) fn search_url(base_url: &str) -> Result<reqwest::Url, WebError> {
             "the SearXNG base URL must use HTTP(S), include a host, and have no credentials, query, or fragment".to_owned(),
         ));
     }
-    let path = url.path().trim_end_matches('/').to_owned();
+    let path = url
+        .path()
+        .trim_end_matches('/')
+        .trim_end_matches("/search")
+        .trim_end_matches('/')
+        .to_owned();
     url.set_path(&format!("{path}/search"));
     Ok(url)
 }
@@ -80,6 +85,7 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     use axum::extract::Query;
     use axum::http::{HeaderMap, StatusCode, header};
@@ -133,6 +139,19 @@ mod tests {
                 .as_str(),
             "https://example.com/instance/search"
         );
+        for base in [
+            "https://example.com/search",
+            "https://example.com/search/",
+            "https://example.com/instance/search",
+            "https://example.com/instance/search/",
+        ] {
+            let expected = if base.contains("/instance/") {
+                "https://example.com/instance/search"
+            } else {
+                "https://example.com/search"
+            };
+            assert_eq!(search_url(base).unwrap().as_str(), expected, "{base}");
+        }
     }
 
     #[tokio::test]
@@ -258,7 +277,14 @@ mod tests {
                     ),
                     _ => (StatusCode::OK, json!({"results": []})),
                 };
-                (status, Json(body)).into_response()
+                let mut response = (status, Json(body)).into_response();
+                if status == StatusCode::TOO_MANY_REQUESTS {
+                    response.headers_mut().insert(
+                        header::RETRY_AFTER,
+                        axum::http::HeaderValue::from_static("120"),
+                    );
+                }
+                response
             }),
         );
         let (base, server) = serve(app).await;
@@ -266,7 +292,11 @@ mod tests {
         let client = client(true);
         assert!(matches!(
             search(&client, SearchBackend::Searxng, &base, "", "limited").await,
-            Err(WebError::Http { status: 429, .. })
+            Err(WebError::Http {
+                status: 429,
+                retry_after: Some(delay),
+                ..
+            }) if delay == Duration::from_secs(120)
         ));
         assert!(cooldown::is_cooling_down(SearchBackend::Searxng, &base));
 

@@ -728,8 +728,13 @@ async fn serve_viewer(
                 }
             }
             revoked = revocations.recv() => {
-                let removed =
-                    super::sessions::revocation_ends(&server, account, &watch.login, revoked).await;
+                let removed = super::sessions::revocation_ends_read_only(
+                    &server,
+                    account,
+                    &watch.login,
+                    revoked,
+                )
+                .await;
                 if removed {
                     log_viewer_refused(bot, computer, is_local, "unauthorized", wait_started);
                     watch
@@ -1636,7 +1641,8 @@ async fn wait_for_link(
             // still offline: the watch goes with it instead of waiting out
             // the attach limit for a screen nobody may see.
             revoked = revocations.recv() => {
-                if super::sessions::revocation_ends(server, account, login, revoked).await {
+                if super::sessions::revocation_ends_read_only(server, account, login, revoked).await
+                {
                     return LinkWait::Removed;
                 }
             }
@@ -2500,12 +2506,41 @@ mod tests {
             "the periodic check must never touch the Host Session"
         );
 
+        // A lagged revocation broadcast on the viewer loop also stays
+        // read-only and never extends `last_seen`.
+        assert!(
+            !crate::server::sessions::revocation_ends_read_only(
+                server,
+                account,
+                &login,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(1)),
+            )
+            .await,
+            "an active Session survives a lagged revocation check"
+        );
+        assert_eq!(authority.reads(), 5);
+        assert_eq!(
+            authority.touches(),
+            0,
+            "a lagged viewer revocation check must never touch the Host Session"
+        );
+
         // Once the authority ends the Session, the refusal check sees it
         // immediately instead of reusing the pointer path's positive cache.
         authority.set_active(false);
         assert!(
             !viewer_session_exists(server, account, &login).await,
             "the refusal check observes a removed Session without the cache"
+        );
+        assert!(
+            crate::server::sessions::revocation_ends_read_only(
+                server,
+                account,
+                &login,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(1)),
+            )
+            .await,
+            "a lagged revocation check closes a removed Session"
         );
         assert_eq!(
             authority.touches(),

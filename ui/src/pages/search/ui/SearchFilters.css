@@ -1,0 +1,225 @@
+@layer pages {
+  /* The narrowing row: one Scope chip over a searchable popover, the File
+     toggle, and one Time select. They share one chip surface and one height;
+     a phone keeps them on one line when they fit and wraps rather than
+     widening the surface. */
+  .search__filters {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: var(--sp-3) var(--inset-dialog-inline) 0;
+  }
+
+  /* A value chip is the shared chip surface over either a native select (Time)
+     or the Scope button: the chip says the chosen value and keeps its chevron,
+     rather than growing a second remove control. */
+  .search__select {
+    width: auto;
+    min-width: 0;
+    max-width: min(100%, 22ch);
+    height: var(--h-ctl-sm);
+    min-height: var(--h-ctl-sm);
+    padding: 0 var(--sp-7) 0 var(--sp-3);
+    border: 1px solid var(--line);
+    border-radius: var(--r-pill);
+    background-color: var(--raised);
+    color: var(--ink-3);
+    line-height: normal;
+    text-overflow: ellipsis;
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      border-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
+  }
+
+  /* The Scope button lays its label and chevron out itself; the Time select
+     keeps the Field primitive's themed native chevron in the trailing room. */
+  button.search__select {
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-1);
+    padding: 0 var(--sp-2) 0 var(--sp-3);
+    font-size: var(--text-sm);
+    text-align: start;
+  }
+
+  select.search__select {
+    font-size: var(--text-sm);
+    field-sizing: content;
+  }
+
+  .search__select-label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .search__select-caret {
+    flex: none;
+    color: var(--ink-3);
+    transition: transform var(--dur-fast) var(--ease-soft);
+  }
+
+  .search__select[aria-expanded="true"] .search__select-caret {
+    transform: rotate(180deg);
+  }
+
+  /* `:where` keeps the pointer's rule under a chosen value, so a chip that is
+     narrowed to keeps its fill while it is hovered. */
+  .search__select:where(:hover:not(:disabled)) {
+    border-color: var(--line-strong);
+    background-color: var(--sunken);
+  }
+
+  /* A chosen value reads like a chosen chip everywhere: the soft fill, the
+     strong edge, and the ink itself. */
+  .search__select.is-active {
+    border-color: var(--line-strong);
+    background-color: var(--accent-soft);
+    color: var(--ink);
+    font-weight: 500;
+  }
+
+  .search__select.is-active .search__select-caret {
+    color: var(--ink);
+  }
+
+  .search__scope-popover {
+    display: grid;
+    gap: var(--gap-cluster);
+    padding: var(--sp-2);
+  }
+
+  .search__scope-list {
+    display: grid;
+    gap: var(--gap-detail);
+    max-height: min(260px, 50vh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+
+  .search__scope-group {
+    display: grid;
+    gap: var(--gap-detail);
+  }
+
+  .search__scope-heading {
+    padding: var(--sp-1) var(--sp-2);
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+
+  .search__scope-option {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    width: 100%;
+    min-height: var(--h-ctl-sm);
+    padding: var(--sp-1) var(--sp-3);
+    border-radius: var(--r-sm);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    text-align: start;
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
+  }
+
+  .search__scope-option[data-active="true"] {
+    color: var(--ink);
+    background: var(--accent-soft);
+  }
+
+  .search__scope-option[aria-selected="true"] {
+    color: var(--ink);
+    font-weight: 500;
+  }
+
+  /* The mark gives a Bot, Group, and Board a leading picture or icon at one
+     width; the all-scopes option keeps that slot empty so every name starts on
+     one line without drawing a tile. */
+  .search__scope-mark {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: var(--sp-6);
+    height: var(--sp-6);
+    border-radius: var(--r-sm);
+    color: var(--ink-3);
+  }
+
+  .search__scope-mark .bav {
+    --bav-size: var(--sp-6);
+  }
+
+  .search__scope-name {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .search__scope-check {
+    flex: none;
+    color: var(--ink);
+  }
+
+  .search__scope-empty {
+    margin: 0;
+    padding: var(--sp-5) var(--sp-2);
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    text-align: center;
+  }
+
+  @media (max-width: 900px) {
+    /* A phone keeps the three chips on one line at 320: the chips give up
+       spare inline padding, while the Time select stays at 16px so opening
+       its list does not zoom the page. */
+    button.search__select {
+      padding: 0 var(--sp-2);
+      font-size: var(--text-lg);
+    }
+
+    select.search__select {
+      padding: 0 var(--sp-7) 0 var(--sp-2);
+      font-size: var(--text-lg);
+    }
+
+    .search__filters .chip--button {
+      padding-inline: var(--sp-2);
+      font-size: var(--text-lg);
+    }
+
+    .search__scope-list {
+      max-height: min(320px, 50vh);
+    }
+
+    .search__scope-option {
+      min-height: var(--h-ctl-md);
+      font-size: var(--text-md);
+    }
+  }
+
+  @media (max-width: 360px) {
+    .search__filters {
+      gap: var(--sp-1);
+    }
+
+    .search__filters button.search__select,
+    .search__filters .chip--button {
+      padding-inline: var(--sp-1);
+    }
+
+    .search__filters select.search__select {
+      padding-left: var(--sp-1);
+    }
+  }
+}

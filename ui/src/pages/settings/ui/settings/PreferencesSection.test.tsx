@@ -654,4 +654,51 @@ describe("PreferencesSection", () => {
       else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
     }
   });
+
+  it("scrolls to Space Labs once feature flags arrive after a cold deep link", async () => {
+    const scrolled: string[] = [];
+    const hadScroll = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      configurable: true,
+      writable: true,
+      value: function scrollIntoView(this: Element) {
+        scrolled.push(this.querySelector(".settings-group__title")?.textContent?.trim() ?? "");
+      },
+    });
+    const [labs, setLabs] = createSignal<LabFlagView[]>([]);
+    try {
+      render(() => (
+        <PreferencesSection
+          shown={true}
+          inFlightMode="steer"
+          busy={false}
+          onInFlightMode={async () => true}
+          onNote={() => {}}
+          notificationsState={createNotificationsSectionState()}
+          spaceMuted={false}
+          onSpaceMuted={async () => true}
+          devicePush={pushController("off")}
+          memberCount={2}
+          labs={labs()}
+          labCopy={labCopy}
+          focusAnchor="space-labs"
+        />
+      ));
+      await Promise.resolve();
+      expect(scrolled).toEqual([]);
+
+      // Flags arrive asynchronously: the Space Labs group mounts and scrolls once.
+      flush(() => setLabs([userLab, spaceLab]));
+      await waitFor(() => expect(scrolled).toEqual(["Space experimental features"]));
+
+      // A subsequent flag refresh must not hijack the reader's scroll position.
+      flush(() => setLabs([userLab, { ...spaceLab, enabled: true }]));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(scrolled).toEqual(["Space experimental features"]);
+    } finally {
+      if (hadScroll) Object.defineProperty(Element.prototype, "scrollIntoView", hadScroll);
+      else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    }
+  });
 });
