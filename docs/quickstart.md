@@ -103,7 +103,9 @@ Create a dedicated Bot for a specific role (for example a researcher or coder):
   neha chat send --bot "$BOT_ID" "Check the files in your workspace."
   ```
 
-Each Bot gets its own folder in its Computer's working directory. A Bot works on one request at a time; messages sent while it is busy join the active work unless you choose **Queue for later** in **Settings → Preferences** (`neha preference set queue`). Select **Stop** above the message box (or run `neha run stop <run-id>`) to cancel a Run at any time.
+Each Bot gets its own folder in its Computer's working directory. A Bot works on one request at a time. Messages sent while it is busy join the active work unless you choose **Queue for later** in **Settings → Preferences** (`neha preference set queue`).
+
+By default, while the Bot works, the square at the end of the empty message box stops the Run. Type a Message or attach a File and the square changes to a send arrow. You can also stop a Run with `neha run stop <run-id>`.
 
 ## Manage a Bot in the browser
 

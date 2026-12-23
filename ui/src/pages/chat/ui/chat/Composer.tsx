@@ -118,6 +118,13 @@ type ComposerProps = Pick<
   onLocateQuote?: (quote: ChatQuote) => void;
   // Whether a waiting Question is the Chat's only pending wait.
   canAnswerAloud?: boolean;
+  // Tells the Chat whether the composer's end control owns Stop in this state,
+  // so the single-Chat jobline shows its own Stop only while this is false.
+  onComposerStopChange?: (active: boolean) => void;
+  // The followed Run's stop is on its way to the Space, and the page handler
+  // that stops it; absent on a view that only mounts a send composer.
+  stopping?: boolean;
+  onStop?: () => void;
 };
 
 interface DictationRestore {
@@ -215,6 +222,8 @@ export default function Composer(props: ComposerProps) {
   let inputEl: HTMLTextAreaElement | undefined;
   let inputTouched = false;
   let pendingSelection: { start: number; end: number } | undefined;
+  let composing = false;
+  let pressed: { action: "send" | "stop" | "composing"; pointer: boolean } | null = null;
   const setInput = (element: HTMLTextAreaElement | undefined) => {
     inputEl = element;
     composer.setComposer(element);
@@ -771,21 +780,59 @@ export default function Composer(props: ComposerProps) {
     (status.waitingForAnswer() && status.credentialWaiting());
   // The send control's word follows the work the draft would join, and the
   // recorded Sending preference, never a per-Message mode of its own.
-  const sendWord = (): string | null => {
+  const sendMode = (): "join" | "queue" | "answer" | "retry" | null => {
     if (props.group || modelBlocked() || props.modelChoice?.needs()) return null;
-    if (composer.sendFailure() !== null) return t("chat.composer.retry");
-    if (status.myQuestionWaiting()) return t("chat.composer.answer");
+    if (composer.sendFailure() !== null) return "retry";
+    if (status.myQuestionWaiting()) return "answer";
     if (status.waitingForAnswer() && status.chatApprovalsWaiting().length > 0) {
-      return t("chat.composer.queue");
+      return "queue";
     }
     if (specialWait()) return null;
     if (props.busy || status.waitingForAnswer()) {
       return props.inFlightMode === "steer" && props.canStop && !status.waitingForAnswer()
-        ? t("chat.composer.add")
-        : t("chat.composer.queue");
+        ? "join"
+        : "queue";
     }
     return null;
   };
+  // Only ordinary follow-ups share the button. When voice replaces it the
+  // progress line must still offer Stop, just as it does for waiting Runs.
+  const mergedStop = () => sendMode() === "join" && !dictating() && !voiceOpen();
+  const sendWord = (): string | null => {
+    const mode = sendMode();
+    if (mode === "retry") return t("chat.composer.retry");
+    if (mode === "answer") return t("chat.composer.answer");
+    if (mode === "queue") return t("chat.composer.queue");
+    return null;
+  };
+  const showStop = () => mergedStop() && !composer.hasDraft();
+  createEffect(
+    () => ({ active: mergedStop(), onChange: props.onComposerStopChange }),
+    ({ active, onChange }) => {
+      if (!active) pressed = null;
+      onChange?.(active);
+    },
+  );
+  function rememberPress(pointer: boolean) {
+    pressed = { action: composing ? "composing" : showStop() ? "stop" : "send", pointer };
+  }
+  function onPrimaryClick(event: MouseEvent) {
+    const action = showStop() ? "stop" : "send";
+    // A keyboard or assistive click (detail 0) is not the release of a
+    // pointer that was dragged away without a click.
+    const changed = pressed?.pointer === event.detail > 0 && pressed.action !== action;
+    pressed = null;
+    // Never reinterpret a held press or the second half of a double click as
+    // Stop. A new click or keyboard activation works immediately after Send.
+    if (changed || composing || event.detail > 1) {
+      event.preventDefault();
+      return;
+    }
+    if (action === "stop") {
+      event.preventDefault();
+      if (!props.stopping && !props.submitting) props.onStop?.();
+    }
+  }
   const fieldLabel = () => {
     if (props.modelBlockedPlaceholder) return props.modelBlockedPlaceholder;
     if (props.placeholder) return props.placeholder;
@@ -962,8 +1009,18 @@ export default function Composer(props: ComposerProps) {
           "composer--quoting": quoting(),
         },
       ]}
+      onPointerDown={(event) => {
+        if (event.target.closest(".composer__primary")) rememberPress(true);
+      }}
+      onPointerCancel={() => {
+        pressed = null;
+      }}
+      onFocusOut={(event) => {
+        if (pressed?.pointer === false && event.target.matches(".composer__primary"))
+          pressed = null;
+      }}
       onSubmit={(event) => {
-        if (dictating() || voiceOpen()) {
+        if (dictating() || voiceOpen() || composing) {
           event.preventDefault();
           return;
         }
@@ -1381,6 +1438,12 @@ export default function Composer(props: ComposerProps) {
                       onFocus={() => {
                         inputTouched = true;
                       }}
+                      onCompositionStart={() => {
+                        composing = true;
+                      }}
+                      onCompositionEnd={() => {
+                        composing = false;
+                      }}
                       onInput={(event) => {
                         inputTouched = true;
                         setRestore(null);
@@ -1462,19 +1525,53 @@ export default function Composer(props: ComposerProps) {
                 <Show
                   when={voiceEntryVisible()}
                   fallback={
-                    <Button
-                      variant="primary"
-                      type="submit"
-                      class={`composer__send${sendWord() ? " composer__send--word" : ""}`}
-                      ariaLabel={sendWord() ?? t("chat.send")}
-                      disabled={!composer.canSubmit() || !canPost()}
-                      icon={sendWord() ? undefined : "arrow-up"}
-                      iconEnd={sendWord() ? "arrow-up" : undefined}
+                    <Show
+                      when={mergedStop()}
+                      fallback={
+                        <Button
+                          variant="primary"
+                          type="submit"
+                          class={`composer__send${sendWord() ? " composer__send--word" : ""}`}
+                          ariaLabel={sendWord() ?? t("chat.send")}
+                          disabled={!composer.canSubmit() || !canPost()}
+                          icon={sendWord() ? undefined : "arrow-up"}
+                          iconEnd={sendWord() ? "arrow-up" : undefined}
+                        >
+                          <Show when={sendWord()}>
+                            {(word) => <span class="composer__send-word">{word()}</span>}
+                          </Show>
+                        </Button>
+                      }
                     >
-                      <Show when={sendWord()}>
-                        {(word) => <span class="composer__send-word">{word()}</span>}
-                      </Show>
-                    </Button>
+                      <Button
+                        variant="primary"
+                        type={showStop() ? "button" : "submit"}
+                        class={`composer__send composer__primary${showStop() ? " composer__stop" : ""}`}
+                        title={showStop() ? t("chat.stop") : undefined}
+                        ariaLabel={
+                          showStop()
+                            ? props.stopping
+                              ? t("chat.stopping")
+                              : t("chat.stop.aria", { name: status.title() })
+                            : t("chat.send")
+                        }
+                        ariaBusy={showStop() && props.stopping}
+                        disabled={
+                          showStop()
+                            ? props.stopping || props.submitting
+                            : !composer.canSubmit() || !canPost()
+                        }
+                        onKeyDown={(event) => {
+                          if (event.key !== "Enter" && event.key !== " ") return;
+                          if (event.repeat) event.preventDefault();
+                          else rememberPress(false);
+                        }}
+                        onClick={onPrimaryClick}
+                      >
+                        <Icon name="stop" class="composer__stop-icon" />
+                        <Icon name="arrow-up" class="composer__send-icon" />
+                      </Button>
+                    </Show>
                   }
                 >
                   <ComposerTooltipButton

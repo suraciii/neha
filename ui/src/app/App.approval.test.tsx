@@ -687,7 +687,7 @@ describe("App with approvals", () => {
     press(view, "Deny");
     await waitFor(() => expect(card(view)).toContain("Action denied"));
     await waitFor(() => expect(element(view, ".activity__title").textContent).toBe("Thinking…"));
-    expect(view.container.querySelector(".chat__stop")).toBeTruthy();
+    expect(view.container.querySelector(".composer__send.composer__stop")).toBeTruthy();
     expect(header(view)).not.toContain("Waiting for your approval");
   });
 

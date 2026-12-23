@@ -771,7 +771,7 @@ describe("App run activity", () => {
       arguments: { command: "printf hi" },
     });
     await waitFor(() => expect(title(view)).toBe("Shell command · printf hi…"));
-    const stop = element<HTMLButtonElement>(view, ".chat__stop");
+    const stop = element<HTMLButtonElement>(view, ".composer__send.composer__stop");
     flush(() => fireEvent.click(stop));
     await waitFor(() =>
       expect(view.container.querySelector(".chat__stream .activity--stopped")).toBeTruthy(),
@@ -818,7 +818,9 @@ describe("App run activity", () => {
     space.activeRuns["h1"] = "r2";
     space.statuses["h1"] = "working";
     space.runs["r2"] = { status: "running" };
-    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".chat__stop")));
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(view, ".composer__send.composer__stop")),
+    );
     await waitFor(() =>
       expect(view.container.querySelector(".chat__stream .activity--stopped")).toBeTruthy(),
     );
@@ -905,7 +907,9 @@ describe("App run activity", () => {
     space.activeRuns["h1"] = "r2";
     space.statuses["h1"] = "working";
     space.runs["r2"] = { status: "running" };
-    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".chat__stop")));
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(view, ".composer__send.composer__stop")),
+    );
     await waitFor(() =>
       expect(view.container.querySelector(".chat__stream .activity--stopped")).toBeTruthy(),
     );

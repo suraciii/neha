@@ -532,11 +532,22 @@ async function withBrowser(options, mock, home, username, password) {
     try {
       await page.locator('button[aria-label="Send Message"]').click({ timeout: 60_000 });
       await page.locator(".chat__live .activity__title").waitFor();
-      await page.locator(".chat__stop").waitFor();
+      const stop = pill.getByRole("button", { name: `Stop ${botName}`, exact: true });
+      await stop.waitFor();
+      await nextPaint();
       const cleared = await pill.boundingBox();
       if (!compact || !cleared || Math.abs(cleared.height - compact.height) > 1) {
         fail(`a sent draft must collapse even while working: ${JSON.stringify({ compact, cleared })}`);
       }
+      const square = await stop.boundingBox();
+      await composer.fill("Hi");
+      await nextPaint();
+      const arrow = await pill.getByRole("button", { name: "Send Message" }).boundingBox();
+      if (!square || !arrow || ["x", "y", "width", "height"].some((key) => Math.abs(square[key] - arrow[key]) > 1)) {
+        fail(`typing during work moved the primary action: ${JSON.stringify({ square, arrow })}`);
+      }
+      await composer.fill("");
+      await stop.waitFor();
       const working = await identity.boundingBox();
       if (!idle || !working || Math.abs(idle.width - working.width) > 1 ||
           Math.abs(working.x + working.width / 2 - phone.width / 2) > 1 ||
