@@ -46,7 +46,6 @@ import EmptyState from "@/shared/ui/EmptyState";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
-import PageHeader from "@/shared/ui/PageHeader";
 import { LoadingState } from "@/shared/ui/Spinner";
 import TabBar, { Tab, TabPanel } from "@/shared/ui/TabBar";
 import { BackgroundProcessesPill } from "@/widgets/background-processes";
@@ -162,6 +161,7 @@ export default function BoardView(props: BoardViewProps) {
   let taskGeneration = 0;
   let moreTrigger: HTMLButtonElement | undefined;
   let mainPane: HTMLDivElement | undefined;
+  const [headerElement, setHeaderElement] = createSignal<HTMLElement>();
   const bodyElement = () => mainPane?.querySelector<HTMLDivElement>(".board-view__body");
   let filterTrigger: HTMLButtonElement | undefined;
   let filterPanel: HTMLDivElement | undefined;
@@ -176,6 +176,14 @@ export default function BoardView(props: BoardViewProps) {
   const filterLabel = () => (filterActive() ? t("task.filter.active") : t("task.filter.entry"));
   const owner = () => board()?.owner === props.account.id;
   const archived = () => board()?.archived === true;
+  const newTaskAvailable = () =>
+    tab() === "tasks" &&
+    post() &&
+    !archived() &&
+    !tasksError() &&
+    !tasksLoading() &&
+    tasks().length > 0;
+
   // The lane cards read this Board's own Task permission table, so their menu
   // and the Task dialog's header menu never disagree. No extra request is made.
   function taskMenuPermissions(task: TaskView): TaskPermissions | null {
@@ -193,10 +201,7 @@ export default function BoardView(props: BoardViewProps) {
   const boardRequests = createMemo(() =>
     board() === null ? [] : boardRequestsFor(props.attention ?? [], board(), props.account),
   );
-  const firstRequestSummary = () => {
-    const [first] = boardRequests();
-    return first ? boardRequestSummary(first) : "";
-  };
+  const requestCount = createMemo(() => boardRequests().length);
   const requestEntries = createMemo(() => taskRequestEntries(boardRequests(), tasks()));
   const dependentsByTask = createMemo(() => {
     const counts: Record<string, number> = {};
@@ -505,6 +510,11 @@ export default function BoardView(props: BoardViewProps) {
             return;
           }
           returnBoard = null;
+          if (tab() !== "tasks") {
+            // A request opened over Canvas or Library has no visible lane card.
+            moreTrigger?.focus({ preventScroll: true });
+            return;
+          }
           const scroll = returnScroll;
           setReturnFocus(closedTask);
           window.setTimeout(() => {
@@ -639,6 +649,33 @@ export default function BoardView(props: BoardViewProps) {
     },
   );
 
+  // The full title, translated tabs, and live actions determine whether a
+  // single row fits. Observe the available pane and content, not the layout
+  // class we change. A phone always uses the two-row layout.
+  createEffect(
+    () => (narrow() || status() !== "ready" ? undefined : headerElement()),
+    (header) => {
+      if (!header || !mainPane || typeof ResizeObserver === "undefined") return;
+      const measureHeader = () => {
+        if (!header.isConnected) return;
+        header.classList.add("is-single");
+        if (header.scrollWidth > header.clientWidth) header.classList.remove("is-single");
+      };
+      const size = new ResizeObserver(measureHeader);
+      size.observe(mainPane);
+      const content = new MutationObserver(measureHeader);
+      content.observe(header, { childList: true, subtree: true, characterData: true });
+      document.fonts?.addEventListener?.("loadingdone", measureHeader);
+      measureHeader();
+      return () => {
+        size.disconnect();
+        content.disconnect();
+        document.fonts?.removeEventListener?.("loadingdone", measureHeader);
+        header.classList.remove("is-single");
+      };
+    },
+  );
+
   onCleanup(() => {
     boardGeneration += 1;
     taskGeneration += 1;
@@ -710,21 +747,23 @@ export default function BoardView(props: BoardViewProps) {
     setDeleteArmed(true);
   }
 
-  // Lifecycle actions always live behind one More menu: the Board head keeps
-  // notifications and Share direct, Archive or Restore leads the menu, and the
-  // owner's Delete comes last as the one danger item.
+  // Lifecycle actions always live behind the Board's More menu: Archive or
+  // Restore leads the lifecycle group, and the owner's Delete comes last as the
+  // one danger item.
   function lifecycleItems(): ActionMenuItem[] {
     const items: ActionMenuItem[] = [];
     if (manage()) {
       if (!archived()) {
         items.push({
           label: t("boards.archive"),
+          icon: "inbox",
           disabled: actionBusy(),
           onSelect: armArchive,
         });
       } else {
         items.push({
           label: t("boards.restore"),
+          icon: "repeat",
           disabled: actionBusy(),
           onSelect: () => void restore(),
         });
@@ -733,6 +772,7 @@ export default function BoardView(props: BoardViewProps) {
     if (owner()) {
       items.push({
         label: t("boards.delete"),
+        icon: "trash",
         danger: true,
         disabled: actionBusy(),
         onSelect: armDelete,
@@ -746,29 +786,65 @@ export default function BoardView(props: BoardViewProps) {
     setSettingsOpen(true);
   }
 
-  function overflowItems(): ActionMenuItem[] {
+  // One request opens its Task directly when the relation is known; several
+  // open the existing queue so the reader chooses, and an unlocated single
+  // request falls back to that same queue with its notice.
+  function selectRequests(): void {
+    const requests = boardRequests();
+    const [first] = requests;
+    if (first === undefined) return;
+    if (requests.length === 1) {
+      void openRequest(first);
+      return;
+    }
+    setRequestNotice(null);
+    requestQueue.show();
+  }
+
+  // The More menu follows the reader's permissions and the pane's size. The
+  // notification switch reads its state and busy gate lazily so an async mute
+  // changes the same row instead of rebuilding the list and dropping focus.
+  const menuItems = createMemo<ActionMenuItem[]>(() => {
     const items: ActionMenuItem[] = [];
-    if (!manage()) {
+    const count = requestCount();
+    if (count > 0) {
+      items.push({
+        label: t("boards.requests.menu"),
+        ariaLabel: t("boards.requests.count", { count }),
+        icon: "message",
+        count,
+        "data-board-menu-request": "",
+        onSelect: selectRequests,
+      });
+    }
+    items.push({
+      label: t("boards.notifications"),
+      icon: "bell",
+      toggle: true,
+      "data-board-menu-notifications": "",
+      get checked() {
+        return !muted();
+      },
+      get ariaDisabled() {
+        return props.notificationBusy(muteScope());
+      },
+      onSelect: () => void toggleMute(),
+    });
+    if (narrow() && !manage()) {
       items.push({
         label: t("boards.info"),
         icon: "info",
         onSelect: () => setInfoOpen(true),
       });
     }
-    items.push({
-      label: muted() ? t("boards.unmute") : t("boards.mute"),
-      icon: "bell",
-      disabled: props.notificationBusy(muteScope()),
-      onSelect: () => void toggleMute(),
-    });
-    if (manage()) {
-      if (!props.soloLocal) {
-        items.push({
-          label: t("boards.share"),
-          icon: "users",
-          onSelect: () => openBoardSettings("share"),
-        });
-      }
+    if (narrow() && manage() && !props.soloLocal) {
+      items.push({
+        label: t("boards.share"),
+        icon: "users",
+        onSelect: () => openBoardSettings("share"),
+      });
+    }
+    if (manage() && (narrow() || !props.soloLocal)) {
       items.push({
         label: t("boards.settings.title"),
         icon: "gear",
@@ -777,20 +853,7 @@ export default function BoardView(props: BoardViewProps) {
     }
     items.push(...lifecycleItems());
     return items;
-  }
-
-  function headerMenuItems(): ActionMenuItem[] {
-    const items: ActionMenuItem[] = [];
-    if (manage() && !props.soloLocal) {
-      items.push({
-        label: t("boards.settings.title"),
-        icon: "gear",
-        onSelect: () => openBoardSettings("settings"),
-      });
-    }
-    items.push(...lifecycleItems());
-    return items;
-  }
+  });
 
   function requestKindLabel(entry: AttentionEntry): string {
     switch (entry.kind) {
@@ -851,71 +914,15 @@ export default function BoardView(props: BoardViewProps) {
               mainPane = element;
             }}
           >
-            <PageHeader
-              class="board-view__head"
-              measure="wide"
-              backClass="board-head__back"
-              backLabel={t("boards.back")}
-              onBack={props.onBack}
-              actions={
-                <>
-                  {/* The Board's background processes are the container's, so the
-                      top bar reads them without a Thread filter. */}
-                  <BackgroundProcessesPill commands={props.commands} chat={current().board} />
-                  <Show
-                    when={!narrow()}
-                    fallback={
-                      <ActionMenu
-                        label={t("boards.more", { name: current().name })}
-                        items={overflowItems()}
-                        disabled={actionBusy()}
-                        actionShape="circle"
-                        actionVariant="outline"
-                        actionClass="board-head__more"
-                        onTrigger={(trigger) => {
-                          moreTrigger = trigger;
-                        }}
-                      />
-                    }
-                  >
-                    <div class="board-view__actions">
-                      <Show when={!manage()}>
-                        <IconButton
-                          icon="info"
-                          label={t("boards.info")}
-                          onClick={() => setInfoOpen(true)}
-                        />
-                      </Show>
-                      <IconButton
-                        icon="bell"
-                        label={muted() ? t("boards.unmute") : t("boards.mute")}
-                        ariaPressed={muted()}
-                        disabled={props.notificationBusy(muteScope())}
-                        onClick={() => void toggleMute()}
-                      />
-                      <Show when={manage()}>
-                        <IconButton
-                          icon={props.soloLocal ? "gear" : "share"}
-                          label={props.soloLocal ? t("boards.settings.title") : t("boards.share")}
-                          onClick={() => openBoardSettings(props.soloLocal ? "settings" : "share")}
-                        />
-                      </Show>
-                      <Show when={headerMenuItems().length > 0}>
-                        <ActionMenu
-                          label={t("boards.more", { name: current().name })}
-                          items={headerMenuItems()}
-                          disabled={actionBusy()}
-                          onTrigger={(trigger) => {
-                            moreTrigger = trigger;
-                          }}
-                        />
-                      </Show>
-                    </div>
-                  </Show>
-                </>
-              }
-            >
-              <div class="page__title-row">
+            <header ref={setHeaderElement} class="board-view__head">
+              <div class="board-view__identity">
+                <IconButton
+                  icon="chevron-left"
+                  label={t("boards.back")}
+                  class="page__back board-head__back"
+                  shape="square"
+                  onClick={() => props.onBack()}
+                />
                 <BoardScopeMenu
                   label={current().name}
                   current={{ kind: "board", boardId: props.boardId }}
@@ -925,34 +932,104 @@ export default function BoardView(props: BoardViewProps) {
                   onOpenBoard={(id) => props.onOpenBoard(id)}
                   onManageBoards={() => props.onNavigate("boards")}
                 />
-                <Show when={boardRequests().length > 0 && !archived()}>
-                  <Button
+              </div>
+              <TabBar class="board-view__tabs" label={t("boards.title")}>
+                <Tab
+                  id="board-tab-tasks"
+                  controls="board-panel-tasks"
+                  selected={tab() === "tasks"}
+                  onClick={() => selectTab("tasks")}
+                >
+                  {t("boards.tab.tasks")}
+                </Tab>
+                <Tab
+                  id="board-tab-canvas"
+                  controls="board-panel-canvas"
+                  selected={tab() === "canvas"}
+                  onClick={() => selectTab("canvas")}
+                >
+                  {t("boards.tab.canvas")}
+                </Tab>
+                <Tab
+                  id="board-tab-library"
+                  controls="board-panel-library"
+                  selected={tab() === "library"}
+                  onClick={() => selectTab("library")}
+                >
+                  {t("boards.tab.library")}
+                </Tab>
+              </TabBar>
+              <div class="board-view__actions page__actions">
+                {/* The Board's background processes are the container's, so the
+                    top bar reads them without a Thread filter. */}
+                <BackgroundProcessesPill commands={props.commands} chat={current().board} />
+                <Show when={!narrow()}>
+                  <Show when={!manage()}>
+                    <IconButton
+                      icon="info"
+                      label={t("boards.info")}
+                      onClick={() => setInfoOpen(true)}
+                    />
+                  </Show>
+                  <Show when={manage()}>
+                    <IconButton
+                      icon={props.soloLocal ? "gear" : "share"}
+                      label={props.soloLocal ? t("boards.settings.title") : t("boards.share")}
+                      onClick={() => openBoardSettings(props.soloLocal ? "settings" : "share")}
+                    />
+                  </Show>
+                </Show>
+                <ActionMenu
+                  label={t("boards.more", { name: current().name })}
+                  items={menuItems()}
+                  disabled={actionBusy()}
+                  actionShape={narrow() ? "circle" : undefined}
+                  actionVariant={narrow() ? "outline" : undefined}
+                  actionClass="board-head__more"
+                  onTrigger={(trigger) => {
+                    moreTrigger = trigger;
+                  }}
+                />
+              </div>
+              <div class="board-view__task-actions">
+                <Show when={tab() === "tasks"}>
+                  <IconButton
+                    icon="filter"
                     variant="quiet"
-                    class="board-view__request-callout"
-                    data-board-request-callout=""
-                    ariaLabel={t("boards.requests.count", { count: boardRequests().length })}
-                    onClick={() => {
-                      setRequestNotice(null);
-                      requestQueue.show();
+                    label={filterLabel()}
+                    class={`board-lanes__filter-toggle${
+                      filterActive() || filtersOpen() ? " is-active" : ""
+                    }`}
+                    ref={(element) => {
+                      filterTrigger = element;
                     }}
+                    ariaExpanded={filtersOpen()}
+                    ariaPressed={filterActive()}
+                    ariaControls="board-task-filter-panel"
+                    badge={
+                      activeFilterCount() > 0 ? (
+                        <Badge tone="accent" class="board-lanes__filter-count">
+                          {activeFilterCount()}
+                        </Badge>
+                      ) : undefined
+                    }
+                    onClick={() => setFiltersOpen((open) => !open)}
+                  />
+                </Show>
+                <Show when={newTaskAvailable()}>
+                  <Button
+                    variant="primary"
+                    icon="plus"
+                    class="board-view__new-task"
+                    ariaLabel={t("boards.newTask")}
+                    data-board-new-task=""
+                    onClick={() => setTaskFormOpen(true)}
                   >
-                    <Badge tone="accent" class="board-view__request-count">
-                      {boardRequests().length}
-                    </Badge>
-                    <span class="board-view__request-label">
-                      <span class="board-view__request-label-full">
-                        {t("boards.requests.title")}
-                      </span>
-                      <span class="board-view__request-label-short">
-                        {t("boards.requests.shortTitle")}
-                      </span>
-                    </span>
-                    <span class="board-view__request-cue">{firstRequestSummary()}</span>
-                    <Icon name="chevron-right" size="sm" class="board-view__request-go" />
+                    <span class="board-view__new-task-label">{t("boards.newTask")}</span>
                   </Button>
                 </Show>
               </div>
-            </PageHeader>
+            </header>
 
             <div class="board-view__confirm" hidden={!archiveArmed() && !deleteArmed()}>
               <Show when={manage() && !archived()}>
@@ -999,78 +1076,8 @@ export default function BoardView(props: BoardViewProps) {
               )}
             </Show>
 
-            <div class="board-view__bar">
-              <TabBar class="board-view__tabs" label={t("boards.title")}>
-                <Tab
-                  id="board-tab-tasks"
-                  controls="board-panel-tasks"
-                  selected={tab() === "tasks"}
-                  onClick={() => selectTab("tasks")}
-                >
-                  {t("boards.tab.tasks")}
-                </Tab>
-                <Tab
-                  id="board-tab-canvas"
-                  controls="board-panel-canvas"
-                  selected={tab() === "canvas"}
-                  onClick={() => selectTab("canvas")}
-                >
-                  {t("boards.tab.canvas")}
-                </Tab>
-                <Tab
-                  id="board-tab-library"
-                  controls="board-panel-library"
-                  selected={tab() === "library"}
-                  onClick={() => selectTab("library")}
-                >
-                  {t("boards.tab.library")}
-                </Tab>
-              </TabBar>
-              <div class="board-view__bar-actions">
-                <Show when={tab() === "tasks"}>
-                  <IconButton
-                    icon="filter"
-                    variant="quiet"
-                    label={filterLabel()}
-                    class={`board-lanes__filter-toggle${
-                      filterActive() || filtersOpen() ? " is-active" : ""
-                    }`}
-                    ref={(element) => {
-                      filterTrigger = element;
-                    }}
-                    ariaExpanded={filtersOpen()}
-                    ariaPressed={filterActive()}
-                    ariaControls="board-task-filter-panel"
-                    badge={
-                      activeFilterCount() > 0 ? (
-                        <Badge tone="accent" class="board-lanes__filter-count">
-                          {activeFilterCount()}
-                        </Badge>
-                      ) : undefined
-                    }
-                    onClick={() => setFiltersOpen((open) => !open)}
-                  />
-                </Show>
-                <Show
-                  when={
-                    tab() === "tasks" &&
-                    post() &&
-                    !archived() &&
-                    !tasksError() &&
-                    !tasksLoading() &&
-                    tasks().length > 0
-                  }
-                >
-                  <IconButton
-                    icon="plus"
-                    variant="primary"
-                    label={t("boards.newTask")}
-                    data-board-new-task=""
-                    onClick={() => setTaskFormOpen(true)}
-                  />
-                </Show>
-              </div>
-              <Show when={tab() === "tasks"}>
+            <Show when={tab() === "tasks" && (filterActive() || filtersOpen())}>
+              <div class="board-view__bar">
                 <BoardTaskFilter
                   tasks={tasks()}
                   bots={props.bots}
@@ -1084,8 +1091,8 @@ export default function BoardView(props: BoardViewProps) {
                     filterPanel = element;
                   }}
                 />
-              </Show>
-            </div>
+              </div>
+            </Show>
             <TabPanel
               class="board-view__body"
               id={`board-panel-${tab()}`}

@@ -2,6 +2,7 @@ import { Show } from "solid-js";
 
 import { dataAttrs } from "@/shared/lib/interaction";
 import Icon, { type IconName } from "@/shared/ui/Icon";
+import "@/shared/ui/Switch/Switch.css";
 import { useMenu } from "./MenuPanel";
 
 export interface MenuItemProps {
@@ -20,6 +21,9 @@ export interface MenuItemProps {
   iconEnd?: IconName;
   /** Marks a single-choice menu option and carries the current choice. */
   checked?: boolean;
+  /** An instant on/off menu switch; `checked` carries the state it draws. A
+   * switch stays in the open menu so its state can change in place. */
+  toggle?: boolean;
   /** A trailing count, such as the invitations waiting for the Account. */
   count?: number;
   danger?: boolean;
@@ -54,6 +58,15 @@ function MenuItemContent(props: MenuItemProps) {
         </span>
       ) : null}
       {props.iconEnd ? <Icon name={props.iconEnd} size="sm" /> : null}
+      {props.toggle ? (
+        <span
+          class="switch__track action-menu__switch"
+          data-state={props.checked ? "on" : "off"}
+          aria-hidden="true"
+        >
+          <span class="switch__thumb" />
+        </span>
+      ) : null}
     </>
   );
 }
@@ -67,9 +80,10 @@ export default function MenuItem(props: MenuItemProps) {
     ["action-menu__item", props.danger ? "action-menu__item--danger" : "", props.class ?? ""]
       .filter(Boolean)
       .join(" ");
-  const role = () => (props.checked === undefined ? "menuitem" : "menuitemradio");
+  const role = () =>
+    props.toggle ? "menuitemcheckbox" : props.checked === undefined ? "menuitem" : "menuitemradio";
   const ariaChecked = () =>
-    props.checked === undefined ? undefined : props.checked ? "true" : "false";
+    props.toggle || props.checked !== undefined ? (props.checked ? "true" : "false") : undefined;
   const ariaExpanded = () =>
     props.ariaExpanded === undefined ? undefined : props.ariaExpanded ? "true" : "false";
 
@@ -78,7 +92,7 @@ export default function MenuItem(props: MenuItemProps) {
       when={props.href !== undefined}
       fallback={
         <>
-          {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: the item is a menuitem or menuitemradio, and only the radio carries aria-checked. */}
+          {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: menuitemradio and menuitemcheckbox carry aria-checked; a plain menuitem does not. */}
           <button
             {...dataAttrs(props)}
             class={className()}
@@ -93,6 +107,10 @@ export default function MenuItem(props: MenuItemProps) {
             disabled={props.disabled}
             onClick={() => {
               if (props.disabled || props.ariaDisabled) return;
+              if (props.toggle) {
+                props.onSelect?.();
+                return;
+              }
               menu.choose(() => props.onSelect?.());
             }}
           >
@@ -102,13 +120,15 @@ export default function MenuItem(props: MenuItemProps) {
               icon={props.icon}
               count={props.count}
               iconEnd={props.iconEnd}
+              toggle={props.toggle}
+              checked={props.checked}
             />
           </button>
         </>
       }
     >
       <>
-        {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: the item is a menuitem or menuitemradio, and only the radio carries aria-checked. */}
+        {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: menuitemradio and menuitemcheckbox carry aria-checked; a plain menuitem does not. */}
         <a
           {...dataAttrs(props)}
           class={className()}
@@ -135,6 +155,8 @@ export default function MenuItem(props: MenuItemProps) {
             icon={props.icon}
             count={props.count}
             iconEnd={props.iconEnd}
+            toggle={props.toggle}
+            checked={props.checked}
           />
         </a>
       </>

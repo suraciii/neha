@@ -11,7 +11,6 @@ export {
   attentionId,
   boardRequestBoard,
   boardRequestSummary,
-  boardRequestsByBoard,
   boardRequestsFor,
   canUseBoardRequests,
   locateBoardRequestTask,

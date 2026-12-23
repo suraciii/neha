@@ -224,7 +224,8 @@ describe("BoardTaskLanes cards", () => {
       view.container.querySelector('[data-lane="attention"] .board-lanes__count')?.textContent,
     ).toBe("5");
     const ask = view.container.querySelector('[data-task="ask-1"]');
-    expect(ask?.querySelector(".board-lanes__request")?.textContent).toContain("Waiting on you");
+    // One Question is its own safe summary; the redundant waiting pill is gone.
+    expect(ask?.querySelector(".board-lanes__request")).toBeNull();
     expect(ask?.querySelector(".board-lanes__preview")?.textContent).toBe("Which colour?");
     // A request replaces the generic blocked line with the safe summary.
     expect(ask?.querySelector(".board-lanes__why")).toBeNull();

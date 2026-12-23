@@ -82,6 +82,18 @@
     font-variant-numeric: tabular-nums;
   }
 
+  /* A menu toggle reuses the Switch track as its visual mark; the menu row
+     stays the single focusable target and its label names the setting. */
+  .action-menu__switch {
+    flex: none;
+    margin-left: auto;
+  }
+
+  .action-menu__item:disabled .action-menu__switch,
+  .action-menu__item[aria-disabled="true"] .action-menu__switch {
+    opacity: 0.5;
+  }
+
   /* An item that carries a hint keeps the label and its quiet reason stacked in
      the text column, so the reason wraps beside the icon at any menu width. */
 

@@ -771,6 +771,28 @@ async function runMixed(result, page, view, combo) {
   const layout = await inspectLayout(page, view);
   result.metrics.initial = layout;
   assertCommonLayout(result, layout, combo);
+  if (view === "board") {
+    // The tab strip can scroll internally even when the document fits. The
+    // final tab must be readable at rest beside Filter and New Task.
+    const tabs = await page.locator(".board-view__tabs").evaluate((row) => ({
+      available: row.clientWidth,
+      needed: row.scrollWidth,
+    }));
+    record(result, "board-tabs-fit", tabs.needed <= tabs.available + 1, tabs);
+    const head = await page.locator(".board-view__head").evaluate((header) => {
+      const label = header.querySelector(".board-scope__label");
+      const button = header.querySelector("[data-board-new-task]");
+      return {
+        fits:
+          header.scrollWidth <= header.clientWidth + 1 && label.scrollWidth <= label.clientWidth + 1,
+        iconOnly: button.innerText.trim() === "" && Boolean(button.getAttribute("aria-label")),
+        oneRow: label.getBoundingClientRect().bottom > button.getBoundingClientRect().top,
+      };
+    });
+    record(result, "board-header-fits", head.fits, head);
+    const phone = combo.viewport.width <= 900;
+    record(result, "board-header-density", head.iconOnly === phone && head.oneRow !== phone, head);
+  }
   record(result, "fixture-has-long-canceled-list", layout.cardCount >= 40, layout.cardCount);
   if (combo.stacked) {
     record(result, "mixed-has-jump-control", layout.current?.buttonCount === 1, layout.current);

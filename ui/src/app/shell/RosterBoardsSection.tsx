@@ -1,7 +1,6 @@
 import { For, onCleanup, onSettled, Show } from "solid-js";
-import type { Account, AttentionEntry, BoardView } from "@/shared/api";
+import type { BoardView } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { boardRequestsByBoard } from "@/shared/lib/domain";
 import { isContextMenuKey, shouldYieldToNativeContextMenu } from "@/shared/lib/interaction";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
@@ -12,18 +11,16 @@ const LONG_PRESS_MS = 500;
 const LONG_PRESS_MOVE_PX = 10;
 
 // The Board list in the roster. It owns only the active/archived filter; the
-// Board data, attention marks, row menu, and open callback stay with the
-// roster. Each row offers the shared row menu through right-click, the
-// platform menu key, a touch long press, and the quiet `…` action.
+// Board data, row menu, and open callback stay with the roster. Waiting
+// requests live in the Space-wide sheet, so a Board row never repeats them.
+// Each row offers the shared row menu through right-click, the platform menu
+// key, a touch long press, and the quiet `…` action.
 export default function RosterBoardsSection(props: {
   boards?: BoardView[];
   archivedBoards?: BoardView[];
   boardSummaries?: Record<string, { working: boolean; openCount: number }>;
   activeBoardId?: string | null;
-  account: Account;
-  attention: AttentionEntry[];
   onBoard?: (board: BoardView) => void;
-  onBoardRequests?: (board?: BoardView) => void;
   showArchived: boolean;
   onShowArchived: (archived: boolean) => void;
   mobile?: boolean;
@@ -65,9 +62,6 @@ export default function RosterBoardsSection(props: {
   const hasArchived = () => (props.archivedBoards ?? []).length > 0;
   const rows = () =>
     props.showArchived && hasArchived() ? (props.archivedBoards ?? []) : (props.boards ?? []);
-  const requestGroups = () =>
-    boardRequestsByBoard(props.attention, props.boards ?? [], props.account);
-  const requestCount = (id: string) => requestGroups().get(id)?.length ?? 0;
   const working = (id: string): boolean => props.boardSummaries?.[id]?.working === true;
   const subline = (board: BoardView): string => {
     // A Board's own description says what it is for, which the row needs more
@@ -109,7 +103,6 @@ export default function RosterBoardsSection(props: {
           {(board) => {
             const active = () =>
               Boolean(props.activeBoardId) && props.activeBoardId === board.board;
-            const waiting = () => requestCount(board.board) > 0;
             const menuEnabled = () => props.onOpenMenu !== undefined;
             const menuOpen = () => props.menuOpen?.(board) === true;
             let longPress: ReturnType<typeof setTimeout> | undefined;
@@ -212,25 +205,18 @@ export default function RosterBoardsSection(props: {
                     <span class="roster__top">
                       <span class="roster__name">{board.name}</span>
                     </span>
-                    <Show
-                      when={working(board.board) && !waiting()}
-                      fallback={
-                        <Show
-                          when={waiting()}
-                          fallback={<span class="roster__preview">{subline(board)}</span>}
+                    <Show when={!active()}>
+                      <Show
+                        when={working(board.board)}
+                        fallback={<span class="roster__preview">{subline(board)}</span>}
+                      >
+                        <span
+                          class="roster__state roster__state--working"
+                          data-board-working="true"
                         >
-                          <span
-                            class="roster__state roster__state--waiting"
-                            data-board-waiting="true"
-                          >
-                            {t("roster.waiting")}
-                          </span>
-                        </Show>
-                      }
-                    >
-                      <span class="roster__state roster__state--working" data-board-working="true">
-                        {t("chat.working")}
-                      </span>
+                          {t("chat.working")}
+                        </span>
+                      </Show>
                     </Show>
                   </span>
                 </button>
@@ -248,20 +234,6 @@ export default function RosterBoardsSection(props: {
                       else openMenuAt(event.currentTarget, null);
                     }}
                   />
-                </Show>
-                <Show when={waiting()}>
-                  <button
-                    class="roster__board-requests-count--row"
-                    type="button"
-                    data-board-requests={board.board}
-                    aria-label={t("boards.requests.roster", {
-                      name: board.name,
-                      count: requestCount(board.board),
-                    })}
-                    onClick={() => props.onBoardRequests?.(board)}
-                  >
-                    <span class="roster__board-requests-count">{requestCount(board.board)}</span>
-                  </button>
                 </Show>
               </div>
             );

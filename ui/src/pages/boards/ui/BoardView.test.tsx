@@ -205,15 +205,16 @@ describe("BoardView filter and reader information", () => {
     await waitFor(() =>
       expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(2),
     );
-    const body = view.container.querySelector(".board-view__body");
-    const bar = view.container.querySelector(".board-view__bar");
-    if (!body || !bar) throw new Error("missing Board body or bar");
+    const body = element(view, ".board-view__body");
+    expect(view.container.querySelector(".board-view__bar")).toBeNull();
+    expect(view.container.querySelector("[data-board-new-task]")).toBeNull();
 
     flush(() => fireEvent.click(element(view, ".board-lanes__filter-toggle")));
     await waitFor(() =>
       expect(view.container.querySelector(".board-lanes__filter-panel")).toBeTruthy(),
     );
     const panel = view.container.querySelector(".board-lanes__filter-panel");
+    const bar = element(view, ".board-view__bar");
     expect(body.contains(panel)).toBe(false);
     expect(bar.contains(panel)).toBe(true);
     const design = [...view.container.querySelectorAll<HTMLButtonElement>(".chip")].find(

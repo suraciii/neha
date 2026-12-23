@@ -770,8 +770,7 @@ export default function App() {
     });
   }
 
-  // One projection feeds the roster entry, the waiting sheet, and the Primary
-  // Bot's digest card, so all three render the same counts for the same data.
+  // The roster uses the same pending actions the sheet and digest count.
   const attentionGroups = createMemo<AttentionGroups>(() => {
     const account = shellState.account;
     if (account === null) return EMPTY_ATTENTION_GROUPS;
@@ -1709,10 +1708,6 @@ export default function App() {
                           onBoardDelete={(known) =>
                             setBoardConfirm({ board: known, action: "delete" })
                           }
-                          onBoardRequests={(known) => {
-                            if (known) openBoardRequest(known.board);
-                            else boardInbox.show();
-                          }}
                           onAllTasks={() => selectView("all-tasks")}
                           onAutomations={() => selectView("automations")}
                           onSettings={() => openSettings()}

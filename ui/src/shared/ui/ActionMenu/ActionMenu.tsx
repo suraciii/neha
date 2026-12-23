@@ -2,14 +2,9 @@ import type { JSX } from "@solidjs/web";
 import { createSignal, createUniqueId, For, Show } from "solid-js";
 import type { IconName } from "@/shared/ui/Icon";
 import IconButton, { type IconButtonProps } from "@/shared/ui/IconButton";
-import { MenuItem, MenuPanel, MenuSeparator } from "@/shared/ui/Menu";
+import { MenuItem, type MenuItemProps, MenuPanel, MenuSeparator } from "@/shared/ui/Menu";
 
-export interface ActionMenuItem {
-  label: string;
-  ariaLabel?: string;
-  icon?: IconName;
-  danger?: boolean;
-  disabled?: boolean;
+export interface ActionMenuItem extends Omit<MenuItemProps, "href" | "target" | "rel"> {
   onSelect: () => void;
 }
 
@@ -82,14 +77,7 @@ export default function ActionMenu(props: {
               <Show when={index() === dangerSplitIndex()}>
                 <MenuSeparator />
               </Show>
-              <MenuItem
-                label={item.label}
-                ariaLabel={item.ariaLabel}
-                icon={item.icon}
-                danger={item.danger}
-                disabled={item.disabled}
-                onSelect={item.onSelect}
-              />
+              <MenuItem {...item} />
             </>
           )}
         </For>

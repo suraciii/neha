@@ -41,20 +41,6 @@ export function boardRequestsFor(
   return entries.filter((entry) => boardRequestBoard(entry) === board.board);
 }
 
-export function boardRequestsByBoard(
-  entries: readonly AttentionEntry[],
-  boards: readonly Board[],
-  account: Account,
-): Map<string, AttentionEntry[]> {
-  const grouped = new Map<string, AttentionEntry[]>();
-  for (const board of boards) {
-    if (!canUseBoardRequests(board, account)) continue;
-    const matching = entries.filter((entry) => boardRequestBoard(entry) === board.board);
-    if (matching.length > 0) grouped.set(board.board, matching);
-  }
-  return grouped;
-}
-
 // The line a reader can safely scan before opening the Thread. These are the
 // same request fields the existing attention UI uses, never an internal id.
 export function boardRequestSummary(entry: AttentionEntry): string {

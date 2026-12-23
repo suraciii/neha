@@ -244,8 +244,7 @@ describe("the Space-wide waiting sheet", () => {
   it("leaves the roster and the Primary Bot Chat completely silent at zero", async () => {
     const view = await openChat();
     await waitFor(() => expect(space.asked).toContain("attention_list"));
-    expect(view.baseElement.querySelector(".roster__board-requests")).toBeNull();
-    expect(view.baseElement.querySelector("[data-attention-bar]")).toBeNull();
+    expect(view.baseElement.querySelector("[data-attention-inbox]")).toBeNull();
     expect(view.baseElement.querySelector("[data-digest-card]")).toBeNull();
     expect(framesNamed("digest_snapshot")).toHaveLength(0);
   });
@@ -261,15 +260,15 @@ describe("the Space-wide waiting sheet", () => {
     space.recentOutcomes = [outcome({ task: "t1" })];
     const view = await openChat();
 
-    // The compact bar names the waiting requests, never a mixed total that
-    // could pass for more requests waiting.
+    // The quiet inbox names the waiting state without a number; the three
+    // requests, including the Board's, stay inside the sheet.
     await waitFor(() =>
-      expect(view.baseElement.querySelector("[data-attention-bar]")?.textContent).toContain(
-        "3 waiting for you",
+      expect(element(view, "[data-attention-inbox]").getAttribute("aria-label")).toBe(
+        "Waiting on you",
       ),
     );
-    expect(view.baseElement.querySelector("[data-attention-bar]")?.textContent).not.toContain("4");
-    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    expect(element(view, "[data-attention-inbox]").textContent).toBe("");
+    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
     await waitFor(() => expect(element(view, ".board-requests-sheet")).toBeTruthy());
     for (const key of ["q-chat", "q-group", "q-board"]) {
       expect(item(view, key)).toBeTruthy();
@@ -328,7 +327,9 @@ describe("the Space-wide waiting sheet", () => {
     expect(space.digestAcks).toBe(1);
     flush(() => fireEvent.click(element(view, ".dialog__close")));
     await waitFor(() => expect(view.baseElement.querySelector(".board-requests-sheet")).toBeNull());
-    await waitFor(() => expect(view.baseElement.querySelector("[data-attention-bar]")).toBeNull());
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-attention-inbox]")).toBeNull(),
+    );
   });
 
   it("approves a Chat Approval and retries a failed Board Task in place", async () => {
@@ -338,8 +339,8 @@ describe("the Space-wide waiting sheet", () => {
       outcome({ task: "t2", title: "Broken run", state: "failed", result_hint: "Network down" }),
     ];
     const view = await openChat();
-    await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
     await waitFor(() => expect(item(view, "a1")).toBeTruthy());
 
     const approvalRow = item(view, "a1");
@@ -378,8 +379,8 @@ describe("the Space-wide waiting sheet", () => {
       }),
     ];
     const view = await openChat();
-    await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
     await waitFor(() => expect(element(view, ".board-requests-sheet")).toBeTruthy());
     const headings = [
       ...view.baseElement.querySelectorAll<HTMLElement>(".board-requests-sheet__board"),
@@ -403,8 +404,8 @@ describe("the Space-wide waiting sheet", () => {
     );
 
     // A completed Group Task opens the same way from Recently finished.
-    await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
     await waitFor(() => expect(element(view, ".board-requests-sheet")).toBeTruthy());
     const completed = must(
       view.baseElement.querySelector<HTMLElement>('[data-completed-task="t-group-done"]'),
@@ -426,8 +427,8 @@ describe("the Space-wide waiting sheet", () => {
     space.boards = [boardFixture()];
     space.approvals = [boardApproval()];
     const view = await openChat();
-    await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
     await waitFor(() => expect(item(view, "a-board")).toBeTruthy());
     flush(() => fireEvent.click(buttonIn(item(view, "a-board"), "Always allow")));
     await waitFor(() =>
@@ -451,8 +452,8 @@ describe("the Space-wide waiting sheet", () => {
     ];
     space.approvals = [boardApproval({ approval: "a-shared" })];
     const view = await openChat();
-    await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
     await waitFor(() => expect(item(view, "a-shared")).toBeTruthy());
     const row = item(view, "a-shared");
     const labels = [...row.querySelectorAll<HTMLButtonElement>("button")].map((candidate) =>
@@ -490,8 +491,8 @@ describe("the Space-wide waiting sheet", () => {
       }),
     ];
     const view = await openChat();
-    await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
     await waitFor(() => expect(item(view, "a-first")).toBeTruthy());
     await waitFor(() =>
       expect(
@@ -524,8 +525,8 @@ describe("the Space-wide waiting sheet", () => {
     };
     const view = await openChat();
     await waitFor(() => expect(element(view, ".chat__name").textContent).toContain("Scout"));
-    await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
     await waitFor(() => expect(item(view, "q2")).toBeTruthy());
 
     flush(() => fireEvent.click(buttonIn(item(view, "q2"), "Not now")));
@@ -554,8 +555,8 @@ describe("the Space-wide waiting sheet", () => {
     };
     const view = await openChat();
     await waitFor(() => expect(element(view, ".chat__name").textContent).toContain("Scout"));
-    await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
     await waitFor(() => expect(item(view, "q2")).toBeTruthy());
 
     const take = buttonIn(item(view, "q2"), "Take control");
@@ -584,8 +585,8 @@ describe("the Space-wide waiting sheet", () => {
     };
     space.takeoverReply = { status: "stale_request", run_status: "running", waiting: null };
     const view = await openChat();
-    await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
     await waitFor(() => expect(item(view, "q2")).toBeTruthy());
     const before = framesNamed("attention_list").length;
     const take = buttonIn(item(view, "q2"), "Take control");
@@ -618,8 +619,8 @@ describe("the Space-wide waiting sheet", () => {
     };
     space.takeoverReply = { status: "already_resolved", run_status: "running", waiting: null };
     const view = await openChat();
-    await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
     await waitFor(() => expect(item(view, "q2")).toBeTruthy());
     const take = buttonIn(item(view, "q2"), "Take control");
     await waitFor(() => expect(take.disabled).toBe(false));
@@ -649,8 +650,8 @@ describe("the Space-wide waiting sheet", () => {
       request: "q2",
     };
     const view = await openChat();
-    await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
     await waitFor(() => expect(item(view, "q2")).toBeTruthy());
     space.chatDelay = async () => {
       throw new Error("offline");
@@ -691,8 +692,8 @@ describe("the Space-wide waiting sheet", () => {
     };
     const view = renderApp();
     await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
-    await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
     await waitFor(() => expect(item(view, "q2")).toBeTruthy());
     expect(history.state?.nehaBoardInbox).toBe(true);
 
@@ -723,8 +724,8 @@ describe("the Space-wide waiting sheet", () => {
     space.runs.r3 = { status: "waiting" };
     space.waiting.r3 = { reason: "takeover", text: "Stale wait", answer: null };
     const view = await openChat();
-    await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
     await waitFor(() => expect(item(view, "r3")).toBeTruthy());
     const before = framesNamed("attention_list").length;
 
@@ -745,8 +746,8 @@ describe("the Space-wide waiting sheet", () => {
     Element.prototype.scrollIntoView = scroll as unknown as typeof Element.prototype.scrollIntoView;
     try {
       const view = await openChat();
-      await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
-      flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+      await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+      flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
       await waitFor(() => expect(item(view, "a-board")).toBeTruthy());
       await waitFor(() => expect(document.activeElement?.textContent?.trim()).toBe("Allow once"));
 
@@ -801,15 +802,13 @@ describe("Computer update attention", () => {
     ];
     const view = await openChat();
     await waitFor(() =>
-      expect(view.baseElement.querySelector("[data-attention-bar]")?.textContent).toContain(
-        "1 computer needs an update",
+      expect(element(view, "[data-attention-inbox]").getAttribute("aria-label")).toBe(
+        "Computer needs an update",
       ),
     );
-    expect(view.baseElement.querySelector("[data-attention-bar]")?.textContent).not.toContain(
-      "2099.12.99",
-    );
+    expect(element(view, "[data-attention-inbox]").textContent).toBe("");
 
-    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
     const sheet = await waitFor(() => element<HTMLElement>(view, ".board-requests-sheet"));
     expect(sheet.textContent).toContain("Computers");
     const required = sheet.querySelector<HTMLElement>('[data-computer-update="p1"]');
@@ -845,7 +844,7 @@ describe("Computer update attention", () => {
     ];
     const view = await openChat();
     await waitFor(() => expect(space.asked).toContain("attention_list"));
-    expect(view.baseElement.querySelector("[data-attention-bar]")).toBeNull();
+    expect(view.baseElement.querySelector("[data-attention-inbox]")).toBeNull();
   });
 
   it("names a required Computer update on the Primary Bot digest card", async () => {
@@ -904,9 +903,9 @@ describe("the Primary Bot digest card", () => {
     expect(cards[0]?.textContent).toContain("2 completed");
     expect(framesNamed("digest_snapshot")).toHaveLength(1);
     expect(framesNamed("digest_snapshot")[0]?.args).toEqual({ locale: "en-US" });
-    // With nothing waiting, the roster bar names the recent updates instead
-    // of claiming something waits for the User.
-    expect(element(view, "[data-attention-bar]").textContent).toContain("Recent completions");
+    // With nothing actionable, the quiet inbox stays out of the roster; the
+    // card is where the recent completions remain reachable.
+    expect(view.baseElement.querySelector("[data-attention-inbox]")).toBeNull();
     // The card is not a Chat Message; the stream stays empty.
     expect(view.baseElement.querySelectorAll(".chat__stream .chat-row")).toHaveLength(0);
 
@@ -933,15 +932,13 @@ describe("the Primary Bot digest card", () => {
     await waitFor(() => expect(view.baseElement.querySelector("[data-digest-card]")).toBeNull());
     expect(framesNamed("digest_ack")).toHaveLength(1);
     expect(framesNamed("digest_ack")[0]?.args).toEqual({ up_to_seq: "10" });
-    await waitFor(() => expect(view.baseElement.querySelector("[data-attention-bar]")).toBeNull(), {
-      timeout: 3_000,
-    });
   });
 
   it("stays silent in real time at one item and on an ordinary visit", async () => {
     space.recentOutcomes = [outcome({ task: "t1" })];
     const view = await openChat();
     await waitFor(() => expect(space.asked).toContain("attention_list"));
+    expect(view.baseElement.querySelector("[data-attention-inbox]")).toBeNull();
     expect(view.baseElement.querySelector("[data-digest-card]")).toBeNull();
     expect(framesNamed("digest_snapshot")).toHaveLength(0);
 
@@ -1051,7 +1048,7 @@ describe("the Primary Bot digest card", () => {
     await waitFor(() => expect(view.baseElement.querySelector(".page-viewer")).toBeTruthy());
 
     // Opening the unified sheet from the card, then closing it, marks the
-    // backlog seen and leaves no card or bar behind.
+    // backlog seen and leaves no card or inbox behind.
     flush(() => fireEvent.click(element(view, "[data-digest-open]")));
     await waitFor(() => expect(element(view, ".board-requests-sheet")).toBeTruthy());
     flush(() => fireEvent.click(element(view, ".dialog__close")));
@@ -1104,13 +1101,19 @@ describe("the Primary Bot digest card", () => {
       outcome({ task: "t1", seq: "10" }),
       outcome({ task: "t2", seq: "20", title: "Second" }),
     ];
+    space.digestSnapshot = {
+      summary: "Two tasks finished while you were away.",
+      summary_source: "model",
+      fingerprint: "fp-back",
+    };
+    away();
     const view = renderApp();
     await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
     flush(() => fireEvent.click(rosterRow(view, "Scout")));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
     await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull());
-    await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    await waitFor(() => expect(element(view, "[data-digest-card]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-digest-open]")));
     await waitFor(() => expect(element(view, ".board-requests-sheet")).toBeTruthy());
     expect(history.state?.nehaBoardInbox).toBe(true);
 
@@ -1118,13 +1121,18 @@ describe("the Primary Bot digest card", () => {
     await waitFor(() => expect(view.baseElement.querySelector(".board-requests-sheet")).toBeNull());
     await waitFor(() => expect(framesNamed("digest_ack")).toHaveLength(1));
     expect(framesNamed("digest_ack")[0]?.args).toEqual({ up_to_seq: "20" });
-    await waitFor(() => expect(view.baseElement.querySelector("[data-attention-bar]")).toBeNull());
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-attention-inbox]")).toBeNull(),
+    );
   });
 
   it("opens a Group Task from the sheet without leaving the inbox in the phone history", async () => {
     history.replaceState(null, "");
     mobile();
     space.groups = [groupFixture()];
+    // A waiting request keeps the quiet inbox available; the completed Group
+    // outcome stays reachable inside the same sheet.
+    space.questions = [question("q-wait", "h1")];
     space.recentOutcomes = [
       outcome({
         board: "g1",
@@ -1140,8 +1148,8 @@ describe("the Primary Bot digest card", () => {
     flush(() => fireEvent.click(rosterRow(view, "Scout")));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
     await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull());
-    await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
     await waitFor(() =>
       expect(view.baseElement.querySelector("[data-completed-task=t-group-done]")).toBeTruthy(),
     );
@@ -1213,7 +1221,7 @@ describe("the Primary Bot digest card", () => {
     const view = await openChat();
     await waitFor(() => expect(element(view, "[data-digest-card]")).toBeTruthy());
     expect(element(view, "[data-digest-card]").textContent).toContain("2 项已完成");
-    expect(element(view, "[data-attention-bar]").textContent).toContain("近期完成");
+    expect(view.baseElement.querySelector("[data-attention-inbox]")).toBeNull();
     expect(framesNamed("digest_snapshot")[0]?.args).toEqual({ locale: "zh-CN" });
   });
 
@@ -1242,7 +1250,9 @@ describe("the Primary Bot digest card", () => {
       expect(view.baseElement.querySelector("[data-digest-fingerprint=fp-wait]")).toBeTruthy(),
     );
     expect(element(view, "[data-digest-card]").textContent).toContain("1 waiting for you");
-    expect(element(view, "[data-attention-bar]").textContent).toContain("1 waiting for you");
+    expect(element(view, "[data-attention-inbox]").getAttribute("aria-label")).toBe(
+      "Waiting on you",
+    );
     // The digest card's own button opens the same waiting sheet.
     flush(() => fireEvent.click(element(view, "[data-digest-open]")));
     await waitFor(() => expect(element(view, ".board-requests-sheet")).toBeTruthy());
@@ -1291,10 +1301,9 @@ describe("the shared waiting and progress counts", () => {
       expect(view.baseElement.querySelector("[data-digest-fingerprint=fp-w1]")).toBeTruthy(),
     );
 
-    const bar = element(view, "[data-attention-bar]");
-    expect(bar.textContent).toContain("2 件等你回应");
-    expect(bar.textContent).toContain("1 项可重试");
-    expect(bar.textContent).not.toContain("5");
+    const inbox = element(view, "[data-attention-inbox]");
+    expect(inbox.getAttribute("aria-label")).toBe("等你回应");
+    expect(inbox.textContent).toBe("");
 
     const card = element(view, "[data-digest-card]");
     expect(card.textContent).toContain("2 件等你回应");
@@ -1310,7 +1319,7 @@ describe("the shared waiting and progress counts", () => {
     expect(element(view, ".digest-card__count").textContent).toBe("2 件等你回应");
     expect(element(view, ".digest-card__count").textContent).not.toContain("5");
 
-    flush(() => fireEvent.click(bar));
+    flush(() => fireEvent.click(inbox));
     await waitFor(() => expect(element(view, ".board-requests-sheet")).toBeTruthy());
     const sheet = element(view, ".board-requests-sheet");
     expect(sheet.querySelector(".board-requests-sheet__bucket--waiting")?.textContent).toContain(
@@ -1363,6 +1372,8 @@ describe("the shared waiting and progress counts", () => {
 
   it("opens a completed Page from the sheet in its Board Library without acknowledging", async () => {
     space.boards = [boardFixture()];
+    // A waiting request opens the sheet, where the completed Page remains.
+    space.questions = [question("q-wait", "h1")];
     space.pages = [pageOf({ id: "pg1", chat: "board1", title: "Launch Report", owner: "u1" })];
     space.recentOutcomes = [
       outcome({
@@ -1373,8 +1384,8 @@ describe("the shared waiting and progress counts", () => {
       }),
     ];
     const view = await openChat();
-    await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
     await waitFor(() =>
       expect(view.baseElement.querySelector("[data-outcome-page=pg1]")).toBeTruthy(),
     );
@@ -1391,10 +1402,10 @@ describe("the shared waiting and progress counts", () => {
     ];
     const view = await openChat();
     await waitFor(() =>
-      expect(element(view, "[data-attention-bar]").textContent).toContain("1 to retry"),
+      expect(element(view, "[data-attention-inbox]").getAttribute("aria-label")).toBe("Can retry"),
     );
-    expect(element(view, "[data-attention-bar]").textContent).not.toContain("waiting");
-    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    expect(element(view, "[data-attention-inbox]").textContent).toBe("");
+    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
     await waitFor(() => expect(element(view, ".board-requests-sheet")).toBeTruthy());
     expect(element(view, ".board-requests-sheet").textContent).toContain("Retry me");
     expect(
@@ -1415,8 +1426,8 @@ describe("the shared waiting and progress counts", () => {
       }),
     ];
     const view = await openChat();
-    await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
     const row = await waitFor(() => item(view, "q-wait"));
     const messagesBefore = framesNamed("message_send").length;
     flush(() => fireEvent.click(optionIn(row)));
@@ -1436,8 +1447,8 @@ describe("the shared waiting and progress counts", () => {
       outcome({ task: "t-fail", title: "Transcribe", state: "failed", result_hint: "Lost link" }),
     ];
     const view = await openChat();
-    await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
     await waitFor(() =>
       expect(view.baseElement.querySelector("[data-retry-task=t-fail]")).toBeTruthy(),
     );
@@ -1469,8 +1480,8 @@ describe("the shared waiting and progress counts", () => {
       outcome({ task: "t-done", title: "Shown", seq: "10" }),
     ];
     const view = await openChat();
-    await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
     await waitFor(() => expect(element(view, ".board-requests-sheet")).toBeTruthy());
     expect(view.baseElement.querySelector("[data-mark-seen]")).toBeNull();
 
@@ -1511,11 +1522,10 @@ describe("the shared waiting and progress counts", () => {
         view.baseElement.querySelector("[data-digest-fingerprint=fp-progress-1]"),
       ).toBeTruthy(),
     );
-    expect(element(view, ".roster__board-requests-hint").textContent).toBe("1 progress update");
     expect(
       element(view, ".digest-card__group-row--progress .digest-card__group-title").textContent,
     ).toBe("1 progress update");
-    expect(element(view, "[data-attention-bar]").textContent).not.toContain("1 progress updates");
+    expect(view.baseElement.querySelector("[data-attention-inbox]")).toBeNull();
   });
 
   it("uses the plural progress label and keeps both Chinese forms correct", async () => {
@@ -1537,10 +1547,10 @@ describe("the shared waiting and progress counts", () => {
         view.baseElement.querySelector("[data-digest-fingerprint=fp-progress-2]"),
       ).toBeTruthy(),
     );
-    expect(element(view, ".roster__board-requests-hint").textContent).toBe("2 progress updates");
     expect(
       element(view, ".digest-card__group-row--progress .digest-card__group-title").textContent,
     ).toBe("2 progress updates");
+    expect(view.baseElement.querySelector("[data-attention-inbox]")).toBeNull();
     expect(t("attention.count.progress.one", { count: 1 }, "zh-CN")).toBe("1 项进展");
     expect(t("attention.count.progress.other", { count: 2 }, "zh-CN")).toBe("2 项进展");
   });

@@ -718,7 +718,9 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
 
   // The chip an answerable request shows: a Question, Credential, or takeover
   // waits for a reply; an Approval waits for approval. Several requests on one
-  // Task keep the first request's kind and count every item.
+  // Task keep the first request's kind and count every item. A single
+  // Question already reads as its own summary, so it needs no generic chip;
+  // an Approval, another kind, or any count still gets its distinct mark.
   function requestChipLabel(items: TaskRequestItem[]): string {
     const approval = items[0]?.kind === "approval";
     if (items.length > 1) {
@@ -937,6 +939,11 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
 
   function Card(card: { task: TaskView }) {
     const dependents = () => props.dependentsByTask?.[card.task.task] ?? 0;
+    const requests = () => itemsFor(card.task);
+    const singleQuestion = () =>
+      requests().length === 1 &&
+      requests()[0]?.kind === "question" &&
+      requestSummary(card.task) !== null;
     return (
       <div class="board-lanes__card-row">
         <button
@@ -969,18 +976,26 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
           <span class="board-lanes__card-copy">
             <span class="board-lanes__card-head">
               <span class="board-lanes__card-name">{titleOf(card.task)}</span>
-              <Show when={itemsFor(card.task).length > 0}>
+              <Show when={requests().length > 0 && !singleQuestion()}>
                 <Badge
                   tone="accent"
                   class="board-lanes__request"
-                  icon={itemsFor(card.task)[0]?.kind === "approval" ? "shield" : "message"}
+                  icon={requests()[0]?.kind === "approval" ? "shield" : "message"}
                 >
-                  {requestChipLabel(itemsFor(card.task))}
+                  {requestChipLabel(requests())}
                 </Badge>
               </Show>
             </span>
             <Show when={requestSummary(card.task)}>
-              {(summary) => <span class="board-lanes__preview">{summary()}</span>}
+              {(summary) => (
+                <span class={singleQuestion() ? "board-lanes__question" : undefined}>
+                  <Show when={singleQuestion()}>
+                    <Icon name="message" size="sm" />
+                    <span class="sr-only">{t("boards.task.waitingResponse")}</span>
+                  </Show>
+                  <span class="board-lanes__preview">{summary()}</span>
+                </span>
+              )}
             </Show>
             <Show when={reasonFor(card.task) !== null || dependents() > 0}>
               <span class="board-lanes__reasons">
