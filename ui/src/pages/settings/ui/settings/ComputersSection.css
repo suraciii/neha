@@ -123,7 +123,7 @@
   }
 
   .computer-device__meta.is-warning {
-    color: var(--danger);
+    color: var(--warning);
   }
 
   .computer-device__actions {

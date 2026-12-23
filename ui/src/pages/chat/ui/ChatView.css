@@ -4212,7 +4212,14 @@
     width: calc(100% - clamp(54px, 6%, 76px));
     min-width: 0;
     max-width: none;
+    border-left: 0;
     box-shadow: var(--elev-popover);
+  }
+
+  @media (forced-colors: active) {
+    .chat--thread-wide .thread-view {
+      outline: 1px solid CanvasText;
+    }
   }
 
   .chat--thread-wide .chat__conversation {
@@ -4306,6 +4313,7 @@
       min-width: 0;
       border-left: 0;
       box-shadow: none;
+      outline: none;
     }
 
     .chat--thread-wide .chat__conversation {

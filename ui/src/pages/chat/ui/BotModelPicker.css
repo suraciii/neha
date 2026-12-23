@@ -563,8 +563,8 @@
     width: 100%;
     padding: var(--sp-2) var(--sp-3);
     border-radius: var(--r-sm);
-    background: var(--attention-soft);
-    color: var(--ink-2);
+    background: var(--warning-soft);
+    color: var(--warning);
     font-size: var(--text-sm);
     line-height: 1.4;
   }

@@ -537,7 +537,9 @@ export default function ModelSection(props: ModelSectionProps) {
                       value={credit().spent_micro_usd}
                       max={credit().granted_micro_usd}
                       zeroMax="full"
-                      tone={credit().exhausted ? "danger" : "accent"}
+                      tone={
+                        credit().exhausted ? "danger" : credit().low_credit ? "warning" : "accent"
+                      }
                       valueText={spentOfGrant()}
                     />
                     <Show

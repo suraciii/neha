@@ -4,10 +4,10 @@
     align-items: flex-start;
     gap: var(--sp-2);
     padding: 10px var(--sp-3);
-    border: 1px solid var(--attention-line);
+    border: 1px solid var(--line);
     border-radius: var(--r-md);
-    background: var(--attention-soft);
-    color: var(--attention);
+    background: var(--sunken);
+    color: var(--ink-2);
     font-size: var(--text-sm);
     line-height: 1.45;
   }
@@ -19,9 +19,13 @@
   }
 
   .banner--warning {
-    border-color: var(--attention-line);
-    background: var(--attention-soft);
-    color: var(--attention);
+    border-color: var(--warning-line);
+    background: var(--warning-soft);
+    color: var(--warning);
+  }
+
+  .banner--warning > .icon {
+    color: var(--warning-bar);
   }
 
   .banner--error {

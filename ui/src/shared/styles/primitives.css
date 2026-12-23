@@ -130,6 +130,7 @@
 
   .row__warning {
     margin-top: 4px;
+    color: var(--warning);
   }
 
   .rows__empty {

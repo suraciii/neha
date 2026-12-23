@@ -6,7 +6,7 @@ import "./Badge.css";
 
 // The shared pill for metadata and status: neutral by default, with accent for
 // the highlighted solid step, subtle for a quiet fill, and the semantic
-// success, warning (neutral attention), and danger inks.
+// success, warning (crisp-orange attention), and danger inks.
 export type BadgeTone = "neutral" | "accent" | "subtle" | "success" | "warning" | "danger";
 
 export interface BadgeProps {

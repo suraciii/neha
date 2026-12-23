@@ -1235,7 +1235,9 @@ export default function SpaceUsageSection(props: {
                   value={balance().spent_micro_usd}
                   max={balance().granted_micro_usd}
                   zeroMax="full"
-                  tone={balance().exhausted ? "danger" : "accent"}
+                  tone={
+                    balance().exhausted ? "danger" : balance().low_credit ? "warning" : "accent"
+                  }
                   valueText={t("settings.spaceUsage.credit.detail", {
                     spent: formatMicroUsd(balance().spent_micro_usd),
                     granted: formatMicroUsd(balance().granted_micro_usd),
