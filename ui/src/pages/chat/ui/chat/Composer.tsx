@@ -1016,7 +1016,8 @@ export default function Composer(props: ComposerProps) {
         pressed = null;
       }}
       onFocusOut={(event) => {
-        if (event.target.matches(".composer__primary")) pressed = null;
+        if (pressed?.pointer === false && event.target.matches(".composer__primary"))
+          pressed = null;
       }}
       onSubmit={(event) => {
         if (dictating() || voiceOpen() || composing) {

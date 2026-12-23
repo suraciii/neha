@@ -1759,6 +1759,8 @@ describe("ChatView", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     flush(() => fireEvent.input(input, { target: { value: "hello" } }));
     fireEvent.pointerDown(action);
+    // Focusing the draft can blur the button while the pointer stays down.
+    fireEvent.focusOut(action, { relatedTarget: input });
     flush(() => fireEvent.input(input, { target: { value: "   " } }));
     flush(() => fireEvent.click(action, { detail: 1 }));
     fireEvent.keyDown(input, { key: "Enter" });
