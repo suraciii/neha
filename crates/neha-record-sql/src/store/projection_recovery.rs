@@ -5933,21 +5933,43 @@ async fn sqlite_resumable_rebuild_keeps_deleted_bot_workspace_tombstones() {
         "the corpus must span more than one rebuild batch"
     );
     let expected_state = projected.shared_state().read().unwrap().clone();
-    assert!(expected_state.used_bot_workspace_dirs.contains("scout"));
     close_sqlite(record, projected).await;
 
     let pool = sqlite_pool(&directory).await;
+    let reservations = |pool: sqlx::SqlitePool| async move {
+        sqlx::query_as::<_, (String, String, Option<String>)>(
+            "SELECT computer_id, folder_name, owner_bot_id \
+             FROM bot_workspace_dir_reservations ORDER BY computer_id, folder_name",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    let seeded = reservations(pool.clone()).await;
+    assert!(
+        seeded.contains(&(
+            computer.to_string(),
+            "scout".to_owned(),
+            Some(scout.to_string())
+        )),
+        "the deleted Bot's folder stays reserved with its owner: {seeded:?}"
+    );
+    assert!(
+        seeded.contains(&(
+            computer.to_string(),
+            "messenger".to_owned(),
+            Some(messenger.to_string())
+        )),
+        "the live Bot's folder is reserved: {seeded:?}"
+    );
     // Rebuild as a record written before the marker existed: the reconstruction
     // has to recover the deleted Bot's tombstone from the events themselves.
-    for key in ["projection_seq", "used_bot_workspace_dirs"] {
-        sqlx::query("DELETE FROM meta WHERE key = ?")
-            .bind(key)
-            .execute(&pool)
-            .await
-            .unwrap();
-    }
+    sqlx::query("DELETE FROM meta WHERE key = 'projection_seq'")
+        .execute(&pool)
+        .await
+        .unwrap();
     // Abort on the 2nd batch's rebuild_cursor checkpoint (> 256) after batch 1
-    // commits both its projections and its tombstone marker.
+    // commits its projections including the reservation rows.
     sqlx::query(
         "CREATE TRIGGER abort_second_batch BEFORE UPDATE ON meta \
          WHEN NEW.key = 'rebuild_cursor' AND CAST(NEW.value AS INTEGER) > 256 \
@@ -5970,20 +5992,7 @@ async fn sqlite_resumable_rebuild_keeps_deleted_bot_workspace_tombstones() {
         marker(&pool, "rebuild_cursor").await.as_deref(),
         Some("256")
     );
-    let checkpoint = marker(&pool, "used_bot_workspace_dirs")
-        .await
-        .expect("the first batch writes the tombstone marker beside its cursor");
-    assert_eq!(
-        marker(&pool, "used_bot_workspace_dirs_complete_seq")
-            .await
-            .as_deref(),
-        Some("256"),
-        "the checkpoint also records the folder-map completeness watermark"
-    );
-    assert!(
-        checkpoint.contains("scout"),
-        "the checkpoint keeps the deleted Bot's folder: {checkpoint}"
-    );
+    assert_eq!(reservations(pool.clone()).await, seeded);
 
     // Drop the fault trigger; resuming from rebuild_cursor must keep the
     // tombstone even though no Bot row for Scout exists in the projections.
@@ -5994,43 +6003,25 @@ async fn sqlite_resumable_rebuild_keeps_deleted_bot_workspace_tombstones() {
     let record = Arc::new(Store::open(&home).await.unwrap());
     let projected = ProjectedStore::open(record.clone()).await.unwrap();
     let resumed = projected.shared_state().read().unwrap().clone();
-    assert!(
-        resumed.used_bot_workspace_dirs.contains("scout"),
-        "the resumed rebuild keeps the deleted Bot's folder"
-    );
     neha_record::entities::verify_hot_state_parity(&resumed, &expected_state).unwrap();
     assert_eq!(
         marker(&pool, "projection_seq").await.as_deref(),
         Some(total_seq.as_i64().to_string().as_str())
     );
     assert_eq!(marker(&pool, "rebuild_cursor").await, None);
-    let final_marker = marker(&pool, "used_bot_workspace_dirs")
-        .await
-        .expect("the finalized marker");
-    assert!(
-        final_marker.contains("scout"),
-        "the finalized marker keeps the deleted Bot's folder: {final_marker}"
-    );
-    assert_eq!(
-        marker(&pool, "used_bot_workspace_dirs_complete_seq")
-            .await
-            .as_deref(),
-        Some(total_seq.as_i64().to_string().as_str())
-    );
+    assert_eq!(reservations(pool.clone()).await, seeded);
     close_sqlite(record, projected).await;
 
     // A cold reopen after the rebuild keeps the tombstone as well.
     let record = Arc::new(Store::open(&home).await.unwrap());
     let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    let reopened = projected.shared_state().read().unwrap().clone();
-    assert!(reopened.used_bot_workspace_dirs.contains("scout"));
-    assert!(reopened.used_bot_workspace_dirs.contains("messenger"));
+    assert_eq!(reservations(pool.clone()).await, seeded);
     close_sqlite(record, projected).await;
     pool.close().await;
 }
 
 #[tokio::test]
-async fn sqlite_stale_rebuild_checkpoint_restarts_from_events_not_stale_maps() {
+async fn sqlite_resumable_rebuild_keeps_every_reserved_computer_folder() {
     let (directory, db, record, projected) = sqlite_fixture().await;
     let owner = Id::new();
     let first = Id::new();
@@ -6114,19 +6105,10 @@ async fn sqlite_stale_rebuild_checkpoint_restarts_from_events_not_stale_maps() {
     close_sqlite(record, projected).await;
 
     let pool = sqlite_pool(&directory).await;
-    for key in [
-        "projection_seq",
-        "used_bot_workspace_dirs",
-        "used_bot_workspace_dirs_by_computer",
-        "used_bot_workspace_dir_owners_by_computer",
-        "used_bot_workspace_dirs_complete_seq",
-    ] {
-        sqlx::query("DELETE FROM meta WHERE key = ?")
-            .bind(key)
-            .execute(&pool)
-            .await
-            .unwrap();
-    }
+    sqlx::query("DELETE FROM meta WHERE key = 'projection_seq'")
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::query(
         "CREATE TRIGGER abort_second_batch BEFORE UPDATE ON meta          WHEN NEW.key = 'rebuild_cursor' AND CAST(NEW.value AS INTEGER) > 256          BEGIN SELECT RAISE(ABORT, 'injected second-batch failure'); END",
     )
@@ -6142,19 +6124,6 @@ async fn sqlite_stale_rebuild_checkpoint_restarts_from_events_not_stale_maps() {
         .await
         .unwrap();
 
-    // Simulate an interrupted rebuild checkpoint from a writer that knew no
-    // completeness watermark and had lost the former Computer's folder map.
-    for key in [
-        "used_bot_workspace_dirs_complete_seq",
-        "used_bot_workspace_dirs_by_computer",
-        "used_bot_workspace_dir_owners_by_computer",
-    ] {
-        sqlx::query("DELETE FROM meta WHERE key = ?")
-            .bind(key)
-            .execute(&pool)
-            .await
-            .unwrap();
-    }
     assert_eq!(
         marker(&pool, "rebuild_cursor").await.as_deref(),
         Some("256")
@@ -6164,26 +6133,30 @@ async fn sqlite_stale_rebuild_checkpoint_restarts_from_events_not_stale_maps() {
         .await
         .unwrap();
 
-    // The missing watermark must force a replay from seq0. Replaying the
-    // moves records the former Computer's reservation; resuming the stale
-    // checkpoint would finalize C2-only maps and stamp them complete.
+    // Resuming from the first batch's checkpoint must keep the moved Bot's
+    // reservation on both its former and current Computer.
     let record = Arc::new(Store::open(&db).await.unwrap());
     let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    let state = projected.shared_state().read().unwrap().clone();
+    let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT computer_id, folder_name, owner_bot_id \
+         FROM bot_workspace_dir_reservations ORDER BY computer_id, folder_name",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
     for computer in [first, second] {
         assert!(
-            state
-                .used_bot_workspace_dirs_by_computer
-                .get(&computer)
-                .is_some_and(|directories| directories.contains("scout")),
+            rows.contains(&(
+                computer.to_string(),
+                "scout".to_owned(),
+                Some(bot.to_string())
+            )),
             "replay from seq0 keeps the moved Bot's folder on {computer}"
         );
     }
-    assert_eq!(state.workspace_folder_owner(first, "scout"), Some(bot));
+    assert_eq!(marker(&pool, "rebuild_cursor").await, None);
     assert_eq!(
-        marker(&pool, "used_bot_workspace_dirs_complete_seq")
-            .await
-            .as_deref(),
+        marker(&pool, "projection_seq").await.as_deref(),
         Some(total_seq.as_i64().to_string().as_str())
     );
     close_sqlite(record, projected).await;

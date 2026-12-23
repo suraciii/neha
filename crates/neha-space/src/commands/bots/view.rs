@@ -91,13 +91,43 @@ pub(super) fn workspace_folder_visible(state: &State, computer: Id) -> bool {
         .is_some_and(|view| view.kind == "ssh")
 }
 
-/// Returns every folder name reserved in one Computer's Workspace, so a new
+/// Returns the folder names one Computer reserves in its Workspace, so a new
 /// Bot there never inherits another Bot's files, including a deleted Bot's.
-pub(super) fn bot_workspace_existing_dirs(state: &State, computer: Id) -> Vec<String> {
-    state
-        .used_bot_workspace_dirs_for_computer(computer)
+///
+/// `folders` restricts the lookup to those candidate names; an empty list
+/// reads every reservation the Computer holds. The reservation table stores
+/// full-Unicode-lowercased names, which is what this returns.
+pub(super) async fn bot_workspace_existing_dirs(
+    context: &CommandContext<'_>,
+    computer: Id,
+    folders: Vec<String>,
+) -> Result<Vec<String>, ApiError> {
+    let reservations = context
+        .store
+        .reader()
+        .bot_workspace_dir_reservations(computer, folders)
+        .await
+        .map_err(store_error)?;
+    Ok(reservations.into_keys().collect())
+}
+
+/// Returns the at most three deterministic folder names one Bot's name derives
+/// on its Computer, lowercased for the reservation lookup.
+pub(super) fn bot_workspace_dir_candidates(name: &str, bot: Id) -> Vec<String> {
+    let mut candidates: Vec<String> = Vec::new();
+    for _ in 0..3 {
+        let next = neha::folder::derive_bot_workspace_dir(name, bot, &candidates);
+        if candidates.iter().any(|known| known == &next) {
+            break;
+        }
+        candidates.push(next);
+    }
+    let mut lowered: Vec<String> = candidates
         .into_iter()
-        .collect()
+        .map(|folder| folder.to_lowercase())
+        .collect();
+    lowered.dedup();
+    lowered
 }
 
 /// Removes `workspace_dir` from a Bot view when its Computer cannot serve

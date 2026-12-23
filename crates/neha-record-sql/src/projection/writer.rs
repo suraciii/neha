@@ -47,146 +47,89 @@ fn ensure_scoped(exec: &DbExec<'_>) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// The Bot folder maps a commit changed, persisted beside the marker.
+/// Returns whether this transaction must maintain the retired legacy
+/// `meta.used_bot_workspace_dirs*` bridge for N-1 (schema 69) readers.
 ///
-/// A routine commit changes none of them: the maps are written on the first
-/// commit after a Space opens or its lease is taken over, and whenever a Bot
-/// or Computer change can move a reserved folder.
-#[derive(Default)]
-pub struct WorkspaceDirs<'a> {
-    pub directories: Option<&'a BTreeSet<String>>,
-    pub by_computer: Option<&'a BTreeMap<Id, BTreeSet<String>>>,
-    pub owners_by_computer: Option<&'a BTreeMap<Id, BTreeMap<String, Id>>>,
-}
-
-struct EncodedWorkspaceDirs {
-    directories: Option<String>,
-    by_computer: Option<String>,
-    owners_by_computer: Option<String>,
-}
-
-fn encode_workspace_dirs(
-    workspace_dirs: &WorkspaceDirs<'_>,
-) -> Result<EncodedWorkspaceDirs, StoreError> {
-    let directories = workspace_dirs
-        .directories
-        .map(|directories| {
-            serde_json::to_string(directories)
-                .map_err(|_| StoreError::Corrupt("used Bot folders are not encodable".to_owned()))
-        })
-        .transpose()?;
-    let by_computer = workspace_dirs
-        .by_computer
-        .map(|directories| {
-            serde_json::to_string(directories).map_err(|_| {
-                StoreError::Corrupt("used Bot folders by Computer are not encodable".to_owned())
-            })
-        })
-        .transpose()?;
-    let owners_by_computer = workspace_dirs
-        .owners_by_computer
-        .map(|owners| {
-            serde_json::to_string(owners).map_err(|_| {
-                StoreError::Corrupt("used Bot folder owners are not encodable".to_owned())
-            })
-        })
-        .transpose()?;
-    Ok(EncodedWorkspaceDirs {
-        directories,
-        by_computer,
-        owners_by_computer,
-    })
-}
-
-fn push_workspace_dir_rows<'a>(q: &mut Sql<'a>, encoded: &'a EncodedWorkspaceDirs) {
-    for (key, value) in [
-        ("used_bot_workspace_dirs", encoded.directories.as_deref()),
-        (
-            "used_bot_workspace_dirs_by_computer",
-            encoded.by_computer.as_deref(),
-        ),
-        (
-            "used_bot_workspace_dir_owners_by_computer",
-            encoded.owners_by_computer.as_deref(),
-        ),
-    ] {
-        if let Some(value) = value {
-            q.push(", (")
-                .bind_space_col()
-                .push("'")
-                .push(key)
-                .push("', ")
-                .bind(value)
-                .push(")");
+/// SQLite migrates synchronously and never runs a mixed-version writer, so
+/// only PostgreSQL can be mid-rollout. Reading `min_reader_version` in the
+/// caller's transaction keeps the gate exact across `--contract`.
+pub(crate) async fn workspace_dir_bridge_active(exec: &mut DbExec<'_>) -> Result<bool, StoreError> {
+    match exec.dialect() {
+        Dialect::Sqlite => Ok(false),
+        #[cfg(feature = "postgres")]
+        Dialect::Postgres => {
+            let mut q = exec.sql();
+            q.push("SELECT min_reader_version FROM neha_schema LIMIT 1");
+            Ok(exec.fetch_i64(q).await?
+                < neha::schema::BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION)
         }
     }
 }
 
-/// Writes the projection trust marker, the folder-map completeness cursor, and
-/// any folder maps this commit changed in one multi-row `meta` upsert.
-pub async fn write_marker_with_workspace_dirs(
-    exec: &mut DbExec<'_>,
-    seq: Seq,
-    workspace_dirs: &WorkspaceDirs<'_>,
-) -> Result<(), StoreError> {
+/// Writes the projection trust marker.
+///
+/// While a PostgreSQL Space is still serving N-1 readers
+/// (`neha_schema.min_reader_version < 70`), the same multi-row upsert also
+/// advances `workspace_dir_table_seq` and the legacy folder-map completeness
+/// cursor, so routine commits never trigger false `open()` reconciliation
+/// while N-1 readers keep their completeness watermark. Once `--contract`
+/// flips the gate to 70, those two legacy keys are no longer written.
+pub async fn write_marker(exec: &mut DbExec<'_>, seq: Seq) -> Result<(), StoreError> {
     ensure_scoped(exec)?;
-    let encoded = encode_workspace_dirs(workspace_dirs)?;
     let seq_text = seq.as_i64().to_string();
     let authority_text = MAX_AUTHORITY_KIND_VERSION.to_string();
+    if exec.dialect().is_postgres() {
+        #[cfg(feature = "postgres")]
+        {
+            let Some(space_id) = exec.space_id() else {
+                return Err(StoreError::Corrupt(
+                    "PostgreSQL projection writes require a Space-scoped transaction".to_owned(),
+                ));
+            };
+            let mut q = exec.sql();
+            q.push(
+                "INSERT INTO meta (space_id, key, value) \
+                 SELECT v.space_id, v.key, v.value FROM (VALUES (",
+            )
+            .bind(space_id)
+            .push("::uuid, 'projection_seq', ")
+            .bind(seq_text.as_str())
+            .push("::text), (")
+            .bind(space_id)
+            .push("::uuid, 'hot_state_manifest_version', ")
+            .bind(HOT_STATE_MANIFEST_VERSION)
+            .push("::text), (")
+            .bind(space_id)
+            .push("::uuid, 'max_authority_kind_version', ")
+            .bind(authority_text.as_str())
+            .push("::text), (")
+            .bind(space_id)
+            .push("::uuid, 'workspace_dir_table_seq', ")
+            .bind(seq_text.as_str())
+            .push("::text), (")
+            .bind(space_id)
+            .push("::uuid, 'used_bot_workspace_dirs_complete_seq', ")
+            .bind(seq_text.as_str())
+            .push(
+                "::text)) AS v(space_id, key, value) \
+                  WHERE v.key IN ('projection_seq', 'hot_state_manifest_version', \
+                                  'max_authority_kind_version') \
+                     OR EXISTS (SELECT 1 FROM neha_schema WHERE min_reader_version < 70) \
+                  ON CONFLICT (space_id, key) DO UPDATE SET value = EXCLUDED.value",
+            );
+            exec.execute(q).await?;
+            return Ok(());
+        }
+    }
     let mut q = exec.sql();
-    q.push("INSERT INTO meta (")
-        .push_space_col()
-        .push("key, value) VALUES (")
-        .bind_space_col()
-        .push("'projection_seq', ")
+    q.push("INSERT INTO meta (key, value) VALUES ('projection_seq', ")
         .bind(seq_text.as_str())
-        .push("), (")
-        .bind_space_col()
-        .push("'hot_state_manifest_version', ")
+        .push("), ('hot_state_manifest_version', ")
         .bind(HOT_STATE_MANIFEST_VERSION)
-        .push("), (")
-        .bind_space_col()
-        .push("'max_authority_kind_version', ")
+        .push("), ('max_authority_kind_version', ")
         .bind(authority_text.as_str())
-        .push("), (")
-        .bind_space_col()
-        .push("'used_bot_workspace_dirs_complete_seq', ")
-        .bind(seq_text.as_str())
-        .push(")");
-    push_workspace_dir_rows(&mut q, &encoded);
-    q.on_conflict(&["key"])
-        .push(" DO UPDATE SET value = excluded.value");
-    exec.execute(q).await?;
-    Ok(())
-}
-
-/// Writes the projection trust marker and advances the folder-map completeness
-/// cursor without touching the maps themselves.
-pub async fn write_marker(exec: &mut DbExec<'_>, seq: Seq) -> Result<(), StoreError> {
-    write_marker_with_workspace_dirs(exec, seq, &WorkspaceDirs::default()).await
-}
-
-/// Writes a rebuild checkpoint's folder maps (when the batch changed them) and
-/// its completeness cursor in one multi-row `meta` upsert, leaving the
-/// projection trust marker absent until the rebuild finalizes.
-pub async fn write_workspace_dirs_checkpoint(
-    exec: &mut DbExec<'_>,
-    seq: Seq,
-    workspace_dirs: &WorkspaceDirs<'_>,
-) -> Result<(), StoreError> {
-    ensure_scoped(exec)?;
-    let encoded = encode_workspace_dirs(workspace_dirs)?;
-    let seq_text = seq.as_i64().to_string();
-    let mut q = exec.sql();
-    q.push("INSERT INTO meta (")
-        .push_space_col()
-        .push("key, value) VALUES (")
-        .bind_space_col()
-        .push("'used_bot_workspace_dirs_complete_seq', ")
-        .bind(seq_text.as_str())
-        .push(")");
-    push_workspace_dir_rows(&mut q, &encoded);
-    q.on_conflict(&["key"])
+        .push(")")
+        .on_conflict(&["key"])
         .push(" DO UPDATE SET value = excluded.value");
     exec.execute(q).await?;
     Ok(())
@@ -904,6 +847,29 @@ pub async fn write_projections(
     }
     for mutation in mutations {
         match mutation {
+            ProjectionMutation::BotWorkspaceDirReservationUpsert {
+                computer,
+                folder,
+                owner,
+                preserve_existing,
+            } => {
+                write_workspace_dir_reservation(
+                    exec,
+                    *computer,
+                    folder,
+                    *owner,
+                    *preserve_existing,
+                )
+                .await?;
+            }
+            ProjectionMutation::BotWorkspaceDirComputerDelete { computer } => {
+                let mut q = exec.sql();
+                q.push("DELETE FROM bot_workspace_dir_reservations WHERE ")
+                    .where_space()
+                    .push("computer_id = ")
+                    .bind(*computer);
+                exec.execute(q).await?;
+            }
             ProjectionMutation::ResolveRunThread {
                 run_id,
                 chat_id,
@@ -1038,6 +1004,42 @@ pub async fn write_projections(
         }
     }
     library_pin_cleanup.run(exec).await?;
+    Ok(())
+}
+
+/// Writes one Bot folder reservation row inside the caller's transaction.
+///
+/// `preserve_existing` keeps a stored owner or tombstone on conflict
+/// (`DO NOTHING`), while an ordinary reservation replaces the owner
+/// (`DO UPDATE SET owner_bot_id = EXCLUDED.owner_bot_id`). The folder name is
+/// normalized with full Unicode lowercase defensively; reducers already
+/// normalize it for the primary key.
+async fn write_workspace_dir_reservation(
+    exec: &mut DbExec<'_>,
+    computer: Id,
+    folder: &str,
+    owner: Option<Id>,
+    preserve_existing: bool,
+) -> Result<(), StoreError> {
+    let folder = crate::schema::normalize_bot_workspace_folder(folder);
+    let mut q = exec.sql();
+    q.push("INSERT INTO bot_workspace_dir_reservations (")
+        .push_space_col()
+        .push("computer_id, folder_name, owner_bot_id) VALUES (")
+        .bind_space_col()
+        .bind(computer)
+        .push(", ")
+        .bind(folder.as_str())
+        .push(", ")
+        .bind(owner)
+        .push(")")
+        .on_conflict(&["computer_id", "folder_name"]);
+    if preserve_existing {
+        q.push(" DO NOTHING");
+    } else {
+        q.push(" DO UPDATE SET owner_bot_id = EXCLUDED.owner_bot_id");
+    }
+    exec.execute(q).await?;
     Ok(())
 }
 

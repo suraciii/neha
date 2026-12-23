@@ -156,6 +156,12 @@ pub struct ColdReadRequest {
     /// removal beside a Bot deletion), so the scopes stay separate: the
     /// reducer deletes the Runs of its own event and never another event's.
     pub run_scopes: Vec<RunScope>,
+    /// `(computer, lowercased folder)` folder reservations the reducers read.
+    ///
+    /// Only `BotCreated` (its own Computer and folder) and `BotMoved` (the
+    /// Computer it leaves) read a reservation; the other Bot events and
+    /// `ComputerDeleted` read none.
+    pub bot_workspace_dir_reservations: BTreeSet<(Id, String)>,
 }
 
 impl Default for ColdReadRequest {
@@ -190,6 +196,7 @@ impl Default for ColdReadRequest {
             chase_group_thread_messages: BTreeSet::new(),
             read_set: ReadSet::default(),
             run_scopes: Vec::new(),
+            bot_workspace_dir_reservations: BTreeSet::new(),
         }
     }
 }
@@ -228,6 +235,7 @@ impl ColdReadRequest {
             || !self.chase_steer_messages.is_empty()
             || !self.chase_group_thread_messages.is_empty()
             || !self.run_scopes.is_empty()
+            || !self.bot_workspace_dir_reservations.is_empty()
     }
 
     /// Derives every historical entity one batch of already-committed events
@@ -278,6 +286,7 @@ impl ColdReadRequest {
         let mut batch_task_needs: HashMap<Id, Vec<Id>> = HashMap::new();
         let mut batch_approvals: HashSet<Id> = HashSet::new();
         let mut batch_memories: HashSet<Id> = HashSet::new();
+        let mut batch_bot_folders: HashMap<Id, String> = HashMap::new();
 
         for draft in drafts {
             let Ok(data) = draft.kind.decode(&draft.data) else {
@@ -590,6 +599,31 @@ impl ColdReadRequest {
                             request.run(base, &batch_runs, run);
                         }
                         StandingOutcome::Skipped { .. } => {}
+                    }
+                }
+                EventData::BotCreated(created) => {
+                    let folder = created
+                        .workspace_dir
+                        .as_deref()
+                        .map_or_else(|| created.bot.to_string(), str::to_owned)
+                        .to_lowercase();
+                    request
+                        .bot_workspace_dir_reservations
+                        .insert((created.computer, folder.clone()));
+                    batch_bot_folders.insert(created.bot, folder);
+                }
+                EventData::BotMoved(moved) => {
+                    // The reducer preserves the reservation on the Computer the
+                    // Bot leaves, so the batch reads that pair. A Bot created
+                    // earlier in this batch carries its folder in memory.
+                    if let Some(folder) = batch_bot_folders.get(&moved.bot).cloned().or_else(|| {
+                        base.bots
+                            .get(&moved.bot)
+                            .map(|bot| bot.effective_workspace_dir().to_lowercase())
+                    }) {
+                        request
+                            .bot_workspace_dir_reservations
+                            .insert((moved.from, folder));
                     }
                 }
                 EventData::BoardDeleted(deleted) => {

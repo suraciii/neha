@@ -109,22 +109,6 @@ pub struct CommitPlan {
     wakeup_affected: bool,
     next_wakeup_at: Option<Timestamp>,
     routing_meta: Option<Arc<CommitRoutingMeta>>,
-    /// The Bot folder names reserved after this batch when Bot membership
-    /// changed (or at genesis `Seq::ZERO`). `None` on routine commits so
-    /// hot appends avoid cloning, JSON-serializing, and upserting `meta`.
-    used_bot_workspace_dirs: Option<std::collections::BTreeSet<String>>,
-    /// The Bot folder names reserved per Computer after this batch, captured
-    /// beside the flat list so both `meta` keys stay in step on one write.
-    used_bot_workspace_dirs_by_computer:
-        Option<std::collections::BTreeMap<Id, std::collections::BTreeSet<String>>>,
-    /// The last Bot that reserved each folder on a Computer after this batch,
-    /// captured beside the folder maps so a move or deletion keeps its owner.
-    used_bot_workspace_dir_owners_by_computer:
-        Option<std::collections::BTreeMap<Id, std::collections::BTreeMap<String, Id>>>,
-    /// The cursor at which the per-Computer folder maps above are complete.
-    /// N-1 writers do not advance it, so its absence or lag proves that flat
-    /// names may have history the maps cannot reconstruct.
-    used_bot_workspace_dirs_complete_seq: Option<Seq>,
 }
 
 struct PlanProjectionBase<'a> {
@@ -182,17 +166,7 @@ impl CommitPlan {
         wakeup: &WakeupState,
         now: Timestamp,
     ) -> Result<Self, CommitPlanError> {
-        Self::build_inner(
-            base,
-            expected_seq,
-            events,
-            wakeup,
-            now,
-            false,
-            None,
-            None,
-            true,
-        )
+        Self::build_inner(base, expected_seq, events, wakeup, now, false, None, None)
     }
 
     /// Validates a contiguous batch over a complete Hot State and an optional
@@ -214,7 +188,6 @@ impl CommitPlan {
             false,
             None,
             snapshot,
-            true,
         )
     }
 
@@ -229,17 +202,7 @@ impl CommitPlan {
         wakeup: &WakeupState,
         now: Timestamp,
     ) -> Result<Self, CommitPlanError> {
-        Self::build_inner(
-            base,
-            expected_seq,
-            events,
-            wakeup,
-            now,
-            true,
-            None,
-            None,
-            true,
-        )
+        Self::build_inner(base, expected_seq, events, wakeup, now, true, None, None)
     }
 
     /// Validates a replay batch over a cold-evicted Hot `State`, using one
@@ -262,7 +225,6 @@ impl CommitPlan {
             true,
             cold_read,
             None,
-            true,
         )
     }
 
@@ -291,16 +253,10 @@ impl CommitPlan {
             false,
             cold_read,
             None,
-            true,
         )
     }
 
-    /// Validates a production append batch for the store that owns the
-    /// open/repair lifecycle of the Bot folder maps.
-    ///
-    /// The completeness cursor always advances with the commit, while the
-    /// three maps are captured only when the store has not yet repaired them
-    /// after opening or the batch can move a reserved folder.
+    /// Validates a production append batch over the store's open projection.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn build_live_with_cold_read(
         base: &State,
@@ -309,7 +265,6 @@ impl CommitPlan {
         wakeup: &WakeupState,
         now: Timestamp,
         cold_read: Option<ColdReadBatch>,
-        repair_workspace_dirs: bool,
     ) -> Result<Self, CommitPlanError> {
         Self::build_inner(
             base,
@@ -320,7 +275,6 @@ impl CommitPlan {
             false,
             cold_read,
             None,
-            repair_workspace_dirs,
         )
     }
 
@@ -334,7 +288,6 @@ impl CommitPlan {
         replay: bool,
         cold_read: Option<ColdReadBatch>,
         snapshot: Option<ColdSnapshot>,
-        repair_workspace_dirs: bool,
     ) -> Result<Self, CommitPlanError> {
         if events.is_empty() {
             return Err(CommitPlanError::EmptyBatch);
@@ -434,43 +387,6 @@ impl CommitPlan {
             .as_ref()
             .unwrap_or(wakeup)
             .next_wakeup_at(&overlay, now);
-        // A new Pod may follow an N-1 writer that only updated the flat list,
-        // so the first commit after opening repairs the maps and every commit
-        // advances the completeness cursor. Routine commits that cannot move
-        // a reserved folder leave the maps alone: cloning and re-serializing
-        // them on every Message or RunStep would buy nothing.
-        let capture_workspace_dirs = repair_workspace_dirs
-            || events.iter().any(|event| {
-                matches!(
-                    event.kind,
-                    EventKind::BotCreated
-                        | EventKind::BotUpdated
-                        | EventKind::BotMoved
-                        | EventKind::BotDeleted
-                        | EventKind::ComputerDeleted
-                )
-            });
-        let (
-            used_bot_workspace_dirs,
-            used_bot_workspace_dirs_by_computer,
-            used_bot_workspace_dir_owners_by_computer,
-        ) = if capture_workspace_dirs {
-            (
-                Some(crate::state::StateCollections::used_bot_workspace_dirs(
-                    &overlay,
-                )),
-                Some(crate::state::StateCollections::used_bot_workspace_dirs_by_computer(&overlay)),
-                Some(
-                    crate::state::StateCollections::used_bot_workspace_dir_owners_by_computer(
-                        &overlay,
-                    ),
-                ),
-            )
-        } else {
-            (None, None, None)
-        };
-        let used_bot_workspace_dirs_complete_seq =
-            Some(events.last().map_or(expected_seq, |event| event.seq));
         let state_delta = overlay.into_delta();
         let cold_base = cold.base_arc();
         let cold_delta = cold.into_delta();
@@ -516,10 +432,6 @@ impl CommitPlan {
             wakeup_affected,
             next_wakeup_at,
             routing_meta,
-            used_bot_workspace_dirs,
-            used_bot_workspace_dirs_by_computer,
-            used_bot_workspace_dir_owners_by_computer,
-            used_bot_workspace_dirs_complete_seq,
         })
     }
 
@@ -565,32 +477,6 @@ impl CommitPlan {
     /// commit touched or referenced any Run, Approval, Question, or Vault request.
     pub fn routing_meta(&self) -> Option<Arc<CommitRoutingMeta>> {
         self.routing_meta.clone()
-    }
-
-    /// Returns the Bot folder names reserved after this batch.
-    pub fn used_bot_workspace_dirs(&self) -> Option<&std::collections::BTreeSet<String>> {
-        self.used_bot_workspace_dirs.as_ref()
-    }
-
-    /// Returns the Bot folder names reserved per Computer after this batch.
-    pub fn used_bot_workspace_dirs_by_computer(
-        &self,
-    ) -> Option<&std::collections::BTreeMap<Id, std::collections::BTreeSet<String>>> {
-        self.used_bot_workspace_dirs_by_computer.as_ref()
-    }
-
-    /// Returns the last Bot that reserved each folder on a Computer after
-    /// this batch.
-    pub fn used_bot_workspace_dir_owners_by_computer(
-        &self,
-    ) -> Option<&std::collections::BTreeMap<Id, std::collections::BTreeMap<String, Id>>> {
-        self.used_bot_workspace_dir_owners_by_computer.as_ref()
-    }
-
-    /// Returns the cursor at which the per-Computer folder maps are complete.
-    /// N-1 writers cannot advance this marker.
-    pub fn used_bot_workspace_dirs_complete_seq(&self) -> Option<Seq> {
-        self.used_bot_workspace_dirs_complete_seq
     }
 
     /// Applies a validated plan after COMMIT and replaces the wakeup cache.
@@ -3304,217 +3190,6 @@ mod tests {
     }
 
     #[test]
-    fn creating_a_computer_persists_the_folder_maps_of_earlier_computers() {
-        let owner = Id::new();
-        let existing = Id::new();
-        let fresh = Id::new();
-        let bot = Id::new();
-        let mut wakeup = WakeupState::default();
-        let setup = vec![
-            joined(owner, 1),
-            event(
-                EventKind::ComputerCreated,
-                Author::User(owner),
-                2,
-                serde_json::json!({
-                    "computer": existing,
-                    "owner": owner,
-                    "kind": "local",
-                    "workspace": "/tmp/existing",
-                    "name": "Existing",
-                    "sharing": "shared",
-                }),
-            ),
-            event(
-                EventKind::BotCreated,
-                Author::User(owner),
-                3,
-                serde_json::json!({
-                    "bot": bot,
-                    "owner": owner,
-                    "name": "Scout",
-                    "computer": existing,
-                    "chat": Id::new(),
-                    "workspace_dir": "Scout",
-                }),
-            ),
-        ];
-        let plan = CommitPlan::build(
-            &State::default(),
-            Seq::ZERO,
-            setup,
-            &wakeup,
-            Timestamp::UNIX_EPOCH,
-        )
-        .expect("the setup applies");
-        let mut state = State::default();
-        plan.apply(Seq::ZERO, &mut state, &mut wakeup)
-            .expect("the setup state applies");
-        // Re-create the legacy hydration state: only the flat name survived
-        // before the missing per-Computer history was expanded.
-        state.used_bot_workspace_dirs_by_computer.clear();
-        state.used_bot_workspace_dir_owners_by_computer.clear();
-        state.reserve_legacy_bot_workspace_dirs();
-
-        let plan = CommitPlan::build(
-            &state,
-            Seq::from_i64(3).unwrap(),
-            vec![event(
-                EventKind::ComputerCreated,
-                Author::User(owner),
-                4,
-                serde_json::json!({
-                    "computer": fresh,
-                    "owner": owner,
-                    "kind": "local",
-                    "workspace": "/tmp/fresh",
-                    "name": "Fresh",
-                    "sharing": "shared",
-                }),
-            )],
-            &wakeup,
-            Timestamp::UNIX_EPOCH,
-        )
-        .expect("the fresh Computer applies");
-        let map = plan
-            .used_bot_workspace_dirs_by_computer()
-            .expect("creating a Computer persists the legacy folder maps");
-        assert!(
-            map.get(&existing)
-                .is_some_and(|dirs| dirs.contains("scout")),
-            "the established Computer keeps the expanded reservation"
-        );
-        assert!(
-            !map.contains_key(&fresh),
-            "the fresh Computer must not receive the legacy reservation"
-        );
-        assert_eq!(
-            plan.used_bot_workspace_dirs_complete_seq(),
-            Some(Seq::from_i64(4).unwrap()),
-            "the append watermark advances with the committed cursor"
-        );
-        let owners = plan
-            .used_bot_workspace_dir_owners_by_computer()
-            .expect("creating a Computer persists the owner maps");
-        assert_eq!(
-            owners.get(&existing).and_then(|owners| owners.get("scout")),
-            Some(&bot)
-        );
-        assert!(!owners.contains_key(&fresh));
-    }
-
-    #[test]
-    fn a_bot_move_records_the_reserved_folder_on_its_target_computer() {
-        let owner = Id::new();
-        let from = Id::new();
-        let to = Id::new();
-        let bot = Id::new();
-        let mut wakeup = WakeupState::default();
-        let events = vec![
-            joined(owner, 1),
-            event(
-                EventKind::ComputerCreated,
-                Author::User(owner),
-                2,
-                serde_json::json!({
-                    "computer": from,
-                    "owner": owner,
-                    "kind": "local",
-                    "workspace": "/tmp/from",
-                    "name": "From",
-                    "sharing": "shared",
-                }),
-            ),
-            event(
-                EventKind::ComputerCreated,
-                Author::User(owner),
-                3,
-                serde_json::json!({
-                    "computer": to,
-                    "owner": owner,
-                    "kind": "local",
-                    "workspace": "/tmp/to",
-                    "name": "To",
-                    "sharing": "shared",
-                }),
-            ),
-            event(
-                EventKind::BotCreated,
-                Author::User(owner),
-                4,
-                serde_json::json!({
-                    "bot": bot,
-                    "owner": owner,
-                    "name": "Scout",
-                    "computer": from,
-                    "chat": Id::new(),
-                    "workspace_dir": "Scout",
-                }),
-            ),
-        ];
-        let plan = CommitPlan::build(
-            &State::default(),
-            Seq::ZERO,
-            events,
-            &wakeup,
-            Timestamp::UNIX_EPOCH,
-        )
-        .expect("the creation batch applies");
-        let map = plan
-            .used_bot_workspace_dirs_by_computer()
-            .expect("a Bot creation captures the per-Computer map");
-        assert!(map.get(&from).is_some_and(|dirs| dirs.contains("scout")));
-        assert!(!map.contains_key(&to));
-        let mut state = State::default();
-        plan.apply(Seq::ZERO, &mut state, &mut wakeup)
-            .expect("the plan applies");
-
-        let cursor = Seq::from_i64(4).expect("sequence fits");
-        let plan = CommitPlan::build(
-            &state,
-            cursor,
-            vec![event(
-                EventKind::BotMoved,
-                Author::User(owner),
-                5,
-                serde_json::json!({"bot": bot, "from": from, "to": to}),
-            )],
-            &wakeup,
-            Timestamp::UNIX_EPOCH,
-        )
-        .expect("the move batch applies");
-        let map = plan
-            .used_bot_workspace_dirs_by_computer()
-            .expect("a Bot move captures the per-Computer map");
-        assert!(
-            map.get(&to).is_some_and(|dirs| dirs.contains("scout")),
-            "the target Computer reserves the Bot's locked folder"
-        );
-        assert!(plan.used_bot_workspace_dirs().is_some());
-
-        // A rejected batch never leaks its reserved folder into the base.
-        let error = CommitPlan::build(
-            &state,
-            cursor,
-            vec![event(
-                EventKind::BotMoved,
-                Author::User(owner),
-                5,
-                serde_json::json!({"bot": bot, "from": Id::new(), "to": to}),
-            )],
-            &wakeup,
-            Timestamp::UNIX_EPOCH,
-        );
-        assert!(error.is_err());
-        assert!(
-            !state
-                .used_bot_workspace_dirs_by_computer
-                .get(&to)
-                .is_some_and(|dirs| dirs.contains("scout"))
-        );
-    }
-
-    #[test]
     fn a_large_batch_clones_no_per_event_rollback_checkpoint() {
         let owner = Id::new();
         let computer = Id::new();
@@ -3556,109 +3231,5 @@ mod tests {
                 .count(),
             256
         );
-    }
-
-    #[test]
-    fn a_live_plan_skips_folder_maps_on_a_routine_batch_and_captures_a_bot_move() {
-        let owner = Id::new();
-        let computer = Id::new();
-        let target = Id::new();
-        let bot = Id::new();
-        let chat = Id::new();
-        let base = State::default();
-        let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
-        let setup = CommitPlan::build(
-            &base,
-            Seq::ZERO,
-            vec![
-                joined(owner, 1),
-                computer_created(owner, computer, 2),
-                computer_created(owner, target, 3),
-                event(
-                    EventKind::BotCreated,
-                    Author::User(owner),
-                    4,
-                    serde_json::json!({
-                        "bot": bot,
-                        "owner": owner,
-                        "name": "Scout",
-                        "computer": computer,
-                        "chat": chat,
-                        "workspace_dir": "Scout",
-                    }),
-                ),
-                chat_created(owner, chat, owner, bot, 5),
-            ],
-            &wakeup,
-            Timestamp::UNIX_EPOCH,
-        )
-        .unwrap();
-        let mut state = base;
-        let mut wakeup = wakeup;
-        setup.apply(Seq::ZERO, &mut state, &mut wakeup).unwrap();
-
-        let routine = CommitPlan::build_live_with_cold_read(
-            &state,
-            at(5),
-            vec![message(owner, chat, None, None, 6)],
-            &wakeup,
-            Timestamp::UNIX_EPOCH,
-            None,
-            false,
-        )
-        .unwrap();
-        assert_eq!(
-            routine.used_bot_workspace_dirs(),
-            None,
-            "a Message commit cannot move a reserved folder"
-        );
-        assert_eq!(routine.used_bot_workspace_dirs_by_computer(), None);
-        assert_eq!(routine.used_bot_workspace_dir_owners_by_computer(), None);
-        assert_eq!(
-            routine.used_bot_workspace_dirs_complete_seq(),
-            Some(at(6)),
-            "every commit still advances the folder-map completeness cursor"
-        );
-
-        let repair = CommitPlan::build_live_with_cold_read(
-            &state,
-            at(5),
-            vec![message(owner, chat, None, None, 6)],
-            &wakeup,
-            Timestamp::UNIX_EPOCH,
-            None,
-            true,
-        )
-        .unwrap();
-        assert!(
-            repair.used_bot_workspace_dirs().is_some(),
-            "the first commit after open repairs the maps whatever the batch"
-        );
-
-        let moved = CommitPlan::build_live_with_cold_read(
-            &state,
-            at(5),
-            vec![event(
-                EventKind::BotMoved,
-                Author::User(owner),
-                6,
-                serde_json::json!({"bot": bot, "from": computer, "to": target}),
-            )],
-            &wakeup,
-            Timestamp::UNIX_EPOCH,
-            None,
-            false,
-        )
-        .unwrap();
-        let by_computer = moved
-            .used_bot_workspace_dirs_by_computer()
-            .expect("a Bot move captures the folder maps");
-        assert!(
-            by_computer
-                .get(&target)
-                .is_some_and(|directories| directories.contains("scout")),
-            "the target Computer reserves the moved Bot's folder"
-        );
-        assert_eq!(moved.used_bot_workspace_dirs_complete_seq(), Some(at(6)));
     }
 }

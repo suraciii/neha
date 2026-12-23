@@ -11,7 +11,7 @@ use crate::commit::CommitPlan;
 use crate::entities::dto::SpaceSettingsDto;
 use crate::entities::hydrate_hot_state;
 use crate::projection::{BotRow, HotProjectionRows, SpaceSettingsRow};
-use crate::state::{State, WakeupState};
+use crate::state::{BotWorkspaceDirReservationWrite, State, WakeupState};
 
 fn event(kind: EventKind, author: Author, data: Value, seq: i64) -> Event {
     Event {
@@ -82,15 +82,28 @@ fn a_deleted_bot_folder_stays_reserved_in_the_plan_and_state() {
         Timestamp::UNIX_EPOCH,
     )
     .expect("the creation batch applies");
-    assert!(
-        plan.used_bot_workspace_dirs()
-            .is_some_and(|dirs| dirs.contains("scout")),
-        "creating a Bot reserves its folder for the marker write"
+    assert_eq!(
+        plan.cold_delta()
+            .bot_workspace_dir_reservations
+            .get(&(computer, "scout".to_owned())),
+        Some(&BotWorkspaceDirReservationWrite {
+            owner: Some(bot),
+            preserve_existing: false,
+        }),
+        "creating a Bot reserves its folder on its Computer"
     );
+    assert!(plan.projection_mutations().iter().any(|mutation| matches!(
+        mutation,
+        crate::projection::ProjectionMutation::BotWorkspaceDirReservationUpsert {
+            computer: target,
+            folder,
+            owner: Some(owner),
+            preserve_existing: false,
+        } if *target == computer && folder == "scout" && *owner == bot
+    )));
     let mut state = State::default();
     plan.apply(Seq::ZERO, &mut state, &mut wakeup)
         .expect("the plan applies");
-    assert!(state.used_bot_workspace_dirs.contains("scout"));
 
     // Deleting the Bot leaves the tombstone in the next plan's marker write.
     let deleted = event(
@@ -108,15 +121,19 @@ fn a_deleted_bot_folder_stays_reserved_in_the_plan_and_state() {
         Timestamp::UNIX_EPOCH,
     )
     .expect("the deletion applies");
-    assert!(
-        plan.used_bot_workspace_dirs()
-            .is_some_and(|dirs| dirs.contains("scout")),
-        "deleting a Bot must keep its recorded folder in the marker write"
+    assert_eq!(
+        plan.cold_delta()
+            .bot_workspace_dir_reservations
+            .get(&(computer, "scout".to_owned())),
+        Some(&BotWorkspaceDirReservationWrite {
+            owner: Some(bot),
+            preserve_existing: false,
+        }),
+        "deleting a Bot must keep its folder reserved as its tombstone owner"
     );
     plan.apply(cursor, &mut state, &mut wakeup)
         .expect("the plan applies");
     assert!(!state.bots.contains_key(&bot));
-    assert!(state.used_bot_workspace_dirs.contains("scout"));
 }
 
 #[test]
@@ -135,17 +152,23 @@ fn an_old_bot_without_a_folder_keeps_its_identifier_reserved() {
         Timestamp::UNIX_EPOCH,
     )
     .expect("the legacy creation batch applies");
-    assert!(
-        plan.used_bot_workspace_dirs()
-            .is_some_and(|dirs| dirs.contains(&bot.to_string().to_ascii_lowercase()))
+    assert_eq!(
+        plan.cold_delta()
+            .bot_workspace_dir_reservations
+            .get(&(computer, bot.to_string().to_lowercase())),
+        Some(&BotWorkspaceDirReservationWrite {
+            owner: Some(bot),
+            preserve_existing: false,
+        }),
+        "a Bot recorded without a folder reserves its identifier"
     );
     plan.apply(Seq::ZERO, &mut state, &mut wakeup)
         .expect("the plan applies");
-    assert!(state.used_bot_workspace_dirs.contains(&bot.to_string()));
+    assert!(state.bots.contains_key(&bot));
 }
 
 #[test]
-fn canonical_bot_rows_hydrate_and_keep_their_folders_reserved() {
+fn canonical_bot_rows_hydrate_and_keep_their_locked_folders() {
     let owner = Id::new();
     let computer = Id::new();
     let bot = Id::new();
@@ -170,22 +193,26 @@ fn canonical_bot_rows_hydrate_and_keep_their_folders_reserved() {
     };
     let hydrated = hydrate_hot_state(&hot).expect("the canonical rows hydrate");
     assert_eq!(hydrated.bots[&bot].workspace_dir.as_deref(), Some("Scout"));
-    assert!(
-        hydrated.used_bot_workspace_dirs.contains("scout"),
-        "a live Bot's folder stays reserved after a cold open"
-    );
 }
 
 #[test]
-fn old_settings_rows_without_tombstones_still_decode() {
-    // A row written before the tombstone field existed has no key.
-    let empty: SpaceSettingsDto =
-        serde_json::from_value(json!({})).expect("an old settings row decodes");
-    assert!(empty.used_bot_workspace_dirs.is_empty());
-    let encoded = serde_json::to_value(&empty).expect("settings encode");
+fn old_settings_rows_with_a_retired_folder_list_still_decode() {
+    // A row written before the folder reservations moved to their own table
+    // still carries the retired key; deduplicating it must ignore the key and
+    // never write it again.
+    let decoded: SpaceSettingsDto = serde_json::from_value(json!({
+        "used_bot_workspace_dirs": ["scout"],
+        "used_bot_workspace_dirs_by_computer": {},
+    }))
+    .expect("an old settings row decodes");
+    let encoded = serde_json::to_value(&decoded).expect("settings encode");
     assert!(
         encoded.get("used_bot_workspace_dirs").is_none(),
-        "an empty tombstone list is omitted: {encoded}"
+        "the retired folder list is no longer serialized: {encoded}"
+    );
+    assert!(
+        encoded.get("used_bot_workspace_dirs_by_computer").is_none(),
+        "the retired per-Computer list is no longer serialized: {encoded}"
     );
 }
 

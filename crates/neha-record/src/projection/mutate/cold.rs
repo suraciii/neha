@@ -61,6 +61,7 @@ pub(super) fn collect(
     collect_runs(
         base, cold_base, delta, cold_delta, event_rows, scopes, output,
     )?;
+    collect_bot_workspace_dirs(cold_delta, output);
     for scope in scopes {
         output.delete(ProjectionMutation::RunScopeDelete {
             scope: scope.clone(),
@@ -373,6 +374,24 @@ fn message_row(message: &MessageView) -> Result<MessageRow, ProjectionMaterializ
         },
         files_json,
     })
+}
+
+/// Emits the batch's folder reservation writes and Computer deletions for the
+/// writer's custom statement phase, in the order the cold delta applies.
+fn collect_bot_workspace_dirs(delta: &ColdDelta, output: &mut MutationSet) {
+    for computer in &delta.bot_workspace_dir_computer_deletes {
+        output.push_ordered(ProjectionMutation::BotWorkspaceDirComputerDelete {
+            computer: *computer,
+        });
+    }
+    for ((computer, folder), write) in &delta.bot_workspace_dir_reservations {
+        output.push_ordered(ProjectionMutation::BotWorkspaceDirReservationUpsert {
+            computer: *computer,
+            folder: folder.clone(),
+            owner: write.owner,
+            preserve_existing: write.preserve_existing,
+        });
+    }
 }
 
 fn collect_messages(

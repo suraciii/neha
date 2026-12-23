@@ -775,8 +775,43 @@ async fn read_cold_rows(
         }
     }
 
+    // Load the folder reservations the reducers read for this batch. Only
+    // requested `(Computer, folder)` pairs are fetched; a requested pair with
+    // no row is unreserved.
+    let mut bot_workspace_dir_reservations = BTreeMap::new();
+    let reservation_pairs: Vec<(Id, String)> = request
+        .bot_workspace_dir_reservations
+        .iter()
+        .map(|(computer, folder)| (*computer, folder.to_lowercase()))
+        .collect();
+    for chunk in reservation_pairs.chunks(COLD_READ_PAIR_CHUNK) {
+        let mut q = exec.sql();
+        q.non_persistent()
+            .push("SELECT computer_id, folder_name, owner_bot_id FROM bot_workspace_dir_reservations WHERE ")
+            .where_space()
+            .push("(computer_id, folder_name) IN (");
+        for (index, (computer, folder)) in chunk.iter().enumerate() {
+            if index > 0 {
+                q.push(", ");
+            }
+            q.push("(")
+                .bind(*computer)
+                .push(", ")
+                .bind(folder.as_str())
+                .push(")");
+        }
+        q.push(")");
+        for row in exec.fetch_all(q).await? {
+            let computer = required_id(row.get_str("computer_id")?)?;
+            let folder = row.get_str("folder_name")?;
+            let owner = optional_id(row.get_opt_str("owner_bot_id")?)?;
+            bot_workspace_dir_reservations.insert((computer, folder), owner);
+        }
+    }
+
     let cold = ColdSnapshot {
         watermark,
+        bot_workspace_dir_reservations,
         memories,
         vault_requests,
         approvals,
@@ -795,4 +830,52 @@ async fn read_cold_rows(
         ..ColdSnapshot::default()
     };
     Ok(ColdReadBatch::from_projection(watermark, request).with_cold(cold))
+}
+
+/// Reads one Computer's folder reservations, restricted to `folders` when it
+/// names any; an empty list reads every row of the Computer.
+///
+/// The keys are the stored full-Unicode-lowercase folder names. A row with no
+/// owner is a tombstone and is returned as `Some(None)`; a requested folder
+/// with no row is absent from the map (unreserved).
+pub(super) async fn read_bot_workspace_dir_reservations(
+    exec: &mut DbExec<'_>,
+    computer: Id,
+    folders: &[String],
+) -> Result<HashMap<String, Option<Id>>, StoreError> {
+    let mut reservations = HashMap::new();
+    let mut folders: Vec<String> = folders.iter().map(|folder| folder.to_lowercase()).collect();
+    if folders.is_empty() {
+        let mut q = exec.sql();
+        q.push("SELECT folder_name, owner_bot_id FROM bot_workspace_dir_reservations WHERE ")
+            .where_space()
+            .push("computer_id = ")
+            .bind(computer)
+            .push(" ORDER BY folder_name ASC");
+        for row in exec.fetch_all(q).await? {
+            let folder = row.get_str("folder_name")?;
+            let owner = optional_id(row.get_opt_str("owner_bot_id")?)?;
+            reservations.insert(folder, owner);
+        }
+        return Ok(reservations);
+    }
+    folders.sort_unstable();
+    folders.dedup();
+    // One statement stays under SQLite's 999-variable cap: one bind per folder
+    // name plus the Computer identifier.
+    for chunk in folders.chunks(COLD_READ_CHUNK - 1) {
+        let mut q = exec.sql();
+        q.push("SELECT folder_name, owner_bot_id FROM bot_workspace_dir_reservations WHERE ")
+            .where_space()
+            .push("computer_id = ")
+            .bind(computer)
+            .push(" AND folder_name ")
+            .in_strings(chunk);
+        for row in exec.fetch_all(q).await? {
+            let folder = row.get_str("folder_name")?;
+            let owner = optional_id(row.get_opt_str("owner_bot_id")?)?;
+            reservations.insert(folder, owner);
+        }
+    }
+    Ok(reservations)
 }

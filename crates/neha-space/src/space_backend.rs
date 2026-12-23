@@ -7,7 +7,7 @@
 //! database, and both implementations share the [`DepartureImpact`] row
 //! accounting with the live command plane.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -253,9 +253,6 @@ impl SqliteSpaceBackend {
             "SELECT key, value FROM meta WHERE key IN \
              ('last_seq', 'floor_seq', 'rebuild_cursor', 'projection_seq', \
              'hot_state_manifest_version', 'max_authority_kind_version', \
-              'used_bot_workspace_dirs', 'used_bot_workspace_dirs_by_computer', \
-              'used_bot_workspace_dirs_complete_seq', \
-              'used_bot_workspace_dir_owners_by_computer', \
               'space_scope', 'min_reader_version')",
         )
         .fetch_all(&mut *connection)
@@ -268,12 +265,6 @@ impl SqliteSpaceBackend {
         let mut max_authority_kind_version = None;
         let mut space_scope = None;
         let mut min_reader_version = None;
-        let mut used_bot_workspace_dirs = Vec::new();
-        let mut used_bot_workspace_dirs_by_computer: BTreeMap<Id, BTreeSet<String>> =
-            BTreeMap::new();
-        let mut used_bot_workspace_dir_owners_by_computer: BTreeMap<Id, BTreeMap<String, Id>> =
-            BTreeMap::new();
-        let mut used_bot_workspace_dirs_complete_seq = None;
         for row in rows {
             let key: String = row.try_get("key")?;
             let value: String = row.try_get("value")?;
@@ -296,20 +287,6 @@ impl SqliteSpaceBackend {
                 "max_authority_kind_version" => max_authority_kind_version = Some(value),
                 "space_scope" => space_scope = Some(value),
                 "min_reader_version" => min_reader_version = Some(value),
-                "used_bot_workspace_dirs" => {
-                    used_bot_workspace_dirs = serde_json::from_str(&value).unwrap_or_default();
-                }
-                "used_bot_workspace_dirs_by_computer" => {
-                    used_bot_workspace_dirs_by_computer =
-                        serde_json::from_str(&value).unwrap_or_default();
-                }
-                "used_bot_workspace_dir_owners_by_computer" => {
-                    used_bot_workspace_dir_owners_by_computer =
-                        serde_json::from_str(&value).unwrap_or_default();
-                }
-                "used_bot_workspace_dirs_complete_seq" => {
-                    used_bot_workspace_dirs_complete_seq = parse_ascii_seq(&value);
-                }
                 _ => {}
             }
         }
@@ -336,10 +313,6 @@ impl SqliteSpaceBackend {
             max_authority_kind_version,
             hot_projections: None,
             has_projection_rows: None,
-            used_bot_workspace_dirs,
-            used_bot_workspace_dirs_by_computer,
-            used_bot_workspace_dir_owners_by_computer,
-            used_bot_workspace_dirs_complete_seq,
         }))
     }
 
@@ -1411,7 +1384,14 @@ mod tests {
             .await
             .unwrap()
             .expect("a projection marker");
-        assert_eq!(metadata.used_bot_workspace_dirs, vec!["scout".to_owned()]);
+        assert!(metadata.projection_seq.is_some());
+        let folders: Vec<String> = sqlx::query_scalar(
+            "SELECT folder_name FROM bot_workspace_dir_reservations ORDER BY folder_name",
+        )
+        .fetch_all(&mut connection)
+        .await
+        .unwrap();
+        assert_eq!(folders, vec!["scout".to_owned()]);
     }
 
     #[tokio::test]

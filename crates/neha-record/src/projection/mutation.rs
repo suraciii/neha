@@ -303,6 +303,18 @@ pub enum ProjectionMutation {
     ActiveRunEntriesScopeDelete {
         scope: RunScope,
     },
+    /// Reserves one folder name on one Computer; `preserve_existing` keeps a
+    /// stored owner or tombstone (INSERT ... ON CONFLICT DO NOTHING).
+    BotWorkspaceDirReservationUpsert {
+        computer: Id,
+        folder: String,
+        owner: Option<Id>,
+        preserve_existing: bool,
+    },
+    /// Removes every folder reservation one deleted Computer held.
+    BotWorkspaceDirComputerDelete {
+        computer: Id,
+    },
 }
 
 impl ProjectionMutation {
@@ -493,6 +505,10 @@ impl ProjectionMutation {
             | Self::ActiveRunEntryDelete { .. }
             | Self::ActiveRunEntriesDelete { .. }
             | Self::ActiveRunEntriesScopeDelete { .. } => ProjectionTable::ActiveRunEntries,
+            Self::BotWorkspaceDirReservationUpsert { .. }
+            | Self::BotWorkspaceDirComputerDelete { .. } => {
+                ProjectionTable::BotWorkspaceDirReservations
+            }
         }
     }
 
@@ -819,6 +835,19 @@ impl ProjectionMutation {
             Self::ActiveRunEntriesScopeDelete { scope } => ProjectionRowKey {
                 table: ProjectionTable::ActiveRunEntries,
                 parts: vec![ProjectionKey::Reconcile(format!("scope:{}", scope.key()))],
+            },
+            Self::BotWorkspaceDirReservationUpsert {
+                computer, folder, ..
+            } => ProjectionRowKey {
+                table: ProjectionTable::BotWorkspaceDirReservations,
+                parts: vec![
+                    ProjectionKey::Text(computer.to_string()),
+                    ProjectionKey::Text(folder.clone()),
+                ],
+            },
+            Self::BotWorkspaceDirComputerDelete { computer } => ProjectionRowKey {
+                table: ProjectionTable::BotWorkspaceDirReservations,
+                parts: vec![ProjectionKey::Reconcile(format!("computer:{computer}"))],
             },
         }
     }

@@ -342,17 +342,16 @@ pub(in crate::commands) async fn plan_bot_create(
     let computer_created = created_computer.is_some();
     // The Bot's folder name inside its Computer's Workspace is locked for the
     // Bot's lifetime. It never collides with another Bot's folder or with a
-    // reserved device name, ignoring ASCII case.
+    // reserved device name, ignoring case across Unicode. One primary-key
+    // lookup checks the at most three candidate names the derivation can pick.
     let (workspace_dir, visible_workspace_dir) = {
+        let candidates = bot_workspace_dir_candidates(&name, bot);
+        let existing = bot_workspace_existing_dirs(context, computer, candidates).await?;
+        let workspace_dir = neha::folder::derive_bot_workspace_dir(&name, bot, existing);
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let workspace_dir = neha::folder::derive_bot_workspace_dir(
-            &name,
-            bot,
-            bot_workspace_existing_dirs(&state, computer),
-        );
         let visible = workspace_folder_visible(&state, computer);
         (workspace_dir, visible)
     };
@@ -674,15 +673,13 @@ pub async fn ensure_primary_bot(
     // name is locked beside the Computer it lands on, so a later Bot named
     // `Neha` takes a suffixed folder instead of inheriting these files.
     let (workspace_dir, visible_workspace_dir) = {
+        let candidates = bot_workspace_dir_candidates(&name, bot);
+        let existing = bot_workspace_existing_dirs(context, computer.id, candidates).await?;
+        let workspace_dir = neha::folder::derive_bot_workspace_dir(&name, bot, existing);
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let workspace_dir = neha::folder::derive_bot_workspace_dir(
-            &name,
-            bot,
-            bot_workspace_existing_dirs(&state, computer.id),
-        );
         let visible = workspace_folder_visible(&state, computer.id);
         (workspace_dir, visible)
     };

@@ -420,6 +420,21 @@ impl StoreReader {
             .bot_usages()
     }
 
+    /// Reads one Computer's folder reservations from the projection.
+    ///
+    /// An empty `folders` list reads every reserved folder on the Computer; a
+    /// non-empty list reads only those lowercased folder names.
+    pub async fn bot_workspace_dir_reservations(
+        &self,
+        computer: Id,
+        folders: Vec<String>,
+    ) -> Result<HashMap<String, Option<Id>>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::BotWorkspaceDirReservations { computer, folders })
+            .await?
+            .bot_workspace_dir_reservations()
+    }
+
     /// Aggregates one Bot's usage from projected Runs.
     pub async fn bot_usage(
         &self,

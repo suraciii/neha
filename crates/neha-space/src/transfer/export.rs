@@ -70,7 +70,7 @@ struct RawSourceMeta {
     projection_seq: Option<String>,
     hot_state_manifest_version: Option<String>,
     max_authority_kind_version: Option<String>,
-    used_bot_workspace_dirs: Option<String>,
+    used_bot_workspace_dirs: Vec<String>,
     min_reader_version: Option<String>,
 }
 
@@ -1004,14 +1004,7 @@ fn resolve_export_meta(
             ));
         }
     };
-    let used_bot_workspace_dirs = match raw.used_bot_workspace_dirs.as_deref() {
-        None => Vec::new(),
-        Some(value) => serde_json::from_str::<Vec<String>>(value).map_err(|error| {
-            TransferError::source(format!(
-                "source meta.used_bot_workspace_dirs is invalid: {error}"
-            ))
-        })?,
-    };
+    let used_bot_workspace_dirs = raw.used_bot_workspace_dirs;
     for directory in &used_bot_workspace_dirs {
         if directory.is_empty()
             || directory.len() > 255
@@ -1630,7 +1623,7 @@ async fn spool_sqlite(
         "SELECT key, value FROM meta WHERE key IN (\
          'space_scope', 'last_seq', 'floor_seq', 'projection_seq', \
          'hot_state_manifest_version', 'max_authority_kind_version', \
-         'used_bot_workspace_dirs', 'min_reader_version')",
+         'min_reader_version')",
     )
     .fetch_all(&mut *connection)
     .await?;
@@ -1638,6 +1631,12 @@ async fn spool_sqlite(
     for row in marker_rows {
         markers.insert(row.try_get("key")?, row.try_get("value")?);
     }
+    let used_bot_workspace_dirs: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT folder_name FROM bot_workspace_dir_reservations \
+         ORDER BY folder_name",
+    )
+    .fetch_all(&mut *connection)
+    .await?;
     let export_meta = resolve_export_meta(
         meta,
         RawSourceMeta {
@@ -1648,7 +1647,7 @@ async fn spool_sqlite(
             projection_seq: markers.get("projection_seq").cloned(),
             hot_state_manifest_version: markers.get("hot_state_manifest_version").cloned(),
             max_authority_kind_version: markers.get("max_authority_kind_version").cloned(),
-            used_bot_workspace_dirs: markers.get("used_bot_workspace_dirs").cloned(),
+            used_bot_workspace_dirs,
             min_reader_version: markers.get("min_reader_version").cloned(),
         },
     )?;
@@ -1998,7 +1997,7 @@ async fn spool_postgres(
         "SELECT key, value FROM meta WHERE space_id = $1::uuid AND key IN (\
          'space_scope', 'floor_seq', 'projection_seq', \
          'hot_state_manifest_version', 'max_authority_kind_version', \
-         'used_bot_workspace_dirs', 'min_reader_version')",
+         'min_reader_version')",
     )
     .bind(*space_id.as_uuid())
     .fetch_all(&mut *connection)
@@ -2007,6 +2006,13 @@ async fn spool_postgres(
     for row in marker_rows {
         markers.insert(row.try_get("key")?, row.try_get("value")?);
     }
+    let used_bot_workspace_dirs: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT folder_name FROM bot_workspace_dir_reservations \
+         WHERE space_id = $1::uuid ORDER BY folder_name",
+    )
+    .bind(*space_id.as_uuid())
+    .fetch_all(&mut *connection)
+    .await?;
     let cursor: Option<i64> =
         sqlx::query_scalar("SELECT last_seq FROM space_cursors WHERE space_id = $1::uuid")
             .bind(*space_id.as_uuid())
@@ -2029,7 +2035,7 @@ async fn spool_postgres(
             projection_seq: markers.get("projection_seq").cloned(),
             hot_state_manifest_version: markers.get("hot_state_manifest_version").cloned(),
             max_authority_kind_version: markers.get("max_authority_kind_version").cloned(),
-            used_bot_workspace_dirs: markers.get("used_bot_workspace_dirs").cloned(),
+            used_bot_workspace_dirs,
             min_reader_version: markers.get("min_reader_version").cloned(),
         },
     )?;
@@ -2311,10 +2317,6 @@ mod tests {
                 "max_authority_kind_version",
                 neha_record::projection::MAX_AUTHORITY_KIND_VERSION.to_string(),
             ),
-            (
-                "used_bot_workspace_dirs",
-                serde_json::to_string(&vec!["old-bot-folder", "neha"]).unwrap(),
-            ),
             ("min_reader_version", SCHEMA_VERSION.to_string()),
         ];
         for (key, value) in meta_rows {
@@ -2324,6 +2326,16 @@ mod tests {
             )
             .bind(key)
             .bind(value)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        }
+        for folder in ["old-bot-folder", "neha"] {
+            sqlx::query(
+                "INSERT INTO bot_workspace_dir_reservations \
+                 (computer_id, folder_name, owner_bot_id) VALUES ('computer-source', ?, NULL)",
+            )
+            .bind(folder)
             .execute(&mut conn)
             .await
             .unwrap();
@@ -2634,7 +2646,8 @@ mod tests {
         assert_eq!(summary.manifest.meta.max_authority_kind_version, "36");
         assert_eq!(
             summary.manifest.meta.used_bot_workspace_dirs,
-            vec!["old-bot-folder", "neha"]
+            vec!["neha", "old-bot-folder"],
+            "export lists the table's distinct normalized folders in ORDER BY order"
         );
         assert_eq!(summary.manifest.tables.len(), EXPORT_TABLES.len());
         assert_eq!(summary.manifest.blobs.len(), 3);
@@ -4011,7 +4024,7 @@ mod tests {
             max_authority_kind_version: Some(
                 neha_record::projection::MAX_AUTHORITY_KIND_VERSION.to_string(),
             ),
-            used_bot_workspace_dirs: Some("[]".to_owned()),
+            used_bot_workspace_dirs: Vec::new(),
             min_reader_version: Some(SCHEMA_VERSION.to_string()),
         };
         for (input, expected) in [
@@ -4191,10 +4204,6 @@ mod tests {
                     "max_authority_kind_version",
                     neha_record::projection::MAX_AUTHORITY_KIND_VERSION.to_string(),
                 ),
-                (
-                    "used_bot_workspace_dirs",
-                    serde_json::to_string(&vec!["old-bot-folder"]).unwrap(),
-                ),
                 ("min_reader_version", SCHEMA_VERSION.to_string()),
             ] {
                 sqlx::query(
@@ -4208,6 +4217,15 @@ mod tests {
                 .await
                 .unwrap();
             }
+            sqlx::query(
+                "INSERT INTO bot_workspace_dir_reservations \
+                 (space_id, computer_id, folder_name, owner_bot_id) \
+                 VALUES ($1::uuid, 'computer-source', 'old-bot-folder', NULL)",
+            )
+            .bind(*space_id.as_uuid())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
             sqlx::query(
                 "INSERT INTO accounts (space_id, id, display_name, password_hash, is_admin, created_at, role) \
                  VALUES ($1::uuid, $2, 'Owner', 'source-password-hash', 1, 1, 'owner')",

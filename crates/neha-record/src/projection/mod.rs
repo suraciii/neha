@@ -156,10 +156,11 @@ pub enum ProjectionTable {
     LabsOverrides,
     BotUsageTotals,
     BotUsageCostTotals,
+    BotWorkspaceDirReservations,
 }
 
 impl ProjectionTable {
-    pub const ALL: [Self; 50] = [
+    pub const ALL: [Self; 51] = [
         Self::Messages,
         Self::Files,
         Self::FileScopes,
@@ -210,6 +211,7 @@ impl ProjectionTable {
         Self::LabsOverrides,
         Self::BotUsageTotals,
         Self::BotUsageCostTotals,
+        Self::BotWorkspaceDirReservations,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -264,6 +266,7 @@ impl ProjectionTable {
             Self::LabsOverrides => "labs_overrides",
             Self::BotUsageTotals => "bot_usage_totals",
             Self::BotUsageCostTotals => "bot_usage_cost_totals",
+            Self::BotWorkspaceDirReservations => "bot_workspace_dir_reservations",
         }
     }
 
@@ -349,6 +352,7 @@ impl ProjectionTable {
             Self::LabsOverrides => &["scope", "user_id", "flag_key"],
             Self::BotUsageTotals => &["bot_id"],
             Self::BotUsageCostTotals => &["acting_user_id", "bot_id"],
+            Self::BotWorkspaceDirReservations => &["computer_id", "folder_name"],
         }
     }
 
@@ -499,6 +503,7 @@ impl ProjectionTable {
                 column,
                 "total_cost_hi" | "total_cost_lo" | "cache_savings_hi" | "cache_savings_lo"
             ),
+            Self::BotWorkspaceDirReservations => false,
         }
     }
 }

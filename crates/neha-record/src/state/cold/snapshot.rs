@@ -8,6 +8,16 @@ use neha::id::Id;
 use neha::seq::Seq;
 
 use crate::state::overlay::{Change, GroupThreadsDelta, MapDelta, SetDelta};
+
+/// One pending folder reservation write coalesced for a batch.
+///
+/// `preserve_existing` keeps a stored reservation or tombstone (SQL
+/// `ON CONFLICT DO NOTHING`); otherwise the write replaces it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BotWorkspaceDirReservationWrite {
+    pub owner: Option<Id>,
+    pub preserve_existing: bool,
+}
 use crate::state::{
     ApprovalView, CompactionView, FileView, MemoryView, MessageView, PageAcl, PageRecord,
     QuestionView, RunScope, RunView, StandingWorkFireView, TaskView, ThreadView, VaultRequestView,
@@ -58,6 +68,11 @@ pub struct ColdSnapshot {
     pub run_ids: BTreeMap<RunScope, BTreeSet<Id>>,
     /// The still-active Runs of each cascade Bot scope's own Bot.
     pub active_run_ids: BTreeMap<RunScope, BTreeSet<Id>>,
+    /// Folder reservations loaded from `bot_workspace_dir_reservations` for
+    /// this batch, keyed by `(computer, folder)` with the folder already in
+    /// full Unicode lowercase. A missing key is unreserved; a present `None`
+    /// owner is a tombstone (a deleted or imported Bot's folder).
+    pub bot_workspace_dir_reservations: BTreeMap<(Id, String), Option<Id>>,
 }
 
 impl Default for ColdSnapshot {
@@ -80,6 +95,7 @@ impl Default for ColdSnapshot {
             questions: HashMap::new(),
             run_ids: BTreeMap::new(),
             active_run_ids: BTreeMap::new(),
+            bot_workspace_dir_reservations: BTreeMap::new(),
         }
     }
 }
@@ -126,6 +142,10 @@ pub struct ColdDelta {
     pub terminal_runs: MapDelta<Id, RunView>,
     /// Final changes to historical Questions.
     pub questions: MapDelta<Id, QuestionView>,
+    /// Folder reservation writes, keyed by `(computer, lowercased folder)`.
+    pub bot_workspace_dir_reservations: BTreeMap<(Id, String), BotWorkspaceDirReservationWrite>,
+    /// Computers whose every folder reservation this batch deletes.
+    pub bot_workspace_dir_computer_deletes: BTreeSet<Id>,
 }
 
 impl ColdDelta {
@@ -147,6 +167,8 @@ impl ColdDelta {
             && self.tasks.changes.is_empty()
             && self.terminal_runs.changes.is_empty()
             && self.questions.changes.is_empty()
+            && self.bot_workspace_dir_reservations.is_empty()
+            && self.bot_workspace_dir_computer_deletes.is_empty()
     }
 
     /// Applies this delta to a materialized cold snapshot.
@@ -165,6 +187,23 @@ impl ColdDelta {
         apply_btree_delta(&self.tasks, &mut snapshot.tasks);
         apply_map_delta(&self.terminal_runs, &mut snapshot.terminal_runs);
         apply_map_delta(&self.questions, &mut snapshot.questions);
+        // A Computer deletion removes every reservation on that Computer before
+        // any later write in the same delta inserts its single row again.
+        for computer in &self.bot_workspace_dir_computer_deletes {
+            snapshot
+                .bot_workspace_dir_reservations
+                .retain(|(known, _), _| known != computer);
+        }
+        for ((computer, folder), write) in &self.bot_workspace_dir_reservations {
+            let key = (*computer, folder.clone());
+            if write.preserve_existing && snapshot.bot_workspace_dir_reservations.contains_key(&key)
+            {
+                continue;
+            }
+            snapshot
+                .bot_workspace_dir_reservations
+                .insert(key, write.owner);
+        }
     }
 }
 

@@ -8,7 +8,7 @@
 use neha::id::Id;
 use neha::record::{GroupRole, NotificationScope, PlanState};
 use neha::seq::Seq;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashSet};
 
 use super::chats::ChatRuns;
 use super::container::{ContainerKind, HasGrants};
@@ -1447,9 +1447,6 @@ define_state_access! {
     scalar allow_personal_providers_setting : Option<bool> { set set_allow_personal_providers_setting; };
     scalar space_web_search : Option<neha::surface::StoredWebSearchConfig> { set set_space_web_search; };
     scalar desktop_quotas : Option<(u32, u32)> { set set_desktop_quotas; };
-    scalar used_bot_workspace_dirs : BTreeSet<String> { set set_used_bot_workspace_dirs; };
-    scalar used_bot_workspace_dirs_by_computer : BTreeMap<Id, BTreeSet<String>> { set set_used_bot_workspace_dirs_by_computer; };
-    scalar used_bot_workspace_dir_owners_by_computer : BTreeMap<Id, BTreeMap<String, Id>> { set set_used_bot_workspace_dir_owners_by_computer; };
     scalar roster_seq : Option<Seq> { set set_roster_seq; };
 
 }

@@ -124,6 +124,7 @@ pub const STRIPPED_TABLES: &[&str] = &[
     "bot_template_links",
     "bot_usage_totals",
     "bot_usage_cost_totals",
+    "bot_workspace_dir_reservations",
     "computer_codes",
     "computer_tokens",
     "computer_tickets",

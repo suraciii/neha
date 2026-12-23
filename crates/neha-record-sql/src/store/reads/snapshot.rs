@@ -503,6 +503,11 @@ pub async fn read_projection_snapshot(
         ReadRequest::BotUsages { bot, now } => Ok(ReadResponse::BotUsages(
             read_bot_usages(exec, bot, now).await?,
         )),
+        ReadRequest::BotWorkspaceDirReservations { computer, folders } => {
+            let reservations =
+                super::cold::read_bot_workspace_dir_reservations(exec, computer, &folders).await?;
+            Ok(ReadResponse::BotWorkspaceDirReservations(reservations))
+        }
         ReadRequest::File { file } => {
             let mut q = exec.sql();
             q.push("SELECT ")

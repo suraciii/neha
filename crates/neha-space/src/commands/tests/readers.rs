@@ -6218,3 +6218,164 @@ async fn message_pagination_previews_and_bounded_reads_postgres() {
     assert_message_pagination_previews_and_bounded_reads(&fixture).await;
     fixture.shutdown().await;
 }
+
+async fn assert_bot_workspace_dir_reservations(fixture: &Fixture) {
+    let base = base(fixture).await;
+    let owner = base.owner.account.id;
+    let laptop = Id::new();
+    let desk = Id::new();
+    let uber = Id::new();
+    let legacy = Id::new();
+    fixture
+        .append(
+            vec![
+                draft(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": laptop,
+                        "owner": owner,
+                        "kind": "local",
+                        "workspace": "/home/ada/laptop",
+                        "name": "Laptop",
+                        "sharing": "shared",
+                    }),
+                ),
+                draft(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": desk,
+                        "owner": owner,
+                        "kind": "local",
+                        "workspace": "/home/ada/desk",
+                        "name": "Desk",
+                        "sharing": "shared",
+                    }),
+                ),
+                draft(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": uber,
+                        "owner": owner,
+                        "name": "Über",
+                        "computer": laptop,
+                        "chat": Id::new(),
+                        "workspace_dir": "Über",
+                    }),
+                ),
+                draft(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": legacy,
+                        "owner": owner,
+                        "name": "Legacy",
+                        "computer": desk,
+                        "chat": Id::new(),
+                    }),
+                ),
+            ],
+            None,
+        )
+        .await;
+    let reader = fixture.reader();
+
+    // A point lookup takes the lowercased folder names and returns only the
+    // rows that exist among them.
+    let point = reader
+        .bot_workspace_dir_reservations(laptop, vec!["über".to_owned(), "free".to_owned()])
+        .await
+        .unwrap();
+    assert_eq!(point.len(), 1);
+    assert_eq!(point.get("über").copied(), Some(Some(uber)));
+
+    // An empty list reads every reservation of that Computer, with a Bot
+    // recorded without a workspace folder occupying its identifier.
+    let all = reader
+        .bot_workspace_dir_reservations(laptop, Vec::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        all.get("über").copied(),
+        Some(Some(uber)),
+        "the stored key uses full Unicode lowercase"
+    );
+    assert_eq!(all.len(), 1);
+    let desk_all = reader
+        .bot_workspace_dir_reservations(desk, Vec::new())
+        .await
+        .unwrap();
+    let legacy_folder = legacy.to_string().to_lowercase();
+    assert_eq!(desk_all.get(&legacy_folder).copied(), Some(Some(legacy)));
+    assert_eq!(desk_all.len(), 1);
+
+    // A lookup larger than one statement chunk still returns its match.
+    let mut many: Vec<String> = (0..600).map(|index| format!("missing-{index}")).collect();
+    many.push("über".to_owned());
+    let chunked = reader
+        .bot_workspace_dir_reservations(laptop, many)
+        .await
+        .unwrap();
+    assert_eq!(chunked.len(), 1);
+    assert_eq!(chunked.get("über").copied(), Some(Some(uber)));
+
+    // A deleted Bot keeps its tombstone on its Computer.
+    fixture
+        .append(
+            vec![draft(
+                EventKind::BotDeleted,
+                Author::User(owner),
+                json!({"bot": uber, "deleted_by": owner, "groups": []}),
+            )],
+            None,
+        )
+        .await;
+    let tombstone = reader
+        .bot_workspace_dir_reservations(laptop, vec!["über".to_owned()])
+        .await
+        .unwrap();
+    assert_eq!(
+        tombstone.get("über").copied(),
+        Some(Some(uber)),
+        "a deleted Bot's folder stays reserved"
+    );
+
+    // Deleting its Computer clears every row the Computer held.
+    fixture
+        .append(
+            vec![draft(
+                EventKind::ComputerDeleted,
+                Author::User(owner),
+                json!({"computer": laptop}),
+            )],
+            None,
+        )
+        .await;
+    let cleared = reader
+        .bot_workspace_dir_reservations(laptop, Vec::new())
+        .await
+        .unwrap();
+    assert!(
+        cleared.is_empty(),
+        "deleting a Computer removes all of its folder reservations"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bot_workspace_dir_reservations_sqlite() {
+    let fixture = Fixture::sqlite().await;
+    assert_bot_workspace_dir_reservations(&fixture).await;
+    fixture.shutdown().await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn bot_workspace_dir_reservations_postgres() {
+    let Some(fixture) = Fixture::postgres().await else {
+        return;
+    };
+    assert_bot_workspace_dir_reservations(&fixture).await;
+    fixture.shutdown().await;
+}
