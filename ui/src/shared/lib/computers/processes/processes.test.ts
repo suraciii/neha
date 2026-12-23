@@ -289,6 +289,15 @@ describe("coding agent detection", () => {
         "codex-long",
       ],
       ["codex --oss --search resume codex-boolean", "codex-boolean"],
+      ["codex --approve-for-me --worktree --strict-config resume codex-modern", "codex-modern"],
+      [
+        "codex --no-daemon --add-dir /tmp -i shot.png --enable beta resume codex-more",
+        "codex-more",
+      ],
+      [
+        "codex --remote ws://localhost:9000 --local-provider ollama --disable alpha exec resume codex-remote",
+        "codex-remote",
+      ],
       [
         "codex --full-auto --dangerously-bypass-approvals-and-sandbox exec resume codex-skip",
         "codex-skip",

@@ -27,7 +27,7 @@ Install after User confirmation.
 - Read `thread_id` from the `thread.started` JSONL event.
 - Resume:
   `codex exec resume <thread_id> --json "<follow-up>"`
-- Keep the resume command in `codex [global flags] exec resume <thread_id>` shape so the Background Processes panel can copy it: the panel recognizes leading global options such as `-a`, `-s`, `-m`, `-c`, `-p`, `-C`, `--oss`, and `--search` before `exec`/`resume`, but not `--add-dir` before `resume`. `codex exec resume` itself does not accept `-s`, `--approve-for-me`, `-C`, or `--add-dir`.
+- Keep the resume command in `codex [global flags] exec resume <thread_id>` shape so the Background Processes panel can copy it: the panel recognizes Codex's leading global options (`-a`, `-s`, `-m`, `-c`, `-p`, `-C`, `-i`, `--add-dir`, `--enable`, `--disable`, `--remote`, `--remote-auth-token-env`, `--local-provider`, `--oss`, `--search`, `--approve-for-me`, `--worktree`, `--strict-config`, `--no-daemon`, and their `--flag=value` forms) before `exec`/`resume`, and stops at an unknown option or `--`. `codex exec resume` itself does not accept `-s`, `--approve-for-me`, `-C`, or `--add-dir` after `resume`.
 - When `codex` itself runs inside a container or Hosted Worker, nested OS sandboxing may be unavailable; rely on the container boundary, and use `--dangerously-bypass-approvals-and-sandbox` only when that outer boundary is trusted.
 - The human handoff command is `codex resume <thread_id>`.
 

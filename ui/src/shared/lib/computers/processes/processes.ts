@@ -351,7 +351,9 @@ function flagValue(args: CommandToken[], names: readonly string[]): string | nul
 
 // The global options `codex` accepts before its `exec`/`resume` subcommand. A
 // value is consumed so a model, config pair, or directory is never mistaken
-// for the subcommand; the boolean options take no value.
+// for the subcommand; the boolean options take no value. These are the
+// current CLI's options (see `codex --help`); `--full-auto` was removed but is
+// kept so an older installed CLI still parses.
 const CODEX_GLOBAL_VALUE_FLAGS = new Set([
   "-a",
   "--ask-for-approval",
@@ -365,12 +367,26 @@ const CODEX_GLOBAL_VALUE_FLAGS = new Set([
   "--profile",
   "-C",
   "--cd",
+  "-i",
+  "--image",
+  "--add-dir",
+  "--enable",
+  "--disable",
+  "--remote",
+  "--remote-auth-token-env",
+  "--local-provider",
 ]);
 const CODEX_GLOBAL_BOOLEAN_FLAGS = new Set([
   "--full-auto",
+  "--approve-for-me",
   "--dangerously-bypass-approvals-and-sandbox",
+  "--dangerously-bypass-hook-trust",
   "--oss",
   "--search",
+  "--strict-config",
+  "--worktree",
+  "--no-alt-screen",
+  "--no-daemon",
 ]);
 
 function codexResumeArgument(token: CommandToken | undefined): string | null {
