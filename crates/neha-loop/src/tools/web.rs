@@ -138,8 +138,10 @@ pub fn specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: super::WEB_FETCH.to_owned(),
             description: "Read one public web page as clean Markdown. Use a URL from a search \
-                          result or the user's message. Private network addresses, redirected \
-                          logins, and binaries are refused."
+                          result, the user's message, or a well-known public site (such as an \
+                          official homepage, documentation, or public feed) when the user asks \
+                          about it. Private network addresses, redirected logins, and binaries \
+                          are refused."
                 .to_owned(),
             parameters: json!({
                 "type": "object",

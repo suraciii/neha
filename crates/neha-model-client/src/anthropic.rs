@@ -33,6 +33,8 @@ pub(super) async fn anthropic_messages(
     let mut include_cache = true;
     let mut include_disabled_tools = request.disable_tools && !request.tools.is_empty();
     let mut include_native = web::native_fields_enabled(request);
+    let mut speculatively_stripped_native = false;
+    let custom_host = !web::is_official_host(request);
     let has_system = !system_text(request).trim().is_empty();
     let (response, thinking_budget) = loop {
         let (body, thinking_budget) = anthropic_body(
@@ -52,7 +54,12 @@ pub(super) async fn anthropic_messages(
         )
         .await
         {
-            Ok(response) => break (response, thinking_budget),
+            Ok(response) => {
+                if speculatively_stripped_native {
+                    web::remember_native_refusal(request);
+                }
+                break (response, thinking_budget);
+            }
             Err(error) if error.http_status().is_some_and(refuses_parameter) => {
                 // An older proxy may refuse the cached system block only
                 // because it is an array; a blank system is never the field
@@ -62,15 +69,24 @@ pub(super) async fn anthropic_messages(
                         || (has_system && rejects_system_field(&error)));
                 let rejected_tools = include_disabled_tools && rejects_tool_choice(&error);
                 let rejected_native = include_native && web::rejects_native_fields(&error, request);
-                if !rejected_cache && !rejected_tools && !rejected_native {
-                    return Err(error);
+                if rejected_cache || rejected_tools || rejected_native {
+                    include_cache &= !rejected_cache;
+                    include_disabled_tools &= !rejected_tools;
+                    if rejected_native {
+                        include_native = false;
+                        web::remember_native_refusal(request);
+                    }
+                    continue;
                 }
-                include_cache &= !rejected_cache;
-                include_disabled_tools &= !rejected_tools;
-                if rejected_native {
+                // On a custom proxy or relay, an opaque 400/422 may refuse
+                // server tools without naming them; retry once without native
+                // tools and remember the refusal only if that retry succeeds.
+                if custom_host && include_native {
                     include_native = false;
-                    web::remember_native_refusal(request);
+                    speculatively_stripped_native = true;
+                    continue;
                 }
+                return Err(error);
             }
             Err(error) => return Err(error),
         }

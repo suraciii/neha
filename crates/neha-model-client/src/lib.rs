@@ -1227,41 +1227,28 @@ fn private_endpoints_for_test() -> bool {
         && std::env::var_os("NEHA_TEST_ALLOW_PRIVATE_MODEL_ENDPOINTS").is_some()
 }
 
-/// Sends a request and keeps a failed status beside the shared error.
-async fn send_response(
+/// Sends a request, mapping a failed status to the shared error vocabulary.
+async fn send(
     builder: reqwest::RequestBuilder,
     request: &ChatRequest<'_>,
-) -> Result<reqwest::Response, (Option<reqwest::StatusCode>, ModelError)> {
+) -> Result<reqwest::Response, ModelError> {
     let response = builder
         .send()
         .await
-        .map_err(|error| (None, transport_error(&error)))?;
+        .map_err(|error| transport_error(&error))?;
     let status = response.status();
     if status.is_success() {
         return Ok(response);
     }
     let retry_after = retry_after(response.headers());
     let text = response.text().await.unwrap_or_default();
-    Err((
-        Some(status),
-        map_status(
-            status,
-            retry_after,
-            &text,
-            request.protocol,
-            request.base_url,
-        ),
+    Err(map_status(
+        status,
+        retry_after,
+        &text,
+        request.protocol,
+        request.base_url,
     ))
-}
-
-/// Sends a request, mapping a failed status to the shared error vocabulary.
-async fn send(
-    builder: reqwest::RequestBuilder,
-    request: &ChatRequest<'_>,
-) -> Result<reqwest::Response, ModelError> {
-    send_response(builder, request)
-        .await
-        .map_err(|(_, error)| error)
 }
 
 /// Classifies one failed `reqwest` exchange.

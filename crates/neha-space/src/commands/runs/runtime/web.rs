@@ -139,7 +139,7 @@ impl RedactingRuntime<'_> {
         .await;
         let Some(resolved) = resolved else {
             return ActionResult::failed(
-                "no web search source is connected for this Run; ask a Space Admin to connect a Search backend or a DeepSeek Provider in Settings -> Models".to_owned(),
+                "no web search source is connected for this Run; enable web search in Settings -> Models".to_owned(),
             );
         };
         // A provider in its cooldown window is not called again: an explicit

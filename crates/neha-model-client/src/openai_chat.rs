@@ -97,6 +97,8 @@ pub(super) async fn chat_completions(
     let mut include_cache_key = sends_prompt_cache_key(request);
     let mut include_disabled_tools = request.disable_tools && !request.tools.is_empty();
     let mut include_native = web::native_fields_enabled(request);
+    let mut speculatively_stripped_native = false;
+    let custom_host = !web::is_official_host(request);
     // Each optional control degrades at most once, in the order the endpoint
     // names them; two refused fields still produce a request without both.
     let response = loop {
@@ -117,7 +119,12 @@ pub(super) async fn chat_completions(
         )
         .await
         {
-            Ok(response) => break response,
+            Ok(response) => {
+                if speculatively_stripped_native {
+                    web::remember_native_refusal(request);
+                }
+                break response;
+            }
             Err(error) if error.http_status().is_some_and(refuses_parameter) => {
                 // The public endpoint accepts the cache key; an
                 // OpenAI-compatible deployment behind the same name may not.
@@ -127,15 +134,24 @@ pub(super) async fn chat_completions(
                     include_cache_key && rejects_named_field(&error, "prompt_cache_key");
                 let rejected_tools = include_disabled_tools && rejects_tool_choice(&error);
                 let rejected_native = include_native && web::rejects_native_fields(&error, request);
-                if !rejected_cache_key && !rejected_tools && !rejected_native {
-                    return Err(error);
+                if rejected_cache_key || rejected_tools || rejected_native {
+                    include_cache_key &= !rejected_cache_key;
+                    include_disabled_tools &= !rejected_tools;
+                    if rejected_native {
+                        include_native = false;
+                        web::remember_native_refusal(request);
+                    }
+                    continue;
                 }
-                include_cache_key &= !rejected_cache_key;
-                include_disabled_tools &= !rejected_tools;
-                if rejected_native {
+                // On a custom proxy or relay, an opaque 400/422 may refuse
+                // vendor-native fields without naming them; retry once without
+                // native fields and remember the refusal only if it succeeds.
+                if custom_host && include_native {
                     include_native = false;
-                    web::remember_native_refusal(request);
+                    speculatively_stripped_native = true;
+                    continue;
                 }
+                return Err(error);
             }
             Err(error) => return Err(error),
         }

@@ -115,12 +115,18 @@ impl Default for NativeSearchCapability {
     }
 }
 
-/// Returns the native web capability for an official direct Provider host.
+/// Returns the native web capability for a Provider, protocol, HTTPS base URL,
+/// and Model.
 ///
-/// A custom proxy is deliberately unsupported: sending a vendor's private
-/// fields to an unknown relay can leak them or break an otherwise compatible
-/// gateway. `metadata_vendor` is the fallback when the connection did not name
-/// a vendor explicitly.
+/// Both official direct Provider hosts and custom HTTPS proxies/relays are
+/// supported whenever the connection names a recognized vendor (`vendor` or
+/// `metadata_vendor`) and matching protocol. Plain HTTP endpoints, URLs with
+/// embedded credentials/queries/fragments, non-chat Models, and anonymous
+/// endpoints remain unsupported. On a custom HTTPS host, adapters degrade
+/// gracefully and cache refusals if the proxy rejects the native fields;
+/// DeepSeek's native page reader (`deepseek_read_url`) stays restricted to the
+/// official `api.deepseek.com` host so custom proxies keep the built-in
+/// `web_fetch` tool.
 #[must_use]
 pub fn native_search_capability(
     protocol: ProviderProtocol,
@@ -129,33 +135,15 @@ pub fn native_search_capability(
     base_url: &str,
     model: &str,
 ) -> NativeSearchCapability {
-    let vendor = vendor
-        .map(str::trim)
-        .filter(|vendor| !vendor.is_empty())
-        .or_else(|| {
-            metadata_vendor
-                .map(str::trim)
-                .filter(|vendor| !vendor.is_empty())
-        })
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+    let vendor = resolved_vendor(vendor, metadata_vendor);
     let model = model.trim().to_ascii_lowercase();
     if model.is_empty() || is_non_chat_model(&model) {
         return NativeSearchCapability::default();
     }
-    let url = reqwest::Url::parse(base_url).ok();
-    let Some(url) = url.filter(|url| {
-        url.scheme() == "https"
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.port_or_known_default() == Some(443)
-            && url.query().is_none()
-            && url.fragment().is_none()
-    }) else {
+    let Some(url) = parse_native_url(base_url) else {
         return NativeSearchCapability::default();
     };
-    let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
-    let direct = |expected: &[&str]| expected.contains(&host.as_str());
+    let is_official = is_official_vendor_host(&vendor, &url);
     let capability = |supports_fetch, cost, strategy| NativeSearchCapability {
         supports_search: true,
         supports_fetch,
@@ -163,13 +151,13 @@ pub fn native_search_capability(
         strategy,
     };
     match vendor.as_str() {
-        "deepseek" if direct(&["api.deepseek.com"]) => {
+        "deepseek" => {
             if matches!(
                 protocol,
                 ProviderProtocol::ChatCompletions | ProviderProtocol::OpenAiResponses
             ) {
                 capability(
-                    true,
+                    is_official,
                     NativeSearchCost::Free,
                     NativeSearchStrategy::ServerTools,
                 )
@@ -177,7 +165,7 @@ pub fn native_search_capability(
                 NativeSearchCapability::default()
             }
         }
-        "openai" if direct(&["api.openai.com"]) => {
+        "openai" => {
             if protocol == ProviderProtocol::OpenAiResponses {
                 capability(
                     false,
@@ -188,7 +176,7 @@ pub fn native_search_capability(
                 NativeSearchCapability::default()
             }
         }
-        "anthropic" if direct(&["api.anthropic.com"]) => {
+        "anthropic" => {
             if protocol == ProviderProtocol::AnthropicMessages {
                 // The Fetch beta's header/version contract is not ratified for
                 // this build yet; callers keep the built-in `web_fetch` tool.
@@ -202,9 +190,7 @@ pub fn native_search_capability(
             }
         }
         "alibaba" | "alibaba-cn"
-            if direct(&["dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com"])
-                && protocol == ProviderProtocol::ChatCompletions
-                && model.contains("qwen") =>
+            if protocol == ProviderProtocol::ChatCompletions && model.contains("qwen") =>
         {
             capability(
                 false,
@@ -213,9 +199,7 @@ pub fn native_search_capability(
             )
         }
         "zhipuai" | "zai"
-            if direct(&["open.bigmodel.cn", "api.z.ai"])
-                && protocol == ProviderProtocol::ChatCompletions
-                && model.contains("glm") =>
+            if protocol == ProviderProtocol::ChatCompletions && model.contains("glm") =>
         {
             capability(
                 false,
@@ -224,7 +208,7 @@ pub fn native_search_capability(
             )
         }
         "moonshotai" | "moonshotai-cn"
-            if direct(&["api.moonshot.cn", "api.moonshot.ai"])
+            if is_official
                 && protocol == ProviderProtocol::ChatCompletions
                 && (model.contains("kimi") || model.contains("moonshot")) =>
         {
@@ -236,6 +220,121 @@ pub fn native_search_capability(
         }
         _ => NativeSearchCapability::default(),
     }
+}
+
+fn resolved_vendor(vendor: Option<&str>, metadata_vendor: Option<&str>) -> String {
+    vendor
+        .map(str::trim)
+        .filter(|vendor| !vendor.is_empty())
+        .or_else(|| {
+            metadata_vendor
+                .map(str::trim)
+                .filter(|vendor| !vendor.is_empty())
+        })
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
+fn parse_native_url(base_url: &str) -> Option<reqwest::Url> {
+    let url = reqwest::Url::parse(base_url).ok()?;
+    let scheme_ok = url.scheme() == "https" || test_loopback_native_allowed(base_url, &url);
+    if !scheme_ok
+        || url.host_str().is_none_or(str::is_empty)
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    Some(url)
+}
+
+fn is_official_vendor_host(vendor: &str, url: &reqwest::Url) -> bool {
+    if url.scheme() != "https" || url.port_or_known_default() != Some(443) {
+        return false;
+    }
+    let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+    match vendor {
+        "deepseek" => host == "api.deepseek.com",
+        "openai" => host == "api.openai.com",
+        "anthropic" => host == "api.anthropic.com",
+        "alibaba" | "alibaba-cn" => {
+            matches!(
+                host.as_str(),
+                "dashscope.aliyuncs.com" | "dashscope-intl.aliyuncs.com"
+            )
+        }
+        "zhipuai" | "zai" => matches!(host.as_str(), "open.bigmodel.cn" | "api.z.ai"),
+        "moonshotai" | "moonshotai-cn" => {
+            matches!(host.as_str(), "api.moonshot.cn" | "api.moonshot.ai")
+        }
+        _ => false,
+    }
+}
+
+/// Whether this request targets the vendor's official direct HTTPS host.
+pub(super) fn is_official_host(request: &super::ChatRequest<'_>) -> bool {
+    let vendor = resolved_vendor(request.vendor, None);
+    parse_native_url(request.base_url).is_some_and(|url| is_official_vendor_host(&vendor, &url))
+}
+
+#[cfg(test)]
+fn test_loopback_native_hosts() -> &'static Mutex<std::collections::HashSet<String>> {
+    static HOSTS: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    HOSTS.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+
+#[cfg(test)]
+fn test_loopback_native_allowed(base_url: &str, url: &reqwest::Url) -> bool {
+    if url.scheme() != "http" {
+        return false;
+    }
+    let is_loopback = matches!(
+        url.host_str().unwrap_or_default(),
+        "127.0.0.1" | "localhost" | "[::1]"
+    );
+    if !is_loopback {
+        return false;
+    }
+    let key = base_url.trim_end_matches('/');
+    test_loopback_native_hosts()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .contains(key)
+}
+
+#[cfg(not(test))]
+fn test_loopback_native_allowed(_base_url: &str, _url: &reqwest::Url) -> bool {
+    false
+}
+
+/// Scoped guard allowing one ephemeral loopback mock URL to exercise live
+/// adapter native-search HTTP retries without weakening `https://` in tests
+/// that do not opt in.
+#[cfg(test)]
+pub(crate) struct TestLoopbackNativeGuard {
+    key: String,
+}
+
+#[cfg(test)]
+impl Drop for TestLoopbackNativeGuard {
+    fn drop(&mut self) {
+        test_loopback_native_hosts()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&self.key);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn allow_loopback_native_for_test(base_url: &str) -> TestLoopbackNativeGuard {
+    let key = base_url.trim_end_matches('/').to_owned();
+    test_loopback_native_hosts()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .insert(key.clone());
+    TestLoopbackNativeGuard { key }
 }
 
 fn is_non_chat_model(model: &str) -> bool {
@@ -384,12 +483,7 @@ pub(super) fn native_tools(request: &super::ChatRequest<'_>) -> Vec<Value> {
     match capability.strategy {
         NativeSearchStrategy::ServerTools => {
             if capability.supports_search && spec.enable_search {
-                match request
-                    .vendor
-                    .unwrap_or_default()
-                    .to_ascii_lowercase()
-                    .as_str()
-                {
+                match resolved_vendor(request.vendor, None).as_str() {
                     "deepseek" => tools.push(serde_json::json!({"type": "deepseek_web_search"})),
                     "openai" => tools.push(serde_json::json!({"type": "web_search"})),
                     "anthropic" => tools.push(serde_json::json!({
@@ -428,13 +522,32 @@ pub(super) fn native_max_tool_calls(request: &super::ChatRequest<'_>) -> Option<
     let spec = request.native_web_search?;
     if !native_fields_enabled(request)
         || !spec.enable_search
-        || !request
-            .vendor
-            .is_some_and(|vendor| vendor.eq_ignore_ascii_case("openai"))
+        || resolved_vendor(request.vendor, None) != "openai"
     {
         return None;
     }
     Some(if spec.max_uses == 0 { 6 } else { spec.max_uses })
+}
+
+/// Whether a 400/422 response rejects the OpenAI Responses `max_tool_calls`
+/// cap without rejecting the native `web_search` tool itself.
+pub(super) fn rejects_max_tool_calls(
+    error: &super::ModelError,
+    request: &super::ChatRequest<'_>,
+) -> bool {
+    if native_max_tool_calls(request).is_none()
+        || !super::refuses_parameter(error.http_status().unwrap_or(0))
+    {
+        return false;
+    }
+    if super::rejects_named_field(error, "max_tool_calls") {
+        return true;
+    }
+    let super::ModelError::Request { body, .. } = error else {
+        return false;
+    };
+    let lower = body.to_ascii_lowercase();
+    lower.contains("max_tool_calls") && contains_native_rejection_phrase(&lower)
 }
 
 /// Whether a 400/422 response rejects the native fields this request sent.
@@ -465,7 +578,9 @@ pub(super) fn rejects_native_fields(
             // (`deepseek_web_search`, `web_search`, ...), not the generic
             // `tools` path: a malformed MCP/function tool schema also reports
             // `tools.0... expected ...` and must not block native search.
-            let mut markers: Vec<String> = native_tools(request)
+            // `max_tool_calls` is handled separately by `rejects_max_tool_calls`
+            // so a relay that rejects only the cap still keeps `web_search`.
+            native_tools(request)
                 .iter()
                 .flat_map(|tool| {
                     ["type", "name"]
@@ -474,18 +589,18 @@ pub(super) fn rejects_native_fields(
                 })
                 .filter(|value| !matches!(*value, "function" | "custom" | "tool"))
                 .map(str::to_owned)
-                .collect();
-            if native_max_tool_calls(request).is_some() {
-                markers.push("max_tool_calls".to_owned());
-            }
-            markers
+                .collect()
         }
         NativeSearchStrategy::SeparateApi | NativeSearchStrategy::Unsupported => Vec::new(),
     };
     if !markers.iter().any(|marker| lower.contains(marker)) {
         return false;
     }
-    super::rejects_parameter(&lower)
+    contains_native_rejection_phrase(&lower)
+}
+
+fn contains_native_rejection_phrase(lower: &str) -> bool {
+    super::rejects_parameter(lower)
         || [
             "cannot be used together",
             "can only be declared once",

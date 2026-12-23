@@ -1469,3 +1469,94 @@ async fn qwen_usage_without_search_info_still_creates_taint_and_bills() {
         task.abort();
     }
 }
+
+#[tokio::test]
+async fn chat_proxy_opaque_422_strips_native_and_caches_only_on_success() {
+    use axum::{Json, body::Bytes, http::StatusCode, response::IntoResponse};
+    use neha::model::NativeWebSearchSpec;
+
+    let recorded = recorder();
+    let seen = Arc::clone(&recorded);
+    let ok_stream = sse(&[
+        serde_json::json!({"choices": [{"delta": {"content": "Fallback"}}]}),
+        serde_json::json!({"choices": [{"delta": {}, "finish_reason": "stop"}]}),
+    ]);
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen);
+            let ok_stream = ok_stream.clone();
+            async move {
+                let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                record(&seen, &body);
+                if parsed.get("enable_search").is_some() {
+                    return (
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        Json(serde_json::json!({"error": {"message": "validation failed"}})),
+                    )
+                        .into_response();
+                }
+                event_stream(format!("{ok_stream}data: [DONE]\n\n"))
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let _guard = crate::web::allow_loopback_native_for_test(&base);
+    let client = ModelClient::fast_retry().unwrap();
+
+    let mut req = request(&base, "sk-test");
+    req.provider = "chat-proxy-opaque";
+    req.vendor = Some("alibaba-cn");
+    req.model = "qwen3-max";
+    req.native_web_search = Some(NativeWebSearchSpec {
+        enable_search: true,
+        enable_fetch: false,
+        max_uses: 6,
+    });
+    crate::web::clear_native_search_block(req.provider, req.base_url, req.model);
+
+    let reply = client.chat(req).await.unwrap();
+    assert_eq!(reply.text, "Fallback");
+    assert_eq!(bodies(&recorded).len(), 2);
+    assert!(crate::web::native_search_is_blocked(
+        "chat-proxy-opaque",
+        &base,
+        "qwen3-max"
+    ));
+    crate::web::clear_native_search_block("chat-proxy-opaque", &base, "qwen3-max");
+    task.abort();
+
+    // Unrelated opaque 422 (fails even after stripping `enable_search`) must
+    // not poison the refusal cache.
+    let app_fail = Router::new().route(
+        "/v1/chat/completions",
+        post(|| async move {
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(serde_json::json!({"error": {"message": "model unavailable"}})),
+            )
+                .into_response()
+        }),
+    );
+    let (base_fail, task_fail) = provider(app_fail).await;
+    let _guard_fail = crate::web::allow_loopback_native_for_test(&base_fail);
+    let mut fail_req = request(&base_fail, "sk-test");
+    fail_req.provider = "chat-proxy-opaque-fail";
+    fail_req.vendor = Some("alibaba-cn");
+    fail_req.model = "qwen3-max";
+    fail_req.native_web_search = Some(NativeWebSearchSpec {
+        enable_search: true,
+        enable_fetch: false,
+        max_uses: 6,
+    });
+    crate::web::clear_native_search_block(fail_req.provider, fail_req.base_url, fail_req.model);
+
+    let err = client.chat(fail_req).await.unwrap_err();
+    assert!(matches!(err, ModelError::Request { status: 422, .. }));
+    assert!(!crate::web::native_search_is_blocked(
+        "chat-proxy-opaque-fail",
+        &base_fail,
+        "qwen3-max"
+    ));
+    task_fail.abort();
+}

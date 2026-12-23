@@ -22,7 +22,7 @@ pub struct SpaceModel<'a> {
     api_key: &'a str,
     model: &'a str,
     provider: &'a str,
-    /// The Provider's vendor id, used only for official native capabilities.
+    /// The Provider's vendor id, used for vendor-native web-search capabilities.
     vendor: Option<&'a str>,
     provider_scope: ProviderScope,
     protocol: ProviderProtocol,
@@ -114,7 +114,7 @@ impl<'a> SpaceModel<'a> {
         self
     }
 
-    /// Names the Provider vendor for official native web-search capability checks.
+    /// Names the Provider vendor for vendor-native web-search capability checks.
     #[must_use]
     pub fn with_vendor(mut self, vendor: Option<&'a str>) -> Self {
         self.vendor = vendor;

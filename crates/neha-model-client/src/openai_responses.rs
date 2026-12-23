@@ -14,7 +14,7 @@ use super::{
     ChatReply, ChatRequest, ChatRole, ChatToolCall, ModelClient, ModelError, ProviderProtocol,
     Reasoning, ReasoningCapture, Usage, carries_tool_round, image_data_url, present_option,
     protocol_wire, provider_error, refuses_parameter, rejects_named_field, rejects_parameter,
-    rejects_tool_choice, says_input_too_long, send_response, web,
+    rejects_tool_choice, says_input_too_long, send, web,
 };
 
 pub(super) async fn openai_responses(
@@ -27,6 +27,10 @@ pub(super) async fn openai_responses(
     let mut include_cache_key = request.cache_key.is_some();
     let mut include_disabled_tools = request.disable_tools && !request.tools.is_empty();
     let mut include_native = web::native_fields_enabled(request);
+    let mut include_max_tool_calls =
+        include_native && web::native_max_tool_calls(request).is_some();
+    let mut speculatively_stripped_native = false;
+    let custom_host = !web::is_official_host(request);
     // Each optional control degrades at most once, in the order the endpoint
     // names them; an endpoint that refuses two fields still gets a request
     // without both instead of stopping at the first fallback.
@@ -38,8 +42,9 @@ pub(super) async fn openai_responses(
             include_cache_key,
             include_disabled_tools,
             include_native,
+            include_max_tool_calls,
         );
-        match send_response(
+        match send(
             client
                 .post_for_scope(&url, request.provider_scope)?
                 .bearer_auth(request.api_key)
@@ -48,8 +53,13 @@ pub(super) async fn openai_responses(
         )
         .await
         {
-            Ok(response) => break response,
-            Err((Some(status), error)) if refuses_parameter(status.as_u16()) => {
+            Ok(response) => {
+                if speculatively_stripped_native {
+                    web::remember_native_refusal(request);
+                }
+                break response;
+            }
+            Err(error) if error.http_status().is_some_and(refuses_parameter) => {
                 // Drop only the fields this endpoint names; the successful
                 // stream has not been touched.
                 let rejected_summary = include_summary
@@ -58,19 +68,46 @@ pub(super) async fn openai_responses(
                 let rejected_cache_key =
                     include_cache_key && rejects_named_field(&error, "prompt_cache_key");
                 let rejected_tools = include_disabled_tools && rejects_tool_choice(&error);
-                let rejected_native = include_native && web::rejects_native_fields(&error, request);
-                if !rejected_summary && !rejected_cache_key && !rejected_tools && !rejected_native {
-                    return Err(error);
+                let rejected_max_tool_calls =
+                    include_max_tool_calls && web::rejects_max_tool_calls(&error, request);
+                let rejected_native = include_native
+                    && !rejected_max_tool_calls
+                    && web::rejects_native_fields(&error, request);
+                if rejected_summary
+                    || rejected_cache_key
+                    || rejected_tools
+                    || rejected_max_tool_calls
+                    || rejected_native
+                {
+                    include_summary &= !rejected_summary;
+                    include_cache_key &= !rejected_cache_key;
+                    include_disabled_tools &= !rejected_tools;
+                    include_max_tool_calls &= !rejected_max_tool_calls;
+                    if rejected_native {
+                        include_native = false;
+                        include_max_tool_calls = false;
+                        web::remember_native_refusal(request);
+                    }
+                    continue;
                 }
-                include_summary &= !rejected_summary;
-                include_cache_key &= !rejected_cache_key;
-                include_disabled_tools &= !rejected_tools;
-                if rejected_native {
+                // On a custom proxy or relay, an opaque 400/422 may refuse
+                // vendor-native controls without echoing their field names.
+                // Drop `max_tool_calls` first so `web_search` survives when
+                // only the cap is refused, then strip native tools once and
+                // remember the refusal only if that stripped retry succeeds.
+                if custom_host && include_max_tool_calls {
+                    include_max_tool_calls = false;
+                    continue;
+                }
+                if custom_host && include_native {
                     include_native = false;
-                    web::remember_native_refusal(request);
+                    include_max_tool_calls = false;
+                    speculatively_stripped_native = true;
+                    continue;
                 }
+                return Err(error);
             }
-            Err((_, error)) => return Err(error),
+            Err(error) => return Err(error),
         }
     };
 
@@ -285,6 +322,7 @@ fn responses_body<'a>(
     include_cache_key: bool,
     include_disabled_tools: bool,
     include_native: bool,
+    include_max_tool_calls: bool,
 ) -> ResponsesBody<'a> {
     let mut system_texts = Vec::new();
     let mut normalized: Vec<Vec<Value>> = Vec::with_capacity(request.messages.len());
@@ -412,7 +450,7 @@ fn responses_body<'a>(
         input: normalized.into_iter().flatten().collect(),
         tools: if drop_tools { Vec::new() } else { tools },
         tool_choice: (tools_off && include_disabled_tools).then_some("none"),
-        max_tool_calls: if include_native {
+        max_tool_calls: if include_native && include_max_tool_calls {
             web::native_max_tool_calls(request)
         } else {
             None
