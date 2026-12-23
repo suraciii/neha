@@ -24,8 +24,8 @@ use serde_json::json;
 
 use super::RedactingRuntime;
 use crate::model::web_search::{
-    ClientSearchScope, ResolvedClientSearch, WebSearchScope, effective_web_search,
-    resolve_client_search, search_backend,
+    ClientSearchScope, ResolvedClientSearch, effective_web_search, resolve_client_search,
+    search_backend,
 };
 
 /// The most results one `web_search` output lists.
@@ -120,11 +120,8 @@ impl RedactingRuntime<'_> {
             let solo = state.is_solo_owner_container(run.chat, self.acting);
             let (effective, scope) =
                 effective_web_search(&state, self.acting, solo, deployment.as_ref());
-            let search_scope = ClientSearchScope::from_state(
-                &state,
-                self.acting,
-                solo && matches!(scope, WebSearchScope::Personal | WebSearchScope::Default),
-            );
+            let search_scope =
+                ClientSearchScope::for_effective(&state, self.acting, solo, scope, &effective);
             (solo, effective, scope, search_scope)
         };
         if effective.mode == WebSearchMode::Off {

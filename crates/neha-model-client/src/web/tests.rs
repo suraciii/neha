@@ -354,6 +354,36 @@ fn glm_top_level_web_search_results_keep_sources_and_count_a_search() {
 }
 
 #[test]
+fn glm_search_results_tolerates_an_empty_link_entry_in_a_mixed_batch() {
+    let mut collector = WebActivityCollector::default();
+    collector.observe(&json!({
+        "web_search": [
+            {"title": "Rust", "link": "https://example.com/rust", "content": "Systems language"},
+            {"title": "Missing link", "link": ""},
+        ]
+    }));
+    assert_eq!(collector.search_call_count(), 1);
+    let records = collector.into_records(1);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].kind, WebActivityKind::Search);
+    assert_eq!(records[0].sources.len(), 1);
+    assert_eq!(records[0].sources[0].url, "https://example.com/rust");
+
+    for invalid in [
+        json!({"web_search": [{"title": "Missing link", "link": ""}]}),
+        json!({"web_search": [
+            {"title": "Rust", "link": "https://example.com/rust"},
+            {"type": "web_search_result", "link": "https://example.com/typed"},
+        ]}),
+    ] {
+        let mut collector = WebActivityCollector::default();
+        collector.observe(&invalid);
+        assert_eq!(collector.search_call_count(), 0, "{invalid}");
+        assert!(collector.into_records(0).is_empty(), "{invalid}");
+    }
+}
+
+#[test]
 fn ordinary_or_typed_web_search_fields_are_not_glm_result_arrays() {
     for value in [
         json!({"web_search": {"title": "Ordinary", "url": "https://example.com"}}),

@@ -618,7 +618,7 @@ async fn automatic_skips_a_cooling_hosted_supply_while_explicit_searxng_stays_se
     // With no key or reusable Provider, Automatic uses the hosted supply.
     let scope = {
         let state = space.plane.state.read().unwrap();
-        ClientSearchScope::from_state(&state, actor, false)
+        ClientSearchScope::for_effective(&state, actor, false, WebSearchScope::Default, &auto)
     };
     let resolved = resolve_client_search(
         &scope,
@@ -672,7 +672,7 @@ async fn automatic_skips_a_cooling_hosted_supply_while_explicit_searxng_stays_se
     searxng.base_url = Some("https://searxng.example".to_owned());
     let scope = {
         let state = space.plane.state.read().unwrap();
-        ClientSearchScope::from_state(&state, actor, false)
+        ClientSearchScope::for_effective(&state, actor, false, WebSearchScope::Space, &searxng)
     };
     let resolved = resolve_client_search(
         &scope,
@@ -969,7 +969,7 @@ async fn inherited_deployment_backend_keeps_local_deepseek_reuse() {
     // the client search.
     let clean_scope = {
         let state = space.plane.state.read().unwrap();
-        ClientSearchScope::from_state(&state, actor, false)
+        ClientSearchScope::for_effective(&state, actor, false, scope, &stored)
     };
     let resolved = resolve_client_search(
         &clean_scope,
@@ -1002,7 +1002,7 @@ async fn inherited_deployment_backend_keeps_local_deepseek_reuse() {
         .unwrap();
     let local_scope = {
         let state = space.plane.state.read().unwrap();
-        ClientSearchScope::from_state(&state, actor, false)
+        ClientSearchScope::for_effective(&state, actor, false, scope, &stored)
     };
     let resolved = resolve_client_search(
         &local_scope,
@@ -1044,7 +1044,7 @@ async fn inherited_automatic_deployment_reuses_a_hosted_deepseek_backend() {
     assert_eq!(stored.provider, WebSearchProviderKind::Auto);
     let search_scope = {
         let state = space.plane.state.read().unwrap();
-        ClientSearchScope::from_state(&state, actor, false)
+        ClientSearchScope::for_effective(&state, actor, false, scope, &stored)
     };
     let resolved = resolve_client_search(
         &search_scope,
@@ -1096,7 +1096,7 @@ async fn space_default_automatic_config_still_reuses_a_solo_personal_deepseek_pr
     assert_eq!(stored.provider, WebSearchProviderKind::Auto);
     let search_scope = {
         let state = space.plane.state.read().unwrap();
-        ClientSearchScope::from_state(&state, actor, true)
+        ClientSearchScope::for_effective(&state, actor, true, scope, &stored)
     };
     let resolved = resolve_client_search(
         &search_scope,
@@ -1815,5 +1815,193 @@ async fn a_client_search_cooldown_restores_native_search_on_the_next_step() {
     neha_model_client::web::cooldown::clear(
         neha_model_client::web::SearchBackend::DeepSeek,
         hosted_url,
+    );
+}
+
+#[tokio::test]
+async fn plan_run_web_search_reuses_personal_deepseek_under_deployment_and_space_auto() {
+    let hosted: Arc<dyn DelegatedModels> = Arc::new(HostedSearch {
+        runtime: None,
+        view: hosted_view(&search_config(WebSearchProviderKind::Tavily), false),
+    });
+    let space = TestSpace::open_with_delegated_models(hosted).await;
+    let (owner, member) = seed_accounts(&space).await;
+    let bot = Id::new();
+    let computer = Id::new();
+    let solo_chat = Id::new();
+    let shared_group = Id::new();
+    space
+        .record(
+            Id::new(),
+            "plan-run-personal-deepseek",
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "computer": computer,
+                        "owner": owner.id,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "bot": bot,
+                        "owner": owner.id,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": solo_chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner.id),
+                    json!({"chat": solo_chat, "owner": owner.id, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "group": shared_group,
+                        "name": "Team",
+                        "owner": owner.id,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::GroupMemberAdded,
+                    Author::User(owner.id),
+                    json!({
+                        "group": shared_group,
+                        "member": {"kind": "user", "id": member.id},
+                        "added_by": owner.id,
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let (openai, openai_model) = openai_provider();
+    let personal_deepseek = deepseek_provider(ProviderScope::Personal, Some(owner.id));
+    {
+        let mut state = space.plane.state.write().unwrap();
+        state.allow_personal_providers_setting = Some(true);
+        state.providers.insert(openai.id, openai.clone());
+        state.models.insert(openai_model.id, openai_model.clone());
+        state
+            .providers
+            .insert(personal_deepseek.id, personal_deepseek.clone());
+    }
+    space
+        .plane
+        .secrets
+        .store_provider_key(openai.id, "sk-openai-space")
+        .await
+        .unwrap();
+    space
+        .plane
+        .secrets
+        .store_provider_key(personal_deepseek.id, "sk-personal-deepseek")
+        .await
+        .unwrap();
+    let bot_view = {
+        let state = space.plane.state.read().unwrap();
+        state.bots.get(&bot).cloned().expect("the fixture Bot")
+    };
+
+    // 1. Inherited Deployment Tavily (runtime unavailable) + no Space config:
+    //    solo Run reuses the owner's Personal DeepSeek Provider through
+    //    `plan_run_web_search` instead of dropping it in `ClientSearchScope`.
+    let inherited = space
+        .deps()
+        .model
+        .resolve_run_model(
+            None,
+            &space.plane.state,
+            &bot_view,
+            solo_chat,
+            owner.id,
+            None,
+        )
+        .await
+        .expect("inherited Deployment scope resolves");
+    assert!(
+        inherited.web_search.offer_web_search,
+        "solo Run reuses Personal DeepSeek under an inherited Deployment backend"
+    );
+    assert!(inherited.web_search.native_web_search.is_none());
+
+    // 2. Shared Group (non-solo) must never read the owner's Personal DeepSeek.
+    let shared = space
+        .deps()
+        .model
+        .resolve_run_model(
+            None,
+            &space.plane.state,
+            &bot_view,
+            shared_group,
+            owner.id,
+            None,
+        )
+        .await
+        .expect("shared Group resolves");
+    assert!(
+        !shared.web_search.offer_web_search,
+        "shared Group never reuses a Personal DeepSeek Provider"
+    );
+    assert!(
+        shared.web_search.native_web_search.is_some(),
+        "without Space or available Deployment search, OpenAI keeps Paid Native Search"
+    );
+
+    // 3. Space saved default Automatic/Automatic: solo Run still reuses
+    //    Personal DeepSeek through `plan_run_web_search`.
+    {
+        let mut state = space.plane.state.write().unwrap();
+        state.space_web_search = Some(StoredWebSearchConfig::default());
+    }
+    let space_auto = space
+        .deps()
+        .model
+        .resolve_run_model(
+            None,
+            &space.plane.state,
+            &bot_view,
+            solo_chat,
+            owner.id,
+            None,
+        )
+        .await
+        .expect("Space default Auto resolves");
+    assert!(
+        space_auto.web_search.offer_web_search,
+        "solo Run reuses Personal DeepSeek when Space saved default Auto/Auto"
+    );
+    assert!(space_auto.web_search.native_web_search.is_none());
+
+    // 4. Explicit Space provider (`Tavily`, no Space key) suppresses Personal
+    //    DeepSeek reuse.
+    {
+        let mut state = space.plane.state.write().unwrap();
+        state.space_web_search = Some(search_config(WebSearchProviderKind::Tavily));
+    }
+    let explicit_space = space
+        .deps()
+        .model
+        .resolve_run_model(
+            None,
+            &space.plane.state,
+            &bot_view,
+            solo_chat,
+            owner.id,
+            None,
+        )
+        .await
+        .expect("explicit Space provider resolves");
+    assert!(
+        !explicit_space.web_search.offer_web_search,
+        "explicit Space Tavily without a key must not silently fall back to Personal DeepSeek"
     );
 }
