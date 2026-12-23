@@ -652,11 +652,12 @@ export default function ChatHeader(props: ChatHeaderProps) {
   const menuLabel = () =>
     props.group ? t("group.more", { name: props.group.name }) : t("chat.more");
 
-  // Close secondary popovers when their overflow trigger goes away.
+  // Close secondary popovers only when leaving the compact layout. A Group
+  // refresh (for example, a mute change) doesn't remove its menu trigger.
   createEffect(
     () => compactActions(),
-    (compact) => {
-      if (compact) return;
+    (compact, previous) => {
+      if (compact || !previous) return;
       setMoreMenu(false);
       setPhoneSubagentsOpen(false);
       setPhoneProcessesOpen(false);
