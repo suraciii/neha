@@ -494,7 +494,9 @@
   }
 
   .chat__tools,
-  .chat__identity {
+  .chat__identity,
+  .chat__head-start,
+  .chat__head-end {
     display: contents;
   }
 
@@ -969,29 +971,55 @@
     flex: none;
   }
 
-  /* Starting an ordinary Run changes only the controls at the right edge. */
-  .chat__head--quiet {
+  /* A single Chat keeps its Bot's picture and name on the column's centre
+     line in every state. The side columns hold Back, the language control,
+     and the right-side actions; the centre track gives way first, so a long
+     name ellipsizes before it can cover any of them. */
+  .chat--single .chat__head {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(max-content, 1fr);
+    --chat-side-track: minmax(var(--chat-head-side, 0px), 1fr);
+    grid-template-columns: var(--chat-side-track) minmax(0, auto) var(--chat-side-track);
+    align-items: center;
   }
 
-  .chat__head--quiet .chat__identity {
+  .chat--single .chat__head-start {
+    display: flex;
+    grid-column: 1;
+    align-items: center;
+    justify-self: start;
+    width: max-content;
+  }
+
+  .chat--single .chat__identity {
     display: flex;
     grid-column: 2;
+    align-items: center;
+    justify-content: center;
+    justify-self: center;
     min-width: 0;
+    max-width: 100%;
   }
 
-  .chat__head--quiet .chat__tools {
+  .chat--single .chat__head-end {
     display: flex;
     grid-column: 3;
     align-items: center;
     justify-content: flex-end;
-    gap: var(--sp-2);
-    margin: 0;
+    justify-self: end;
+    gap: inherit;
+    width: max-content;
+  }
+
+  .chat--single .chat__name {
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
   }
 
   @media (width > 900px) {
-    .chat__head--quiet .chat__name {
+    /* A single Chat's name is one compact quiet capsule: 38px around the 28px
+       picture, with the one-pixel hairline edge. */
+    .chat--single .chat__name {
       gap: var(--sp-2);
       min-height: var(--h-ctl-md);
       padding: var(--sp-1) var(--sp-3) var(--sp-1) var(--sp-2);
@@ -999,7 +1027,7 @@
       border-radius: var(--r-pill);
     }
 
-    .chat__head--quiet .chat__avatar .bav {
+    .chat--single .chat__avatar .bav {
       --bav-size: 28px;
     }
   }
@@ -3185,6 +3213,16 @@
       flex-wrap: wrap;
     }
 
+    /* A Group keeps its title at its own width and gathers the trailing
+       controls at the row's end; a Thread that narrows the row wraps them as
+       one quiet group instead of scattering them under the title. */
+    .chat__head--group .chat__head-end {
+      display: flex;
+      align-items: center;
+      gap: inherit;
+      margin-left: auto;
+    }
+
     .chat__live {
       max-height: min(32vh, 200px);
     }
@@ -3256,14 +3294,6 @@
       border-radius: var(--r-pill);
       background: var(--raised);
       box-shadow: var(--elev-composer);
-    }
-
-    .chat__head:not(.chat__head--quiet) .chat__identity + * {
-      margin-left: auto;
-    }
-
-    .chat__head--quiet {
-      grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(max-content, 1fr);
     }
 
     .chat__avatar .bav {
@@ -3590,10 +3620,6 @@
       justify-self: center;
     }
 
-    .chat--single .chat__head:not(.chat__head--quiet) .chat__identity {
-      margin-inline: auto;
-    }
-
     .chat--single .chat__titles h1 {
       font-size: var(--text-title);
       font-weight: 600;
@@ -3617,17 +3643,6 @@
 
     .chat--single .chat__head :is(.chat__back, .chat__more):active {
       background-color: var(--sunken);
-    }
-
-    /* Match Back even when More is absent. If off-screen audio adds a
-       second action, reserve that same space on both sides of the title. */
-    .chat__head--quiet .chat__tools {
-      min-width: var(--h-ctl-lg);
-      gap: var(--gap-detail);
-    }
-
-    .chat__head--quiet:has(.chat__audio-pause + .chat__more-wrap) .chat__back {
-      margin-inline-end: calc(var(--h-ctl-lg) + var(--gap-detail));
     }
 
     .chat--single .chat__head :is(.chat__back, .chat__more) .icon {
@@ -3660,15 +3675,18 @@
     }
 
     .chat--single .chat__name {
-      /* Balance the picture and the smaller chevron around the name. */
-      justify-content: center;
-      padding-inline: var(--sp-2) var(--sp-6);
+      padding-inline: 6px var(--sp-3);
       min-height: var(--h-ctl-lg);
     }
 
-    .chat--single .chat__name-chev {
-      width: 16px;
-      height: 16px;
+    /* The first-run welcome keeps the column's safe inset with a smaller
+       picture so its providers and Check again keep their room. */
+    .chat-onboarding--welcome.chat-onboarding--empty {
+      padding-block: var(--sp-5) var(--sp-4);
+    }
+
+    .chat-onboarding .chat-welcome__avatar .bav {
+      --bav-size: 56px;
     }
 
     /* A Group's description lives in its members and details surfaces on a

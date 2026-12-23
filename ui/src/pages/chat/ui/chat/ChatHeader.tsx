@@ -6,6 +6,7 @@ import {
   createUniqueId,
   For,
   onCleanup,
+  onSettled,
   Show,
 } from "solid-js";
 import { BotAvatar, type BotState as BotAvatarState, MemberPictures } from "@/entities/bot";
@@ -16,10 +17,11 @@ import { createProcessList } from "@/shared/lib/computers";
 import { canManageGroup } from "@/shared/lib/domain";
 import { dateTimeLabel } from "@/shared/lib/format";
 import type { AudioPlaybackController, AudioPlaybackInstance } from "@/shared/lib/interaction";
-import { createMediaQuery } from "@/shared/lib/interaction";
+import { createMediaQuery, createNarrowViewport } from "@/shared/lib/interaction";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
+import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import Popover from "@/shared/ui/Popover";
 import StatePill from "@/shared/ui/StatePill";
@@ -128,6 +130,9 @@ type ChatHeaderProps = Pick<
   // The mounted single Chat's audio registry. Only players registered here
   // can be paused from this header.
   audioPlayback?: AudioPlaybackController;
+  // The empty first-run Chat is waiting for its first Model. A phone moves the
+  // welcome card's language switch up here so the card keeps its room.
+  firstRunWelcome?: boolean;
 };
 
 function subagentStatus(status: RunStatus): string {
@@ -465,11 +470,30 @@ export default function ChatHeader(props: ChatHeaderProps) {
   const runningProcessesHere = processList.running;
 
   const phone = createMediaQuery("(max-width: 560px)");
+  // The shell hands the Chat the whole viewport below this width, so the
+  // welcome's language choice moves into this header through the same band.
+  const narrowViewport = createNarrowViewport();
   const [moreMenu, setMoreMenu] = createSignal(false);
   const [moreMenuTrigger, setMoreMenuTrigger] = createSignal<HTMLButtonElement>();
   const [phoneSubagentsOpen, setPhoneSubagentsOpen] = createSignal(false);
   const [phoneProcessesOpen, setPhoneProcessesOpen] = createSignal(false);
   const phoneSubagentsPanelId = createUniqueId();
+  let headStartEl: HTMLDivElement | undefined;
+  let headEndEl: HTMLDivElement | undefined;
+  const [sideWidth, setSideWidth] = createSignal(0);
+  // Mirror the wider controls on both sides. The grid handles the remaining
+  // width, so only changes to the controls themselves need measurement.
+  onSettled(() => {
+    const start = headStartEl;
+    const end = headEndEl;
+    if (!start || !end || typeof ResizeObserver !== "function") return;
+    const observer = new ResizeObserver(() =>
+      setSideWidth(Math.max(start.offsetWidth, end.offsetWidth)),
+    );
+    observer.observe(start);
+    observer.observe(end);
+    return () => observer.disconnect();
+  });
   const available = () => props.chat?.bot_usable !== false;
   // A player the reader scrolled out of the stream's own view, while it is
   // actually playing. Only a playing player is watched, against the stream
@@ -582,13 +606,6 @@ export default function ChatHeader(props: ChatHeaderProps) {
     status.takeover() !== null;
   const projection = (): ChatStatus =>
     status.failed() ? "failed" : pending() ? "waiting" : props.busy ? "working" : "idle";
-  // On phones, background work is already in More. It must not move or stretch
-  // the title when a process starts. Inline controls still need their own room.
-  const quiet = () =>
-    !props.group &&
-    (phone() || (background().length === 0 && runningProcessesHere().length === 0)) &&
-    !status.failed() &&
-    !pending();
   const state = () =>
     botStateOf({
       status: projection(),
@@ -788,19 +805,27 @@ export default function ChatHeader(props: ChatHeaderProps) {
 
   return (
     <header
+      style={props.group ? undefined : `--chat-head-side: ${sideWidth()}px`}
       class={`chat__head${props.group ? " chat__head--group" : ""}${
         props.group && props.canStop ? " chat__head--stoppable" : ""
-      }${quiet() ? " chat__head--quiet" : ""}`}
+      }`}
     >
-      <IconButton
-        class="chat__back"
-        icon="chevron-left"
-        label={t("chat.back")}
-        size="lg"
-        shape="circle"
-        variant={phone() && !props.group ? "ghost" : "outline"}
-        onClick={props.onBack}
-      />
+      <div
+        class="chat__head-start"
+        ref={(element) => {
+          headStartEl = element;
+        }}
+      >
+        <IconButton
+          class="chat__back"
+          icon="chevron-left"
+          label={t("chat.back")}
+          size="lg"
+          shape="circle"
+          variant={phone() && !props.group ? "ghost" : "outline"}
+          onClick={props.onBack}
+        />
+      </div>
       {/* The picture and name open the Bot's details as one focus target. */}
       <div class="chat__identity">
         <Show
@@ -846,9 +871,6 @@ export default function ChatHeader(props: ChatHeaderProps) {
                         />
                       </span>
                       <span class="chat__name-text">{status.title()}</span>
-                      <Show when={!props.sidebarOpen}>
-                        <Icon name="chevron-right" size="sm" class="chat__name-chev" />
-                      </Show>
                     </button>
                   </h1>
                 </div>
@@ -886,165 +908,175 @@ export default function ChatHeader(props: ChatHeaderProps) {
           )}
         </Show>
       </div>
-      <Show when={!phone() && background().length > 0}>
-        <SubagentPanel
-          items={background()}
-          commands={props.commands}
-          accountId={props.account.id}
-          conversationKey={() =>
-            `${props.conversationId}/${props.chat?.id ?? ""}/${props.group?.id ?? ""}/${props.threadRequest?.thread ?? ""}/${props.threadRequest?.request ?? ""}`
-          }
-        />
-      </Show>
-      {/* The pill hides its trigger and popover when no process is running,
+      <div
+        class="chat__head-end"
+        ref={(element) => {
+          headEndEl = element;
+        }}
+      >
+        <Show when={!phone() && background().length > 0}>
+          <SubagentPanel
+            items={background()}
+            commands={props.commands}
+            accountId={props.account.id}
+            conversationKey={() =>
+              `${props.conversationId}/${props.chat?.id ?? ""}/${props.group?.id ?? ""}/${props.threadRequest?.thread ?? ""}/${props.threadRequest?.request ?? ""}`
+            }
+          />
+        </Show>
+        {/* The pill hides its trigger and popover when no process is running,
           while the phone overflow menu item is gated by the running list
           above. */}
-      <Show when={!phone()}>
-        <BackgroundProcessPill
-          items={runningProcessesHere()}
-          resetKey={props.conversationId}
-          commands={props.commands}
-          onOpen={processList.refresh}
-          onChanged={processList.refresh}
-        />
-      </Show>
-      <Show when={phone()}>
-        <BackgroundProcessPill
-          hideTrigger
-          anchor={moreMenuTrigger()}
-          open={phoneProcessesOpen()}
-          onOpenChange={(open) => setPhoneProcessesOpen(open)}
-          items={runningProcessesHere()}
-          resetKey={props.conversationId}
-          commands={props.commands}
-          onOpen={processList.refresh}
-          onChanged={processList.refresh}
-        />
-      </Show>
-      <Show when={phone() && background().length > 0}>
-        <SubagentSurface
-          anchor={moreMenuTrigger()}
-          open={phoneSubagentsOpen()}
-          onClose={closePhoneSubagents}
-          id={phoneSubagentsPanelId}
-          items={background()}
-          commands={props.commands}
-          accountId={props.account.id}
-        />
-      </Show>
-      {props.group ? overflowMenu("chat__group-menu-wrap") : null}
-      <Show when={available() && state().tone === "attention"}>
-        {/* A single Chat names its wait once, on the jobline above the composer;
+        <Show when={!phone()}>
+          <BackgroundProcessPill
+            items={runningProcessesHere()}
+            resetKey={props.conversationId}
+            commands={props.commands}
+            onOpen={processList.refresh}
+            onChanged={processList.refresh}
+          />
+        </Show>
+        <Show when={phone()}>
+          <BackgroundProcessPill
+            hideTrigger
+            anchor={moreMenuTrigger()}
+            open={phoneProcessesOpen()}
+            onOpenChange={(open) => setPhoneProcessesOpen(open)}
+            items={runningProcessesHere()}
+            resetKey={props.conversationId}
+            commands={props.commands}
+            onOpen={processList.refresh}
+            onChanged={processList.refresh}
+          />
+        </Show>
+        <Show when={phone() && background().length > 0}>
+          <SubagentSurface
+            anchor={moreMenuTrigger()}
+            open={phoneSubagentsOpen()}
+            onClose={closePhoneSubagents}
+            id={phoneSubagentsPanelId}
+            items={background()}
+            commands={props.commands}
+            accountId={props.account.id}
+          />
+        </Show>
+        {props.group ? overflowMenu("chat__group-menu-wrap") : null}
+        <Show when={available() && state().tone === "attention"}>
+          {/* A single Chat names its wait once, on the jobline above the composer;
             its header pill stays as the compact jump-to-the-Card control. A
             Group has no jobline and keeps the full label in the header. */}
-        <Show
-          when={props.canJumpToWait()}
-          fallback={
-            <span class="chat__attention" role="status" aria-label={status.attention().long}>
-              <Icon name="alert" size="sm" />
+          <Show
+            when={props.canJumpToWait()}
+            fallback={
+              <span class="chat__attention" role="status" aria-label={status.attention().long}>
+                <Icon name="alert" size="sm" />
+                <span class={`chat__attention-long${props.group ? "" : " sr-only"}`}>
+                  {status.attention().long}
+                </span>
+                <span class={`chat__attention-short${props.group ? "" : " sr-only"}`}>
+                  {status.attention().short}
+                </span>
+              </span>
+            }
+          >
+            <Button
+              class="chat__attention"
+              variant="primary"
+              size="sm"
+              icon="alert"
+              ariaLabel={status.attention().long}
+              title={status.attention().long}
+              onClick={props.onJumpToWait}
+            >
               <span class={`chat__attention-long${props.group ? "" : " sr-only"}`}>
                 {status.attention().long}
               </span>
               <span class={`chat__attention-short${props.group ? "" : " sr-only"}`}>
                 {status.attention().short}
               </span>
-            </span>
-          }
-        >
-          <Button
-            class="chat__attention"
-            variant="primary"
-            size="sm"
-            icon="alert"
-            ariaLabel={status.attention().long}
-            title={status.attention().long}
-            onClick={props.onJumpToWait}
-          >
-            <span class={`chat__attention-long${props.group ? "" : " sr-only"}`}>
-              {status.attention().long}
-            </span>
-            <span class={`chat__attention-short${props.group ? "" : " sr-only"}`}>
-              {status.attention().short}
-            </span>
-          </Button>
+            </Button>
+          </Show>
         </Show>
-      </Show>
-      <div class="chat__tools">
-        <Show when={!props.group && props.retiring !== true && pauseTargets().length > 0}>
-          <IconButton
-            class="chat__audio-pause"
-            icon="pause"
-            label={pauseLabel()}
-            title={pauseLabel()}
-            size="lg"
-            shape="circle"
-            variant="primary"
-            data-audio-topbar-pause="true"
-            onClick={pauseOffscreen}
-          />
-        </Show>
-        <Show when={available() && props.group && !phone()}>
-          <IconButton
-            class={`chat__canvas-entry${props.canvasOpen ? " chat__canvas-entry--open" : ""}`}
-            id="group-view-canvas"
-            variant="quiet"
-            size="sm"
-            icon="book"
-            ariaHasPopup="dialog"
-            ariaExpanded={props.canvasOpen}
-            label={t("group.view.canvas")}
-            badge={
-              props.group?.canvas_present === true ||
-              (props.group?.canvas?.content.trim() ?? "") !== "" ? (
-                <span class="chat__group-view-dot" aria-hidden="true" />
-              ) : undefined
-            }
-            onClick={props.onCanvasToggle}
-          />
-        </Show>
-        <Show when={available() && props.bot && screenReady() && !phone()}>
-          <HeaderScreenButton
-            open={props.screenOpen === true}
-            ariaLabel={screenAria()}
-            label={screenLabel()}
-            onWarm={warmScreen}
-            onClick={props.onScreenToggle}
-          />
-        </Show>
-        <Show when={phone() && singleHasSecondary()}>{overflowMenu("chat__more-wrap")}</Show>
-        {/* A single Chat keeps its Stop on the jobline above the composer,
+        <div class="chat__tools">
+          <Show when={!props.group && props.retiring !== true && pauseTargets().length > 0}>
+            <IconButton
+              class="chat__audio-pause"
+              icon="pause"
+              label={pauseLabel()}
+              title={pauseLabel()}
+              size="lg"
+              shape="circle"
+              variant="primary"
+              data-audio-topbar-pause="true"
+              onClick={pauseOffscreen}
+            />
+          </Show>
+          <Show when={available() && props.group && !phone()}>
+            <IconButton
+              class={`chat__canvas-entry${props.canvasOpen ? " chat__canvas-entry--open" : ""}`}
+              id="group-view-canvas"
+              variant="quiet"
+              size="sm"
+              icon="book"
+              ariaHasPopup="dialog"
+              ariaExpanded={props.canvasOpen}
+              label={t("group.view.canvas")}
+              badge={
+                props.group?.canvas_present === true ||
+                (props.group?.canvas?.content.trim() ?? "") !== "" ? (
+                  <span class="chat__group-view-dot" aria-hidden="true" />
+                ) : undefined
+              }
+              onClick={props.onCanvasToggle}
+            />
+          </Show>
+          <Show when={available() && props.bot && screenReady() && !phone()}>
+            <HeaderScreenButton
+              open={props.screenOpen === true}
+              ariaLabel={screenAria()}
+              label={screenLabel()}
+              onWarm={warmScreen}
+              onClick={props.onScreenToggle}
+            />
+          </Show>
+          <Show when={phone() && singleHasSecondary()}>{overflowMenu("chat__more-wrap")}</Show>
+          {/* A single Chat keeps its Stop on the jobline above the composer,
             where the work it ends is named. A Group keeps the header control:
             its own composer is shared by several Bots' Runs. */}
-        <Show when={available() && props.group && props.canStop}>
-          <IconButton
-            class="chat__stop"
-            variant="quiet"
-            size="sm"
-            icon="stop"
-            label={
-              props.stopping ? t("chat.stopping") : t("chat.stop.aria", { name: status.title() })
-            }
-            title={props.stopping ? t("chat.stopping") : t("chat.stop")}
-            loading={props.stopping}
-            disabled={props.stopping}
-            onClick={props.onStop}
-          />
+          <Show when={available() && props.group && props.canStop}>
+            <IconButton
+              class="chat__stop"
+              variant="quiet"
+              size="sm"
+              icon="stop"
+              label={
+                props.stopping ? t("chat.stopping") : t("chat.stop.aria", { name: status.title() })
+              }
+              title={props.stopping ? t("chat.stopping") : t("chat.stop")}
+              loading={props.stopping}
+              disabled={props.stopping}
+              onClick={props.onStop}
+            />
+          </Show>
+        </div>
+        <Show when={available() && status.failed()}>
+          <span
+            class="chat__state-wrap"
+            role="status"
+            aria-label={t("chat.failed")}
+            title={t("chat.failed")}
+          >
+            <StatePill
+              class="chat__state chat__state--failed"
+              state="failed"
+              label={t("chat.failed")}
+            />
+          </span>
+        </Show>
+        <Show when={props.firstRunWelcome === true && narrowViewport()}>
+          <LocaleSwitch iconOnly />
         </Show>
       </div>
-      <Show when={available() && status.failed()}>
-        <span
-          class="chat__state-wrap"
-          role="status"
-          aria-label={t("chat.failed")}
-          title={t("chat.failed")}
-        >
-          <StatePill
-            class="chat__state chat__state--failed"
-            state="failed"
-            label={t("chat.failed")}
-          />
-        </span>
-      </Show>
     </header>
   );
 }

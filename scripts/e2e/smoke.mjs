@@ -415,7 +415,12 @@ async function withBrowser(options, mock, home, username, password) {
     await page.locator('input[name="password"]').fill(password);
     await page.locator('button[type="submit"]').first().click();
     try {
-      await page.getByRole("button", { name: /custom endpoint/i }).click();
+      const custom = page.getByRole("button", { name: /custom endpoint/i });
+      await custom.waitFor();
+      if (await page.locator('textarea[name="message"]').isVisible()) {
+        fail("the first Chat must give the Provider form the space of the unavailable message box");
+      }
+      await custom.click();
       await page.locator('input[name="base_url"]').waitFor({ timeout: 60_000 });
     } catch (error) {
       const alerts = await page.locator('[role="alert"], .form__error, .field__error').allTextContents();
@@ -486,9 +491,11 @@ async function withBrowser(options, mock, home, username, password) {
     const identity = page.locator(".chat__head .chat__name");
     const title = identity.getByText(botName, { exact: true });
     await title.waitFor();
+    const idle = await identity.boundingBox();
     const text = await title.boundingBox();
-    if (!text || Math.abs(text.x + text.width / 2 - phone.width / 2) > 1) {
-      fail(`the long Bot name is not centered: ${JSON.stringify(text)}`);
+    if (!idle || idle.height < 44 || Math.abs(idle.x + idle.width / 2 - phone.width / 2) > 1 ||
+        !text || text.width <= 0 || text.x < idle.x || text.x + text.width > idle.x + idle.width + 1) {
+      fail(`the centered Bot control must contain its long name: ${JSON.stringify({ idle, text })}`);
     }
     const navigation = await page.locator(".chat__head :is(.chat__back, .chat__more)").evaluateAll(
       (buttons) => buttons.map((button) => button.getBoundingClientRect().toJSON()),
@@ -496,7 +503,6 @@ async function withBrowser(options, mock, home, username, password) {
     if (!navigation.length || navigation.some((rect) => rect.width < 44 || rect.height < 44)) {
       fail("phone navigation must keep full touch targets");
     }
-    const idle = await identity.boundingBox();
     const pill = page.locator(".composer__pill");
     const compact = await pill.boundingBox();
     // Use the browser's actual line wrapping. Typing, deleting and pasting a

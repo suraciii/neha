@@ -97,4 +97,50 @@
       right: 10px;
     }
   }
+
+  /* A round, quiet language control for a header that has room for the glyph
+     only. The transparent select still covers the whole 44px target, keeps
+     its accessible name, and opens the same native language menu. */
+  .locale-switch.locale-switch--icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--h-ctl-lg);
+    height: var(--h-ctl-lg);
+    border: 0;
+    border-radius: 50%;
+    background: var(--raised);
+    color: var(--ink);
+  }
+
+  /* The elevation sits on the surface behind the control so a keyboard focus
+     ring can still replace it cleanly in the control's own layer. */
+  .locale-switch.locale-switch--icon::before {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    box-shadow: var(--elev-composer);
+    content: "";
+    pointer-events: none;
+  }
+
+  .locale-switch.locale-switch--icon .locale-switch__globe {
+    position: static;
+    width: 20px;
+    height: 20px;
+    color: var(--ink);
+  }
+
+  .locale-switch.locale-switch--icon .locale-switch__select {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    opacity: 0;
+  }
+
+  .locale-switch.locale-switch--icon .locale-switch__caret {
+    display: none;
+  }
 }

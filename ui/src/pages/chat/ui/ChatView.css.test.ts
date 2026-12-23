@@ -171,18 +171,48 @@ describe("ChatView stylesheet", () => {
     expect(input.get("box-shadow")).toBe("none");
   });
 
-  it("centres the narrow quiet identity through the grid without a sideways shift", () => {
-    // The phone quiet header centres the identity pill with equal flexible
-    // side columns. A translateX offset on the pill would move the Bot's name
-    // off the screen's centre line (smoke-browser checks the name's centre
-    // within 1px of the viewport centre).
+  it("centres a single Chat's identity with equal grid sides and no sideways shift", () => {
+    // The name must be allowed to shrink between symmetric action tracks.
+    const head = declarationsOf(
+      ruleFor(
+        (rule) =>
+          rule.selectors.includes(".chat--single .chat__head") &&
+          declarationsOf(rule).get("display") === "grid",
+      ),
+    );
+    expect(head.get("grid-template-columns")).toBe(
+      "var(--chat-side-track) minmax(0, auto) var(--chat-side-track)",
+    );
     const shifted = rulesWhere(
       (rule) =>
-        rule.selectors.some((selector) =>
-          selector.includes(".chat__head--quiet .chat__identity"),
-        ) && declarationsOf(rule).has("transform"),
+        rule.selectors.some((selector) => selector.includes(".chat--single .chat__identity")) &&
+        declarationsOf(rule).has("transform"),
     );
-    expect(shifted, "the quiet identity is centred by its grid, not a transform").toEqual([]);
+    expect(shifted, "the identity is centred by its grid, not a transform").toEqual([]);
+  });
+
+  it("draws the single Chat desktop name as a capsule around the 28px picture", () => {
+    const name = declarationsOf(
+      ruleFor(
+        (rule) =>
+          rule.selectors.includes(".chat--single .chat__name") &&
+          rule.parent?.type === "atrule" &&
+          /width > 900px/.test(rule.parent.params) &&
+          declarationsOf(rule).has("min-height"),
+      ),
+    );
+    expect(name.get("min-height")).toBe("var(--h-ctl-md)");
+    expect(name.get("border")).toBe("1px solid var(--line)");
+    expect(name.get("border-radius")).toBe("var(--r-pill)");
+    const avatar = declarationsOf(
+      ruleFor(
+        (rule) =>
+          rule.selectors.includes(".chat--single .chat__avatar .bav") &&
+          rule.parent?.type === "atrule" &&
+          /width > 900px/.test(rule.parent.params),
+      ),
+    );
+    expect(avatar.get("--bav-size")).toBe("28px");
   });
 
   it("lifts the narrow identity pill with the shared elevation and a forced-colors edge", () => {

@@ -16,4 +16,19 @@
     inset-block-start: var(--sp-3);
     inset-inline-end: var(--chat-gutter);
   }
+
+  @media (max-width: 900px) {
+    /* A phone's first-run welcome moves the same language choice to the Chat
+       header as a globe; the card keeps its full-name corner control on the
+       wider layouts. */
+    .chat--welcome .chat-onboarding__locale {
+      display: none;
+    }
+
+    /* The corner's reserved room goes with the control; the welcome keeps its
+       own quiet inset below the Chat header. */
+    .chat--welcome .chat-onboarding:has(> .chat-onboarding__locale) {
+      padding-top: var(--sp-5);
+    }
+  }
 }

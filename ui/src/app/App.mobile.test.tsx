@@ -597,8 +597,8 @@ describe("the mobile client", () => {
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
     await waitFor(() => expect(view.baseElement.querySelector(".chat__loading")).toBeNull());
 
-    // The identity pill carries the picture, the name, and the quiet details
-    // chevron as one target; the controls float beside it.
+    // The identity pill carries the picture and the name as one target; the
+    // controls float beside it.
     const identity = element(view, ".chat__identity");
     expect(identity.querySelector(".chat__avatar")).toBeTruthy();
     expect(identity.querySelector(".chat__name-text")?.textContent).toBe("Scout");
@@ -606,9 +606,7 @@ describe("the mobile client", () => {
     expect(identityButtons).toHaveLength(1);
     expect(identityButtons[0]).toBe(identity.querySelector(".chat__name"));
     expect(identity.querySelector(".chat__name .chat__avatar")).toBeTruthy();
-    expect(identity.querySelector(".chat__name-chev use")?.getAttribute("href")).toBe(
-      "/sprite.svg#i-chevron-right",
-    );
+    expect(identity.querySelector(".chat__name-chev")).toBeNull();
     expect(element(view, ".chat__attention")).toBeTruthy();
     expect(element(view, ".chat__stop")).toBeTruthy();
 

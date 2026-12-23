@@ -3047,6 +3047,26 @@ describe("ChatView", () => {
     expect(input.value).toBe(prompts[0]);
   });
 
+  it("keeps the composer and its draft when the first Model disappears", async () => {
+    const [models, setModels] = createSignal<Model[] | undefined>(modelChoices);
+    const [providers, setProviders] = createSignal<Provider[]>(modelProviders);
+    const screen = view({ models, providers });
+    const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
+    flush(() => fireEvent.input(input, { target: { value: "Keep this draft" } }));
+    expect(input.value).toBe("Keep this draft");
+    flush(() => {
+      setProviders([]);
+      setModels([]);
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector('[data-chat-onboarding="needs_setup"]')).toBeTruthy(),
+    );
+    // Losing the Model must not discard an existing draft.
+    expect(element<HTMLTextAreaElement>(screen.container, ".composer__input").value).toBe(
+      "Keep this draft",
+    );
+  });
+
   it("keeps the Model onboarding path for an empty Chat whose Bot has no starter prompts", async () => {
     const command = vi.fn(async () => ({}));
     const screen = view({

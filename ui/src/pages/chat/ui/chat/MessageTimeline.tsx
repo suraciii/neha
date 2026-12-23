@@ -16,6 +16,7 @@ import { canReadRun } from "@/pages/chat/model/runAccess";
 import type {
   Approval,
   ApprovalAudienceView,
+  Bot,
   BotPicture,
   BotTemplateStatusResult,
   Card,
@@ -188,6 +189,9 @@ type MessageTimelineProps = Pick<
   identity: ChatIdentity;
   status: ChatStatusView;
   timeline: MessageTimelineController;
+  // The caller derives the empty Chat's onboarding so the header, composer,
+  // and this stream read one state.
+  emptyOnboarding?: { bot: Bot; readiness: Exclude<BotModelReadiness, "ready"> } | null;
   thread?: string;
   modelReadiness?: BotModelReadiness;
   // The live conversation owns the composer: the single Chat's jobline keeps
@@ -386,14 +390,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   // Chat whose draft is untouched. A Bot without starter prompts keeps the
   // static fallback and the Model's suggestions path.
   const localSuggestions = () => templateSuggestionsFrom(props.bot?.starter_prompts);
-  const localPromptsVisible = () =>
-    props.conversationLoaded &&
-    props.group == null &&
-    !unavailable() &&
-    props.bot != null &&
-    props.draft === "" &&
-    props.onSuggest !== undefined &&
-    localSuggestions() !== null;
   // The effect's source is one stable primitive string, so a Bot or Chat
   // reference refresh or a WS reconnect with the same answer never re-runs
   // the body: the live suggestions stay put, the draft is untouched, and no
@@ -1495,32 +1491,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         </div>
       </Show>
       <Show
-        // A retired Card's hidden row is still a row: the stream stays while
-        // the app answers the host's teardown request.
-        when={
-          props.timeline.rows().length > 0 ||
-          activities().length > 0 ||
-          props.stopped !== null ||
-          props.status.approvalCards().length > 0 ||
-          props.credentials.length > 0 ||
-          props.status.takeover() !== null
-        }
+        when={props.timeline.hasContent()}
         fallback={
           <Show
-            when={
-              props.conversationLoaded &&
-              !props.group &&
-              !unavailable() &&
-              props.bot &&
-              !localPromptsVisible() &&
-              props.modelReadiness !== undefined &&
-              props.modelReadiness !== "ready" &&
-              // Another Model is ready to pick: the composer's own capsule is
-              // the one action, so the timeline adds no card above it.
-              !(props.modelReadiness === "model_unavailable" && props.canSwitchModel === true)
-                ? { bot: props.bot, readiness: props.modelReadiness }
-                : null
-            }
+            when={props.emptyOnboarding ?? null}
             fallback={
               <div
                 class={`chat__empty${props.bot && !props.group && !unavailable() ? " chat__empty--bot" : ""}`}

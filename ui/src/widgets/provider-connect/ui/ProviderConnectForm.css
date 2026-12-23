@@ -276,12 +276,6 @@
     overflow-wrap: anywhere;
   }
 
-  .provider-catalog__card--quick .provider-catalog__card-name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
   .provider-catalog__picked {
     display: flex;
     flex-wrap: wrap;
@@ -402,8 +396,8 @@
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
     .provider-catalog__card--quick {
-      gap: var(--sp-2);
-      padding-inline: 10px;
+      gap: var(--sp-1);
+      padding-inline: var(--sp-2);
     }
     .provider-quick__action {
       min-height: var(--h-ctl-md);

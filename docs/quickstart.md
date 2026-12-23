@@ -48,7 +48,7 @@ Credentials are stored in `$XDG_CONFIG_HOME/neha/credential.json` with mode `060
 
 ## Connect a model provider
 
-Until a usable Model is configured, your Primary Bot's Chat displays a Provider setup form in place of the message box.
+In your first Chat, connect a Model to start writing. On a phone, use the globe at the top right to change the language. If someone else connects the Model, select **Check again**. The message box appears when a Model is ready.
 
 ### In the browser
 
