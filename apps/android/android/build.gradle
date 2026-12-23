@@ -3,9 +3,8 @@
 buildscript {
 
     repositories {
+        // settings.gradle prepends google() and Google's Maven Central mirror for all projects; mavenCentral() stays as fallback.
         google()
-        // Mirror first to avoid GitHub Actions Maven Central 429 rate limits; mavenCentral() stays as fallback.
-        maven { url = 'https://maven-central.storage-download.googleapis.com/maven2/' }
         mavenCentral()
     }
     dependencies {
@@ -21,9 +20,8 @@ apply from: "variables.gradle"
 
 allprojects {
     repositories {
+        // settings.gradle prepends google() and Google's Maven Central mirror for all projects; mavenCentral() stays as fallback.
         google()
-        // Mirror first to avoid GitHub Actions Maven Central 429 rate limits; mavenCentral() stays as fallback.
-        maven { url = 'https://maven-central.storage-download.googleapis.com/maven2/' }
         mavenCentral()
     }
 }

@@ -1,3 +1,23 @@
 include ':app'
 
 apply from: 'capacitor.settings.gradle'
+
+// Put Google's Maven Central mirror ahead of mavenCentral() for every
+// project's buildscript and dependency repositories — including Capacitor's
+// generated modules whose own buildscript block declares mavenCentral()
+// directly — so CI avoids Maven Central HTTP 429 limits while keeping
+// mavenCentral() as fallback.
+def configureMavenCentralMirror = { repos ->
+    repos.google()
+    repos.maven {
+        name = 'GoogleMavenCentralMirror'
+        url = uri('https://maven-central.storage-download.googleapis.com/maven2/')
+    }
+}
+
+gradle.projectsLoaded { g ->
+    g.allprojects { proj ->
+        configureMavenCentralMirror(proj.buildscript.repositories)
+        configureMavenCentralMirror(proj.repositories)
+    }
+}
