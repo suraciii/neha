@@ -248,7 +248,17 @@ pub fn plan_worker(
         return Err(WorkerError::bad("token is required"));
     }
     if let Some(public_host) = request.public_host {
-        validate_public_host(public_host, request.space_id, target.public_base.as_deref())?;
+        // Standalone Workers confine hosted `public_host` values to the
+        // configured deployment base. Local Workers serve one local Space and
+        // confine hosted `public_host` values to the registered loopback base
+        // (defaulting to `localhost` before registration, which admits both
+        // `localhost` and `neha-<hash>.localhost` while still rejecting
+        // off-machine domains such as `evil.example`).
+        let public_base = match target.mode {
+            RuntimeMode::Standalone => target.public_base.as_deref(),
+            RuntimeMode::Local => target.public_base.as_deref().or(Some("localhost")),
+        };
+        validate_public_host(public_host, request.space_id, public_base)?;
     }
     let worker_host = match target.mode {
         RuntimeMode::Standalone => request.public_host.unwrap_or(&target.worker_host),
@@ -979,6 +989,43 @@ mod tests {
             let mut req = request(&workspace);
             req.public_host = Some(host);
             assert!(plan_worker(&req, &local_target()).is_ok(), "{host}");
+        }
+        // A Local Space sends its UUID `space_id` and generated `.localhost`
+        // browser authority as `public_host`. Local mode ignores `public_host`
+        // when setting `NEHA_WORKER_HOST` (always using the registered
+        // loopback host) while confining hosted `public_host` values to the
+        // `localhost` loopback base so off-machine domains remain refused.
+        let local_space_ws = format!("spaces/{SPACE}/workspaces/{COMPUTER}");
+        let mut local_hosted = request(&local_space_ws);
+        local_hosted.space_id = Some(SPACE);
+        local_hosted.public_host = Some("neha-4b62d9ce7d98c7fc.localhost:7337");
+        let mut local_registered = local_target();
+        local_registered.worker_host = "neha-4b62d9ce7d98c7fc.localhost:7337".to_owned();
+        local_registered.public_base = Some("localhost".to_owned());
+        let local_plan = plan_worker(&local_hosted, &local_registered).unwrap();
+        assert!(
+            value(&local_plan)["Env"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(
+                    "NEHA_WORKER_HOST=neha-4b62d9ce7d98c7fc.localhost:7337"
+                ))
+        );
+        for bad_local in [
+            "",
+            "evil.example",
+            "ab.localhost:7337",
+            "neha-abc.localhost:0",
+            "neha-abc.localhost\r\nX-Injected: 1",
+            "neha-abc.localhost/path",
+        ] {
+            let mut req = request(&local_space_ws);
+            req.space_id = Some(SPACE);
+            req.public_host = Some(bad_local);
+            assert!(
+                plan_worker(&req, &local_registered).is_err(),
+                "{bad_local:?} must still be refused in Local mode"
+            );
         }
         for host in [
             "",

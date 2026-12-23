@@ -433,7 +433,14 @@ async fn proxy_websocket(
         if name.as_str().starts_with("sec-websocket-") {
             continue;
         }
-        request.headers_mut().append(name.clone(), value.clone());
+        // `into_client_request` already populated `Host` from `space.upstream`
+        // (for example `127.0.0.1:<port>`). Replace it instead of appending a
+        // duplicate `Host`, so the Space sees only its registered authority.
+        if name == header::HOST {
+            request.headers_mut().insert(name.clone(), value.clone());
+        } else {
+            request.headers_mut().append(name.clone(), value.clone());
+        }
     }
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_WS_MESSAGE))
@@ -713,6 +720,15 @@ mod tests {
         assert_eq!(parsed.url, "http://host.docker.internal:8790");
         assert_eq!(parsed.upstream, "127.0.0.1:7337".parse().unwrap());
 
+        let local_sub = LocalSpace::parse(
+            "http://host.docker.internal:8790",
+            "neha-4b62d9ce7d98c7fc.localhost:7337",
+            8790,
+        )
+        .unwrap();
+        assert_eq!(local_sub.host, "neha-4b62d9ce7d98c7fc.localhost:7337");
+        assert_eq!(local_sub.upstream, "127.0.0.1:7337".parse().unwrap());
+
         for (url, host) in [
             ("https://host.docker.internal:8790", "localhost:7337"),
             ("http://example.com:8790", "localhost:7337"),
@@ -825,7 +841,12 @@ mod tests {
             (StatusCode::OK, bytes).into_response()
         }
 
-        async fn upgrade_echo(upgrade: WebSocketUpgrade) -> Response {
+        async fn upgrade_echo(
+            State(seen): State<Seen>,
+            headers: HeaderMap,
+            upgrade: WebSocketUpgrade,
+        ) -> Response {
+            *seen.headers.lock().unwrap() = Some(headers);
             upgrade.on_upgrade(|mut socket| async move {
                 while let Some(Ok(message)) = socket.recv().await {
                     let reply = match message {
@@ -1024,8 +1045,11 @@ mod tests {
         #[tokio::test]
         async fn a_websocket_is_proxied_in_both_directions() {
             let seen = Seen::default();
-            let (upstream, upstream_task) = spawn_upstream(seen).await;
-            let registration = Arc::new(RwLock::new(Some(register(upstream, 8790))));
+            let (upstream, upstream_task) = spawn_upstream(seen.clone()).await;
+            let host = format!("neha-4b62d9ce7d98c7fc.localhost:{}", upstream.port());
+            let registered =
+                LocalSpace::parse("http://host.docker.internal:8790", &host, 8790).unwrap();
+            let registration = Arc::new(RwLock::new(Some(registered)));
             let (bridge, bridge_task) = spawn_bridge(registration).await;
 
             let mut request = format!("ws://{bridge}/api/computer/socket")
@@ -1036,6 +1060,23 @@ mod tests {
                 "Bearer worker-token".parse().unwrap(),
             );
             let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+            let upstream_headers = seen.headers.lock().unwrap().clone().unwrap();
+            let hosts: Vec<&str> = upstream_headers
+                .get_all(header::HOST)
+                .iter()
+                .map(|value| value.to_str().unwrap())
+                .collect();
+            assert_eq!(
+                hosts,
+                vec![host.as_str()],
+                "WebSocket upgrade must send exactly one Host header matching the registered Space authority"
+            );
+            assert_eq!(upstream_headers.get(header::VIA).unwrap(), VIA);
+            assert_eq!(
+                upstream_headers.get("x-forwarded-for").unwrap(),
+                "127.0.0.1"
+            );
+
             socket
                 .send(UpstreamMessage::Text("hello".to_owned().into()))
                 .await

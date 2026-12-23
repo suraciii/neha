@@ -366,7 +366,7 @@ A worker-backed Hosted Computer uses the worker image's operating system. It car
 
 In a Cluster deployment with S3 storage and `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` greater than 0, a Hosted Computer that stays unused for the archive window has its working directory archived and its volume released. The next wake restores the working directory before the Worker starts. The Computer shows the starting state while it restores, and a client that knows the restore state says that it is restoring the working directory. Docker and Compose Supervisors do not implement archive or restore.
 
-A deployment may cap how many Hosted Workers run at once (`NEHA_MAX_ACTIVE_WORKERS`). When capacity is tight, the Supervisor reports the pressure and queues new wakes; the Space uses that pressure signal to sleep hot-idle Workers — never one with a running task, a watched Screen, or an active background process. A queued wake waits behind an active slot and keeps its place; a Chat shows the ordinary waking state for the first five seconds, then says it is waiting to wake the Computer and offers a plain hint: wait and be notified, open the Bot's settings to change the Bot's Computer to one of your Local Computers, or add a Local Computer in Settings on desktop. Changing the Bot's Computer does not cancel the queued wake; only stopping the work does. Work never moves between a Hosted and a Local Computer on its own, and unattended work (Automations and Watchers) never starts ahead of interactive work. When the queue is full, the Chat says the Hosted Computer is busy and offers to try again.
+A deployment may cap how many Hosted Workers run at once (`NEHA_MAX_ACTIVE_WORKERS`). When capacity is tight, the Supervisor reports the pressure and queues new wakes; the Space uses that pressure signal to sleep hot-idle Workers — never one with a running task, a watched Screen, or an active background process. A queued wake waits behind an active slot and keeps its place; a Chat shows the ordinary waking state for the first five seconds, then says it is waiting to wake the Computer and offers a plain hint: wait and be notified, open the Bot's settings to change the Bot's Computer to one of your Local Computers, or add a Local Computer in Settings on desktop. Opening those settings does not cancel the queued wake; only stopping the work does. Work never moves between a Hosted and a Local Computer on its own, and unattended work (Automations and Watchers) never starts ahead of interactive work. When the queue is full, the Chat says the Hosted Computer is busy and offers to try again.
 
 `neha computer reset <computer-id>` clears every Bot's folder in the Computer's working directory: every file and folder inside the root is deleted, and the working directory root stays. Only the Computer's owner can reset it, and only a Hosted Computer is reset.
 
@@ -475,23 +475,22 @@ The first time a Computer needs its Worker, the Supervisor inspects the image an
 
 ### Point the Space at it
 
-Start the Space with the Supervisor's address and token, the origin a container uses for the bridge, and the Host header a Worker presents:
+Start the Space with the Supervisor's address, token, and the origin a container uses for the bridge:
 
 ```bash
 export NEHA_WORKER_SUPERVISOR_URL=http://127.0.0.1:8787
 export NEHA_WORKER_SUPERVISOR_TOKEN="$NEHA_SUPERVISOR_TOKEN"
 export NEHA_BOT_SPACE_URL=http://host.docker.internal:8790
-export NEHA_BOT_HOST=localhost
 neha serve
 ```
 
-`neha serve` prints `Neha is listening on http://127.0.0.1:<space_port>`. Register that port once, after the Space is listening:
+`neha serve` prints its browser origin (for example `http://neha-<id>.localhost:<space_port>`). Register that authority once, after the Space is listening:
 
 ```bash
 curl -fsS -X PUT http://127.0.0.1:8787/v1/local-space \
   -H "Authorization: Bearer $NEHA_SUPERVISOR_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"url":"http://host.docker.internal:8790","host":"localhost:<space_port>"}'
+  -d '{"url":"http://host.docker.internal:8790","host":"neha-<id>.localhost:<space_port>"}'
 ```
 
 Until the registration arrives, `POST /v1/workers` answers `503` with `Retry-After: 1`, and the Space retries on its own. A new Bot then lands on a Worker-backed Hosted Computer. `neha computer reset` clears the Computer's working directory volume; the Worker stays stopped until the next Run or Wake. A Local Space that names no Supervisor keeps process-local Hosted Computers.

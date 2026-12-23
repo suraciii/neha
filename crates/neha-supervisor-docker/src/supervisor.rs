@@ -1689,7 +1689,7 @@ impl Supervisor {
             extra_hosts: self.settings.extra_hosts.clone(),
             space_url: registration.url.clone(),
             worker_host: registration.host.clone(),
-            public_base: None,
+            public_base: Some("localhost".to_owned()),
             egress_guard: false,
             resources: self.settings.resources,
         }
@@ -1727,7 +1727,7 @@ impl Supervisor {
             extra_hosts: self.settings.extra_hosts.clone(),
             space_url: String::new(),
             worker_host: String::new(),
-            public_base: None,
+            public_base: Some("localhost".to_owned()),
             egress_guard: false,
             resources: self.settings.resources,
         }
