@@ -576,6 +576,27 @@ impl McpCatalog {
         self.groups.push(group);
     }
 
+    /// Adds the optional `computer` argument to every built-in Computer tool
+    /// the catalog's groups offer.
+    ///
+    /// A Run that may act on more than one Computer loads `document_render`
+    /// and its siblings through `load_tools`, so their schemas take the same
+    /// argument the Run's direct tools take: the Space reads the target before
+    /// the loop shapes the action the Computer receives. Each schema changes
+    /// exactly as a direct tool's does, and a second call writes the same
+    /// argument again, so the offer stays stable across a resumed Run.
+    pub fn with_computer_parameter(&mut self) {
+        for spec in self
+            .groups
+            .iter_mut()
+            .flat_map(|group| group.specs.iter_mut())
+        {
+            if neha_loop::tools::offers_computer_parameter(&spec.name) {
+                neha_loop::tools::with_computer_parameter(spec);
+            }
+        }
+    }
+
     /// Removes the built-in `neha` group from the catalog.
     ///
     /// A Subagent never reaches the Space-management tools, even when its
@@ -2305,6 +2326,103 @@ mod tests {
         assert!(!removed.has_builtin());
         assert!(!removed.needs_loader());
         assert_eq!(removed.prompt_catalog(), "");
+    }
+
+    #[test]
+    fn a_multi_computer_run_loads_the_document_tools_with_the_computer_argument() {
+        /// The schema a direct tool carries once the Run may act on another
+        /// Computer.
+        fn with_computer(mut spec: neha_loop::ToolSpec) -> neha_loop::ToolSpec {
+            neha_loop::tools::with_computer_parameter(&mut spec);
+            spec
+        }
+        fn computer_argument(spec: &neha_loop::ToolSpec) -> Option<&serde_json::Value> {
+            spec.parameters.get("properties")?.get("computer")
+        }
+
+        let mut catalog = McpCatalog::default()
+            .with_neha_group()
+            .with_automation_group()
+            .with_document_group();
+        // A single-Computer Run loads the document tools as they always were.
+        let plain = catalog
+            .spec(neha_loop::tools::DOCUMENT_RENDER)
+            .expect("the group");
+        assert!(
+            computer_argument(&plain).is_none(),
+            "no grant means no `computer` argument: {}",
+            plain.parameters
+        );
+        let mut others: Vec<neha_loop::ToolSpec> = [
+            neha_loop::tools::space_management_specs(),
+            neha_loop::tools::automation_specs(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        others.push(neha_loop::tools::present_action_spec());
+
+        catalog.with_computer_parameter();
+
+        let names: Vec<String> = neha_loop::tools::DOCUMENT_NAMES
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
+        let loaded = catalog.load(&LoadToolsCall {
+            tools: names,
+            query: None,
+        });
+        let expected: Vec<neha_loop::ToolSpec> = neha_loop::tools::document_specs()
+            .into_iter()
+            .map(with_computer)
+            .collect();
+        assert_eq!(
+            loaded.specs, expected,
+            "a loaded document schema matches the direct tool's multi-Computer schema"
+        );
+        for spec in &loaded.specs {
+            let argument = computer_argument(spec).expect("every document tool takes `computer`");
+            assert_eq!(argument["type"], "string", "{argument}");
+            assert!(
+                argument["description"]
+                    .as_str()
+                    .is_some_and(|text| !text.trim().is_empty()),
+                "the argument keeps its description: {argument}"
+            );
+            let required = spec.parameters["required"].as_array().expect("required");
+            assert!(
+                !required.iter().any(|name| name == "computer"),
+                "`computer` stays optional: {required:?}"
+            );
+        }
+        // A restored answer names the same schema the load carried.
+        assert_eq!(
+            catalog.spec(neha_loop::tools::DOCUMENT_CONVERT),
+            Some(expected[1].clone())
+        );
+        // Only the document tools change: the Space-management and Automation
+        // schemas stay byte for byte what they were.
+        for spec in &others {
+            assert!(
+                !neha_loop::tools::offers_computer_parameter(&spec.name),
+                "{} is not a Computer tool",
+                spec.name
+            );
+            assert_eq!(
+                catalog.spec(&spec.name).as_ref(),
+                Some(spec),
+                "{} is untouched",
+                spec.name
+            );
+        }
+        // The second offer of a resumed Run writes the same schemas again,
+        // and the prompt still shows one line per group.
+        catalog.with_computer_parameter();
+        assert_eq!(
+            catalog.spec(neha_loop::tools::DOCUMENT_RENDER),
+            Some(expected[0].clone())
+        );
+        assert_eq!(catalog.prompt_catalog().lines().count(), 4);
     }
 
     #[test]

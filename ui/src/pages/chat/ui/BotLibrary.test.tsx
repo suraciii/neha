@@ -12,6 +12,12 @@ import type {
   User,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import {
+  blobUrls,
+  convertedPdf,
+  forgetBlobUrls,
+  spaceConvertsDocuments,
+} from "@/test/documentPreview";
 import { fileOf, pageOf } from "@/test/fakeSpace";
 import type { LibraryOrigin } from "../model/libraryOrigin";
 import BotLibrary from "./BotLibrary";
@@ -119,6 +125,8 @@ afterEach(() => {
   cleanup();
   localStorage.clear();
   Reflect.deleteProperty(window, "nehaDesktop");
+  forgetBlobUrls();
+  spaceConvertsDocuments(undefined);
 });
 
 describe("the Bot Library's File rows", () => {
@@ -660,9 +668,8 @@ describe("the Bot Library's row menus", () => {
   });
 
   it("previews an Office document row through the document reader and names its substituted fonts", async () => {
-    const fetch = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValue(Response.json({ missingFonts: ["SimSun"] }));
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(convertedPdf(["SimSun"]));
+    blobUrls();
     const { view } = renderLibrary(bot, libraryCommands([sheetFile()], []));
     await waitFor(() =>
       expect(view.container.querySelector('[data-library-file="lf2"]')).toBeTruthy(),
@@ -681,15 +688,39 @@ describe("the Bot Library's row menus", () => {
 
     fireEvent.click(preview!, { detail: 1 });
     const dialog = await waitFor(() => screen.getByRole("dialog"));
-    expect(fetch).toHaveBeenCalledWith("/api/files/lf2/preview?meta=1", expect.anything());
-    await waitFor(() =>
-      expect(dialog.querySelector("iframe")?.getAttribute("src")).toBe("/api/files/lf2/preview"),
-    );
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledWith("/api/files/lf2/preview", expect.anything());
+    await waitFor(() => expect(dialog.querySelector("iframe")?.getAttribute("src")).toBe("blob:1"));
     expect(dialog.querySelector(".pdf-preview__fonts")?.textContent).toBe(
       "Some document fonts are not installed on this device and were substituted: SimSun. Layout may differ slightly from Microsoft Office.",
     );
     flush(() => fireEvent.click(screen.getByRole("button", { name: "Close preview" })));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("keeps an Office document row a download while the Space has no document engine", async () => {
+    spaceConvertsDocuments(false);
+    const { view } = renderLibrary(bot, libraryCommands([sheetFile()], []));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-library-file="lf2"]')).toBeTruthy(),
+    );
+    const row = view.container.querySelector<HTMLElement>('[data-library-file="lf2"]');
+    expect(row?.tagName).toBe("A");
+    expect(row?.getAttribute("href")).toBe("/api/files/lf2");
+    expect(row?.getAttribute("download")).toBe("budget.xlsx");
+    expect(view.container.querySelector('[data-library-preview="file:lf2"]')).toBeNull();
+    await openRowMenu(row!);
+    expect(menuActions()).toEqual(["download", "pin"]);
+    flush(() => document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true })));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+
+    // A Space that predates the field, or one with an engine, keeps the reader.
+    flush(() => spaceConvertsDocuments(undefined));
+    expect(
+      view.container
+        .querySelector<HTMLButtonElement>('[data-library-preview="file:lf2"]')
+        ?.getAttribute("aria-label"),
+    ).toBe("View document budget.xlsx");
   });
 
   it("previews an image row, keeps native menu on the thumbnail, and offers the File menu on the row text", async () => {

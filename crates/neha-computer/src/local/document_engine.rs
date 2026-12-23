@@ -16,21 +16,24 @@
 //! OpenDocument archive may hold at most 10,000 entries and 250 MiB
 //! uncompressed. Results are cached by content identity and bounded in memory.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use neha::computer::{ActionResult, DocumentOperation, Picture, PictureFormat, ToolOutput};
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::Digest as _;
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::process::{ChildStdout, Command};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
+use super::fs::same_path;
 use super::office_runtime::office_runtime_enabled;
 use super::{LocalRuntime, machine_home};
 
@@ -68,9 +71,11 @@ const MAX_PREVIEW_QUEUED: usize = 2;
 /// The most cached results kept in memory.
 const MAX_CACHE_ENTRIES: usize = 8;
 /// The most bytes the result cache may hold.
-const MAX_CACHE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_CACHE_BYTES: usize = MAX_OUTPUT_BYTES;
 /// The largest receipt the engine probe reads.
 const MAX_RECEIPT_BYTES: u64 = 64 * 1024;
+/// The largest prebuild inventory the engine probe reads.
+const MAX_PREBUILDS_BYTES: u64 = 2 * 1024 * 1024;
 /// The home-relative directory holding the Desktop-managed engine.
 const ENGINE_DIR: &str = ".neha/runtime/office-engine";
 /// The executable path the Desktop installer records for this platform.
@@ -85,14 +90,22 @@ const ENGINE_RECEIPT: &str = "engine-receipt.json";
 const ENGINE_PREBUILDS: &str = "prebuilds.json";
 /// The largest image resolution passed to the native helper for PDF export.
 const PDF_IMAGE_RESOLUTION: u32 = 8192;
+/// The most stderr bytes an engine process may return.
+const MAX_STDERR_BYTES: usize = 256 * 1024;
+/// The longest single JSON answer the native helper may send.
+const MAX_ENGINE_LINE_BYTES: usize = 2 * 1024 * 1024;
+/// The most `fc-list` output the optional font probe may return.
+const MAX_FONT_LIST_BYTES: usize = 4 * 1024 * 1024;
 
 /// One Office document converted to PDF for the Space's preview endpoint.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocumentPreview {
-    /// The PDF bytes.
-    pub bytes: Vec<u8>,
+    /// The PDF bytes, shared with the preview cache.
+    pub bytes: Arc<Vec<u8>>,
     /// Font families the document names that were substituted.
     pub missing_fonts: Vec<String>,
+    /// Stable validator for the source digest, extension, and engine identity.
+    pub etag: String,
 }
 
 /// Why a browser preview could not be produced.
@@ -117,6 +130,7 @@ pub enum PreviewError {
 struct ManagedEngine {
     executable: PathBuf,
     program_directory: PathBuf,
+    manifest_digest: String,
 }
 
 /// The receipt fields the managed engine probe checks.
@@ -214,17 +228,48 @@ impl DocumentResult {
     }
 }
 
+/// One normalized operation in a cache key. The enum keeps `sheet` absent
+/// distinct from a literal `"-"` and avoids delimiter collisions in the old
+/// pipe-joined string keys.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum CacheOperation {
+    Render {
+        dpi: u32,
+        pages: Option<Vec<u32>>,
+        sheet: Option<String>,
+        range: Option<String>,
+    },
+    Convert {
+        format: String,
+        sheet: Option<String>,
+    },
+    Recalculate {
+        format: String,
+    },
+}
+
+/// A content-addressed result key. Preview and `document_convert` to PDF use
+/// the same `Convert { format: "pdf", sheet: None }` operation, so a meta
+/// answer can hit a PDF a tool already converted (and vice versa).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct CacheKey {
+    digest: String,
+    extension: String,
+    operation: CacheOperation,
+    engine: String,
+}
+
 /// The bounded in-memory result cache.
 #[derive(Default)]
 struct ResultCache {
-    entries: Vec<(String, Arc<DocumentResult>, usize, u64)>,
+    entries: Vec<(CacheKey, Arc<DocumentResult>, usize, u64)>,
     bytes: usize,
     clock: u64,
 }
 
 static CACHE: LazyLock<Mutex<ResultCache>> = LazyLock::new(|| Mutex::new(ResultCache::default()));
 
-fn cache_get(key: &str) -> Option<Arc<DocumentResult>> {
+fn cache_get(key: &CacheKey) -> Option<Arc<DocumentResult>> {
     let mut cache = CACHE.lock().ok()?;
     cache.clock += 1;
     let clock = cache.clock;
@@ -233,7 +278,7 @@ fn cache_get(key: &str) -> Option<Arc<DocumentResult>> {
     Some(Arc::clone(&entry.1))
 }
 
-fn cache_put(key: String, result: Arc<DocumentResult>) {
+fn cache_put(key: CacheKey, result: Arc<DocumentResult>) {
     let bytes = result.cache_bytes();
     if bytes > MAX_CACHE_BYTES {
         return;
@@ -266,6 +311,15 @@ fn cache_put(key: String, result: Arc<DocumentResult>) {
         cache.bytes = cache.bytes.saturating_sub(removed);
     }
 }
+
+/// The single-flight map for previews: waiters share one conversion keyed by
+/// the requested content digest, extension, operation, and engine identity.
+struct PreviewInflight {
+    tx: watch::Sender<Option<Result<DocumentPreview, PreviewError>>>,
+}
+
+static PREVIEW_INFLIGHT: LazyLock<Mutex<HashMap<CacheKey, Weak<PreviewInflight>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 static SLOTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(MAX_CONCURRENT)));
 static WAITING: LazyLock<Mutex<usize>> = LazyLock::new(|| Mutex::new(0));
@@ -329,6 +383,12 @@ struct InputDocument {
 }
 
 /// Runs one document operation for this runtime.
+fn paths_name_same_file(left: &Path, right: &Path) -> bool {
+    let canonical_left = std::fs::canonicalize(left).unwrap_or_else(|_| left.to_path_buf());
+    let canonical_right = std::fs::canonicalize(right).unwrap_or_else(|_| right.to_path_buf());
+    same_path(&canonical_left, &canonical_right)
+}
+
 impl LocalRuntime {
     pub(super) async fn document(&self, operation: &DocumentOperation) -> ActionResult {
         match self.document_inner(operation).await {
@@ -353,27 +413,50 @@ impl LocalRuntime {
         &self,
         operation: &DocumentOperation,
     ) -> Result<(String, Vec<Picture>), EngineError> {
-        let input = self.read_document_input(operation)?;
-        let plan = operation_plan(operation, &input.extension)?;
+        // One budget covers conversion, final workspace output, and every
+        // child process or bounded I/O step of this operation.
+        let deadline = Instant::now() + OPERATION_TIMEOUT;
+        let input = self.read_document_input(operation).await?;
+        if let Some(output) = match operation {
+            DocumentOperation::Convert { output, .. }
+            | DocumentOperation::Recalculate { output, .. } => output.as_deref(),
+            DocumentOperation::Render { .. } => None,
+        } {
+            let destination = self
+                .resolve_read(output)
+                .map_err(EngineError::InvalidRequest)?;
+            if paths_name_same_file(&input.path, &destination) {
+                return Err(EngineError::InvalidRequest(
+                    "the output path must differ from the input path".to_owned(),
+                ));
+            }
+        }
         let engine = self.select_engine(operation, &input.extension)?;
-        let key = cache_key(operation, &input, engine.id(), &plan);
+        let plan = operation_plan(operation, &input.extension, engine.is_managed())?;
+        let key = cache_key(operation, &input, engine.key(), &plan);
         if let Some(cached) = cache_get(&key) {
-            return self.finish_cached(operation, &input, &plan, cached).await;
+            return self
+                .finish_cached(operation, &input, &plan, cached, deadline)
+                .await;
         }
         let _permit = acquire_slot().await?;
         // Another caller may have filled the cache while this one waited.
         if let Some(cached) = cache_get(&key) {
-            return self.finish_cached(operation, &input, &plan, cached).await;
+            return self
+                .finish_cached(operation, &input, &plan, cached, deadline)
+                .await;
         }
         let outcome = match engine {
             SelectedEngine::Managed(engine) => {
-                self.run_managed(operation, &input, &plan, &engine).await?
+                self.run_managed(operation, &input, &plan, &engine, deadline)
+                    .await?
             }
             SelectedEngine::Poppler(tools) => {
-                self.run_poppler(operation, &input, &plan, &tools).await?
+                self.run_poppler(operation, &input, &plan, &tools, deadline)
+                    .await?
             }
             SelectedEngine::System { soffice, poppler } => {
-                self.run_system(operation, &input, &plan, &soffice, &poppler)
+                self.run_system(operation, &input, &plan, &soffice, &poppler, deadline)
                     .await?
             }
         };
@@ -381,53 +464,76 @@ impl LocalRuntime {
         let renderer = outcome.renderer;
         let result = Arc::new(outcome.result);
         cache_put(key, Arc::clone(&result));
-        self.finish_result(operation, &input, &plan, result, page_count, renderer)
-            .await
+        self.finish_result(
+            operation, &input, &plan, result, page_count, renderer, deadline,
+        )
+        .await
     }
 
-    fn read_document_input(
+    async fn read_document_input(
         &self,
         operation: &DocumentOperation,
     ) -> Result<InputDocument, EngineError> {
-        let input = operation_input(operation);
+        let input = operation_input(operation).to_owned();
         let path = self
-            .resolve_read(input)
+            .resolve_read(&input)
             .map_err(EngineError::InvalidRequest)?;
-        let metadata = std::fs::symlink_metadata(&path)
-            .map_err(|_| EngineError::InvalidDocument(format!("{input} does not exist")))?;
-        if !metadata.is_file() {
-            return Err(EngineError::InvalidDocument(format!(
-                "{input} is not a regular file"
-            )));
-        }
-        if metadata.len() > MAX_INPUT_BYTES {
-            return Err(EngineError::InvalidRequest(format!(
-                "{input} is larger than the 50 MiB input limit"
-            )));
-        }
         let extension = path
             .extension()
             .and_then(|value| value.to_str())
             .map(str::to_ascii_lowercase)
             .filter(|value| !value.is_empty())
             .ok_or_else(|| EngineError::InvalidRequest(format!("{input} has no file extension")))?;
-        let bytes = std::fs::read(&path)
-            .map_err(|error| EngineError::Failed(format!("cannot read {input}: {error}")))?;
-        if bytes.len() as u64 > MAX_INPUT_BYTES {
-            return Err(EngineError::InvalidRequest(format!(
-                "{input} is larger than the 50 MiB input limit"
-            )));
-        }
-        if is_archive_extension(&extension) {
-            validate_archive(&bytes).map_err(|reason| {
-                EngineError::InvalidDocument(format!(
-                    "{input} is not a bounded Office archive: {reason}"
-                ))
-            })?;
-        }
-        let digest = sha256_hex(&bytes);
+        // Validate the operation and extension before opening anything, so a
+        // non-document such as credential.json never exposes its existence or
+        // size through the document tools.
+        operation_plan(operation, &extension, false)?;
+        let read = self.read_handle();
+        let open_path = path.clone();
+        let shown = input.clone();
+        let read_extension = extension.clone();
+        let (bytes, digest) =
+            tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, String), EngineError> {
+                let (file, metadata) = read.open_read(&open_path).map_err(|error| {
+                    EngineError::Failed(format!("cannot read {shown}: {error}"))
+                })?;
+                if !metadata.is_file() {
+                    return Err(EngineError::InvalidDocument(format!(
+                        "{shown} is not a regular file"
+                    )));
+                }
+                if metadata.len() > MAX_INPUT_BYTES {
+                    return Err(EngineError::InvalidRequest(format!(
+                        "{shown} is larger than the 50 MiB input limit"
+                    )));
+                }
+                let mut bytes = Vec::new();
+                file.take(MAX_INPUT_BYTES + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|error| {
+                        EngineError::Failed(format!("cannot read {shown}: {error}"))
+                    })?;
+                if bytes.len() as u64 > MAX_INPUT_BYTES {
+                    return Err(EngineError::InvalidRequest(format!(
+                        "{shown} is larger than the 50 MiB input limit"
+                    )));
+                }
+                if is_archive_extension(&read_extension) {
+                    validate_archive(&bytes).map_err(|reason| {
+                        EngineError::InvalidDocument(format!(
+                            "{shown} is not a bounded Office archive: {reason}"
+                        ))
+                    })?;
+                }
+                let digest = sha256_hex(&bytes);
+                Ok((bytes, digest))
+            })
+            .await
+            .map_err(|error| {
+                EngineError::Failed(format!("the document read task failed: {error}"))
+            })??;
         Ok(InputDocument {
-            shown: input.to_owned(),
+            shown: input,
             path,
             extension,
             bytes,
@@ -492,18 +598,29 @@ impl LocalRuntime {
         input: &InputDocument,
         plan: &PlanKind,
         engine: &ManagedEngine,
+        deadline: Instant,
     ) -> Result<EngineOutcome, EngineError> {
         match plan {
             PlanKind::Render(render) => {
-                let outcome = self.render_with_native(engine, input, render).await?;
+                let outcome = self
+                    .render_with_native(engine, input, render, deadline)
+                    .await?;
                 Ok(outcome)
             }
             PlanKind::Convert { format } => {
-                let native =
-                    native_convert(engine, input, format, false, convert_sheet(operation)).await?;
-                let missing_fonts = missing_fonts_for(input, Some(native.missing_fonts)).await;
+                let native = native_convert(
+                    engine,
+                    input,
+                    format,
+                    false,
+                    convert_sheet(operation),
+                    deadline,
+                )
+                .await?;
+                let missing_fonts =
+                    missing_fonts_for(input, native.missing_fonts, deadline).await?;
                 let page_count = if format == "pdf" {
-                    pdf_page_count_from_bytes(&native.bytes).await
+                    pdf_page_count_from_bytes(&native.bytes, deadline).await
                 } else {
                     None
                 };
@@ -518,8 +635,9 @@ impl LocalRuntime {
                 })
             }
             PlanKind::Recalculate { format } => {
-                let native = native_convert(engine, input, format, true, None).await?;
-                let missing_fonts = missing_fonts_for(input, Some(native.missing_fonts)).await;
+                let native = native_convert(engine, input, format, true, None, deadline).await?;
+                let missing_fonts =
+                    missing_fonts_for(input, native.missing_fonts, deadline).await?;
                 Ok(EngineOutcome {
                     result: DocumentResult::Recalculated {
                         bytes: Arc::new(native.bytes),
@@ -538,24 +656,26 @@ impl LocalRuntime {
         input: &InputDocument,
         plan: &PlanKind,
         tools: &PopplerTools,
+        deadline: Instant,
     ) -> Result<EngineOutcome, EngineError> {
         let PlanKind::Render(render) = plan else {
             return Err(EngineError::InvalidRequest(
                 "conversion is not available through the PDF renderer".to_owned(),
             ));
         };
-        let page_count = poppler_page_count(tools, &input.bytes).await?;
+        let page_count = poppler_page_count(tools, &input.bytes, deadline).await?;
         let pages = select_pages(render.pages.as_deref(), page_count, MAX_RENDER_IMAGES)?;
         let mut pictures = Vec::with_capacity(pages.len());
         for page in &pages {
-            pictures.push(poppler_render_page(tools, &input.bytes, render.dpi, *page).await?);
+            pictures
+                .push(poppler_render_page(tools, &input.bytes, render.dpi, *page, deadline).await?);
         }
         Ok(EngineOutcome {
             result: DocumentResult::Rendered {
                 pictures,
                 page_count,
                 renderer: "poppler",
-                missing_fonts: missing_fonts_for(input, None).await,
+                missing_fonts: missing_fonts_for(input, None, deadline).await?,
             },
             page_count,
             renderer: "poppler",
@@ -569,6 +689,7 @@ impl LocalRuntime {
         plan: &PlanKind,
         soffice: &Path,
         poppler: &Option<PopplerTools>,
+        deadline: Instant,
     ) -> Result<EngineOutcome, EngineError> {
         match plan {
             PlanKind::Render(render) => {
@@ -581,22 +702,30 @@ impl LocalRuntime {
                             .to_owned(),
                     ));
                 }
-                let pdf = soffice_convert(soffice, &input.path, "pdf", None).await?;
+                let pdf = soffice_convert(soffice, input, "pdf", None, false, deadline).await?;
                 let Some(tools) = poppler else {
                     return Err(EngineError::Unavailable);
                 };
-                let page_count = poppler_page_count(tools, &pdf).await?;
+                let page_count = poppler_page_count(tools, &pdf, deadline).await?;
+                if render.pages.is_none()
+                    && is_spreadsheet_extension(&input.extension)
+                    && page_count > MAX_RENDER_IMAGES
+                {
+                    return Err(EngineError::InvalidRequest(format!(
+                        "the workbook prints on {page_count} pages; pass pages to render up to {MAX_RENDER_IMAGES} printed pages"
+                    )));
+                }
                 let pages = select_pages(render.pages.as_deref(), page_count, MAX_RENDER_IMAGES)?;
                 let mut pictures = Vec::with_capacity(pages.len());
                 for page in &pages {
-                    pictures.push(render_pdf_page(tools, &pdf, render.dpi, *page).await?);
+                    pictures.push(render_pdf_page(tools, &pdf, render.dpi, *page, deadline).await?);
                 }
                 Ok(EngineOutcome {
                     result: DocumentResult::Rendered {
                         pictures,
                         page_count,
                         renderer: "poppler",
-                        missing_fonts: missing_fonts_for(input, None).await,
+                        missing_fonts: missing_fonts_for(input, None, deadline).await?,
                     },
                     page_count,
                     renderer: "poppler",
@@ -609,9 +738,9 @@ impl LocalRuntime {
                             .to_owned(),
                     ));
                 }
-                let bytes = soffice_convert(soffice, &input.path, format, None).await?;
+                let bytes = soffice_convert(soffice, input, format, None, false, deadline).await?;
                 let page_count = if format == "pdf" {
-                    pdf_page_count_from_bytes(&bytes).await
+                    pdf_page_count_from_bytes(&bytes, deadline).await
                 } else {
                     None
                 };
@@ -619,18 +748,18 @@ impl LocalRuntime {
                     result: DocumentResult::Converted {
                         bytes: Arc::new(bytes),
                         page_count,
-                        missing_fonts: missing_fonts_for(input, None).await,
+                        missing_fonts: missing_fonts_for(input, None, deadline).await?,
                     },
                     page_count: page_count.unwrap_or(0) as usize,
                     renderer: "libreoffice",
                 })
             }
             PlanKind::Recalculate { format } => {
-                let bytes = soffice_convert(soffice, &input.path, format, None).await?;
+                let bytes = soffice_convert(soffice, input, format, None, true, deadline).await?;
                 Ok(EngineOutcome {
                     result: DocumentResult::Recalculated {
                         bytes: Arc::new(bytes),
-                        missing_fonts: missing_fonts_for(input, None).await,
+                        missing_fonts: missing_fonts_for(input, None, deadline).await?,
                     },
                     page_count: 0,
                     renderer: "libreoffice",
@@ -644,14 +773,15 @@ impl LocalRuntime {
         engine: &ManagedEngine,
         input: &InputDocument,
         render: &RenderSpec,
+        deadline: Instant,
     ) -> Result<EngineOutcome, EngineError> {
-        let outcome = native_render(engine, input, render).await?;
+        let outcome = native_render(engine, input, render, deadline).await?;
         Ok(EngineOutcome {
             result: DocumentResult::Rendered {
                 pictures: outcome.pictures,
                 page_count: outcome.page_count,
                 renderer: outcome.renderer,
-                missing_fonts: missing_fonts_for(input, None).await,
+                missing_fonts: missing_fonts_for(input, outcome.missing_fonts, deadline).await?,
             },
             page_count: outcome.page_count,
             renderer: outcome.renderer,
@@ -664,6 +794,7 @@ impl LocalRuntime {
         input: &InputDocument,
         plan: &PlanKind,
         cached: Arc<DocumentResult>,
+        deadline: Instant,
     ) -> Result<(String, Vec<Picture>), EngineError> {
         let (page_count, renderer) = match cached.as_ref() {
             DocumentResult::Rendered {
@@ -676,10 +807,13 @@ impl LocalRuntime {
             }
             DocumentResult::Recalculated { .. } => (0, "libreoffice"),
         };
-        self.finish_result(operation, input, plan, cached, page_count, renderer)
-            .await
+        self.finish_result(
+            operation, input, plan, cached, page_count, renderer, deadline,
+        )
+        .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn finish_result(
         &self,
         operation: &DocumentOperation,
@@ -688,6 +822,7 @@ impl LocalRuntime {
         result: Arc<DocumentResult>,
         page_count: usize,
         renderer: &'static str,
+        deadline: Instant,
     ) -> Result<(String, Vec<Picture>), EngineError> {
         match (plan, result.as_ref()) {
             (
@@ -717,7 +852,7 @@ impl LocalRuntime {
                 },
             ) => {
                 let output = self
-                    .write_document_output(operation, input, format, bytes)
+                    .write_document_output(operation, input, format, bytes, deadline)
                     .await?;
                 let text = convert_text(
                     &input.shown,
@@ -737,7 +872,7 @@ impl LocalRuntime {
                 },
             ) => {
                 let output = self
-                    .write_document_output(operation, input, format, bytes)
+                    .write_document_output(operation, input, format, bytes, deadline)
                     .await?;
                 let text =
                     recalculate_text(&input.shown, format, bytes.len(), &output, missing_fonts);
@@ -754,7 +889,8 @@ impl LocalRuntime {
         operation: &DocumentOperation,
         input: &InputDocument,
         format: &str,
-        bytes: &[u8],
+        bytes: &Arc<Vec<u8>>,
+        deadline: Instant,
     ) -> Result<String, EngineError> {
         if bytes.len() > MAX_OUTPUT_BYTES {
             return Err(EngineError::OutputTooLarge);
@@ -776,17 +912,25 @@ impl LocalRuntime {
         if let (Ok(source), Ok(destination)) = (
             self.resolve_read(&input.shown),
             self.resolve_read(&requested),
-        ) && source == destination
+        ) && paths_name_same_file(&source, &destination)
         {
             return Err(EngineError::InvalidRequest(
                 "the output path must differ from the input path".to_owned(),
             ));
         }
         validate_output_format(format, bytes)?;
-        let shown = self
-            .write_to_root(&requested, bytes, None, false)
-            .map_err(|error| EngineError::Failed(error.to_string()))?;
-        Ok(shown)
+        // Writing the final document can move up to 100 MiB; keep it off the
+        // async worker and inside the operation's shared deadline. A copy of
+        // the runtime carries only the path fence fields this write needs.
+        let writer = self.read_handle();
+        let requested = requested.clone();
+        let bytes = Arc::clone(bytes);
+        run_blocking_io(deadline, move || {
+            writer
+                .write_to_root(&requested, bytes.as_slice(), None, false)
+                .map_err(|error| EngineError::Failed(error.to_string()))
+        })
+        .await
     }
 
     fn default_document_output(
@@ -818,9 +962,12 @@ impl LocalRuntime {
         let Some(text) = candidate.to_str() else {
             return true;
         };
-        self.resolve_read(text)
-            .ok()
-            .is_some_and(|path| std::fs::symlink_metadata(path).is_ok())
+        self.resolve_read(text).ok().is_some_and(|path| {
+            if matches!(self.mode, super::Mode::Machine) && self.refuses_machine_path(&path) {
+                return true;
+            }
+            std::fs::symlink_metadata(path).is_ok()
+        })
     }
 }
 
@@ -833,17 +980,43 @@ enum SelectedEngine {
     },
 }
 
+/// A stable identity for one executable path: its length and modification
+/// time change when a system converter is upgraded, so an old cached result
+/// cannot be served against a new engine.
+fn file_identity(path: &Path) -> String {
+    let metadata = std::fs::metadata(path).ok();
+    let modified = metadata
+        .as_ref()
+        .and_then(|metadata| metadata.modified().ok())
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |duration| duration.as_nanos());
+    let length = metadata.map_or(0, |metadata| metadata.len());
+    format!("{}:{length}:{modified}", path.display())
+}
+
 impl SelectedEngine {
-    fn id(&self) -> String {
+    fn is_managed(&self) -> bool {
+        matches!(self, Self::Managed(_))
+    }
+
+    fn key(&self) -> String {
         match self {
-            Self::Managed(engine) => format!("managed:{}", engine.executable.display()),
-            Self::Poppler(tools) => format!("poppler:{}", tools.pdftoppm.display()),
+            Self::Managed(engine) => format!(
+                "managed:{}:{}",
+                engine.manifest_digest,
+                file_identity(&engine.executable)
+            ),
+            Self::Poppler(tools) => format!(
+                "poppler:{}:{}",
+                file_identity(&tools.pdfinfo),
+                file_identity(&tools.pdftoppm)
+            ),
             Self::System { soffice, poppler } => format!(
                 "system:{}:{}",
-                soffice.display(),
+                file_identity(soffice),
                 poppler
                     .as_ref()
-                    .map_or_else(String::new, |tools| tools.pdftoppm.display().to_string())
+                    .map_or_else(String::new, |tools| file_identity(&tools.pdftoppm))
             ),
         }
     }
@@ -872,7 +1045,7 @@ struct RenderPlanSource {
 }
 
 impl RenderPlanSource {
-    fn resolve(self, extension: &str) -> Result<RenderSpec, EngineError> {
+    fn resolve(self, extension: &str, managed: bool) -> Result<RenderSpec, EngineError> {
         let dpi = self.dpi.unwrap_or(DEFAULT_DPI);
         if !(MIN_DPI..=MAX_DPI).contains(&dpi) {
             return Err(EngineError::InvalidRequest(format!(
@@ -881,7 +1054,7 @@ impl RenderPlanSource {
         }
         let spreadsheet = is_spreadsheet_extension(extension);
         if spreadsheet {
-            if self.pages.is_some() {
+            if managed && self.pages.is_some() {
                 return Err(EngineError::InvalidRequest(
                     "worksheets use sheet and A1 range, not printed page numbers".to_owned(),
                 ));
@@ -917,7 +1090,11 @@ fn operation_input(operation: &DocumentOperation) -> &str {
     }
 }
 
-fn operation_plan(operation: &DocumentOperation, extension: &str) -> Result<PlanKind, EngineError> {
+fn operation_plan(
+    operation: &DocumentOperation,
+    extension: &str,
+    managed: bool,
+) -> Result<PlanKind, EngineError> {
     match operation {
         DocumentOperation::Render {
             pages,
@@ -937,7 +1114,7 @@ fn operation_plan(operation: &DocumentOperation, extension: &str) -> Result<Plan
                 range: range.clone(),
                 dpi: *dpi,
             }
-            .resolve(extension)?;
+            .resolve(extension, managed)?;
             Ok(PlanKind::Render(source))
         }
         DocumentOperation::Convert { format, sheet, .. } => {
@@ -1155,8 +1332,8 @@ fn cache_key(
     input: &InputDocument,
     engine: String,
     plan: &PlanKind,
-) -> String {
-    let spec = match (operation, plan) {
+) -> CacheKey {
+    let operation = match (operation, plan) {
         (
             DocumentOperation::Render {
                 pages,
@@ -1165,51 +1342,40 @@ fn cache_key(
                 ..
             },
             PlanKind::Render(render),
-        ) => format!(
-            "render|{}|{}|{}|{}|{}|{}",
-            render.dpi,
-            pages
-                .as_ref()
-                .map_or_else(|| "-".to_owned(), |pages| format!("{pages:?}")),
-            sheet.as_deref().unwrap_or("-"),
-            range.as_deref().unwrap_or("-"),
-            render.renderer_hint(),
-            engine
-        ),
-        (
-            DocumentOperation::Convert { format, sheet, .. },
-            PlanKind::Convert { format: resolved },
-        ) => {
-            format!(
-                "convert|{}|{}|{}|{}",
-                resolved,
-                format,
-                sheet.as_deref().unwrap_or("-"),
-                engine
-            )
+        ) => CacheOperation::Render {
+            dpi: render.dpi,
+            pages: pages.clone(),
+            sheet: sheet.clone(),
+            range: range.clone(),
+        },
+        (DocumentOperation::Convert { sheet, .. }, PlanKind::Convert { format }) => {
+            CacheOperation::Convert {
+                format: format.clone(),
+                sheet: sheet.clone(),
+            }
         }
-        (
-            DocumentOperation::Recalculate { format, .. },
-            PlanKind::Recalculate { format: resolved },
-        ) => {
-            format!("recalculate|{resolved}|{format}|{engine}")
+        (DocumentOperation::Recalculate { .. }, PlanKind::Recalculate { format }) => {
+            CacheOperation::Recalculate {
+                format: format.clone(),
+            }
         }
-        _ => format!("invalid|{:?}|{engine}", operation),
+        _ => CacheOperation::Convert {
+            format: "invalid".to_owned(),
+            sheet: None,
+        },
     };
-    let _ = input;
-    format!("{}|{}", input.digest, spec)
-}
-
-impl RenderSpec {
-    fn renderer_hint(&self) -> &'static str {
-        "auto"
+    CacheKey {
+        digest: input.digest.clone(),
+        extension: input.extension.clone(),
+        operation,
+        engine,
     }
 }
 
 /// The native helper's convert/recalculate response.
 struct NativeConverted {
     bytes: Vec<u8>,
-    missing_fonts: Vec<String>,
+    missing_fonts: Option<Vec<String>>,
 }
 
 /// The native helper's render outcome.
@@ -1217,6 +1383,7 @@ struct NativeRendered {
     pictures: Vec<Picture>,
     page_count: usize,
     renderer: &'static str,
+    missing_fonts: Option<Vec<String>>,
 }
 
 /// Reads the fail-closed managed engine under the machine home.
@@ -1268,7 +1435,8 @@ fn office_engine(home: &Path) -> Option<ManagedEngine> {
         return None;
     }
     // The prebuild inventory names the exact engine package this build knows.
-    let prebuilds = std::fs::read(canonical_root.join(ENGINE_PREBUILDS)).ok()?;
+    let prebuilds =
+        read_bounded_regular(&canonical_root.join(ENGINE_PREBUILDS), MAX_PREBUILDS_BYTES)?;
     let prebuilds: Value = serde_json::from_slice(&prebuilds).ok()?;
     if prebuilds.get("schemaVersion").and_then(Value::as_u64) != Some(1)
         || prebuilds.get("status").and_then(Value::as_str) != Some("built")
@@ -1283,6 +1451,7 @@ fn office_engine(home: &Path) -> Option<ManagedEngine> {
     Some(ManagedEngine {
         executable: executable_real,
         program_directory: program_real,
+        manifest_digest: receipt.manifest_digest,
     })
 }
 
@@ -1292,19 +1461,18 @@ fn real_directory(path: &Path) -> bool {
 }
 
 fn read_small_regular(path: &Path) -> Option<Vec<u8>> {
+    read_bounded_regular(path, MAX_RECEIPT_BYTES)
+}
+
+fn read_bounded_regular(path: &Path, limit: u64) -> Option<Vec<u8>> {
     let metadata = std::fs::symlink_metadata(path).ok()?;
-    if !metadata.is_file()
-        || metadata.file_type().is_symlink()
-        || metadata.len() > MAX_RECEIPT_BYTES
-    {
+    if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() > limit {
         return None;
     }
     let file = std::fs::File::open(path).ok()?;
     let mut bytes = Vec::new();
-    file.take(MAX_RECEIPT_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    (bytes.len() as u64 <= MAX_RECEIPT_BYTES).then_some(bytes)
+    file.take(limit + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= limit).then_some(bytes)
 }
 
 fn safe_relative(raw: &str) -> Option<PathBuf> {
@@ -1364,8 +1532,13 @@ fn system_soffice() -> Option<PathBuf> {
 }
 
 fn poppler_tools() -> Option<PopplerTools> {
-    let pdfinfo = find_on_path(&["pdfinfo"]);
-    let pdftoppm = find_on_path(&["pdftoppm"]);
+    let (pdfinfo_names, pdftoppm_names): (&[&str], &[&str]) = if cfg!(windows) {
+        (&["pdfinfo.exe", "pdfinfo"], &["pdftoppm.exe", "pdftoppm"])
+    } else {
+        (&["pdfinfo"], &["pdftoppm"])
+    };
+    let pdfinfo = find_on_path(pdfinfo_names);
+    let pdftoppm = find_on_path(pdftoppm_names);
     Some(PopplerTools {
         pdfinfo: pdfinfo?,
         pdftoppm: pdftoppm?,
@@ -1440,51 +1613,147 @@ fn prepare_command(command: &mut Command) {
     command.process_group(0);
 }
 
+#[derive(Debug)]
 struct ProcessOutput {
     status: std::process::ExitStatus,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
 }
 
+/// Kills the process tree if the operation future is dropped before the child
+/// is reaped. That covers client cancellation and every early return.
+///
+/// `reaped` is shared with the wait future: once the direct child has been
+/// waited and reaped, its pid can be recycled even while a descendant still
+/// holds a pipe open, so dropping this guard must not signal the old pid.
+struct ChildGuard {
+    pid: Option<u32>,
+    reaped: Arc<AtomicBool>,
+}
+
+impl ChildGuard {
+    fn new(pid: Option<u32>) -> Self {
+        Self {
+            pid,
+            reaped: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn reaped_signal(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.reaped)
+    }
+
+    fn disarm(&mut self) {
+        self.reaped.store(true, Ordering::SeqCst);
+        self.pid = None;
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid.take()
+            && !self.reaped.load(Ordering::SeqCst)
+        {
+            kill_process_tree(Some(pid));
+        }
+    }
+}
+
+async fn read_limited<R: tokio::io::AsyncRead + Unpin>(
+    mut reader: R,
+    limit: usize,
+) -> (Vec<u8>, bool) {
+    let mut bytes = Vec::new();
+    let mut overflow = false;
+    let mut chunk = [0u8; 8192];
+    loop {
+        match reader.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let room = limit.saturating_sub(bytes.len());
+                let take = n.min(room);
+                bytes.extend_from_slice(&chunk[..take]);
+                if n > room {
+                    overflow = true;
+                }
+            }
+        }
+    }
+    (bytes, overflow)
+}
+
 async fn run_process(
+    command: Command,
+    input: Vec<u8>,
+    deadline: Instant,
+) -> Result<ProcessOutput, EngineError> {
+    run_process_bounded(command, input, deadline, MAX_OUTPUT_BYTES).await
+}
+
+async fn run_process_bounded(
     mut command: Command,
     input: Vec<u8>,
-    timeout: Duration,
+    deadline: Instant,
+    stdout_limit: usize,
 ) -> Result<ProcessOutput, EngineError> {
     prepare_command(&mut command);
     let mut child = command.spawn().map_err(|error| {
         EngineError::Failed(format!("cannot start the document engine: {error}"))
     })?;
     let pid = child.id();
-    let mut stdin = child.stdin.take();
-    let writer = tokio::spawn(async move {
-        if let Some(mut stdin) = stdin.take() {
-            let _ = stdin.write_all(&input).await;
-            let _ = stdin.shutdown().await;
+    let mut guard = ChildGuard::new(pid);
+    let reaped = guard.reaped_signal();
+    let stdin = child.stdin.take();
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| EngineError::Failed("the document engine has no stdout".to_owned()))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| EngineError::Failed("the document engine has no stderr".to_owned()))?;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(EngineError::Timeout);
+    }
+    let operation = async {
+        let write = async move {
+            if let Some(mut stdin) = stdin {
+                let _ = stdin.write_all(&input).await;
+                let _ = stdin.shutdown().await;
+            }
+        };
+        // Wait for both output pipes to close before reaping the direct child:
+        // while a descendant still holds a pipe, the child has not been waited
+        // here, so a timeout can safely kill its whole process group instead
+        // of something that can no longer be targeted by a reaped pid.
+        let (_, out, err) = tokio::join!(
+            write,
+            read_limited(stdout, stdout_limit),
+            read_limited(stderr, MAX_STDERR_BYTES)
+        );
+        let status = child.wait().await;
+        if status.is_ok() {
+            reaped.store(true, Ordering::SeqCst);
         }
-    });
-    let mut wait = tokio::spawn(async move { child.wait_with_output().await });
-    match tokio::time::timeout(timeout, &mut wait).await {
-        Ok(joined) => {
-            let _ = writer.await;
-            let output = joined
-                .map_err(|error| {
-                    EngineError::Failed(format!("the document engine task failed: {error}"))
-                })?
-                .map_err(|error| {
-                    EngineError::Failed(format!("the document engine failed: {error}"))
-                })?;
+        let status = status
+            .map_err(|error| EngineError::Failed(format!("the document engine failed: {error}")))?;
+        if out.1 {
+            return Err(EngineError::OutputTooLarge);
+        }
+        Ok((status, out.0, err.0))
+    };
+    match tokio::time::timeout(remaining, operation).await {
+        Ok(Ok((status, stdout, stderr))) => {
+            guard.disarm();
             Ok(ProcessOutput {
-                status: output.status,
-                stdout: output.stdout,
-                stderr: output.stderr,
+                status,
+                stdout,
+                stderr,
             })
         }
-        Err(_) => {
-            kill_process_tree(pid);
-            let _ = tokio::time::timeout(Duration::from_secs(2), &mut wait).await;
-            Err(EngineError::Timeout)
-        }
+        Ok(Err(error)) => Err(error),
+        Err(_) => Err(EngineError::Timeout),
     }
 }
 
@@ -1494,6 +1763,7 @@ async fn native_convert(
     format: &str,
     recalculate: bool,
     sheet: Option<&str>,
+    deadline: Instant,
 ) -> Result<NativeConverted, EngineError> {
     let temp = tempfile::Builder::new()
         .prefix("neha-doc-")
@@ -1536,7 +1806,7 @@ async fn native_convert(
         &mut command,
         native_environment(&profile, &engine.program_directory),
     );
-    let output_process = run_process(command, input.bytes.clone(), OPERATION_TIMEOUT).await?;
+    let output_process = run_process(command, input.bytes.clone(), deadline).await?;
     let response = parse_native_line(&output_process.stdout, &output_process.stderr)?;
     if !response.ok {
         return Err(EngineError::from_native(&response, &output_process.stderr));
@@ -1547,15 +1817,11 @@ async fn native_convert(
             output_process.status
         )));
     }
-    let bytes = std::fs::read(&output)
-        .map_err(|_| EngineError::Failed("the document engine produced no output".to_owned()))?;
-    if bytes.len() > MAX_OUTPUT_BYTES {
-        return Err(EngineError::OutputTooLarge);
-    }
+    let bytes = read_output_file(&output, deadline).await?;
     validate_output_format(format, &bytes)?;
     Ok(NativeConverted {
         bytes,
-        missing_fonts: response.missing_fonts.unwrap_or_default(),
+        missing_fonts: response.missing_fonts,
     })
 }
 
@@ -1586,10 +1852,81 @@ fn parse_native_line(stdout: &[u8], stderr: &[u8]) -> Result<NativeResponse, Eng
     Ok(response)
 }
 
+/// Accepts only a regular, non-symlink page file inside the canonical scratch
+/// directory. The lexical path is never trusted: macOS `/var` -> `/private/var`
+/// and Windows verbatim prefixes both change the spelling, and a symlink or
+/// `..` escape must not leave the scratch tree.
+fn bounded_tile_path(scratch: &Path, tile: &Path) -> Result<PathBuf, EngineError> {
+    let metadata = std::fs::symlink_metadata(tile).map_err(|error| {
+        EngineError::Failed(format!("cannot inspect the painted page: {error}"))
+    })?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(EngineError::Failed(
+            "the document engine returned a page that is not a regular file".to_owned(),
+        ));
+    }
+    let canonical = std::fs::canonicalize(tile).map_err(|error| {
+        EngineError::Failed(format!("cannot resolve the painted page: {error}"))
+    })?;
+    if canonical == scratch || !canonical.starts_with(scratch) {
+        return Err(EngineError::Failed(
+            "the document engine returned a page outside its scratch directory".to_owned(),
+        ));
+    }
+    Ok(canonical)
+}
+
+/// Writes to a child while the operation deadline is live. A closed stdin is
+/// not surfaced here: the child may have exited with a structured JSON error
+/// on stdout, which the caller must read instead of masking with BrokenPipe.
+async fn write_deadline<W: tokio::io::AsyncWrite + Unpin>(
+    writer: &mut W,
+    bytes: &[u8],
+    deadline: Instant,
+) -> Result<(), EngineError> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(EngineError::Timeout);
+    }
+    match tokio::time::timeout(remaining, writer.write_all(bytes)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(_)) => Ok(()),
+        Err(_) => Err(EngineError::Timeout),
+    }
+}
+
+/// Waits for the detached stderr reader only while the operation deadline is
+/// live. A descendant that inherited stderr must not keep the render slot
+/// forever after the direct child has exited; on timeout the reader is
+/// aborted and the operation reports Timeout so the still-armed child guard
+/// kills its process tree. A stderr reader that fails only drops diagnostics.
+async fn join_stderr(
+    task: Option<tokio::task::JoinHandle<Vec<u8>>>,
+    deadline: Instant,
+) -> Result<Vec<u8>, EngineError> {
+    let Some(mut task) = task else {
+        return Ok(Vec::new());
+    };
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        task.abort();
+        return Err(EngineError::Timeout);
+    }
+    match tokio::time::timeout(remaining, &mut task).await {
+        Ok(Ok(bytes)) => Ok(bytes),
+        Ok(Err(_)) => Ok(Vec::new()),
+        Err(_) => {
+            task.abort();
+            Err(EngineError::Timeout)
+        }
+    }
+}
+
 async fn native_render(
     engine: &ManagedEngine,
     input: &InputDocument,
     render: &RenderSpec,
+    deadline: Instant,
 ) -> Result<NativeRendered, EngineError> {
     let temp = tempfile::Builder::new()
         .prefix("neha-doc-")
@@ -1604,6 +1941,11 @@ async fn native_render(
         .map_err(|error| {
             EngineError::Failed(format!("cannot make a document scratch directory: {error}"))
         })?;
+    let canonical_scratch = std::fs::canonicalize(&scratch).map_err(|error| {
+        EngineError::Failed(format!(
+            "cannot resolve the document scratch directory: {error}"
+        ))
+    })?;
     let mut command = Command::new(&engine.executable);
     command
         .arg("--operation")
@@ -1615,7 +1957,7 @@ async fn native_render(
         .arg("--input-format")
         .arg(&input.extension)
         .arg("--scratch-directory")
-        .arg(&scratch)
+        .arg(&canonical_scratch)
         .arg("--profile-directory")
         .arg(&profile)
         .arg("--max-output-bytes")
@@ -1631,6 +1973,7 @@ async fn native_render(
         EngineError::Failed(format!("cannot start the document engine: {error}"))
     })?;
     let pid = child.id();
+    let mut guard = ChildGuard::new(pid);
     let mut stdin = child
         .stdin
         .take()
@@ -1659,14 +2002,8 @@ async fn native_render(
             buffer
         })
     });
-    let deadline = Instant::now() + OPERATION_TIMEOUT;
     let result = async {
-        stdin.write_all(&input.bytes).await.map_err(|error| {
-            EngineError::Failed(format!("cannot send input to the document engine: {error}"))
-        })?;
-        stdin.flush().await.map_err(|error| {
-            EngineError::Failed(format!("cannot send input to the document engine: {error}"))
-        })?;
+        write_deadline(&mut stdin, &input.bytes, deadline).await?;
         let ready = read_json_line(&mut reader, deadline).await?;
         if ready.get("ok").and_then(Value::as_bool) != Some(true) {
             let response: NativeResponse =
@@ -1688,6 +2025,7 @@ async fn native_render(
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_owned();
+        let mut missing_fonts = missing_fonts_from_response(&ready);
         let tile_mode = ready.get("tileMode").and_then(Value::as_u64).unwrap_or(0) as u32;
         let regions = plan_regions(&document_type, &ready, render)?;
         let page_count = region_page_count(&document_type, &ready, &regions)?;
@@ -1714,14 +2052,7 @@ async fn native_render(
                 "P {index} {} {} {} {x} {y} {twips_w} {twips_h}\n",
                 region.page.part, canvas_width, canvas_height,
             );
-            stdin
-                .write_all(command_line.as_bytes())
-                .await
-                .map_err(|error| EngineError::Failed(format!("cannot request a page: {error}")))?;
-            stdin
-                .flush()
-                .await
-                .map_err(|error| EngineError::Failed(format!("cannot request a page: {error}")))?;
+            write_deadline(&mut stdin, command_line.as_bytes(), deadline).await?;
             let painted = read_json_line(&mut reader, deadline).await?;
             if painted.get("ok").and_then(Value::as_bool) != Some(true) {
                 let response: NativeResponse =
@@ -1751,37 +2082,18 @@ async fn native_render(
                     "the document engine returned no page path".to_owned(),
                 ));
             };
-            let tile_path = PathBuf::from(tile_path);
-            if !tile_path
-                .starts_with(std::fs::canonicalize(&scratch).unwrap_or_else(|_| scratch.clone()))
-            {
-                return Err(EngineError::Failed(
-                    "the document engine returned a page outside its scratch directory".to_owned(),
-                ));
-            }
-            let raw = std::fs::read(&tile_path).map_err(|error| {
-                EngineError::Failed(format!("cannot read the painted page: {error}"))
-            })?;
+            let tile_path = bounded_tile_path(&canonical_scratch, Path::new(tile_path))?;
             let expected = (canvas_width as usize)
                 .checked_mul(canvas_height as usize)
                 .and_then(|pixels| pixels.checked_mul(4))
                 .ok_or(EngineError::OutputTooLarge)?;
-            if raw.len() != expected {
-                return Err(EngineError::Failed(
-                    "the document engine returned an incomplete page".to_owned(),
-                ));
-            }
+            let raw = read_tile_file(&tile_path, expected, deadline).await?;
             let rgb = straighten_tile(&raw, canvas_width, canvas_height, tile_mode, region.rtl)?;
             let picture = crate::picture::encode_picture_owned(rgb, canvas_width, canvas_height)
                 .map_err(|_| EngineError::OutputTooLarge)?;
             pictures.push(picture);
         }
-        stdin.write_all(b"DONE\n").await.map_err(|error| {
-            EngineError::Failed(format!("cannot finish the document engine: {error}"))
-        })?;
-        stdin.flush().await.map_err(|error| {
-            EngineError::Failed(format!("cannot finish the document engine: {error}"))
-        })?;
+        write_deadline(&mut stdin, b"DONE\n", deadline).await?;
         let done = read_json_line(&mut reader, deadline).await?;
         if done.get("ok").and_then(Value::as_bool) != Some(true)
             || done.get("kind").and_then(Value::as_str) != Some("done")
@@ -1790,16 +2102,21 @@ async fn native_render(
                 "the document engine did not finish cleanly".to_owned(),
             ));
         }
+        if let Some(fonts) = missing_fonts_from_response(&done) {
+            missing_fonts = Some(fonts);
+        }
         drop(stdin);
+        // Keep the guard armed until stderr has closed and the child is
+        // reaped: a descendant holding stderr is still part of the unreaped
+        // process tree this guard may kill, and a stderr timeout is a real
+        // operation failure rather than a successful render.
+        let stderr = join_stderr(stderr_task, deadline).await?;
         let remaining = deadline.saturating_duration_since(Instant::now());
         let status = tokio::time::timeout(remaining.max(Duration::from_millis(1)), child.wait())
             .await
             .map_err(|_| EngineError::Timeout)?
             .map_err(|error| EngineError::Failed(format!("the document engine failed: {error}")))?;
-        let stderr = match stderr_task {
-            Some(task) => task.await.unwrap_or_default(),
-            None => Vec::new(),
-        };
+        guard.disarm();
         if !status.success() {
             let stderr = String::from_utf8_lossy(&stderr);
             return Err(EngineError::Failed(if stderr.trim().is_empty() {
@@ -1817,37 +2134,74 @@ async fn native_render(
             pictures,
             page_count,
             renderer,
+            missing_fonts,
         })
     }
     .await;
-    if result.is_err() {
-        kill_process_tree(pid);
-        let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
-    }
+    // `guard` kills the process tree if `result` failed or this future was
+    // cancelled before the child was reaped; a reaped child was disarmed above
+    // so a recycled pid is never signalled.
     result
 }
 
+/// Reads one newline-terminated JSON answer under the operation deadline.
+///
+/// The line is accumulated in bounded chunks rather than through
+/// `read_line`, which would grow without limit when a broken engine answers
+/// with one enormous line.
 async fn read_json_line(
     reader: &mut BufReader<ChildStdout>,
     deadline: Instant,
 ) -> Result<Value, EngineError> {
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    if remaining.is_zero() {
-        return Err(EngineError::Timeout);
+    let mut line: Vec<u8> = Vec::new();
+    'chunks: loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(EngineError::Timeout);
+        }
+        let (consumed, newline, empty) = {
+            let available = match tokio::time::timeout(remaining, reader.fill_buf()).await {
+                Err(_) => return Err(EngineError::Timeout),
+                Ok(Err(error)) => {
+                    return Err(EngineError::Failed(format!(
+                        "cannot read the document engine: {error}"
+                    )));
+                }
+                Ok(Ok(available)) => available,
+            };
+            if available.is_empty() {
+                (0, None, true)
+            } else {
+                match available.iter().position(|byte| *byte == b'\n') {
+                    Some(position) => {
+                        line.extend_from_slice(&available[..position]);
+                        (position + 1, Some(position), false)
+                    }
+                    None => {
+                        line.extend_from_slice(available);
+                        (available.len(), None, false)
+                    }
+                }
+            }
+        };
+        if empty {
+            if line.is_empty() {
+                return Err(EngineError::Failed(
+                    "the document engine exited before answering".to_owned(),
+                ));
+            }
+            break 'chunks;
+        }
+        reader.consume(consumed);
+        if line.len() > MAX_ENGINE_LINE_BYTES {
+            return Err(EngineError::OutputTooLarge);
+        }
+        if newline.is_some() {
+            break 'chunks;
+        }
     }
-    let mut line = String::new();
-    let read = tokio::time::timeout(remaining, reader.read_line(&mut line))
-        .await
-        .map_err(|_| EngineError::Timeout)?
-        .map_err(|error| {
-            EngineError::Failed(format!("cannot read the document engine: {error}"))
-        })?;
-    if read == 0 {
-        return Err(EngineError::Failed(
-            "the document engine exited before answering".to_owned(),
-        ));
-    }
-    serde_json::from_str(line.trim()).map_err(|error| {
+    let text = String::from_utf8_lossy(&line);
+    serde_json::from_str(text.trim()).map_err(|error| {
         EngineError::Failed(format!(
             "the document engine returned invalid JSON: {error}"
         ))
@@ -2124,8 +2478,8 @@ fn writer_pages(rectangles: &str) -> Result<Vec<EnginePage>, EngineError> {
             continue;
         }
         pages.push(EnginePage {
-            x: x as f64,
-            y: y as f64,
+            x: x as f64 / 15.0,
+            y: y as f64 / 15.0,
             width: width as f64 / 15.0,
             height: height as f64 / 15.0,
             part: -1,
@@ -2616,10 +2970,14 @@ fn straighten_tile(
     Ok(rgb)
 }
 
-async fn poppler_page_count(tools: &PopplerTools, pdf: &[u8]) -> Result<usize, EngineError> {
+async fn poppler_page_count(
+    tools: &PopplerTools,
+    pdf: &[u8],
+    deadline: Instant,
+) -> Result<usize, EngineError> {
     let mut command = Command::new(&tools.pdfinfo);
     command.arg("-");
-    let output = run_process(command, pdf.to_vec(), OPERATION_TIMEOUT).await?;
+    let output = run_process(command, pdf.to_vec(), deadline).await?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(EngineError::InvalidDocument(if stderr.trim().is_empty() {
@@ -2644,7 +3002,21 @@ async fn render_pdf_page(
     pdf: &[u8],
     dpi: u32,
     page: u32,
+    deadline: Instant,
 ) -> Result<Picture, EngineError> {
+    let (width_pt, height_pt) = pdf_page_size(tools, pdf, page, deadline).await?;
+    let width = (width_pt / 72.0 * f64::from(dpi)).ceil();
+    let height = (height_pt / 72.0 * f64::from(dpi)).ceil();
+    if !width.is_finite()
+        || !height.is_finite()
+        || width <= 0.0
+        || height <= 0.0
+        || width > f64::from(MAX_TILE_DIMENSION)
+        || height > f64::from(MAX_TILE_DIMENSION)
+        || width * height > f64::from(MAX_TILE_PIXELS)
+    {
+        return Err(EngineError::OutputTooLarge);
+    }
     let mut command = Command::new(&tools.pdftoppm);
     command
         .arg("-png")
@@ -2657,7 +3029,7 @@ async fn render_pdf_page(
         .arg(page.to_string())
         .arg("-singlefile")
         .arg("-");
-    let output = run_process(command, pdf.to_vec(), OPERATION_TIMEOUT).await?;
+    let output = run_process(command, pdf.to_vec(), deadline).await?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(EngineError::Failed(if stderr.trim().is_empty() {
@@ -2667,8 +3039,54 @@ async fn render_pdf_page(
         }));
     }
     crate::picture::encode_image(&output.stdout, PictureFormat::Png).map_err(|error| {
-        EngineError::Failed(format!("the rendered page is not a valid image: {error}"))
+        if error.contains("larger than") {
+            EngineError::OutputTooLarge
+        } else {
+            EngineError::Failed(format!("the rendered page is not a valid image: {error}"))
+        }
     })
+}
+
+async fn pdf_page_size(
+    tools: &PopplerTools,
+    pdf: &[u8],
+    page: u32,
+    deadline: Instant,
+) -> Result<(f64, f64), EngineError> {
+    let mut command = Command::new(&tools.pdfinfo);
+    command
+        .arg("-f")
+        .arg(page.to_string())
+        .arg("-l")
+        .arg(page.to_string())
+        .arg("-");
+    let output = run_process(command, pdf.to_vec(), deadline).await?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(EngineError::InvalidDocument(if stderr.trim().is_empty() {
+            "the PDF page size could not be read".to_owned()
+        } else {
+            stderr.trim().to_owned()
+        }));
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    for line in text.lines() {
+        let Some(value) = line.trim().strip_prefix("Page size:") else {
+            continue;
+        };
+        let mut numbers = value
+            .split_whitespace()
+            .filter_map(|part| part.parse::<f64>().ok());
+        if let (Some(width), Some(height)) = (numbers.next(), numbers.next())
+            && width > 0.0
+            && height > 0.0
+        {
+            return Ok((width, height));
+        }
+    }
+    Err(EngineError::InvalidDocument(
+        "the PDF page size could not be read".to_owned(),
+    ))
 }
 
 async fn poppler_render_page(
@@ -2676,13 +3094,14 @@ async fn poppler_render_page(
     pdf: &[u8],
     dpi: u32,
     page: u32,
+    deadline: Instant,
 ) -> Result<Picture, EngineError> {
-    render_pdf_page(tools, pdf, dpi, page).await
+    render_pdf_page(tools, pdf, dpi, page, deadline).await
 }
 
-async fn pdf_page_count_from_bytes(bytes: &[u8]) -> Option<u32> {
+async fn pdf_page_count_from_bytes(bytes: &[u8], deadline: Instant) -> Option<u32> {
     let tools = poppler_tools()?;
-    poppler_page_count(&tools, bytes)
+    poppler_page_count(&tools, bytes, deadline)
         .await
         .ok()
         .and_then(|count| u32::try_from(count).ok())
@@ -2690,9 +3109,11 @@ async fn pdf_page_count_from_bytes(bytes: &[u8]) -> Option<u32> {
 
 async fn soffice_convert(
     soffice: &Path,
-    input_path: &Path,
+    input: &InputDocument,
     format: &str,
     sheet: Option<&str>,
+    recalculate: bool,
+    deadline: Instant,
 ) -> Result<Vec<u8>, EngineError> {
     if sheet.is_some() {
         return Err(EngineError::InvalidRequest(
@@ -2712,6 +3133,25 @@ async fn soffice_convert(
         .map_err(|error| {
             EngineError::Failed(format!("cannot make a conversion directory: {error}"))
         })?;
+    if recalculate {
+        let recalc_profile = profile.clone();
+        run_blocking_io(deadline, move || write_recalc_profile(&recalc_profile)).await?;
+    }
+    // Never hand the workspace's original path to a sandbox-less soffice: a
+    // link swapped after the read could redirect it, and its lock files would
+    // land in the user's directory. Write the verified bytes into this private
+    // conversion directory.
+    let input_path = temp.path().join(format!("input.{}", input.extension));
+    {
+        let path = input_path.clone();
+        let bytes = input.bytes.clone();
+        run_blocking_io(deadline, move || {
+            std::fs::write(&path, bytes).map_err(|error| {
+                EngineError::Failed(format!("cannot write the conversion input: {error}"))
+            })
+        })
+        .await?;
+    }
     let mut command = Command::new(soffice);
     command
         .arg("--headless")
@@ -2722,7 +3162,7 @@ async fn soffice_convert(
         .arg(format)
         .arg("--outdir")
         .arg(&outdir)
-        .arg(input_path);
+        .arg(&input_path);
     let mut env = Vec::new();
     const KEYS: &[&str] = &[
         "PATH",
@@ -2739,13 +3179,14 @@ async fn soffice_convert(
         }
     }
     env.push(("HOME".into(), profile.as_os_str().to_owned()));
+    env.push(("USERPROFILE".into(), profile.as_os_str().to_owned()));
     env.push(("TMPDIR".into(), profile.as_os_str().to_owned()));
     env.push(("TMP".into(), profile.as_os_str().to_owned()));
     env.push(("TEMP".into(), profile.as_os_str().to_owned()));
     env.push(("SAL_DISABLE_PRINTERLIST".into(), "1".into()));
     env.push(("SAL_DISABLE_DEFAULTPRINTER".into(), "1".into()));
     apply_environment(&mut command, env);
-    let output = run_process(command, Vec::new(), OPERATION_TIMEOUT).await?;
+    let output = run_process(command, Vec::new(), deadline).await?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(EngineError::Failed(if stderr.trim().is_empty() {
@@ -2754,27 +3195,132 @@ async fn soffice_convert(
             stderr.trim().to_owned()
         }));
     }
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&outdir)
-        .map_err(|error| {
-            EngineError::Failed(format!("cannot read the conversion output: {error}"))
-        })?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.is_file())
-        .collect();
-    files.sort();
-    let Some(file) = files.first() else {
-        return Err(EngineError::Failed(
-            "LibreOffice produced no output file".to_owned(),
-        ));
-    };
-    let bytes = std::fs::read(file)
-        .map_err(|error| EngineError::Failed(format!("cannot read the converted file: {error}")))?;
-    if bytes.len() > MAX_OUTPUT_BYTES {
-        return Err(EngineError::OutputTooLarge);
-    }
+    let list_dir = outdir.clone();
+    let file = run_blocking_io(deadline, move || -> Result<PathBuf, EngineError> {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&list_dir)
+            .map_err(|error| {
+                EngineError::Failed(format!("cannot read the conversion output: {error}"))
+            })?
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.is_file())
+            .collect();
+        files.sort();
+        files
+            .into_iter()
+            .next()
+            .ok_or_else(|| EngineError::Failed("LibreOffice produced no output file".to_owned()))
+    })
+    .await?;
+    let bytes = read_output_file(&file, deadline).await?;
     validate_output_format(format, &bytes)?;
     Ok(bytes)
+}
+
+/// Runs one bounded filesystem step off the async thread under the shared
+/// operation deadline. A timed-out blocking read is bounded in size and ends
+/// on its own; the caller returns Timeout immediately.
+async fn run_blocking_io<T, F>(deadline: Instant, task: F) -> Result<T, EngineError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, EngineError> + Send + 'static,
+{
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(EngineError::Timeout);
+    }
+    match tokio::time::timeout(remaining, tokio::task::spawn_blocking(task)).await {
+        Err(_) => Err(EngineError::Timeout),
+        Ok(Err(_)) => Err(EngineError::Failed("a document I/O task failed".to_owned())),
+        Ok(Ok(result)) => result,
+    }
+}
+
+/// Reads one engine output file on a blocking thread under the shared
+/// deadline, with the same 100 MiB bound as the process output path.
+async fn read_output_file(path: &Path, deadline: Instant) -> Result<Vec<u8>, EngineError> {
+    let path = path.to_path_buf();
+    run_blocking_io(deadline, move || -> Result<Vec<u8>, EngineError> {
+        let metadata = std::fs::symlink_metadata(&path).map_err(|_| {
+            EngineError::Failed("the document engine produced no output".to_owned())
+        })?;
+        if !metadata.is_file() || metadata.file_type().is_symlink() {
+            return Err(EngineError::Failed(
+                "the document engine produced no regular output file".to_owned(),
+            ));
+        }
+        let mut bytes = Vec::new();
+        std::fs::File::open(&path)
+            .map_err(|_| EngineError::Failed("the document engine produced no output".to_owned()))?
+            .take(MAX_OUTPUT_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| {
+                EngineError::Failed(format!("cannot read the document engine output: {error}"))
+            })?;
+        if bytes.len() > MAX_OUTPUT_BYTES {
+            return Err(EngineError::OutputTooLarge);
+        }
+        Ok(bytes)
+    })
+    .await
+}
+
+/// Reads a painted tile off the async thread, bounded by its expected raw
+/// RGBA size, under the same operation deadline as the child's paint command.
+async fn read_tile_file(
+    path: &Path,
+    expected: usize,
+    deadline: Instant,
+) -> Result<Vec<u8>, EngineError> {
+    let path = path.to_path_buf();
+    run_blocking_io(deadline, move || -> Result<Vec<u8>, EngineError> {
+        let metadata = std::fs::symlink_metadata(&path).map_err(|error| {
+            EngineError::Failed(format!("cannot inspect the painted page: {error}"))
+        })?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err(EngineError::Failed(
+                "the document engine returned a page that is not a regular file".to_owned(),
+            ));
+        }
+        let mut bytes = Vec::new();
+        std::fs::File::open(&path)
+            .map_err(|error| EngineError::Failed(format!("cannot read the painted page: {error}")))?
+            .take(expected as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| {
+                EngineError::Failed(format!("cannot read the painted page: {error}"))
+            })?;
+        if bytes.len() > expected {
+            return Err(EngineError::OutputTooLarge);
+        }
+        if bytes.len() != expected {
+            return Err(EngineError::Failed(
+                "the document engine returned an incomplete page".to_owned(),
+            ));
+        }
+        Ok(bytes)
+    })
+    .await
+}
+
+/// Forces the system LibreOffice profile to recalculate both OOXML and ODF
+/// formula caches instead of trusting existing `<v>` values.
+fn write_recalc_profile(profile: &Path) -> Result<(), EngineError> {
+    let user = profile.join("user");
+    std::fs::create_dir_all(&user).map_err(|error| {
+        EngineError::Failed(format!("cannot make the LibreOffice profile: {error}"))
+    })?;
+    let xcu = r#"<?xml version="1.0" encoding="UTF-8"?>
+<oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+ <item oor:path="/org.openoffice.Office.Calc/Formula/Load"><prop oor:name="OOXMLRecalcMode" oor:op="fuse"><value>0</value></prop></item>
+ <item oor:path="/org.openoffice.Office.Calc/Formula/Load"><prop oor:name="ODFRecalcMode" oor:op="fuse"><value>0</value></prop></item>
+</oor:items>
+"#;
+    std::fs::write(user.join("registrymodifications.xcu"), xcu).map_err(|error| {
+        EngineError::Failed(format!(
+            "cannot write the LibreOffice recalculation profile: {error}"
+        ))
+    })
 }
 
 fn validate_output_format(format: &str, bytes: &[u8]) -> Result<(), EngineError> {
@@ -2794,13 +3340,38 @@ fn validate_output_format(format: &str, bytes: &[u8]) -> Result<(), EngineError>
 }
 
 /// Returns a `file://` URL for one absolute path on either path style.
+///
+/// Windows verbatim prefixes (`\\?\`) are stripped before encoding, and
+/// every byte outside the RFC 3986 path-safe set is percent-encoded, so
+/// spaces, CJK user names, `#`, `%`, and `?` survive `-env:UserInstallation`.
 fn file_url(path: &Path) -> String {
-    let text = path.to_string_lossy().replace('\\', "/");
-    if text.starts_with('/') {
-        format!("file://{text}")
+    let raw = path.to_string_lossy();
+    // A verbatim UNC path (`\\?\UNC\server\share`) names the same share as
+    // its ordinary UNC spelling; strip that prefix before turning it into a
+    // `file://server/share` URL. Other verbatim paths keep their drive letter.
+    let raw = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
     } else {
-        format!("file:///{text}")
+        raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_owned()
+    };
+    let normalized = raw.replace('\\', "/");
+    let (prefix, file) = if let Some(unc) = normalized.strip_prefix("//") {
+        ("file://", unc.to_owned())
+    } else if normalized.starts_with('/') {
+        ("file://", normalized)
+    } else {
+        ("file:///", normalized)
+    };
+    let mut encoded = String::with_capacity(file.len() + 8);
+    for byte in file.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/' | b':') {
+            encoded.push(byte as char);
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(encoded, "%{byte:02X}");
+        }
     }
+    format!("{prefix}{encoded}")
 }
 
 /// Rejects an OOXML or OpenDocument archive whose directory exceeds the
@@ -2823,6 +3394,10 @@ fn validate_archive(bytes: &[u8]) -> Result<(), &'static str> {
         position -= 1;
     };
     let entries = u16::from_le_bytes([bytes[eocd + 10], bytes[eocd + 11]]) as usize;
+    let comment_len = u16::from_le_bytes([bytes[eocd + 20], bytes[eocd + 21]]) as usize;
+    if eocd + 22 + comment_len != bytes.len() {
+        return Err("the archive has trailing bytes after its directory");
+    }
     let directory_size =
         u32::from_le_bytes(bytes[eocd + 12..eocd + 16].try_into().unwrap()) as usize;
     let directory_offset =
@@ -2866,8 +3441,12 @@ fn validate_archive(bytes: &[u8]) -> Result<(), &'static str> {
         let Some(next) = cursor.checked_add(step) else {
             return Err("the central directory is invalid");
         };
-        if next > directory_end {
+        if next > directory_end || cursor + 46 + name_len > directory_end {
             return Err("the central directory is invalid");
+        }
+        let name = &bytes[cursor + 46..cursor + 46 + name_len];
+        if !archive_member_is_safe(name) {
+            return Err("the archive names an unsafe member");
         }
         cursor = next;
         count += 1;
@@ -2878,18 +3457,86 @@ fn validate_archive(bytes: &[u8]) -> Result<(), &'static str> {
     Ok(())
 }
 
-async fn missing_fonts_for(input: &InputDocument, extra: Option<Vec<String>>) -> Vec<String> {
-    let mut fonts = extra.unwrap_or_default();
+async fn missing_fonts_for(
+    input: &InputDocument,
+    extra: Option<Vec<String>>,
+    deadline: Instant,
+) -> Result<Vec<String>, EngineError> {
+    // A managed-engine report is authoritative: it knows the fonts actually
+    // used while loading, whereas the XML scan can only guess from every font
+    // table and theme in the package. Only the system-soffice path falls back
+    // to the bounded XML scan.
+    if let Some(extra) = extra {
+        return Ok(normalize_fonts(extra));
+    }
     if !is_archive_extension(&input.extension) {
-        return normalize_fonts(fonts);
+        return Ok(Vec::new());
     }
     let bytes = input.bytes.clone();
     let extension = input.extension.clone();
-    let detected = tokio::task::spawn_blocking(move || detect_missing_fonts(&bytes, &extension))
+    let fonts = tokio::task::spawn_blocking(move || archive_fonts(&bytes, &extension))
         .await
         .unwrap_or_default();
-    fonts.extend(detected);
-    normalize_fonts(fonts)
+    if fonts.is_empty() {
+        return Ok(Vec::new());
+    }
+    // `fc-list` is an optional diagnostic probe, but it still runs as a child
+    // process on this operation's deadline and is killed with its process
+    // tree on timeout. Its absence or ordinary failure only suppresses the
+    // inferred font list; a timeout fails the operation rather than extending
+    // it past the shared budget.
+    let Some(installed) = installed_fonts(deadline).await? else {
+        return Ok(Vec::new());
+    };
+    let mut missing = Vec::new();
+    for font in fonts {
+        if !installed.contains(&font.to_lowercase()) {
+            missing.push(font);
+        }
+    }
+    Ok(normalize_fonts(missing))
+}
+
+async fn installed_fonts(
+    deadline: Instant,
+) -> Result<Option<std::collections::HashSet<String>>, EngineError> {
+    let Some(fc_list) = find_on_path(&["fc-list"]) else {
+        return Ok(None);
+    };
+    let mut command = Command::new(fc_list);
+    command.arg("--format=%{family}\n");
+    let output = match run_process_bounded(command, Vec::new(), deadline, MAX_FONT_LIST_BYTES).await
+    {
+        Ok(output) => output,
+        Err(EngineError::Timeout) => return Err(EngineError::Timeout),
+        Err(_) => return Ok(None),
+    };
+    if !output.status.success() {
+        return Ok(None);
+    }
+    let mut fonts = std::collections::HashSet::new();
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        for name in line.split(',') {
+            let name = name.trim().to_lowercase();
+            if !name.is_empty() {
+                fonts.insert(name);
+            }
+        }
+    }
+    Ok((!fonts.is_empty()).then_some(fonts))
+}
+
+fn missing_fonts_from_response(response: &Value) -> Option<Vec<String>> {
+    response
+        .get("missingFonts")
+        .and_then(Value::as_array)
+        .map(|fonts| {
+            fonts
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
 }
 
 fn normalize_fonts(fonts: Vec<String>) -> Vec<String> {
@@ -2906,46 +3553,26 @@ fn normalize_fonts(fonts: Vec<String>) -> Vec<String> {
     unique.into_values().collect()
 }
 
-static INSTALLED_FONTS: LazyLock<Option<std::collections::HashSet<String>>> = LazyLock::new(|| {
-    let fc_list = find_on_path(&["fc-list"])?;
-    let output = std::process::Command::new(fc_list)
-        .arg("--format=%{family}\n")
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let mut fonts = std::collections::HashSet::new();
-    for line in String::from_utf8_lossy(&output.stdout).lines() {
-        for name in line.split(',') {
-            let name = name.trim().to_lowercase();
-            if !name.is_empty() {
-                fonts.insert(name);
-            }
-        }
-    }
-    (!fonts.is_empty()).then_some(fonts)
-});
-
-fn detect_missing_fonts(bytes: &[u8], extension: &str) -> Vec<String> {
-    let Some(installed) = INSTALLED_FONTS.as_ref() else {
-        return Vec::new();
-    };
-    let mut missing = Vec::new();
-    for font in archive_fonts(bytes, extension) {
-        if !installed.contains(&font.to_lowercase()) {
-            missing.push(font);
-        }
-    }
-    normalize_fonts(missing)
-}
-
 struct ArchiveEntry {
     name: String,
     method: u16,
     compressed_size: usize,
     uncompressed_size: usize,
     local_offset: usize,
+}
+
+/// Rejects member names that can change directory when interpreted by a
+/// POSIX or Windows extractor: absolute/UNC roots, drive letters, backslashes,
+/// NUL bytes, and parent-directory components. The document engine only reads
+/// selected XML entries, but an archive is validated before any engine sees
+/// it, so a path that one platform would extract outside the target must be
+/// refused on every platform.
+fn archive_member_is_safe(name: &[u8]) -> bool {
+    !name.is_empty()
+        && !name.iter().any(|byte| *byte == b'\\' || *byte == 0)
+        && name[0] != b'/'
+        && !(name.len() >= 2 && name[1] == b':' && name[0].is_ascii_alphabetic())
+        && !name.split(|byte| *byte == b'/').any(|part| part == b"..")
 }
 
 fn archive_entries(bytes: &[u8]) -> Result<Vec<ArchiveEntry>, &'static str> {
@@ -2966,6 +3593,10 @@ fn archive_entries(bytes: &[u8]) -> Result<Vec<ArchiveEntry>, &'static str> {
         position -= 1;
     };
     let entries = u16::from_le_bytes([bytes[eocd + 10], bytes[eocd + 11]]) as usize;
+    let comment_len = u16::from_le_bytes([bytes[eocd + 20], bytes[eocd + 21]]) as usize;
+    if eocd + 22 + comment_len != bytes.len() {
+        return Err("the archive has trailing bytes after its directory");
+    }
     let directory_size =
         u32::from_le_bytes(bytes[eocd + 12..eocd + 16].try_into().unwrap()) as usize;
     let directory_offset =
@@ -3016,11 +3647,11 @@ fn archive_entries(bytes: &[u8]) -> Result<Vec<ArchiveEntry>, &'static str> {
         if next > directory_end || cursor + 46 + name_len > directory_end {
             return Err("the central directory is invalid");
         }
-        let name =
-            String::from_utf8_lossy(&bytes[cursor + 46..cursor + 46 + name_len]).into_owned();
-        if name.starts_with('/') || name.split('/').any(|part| part == "..") {
+        let name_bytes = &bytes[cursor + 46..cursor + 46 + name_len];
+        if !archive_member_is_safe(name_bytes) {
             return Err("the archive names an unsafe member");
         }
+        let name = String::from_utf8_lossy(name_bytes).into_owned();
         result.push(ArchiveEntry {
             name,
             method,
@@ -3079,7 +3710,8 @@ fn archive_fonts(bytes: &[u8], _extension: &str) -> Vec<String> {
     let mut scanned = 0usize;
     let mut decompressed_total = 0usize;
     for entry in entries {
-        if !entry.name.to_ascii_lowercase().ends_with(".xml") {
+        let name = entry.name.to_ascii_lowercase();
+        if !name.ends_with(".xml") || name.contains("/theme/") {
             continue;
         }
         if scanned >= 64 || decompressed_total >= 32 * 1024 * 1024 {
@@ -3155,10 +3787,19 @@ enum PreviewEngine {
 }
 
 impl PreviewEngine {
-    fn id(&self) -> String {
+    fn key(&self) -> String {
         match self {
-            Self::Managed(engine) => format!("managed:{}", engine.executable.display()),
-            Self::System(soffice) => format!("system:{}", soffice.display()),
+            Self::Managed(engine) => format!(
+                "managed:{}:{}",
+                engine.manifest_digest,
+                file_identity(&engine.executable)
+            ),
+            Self::System(soffice) => {
+                let poppler = poppler_tools()
+                    .map(|tools| file_identity(&tools.pdftoppm))
+                    .unwrap_or_default();
+                format!("system:{}:{poppler}", file_identity(soffice))
+            }
         }
     }
 }
@@ -3212,112 +3853,235 @@ fn cached_preview(result: &DocumentResult) -> Option<DocumentPreview> {
         return None;
     };
     Some(DocumentPreview {
-        bytes: bytes.as_ref().clone(),
+        bytes: Arc::clone(bytes),
         missing_fonts: missing_fonts.clone(),
+        etag: String::new(),
     })
+}
+
+/// Whether this process can convert an Office document for the preview
+/// endpoint. The Space checks this before reading a blob so a Hosted Space
+/// without LibreOffice fails fast instead of spending I/O and CPU on a
+/// conversion that cannot run.
+pub fn document_preview_available() -> bool {
+    select_preview_engine().is_ok()
+}
+
+fn preview_key(
+    file_sha256: &str,
+    extension: &str,
+    engine: &PreviewEngine,
+) -> Result<CacheKey, PreviewError> {
+    if file_sha256.len() != 64 || !file_sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(PreviewError::Invalid(
+            "the File digest is not a SHA-256 value".to_owned(),
+        ));
+    }
+    Ok(CacheKey {
+        digest: file_sha256.to_ascii_lowercase(),
+        extension: extension.to_owned(),
+        // A preview is exactly the PDF conversion of the same document; a
+        // document_convert to PDF and a preview therefore share cache entries.
+        operation: CacheOperation::Convert {
+            format: "pdf".to_owned(),
+            sheet: None,
+        },
+        engine: engine.key(),
+    })
+}
+
+fn cache_etag(key: &CacheKey) -> String {
+    sha256_hex(format!("{key:?}").as_bytes())
+}
+
+/// The validator a conditional preview request checks before reading the
+/// blob. `None` means this process has no preview engine or the request names
+/// a non-previewable document.
+pub fn document_preview_etag(file_name: &str, file_sha256: &str) -> Option<String> {
+    let extension = preview_extension(file_name)?;
+    let engine = select_preview_engine().ok()?;
+    let key = preview_key(file_sha256, extension, &engine).ok()?;
+    Some(cache_etag(&key))
+}
+
+async fn wait_preview(
+    receiver: &mut watch::Receiver<Option<Result<DocumentPreview, PreviewError>>>,
+) -> Result<DocumentPreview, PreviewError> {
+    loop {
+        if let Some(value) = receiver.borrow().clone() {
+            return value;
+        }
+        if receiver.changed().await.is_err() {
+            return Err(PreviewError::Failed);
+        }
+    }
 }
 
 /// Converts one Office File's bytes to a PDF for the Space's preview endpoint.
 ///
-/// This is the same bounded engine the `document_*` tools use: the managed
-/// engine when this machine has one, otherwise the machine's `soffice`. It has
-/// one foreground slot of its own so a reader never waits behind queued tool
-/// conversions, and keeps its result in the same content-addressed cache. The
-/// Space owns file authentication and calls this only for a File it already
-/// authorized.
-pub async fn convert_document_preview(
+/// The Space supplies the content digest and a loader for the bytes. A cache
+/// hit returns the converted bytes (or just their missing-font metadata)
+/// without calling the loader, and concurrent requests for the same document
+/// share one conversion. This is the same bounded engine the `document_*`
+/// tools use: the managed engine when this machine has one, otherwise the
+/// machine's `soffice`; it has one foreground slot so a reader never waits
+/// behind queued tool conversions. The Space owns file authentication.
+pub async fn convert_document_preview<F, Fut>(
     file_name: &str,
-    bytes: Vec<u8>,
-) -> Result<DocumentPreview, PreviewError> {
+    file_sha256: &str,
+    load: F,
+) -> Result<DocumentPreview, PreviewError>
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<Vec<u8>, PreviewError>> + Send + 'static,
+{
     let extension = preview_extension(file_name).ok_or_else(|| {
         PreviewError::Invalid(
             "only Word, PowerPoint, and Excel documents can be previewed".to_owned(),
         )
     })?;
-    if bytes.is_empty() || bytes.len() as u64 > MAX_INPUT_BYTES {
-        return Err(PreviewError::Invalid(
-            "the document is empty or larger than the 50 MiB preview limit".to_owned(),
-        ));
-    }
-    if is_archive_extension(extension) {
-        validate_archive(&bytes).map_err(|reason| {
-            PreviewError::Invalid(format!(
-                "the document is not a bounded Office archive: {reason}"
-            ))
-        })?;
-    }
-    let digest = sha256_hex(&bytes);
     let engine = select_preview_engine().map_err(preview_error)?;
-    let key = format!("preview|{digest}|{extension}|{}", engine.id());
+    let key = preview_key(file_sha256, extension, &engine)?;
     if let Some(cached) = cache_get(&key)
-        && let Some(preview) = cached_preview(&cached)
+        && let Some(mut preview) = cached_preview(&cached)
     {
+        preview.etag = cache_etag(&key);
         return Ok(preview);
     }
-    let input = InputDocument {
-        shown: file_name.to_owned(),
-        path: PathBuf::new(),
-        extension: extension.to_owned(),
-        bytes,
-        digest,
+    let (inflight, mut receiver, owner) = {
+        let mut map = PREVIEW_INFLIGHT.lock().map_err(|_| PreviewError::Failed)?;
+        if let Some(existing) = map.get(&key).and_then(Weak::upgrade) {
+            let receiver = existing.tx.subscribe();
+            (existing, receiver, false)
+        } else {
+            map.retain(|_, weak| weak.strong_count() > 0);
+            let (tx, receiver) = watch::channel(None);
+            let inflight = Arc::new(PreviewInflight { tx });
+            map.insert(key.clone(), Arc::downgrade(&inflight));
+            (inflight, receiver, true)
+        }
     };
-    // The conversion belongs to a detached task: a browser refresh or a
-    // closed dialog drops this request future, but the bounded operation still
-    // holds its permit, reaches its timeout, and fills the cache for the next
-    // reader. A dropped handler therefore cannot leak a queue slot or strip a
-    // running converter of its timeout.
-    match tokio::spawn(run_preview_conversion(engine, key, input)).await {
-        Ok(result) => result,
-        Err(_) => Err(PreviewError::Failed),
+    if owner {
+        let task_key = key.clone();
+        let task_engine = engine;
+        let task_name = file_name.to_owned();
+        let task_sha = file_sha256.to_ascii_lowercase();
+        let task_extension = extension.to_owned();
+        let inflight_for_task = Arc::clone(&inflight);
+        // Detached by design: concurrent callers share this one single-flight
+        // answer, so one aborted HTTP request must not cancel work another
+        // waiter depends on or leave an uninitialized entry behind. The shared
+        // 60-second deadline bounds the task and its slot.
+        tokio::spawn(async move {
+            let result = run_preview_conversion(
+                task_engine,
+                task_key.clone(),
+                task_name,
+                task_extension,
+                task_sha,
+                load,
+            )
+            .await;
+            if let Ok(mut map) = PREVIEW_INFLIGHT.lock() {
+                map.remove(&task_key);
+            }
+            let _ = inflight_for_task.tx.send(Some(result));
+        });
     }
+    wait_preview(&mut receiver).await
 }
 
-async fn run_preview_conversion(
+async fn run_preview_conversion<F, Fut>(
     engine: PreviewEngine,
-    key: String,
-    input: InputDocument,
-) -> Result<DocumentPreview, PreviewError> {
+    key: CacheKey,
+    file_name: String,
+    extension: String,
+    file_sha256: String,
+    load: F,
+) -> Result<DocumentPreview, PreviewError>
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<Vec<u8>, PreviewError>> + Send + 'static,
+{
     // A browser preview waits on its own foreground slot, so it never sits
     // behind a queue of tool conversions; it shares their content-addressed
     // result cache and engine helpers.
     let _permit = acquire_preview_slot().await.map_err(preview_error)?;
     if let Some(cached) = cache_get(&key)
-        && let Some(preview) = cached_preview(&cached)
+        && let Some(mut preview) = cached_preview(&cached)
     {
+        preview.etag = cache_etag(&key);
         return Ok(preview);
     }
+    // Reading the blob, validating it, and converting it share one deadline,
+    // so a slow disk read cannot reset the engine's 60-second budget.
+    let deadline = Instant::now() + OPERATION_TIMEOUT;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let bytes = tokio::time::timeout(remaining, load())
+        .await
+        .map_err(|_| PreviewError::Timeout)??;
+    let file_sha = file_sha256.clone();
+    let input = run_blocking_io(deadline, move || -> Result<InputDocument, EngineError> {
+        if bytes.is_empty() || bytes.len() as u64 > MAX_INPUT_BYTES {
+            return Err(EngineError::InvalidRequest(
+                "the document is empty or larger than the 50 MiB preview limit".to_owned(),
+            ));
+        }
+        if is_archive_extension(&extension) {
+            validate_archive(&bytes).map_err(|reason| {
+                EngineError::InvalidDocument(format!(
+                    "the document is not a bounded Office archive: {reason}"
+                ))
+            })?;
+        }
+        let digest = sha256_hex(&bytes);
+        if digest != file_sha {
+            return Err(EngineError::Failed(
+                "the preview bytes do not match the File digest".to_owned(),
+            ));
+        }
+        Ok(InputDocument {
+            shown: file_name,
+            path: PathBuf::new(),
+            extension,
+            bytes,
+            digest,
+        })
+    })
+    .await
+    .map_err(preview_error)?;
     let (pdf, missing_fonts) = match engine {
         PreviewEngine::Managed(engine) => {
-            let native = native_convert(&engine, &input, "pdf", false, None)
+            let native = native_convert(&engine, &input, "pdf", false, None, deadline)
                 .await
                 .map_err(preview_error)?;
-            let missing_fonts = missing_fonts_for(&input, Some(native.missing_fonts)).await;
+            let missing_fonts = missing_fonts_for(&input, native.missing_fonts, deadline)
+                .await
+                .map_err(preview_error)?;
             (native.bytes, missing_fonts)
         }
         PreviewEngine::System(soffice) => {
-            let temp = tempfile::Builder::new()
-                .prefix("neha-preview-")
-                .tempdir()
-                .map_err(|_| PreviewError::Failed)?;
-            let input_path = temp.path().join(format!("input.{}", input.extension));
-            std::fs::write(&input_path, &input.bytes).map_err(|_| PreviewError::Failed)?;
-            let pdf = soffice_convert(&soffice, &input_path, "pdf", None)
+            let pdf = soffice_convert(&soffice, &input, "pdf", None, false, deadline)
                 .await
                 .map_err(preview_error)?;
-            let missing_fonts = missing_fonts_for(&input, None).await;
+            let missing_fonts = missing_fonts_for(&input, None, deadline)
+                .await
+                .map_err(preview_error)?;
             (pdf, missing_fonts)
         }
     };
+    let preview = DocumentPreview {
+        bytes: Arc::new(pdf),
+        missing_fonts,
+        etag: cache_etag(&key),
+    };
     let result = Arc::new(DocumentResult::Converted {
-        bytes: Arc::new(pdf.clone()),
+        bytes: Arc::clone(&preview.bytes),
         page_count: None,
-        missing_fonts: missing_fonts.clone(),
+        missing_fonts: preview.missing_fonts.clone(),
     });
     cache_put(key, result);
-    Ok(DocumentPreview {
-        bytes: pdf,
-        missing_fonts,
-    })
+    Ok(preview)
 }
 
 #[cfg(test)]
@@ -3388,7 +4152,15 @@ mod tests {
 
     #[test]
     fn cache_evicts_oldest_entries_and_oversized_results() {
-        let key = format!("test-cache-{}", std::process::id());
+        let key = CacheKey {
+            digest: format!("test-cache-{}", std::process::id()),
+            extension: "docx".to_owned(),
+            operation: CacheOperation::Convert {
+                format: "pdf".to_owned(),
+                sheet: None,
+            },
+            engine: "test".to_owned(),
+        };
         let small = Arc::new(DocumentResult::Converted {
             bytes: Arc::new(vec![1, 2, 3]),
             page_count: None,
@@ -3396,13 +4168,17 @@ mod tests {
         });
         cache_put(key.clone(), Arc::clone(&small));
         assert!(cache_get(&key).is_some());
+        let huge_key = CacheKey {
+            digest: format!("{}-huge", key.digest),
+            ..key.clone()
+        };
         let huge = Arc::new(DocumentResult::Converted {
             bytes: Arc::new(vec![0; MAX_CACHE_BYTES + 1]),
             page_count: None,
             missing_fonts: Vec::new(),
         });
-        cache_put(format!("{key}-huge"), huge);
-        assert!(cache_get(&format!("{key}-huge")).is_none());
+        cache_put(huge_key.clone(), huge);
+        assert!(cache_get(&huge_key).is_none());
         if let Ok(mut cache) = CACHE.lock() {
             cache.entries.retain(|(existing, _, _, _)| existing != &key);
         }
@@ -3474,12 +4250,28 @@ mod tests {
                     dpi: None,
                 },
                 "xlsx",
+                true,
             )
         };
         assert!(matches!(
             render(Some(vec![1]), None, None),
             Err(EngineError::InvalidRequest(_))
         ));
+        assert!(
+            operation_plan(
+                &DocumentOperation::Render {
+                    input: "book.xlsx".to_owned(),
+                    pages: Some(vec![1]),
+                    sheet: None,
+                    range: None,
+                    dpi: None,
+                },
+                "xlsx",
+                false,
+            )
+            .is_ok(),
+            "the system soffice path may pick printed pages of a wide workbook"
+        );
         assert!(matches!(
             render(None, None, Some("A1:B2".to_owned())),
             Err(EngineError::InvalidRequest(_))
@@ -3495,6 +4287,7 @@ mod tests {
                     dpi: None,
                 },
                 "docx",
+                true,
             ),
             Err(EngineError::InvalidRequest(_))
         ));
@@ -3533,5 +4326,413 @@ mod tests {
         drop(held);
         let permit = acquire_preview_slot().await.unwrap();
         drop(permit);
+    }
+    fn stored_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut archive = Vec::new();
+        let mut directory = Vec::new();
+        for (name, data) in files {
+            let offset = archive.len() as u32;
+            let name = name.as_bytes();
+            let length = data.len() as u32;
+            archive.extend_from_slice(b"PK\x03\x04");
+            archive.extend_from_slice(&[20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            archive.extend_from_slice(&0u32.to_le_bytes());
+            archive.extend_from_slice(&length.to_le_bytes());
+            archive.extend_from_slice(&length.to_le_bytes());
+            archive.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            archive.extend_from_slice(&0u16.to_le_bytes());
+            archive.extend_from_slice(name);
+            archive.extend_from_slice(data);
+            directory.extend_from_slice(b"PK\x01\x02");
+            directory.extend_from_slice(&[20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            directory.extend_from_slice(&0u32.to_le_bytes());
+            directory.extend_from_slice(&length.to_le_bytes());
+            directory.extend_from_slice(&length.to_le_bytes());
+            directory.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            directory.extend_from_slice(&0u16.to_le_bytes());
+            directory.extend_from_slice(&0u16.to_le_bytes());
+            directory.extend_from_slice(&0u16.to_le_bytes());
+            directory.extend_from_slice(&0u16.to_le_bytes());
+            directory.extend_from_slice(&0u32.to_le_bytes());
+            directory.extend_from_slice(&offset.to_le_bytes());
+            directory.extend_from_slice(name);
+        }
+        let directory_offset = archive.len() as u32;
+        let directory_size = directory.len() as u32;
+        archive.extend_from_slice(&directory);
+        archive.extend_from_slice(b"PK\x05\x06");
+        archive.extend_from_slice(&[0, 0, 0, 0]);
+        archive.extend_from_slice(&(files.len() as u16).to_le_bytes());
+        archive.extend_from_slice(&(files.len() as u16).to_le_bytes());
+        archive.extend_from_slice(&directory_size.to_le_bytes());
+        archive.extend_from_slice(&directory_offset.to_le_bytes());
+        archive.extend_from_slice(&0u16.to_le_bytes());
+        archive
+    }
+
+    #[test]
+    fn writer_page_origins_use_the_same_twip_scale_as_sizes() {
+        let pages = writer_pages("150,300,450,600;900,1200,0,0").unwrap();
+        assert_eq!(pages.len(), 1);
+        assert_eq!((pages[0].x, pages[0].y), (10.0, 20.0));
+        assert_eq!((pages[0].width, pages[0].height), (30.0, 40.0));
+    }
+
+    #[test]
+    fn tile_paths_must_resolve_inside_the_canonical_scratch() {
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().join("real");
+        let scratch = real.join("scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        std::fs::write(scratch.join("tile.bin"), b"tile").unwrap();
+        std::fs::write(real.join("outside.bin"), b"x").unwrap();
+        let canonical = std::fs::canonicalize(&scratch).unwrap();
+        assert!(bounded_tile_path(&canonical, &scratch.join("tile.bin")).is_ok());
+        assert!(bounded_tile_path(&canonical, &real.join("outside.bin")).is_err());
+        assert!(bounded_tile_path(&canonical, &scratch.join("../outside.bin")).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let alias = temp.path().join("alias");
+            symlink(&real, &alias).unwrap();
+            assert!(
+                bounded_tile_path(&canonical, &alias.join("scratch").join("tile.bin")).is_ok(),
+                "a symlinked parent spelling of the scratch still resolves inside it"
+            );
+            symlink(real.join("outside.bin"), scratch.join("link.bin")).unwrap();
+            assert!(bounded_tile_path(&canonical, &scratch.join("link.bin")).is_err());
+        }
+    }
+
+    #[test]
+    fn file_urls_are_rfc3986_and_strip_windows_verbatim_prefixes() {
+        assert_eq!(
+            file_url(Path::new("/tmp/a b#?.docx")),
+            "file:///tmp/a%20b%23%3F.docx"
+        );
+        assert_eq!(
+            file_url(Path::new(r"\\?\C:\Users\张三\a b")),
+            "file:///C:/Users/%E5%BC%A0%E4%B8%89/a%20b"
+        );
+        assert_eq!(
+            file_url(Path::new(r"\\?\UNC\server\share\a b")),
+            "file://server/share/a%20b"
+        );
+        assert_eq!(
+            file_url(Path::new(r"\\server\share\report.docx")),
+            "file://server/share/report.docx"
+        );
+    }
+
+    #[tokio::test]
+    async fn managed_missing_fonts_are_authoritative_and_theme_fonts_are_ignored() {
+        let archive = stored_zip(&[
+            ("word/document.xml", br#"<w:rFonts w:eastAsia="Arial"/>"#),
+            (
+                "word/theme/theme1.xml",
+                br#"<w:rFonts w:eastAsia="ThemeOnly"/>"#,
+            ),
+        ]);
+        validate_archive(&archive).unwrap();
+        assert_eq!(archive_fonts(&archive, "docx"), vec!["Arial".to_owned()]);
+        let input = InputDocument {
+            shown: "report.docx".to_owned(),
+            path: PathBuf::new(),
+            extension: "docx".to_owned(),
+            bytes: archive.clone(),
+            digest: sha256_hex(&archive),
+        };
+        assert_eq!(
+            missing_fonts_for(
+                &input,
+                Some(vec!["EngineFont".to_owned()]),
+                Instant::now() + OPERATION_TIMEOUT,
+            )
+            .await
+            .unwrap(),
+            vec!["EngineFont".to_owned()]
+        );
+        let mut trailing = archive.clone();
+        trailing.push(0);
+        assert!(validate_archive(&trailing).is_err());
+        for unsafe_name in [
+            "../evil.xml",
+            "..\\evil.xml",
+            "C:/evil.xml",
+            "/evil.xml",
+            "\\\\server\\share\\evil.xml",
+            "bad\0name.xml",
+        ] {
+            let unsafe_archive = stored_zip(&[(unsafe_name, b"x")]);
+            assert!(
+                validate_archive(&unsafe_archive).is_err(),
+                "refused {unsafe_name:?}"
+            );
+            assert!(archive_fonts(&unsafe_archive, "docx").is_empty());
+        }
+        let safe_archive =
+            stored_zip(&[("word/document.xml", br#"<w:rFonts w:eastAsia="Arial"/>"#)]);
+        assert!(validate_archive(&safe_archive).is_ok());
+    }
+
+    #[test]
+    fn the_recalc_profile_forces_both_formula_recalculation_modes() {
+        let temp = tempfile::tempdir().unwrap();
+        write_recalc_profile(temp.path()).unwrap();
+        let text =
+            std::fs::read_to_string(temp.path().join("user").join("registrymodifications.xcu"))
+                .unwrap();
+        assert!(text.contains("OOXMLRecalcMode"));
+        assert!(text.contains("ODFRecalcMode"));
+        assert!(text.contains("<value>0</value>"));
+    }
+
+    #[tokio::test]
+    async fn hidden_and_denied_documents_are_refused_without_existence_oracles() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("workspace");
+        std::fs::create_dir_all(&root).unwrap();
+        let hidden = temp.path().join("private");
+        std::fs::create_dir_all(&hidden).unwrap();
+        std::fs::write(hidden.join("secret.docx"), b"not a zip").unwrap();
+        let denied = temp.path().join("credential.json");
+        std::fs::write(&denied, b"{}").unwrap();
+        let runtime = LocalRuntime::machine_with_hidden(root.clone(), vec![hidden.clone()])
+            .unwrap()
+            .with_denied(vec![denied.clone()]);
+        let operation = |input: PathBuf| DocumentOperation::Render {
+            input: input.to_string_lossy().into_owned(),
+            pages: None,
+            sheet: None,
+            range: None,
+            dpi: None,
+        };
+        let hidden_result = runtime
+            .document(&operation(hidden.join("secret.docx")))
+            .await;
+        assert_eq!(hidden_result.status, neha::computer::ActionStatus::Failed);
+        assert!(
+            hidden_result
+                .error
+                .unwrap_or_default()
+                .contains("hidden from this Computer")
+        );
+        let existing = runtime.document(&operation(denied.clone())).await;
+        assert_eq!(existing.status, neha::computer::ActionStatus::Failed);
+        let existing_error = existing.error.unwrap_or_default();
+        assert!(
+            existing_error.contains("unsupported input format json"),
+            "{existing_error}"
+        );
+        std::fs::remove_file(&denied).unwrap();
+        let missing = runtime.document(&operation(denied)).await;
+        assert_eq!(
+            missing.error.unwrap_or_default(),
+            existing_error,
+            "existence must not change the refusal"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn managed_symlinked_documents_are_refused() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let outside = temp.path().join("outside.docx");
+        std::fs::write(&outside, b"not a zip").unwrap();
+        let runtime = LocalRuntime::hosted(workspace.clone()).unwrap();
+        symlink(&outside, workspace.join("report.docx")).unwrap();
+        let result = runtime
+            .document(&DocumentOperation::Render {
+                input: "report.docx".to_owned(),
+                pages: None,
+                sheet: None,
+                range: None,
+                dpi: None,
+            })
+            .await;
+        assert_eq!(result.status, neha::computer::ActionStatus::Failed);
+        assert!(
+            result.error.unwrap_or_default().contains("symlink"),
+            "the managed fence refuses a symlinked document"
+        );
+    }
+
+    #[test]
+    fn preview_keys_are_typed_and_share_pdf_conversion_entries() {
+        let digest = "a".repeat(64);
+        let engine = PreviewEngine::System(PathBuf::from("/bin/true"));
+        let preview = preview_key(&digest, "docx", &engine).unwrap();
+        let tool = cache_key(
+            &DocumentOperation::Convert {
+                input: "report.docx".to_owned(),
+                format: "pdf".to_owned(),
+                sheet: None,
+                output: None,
+            },
+            &InputDocument {
+                shown: "report.docx".to_owned(),
+                path: PathBuf::new(),
+                extension: "docx".to_owned(),
+                bytes: Vec::new(),
+                digest: digest.clone(),
+            },
+            engine.key(),
+            &PlanKind::Convert {
+                format: "pdf".to_owned(),
+            },
+        );
+        assert_eq!(preview, tool);
+        assert!(preview_key("short", "docx", &engine).is_err());
+        assert_eq!(cache_etag(&preview), cache_etag(&tool));
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_flooding_engine_is_bounded_on_both_streams() {
+        let mut command = Command::new("/bin/sh");
+        command
+            .arg("-c")
+            .arg("head -c 400000 /dev/zero | tr '\\0' 'a' >&2; printf 'ok'; exit 3");
+        let output = run_process(
+            command,
+            Vec::new(),
+            Instant::now() + Duration::from_secs(30),
+        )
+        .await
+        .unwrap();
+        assert_eq!(output.status.code(), Some(3));
+        assert_eq!(output.stdout, b"ok");
+        assert_eq!(output.stderr.len(), MAX_STDERR_BYTES);
+        assert!(output.stderr.iter().all(|byte| *byte == b'a'));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_process_past_its_deadline_times_out_promptly() {
+        let mut command = Command::new("/bin/sh");
+        command.arg("-c").arg("sleep 30; printf done");
+        let started = Instant::now();
+        let error = run_process(
+            command,
+            Vec::new(),
+            Instant::now() + Duration::from_millis(150),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, EngineError::Timeout), "{error:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the wait ends with the deadline, not the child's own exit"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cancelled_engine_run_kills_its_process() {
+        let temp = tempfile::tempdir().unwrap();
+        let marker = temp.path().join("pid");
+        let mut command = Command::new("/bin/sh");
+        command
+            .arg("-c")
+            .arg("printf '%s' \"$$\" > \"$1\"; exec sleep 30")
+            .arg("sh")
+            .arg(&marker);
+        let run = run_process(
+            command,
+            Vec::new(),
+            Instant::now() + Duration::from_secs(30),
+        );
+        let cancelled = tokio::time::timeout(Duration::from_millis(300), run).await;
+        assert!(cancelled.is_err(), "the caller abandons the run");
+        let pid = std::fs::read_to_string(&marker).unwrap();
+        let pid = pid.trim().to_owned();
+        assert!(!pid.is_empty());
+        let alive = || Path::new(&format!("/proc/{pid}")).exists();
+        for _ in 0..100 {
+            if !alive() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            !alive(),
+            "a dropped run kills the child it started instead of leaving it running"
+        );
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_child_whose_descendant_holds_pipes_is_killed_at_the_deadline() {
+        let temp = tempfile::tempdir().unwrap();
+        let marker = temp.path().join("descendant");
+        let mut command = Command::new("/bin/sh");
+        command
+            .arg("-c")
+            .arg("sleep 30 & echo $! > \"$1\"; exit 0")
+            .arg("sh")
+            .arg(&marker);
+        let started = Instant::now();
+        let error = run_process(
+            command,
+            Vec::new(),
+            Instant::now() + Duration::from_millis(400),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, EngineError::Timeout), "{error:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "a descendant holding the pipes still ends at the operation deadline"
+        );
+        let mut pid = None;
+        for _ in 0..50 {
+            if let Ok(text) = std::fs::read_to_string(&marker)
+                && let Ok(value) = text.trim().parse::<i32>()
+            {
+                pid = Some(value);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let pid = pid.expect("the descendant recorded its pid");
+        // The direct child is not reaped until its pipes close, so the guard
+        // can still kill the whole process group when the deadline expires.
+        let alive = |pid: i32| {
+            std::process::Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .status()
+                .is_ok_and(|status| status.success())
+        };
+        for _ in 0..100 {
+            if !alive(pid) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let still_alive = alive(pid);
+        if still_alive {
+            let _ = std::process::Command::new("kill")
+                .args(["-9", &pid.to_string()])
+                .status();
+        }
+        assert!(
+            !still_alive,
+            "the pipe-holding descendant belongs to the killed process tree"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_stderr_reader_wait_is_bounded_by_the_operation_deadline() {
+        let task = tokio::spawn(async { std::future::pending::<Vec<u8>>().await });
+        let started = Instant::now();
+        let error = join_stderr(Some(task), Instant::now() + Duration::from_millis(100))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, EngineError::Timeout), "{error:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "a stderr pipe held by a descendant cannot hold the render slot"
+        );
     }
 }

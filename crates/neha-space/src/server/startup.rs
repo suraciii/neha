@@ -2671,6 +2671,7 @@ async fn space_bootstrap(
                 .config
                 .public_pages_enabled(server.proxy.deployment()),
         ),
+        document_preview: Some(neha_computer::document_preview_available()),
     }))
 }
 

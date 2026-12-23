@@ -104,6 +104,14 @@ pub const OFFLINE: &str = "the Computer went offline";
 /// How many frames may wait for one Computer's WebSocket writer.
 pub const FRAME_QUEUE: usize = 64;
 
+/// The most pictures one document result may carry from a Computer.
+///
+/// This is the document engine's own render bound: the engine never renders
+/// more pages than that, so a frame above it is not a render the Space asked
+/// for. Such a frame is refused as a whole instead of decoded, so a paired
+/// Computer cannot push an unbounded batch of pictures into one Model turn.
+pub const MAX_DOCUMENT_PICTURES: usize = neha_computer::MAX_RENDER_IMAGES;
+
 /// How long one frame may wait to enter the queue or leave the socket.
 ///
 /// Ten seconds in a release build; the test build uses a short limit so the
@@ -2018,6 +2026,20 @@ pub fn answer(frame: DeviceFrame) -> Option<(u64, Answer)> {
                 },
             ))
         }
+        // A document result above the picture bound is refused before any of
+        // its pictures are decoded: the engine never renders that many, so
+        // the frame is not an answer the Space asked for.
+        DeviceFrame::DocumentResult { id, pictures, .. }
+            if pictures.len() > MAX_DOCUMENT_PICTURES =>
+        {
+            Some((
+                id,
+                Answer::Failed(format!(
+                    "the Computer sent {} rendered pages; one document result carries at most {MAX_DOCUMENT_PICTURES}",
+                    pictures.len()
+                )),
+            ))
+        }
         DeviceFrame::DocumentResult {
             id,
             status,
@@ -3442,10 +3464,10 @@ mod tests {
 
     use super::{
         AccessCapabilities, Answer, ComputerLink, ComputerLinks, ComputerRejection, FRAME_QUEUE,
-        HelloMetadata, MAX_MCP_ERROR_BYTES, MAX_OFFICE_PYTHON_BYTES, MAX_UPDATE_NOTICES, OFFLINE,
-        RequestAttempt, ScreenDeclaration, TrackedUpdate, UPDATE_REPORT_TIMEOUT,
-        UpdateDispatchRefusal, UpdateNoticeKey, UpdateNotices, answer, bounded_mcp_error,
-        workspace_path_style,
+        HelloMetadata, MAX_DOCUMENT_PICTURES, MAX_MCP_ERROR_BYTES, MAX_OFFICE_PYTHON_BYTES,
+        MAX_UPDATE_NOTICES, OFFLINE, RequestAttempt, ScreenDeclaration, TrackedUpdate,
+        UPDATE_REPORT_TIMEOUT, UpdateDispatchRefusal, UpdateNoticeKey, UpdateNotices, answer,
+        bounded_mcp_error, workspace_path_style,
     };
     use neha_computer::{
         ComputerFeature, ComputerUpdateCapability, ComputerUpdateProgress, ComputerUpdateStatus,
@@ -3623,6 +3645,52 @@ mod tests {
         );
 
         assert!(answer(DeviceFrame::Pong).is_none());
+    }
+
+    #[test]
+    fn a_document_result_above_the_picture_bound_is_refused_whole() {
+        fn wire_picture() -> WirePicture {
+            WirePicture {
+                media_type: "image/jpeg".to_owned(),
+                bytes: URL_SAFE_NO_PAD.encode([0xff, 0xd8, 0xff, 0xd9]),
+                width: 2,
+                height: 2,
+                display_width: 2,
+                display_height: 2,
+            }
+        }
+        // At the bound every picture decodes, in page order.
+        let (_, bounded) = answer(DeviceFrame::DocumentResult {
+            id: 21,
+            status: ActionStatus::Succeeded,
+            output: ToolOutput::full("rendered 8 pages"),
+            pictures: (0..MAX_DOCUMENT_PICTURES).map(|_| wire_picture()).collect(),
+        })
+        .unwrap();
+        match bounded {
+            Answer::DocumentResult { result, pictures } => {
+                assert_eq!(result.status, ActionStatus::Succeeded);
+                assert_eq!(pictures.len(), MAX_DOCUMENT_PICTURES);
+                assert_eq!(pictures[7].bytes, [0xff, 0xd8, 0xff, 0xd9]);
+            }
+            other => panic!("expected a document result, got {other:?}"),
+        }
+        // One page more refuses the whole frame: no picture is decoded and
+        // the request fails with the count the Computer sent.
+        let (id, refused) = answer(DeviceFrame::DocumentResult {
+            id: 22,
+            status: ActionStatus::Succeeded,
+            output: ToolOutput::full("rendered 9 pages"),
+            pictures: (0..=MAX_DOCUMENT_PICTURES)
+                .map(|_| wire_picture())
+                .collect(),
+        })
+        .unwrap();
+        assert_eq!(id, 22);
+        assert!(
+            matches!(refused, Answer::Failed(ref message) if message.contains("9") && message.contains("at most 8")),
+            "an oversized document result fails its request: {refused:?}"
+        );
     }
 
     #[tokio::test]

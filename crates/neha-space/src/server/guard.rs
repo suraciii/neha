@@ -293,7 +293,8 @@ fn content_security_policy(public_url: Option<&str>, host: &str) -> String {
         None => (format!("http://{host}"), format!("ws://{host}")),
     };
     format!(
-        "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; \
+        "default-src 'self'; base-uri 'none'; object-src 'self' blob:; \
+         frame-src 'self' blob:; frame-ancestors 'none'; \
          form-action 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; \
          media-src 'self' blob:; \
          font-src 'self'; manifest-src 'self'; worker-src 'self'; \

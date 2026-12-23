@@ -167,6 +167,43 @@ async fn a_file_download_negotiates_cache_without_reading_missing_bytes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn office_preview_without_a_converter_answers_unavailable_before_validation() {
+    if neha_computer::document_preview_available() {
+        return;
+    }
+    let (_dir, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let (_bot, chat, _computer) = create_bot(&mut socket).await;
+    let uploaded: Value = upload(
+        &running,
+        &token,
+        chat,
+        "broken.docx",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        b"not a zip".to_vec(),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    let file: Id = serde_json::from_value(uploaded["id"].clone()).unwrap();
+    let client = crate::server::http_client().clone();
+    for path in [
+        format!("{}/api/files/{file}/preview", running.url()),
+        format!("{}/api/files/{file}/preview?meta=1", running.url()),
+    ] {
+        let response = client.get(path).bearer_auth(&token).send().await.unwrap();
+        assert_eq!(
+            response.status(),
+            reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            "no converter answers before the invalid archive would be diagnosed"
+        );
+    }
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn office_preview_only_serves_office_files() {
     let (_dir, running, invite) = running().await;
     let (mut socket, token) = admin(&running, &invite).await;

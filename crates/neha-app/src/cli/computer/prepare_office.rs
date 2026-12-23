@@ -9,6 +9,8 @@
 //! every manifest package as a binary wheel, smoke-imports them, writes the
 //! receipt the Rust probe checks, and publishes the environment with a
 //! directory rename so a failed run leaves an existing good environment alone.
+//! The environment gets the same `sitecustomize.py` as the desktop app's, so
+//! chart scripts run headless with CJK font defaults on both.
 //! The same fail-closed `office_python` probe then verifies the result. The
 //! document engine (LibreOffice and Poppler) is a separate concern this
 //! command never touches.
@@ -16,9 +18,11 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
-use std::io::{ErrorKind, Read as _, Write as _};
+use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::thread;
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use neha_computer::local::machine_home;
@@ -35,6 +39,17 @@ const MANIFEST: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../eng/office-runtime/manifest-v1.json"
 ));
+
+/// The chart defaults of the isolated environment, the one asset the desktop
+/// app installs too: `MPLBACKEND=Agg` unless the caller set a backend, and the
+/// CJK font list matplotlib gets only once a script imports it.
+const SITECUSTOMIZE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../eng/office-runtime/sitecustomize.py"
+));
+
+/// The file the environment imports at every start.
+const SITECUSTOMIZE_FILE: &str = "sitecustomize.py";
 
 /// The oldest `uv` this command works with. `uv python install` grew
 /// `--no-bin` and `--no-registry` in 0.8.0; without them it would put a
@@ -53,6 +68,13 @@ const MAX_DETAIL_CHARS: usize = 300;
 
 /// The `uv` executable, resolved through `PATH`.
 const UV: &str = "uv";
+
+/// The retries a rename gets while a scanner or a process that still holds the
+/// directory answers with a transient error, and the first pause before one,
+/// doubled each time as in the desktop app: 40, 80, 160, 320, 640 ms.
+const RENAME_RETRIES: usize = 5;
+
+const RENAME_BACKOFF: Duration = Duration::from_millis(40);
 
 /// The import name of every manifest package, for the smoke import. A test
 /// keeps this table complete for the embedded manifest.
@@ -245,10 +267,11 @@ fn prepare(input: &Prepare<'_>) -> Result<Prepared> {
     let office = input.home.join(OFFICE_RUNTIME_DIR);
     let relative = python_rel_path(cfg!(windows));
     if !input.force
-        && let Some(ready) = verified(input.home, &runtime, &digest)
+        && let Some(ready) = verified(input.home, &runtime, &digest, &manifest.python.version)
     {
         return Ok(ready);
     }
+    require_safe_layout(input.home)?;
 
     let version = probe_uv(input.env)?;
     (input.log)(&format!("Using {UV} {version} from PATH"));
@@ -286,6 +309,7 @@ fn prepare(input: &Prepare<'_>) -> Result<Prepared> {
     let python = staged_office.join(relative);
     let statement = import_statement(&manifest.packages)?;
     (input.log)("Verifying the environment ...");
+    write_sitecustomize(&staged_office, &manifest.python.version)?;
     smoke_import(&environment, &python, &statement)?;
     let receipt = Receipt {
         schema_version: RECEIPT_SCHEMA_VERSION,
@@ -295,12 +319,7 @@ fn prepare(input: &Prepare<'_>) -> Result<Prepared> {
         verified_at: neha::time::Timestamp::now().to_string(),
     };
     write_receipt(&staged_office, &receipt)?;
-    publish(
-        &office,
-        &staged_office,
-        &staging.path().join("previous-office"),
-    )?;
-    drop(staging);
+    publish(&office, &staged_office, staging)?;
     let python =
         office_python(input.home).context("the published office environment did not verify")?;
     Ok(Prepared {
@@ -312,19 +331,43 @@ fn prepare(input: &Prepare<'_>) -> Result<Prepared> {
     })
 }
 
-/// The verified environment when its receipt names this build's manifest.
-fn verified(home: &Path, runtime: &Path, digest: &str) -> Option<Prepared> {
+/// The verified environment when its receipt names this build's manifest and
+/// it carries this build's shared chart defaults. An older CLI runtime can
+/// have a valid receipt but no `sitecustomize.py`; treating it as ready would
+/// make the upgrade a no-op, so the fast path requires the file's exact bytes.
+fn verified(home: &Path, runtime: &Path, digest: &str, python_version: &str) -> Option<Prepared> {
     let python = office_python(home)?;
-    let receipt = read_receipt(&runtime.join("office").join(RECEIPT_FILE))?;
-    (receipt.schema_version == RECEIPT_SCHEMA_VERSION && receipt.manifest_digest == digest).then(
-        || Prepared {
-            changed: false,
-            python,
-            manifest_digest: digest.to_owned(),
-            packages: receipt.packages,
-            verified_at: receipt.verified_at,
-        },
-    )
+    let office = runtime.join("office");
+    let receipt = read_receipt(&office.join(RECEIPT_FILE))?;
+    if receipt.schema_version != RECEIPT_SCHEMA_VERSION || receipt.manifest_digest != digest {
+        return None;
+    }
+    let sitecustomize = office
+        .join(site_packages_relative(python_version, cfg!(windows)))
+        .join(SITECUSTOMIZE_FILE);
+    let metadata = fs::symlink_metadata(&sitecustomize).ok()?;
+    if !metadata.is_file()
+        || metadata.file_type().is_symlink()
+        || metadata.len() != SITECUSTOMIZE.len() as u64
+    {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(&sitecustomize)
+        .ok()?
+        .take(SITECUSTOMIZE.len() as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes != SITECUSTOMIZE.as_bytes() {
+        return None;
+    }
+    Some(Prepared {
+        changed: false,
+        python,
+        manifest_digest: digest.to_owned(),
+        packages: receipt.packages,
+        verified_at: receipt.verified_at,
+    })
 }
 
 /// The package sources to try, the preferred one first. A user who already
@@ -469,24 +512,38 @@ fn import_statement(packages: &[Package]) -> Result<String> {
 }
 
 fn env_value<'a>(env: &'a Env, key: &str) -> Option<&'a OsStr> {
-    env.iter()
-        .find(|(name, _)| name.as_os_str() == OsStr::new(key))
-        .map(|(_, value)| value.as_os_str())
+    let index = env_index(env, key, cfg!(windows))?;
+    Some(env[index].1.as_os_str())
 }
 
 fn env_set(env: &mut Env, key: &str, value: impl AsRef<OsStr>) {
     let value = value.as_ref().to_owned();
-    match env
-        .iter_mut()
-        .find(|(name, _)| name.as_os_str() == OsStr::new(key))
-    {
-        Some(slot) => slot.1 = value,
+    match env_index(env, key, cfg!(windows)) {
+        Some(index) => env[index].1 = value,
         None => env.push((OsString::from(key), value)),
     }
 }
 
 fn env_remove(env: &mut Env, key: &str) {
-    env.retain(|(name, _)| name.as_os_str() != OsStr::new(key));
+    let windows = cfg!(windows);
+    env.retain(|(name, _)| !env_name_matches(name, key, windows));
+}
+
+/// The slot of `key` in `env`.
+fn env_index(env: &Env, key: &str, windows: bool) -> Option<usize> {
+    env.iter()
+        .position(|(name, _)| env_name_matches(name, key, windows))
+}
+
+/// Whether a variable's name is `key`: exactly on POSIX, ASCII-case-
+/// insensitively on Windows, where the environment itself ignores case and
+/// a `Path` pushed beside the inherited `PATH` would shadow one of them.
+fn env_name_matches(name: &OsStr, key: &str, windows: bool) -> bool {
+    name == OsStr::new(key)
+        || (windows
+            && name
+                .to_str()
+                .is_some_and(|name| name.eq_ignore_ascii_case(key)))
 }
 
 /// The environment of every managed `uv` child process.
@@ -733,6 +790,57 @@ fn require_real_directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Every directory under the machine home this command creates or replaces,
+/// outermost first.
+fn managed_directories(home: &Path) -> impl Iterator<Item = PathBuf> {
+    let runtime = home.join(RUNTIME_DIR);
+    [
+        home.join(".neha"),
+        runtime.clone(),
+        runtime.join(MANAGED_PYTHON_DIR),
+        runtime.join("cache"),
+        runtime.join("cache").join("uv"),
+        home.join(OFFICE_RUNTIME_DIR),
+    ]
+    .into_iter()
+}
+
+/// Refuses, before the first directory is created, a layout the Rust probe
+/// would later hide: every managed directory that already exists must be a
+/// real directory resolving to its own place under the machine home, never a
+/// link into it or out of it. A directory that does not exist yet is fine.
+fn require_safe_layout(home: &Path) -> Result<()> {
+    let canonical_home =
+        fs::canonicalize(home).with_context(|| format!("cannot resolve {}", home.display()))?;
+    for directory in managed_directories(home) {
+        match fs::symlink_metadata(&directory) {
+            Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
+            Ok(_) => bail!(
+                "{} must be a real directory, not a link",
+                directory.display()
+            ),
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("cannot inspect {}", directory.display()));
+            }
+        }
+        let canonical = fs::canonicalize(&directory)
+            .with_context(|| format!("cannot resolve {}", directory.display()))?;
+        let relative = directory
+            .strip_prefix(home)
+            .expect("every managed directory is under home");
+        if canonical != canonical_home.join(relative) {
+            bail!(
+                "{} must resolve inside the machine home {}",
+                directory.display(),
+                home.display()
+            );
+        }
+    }
+    Ok(())
+}
+
 /// A private staging directory under the runtime, removed when dropped.
 fn staging_dir(runtime: &Path) -> Result<tempfile::TempDir> {
     tempfile::Builder::new()
@@ -746,20 +854,47 @@ fn staging_dir(runtime: &Path) -> Result<tempfile::TempDir> {
         })
 }
 
-/// Writes the receipt beside the staged interpreter, readable by the machine
-/// user only, through a rename so a reader never sees a partial document.
-fn write_receipt(office: &Path, receipt: &Receipt) -> Result<()> {
-    let mut document = serde_json::to_string_pretty(receipt)?;
-    document.push('\n');
-    let path = office.join(RECEIPT_FILE);
+/// Writes a file readable by the machine user only, through a rename so a
+/// reader never sees a partial document.
+fn write_private_file(directory: &Path, name: &str, bytes: &[u8]) -> Result<()> {
+    let path = directory.join(name);
     let mut file = tempfile::Builder::new()
-        .prefix(".runtime-receipt-")
-        .tempfile_in(office)
-        .with_context(|| format!("cannot create a receipt in {}", office.display()))?;
-    file.write_all(document.as_bytes())?;
+        .prefix(".runtime-")
+        .tempfile_in(directory)
+        .with_context(|| format!("cannot create {name} in {}", directory.display()))?;
+    file.write_all(bytes)?;
     file.persist(&path)
         .with_context(|| format!("cannot write {}", path.display()))?;
     Ok(())
+}
+
+/// Writes the receipt beside the staged interpreter.
+fn write_receipt(office: &Path, receipt: &Receipt) -> Result<()> {
+    let mut document = serde_json::to_string_pretty(receipt)?;
+    document.push('\n');
+    write_private_file(office, RECEIPT_FILE, document.as_bytes())
+}
+
+/// The `site-packages` directory of a venv `uv venv` built for a
+/// `major.minor` interpreter, as the desktop app locates it too.
+fn site_packages_relative(python_version: &str, windows: bool) -> PathBuf {
+    if windows {
+        Path::new("Lib").join("site-packages")
+    } else {
+        Path::new("lib")
+            .join(format!("python{python_version}"))
+            .join("site-packages")
+    }
+}
+
+/// Writes the shared chart defaults into the staged environment before its
+/// smoke import, as the desktop app does, so the smoke test and every later
+/// script run with them.
+fn write_sitecustomize(office: &Path, python_version: &str) -> Result<()> {
+    let site_packages = office.join(site_packages_relative(python_version, cfg!(windows)));
+    require_real_directory(&site_packages)
+        .with_context(|| format!("`uv venv` created no {}", site_packages.display()))?;
+    write_private_file(&site_packages, SITECUSTOMIZE_FILE, SITECUSTOMIZE.as_bytes())
 }
 
 /// Reads the receipt only as a small regular file, as the Rust probe does.
@@ -777,11 +912,28 @@ fn read_receipt(path: &Path) -> Option<Receipt> {
     serde_json::from_str(&text).ok()
 }
 
+/// One rename step of [`publish`], which tests replace to fail a chosen step.
+type Rename<'a> = &'a dyn Fn(&Path, &Path) -> io::Result<()>;
+
 /// Swaps the staged environment into place. The live environment moves into
 /// the staging directory first and is restored when the publish fails, so
-/// the machine never ends up without the one it had.
-fn publish(office: &Path, staged: &Path, previous: &Path) -> Result<()> {
-    let had_previous = match fs::rename(office, previous) {
+/// the machine never ends up without the one it had. When even the restore
+/// fails, the staging directory is kept and the error names where the
+/// previous environment stayed; in every other case its drop removes
+/// whatever is no longer live.
+fn publish(office: &Path, staged: &Path, staging: tempfile::TempDir) -> Result<()> {
+    publish_with(office, staged, staging, &rename_with_retry)
+}
+
+fn publish_with(
+    office: &Path,
+    staged: &Path,
+    staging: tempfile::TempDir,
+    rename: Rename<'_>,
+) -> Result<()> {
+    let mut pause = |attempt: usize| thread::sleep(backoff(attempt));
+    let previous = staging.path().join("previous-office");
+    let had_previous = match rename_retrying(rename, office, &previous, &mut pause) {
         Ok(()) => true,
         Err(error) if error.kind() == ErrorKind::NotFound => false,
         Err(error) => {
@@ -792,24 +944,84 @@ fn publish(office: &Path, staged: &Path, previous: &Path) -> Result<()> {
             ));
         }
     };
-    if let Err(error) = fs::rename(staged, office) {
-        if had_previous && let Err(restore) = fs::rename(previous, office) {
+    if let Err(error) = rename_retrying(rename, staged, office, &mut pause) {
+        if had_previous && let Err(restore) = rename_retrying(rename, &previous, office, &mut pause)
+        {
+            let kept = staging.keep();
             bail!(
                 "cannot publish the new office environment ({error}) and cannot restore the \
                  previous one ({restore}); the previous one is kept at {}",
-                previous.display()
+                kept.join("previous-office").display()
             );
         }
+        drop(staging);
         return Err(error).context(format!(
             "cannot publish the new office environment at {}",
             office.display()
         ));
     }
+    drop(staging);
     Ok(())
+}
+
+/// [`fs::rename`] with the bounded retry of the desktop app's `renameSoon`.
+fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
+    rename_retrying(
+        &|from: &Path, to: &Path| fs::rename(from, to),
+        from,
+        to,
+        &mut |attempt| thread::sleep(backoff(attempt)),
+    )
+}
+
+/// Renames `from` onto `to`, calling `pause` with the retry number and
+/// trying again while the error is one a retry can clear.
+fn rename_retrying(
+    rename: Rename<'_>,
+    from: &Path,
+    to: &Path,
+    pause: &mut dyn FnMut(usize),
+) -> io::Result<()> {
+    let mut attempt = 0;
+    loop {
+        match rename(from, to) {
+            Err(error) if attempt < RENAME_RETRIES && is_transient_rename_error(&error) => {
+                pause(attempt);
+                attempt += 1;
+            }
+            result => return result,
+        }
+    }
+}
+
+/// The pause before retry number `attempt`, doubling each time.
+fn backoff(attempt: usize) -> Duration {
+    RENAME_BACKOFF * (1 << attempt)
+}
+
+/// Whether a failed rename is the kind a scanner, an indexer, or a process
+/// still holding the directory answers with while it finishes, and that
+/// clears on its own: Windows reports a pending delete as access denied and
+/// an open handle as busy.
+fn is_transient_rename_error(error: &io::Error) -> bool {
+    let busy = matches!(
+        error.kind(),
+        ErrorKind::PermissionDenied | ErrorKind::ResourceBusy
+    );
+    // A sharing or lock violation reaches `io::Error` without a kind, so
+    // its raw code is the only signal.
+    #[cfg(windows)]
+    let busy = busy
+        || error
+            .raw_os_error()
+            .is_some_and(|code| matches!(code, 32 | 33)); // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+    busy
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
 
     fn env(pairs: &[(&str, &str)]) -> Env {
@@ -1055,6 +1267,249 @@ mod tests {
         assert_eq!(report.packages, parse_manifest(MANIFEST).unwrap().packages);
     }
 
+    #[test]
+    fn the_embedded_sitecustomize_is_the_shared_chart_defaults() {
+        for expected in [
+            "MPLBACKEND",
+            "\"Agg\"",
+            "WenQuanYi Zen Hei",
+            "Microsoft YaHei",
+            "PingFang SC",
+            "Noto Sans CJK SC",
+            "axes.unicode_minus",
+            "_MatplotlibFinder",
+            "sys.modules",
+        ] {
+            assert!(
+                SITECUSTOMIZE.contains(expected),
+                "sitecustomize.py names {expected}"
+            );
+        }
+        assert!(
+            !SITECUSTOMIZE.lines().any(|line| {
+                line.trim_start().starts_with("import matplotlib")
+                    || line.trim_start().starts_with("from matplotlib")
+            }),
+            "matplotlib is configured only once a script imports it"
+        );
+        assert_eq!(
+            site_packages_relative("3.12", false),
+            Path::new("lib/python3.12/site-packages")
+        );
+        assert_eq!(
+            site_packages_relative("3.12", true),
+            Path::new("Lib/site-packages")
+        );
+    }
+
+    #[test]
+    fn environment_names_match_case_insensitively_only_on_windows() {
+        let mixed = env(&[
+            ("Path", "C:\\Windows"),
+            ("uv_python_preference", "system"),
+            ("LANG", "C"),
+        ]);
+        assert_eq!(env_index(&mixed, "PATH", true), Some(0));
+        assert_eq!(env_index(&mixed, "UV_PYTHON_PREFERENCE", true), Some(1));
+        assert_eq!(
+            env_index(&mixed, "PATH", false),
+            None,
+            "POSIX names are case-sensitive"
+        );
+        assert_eq!(env_index(&mixed, "LANG", false), Some(2));
+        assert!(env_name_matches(OsStr::new("path"), "PATH", true));
+        assert!(!env_name_matches(OsStr::new("PATHS"), "PATH", true));
+        assert!(!env_name_matches(OsStr::new("path"), "PATH", false));
+    }
+
+    #[test]
+    fn a_rename_is_retried_with_a_bounded_backoff_for_transient_errors_only() {
+        let directory = tempfile::tempdir().unwrap();
+        let from = directory.path().join("from");
+        fs::create_dir(&from).unwrap();
+
+        // Two transient failures, then the rename goes through.
+        let attempts = Cell::new(0);
+        let flaky = |from: &Path, to: &Path| {
+            attempts.set(attempts.get() + 1);
+            match attempts.get() {
+                1 => Err(io::Error::from(ErrorKind::PermissionDenied)),
+                2 => Err(io::Error::from(ErrorKind::ResourceBusy)),
+                _ => fs::rename(from, to),
+            }
+        };
+        let mut pauses = Vec::new();
+        rename_retrying(
+            &flaky,
+            &from,
+            &directory.path().join("to"),
+            &mut |attempt| pauses.push(attempt),
+        )
+        .unwrap();
+        assert_eq!(pauses, [0, 1], "one pause before each retry");
+        assert!(directory.path().join("to").is_dir());
+        let backoffs: Vec<u128> = (0..RENAME_RETRIES)
+            .map(backoff)
+            .map(|pause| pause.as_millis())
+            .collect();
+        assert_eq!(
+            backoffs,
+            [40, 80, 160, 320, 640],
+            "the desktop app's schedule"
+        );
+
+        // Any other error is returned at once.
+        let attempts = Cell::new(0);
+        let fatal = |_from: &Path, _to: &Path| {
+            attempts.set(attempts.get() + 1);
+            Err::<(), _>(io::Error::other("disk failure"))
+        };
+        let mut pauses = 0;
+        assert!(
+            rename_retrying(
+                &fatal,
+                &from,
+                &directory.path().join("elsewhere"),
+                &mut |_| pauses += 1
+            )
+            .is_err()
+        );
+        assert_eq!((attempts.get(), pauses), (1, 0));
+
+        // A transient error that never clears gives up after the retries.
+        let attempts = Cell::new(0);
+        let stuck = |_from: &Path, _to: &Path| {
+            attempts.set(attempts.get() + 1);
+            Err::<(), _>(io::Error::from(ErrorKind::PermissionDenied))
+        };
+        let mut pauses = Vec::new();
+        assert!(
+            rename_retrying(
+                &stuck,
+                &from,
+                &directory.path().join("stuck"),
+                &mut |attempt| pauses.push(attempt)
+            )
+            .is_err()
+        );
+        assert_eq!(pauses, [0, 1, 2, 3, 4]);
+        assert_eq!(attempts.get(), RENAME_RETRIES + 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_sharing_violation_is_a_transient_rename_error() {
+        assert!(is_transient_rename_error(&io::Error::from_raw_os_error(32)));
+        assert!(is_transient_rename_error(&io::Error::from_raw_os_error(5)));
+        assert!(!is_transient_rename_error(&io::Error::from_raw_os_error(2)));
+    }
+
+    /// A live `office` directory holding a `receipt` and a staging directory
+    /// with a staged environment beside it, as `prepare` has them when it
+    /// publishes.
+    fn publication(root: &Path, live: Option<&str>) -> (PathBuf, PathBuf, tempfile::TempDir) {
+        let office = root.join("office");
+        if let Some(content) = live {
+            fs::create_dir_all(&office).unwrap();
+            fs::write(office.join("receipt"), content).unwrap();
+        }
+        let staging = staging_dir(root).unwrap();
+        let staged = staging.path().join("office");
+        fs::create_dir_all(&staged).unwrap();
+        fs::write(staged.join("receipt"), "staged").unwrap();
+        (office, staged, staging)
+    }
+
+    #[test]
+    fn a_failed_rollback_keeps_the_previous_environment_on_disk() {
+        let root = tempfile::tempdir().unwrap();
+        let (office, staged, staging) = publication(root.path(), Some("previous"));
+        let kept = staging.path().to_owned();
+        // Both the publish and the restore fail; neither error is transient.
+        let fails_towards_office = |from: &Path, to: &Path| {
+            if to == office.as_path() {
+                Err(io::Error::other("simulated disk failure"))
+            } else {
+                fs::rename(from, to)
+            }
+        };
+
+        let error = publish_with(&office, &staged, staging, &fails_towards_office)
+            .unwrap_err()
+            .to_string();
+
+        let backup = kept.join("previous-office");
+        assert!(error.contains(&backup.display().to_string()), "{error}");
+        assert_eq!(
+            fs::read_to_string(backup.join("receipt")).unwrap(),
+            "previous",
+            "the backup outlives the drop of the staging directory"
+        );
+        assert!(!office.exists(), "the failed environment never became live");
+        assert!(
+            kept.join("office").is_dir(),
+            "the staged environment stays beside the backup"
+        );
+    }
+
+    #[test]
+    fn a_failed_publish_that_rolls_back_restores_the_previous_environment() {
+        let root = tempfile::tempdir().unwrap();
+        let (office, staged, staging) = publication(root.path(), Some("previous"));
+        let kept = staging.path().to_owned();
+        let failures = Cell::new(1);
+        let fails_once = |from: &Path, to: &Path| {
+            if to == office.as_path() && failures.get() == 1 {
+                failures.set(0);
+                Err(io::Error::other("simulated disk failure"))
+            } else {
+                fs::rename(from, to)
+            }
+        };
+
+        let error = publish_with(&office, &staged, staging, &fails_once)
+            .unwrap_err()
+            .to_string();
+
+        assert!(
+            error.contains("cannot publish the new office environment"),
+            "{error}"
+        );
+        assert_eq!(
+            fs::read_to_string(office.join("receipt")).unwrap(),
+            "previous",
+            "the previous environment is live again"
+        );
+        assert!(
+            !kept.exists(),
+            "staging is cleaned once the rollback succeeded"
+        );
+    }
+
+    #[test]
+    fn a_successful_publish_replaces_the_live_environment_and_cleans_up() {
+        let root = tempfile::tempdir().unwrap();
+        // Without a live environment the staged one is simply published ...
+        let (office, staged, staging) = publication(root.path(), None);
+        let kept = staging.path().to_owned();
+        publish(&office, &staged, staging).unwrap();
+        assert_eq!(
+            fs::read_to_string(office.join("receipt")).unwrap(),
+            "staged"
+        );
+        assert!(!kept.exists());
+
+        // ... and one that is replaced goes away with the staging directory.
+        let (office, staged, staging) = publication(root.path(), Some("previous"));
+        let kept = staging.path().to_owned();
+        publish(&office, &staged, staging).unwrap();
+        assert_eq!(
+            fs::read_to_string(office.join("receipt")).unwrap(),
+            "staged"
+        );
+        assert!(!kept.exists());
+    }
+
     /// A stand-in for `uv` and, once "installed", for the Python interpreter.
     /// It records every invocation and the environment that matters here.
     #[cfg(unix)]
@@ -1063,6 +1518,17 @@ LOG="${FAKE_UV_LOG:?}"
 if [ "$1" = "-c" ]; then
   echo "python $1 $2" >> "$LOG"
   echo "  env UV_DEFAULT_INDEX=${UV_DEFAULT_INDEX:-<unset>} MPLBACKEND=${MPLBACKEND:-<unset>}" >> "$LOG"
+  # Like Python, the smoke import finds sitecustomize in the venv's site-packages at startup.
+  office="$(dirname "$0")/.."
+  version="$(sed -n 's/^version_info = //p' "$office/pyvenv.cfg")"
+  site="$office/lib/python$version/site-packages/sitecustomize.py"
+  if [ -f "$site" ] && grep -q "WenQuanYi Zen Hei" "$site" && grep -q 'MPLBACKEND' "$site"; then
+    echo "  sitecustomize=present" >> "$LOG"
+  else
+    echo "  sitecustomize=missing" >> "$LOG"
+    echo "ModuleNotFoundError: No module named 'sitecustomize'" >&2
+    exit 1
+  fi
   if [ "${FAKE_UV_SMOKE_FAIL:-0}" = "1" ]; then
     echo "ModuleNotFoundError: No module named 'docx'" >&2
     exit 1
@@ -1093,9 +1559,9 @@ case "$1" in
     fi
     # venv --python <version> --relocatable <office>
     office="$5"
-    mkdir -p "$office/bin" \
+    mkdir -p "$office/bin" "$office/lib/python$3/site-packages" \
       && ln -sf "${UV_PYTHON_INSTALL_DIR:?}/cpython-fake/bin/python3" "$office/bin/python" \
-      && printf 'home = %s/cpython-fake/bin\n' "${UV_PYTHON_INSTALL_DIR:?}" > "$office/pyvenv.cfg"
+      && printf 'home = %s/cpython-fake/bin\nversion_info = %s\n' "${UV_PYTHON_INSTALL_DIR:?}" "$3" > "$office/pyvenv.cfg"
     exit $?
     ;;
   pip)
@@ -1295,6 +1761,24 @@ exit 2
             )));
             assert!(log[smoke..].contains(" docx") && log[smoke..].contains(" PIL"));
             assert!(log[smoke..].contains("MPLBACKEND=Agg"));
+            assert!(
+                log[smoke..].contains("sitecustomize=present"),
+                "the smoke import ran with the shared chart defaults in place: {}",
+                &log[smoke..]
+            );
+
+            // The published environment carries the desktop app's chart defaults,
+            // private to the machine user.
+            let sitecustomize = fixture
+                .office()
+                .join("lib/python3.12/site-packages")
+                .join(SITECUSTOMIZE_FILE);
+            assert_eq!(fs::read_to_string(&sitecustomize).unwrap(), SITECUSTOMIZE);
+            let mode = fs::metadata(&sitecustomize).unwrap().permissions().mode() & 0o777;
+            assert_eq!(
+                mode, 0o600,
+                "sitecustomize.py is private to the machine user"
+            );
         }
 
         fn last_version(manifest: &Manifest, name: &str) -> String {
@@ -1340,6 +1824,29 @@ exit 2
         }
 
         #[test]
+        fn an_older_runtime_without_the_shared_sitecustomize_is_rebuilt() {
+            let fixture = Fixture::with_uv();
+            assert!(fixture.prepare(false).unwrap().changed);
+            let sitecustomize = fixture
+                .office()
+                .join("lib/python3.12/site-packages")
+                .join(SITECUSTOMIZE_FILE);
+            fs::remove_file(&sitecustomize).unwrap();
+
+            let repaired = fixture.prepare(false).unwrap();
+            assert!(
+                repaired.changed,
+                "a valid receipt alone must not hide a missing shared chart hook"
+            );
+            assert_eq!(fs::read_to_string(&sitecustomize).unwrap(), SITECUSTOMIZE);
+
+            fs::write(&sitecustomize, "old defaults\n").unwrap();
+            let replaced = fixture.prepare(false).unwrap();
+            assert!(replaced.changed, "mismatched chart defaults are rebuilt");
+            assert_eq!(fs::read_to_string(&sitecustomize).unwrap(), SITECUSTOMIZE);
+        }
+
+        #[test]
         fn names_the_missing_uv_and_how_to_install_it() {
             let fixture = Fixture::without_uv();
             let error = fixture.prepare(false).unwrap_err().to_string();
@@ -1352,6 +1859,58 @@ exit 2
                 !fixture.home.join(RUNTIME_DIR).exists(),
                 "nothing is created without uv"
             );
+        }
+
+        #[test]
+        fn refuses_a_linked_managed_directory_before_creating_anything() {
+            let outside = tempfile::tempdir().unwrap();
+            for relative in [
+                ".neha",
+                ".neha/runtime",
+                ".neha/runtime/python",
+                ".neha/runtime/cache",
+                ".neha/runtime/cache/uv",
+                ".neha/runtime/office",
+            ] {
+                let fixture = Fixture::with_uv();
+                let target = outside.path().join(relative.replace('/', "-"));
+                fs::create_dir_all(&target).unwrap();
+                let link = fixture.home.join(relative);
+                fs::create_dir_all(link.parent().unwrap()).unwrap();
+                std::os::unix::fs::symlink(&target, &link).unwrap();
+
+                let error = fixture.prepare(false).unwrap_err().to_string();
+
+                assert!(
+                    error.contains(&format!(
+                        "{} must be a real directory, not a link",
+                        link.display()
+                    )),
+                    "{relative}: {error}"
+                );
+                assert_eq!(
+                    fs::read_dir(&target).unwrap().count(),
+                    0,
+                    "{relative}: the link target stays untouched"
+                );
+                assert!(
+                    fixture.log().is_empty(),
+                    "{relative}: uv is not even probed"
+                );
+            }
+
+            // A file where a managed directory belongs is refused the same way.
+            let fixture = Fixture::with_uv();
+            let runtime = fixture.home.join(RUNTIME_DIR);
+            fs::create_dir_all(&runtime).unwrap();
+            fs::write(runtime.join("python"), "not a directory").unwrap();
+            let error = fixture.prepare(false).unwrap_err().to_string();
+            assert!(
+                error.contains("must be a real directory, not a link"),
+                "{error}"
+            );
+            assert!(!runtime.join("cache").exists(), "nothing is created");
+            assert!(fixture.log().is_empty());
         }
 
         #[test]

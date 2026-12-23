@@ -16,6 +16,7 @@ const {
   MANIFEST,
   MAX_REDIRECTS,
   RUNTIME_ROOT_ENV,
+  SITECUSTOMIZE,
   SMOKE_IMPORT,
   ensureOfficeRuntime,
   supportsOfficeRuntime,
@@ -35,7 +36,7 @@ const {
   venvArgs,
   pipInstallArgs,
   smokeImportArgs,
-  sitecustomizeSource,
+  sitecustomizePathFor,
   uvBinaryName,
   pythonRelPathFor,
   sitePackagesRelative,
@@ -45,6 +46,7 @@ const { createOfficeRuntimeScheduler } = createComputer;
 
 const REPO = path.resolve(__dirname, "../../..");
 const MANIFEST_PATH = path.join(REPO, "eng", "office-runtime", MANIFEST);
+const SITECUSTOMIZE_PATH = path.join(REPO, "eng", "office-runtime", SITECUSTOMIZE);
 const DSH_CUA_MANIFEST = path.join(REPO, "eng", "dsh-cua", "manifest-v0.3.0-rc.3.json");
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -285,6 +287,9 @@ async function writeFixture(
   const manifestPath = path.join(manifestDir, name);
   const manifestBytes = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`);
   await fs.writeFile(manifestPath, manifestBytes);
+  // The shared chart defaults ship beside the manifest, in a checkout and
+  // in the packaged resources alike.
+  await fs.copyFile(SITECUSTOMIZE_PATH, sitecustomizePathFor(manifestPath));
   return {
     manifest,
     manifestPath,
@@ -531,11 +536,22 @@ test("installs and verifies the Linux runtime, then takes the idempotent fast pa
     verifiedAt: "2026-12-19T00:00:00.000Z",
   });
   assert.equal(fsSync.statSync(path.join(runtimeRoot, "office", "bin", "python")).isFile(), true);
-  const sitecustomize = await fs.readFile(
-    path.join(runtimeRoot, "office", "lib", "python3.12", "site-packages", "sitecustomize.py"),
-    "utf8",
+  // The installed chart defaults are the one shared asset, private to the user.
+  const installedSitecustomize = path.join(
+    runtimeRoot,
+    "office",
+    "lib",
+    "python3.12",
+    "site-packages",
+    SITECUSTOMIZE,
   );
-  assert.equal(sitecustomize, sitecustomizeSource());
+  assert.equal(
+    await fs.readFile(installedSitecustomize, "utf8"),
+    await fs.readFile(SITECUSTOMIZE_PATH, "utf8"),
+  );
+  if (process.platform !== "win32") {
+    assert.equal((await fs.lstat(installedSitecustomize)).mode & 0o777, 0o600);
+  }
   assert.equal(fake.calls.length, 3);
   assert.deepEqual(
     fake.calls.map((call) => call.kind),
@@ -603,6 +619,39 @@ test("installs and verifies the Linux runtime, then takes the idempotent fast pa
   await fs.rm(path.join(runtimeRoot, "bin", "uv"));
   assert.deepEqual(await ensureOfficeRuntime(nextOptions), { changed: true });
   assert.deepEqual((await fs.readdir(runtimeRoot)).sort(), ["bin", "cache", "office", "python"]);
+});
+
+test("rebuilds an older verified runtime that lacks the shared chart defaults", async (t) => {
+  const base = await tempDir(t, "neha-office-repair-");
+  const home = path.join(base, "home");
+  const runtimeRoot = path.join(base, "runtime");
+  const fixture = await writeFixture(base, { binary: Buffer.from("fake-uv-linux") });
+  const archive = fixture.artifact.archive;
+  const official = await bytesServer(t, fixture.archive);
+  const mirror = await bytesServer(t, fixture.archive);
+  const fake = fakeUvRunner("linux");
+  const options = makeOptions(fixture, runtimeRoot, home, {
+    url: official.url(`/${archive}`),
+    mirror: mirror.url(`/${archive}`),
+    runCommand: fake.runner,
+  });
+  assert.deepEqual(await ensureOfficeRuntime(options), { changed: true });
+  const installed = path.join(
+    runtimeRoot,
+    "office",
+    "lib",
+    "python3.12",
+    "site-packages",
+    SITECUSTOMIZE,
+  );
+  await fs.rm(installed);
+  assert.deepEqual(await ensureOfficeRuntime(options), { changed: true });
+  assert.equal(await fs.readFile(installed, "utf8"), await fs.readFile(SITECUSTOMIZE_PATH, "utf8"));
+  assert.equal(fake.calls.filter((call) => call.kind === "venv").length, 2);
+  await fs.writeFile(installed, "old chart defaults\n");
+  assert.deepEqual(await ensureOfficeRuntime(options), { changed: true });
+  assert.equal(await fs.readFile(installed, "utf8"), await fs.readFile(SITECUSTOMIZE_PATH, "utf8"));
+  assert.deepEqual(await ensureOfficeRuntime(options), { changed: false });
 });
 
 test("installs the Windows zip layout with a Scripts python and Lib/site-packages", async (t) => {
@@ -1695,7 +1744,7 @@ test("cancels an in-flight install cleanly and refuses to start when aborted", a
   assert.deepEqual((await fs.readdir(runtimeRoot)).sort(), ["cache", "python"]);
 });
 
-test("sitecustomize configures matplotlib lazily and the smoke command imports all eight packages", () => {
+test("sitecustomize configures matplotlib lazily and the smoke command imports all eight packages", async () => {
   assert.deepEqual(smokeImportArgs(), ["-c", SMOKE_IMPORT]);
   assert.equal(
     SMOKE_IMPORT,
@@ -1732,7 +1781,17 @@ test("sitecustomize configures matplotlib lazily and the smoke command imports a
   assert.equal(sitePackagesRelative("3.12", "linux"), "lib/python3.12/site-packages");
   assert.equal(sitePackagesRelative("3.12", "win32"), "Lib/site-packages");
 
-  const source = sitecustomizeSource();
+  // The chart defaults are one shared asset beside the manifest, read the
+  // same way from a checkout and from the packaged resources directory.
+  assert.equal(
+    sitecustomizePathFor(path.join(REPO, "eng", "office-runtime", MANIFEST)),
+    SITECUSTOMIZE_PATH,
+  );
+  assert.equal(
+    sitecustomizePathFor(path.join("/res", MANIFEST)),
+    path.join("/res", "sitecustomize.py"),
+  );
+  const source = await fs.readFile(SITECUSTOMIZE_PATH, "utf8");
   for (const expected of [
     "MPLBACKEND",
     '"Agg"',
@@ -1753,6 +1812,8 @@ test("sitecustomize configures matplotlib lazily and the smoke command imports a
   ]) {
     assert.ok(source.includes(expected), `sitecustomize.py should contain ${expected}`);
   }
+  assert.ok(source.includes("WenQuanYi Zen Hei"), "sitecustomize.py names the Linux CJK font");
+  assert.ok(source.includes('os.environ["MPLBACKEND"] = "Agg"'));
   assert.equal(
     /^\s*import matplotlib/m.test(source),
     false,
@@ -1760,6 +1821,31 @@ test("sitecustomize configures matplotlib lazily and the smoke command imports a
   );
   assert.equal(/^\s*from matplotlib/m.test(source), false);
   assert.ok(source.split("\n").length < 130);
+});
+
+test("refuses to install when the shared sitecustomize asset is missing beside the manifest", async (t) => {
+  const base = await tempDir(t, "neha-office-no-sitecustomize-");
+  const home = path.join(base, "home");
+  const runtimeRoot = path.join(base, "runtime");
+  const fixture = await writeFixture(base, { binary: Buffer.from("fake-uv-asset") });
+  await fs.rm(sitecustomizePathFor(fixture.manifestPath));
+  const server = await bytesServer(t, fixture.archive);
+  const mirror = await bytesServer(t, fixture.archive);
+  const fake = fakeUvRunner("linux");
+  await assert.rejects(
+    ensureOfficeRuntime(
+      makeOptions(fixture, runtimeRoot, home, {
+        url: server.url(`/${fixture.artifact.archive}`),
+        mirror: mirror.url(`/${fixture.artifact.archive}`),
+        runCommand: fake.runner,
+      }),
+    ),
+    /sitecustomize\.py is missing beside/,
+  );
+  assert.deepEqual(server.requests, [], "nothing is downloaded before the asset is verified");
+  assert.deepEqual(mirror.requests, []);
+  assert.deepEqual(fake.calls, []);
+  assert.equal(fsSync.existsSync(runtimeRoot), false);
 });
 
 function serviceContext() {

@@ -323,7 +323,7 @@ fn every_official_package_is_valid_embeddable_package_data() {
             coding_body = Some(skill.body.clone());
         } else if office {
             assert_eq!(package.category, "productivity");
-            assert_eq!(package.version, "1.2.1");
+            assert_eq!(package.version, "1.2.2");
             assert!(
                 !package_files.contains_key("mcp.json"),
                 "office carries no mcp.json"
@@ -400,12 +400,13 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 "& $env:NEHA_OFFICE_PYTHON",
                 "uv run --with",
                 "python3",
+                "pandas",
                 "pillow",
                 "matplotlib",
                 "cannot open legacy `.doc`, `.ppt`, `.xls`",
+                "Convert them first with `document_convert` (see §3); if `document_convert` is unavailable, report the limitation and ask the User for the modern format.",
                 "neha chat send --file",
                 "`plan`",
-                "soffice",
                 "Keep the original file",
                 "LibreOffice",
                 "Chromium",
@@ -418,7 +419,7 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 "## 3. Visual inspection, conversion, and recalculation",
                 "Call `load_tools` with query `document` to enable `document_render`, `document_convert`, and `document_recalculate`:",
                 "- **Legacy formats** (`.doc`, `.ppt`, `.xls`, `.odt`, `.odp`, `.ods`): convert with `document_convert` to `.docx`/`.pptx`/`.xlsx` before reading or editing in Python.",
-                "- **Visual checks** (vision-capable Models only): call `document_render` on 1–2 dense slides or pages (max one fix round); fix only obvious clipping, overlap, or substituted fonts reported in `missingFonts`, then deliver.",
+                "- **Visual checks** (vision-capable Models only): call `document_render` on 1–2 dense slides or pages (max one fix round); fix only obvious clipping, overlap, or substituted fonts reported in `missingFonts`, then deliver. Non-vision Models skip `document_render` and rely on Python structural validation.",
                 "- **Excel cached values**: call `document_recalculate` when formula results must display in viewers that do not recalculate.",
                 "- **PDF export**: call `document_convert` with `format: \"pdf\"`.",
                 "- If a `document_*` tool reports `unavailable`, fall back to Python structural validation and note the limitation — never install LibreOffice or substitute ad-hoc shell converters.",
@@ -429,9 +430,11 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 );
             }
             // The shell preview path (LibreOffice plus pdftoppm into a printed
-            // preview directory, read back with read_file) is gone: the
-            // document tools render instead.
+            // preview directory, read back with read_file) is gone, and the
+            // Skill names no `soffice` at all: the document tools convert,
+            // recalculate, and render instead.
             for retired in [
+                "soffice",
                 "pdftoppm",
                 "-env:UserInstallation=",
                 "--outdir",
@@ -448,19 +451,26 @@ fn every_official_package_is_valid_embeddable_package_data() {
                     "the office Skill no longer carries the shell preview path: {retired}"
                 );
             }
-            // The document tools live in section 3 alone, between the format
-            // reference and the delivery rule.
+            // Every document-tool instruction lives in section 3 alone,
+            // between the format reference and the delivery rule. Before it,
+            // the Workflow names `document_convert` only as the legacy-format
+            // pointer into section 3 (the tool and its `unavailable`
+            // fallback); no other document tool appears outside section 3.
             let section_3 = skill
                 .body
                 .find("## 3. Visual inspection, conversion, and recalculation")
                 .expect("section 3");
             let section_4 = skill.body.find("## 4. Deliver").expect("section 4");
             assert!(section_3 < section_4, "section 3 precedes section 4");
+            let before = &skill.body[..section_3];
             assert!(
                 skill.body[section_3..section_4].contains("document_recalculate")
-                    && !skill.body[..section_3].contains("document_")
+                    && before.matches("document_").count() == 2
+                    && before.contains(
+                        "Convert them first with `document_convert` (see §3); if `document_convert` is unavailable, "
+                    )
                     && !skill.body[section_4..].contains("document_"),
-                "the document tools live only in section 3"
+                "the document tools live only in section 3; before it only the legacy-format pointer names `document_convert`"
             );
             for delivery in [
                 "Main Run (Chat, Group, or Board) on a Hosted or Local Computer: deliver with `neha chat send --file <path>`",
@@ -507,12 +517,6 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 ("pdf.md", "TTFont"),
                 ("pdf.md", "pdfmetrics.registerFont"),
                 ("pdf.md", "wordWrap=\"CJK\""),
-                (
-                    "pdf.md",
-                    "soffice --headless --norestore --nofirststartwizard -env:UserInstallation=\"file://$tmp/lo\" --convert-to pdf --outdir \"$tmp\" \"<file>\"",
-                ),
-                ("pdf.md", "mv \"$tmp/<stem>.pdf\""),
-                ("pdf.md", "rm -rf \"$tmp\""),
                 ("pdf.md", "Never"),
                 ("pdf.md", "NotoSansCJK-Regular.ttc"),
                 ("pdf.md", "wqy-zenhei.ttc"),
@@ -534,6 +538,74 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 !reference("docx.md").contains("rpr.append(rfonts)"),
                 "docx.md never appends w:rFonts out of schema order"
             );
+            // Every reference routes legacy conversion, recalculation, and
+            // rendering through the `document_*` tools with a pointer back to
+            // `SKILL.md` §3, so no reference contradicts the Skill's workflow.
+            for (name, needle) in [
+                (
+                    "docx.md",
+                    "Convert legacy `.doc` or `.odt` files to `.docx` with `document_convert` first (see `SKILL.md` §3).",
+                ),
+                (
+                    "pptx.md",
+                    "Convert legacy `.ppt` or `.odp` files to `.pptx` with `document_convert` first (see `SKILL.md` §3).",
+                ),
+                (
+                    "pptx.md",
+                    "call `document_render` on 1–2 dense slides (see `SKILL.md` §3) to catch clipping, overlap, or `missingFonts` substitutions; allow at most one fix round.",
+                ),
+                (
+                    "xlsx.md",
+                    "run `document_recalculate` (see `SKILL.md` §3); if it reports `unavailable`, keep the formulas and note that Excel recalculates them on open.",
+                ),
+                (
+                    "xlsx.md",
+                    "Convert legacy `.xls` or `.ods` files to `.xlsx` with `document_convert` first (see `SKILL.md` §3).",
+                ),
+                (
+                    "xlsx.md",
+                    "Use `data_only=True` only after `document_recalculate`",
+                ),
+                (
+                    "pdf.md",
+                    "export Office files to PDF with `document_convert` (see `SKILL.md` §3).",
+                ),
+                (
+                    "pdf.md",
+                    "skip the `/FontFile*` embedding check only when intentionally using `UnicodeCIDFont`",
+                ),
+                (
+                    "pdf.md",
+                    "call `document_convert` with `format: \"pdf\"` (see `SKILL.md` §3). If `document_convert` reports `unavailable`, build directly with `reportlab` or deliver the Office file and explain.",
+                ),
+            ] {
+                assert!(
+                    reference(name).contains(needle),
+                    "office's {name} documents {needle}"
+                );
+            }
+            // The retired shell path is gone from the Skill and every
+            // reference: no `soffice --headless` conversion and no `pdftoppm`
+            // rendering; the `document_*` tools own both.
+            for (name, text) in [
+                ("SKILL.md", skill_source),
+                ("docx.md", reference("docx.md")),
+                ("pptx.md", reference("pptx.md")),
+                ("xlsx.md", reference("xlsx.md")),
+                ("pdf.md", reference("pdf.md")),
+            ] {
+                for retired in [
+                    "soffice --headless",
+                    "pdftoppm",
+                    "--convert-to",
+                    "-env:UserInstallation=",
+                ] {
+                    assert!(
+                        !text.contains(retired),
+                        "office's {name} no longer carries the shell conversion path: {retired}"
+                    );
+                }
+            }
             for keyword in ["office", "word", "excel", "powerpoint", "pdf", "document"] {
                 assert!(
                     package.keywords.contains(&keyword),

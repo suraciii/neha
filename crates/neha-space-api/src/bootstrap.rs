@@ -37,4 +37,11 @@ pub struct SpaceBootstrap {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub public_pages_enabled: Option<bool>,
+    /// Whether this Space has an Office-to-PDF preview engine. An older Space
+    /// omits the field; the client then keeps offering previews, while a Space
+    /// that answers false (for example a Hosted image without LibreOffice)
+    /// hides the guaranteed-to-fail Office preview action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub document_preview: Option<bool>,
 }

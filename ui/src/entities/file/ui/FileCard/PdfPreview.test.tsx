@@ -3,6 +3,7 @@ import { createSignal, flush, Show } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "@/shared/i18n";
 import { forgetShortcutLayers } from "@/shared/lib/interaction";
+import { blobUrls, convertedPdf, forgetBlobUrls, unreadablePdf } from "@/test/documentPreview";
 import PdfPreview from "./PdfPreview";
 
 function element<T extends Element>(container: ParentNode, selector: string): T {
@@ -21,21 +22,44 @@ function desktopShell(answers: { open?: unknown; save?: unknown } = {}) {
   return shell;
 }
 
-// The Space's answers to the meta request, served in call order: each entry
-// is a response, or a thrown error for a network fault.
-function metaAnswers(...answers: Array<Response | Error>) {
+// The Space's answers to the preview request, served in call order: each
+// entry is a response, or a thrown error for a network fault.
+function previewAnswers(...answers: Array<Response | Error>) {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
     const next = answers.shift();
-    if (next === undefined) throw new Error("the test expected no further meta request");
+    if (next === undefined) throw new Error("the test expected no further preview request");
     if (next instanceof Error) throw next;
     return next;
   });
 }
 
-const metaCall = {
+// A preview request the Space has not answered yet. The case releases it,
+// and reads the signal the client handed the request.
+function pendingPreview() {
+  const signals: AbortSignal[] = [];
+  let answer: ((response: Response) => void) | undefined;
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementationOnce((_input, init) => {
+    signals.push(init?.signal as AbortSignal);
+    return new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+  });
+  return { fetch, signals, answer: (response: Response) => answer?.(response) };
+}
+
+const previewCall = {
+  signal: expect.any(AbortSignal),
   credentials: "same-origin",
-  headers: { accept: "application/json" },
+  headers: { accept: "application/pdf" },
 };
+
+function frame(dialog: HTMLElement): HTMLIFrameElement {
+  return element<HTMLIFrameElement>(dialog, ".pdf-preview__frame");
+}
+
+function downloadHref(dialog: HTMLElement): string | null {
+  return element<HTMLAnchorElement>(dialog, ".pdf-preview__download").getAttribute("href");
+}
 
 beforeEach(() => setLocale("en-US"));
 
@@ -44,6 +68,7 @@ afterEach(() => {
   forgetShortcutLayers();
   vi.restoreAllMocks();
   Reflect.deleteProperty(window, "nehaDesktop");
+  forgetBlobUrls();
 });
 
 describe("PdfPreview", () => {
@@ -195,9 +220,7 @@ describe("PdfPreview", () => {
     const fetch = vi.spyOn(globalThis, "fetch");
     render(() => <PdfPreview id="f1" name="report.pdf" onClose={() => {}} />);
     const dialog = await screen.findByRole("dialog");
-    expect(element<HTMLIFrameElement>(dialog, ".pdf-preview__frame").getAttribute("src")).toBe(
-      "/api/files/f1?inline=1",
-    );
+    expect(frame(dialog).getAttribute("src")).toBe("/api/files/f1?inline=1");
     expect(fetch).not.toHaveBeenCalled();
   });
 });
@@ -206,74 +229,111 @@ describe("PdfPreview of an Office document", () => {
   const MISSING =
     "Some document fonts are not installed on this device and were substituted: SimSun, KaiTi. Layout may differ slightly from Microsoft Office.";
 
-  it("asks the Space first, then mounts the converted frame, and stays quiet when no font is missing", async () => {
-    const fetch = metaAnswers(Response.json({ missingFonts: [] }));
+  it("asks the Space once, says it is loading until the answer, and mounts the converted PDF as a Blob", async () => {
+    const pending = pendingPreview();
+    const blobs = blobUrls();
     render(() => <PdfPreview id="f1" name="report.docx" document onClose={() => {}} />);
     const dialog = await screen.findByRole("dialog");
-    expect(fetch).toHaveBeenCalledTimes(1);
-    expect(fetch).toHaveBeenCalledWith("/api/files/f1/preview?meta=1", metaCall);
-    // The frame waits for the answer rather than painting a blank stage.
+    expect(pending.fetch).toHaveBeenCalledTimes(1);
+    expect(pending.fetch).toHaveBeenCalledWith("/api/files/f1/preview", previewCall);
+    // The frame waits for the conversion rather than painting a blank stage.
     expect(dialog.querySelector("iframe")).toBeNull();
+    expect(element<HTMLElement>(dialog, ".pdf-preview__loading").textContent).toBe("Loading…");
+    expect(blobs.create).not.toHaveBeenCalled();
 
-    const frame = await waitFor(() => element<HTMLIFrameElement>(dialog, ".pdf-preview__frame"));
-    expect(frame.getAttribute("src")).toBe("/api/files/f1/preview");
-    expect(frame.getAttribute("title")).toBe("report.docx");
+    pending.answer(convertedPdf());
+    await waitFor(() => expect(frame(dialog).getAttribute("src")).toBe("blob:1"));
+    expect(frame(dialog).getAttribute("title")).toBe("report.docx");
+    expect(blobs.create).toHaveBeenCalledTimes(1);
+    // The frame's Blob is the Space's converted PDF, not an error answer.
+    const mounted = blobs.create.mock.calls[0]?.[0];
+    expect(mounted?.type).toBe("application/pdf");
+    expect(await mounted?.text()).toBe("%PDF-1.7");
+    expect(dialog.querySelector(".pdf-preview__loading")).toBeNull();
     expect(dialog.querySelector(".pdf-preview__fonts")).toBeNull();
+    expect(pending.fetch).toHaveBeenCalledTimes(1);
     // The download fallback still hands out the File itself, not the conversion.
-    expect(element<HTMLAnchorElement>(dialog, ".pdf-preview__download").getAttribute("href")).toBe(
-      "/api/files/f1",
-    );
+    expect(downloadHref(dialog)).toBe("/api/files/f1");
   });
 
   it("names the substituted fonts in one quiet line above the document", async () => {
-    metaAnswers(Response.json({ missingFonts: ["SimSun", "KaiTi"] }));
+    previewAnswers(convertedPdf(["SimSun", "KaiTi"]));
+    blobUrls();
     render(() => <PdfPreview id="f1" name="report.docx" document onClose={() => {}} />);
     const dialog = await screen.findByRole("dialog");
     const fonts = await waitFor(() => element<HTMLElement>(dialog, ".pdf-preview__fonts"));
     expect(fonts.getAttribute("role")).toBe("status");
     expect(fonts.textContent).toBe(MISSING);
-    expect(fonts.nextElementSibling).toBe(element<HTMLIFrameElement>(dialog, "iframe"));
+    expect(fonts.nextElementSibling).toBe(frame(dialog));
   });
 
+  it.each([
+    ["an empty list", "[]"],
+    ["a list of other values", "%5B1%2Cnull%5D"],
+    ["a JSON object", "%7B%22fonts%22%3A%5B%22SimSun%22%5D%7D"],
+    ["a value that is not JSON", "SimSun, KaiTi"],
+    ["a broken escape", "%E0%A4%A"],
+  ])(
+    "reads %s in the font header as no substituted font and still mounts the document",
+    async (_case, header) => {
+      previewAnswers(
+        new Response(new Blob(["%PDF-1.7"]), {
+          headers: { "content-type": "application/pdf", "X-Neha-Missing-Fonts": header },
+        }),
+      );
+      blobUrls();
+      render(() => <PdfPreview id="f1" name="report.docx" document onClose={() => {}} />);
+      const dialog = await screen.findByRole("dialog");
+      await waitFor(() => expect(frame(dialog).getAttribute("src")).toBe("blob:1"));
+      expect(dialog.querySelector(".pdf-preview__fonts")).toBeNull();
+    },
+  );
+
   it("keeps the frame unmounted and offers the fallback when the Space refuses the conversion, then asks again on retry", async () => {
-    const fetch = metaAnswers(
+    const fetch = previewAnswers(
       new Response("the engine is unavailable", { status: 503 }),
-      Response.json({ missingFonts: [] }),
+      convertedPdf(),
     );
+    const blobs = blobUrls();
     render(() => <PdfPreview id="f1" name="report.docx" document onClose={() => {}} />);
     const dialog = await screen.findByRole("dialog");
     await waitFor(() => expect(dialog.textContent).toContain("This preview cannot be shown"));
     expect(dialog.querySelector("iframe")).toBeNull();
-    expect(element<HTMLAnchorElement>(dialog, ".pdf-preview__download").getAttribute("href")).toBe(
-      "/api/files/f1",
-    );
+    expect(blobs.create).not.toHaveBeenCalled();
+    expect(downloadHref(dialog)).toBe("/api/files/f1");
 
+    const firstSignal = fetch.mock.calls[0]?.[1]?.signal;
+    expect(firstSignal).toBeInstanceOf(AbortSignal);
     fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
-    await waitFor(() =>
-      expect(element<HTMLIFrameElement>(dialog, ".pdf-preview__frame").getAttribute("src")).toBe(
-        "/api/files/f1/preview",
-      ),
-    );
+    expect(fetch).toHaveBeenLastCalledWith("/api/files/f1/preview", previewCall);
+    // The refused request is released; the retry goes out on its own signal.
+    expect(firstSignal?.aborted).toBe(true);
+    const retrySignal = fetch.mock.calls[1]?.[1]?.signal;
+    expect(retrySignal).not.toBe(firstSignal);
+    expect(retrySignal?.aborted).toBe(false);
+    await waitFor(() => expect(frame(dialog).getAttribute("src")).toBe("blob:1"));
     expect(dialog.querySelector(".pdf-preview__failed")).toBeNull();
   });
 
-  it("treats a network fault on the meta request as a failed preview", async () => {
-    metaAnswers(new TypeError("Failed to fetch"));
+  it.each([
+    ["a network fault", new TypeError("Failed to fetch")],
+    ["a body that breaks off", unreadablePdf()],
+    ["an error document with a 2xx status", Response.json({ missingFonts: [] })],
+  ])("treats %s as a failed preview and never mounts it", async (_case, answer) => {
+    previewAnswers(answer);
+    const blobs = blobUrls();
     render(() => <PdfPreview id="f1" name="report.docx" document onClose={() => {}} />);
     const dialog = await screen.findByRole("dialog");
     await waitFor(() => expect(dialog.textContent).toContain("This preview cannot be shown"));
     expect(dialog.querySelector("iframe")).toBeNull();
+    expect(blobs.create).not.toHaveBeenCalled();
+    expect(downloadHref(dialog)).toBe("/api/files/f1");
   });
 
-  it("ignores the Space's answer after the preview closed", async () => {
-    let release: ((response: Response) => void) | undefined;
-    vi.spyOn(globalThis, "fetch").mockImplementationOnce(
-      () =>
-        new Promise<Response>((resolve) => {
-          release = resolve;
-        }),
-    );
+  it("aborts the conversion when the preview closes and ignores its late answer", async () => {
+    const pending = pendingPreview();
+    const blobs = blobUrls();
     const [open, setOpen] = createSignal(true);
     render(() => (
       <Show when={open()}>
@@ -281,29 +341,78 @@ describe("PdfPreview of an Office document", () => {
       </Show>
     ));
     await screen.findByRole("dialog");
+    expect(pending.signals).toHaveLength(1);
+    expect(pending.signals[0]?.aborted).toBe(false);
 
     flush(() => setOpen(false));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(pending.signals[0]?.aborted).toBe(true);
 
-    release?.(Response.json({ missingFonts: ["SimSun"] }));
+    pending.answer(convertedPdf(["SimSun"]));
     await flush();
     expect(screen.queryByRole("dialog")).toBeNull();
+    expect(blobs.create).not.toHaveBeenCalled();
+  });
+
+  it("revokes the mounted Blob when the preview closes", async () => {
+    previewAnswers(convertedPdf());
+    const blobs = blobUrls();
+    const [open, setOpen] = createSignal(true);
+    render(() => (
+      <Show when={open()}>
+        <PdfPreview id="f1" name="report.docx" document onClose={() => {}} />
+      </Show>
+    ));
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(frame(dialog).getAttribute("src")).toBe("blob:1"));
+    expect(blobs.revoke).not.toHaveBeenCalled();
+
+    flush(() => setOpen(false));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(blobs.revoke).toHaveBeenCalledExactlyOnceWith("blob:1");
   });
 
   it.each([
-    ["a refused conversion", new Response("unavailable", { status: 503 })],
-    ["a font list", Response.json({ missingFonts: ["SimSun"] })],
-  ])("ignores a late meta answer from the previous document: %s", async (_case, late) => {
-    let releaseOld: ((response: Response) => void) | undefined;
-    const fetch = vi
-      .spyOn(globalThis, "fetch")
-      .mockImplementationOnce(
-        () =>
-          new Promise<Response>((resolve) => {
-            releaseOld = resolve;
-          }),
-      )
-      .mockResolvedValueOnce(Response.json({ missingFonts: [] }));
+    ["a refusal", new Response("unavailable", { status: 503 })],
+    ["a converted PDF", convertedPdf(["SimSun"])],
+  ])(
+    "aborts the previous conversion when the document changes and ignores its late %s",
+    async (_case, late) => {
+      const pending = pendingPreview();
+      pending.fetch.mockResolvedValueOnce(convertedPdf());
+      const blobs = blobUrls();
+      const [id, setId] = createSignal("f1");
+      render(() => (
+        <PdfPreview
+          id={id()}
+          name={id() === "f1" ? "first.docx" : "next.docx"}
+          document
+          onClose={() => {}}
+        />
+      ));
+      const dialog = await screen.findByRole("dialog");
+      expect(pending.fetch).toHaveBeenCalledTimes(1);
+      expect(pending.signals[0]?.aborted).toBe(false);
+
+      flush(() => setId("f2"));
+      await waitFor(() => expect(frame(dialog).getAttribute("src")).toBe("blob:1"));
+      expect(frame(dialog).getAttribute("title")).toBe("next.docx");
+      expect(pending.fetch).toHaveBeenCalledTimes(2);
+      expect(pending.fetch).toHaveBeenLastCalledWith("/api/files/f2/preview", previewCall);
+      expect(pending.signals[0]?.aborted).toBe(true);
+
+      pending.answer(late);
+      await flush();
+      expect(dialog.querySelector(".pdf-preview__failed")).toBeNull();
+      expect(dialog.querySelector(".pdf-preview__fonts")).toBeNull();
+      expect(frame(dialog).getAttribute("src")).toBe("blob:1");
+      expect(blobs.create).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("revokes the previous Blob when the document changes", async () => {
+    previewAnswers(convertedPdf(), convertedPdf());
+    const blobs = blobUrls();
     const [id, setId] = createSignal("f1");
     render(() => (
       <PdfPreview
@@ -314,27 +423,28 @@ describe("PdfPreview of an Office document", () => {
       />
     ));
     const dialog = await screen.findByRole("dialog");
-    expect(fetch).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(frame(dialog).getAttribute("src")).toBe("blob:1"));
+    expect(blobs.revoke).not.toHaveBeenCalled();
 
     flush(() => setId("f2"));
-    await waitFor(() =>
-      expect(element<HTMLIFrameElement>(dialog, ".pdf-preview__frame").getAttribute("src")).toBe(
-        "/api/files/f2/preview",
-      ),
-    );
+    await waitFor(() => expect(frame(dialog).getAttribute("src")).toBe("blob:2"));
+    expect(blobs.revoke).toHaveBeenCalledExactlyOnceWith("blob:1");
+  });
 
-    releaseOld?.(late);
-    await flush();
-    expect(
-      dialog.querySelector(".pdf-preview__failed"),
-      "the old refusal is not the next document's",
-    ).toBeNull();
-    expect(
-      dialog.querySelector(".pdf-preview__fonts"),
-      "the old font list is not the next document's",
-    ).toBeNull();
-    expect(element<HTMLIFrameElement>(dialog, ".pdf-preview__frame").getAttribute("src")).toBe(
-      "/api/files/f2/preview",
-    );
+  it("revokes the mounted Blob and asks again when a mounted preview fails and is retried", async () => {
+    const fetch = previewAnswers(convertedPdf(), convertedPdf());
+    const blobs = blobUrls();
+    render(() => <PdfPreview id="f1" name="report.docx" document onClose={() => {}} />);
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(frame(dialog).getAttribute("src")).toBe("blob:1"));
+
+    flush(() => fireEvent.error(frame(dialog)));
+    expect(dialog.textContent).toContain("This preview cannot be shown");
+    expect(dialog.querySelector("iframe")).toBeNull();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(frame(dialog).getAttribute("src")).toBe("blob:2"));
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(blobs.revoke).toHaveBeenCalledExactlyOnceWith("blob:1");
   });
 });

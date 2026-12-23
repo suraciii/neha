@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, Show } from "solid-js";
 import { openSpaceFileInDesktop, saveSpaceFileAsInDesktop } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
@@ -13,54 +13,82 @@ export interface PdfPreviewProps {
   name: string;
   onClose: () => void;
   // An Office document reads the PDF the Space converts it into, and mounts
-  // its frame only after the Space says the conversion is ready; a PDF paints
-  // the File's own inline response at once.
+  // its frame only once that PDF is in hand; a PDF paints the File's own
+  // inline response at once.
   document?: boolean;
 }
 
-// The Space's answer about a converted preview: the fonts the document names
-// that this device lacks. A refused conversion (an unconvertible File or an
-// idle engine) answers with a non-2xx status, and a network fault never
-// answers at all; both are the preview failing, never a half-read answer.
-async function loadPreviewMeta(id: string): Promise<string[]> {
-  const response = await fetch(`/api/files/${encodeURIComponent(id)}/preview?meta=1`, {
-    credentials: "same-origin",
-    headers: { accept: "application/json" },
-  });
-  if (!response.ok) throw new Error("preview-unavailable");
-  const answer: unknown = await response.json();
-  const fonts = (answer as { missingFonts?: unknown } | null)?.missingFonts;
-  return Array.isArray(fonts) ? fonts.filter((font) => typeof font === "string") : [];
+// The header the Space names the substituted fonts in on a converted preview.
+const MISSING_FONTS_HEADER = "X-Neha-Missing-Fonts";
+
+// The fonts the Space reports it substituted, carried in the preview
+// response's header as a percent-encoded JSON list. A header that is absent,
+// malformed, or not a list reads as no report rather than a broken line.
+function missingFontsOf(response: Response): string[] {
+  const header = response.headers.get(MISSING_FONTS_HEADER);
+  if (header === null) return [];
+  try {
+    const answer: unknown = JSON.parse(decodeURIComponent(header));
+    return Array.isArray(answer) ? answer.filter((font) => typeof font === "string") : [];
+  } catch {
+    return [];
+  }
 }
 
-// The isolated document reader: the browser paints the File's inline response
-// (or the Space's converted PDF) with the Space's own sandbox CSP, so an
-// untrusted document never shares this client's origin or scripts. Download
-// and desktop open/save stay one press away when the browser cannot paint the
-// document at all.
+// The Space's converted preview of an Office document: the PDF it rendered as
+// one Blob, and the fonts it substituted. A refused conversion (an
+// unconvertible File or a Space without an engine) answers with a non-2xx
+// status, and a network fault, a cancelled request, or an unreadable body
+// rejects; each is the preview failing, never an error document reaching the
+// frame.
+async function loadConvertedPreview(
+  id: string,
+  signal: AbortSignal,
+): Promise<{ blob: Blob; fonts: string[] }> {
+  const response = await fetch(`/api/files/${encodeURIComponent(id)}/preview`, {
+    signal,
+    credentials: "same-origin",
+    headers: { accept: "application/pdf" },
+  });
+  // A 2xx that carries anything but the document is still a refusal.
+  if (!response.ok || response.headers.get("content-type")?.includes("json")) {
+    throw new Error("preview-unavailable");
+  }
+  const blob = await response.blob();
+  return { blob, fonts: missingFontsOf(response) };
+}
+
+// The isolated document reader: a PDF paints the Space's inline response
+// directly; an Office conversion paints the fetched PDF Blob, which inherits
+// this page's origin and CSP. The Space CSP permits blob content in this frame
+// and the browser's PDF viewer, while the Blob keeps the response's
+// `application/pdf` type. Download and desktop open/save stay one press away
+// when the browser cannot paint the document at all.
 export default function PdfPreview(props: PdfPreviewProps) {
   let closeButton: HTMLButtonElement | undefined;
   const [notice, setNotice] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal(false);
   const [failed, setFailed] = createSignal(false);
-  // The fonts an Office document names that this device lacks, and whether the
-  // Space has answered for the Office document now in the preview. A PDF's
-  // frame mounts at once; an Office document's only after that answer.
+  // The fonts an Office document names that this device lacks, and the Blob
+  // URL of the PDF the Space converted it into. A PDF's frame mounts at once;
+  // an Office document's only once its conversion is in hand.
   const [missingFonts, setMissingFonts] = createSignal<string[]>([]);
-  const [answered, setAnswered] = createSignal(false);
-  const frameReady = () => props.document !== true || answered();
-  // Bumped by a retry, so the Space is asked again before the frame remounts.
+  const [convertedUrl, setConvertedUrl] = createSignal<string | null>(null);
+  // The frame's address: a PDF's own inline response, or the converted Blob
+  // once it exists. Null means the conversion is still on its way.
+  const frameSrc = () =>
+    props.document === true
+      ? convertedUrl()
+      : `/api/files/${encodeURIComponent(props.id)}?inline=1`;
+  // Bumped by a retry, so the Space is asked again for a new Blob.
   const [attempt, setAttempt] = createSignal(0);
   // A late shell answer from the previous PDF can neither unlock nor speak
   // for the document now in the preview.
   let actionGeneration = 0;
-  // The meta answer that may still write this preview. Switching Files bumps
-  // it, so a late refusal or font list never reaches the next document or a
-  // preview that has already closed.
-  let metaGeneration = 0;
-  onCleanup(() => {
-    metaGeneration += 1;
-  });
+  // The conversion whose answer may still write this preview. Switching
+  // Files, retrying, and closing bump it, so a late refusal or PDF never
+  // reaches the next document or a preview that has already closed.
+  let previewGeneration = 0;
 
   createEffect(
     () => props.id,
@@ -75,21 +103,31 @@ export default function PdfPreview(props: PdfPreviewProps) {
   createEffect(
     () => [props.id, props.document === true, attempt()] as const,
     ([id, document]) => {
-      const generation = ++metaGeneration;
+      const generation = ++previewGeneration;
       setMissingFonts([]);
-      setAnswered(false);
+      setConvertedUrl(null);
       if (!document) return;
-      void loadPreviewMeta(id).then(
-        (fonts) => {
-          if (generation !== metaGeneration) return;
+      const controller = new AbortController();
+      // The Blob URL of the conversion that reached the frame, revoked when
+      // this preview gives way to the next File, a retry, or closing.
+      let url: string | null = null;
+      void loadConvertedPreview(id, controller.signal).then(
+        ({ blob, fonts }) => {
+          if (generation !== previewGeneration) return;
+          url = URL.createObjectURL(blob);
           setMissingFonts(fonts);
-          setAnswered(true);
+          setConvertedUrl(url);
         },
         () => {
-          if (generation !== metaGeneration) return;
+          if (generation !== previewGeneration) return;
           setFailed(true);
         },
       );
+      return () => {
+        previewGeneration += 1;
+        controller.abort();
+        if (url !== null) URL.revokeObjectURL(url);
+      };
     },
   );
 
@@ -213,27 +251,29 @@ export default function PdfPreview(props: PdfPreviewProps) {
             </div>
           }
         >
-          <Show when={props.document === true && !answered()}>
-            <p class="pdf-preview__loading" role="status">
-              {t("chat.loading")}
-            </p>
-          </Show>
-          <Show when={missingFonts().length > 0}>
-            <p class="pdf-preview__fonts" role="status">
-              {t("chat.file.missingFonts", { fonts: missingFonts().join(", ") })}
-            </p>
-          </Show>
-          <Show when={frameReady()}>
-            <iframe
-              class="pdf-preview__frame"
-              src={
-                props.document === true
-                  ? `/api/files/${encodeURIComponent(props.id)}/preview`
-                  : `/api/files/${encodeURIComponent(props.id)}?inline=1`
-              }
-              title={props.name}
-              onError={() => setFailed(true)}
-            />
+          <Show
+            when={frameSrc()}
+            fallback={
+              <p class="pdf-preview__loading" role="status">
+                {t("chat.loading")}
+              </p>
+            }
+          >
+            {(src) => (
+              <>
+                <Show when={missingFonts().length > 0}>
+                  <p class="pdf-preview__fonts" role="status">
+                    {t("chat.file.missingFonts", { fonts: missingFonts().join(", ") })}
+                  </p>
+                </Show>
+                <iframe
+                  class="pdf-preview__frame"
+                  src={src()}
+                  title={props.name}
+                  onError={() => setFailed(true)}
+                />
+              </>
+            )}
           </Show>
         </Show>
       </div>
