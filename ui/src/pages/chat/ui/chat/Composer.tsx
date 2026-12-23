@@ -45,6 +45,7 @@ import type { ChatQuote } from "../../model/chatQuote";
 import { canPostGroup } from "../../model/groupAuthority";
 import type { ModelPickerHandle } from "../BotModelPicker";
 import ChatModelValue from "../ChatModelValue";
+import { attachmentLabels } from "./attachmentLabels";
 import ComposerQuote from "./ComposerQuote";
 import { hasMentionToken } from "./groupMentions";
 import type { ChatIdentity } from "./identity";
@@ -217,6 +218,10 @@ export default function Composer(props: ComposerProps) {
   const canPost = () =>
     !modelBlocked() && (!props.group || canPostGroup(props.group, props.account));
   const { composer, identity, status } = props;
+  const attachmentNameLabels = createMemo(() =>
+    attachmentLabels(composer.attachments().map((attachment) => attachment.file.name)),
+  );
+  const [expandedAttachment, setExpandedAttachment] = createSignal<string | null>(null);
   const [fitForm, setFitForm] = createSignal<HTMLFormElement>();
   const [fitInput, setFitInput] = createSignal<HTMLTextAreaElement>();
   let inputEl: HTMLTextAreaElement | undefined;
@@ -1055,34 +1060,80 @@ export default function Composer(props: ComposerProps) {
       <Show when={composer.attachments().length > 0}>
         <ul class="attachment-strip" aria-label={t("chat.attachments.label")}>
           <For each={composer.attachments()}>
-            {(attachment) => (
-              <li class="attachment" title={attachment.file.name}>
-                <Show
-                  when={attachment.previewUrl}
-                  fallback={
-                    <>
-                      <span class="attachment__icon">
-                        <Icon name="file" size="sm" />
-                      </span>
-                      <span class="attachment__name">{attachment.file.name}</span>
-                      <span class="attachment__size">{formatBytes(attachment.file.size)}</span>
-                    </>
-                  }
-                >
-                  {(url) => (
-                    <img class="attachment__image" src={url()} alt={attachment.file.name} />
-                  )}
-                </Show>
-                <IconButton
-                  class="attachment__remove"
-                  icon="x"
-                  size="sm"
-                  shape="circle"
-                  label={t("chat.attachment.remove", { name: attachment.file.name })}
-                  onClick={() => composer.removeAttachment(attachment.id)}
-                />
-              </li>
-            )}
+            {(attachment, index) => {
+              const label = () =>
+                attachmentNameLabels()[index()] ?? {
+                  context: "",
+                  name: attachment.file.name,
+                  version: "",
+                  extension: "",
+                  longName: false,
+                };
+              const expanded = () => expandedAttachment() === attachment.id;
+              const size = formatBytes(attachment.file.size);
+              return (
+                <li class={label().longName ? "attachment attachment--fills-row" : "attachment"}>
+                  <button
+                    type="button"
+                    class="attachment__open"
+                    aria-label={`${attachment.file.name}, ${size}`}
+                    aria-expanded={expanded() ? "true" : "false"}
+                    onClick={() => {
+                      setExpandedAttachment((open) =>
+                        open === attachment.id ? null : attachment.id,
+                      );
+                    }}
+                  >
+                    <Show
+                      when={attachment.previewUrl}
+                      fallback={
+                        <>
+                          <span class="attachment__icon">
+                            <Icon name="file" size="sm" />
+                          </span>
+                          <span class="attachment__text">
+                            <span class="attachment__heading" dir="auto" aria-hidden="true">
+                              <Show when={label().context}>
+                                <span class="attachment__context">{label().context}</span>
+                              </Show>
+                              <span class="attachment__name">{label().name}</span>
+                            </span>
+                            <Show when={label().version}>
+                              <span class="attachment__version">{label().version}</span>
+                            </Show>
+                            <span class="attachment__meta" dir="auto" aria-hidden="true">
+                              <Show when={label().extension}>
+                                <span class="attachment__extension">{label().extension}</span>
+                                <span class="attachment__dot">·</span>
+                              </Show>
+                              <span class="attachment__size">{size}</span>
+                            </span>
+                          </span>
+                        </>
+                      }
+                    >
+                      {(url) => <img class="attachment__image" src={url()} alt="" />}
+                    </Show>
+                  </button>
+                  <IconButton
+                    class="attachment__remove"
+                    icon="x"
+                    size="sm"
+                    shape="circle"
+                    label={t("chat.attachment.remove", { name: attachment.file.name })}
+                    onClick={() => {
+                      if (expanded()) setExpandedAttachment(null);
+                      composer.removeAttachment(attachment.id);
+                    }}
+                  />
+                  <Show when={expanded()}>
+                    <span class="attachment__full" dir="auto" aria-hidden="true">
+                      {attachment.file.name}
+                    </span>
+                  </Show>
+                </li>
+              );
+            }}
           </For>
         </ul>
       </Show>

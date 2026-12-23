@@ -73,7 +73,7 @@ neha file get "$FILE_ID" --out summary.md
 
 ## Send and download in the browser and desktop app
 
-Open the Chat. The + control at the left of the composer opens a file picker. Choose several Files at once, drag several in, or paste several images. Each chosen File shows as a thumbnail or chip above the input; its × removes it. A Message holds up to 10 Files.
+Open the Chat and select **+** to choose up to 10 Files. You can also drag in Files or paste images. When long names start alike, look for the part that differs, such as the language or version. Select an attachment above the message box to check its full name. Select **×** to remove just that File. Neha sends the original name.
 
 Send the Message as usual, with or without text. A Message with Files shows them in order: one image keeps its natural shape, several images form a group, audio plays in place, a PDF or Word, Excel, or PowerPoint document opens in a preview, and any other File shows a card or row with its name and size. In a browser, every file card and row, image viewer, audio player, document preview, and Bot Library File row keeps its download link. In the Neha desktop app, a File card and a row-style File row (for example in a Board's Library) offer **Open** and **Save as…** instead of a download link; an image's card, document preview, audio player, and image viewer offer them too.
 
