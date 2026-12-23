@@ -60,6 +60,11 @@ pub const DOC: Guide = Guide {
             body: include_str!("guides/computer-use.md"),
         },
         GuideReference {
+            name: "hosted-browser",
+            description: "Work efficiently with Hosted browser and screen tools (browser_navigate, browser_snapshot, browser_act, screenshot, screen_act): tool priority, fast navigation, links vs screenshots, and sign-in flow.",
+            body: include_str!("guides/hosted-browser.md"),
+        },
+        GuideReference {
             name: "template",
             description: "Curate a clean Bot template with bot_template_inspect and bot_template_stage, and review its secret scan.",
             body: include_str!("guides/template.md"),
@@ -234,6 +239,7 @@ mod tests {
                 "collaboration",
                 "primary-bot",
                 "computer-use",
+                "hosted-browser",
                 "template",
                 "skill-authoring"
             ]
@@ -283,6 +289,7 @@ mod tests {
             ("collaboration", 5120),
             ("primary-bot", 6144),
             ("computer-use", 4096),
+            ("hosted-browser", 4096),
             ("template", 6144),
             ("skill-authoring", 6144),
         ] {
@@ -333,6 +340,7 @@ mod tests {
                 "collaboration",
                 "primary-bot",
                 "computer-use",
+                "hosted-browser",
                 "template",
                 "skill-authoring"
             ]

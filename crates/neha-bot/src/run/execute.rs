@@ -196,7 +196,7 @@ pub async fn compact_history(
             Some(log.links()),
             &bot_memories,
             pending.locale.as_deref(),
-            super::prompt_capabilities(pending, offered.screens),
+            log.parts.capabilities,
         ),
     );
     // The pre-run flush, summary, and threshold reuse the Run's offered tool
@@ -1186,6 +1186,20 @@ pub enum ScreenOffer {
         app_tools: bool,
         takeover: bool,
     },
+}
+
+impl ScreenOffer {
+    /// Whether this offer exposes any Hosted browser or screen surface
+    /// (`hosted-browser` guide scope).
+    #[must_use]
+    pub const fn has_hosted_surface(self) -> bool {
+        matches!(
+            self,
+            Self::Hosted {
+                images, browser, ..
+            } if images || browser
+        )
+    }
 }
 
 pub fn screens_offered(

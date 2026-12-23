@@ -166,6 +166,10 @@ impl RedactingRuntime<'_> {
                         log.links(),
                     )
                 });
+                let hosted_browser = self
+                    .log
+                    .as_ref()
+                    .is_some_and(|log| log.parts.capabilities.screens.has_hosted_surface());
                 if !neha_bot::run::guide_visible(
                     &state,
                     self.bot,
@@ -173,6 +177,7 @@ impl RedactingRuntime<'_> {
                     Some(self.run),
                     chat,
                     screen_tools,
+                    hosted_browser,
                     guide.name,
                 ) {
                     return Err(format!("the Bot has no skill named {name:?}"));
@@ -188,6 +193,7 @@ impl RedactingRuntime<'_> {
                             Some(self.run),
                             chat,
                             screen_tools,
+                            hosted_browser,
                             reference.name,
                         )
                     })

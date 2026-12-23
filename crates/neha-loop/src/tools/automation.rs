@@ -37,6 +37,12 @@ pub const AUTOMATION_NAMES: [&str; 6] = [
 pub fn automation_specs() -> Vec<ToolSpec> {
     let work =
         json!({"type": "string", "format": "uuid", "description": "The Automation identifier."});
+    let prompt = json!({
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 16384,
+        "description": "Describe the recurring goal/intent (not frozen MCP tool arguments that may drift), and state when to reply `NO_REPLY` if nothing changed."
+    });
     let when = automation_when_schema();
     vec![
         ToolSpec {
@@ -47,7 +53,7 @@ pub fn automation_specs() -> Vec<ToolSpec> {
                 "type": "object",
                 "properties": {
                     "name": {"type": "string", "minLength": 1, "maxLength": 80},
-                    "prompt": {"type": "string", "minLength": 1, "maxLength": 16384},
+                    "prompt": prompt.clone(),
                     "when": when.clone()
                 },
                 "required": ["name", "when", "prompt"],
@@ -70,7 +76,7 @@ pub fn automation_specs() -> Vec<ToolSpec> {
                     "work": work,
                     "name": {"type": "string", "minLength": 1, "maxLength": 80},
                     "trigger": when,
-                    "prompt": {"type": "string", "minLength": 1, "maxLength": 16384},
+                    "prompt": prompt,
                     "paused": {"type": "boolean"}
                 },
                 "required": ["work"],

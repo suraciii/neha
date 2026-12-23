@@ -1558,6 +1558,15 @@ fn automation_tools_state_when_to_use_them_and_how_to_finish() {
             create.description
         );
     }
+    for name in [AUTOMATION_CREATE, AUTOMATION_UPDATE] {
+        let prompt_desc = find(name).parameters["properties"]["prompt"]["description"]
+            .as_str()
+            .expect("prompt property carries authoring guidance");
+        assert!(
+            prompt_desc.contains("goal/intent") && prompt_desc.contains("NO_REPLY"),
+            "{name} prompt guidance: {prompt_desc}"
+        );
+    }
     for name in [AUTOMATION_UPDATE, AUTOMATION_PAUSE, AUTOMATION_DELETE] {
         let description = &find(name).description;
         assert!(

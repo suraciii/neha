@@ -544,6 +544,7 @@ async fn resume_run_inner(
                 attempted: std::sync::Arc::new(AtomicBool::new(false)),
                 offered,
                 meter: None,
+                channel_plain_text: None,
             },
         ))
         .await;
@@ -777,6 +778,7 @@ async fn resume_run_inner(
                         // again.
                         offered: recovered_offered,
                         meter: None,
+                        channel_plain_text: None,
                     },
                 ))
                 .await;
