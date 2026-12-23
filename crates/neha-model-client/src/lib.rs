@@ -61,8 +61,9 @@ pub use speech::{
     TtsEvent,
 };
 pub use web::{
-    NativeSearchCapability, NativeSearchCost, NativeSearchStrategy, block_native_search,
-    clear_native_search_block, native_search_capability, native_search_is_blocked,
+    NativeSearchCapability, NativeSearchCost, NativeSearchStrategy, SearchBackend,
+    block_native_search, clear_native_search_block, is_cooling_down, native_search_capability,
+    native_search_is_blocked, search,
 };
 
 #[cfg(test)]
@@ -379,6 +380,8 @@ pub struct ModelClient {
     security: neha_net::net::SecurityPolicy,
     /// The dedicated no-redirect pool used by built-in and Provider web APIs.
     web: OnceLock<Result<Arc<reqwest::Client>, String>>,
+    /// The dedicated policy-aware pool used by configurable SearXNG endpoints.
+    search: OnceLock<Result<Arc<reqwest::Client>, String>>,
 }
 
 /// One family of Provider HTTP pools.
@@ -516,6 +519,7 @@ impl ModelClient {
             policy: RetryPolicy::default(),
             security,
             web: OnceLock::new(),
+            search: OnceLock::new(),
         })
     }
 
@@ -543,8 +547,43 @@ impl ModelClient {
         neha_net::net::WebFetchResolver::new(self.security.clone())
     }
 
+    /// Returns the dedicated policy-aware SearXNG pool.
+    pub(crate) fn search_client(&self) -> Result<&Arc<reqwest::Client>, ModelError> {
+        let cell = self.search.get_or_init(|| {
+            let builder = reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(web::fetch::FETCH_TIMEOUT);
+            let builder = neha_net::net::apply_web_search_policy(builder, &self.security)
+                .map_err(|error| error.to_string())?;
+            builder
+                .build()
+                .map(Arc::new)
+                .map_err(|error| error.to_string())
+        });
+        cell.as_ref().map_err(|detail| ModelError::Transport {
+            kind: TransportKind::Other,
+            detail: detail.clone(),
+        })
+    }
+
+    /// Returns a standalone-search resolver without proxy-dial exemptions.
+    pub(crate) fn search_resolver(&self) -> neha_net::net::WebFetchResolver {
+        neha_net::net::WebFetchResolver::for_search(self.security.clone())
+    }
+
     /// Opens an HTTPS-only Provider web API request on the dedicated pool.
     pub(crate) fn post_web_api(&self, url: &str) -> Result<reqwest::RequestBuilder, ModelError> {
+        let url = Self::web_api_url(url)?;
+        Ok(self.web_client()?.post(url))
+    }
+
+    /// Opens an HTTPS-only Provider web API GET on the dedicated pool.
+    pub(crate) fn get_web_api(&self, url: &str) -> Result<reqwest::RequestBuilder, ModelError> {
+        let url = Self::web_api_url(url)?;
+        Ok(self.web_client()?.get(url))
+    }
+
+    fn web_api_url(url: &str) -> Result<reqwest::Url, ModelError> {
         let parsed = reqwest::Url::parse(url).map_err(|_| ModelError::Transport {
             kind: TransportKind::Policy,
             detail: "the web API address is not a valid URL".to_owned(),
@@ -560,7 +599,7 @@ impl ModelClient {
                     .to_owned(),
             });
         }
-        Ok(self.web_client()?.post(url))
+        Ok(parsed)
     }
 
     /// Returns the shared pool for hosting structure tests.

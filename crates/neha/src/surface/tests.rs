@@ -5,7 +5,8 @@ use super::{
     MIN_PROTOCOL_VERSION, McpAdd, MessageSend, PROTOCOL_VERSION, PixelGuildCompanion,
     PixelGuildVariant, ProcessSessionInspect, ProcessSessionList, ProcessSessionStop,
     ProviderProtocol, ServerFrame, Thinking, ThinkingApi, ThinkingLevel, VaultSecret, VaultSet,
-    VaultSubmission, VaultUpdate, parse_client_frame, protocol_version_supported,
+    VaultSubmission, VaultUpdate, WebSearchProviderKind, WebSearchTestResult, parse_client_frame,
+    protocol_version_supported,
 };
 use crate::id::Id;
 
@@ -1716,11 +1717,58 @@ fn computer_mcp_config_commands_carry_the_complete_owner_table() {
 }
 
 #[test]
+fn web_search_test_round_trips_strict_arguments_and_result() {
+    let command = CommandCall::WebSearchTest { personal: true };
+    let wire = serde_json::to_value(&command).unwrap();
+    assert_eq!(wire["name"], "web_search_test");
+    assert_eq!(wire["args"]["personal"], true);
+    assert_eq!(
+        serde_json::from_value::<CommandCall>(wire).unwrap(),
+        command
+    );
+    assert!(
+        serde_json::from_str::<CommandCall>(r#"{"name":"web_search_test","args":{}}"#).is_err(),
+        "the personal flag is not optional"
+    );
+
+    let failed = WebSearchTestResult {
+        ok: false,
+        provider: WebSearchProviderKind::Searxng,
+        provider_name: "SearXNG".to_owned(),
+        result_count: 0,
+        error: Some("the SearXNG backend has no base URL".to_owned()),
+    };
+    let wire = serde_json::to_value(&failed).unwrap();
+    assert_eq!(wire["provider"], "searxng");
+    assert_eq!(wire["provider_name"], "SearXNG");
+    assert_eq!(wire["result_count"], 0);
+    assert_eq!(wire["error"], "the SearXNG backend has no base URL");
+    assert_eq!(
+        serde_json::from_value::<WebSearchTestResult>(wire).unwrap(),
+        failed
+    );
+
+    let passed = WebSearchTestResult {
+        ok: true,
+        provider: WebSearchProviderKind::DeepSeek,
+        provider_name: "DeepSeek Search".to_owned(),
+        result_count: 3,
+        error: None,
+    };
+    let wire = serde_json::to_value(&passed).unwrap();
+    assert!(wire.get("error").is_none(), "a success omits the error");
+    assert_eq!(
+        serde_json::from_value::<WebSearchTestResult>(wire).unwrap(),
+        passed
+    );
+}
+
+#[test]
 fn this_build_speaks_only_the_current_protocol() {
     // The pre-release window is closed: pin both ends so a new command or
     // closed-enum value cannot ship without moving the protocol version
     // and the client's handshake.
-    assert_eq!(PROTOCOL_VERSION, 45);
+    assert_eq!(PROTOCOL_VERSION, 46);
     assert_eq!(MIN_PROTOCOL_VERSION, PROTOCOL_VERSION);
 }
 

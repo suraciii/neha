@@ -1575,7 +1575,7 @@ impl PlaneModel {
                 acting,
                 solo,
                 scope,
-                effective.provider,
+                &effective,
             )
             .await
         };

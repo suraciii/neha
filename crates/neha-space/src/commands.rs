@@ -649,6 +649,9 @@ async fn execute_inner(
                 .await
         }
         CommandCall::WebSearchGet => web_search::web_search_get(context, account).await,
+        CommandCall::WebSearchTest { personal } => {
+            web_search::web_search_test(context, account, personal).await
+        }
         CommandCall::SpaceWebSearchSet {
             config,
             api_key,

@@ -50,6 +50,7 @@ mod security;
 mod settings;
 mod single_origin;
 mod spaces;
+mod web_search;
 
 #[test]
 fn each_deployment_policy_states_its_own_sign_in_and_egress_rules() {

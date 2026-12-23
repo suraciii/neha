@@ -261,7 +261,7 @@ enum Top {
         #[command(subcommand)]
         command: providers::ModelCommand,
     },
-    /// Show or change the Space's and your personal web search configuration.
+    /// Show, change, or test the Space's and your personal web search configuration.
     WebSearch {
         #[command(subcommand)]
         command: web_search::WebSearchCommand,

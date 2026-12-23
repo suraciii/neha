@@ -100,6 +100,7 @@ macro_rules! with_command_results {
             "approval_exception_toggle" => $crate::responses::ApprovalExceptionsResult,
             "space_review_model_set" => $crate::responses::SpaceReviewModelSetResult,
             "web_search_get" => ::neha::surface::WebSearchSettingsView,
+            "web_search_test" => ::neha::surface::WebSearchTestResult,
             "space_web_search_set" => ::neha::surface::WebSearchSettingsView,
             "personal_web_search_set" => ::neha::surface::WebSearchSettingsView,
             "presence_report" => $crate::responses::PresenceReportResult,

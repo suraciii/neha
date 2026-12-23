@@ -22,7 +22,10 @@
 
   .web-search__actions {
     display: flex;
+    flex-wrap: wrap;
+    align-items: center;
     justify-content: flex-start;
+    gap: var(--sp-2);
     margin-top: var(--sp-1);
   }
 

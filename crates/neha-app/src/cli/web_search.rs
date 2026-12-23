@@ -10,7 +10,7 @@ use anyhow::Result;
 use clap::{Args, Subcommand};
 use neha::surface::{
     CommandCall, StoredWebSearchConfig, VaultSecret, WebSearchMode, WebSearchProviderKind,
-    WebSearchSettingsView,
+    WebSearchSettingsView, WebSearchTestResult,
 };
 
 use super::resolve::read_secret;
@@ -34,6 +34,15 @@ pub(super) enum WebSearchCommand {
         #[command(flatten)]
         options: WebSearchSetOptions,
     },
+    /// Test the saved web search configuration with one live search.
+    Test {
+        /// Test your Personal configuration instead of the Space's.
+        #[arg(long)]
+        personal: bool,
+        /// Print the result as JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Args)]
@@ -42,10 +51,13 @@ pub(super) struct WebSearchSetOptions {
     /// keeps the scope's saved mode.
     #[arg(long, value_parser = ["auto", "prefer-native", "off"])]
     pub(super) mode: Option<String>,
-    /// Dedicated search backend: auto or deepseek. Omitted keeps the scope's
-    /// saved provider.
-    #[arg(long, value_parser = ["auto", "deepseek"])]
+    /// Dedicated search backend: auto, deepseek, tavily, brave, or searxng.
+    /// Omitted keeps the scope's saved provider.
+    #[arg(long, value_parser = ["auto", "deepseek", "tavily", "brave", "searxng"])]
     pub(super) provider: Option<String>,
+    /// The SearXNG instance base URL; only valid with the searxng backend.
+    #[arg(long, value_name = "URL")]
+    pub(super) base_url: Option<String>,
     /// Read a replacement API key from stdin.
     #[arg(long, conflicts_with_all = ["api_key_file", "clear_api_key"])]
     pub(super) api_key_stdin: bool,
@@ -63,6 +75,7 @@ pub(super) async fn run(command: WebSearchCommand) -> Result<()> {
         WebSearchCommand::Show { json } => show(&credential, json).await,
         WebSearchCommand::SetSpace { options } => set(&credential, options, true).await,
         WebSearchCommand::SetPersonal { options } => set(&credential, options, false).await,
+        WebSearchCommand::Test { personal, json } => test(&credential, personal, json).await,
     }
 }
 
@@ -86,6 +99,16 @@ async fn set(credential: &Credential, options: WebSearchSetOptions, space: bool)
     } else {
         current.personal.unwrap_or_default()
     };
+    let provider = match options.provider.as_deref() {
+        Some("auto") => WebSearchProviderKind::Auto,
+        Some("deepseek") => WebSearchProviderKind::DeepSeek,
+        Some("tavily") => WebSearchProviderKind::Tavily,
+        Some("brave") => WebSearchProviderKind::Brave,
+        Some("searxng") => WebSearchProviderKind::Searxng,
+        Some(_) => unreachable!("clap checked the provider"),
+        None => saved.provider,
+    };
+    let base_url = merge_base_url(&saved, provider, options.base_url.clone())?;
     let config = StoredWebSearchConfig {
         mode: match options.mode.as_deref() {
             Some("auto") => WebSearchMode::Auto,
@@ -94,13 +117,8 @@ async fn set(credential: &Credential, options: WebSearchSetOptions, space: bool)
             Some(_) => unreachable!("clap checked the mode"),
             None => saved.mode,
         },
-        provider: match options.provider.as_deref() {
-            Some("auto") => WebSearchProviderKind::Auto,
-            Some("deepseek") => WebSearchProviderKind::DeepSeek,
-            Some(_) => unreachable!("clap checked the provider"),
-            None => saved.provider,
-        },
-        base_url: None,
+        provider,
+        base_url,
         price_per_1k_micro_usd: None,
     };
     let api_key = read_optional_key(&options)?;
@@ -123,6 +141,62 @@ async fn set(credential: &Credential, options: WebSearchSetOptions, space: bool)
         if space { "Space" } else { "Personal" }
     );
     write_settings(&settings)
+}
+
+/// Resolves the base URL a set command sends from the saved configuration and
+/// the explicit flag. SearXNG alone takes a base URL, and it always needs one.
+fn merge_base_url(
+    saved: &neha::surface::WebSearchConfigView,
+    provider: WebSearchProviderKind,
+    requested: Option<String>,
+) -> Result<Option<String>> {
+    match (provider, requested) {
+        (WebSearchProviderKind::Searxng, Some(url)) => {
+            let url = url.trim();
+            if url.is_empty() {
+                anyhow::bail!("--base-url must not be empty");
+            }
+            Ok(Some(url.to_owned()))
+        }
+        (WebSearchProviderKind::Searxng, None) => match saved.provider {
+            WebSearchProviderKind::Searxng
+                if saved
+                    .base_url
+                    .as_deref()
+                    .is_some_and(|url| !url.trim().is_empty()) =>
+            {
+                Ok(saved.base_url.clone())
+            }
+            _ => anyhow::bail!(
+                "--provider searxng requires --base-url; SearXNG needs its instance URL"
+            ),
+        },
+        (_, Some(_)) => anyhow::bail!("--base-url is only valid with --provider searxng"),
+        (_, None) => Ok(None),
+    }
+}
+
+/// Runs one live search with the saved configuration and reports the result.
+async fn test(credential: &Credential, personal: bool, json: bool) -> Result<()> {
+    let result: WebSearchTestResult =
+        client::command_typed(credential, CommandCall::WebSearchTest { personal }).await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&result)?);
+    } else {
+        println!(
+            "Web search test {}: provider={} results={}",
+            if result.ok { "passed" } else { "failed" },
+            result.provider_name,
+            result.result_count
+        );
+        if let Some(error) = &result.error {
+            println!("  error: {}", super::escape_text(error));
+        }
+    }
+    if !result.ok {
+        anyhow::bail!("Web search test failed");
+    }
+    Ok(())
 }
 
 /// Reads a key only when a key source was named or configured. Omitting every
@@ -211,4 +285,67 @@ fn provider_label(provider: WebSearchProviderKind) -> &'static str {
 
 fn yes_no(value: bool) -> &'static str {
     if value { "yes" } else { "no" }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use neha::surface::WebSearchConfigView;
+
+    fn saved(provider: WebSearchProviderKind, base_url: Option<&str>) -> WebSearchConfigView {
+        WebSearchConfigView {
+            mode: WebSearchMode::Auto,
+            provider,
+            base_url: base_url.map(str::to_owned),
+            has_api_key: false,
+            price_per_1k_micro_usd: None,
+        }
+    }
+
+    #[test]
+    fn base_url_is_only_sent_for_searxng_and_kept_when_provider_is_omitted() {
+        use WebSearchProviderKind::{Auto, Brave, DeepSeek, Searxng, Tavily};
+
+        // Switching to SearXNG needs its instance URL, and the flag is
+        // trimmed; omitting the provider keeps the saved SearXNG URL.
+        assert!(
+            merge_base_url(&saved(Auto, None), Searxng, None)
+                .unwrap_err()
+                .to_string()
+                .contains("--base-url")
+        );
+        let merged = merge_base_url(
+            &saved(Auto, None),
+            Searxng,
+            Some(" https://searxng.example ".to_owned()),
+        )
+        .unwrap();
+        assert_eq!(merged.as_deref(), Some("https://searxng.example"));
+        let kept = merge_base_url(
+            &saved(Searxng, Some("http://searx.lan:8080")),
+            Searxng,
+            None,
+        )
+        .unwrap();
+        assert_eq!(kept.as_deref(), Some("http://searx.lan:8080"));
+
+        // No other backend takes a base URL, and switching away clears one.
+        for provider in [Auto, DeepSeek, Tavily, Brave] {
+            assert!(
+                merge_base_url(
+                    &saved(Searxng, Some("http://searx.lan")),
+                    provider,
+                    Some("http://other.example".to_owned()),
+                )
+                .is_err(),
+                "{provider:?}"
+            );
+            assert_eq!(
+                merge_base_url(&saved(Searxng, Some("http://searx.lan")), provider, None,).unwrap(),
+                None,
+                "{provider:?}"
+            );
+        }
+        assert!(merge_base_url(&saved(Auto, None), Searxng, Some("   ".to_owned())).is_err());
+    }
 }

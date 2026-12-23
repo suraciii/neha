@@ -48,6 +48,8 @@ pub struct DeploymentCatalog {
 /// transiently unsealed API key.
 #[derive(Clone)]
 pub struct ResolvedDeploymentWebSearch {
+    /// The dedicated backend this runtime calls.
+    pub provider: neha::surface::WebSearchProviderKind,
     /// The upstream search backend's base address.
     pub base_url: String,
     /// The unsealed upstream API key, held only in memory for one call.
@@ -73,6 +75,7 @@ impl std::fmt::Debug for ResolvedDeploymentWebSearch {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("ResolvedDeploymentWebSearch")
+            .field("provider", &self.provider)
             .field("base_url", &self.base_url)
             .field("api_key", &"<redacted>")
             .field("provider_name", &self.provider_name)

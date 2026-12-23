@@ -14,7 +14,9 @@ use neha::surface::{
     StoredWebSearchConfig, WebSearchConfigView, WebSearchMode, WebSearchProviderKind,
 };
 use neha::usage::ProviderScope;
-use neha_model_client::web::{NativeSearchCapability, NativeSearchCost, NativeSearchStrategy};
+use neha_model_client::web::{
+    NativeSearchCapability, NativeSearchCost, NativeSearchStrategy, SearchBackend,
+};
 use neha_record::billing::DelegatedModels;
 use neha_record::state::{ProviderView, State, StateCollections as _};
 
@@ -27,18 +29,30 @@ pub(crate) const DEEPSEEK_SEARCH_PRICE_PER_1K_MICRO_USD: u64 = 750_000;
 /// The DeepSeek API base address a dedicated Search key uses.
 const DEEPSEEK_DEFAULT_BASE_URL: &str = "https://api.deepseek.com";
 
+/// The Tavily API base address; the dedicated adapter uses its fixed endpoint.
+const TAVILY_DEFAULT_BASE_URL: &str = "https://api.tavily.com";
+
+/// The Brave Search API base address; the dedicated adapter uses its fixed
+/// endpoint.
+const BRAVE_DEFAULT_BASE_URL: &str = "https://api.search.brave.com";
+
 /// Where the built-in `web_search` tool sends its query.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ClientSearchSource {
-    /// DeepSeek's standalone `/v1/tools/search` API, through a Space or
-    /// Personal Provider key.
-    DeepSeek {
+    /// A dedicated backend through a Space or Personal key slot, or a reused
+    /// same-scope DeepSeek Provider key.
+    Dedicated {
+        /// The backend this supply serves.
+        provider: WebSearchProviderKind,
         /// The Provider scope whose key and ledger the search uses.
         scope: ProviderScope,
     },
     /// The Deployment's hosted standalone search, billed through the Control
     /// Plane.
-    Deployment,
+    Deployment {
+        /// The backend the hosted supply serves.
+        provider: WebSearchProviderKind,
+    },
 }
 
 /// The web tools one Run step offers and the runtime note it carries.
@@ -60,6 +74,8 @@ pub(crate) struct WebToolPlan {
 /// The dedicated search backend one call uses.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ResolvedClientSearch {
+    /// The dedicated backend this supply calls.
+    pub provider: WebSearchProviderKind,
     /// The base address of the search API.
     pub base_url: String,
     /// The unsealed API key, held transiently in memory.
@@ -78,6 +94,7 @@ impl std::fmt::Debug for ResolvedClientSearch {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("ResolvedClientSearch")
+            .field("provider", &self.provider)
             .field("base_url", &self.base_url)
             .field("api_key", &"<redacted>")
             .field("provider_id", &self.provider_id)
@@ -93,9 +110,14 @@ impl ResolvedClientSearch {
     #[must_use]
     pub(crate) fn source(&self) -> ClientSearchSource {
         if self.scope == ProviderScope::Deployment {
-            ClientSearchSource::Deployment
+            ClientSearchSource::Deployment {
+                provider: self.provider,
+            }
         } else {
-            ClientSearchSource::DeepSeek { scope: self.scope }
+            ClientSearchSource::Dedicated {
+                provider: self.provider,
+                scope: self.scope,
+            }
         }
     }
 }
@@ -106,6 +128,12 @@ impl ResolvedClientSearch {
 pub(crate) struct ClientSearchScope {
     /// Whether the Space allows Personal Providers.
     pub allow_personal_providers: bool,
+    /// The acting User's stored Personal search configuration, when one
+    /// exists. The key slot is bound to this configuration's backend.
+    pub personal_config: Option<StoredWebSearchConfig>,
+    /// The Space's stored search configuration, when one exists. The Space
+    /// key slot is bound to this configuration's backend.
+    pub space_config: Option<StoredWebSearchConfig>,
     /// The acting User's enabled Personal DeepSeek Provider, when one exists.
     pub personal_provider: Option<ProviderView>,
     /// The Space's enabled Space DeepSeek Provider, when one exists.
@@ -139,8 +167,13 @@ impl ClientSearchScope {
                     && provider_is_deepseek(provider)
             })
             .cloned();
+        let personal_config = include_personal
+            .then(|| state.user_web_search(&acting).cloned())
+            .flatten();
         Self {
             allow_personal_providers: state.allow_personal_providers(),
+            personal_config,
+            space_config: state.space_web_search(),
             personal_provider,
             space_provider,
         }
@@ -178,22 +211,143 @@ fn provider_is_deepseek(provider: &ProviderView) -> bool {
     })
 }
 
-fn deepseek_supply(
+/// Maps a resolved dedicated backend to the model client's backend selector.
+#[must_use]
+pub(crate) const fn search_backend(provider: WebSearchProviderKind) -> SearchBackend {
+    match provider {
+        // An Automatic supply is resolved to a concrete backend; a Deployment
+        // Automatic runtime is the PR 1 DeepSeek hosted reuse.
+        WebSearchProviderKind::Auto | WebSearchProviderKind::DeepSeek => SearchBackend::DeepSeek,
+        WebSearchProviderKind::Tavily => SearchBackend::Tavily,
+        WebSearchProviderKind::Brave => SearchBackend::Brave,
+        WebSearchProviderKind::Searxng => SearchBackend::Searxng,
+    }
+}
+
+/// The per-1,000-call price of one Space or Personal dedicated backend.
+///
+/// Only DeepSeek's standalone API is billed by Neha; the other backends are
+/// paid by the User directly while their request count still reaches Usage.
+const fn search_price_per_1k_micro_usd(provider: WebSearchProviderKind) -> u64 {
+    match provider {
+        WebSearchProviderKind::DeepSeek => DEEPSEEK_SEARCH_PRICE_PER_1K_MICRO_USD,
+        _ => 0,
+    }
+}
+
+/// Whether a resolved backend is inside its process-local cooldown window.
+fn provider_is_cooling_down(provider: WebSearchProviderKind, base_url: &str) -> bool {
+    neha_model_client::web::is_cooling_down(search_backend(provider), base_url)
+}
+
+/// Builds a supply paid by a dedicated Space or Personal key slot.
+fn dedicated_supply(
+    provider: WebSearchProviderKind,
+    base_url: String,
+    api_key: String,
+    scope: ProviderScope,
+) -> ResolvedClientSearch {
+    ResolvedClientSearch {
+        provider,
+        base_url,
+        api_key,
+        provider_id: dedicated_search_provider_id(scope),
+        provider_name: provider_label(provider).to_owned(),
+        scope,
+        price_per_1k_micro_usd: search_price_per_1k_micro_usd(provider),
+    }
+}
+
+/// Builds a DeepSeek supply from a reused same-scope Model Provider key.
+fn provider_supply(
     base_url: String,
     api_key: String,
     scope: ProviderScope,
     provider_id: Id,
-    provider_name: &str,
-    price_per_1k_micro_usd: u64,
 ) -> ResolvedClientSearch {
     ResolvedClientSearch {
+        provider: WebSearchProviderKind::DeepSeek,
         base_url,
         api_key,
         provider_id,
-        provider_name: provider_name.to_owned(),
+        provider_name: provider_label(WebSearchProviderKind::DeepSeek).to_owned(),
         scope,
-        price_per_1k_micro_usd,
+        price_per_1k_micro_usd: DEEPSEEK_SEARCH_PRICE_PER_1K_MICRO_USD,
     }
+}
+
+/// Whether a scope's stored configuration binds its dedicated key slot to the
+/// named backend.
+///
+/// A key slot is bound to the backend and base URL stored for its scope. An
+/// `Auto` configuration still binds a legacy PR 1 DeepSeek standalone key.
+fn key_slot_binds(config: Option<&StoredWebSearchConfig>, provider: WebSearchProviderKind) -> bool {
+    config.is_some_and(|config| {
+        config.provider == provider
+            || (provider == WebSearchProviderKind::DeepSeek
+                && config.provider == WebSearchProviderKind::Auto)
+    })
+}
+
+/// Reads one scope's dedicated Search key when that slot is bound to the
+/// requested backend.
+async fn dedicated_key(
+    secrets: &crate::secrets::Secrets,
+    user: Option<Id>,
+    config: Option<&StoredWebSearchConfig>,
+    provider: WebSearchProviderKind,
+) -> Option<String> {
+    if !key_slot_binds(config, provider) {
+        return None;
+    }
+    match secrets.web_search_key(user).await {
+        Ok(Some(api_key)) if !api_key.trim().is_empty() => Some(api_key),
+        _ => None,
+    }
+}
+
+/// Turns a Deployment hosted runtime into a supply.
+///
+/// `expected` is the backend an explicit configuration named; `None` accepts
+/// the runtime's own provider for Automatic. Explicit providers are never
+/// silently served by a different backend. An Automatic hosted runtime is the
+/// PR 1 DeepSeek reuse.
+fn deployment_supply(
+    runtime: neha_record::billing::DeploymentWebSearchRuntime,
+    expected: Option<WebSearchProviderKind>,
+) -> Option<ResolvedClientSearch> {
+    let provider = match runtime.provider {
+        WebSearchProviderKind::Auto => WebSearchProviderKind::DeepSeek,
+        provider => provider,
+    };
+    if expected.is_some_and(|expected| expected != provider) {
+        return None;
+    }
+    Some(ResolvedClientSearch {
+        provider,
+        base_url: runtime.base_url,
+        api_key: runtime.api_key,
+        provider_id: runtime.provider_id,
+        provider_name: runtime.provider_name,
+        scope: ProviderScope::Deployment,
+        price_per_1k_micro_usd: runtime
+            .price_per_1k_micro_usd
+            .unwrap_or(search_price_per_1k_micro_usd(provider)),
+    })
+}
+
+/// Resolves a Deployment hosted supply, when one is configured.
+async fn resolve_deployment_search(
+    delegated: Option<(Id, &Arc<dyn DelegatedModels>)>,
+    expected: Option<WebSearchProviderKind>,
+) -> Option<ResolvedClientSearch> {
+    let (space_id, delegated) = delegated?;
+    let runtime = delegated
+        .resolve_web_search_runtime(space_id)
+        .await
+        .ok()
+        .flatten()?;
+    deployment_supply(runtime, expected)
 }
 
 /// Resolves the dedicated client search supply one container may use.
@@ -201,7 +355,9 @@ fn deepseek_supply(
 /// The order is the acting User's own scope in their solo container, then the
 /// Space's, then the Deployment's. A dedicated Search key takes precedence
 /// over reusing a same-scope DeepSeek Model Provider key, and a shared
-/// container never reads any Personal key or Personal Provider.
+/// container never reads any Personal key or Personal Provider. An explicit
+/// provider is never replaced by another backend; for Automatic, a candidate
+/// already cooling down after a provider failure is skipped.
 pub(crate) async fn resolve_client_search(
     scope: &ClientSearchScope,
     secrets: &crate::secrets::Secrets,
@@ -209,16 +365,56 @@ pub(crate) async fn resolve_client_search(
     acting: Id,
     solo: bool,
     effective_scope: WebSearchScope,
-    provider: WebSearchProviderKind,
+    config: &StoredWebSearchConfig,
 ) -> Option<ResolvedClientSearch> {
-    // This release routes only DeepSeek's standalone API. An unsupported
-    // backend that somehow reached the record yields no client supply.
-    if !matches!(
-        provider,
-        WebSearchProviderKind::Auto | WebSearchProviderKind::DeepSeek
-    ) {
-        return None;
-    }
+    resolve_client_search_inner(
+        scope,
+        secrets,
+        delegated,
+        acting,
+        solo,
+        effective_scope,
+        config,
+        true,
+    )
+    .await
+}
+
+/// Resolves a diagnostic Test's source. Unlike routing, a Test still tries
+/// Automatic candidates that are in their cooldown window.
+pub(crate) async fn resolve_client_search_for_test(
+    scope: &ClientSearchScope,
+    secrets: &crate::secrets::Secrets,
+    delegated: Option<(Id, &Arc<dyn DelegatedModels>)>,
+    acting: Id,
+    solo: bool,
+    effective_scope: WebSearchScope,
+    config: &StoredWebSearchConfig,
+) -> Option<ResolvedClientSearch> {
+    resolve_client_search_inner(
+        scope,
+        secrets,
+        delegated,
+        acting,
+        solo,
+        effective_scope,
+        config,
+        false,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn resolve_client_search_inner(
+    scope: &ClientSearchScope,
+    secrets: &crate::secrets::Secrets,
+    delegated: Option<(Id, &Arc<dyn DelegatedModels>)>,
+    acting: Id,
+    solo: bool,
+    effective_scope: WebSearchScope,
+    config: &StoredWebSearchConfig,
+    respect_cooldown: bool,
+) -> Option<ResolvedClientSearch> {
     let personal_allowed = solo
         && scope.allow_personal_providers
         && matches!(
@@ -226,73 +422,274 @@ pub(crate) async fn resolve_client_search(
             WebSearchScope::Personal | WebSearchScope::Default
         );
     let space_allowed = !matches!(effective_scope, WebSearchScope::Deployment);
+    match config.provider {
+        WebSearchProviderKind::Auto => {
+            resolve_automatic_search(
+                scope,
+                secrets,
+                delegated,
+                acting,
+                personal_allowed,
+                space_allowed,
+                respect_cooldown,
+            )
+            .await
+        }
+        WebSearchProviderKind::DeepSeek => {
+            resolve_explicit_deepseek(
+                scope,
+                secrets,
+                delegated,
+                acting,
+                personal_allowed,
+                space_allowed,
+            )
+            .await
+        }
+        WebSearchProviderKind::Tavily | WebSearchProviderKind::Brave => {
+            resolve_explicit_keyed(
+                scope,
+                secrets,
+                delegated,
+                acting,
+                personal_allowed,
+                space_allowed,
+                config.provider,
+            )
+            .await
+        }
+        WebSearchProviderKind::Searxng => {
+            resolve_explicit_searxng(delegated, personal_allowed, effective_scope, config).await
+        }
+    }
+}
+
+/// Resolves an Automatic supply: DeepSeek reuse first, then the Deployment's
+/// hosted runtime. A candidate in cooldown is skipped.
+async fn resolve_automatic_search(
+    scope: &ClientSearchScope,
+    secrets: &crate::secrets::Secrets,
+    delegated: Option<(Id, &Arc<dyn DelegatedModels>)>,
+    acting: Id,
+    personal_allowed: bool,
+    space_allowed: bool,
+    respect_cooldown: bool,
+) -> Option<ResolvedClientSearch> {
+    use WebSearchProviderKind::DeepSeek;
+
     if personal_allowed {
-        if let Ok(Some(api_key)) = secrets.web_search_key(Some(acting)).await
-            && !api_key.trim().is_empty()
+        if let Some(api_key) = dedicated_key(
+            secrets,
+            Some(acting),
+            scope.personal_config.as_ref(),
+            DeepSeek,
+        )
+        .await
+            && !(respect_cooldown && provider_is_cooling_down(DeepSeek, DEEPSEEK_DEFAULT_BASE_URL))
         {
-            return Some(deepseek_supply(
+            return Some(dedicated_supply(
+                DeepSeek,
                 DEEPSEEK_DEFAULT_BASE_URL.to_owned(),
                 api_key,
                 ProviderScope::Personal,
-                dedicated_search_provider_id(ProviderScope::Personal),
-                "DeepSeek Search",
-                DEEPSEEK_SEARCH_PRICE_PER_1K_MICRO_USD,
+            ));
+        }
+        if let Some(provider) = scope.personal_provider.as_ref()
+            && !(respect_cooldown && provider_is_cooling_down(DeepSeek, &provider.base_url))
+            && let Ok(api_key) = secrets.provider_key(provider.id).await
+        {
+            return Some(provider_supply(
+                provider.base_url.clone(),
+                api_key,
+                ProviderScope::Personal,
+                provider.id,
+            ));
+        }
+    }
+    if space_allowed {
+        if let Some(api_key) =
+            dedicated_key(secrets, None, scope.space_config.as_ref(), DeepSeek).await
+            && !(respect_cooldown && provider_is_cooling_down(DeepSeek, DEEPSEEK_DEFAULT_BASE_URL))
+        {
+            return Some(dedicated_supply(
+                DeepSeek,
+                DEEPSEEK_DEFAULT_BASE_URL.to_owned(),
+                api_key,
+                ProviderScope::Space,
+            ));
+        }
+        if let Some(provider) = scope.space_provider.as_ref()
+            && !(respect_cooldown && provider_is_cooling_down(DeepSeek, &provider.base_url))
+            && let Ok(api_key) = secrets.provider_key(provider.id).await
+        {
+            return Some(provider_supply(
+                provider.base_url.clone(),
+                api_key,
+                ProviderScope::Space,
+                provider.id,
+            ));
+        }
+    }
+    let resolved = resolve_deployment_search(delegated, None).await?;
+    if respect_cooldown && provider_is_cooling_down(resolved.provider, &resolved.base_url) {
+        return None;
+    }
+    Some(resolved)
+}
+
+/// Resolves an explicit DeepSeek supply. It is never replaced by another
+/// backend; the runtime reports its cooldown instead.
+async fn resolve_explicit_deepseek(
+    scope: &ClientSearchScope,
+    secrets: &crate::secrets::Secrets,
+    delegated: Option<(Id, &Arc<dyn DelegatedModels>)>,
+    acting: Id,
+    personal_allowed: bool,
+    space_allowed: bool,
+) -> Option<ResolvedClientSearch> {
+    use WebSearchProviderKind::DeepSeek;
+
+    if personal_allowed {
+        if let Some(api_key) = dedicated_key(
+            secrets,
+            Some(acting),
+            scope.personal_config.as_ref(),
+            DeepSeek,
+        )
+        .await
+        {
+            return Some(dedicated_supply(
+                DeepSeek,
+                DEEPSEEK_DEFAULT_BASE_URL.to_owned(),
+                api_key,
+                ProviderScope::Personal,
             ));
         }
         if let Some(provider) = scope.personal_provider.as_ref()
             && let Ok(api_key) = secrets.provider_key(provider.id).await
         {
-            return Some(deepseek_supply(
+            return Some(provider_supply(
                 provider.base_url.clone(),
                 api_key,
                 ProviderScope::Personal,
                 provider.id,
-                "DeepSeek Search",
-                DEEPSEEK_SEARCH_PRICE_PER_1K_MICRO_USD,
             ));
         }
     }
-    if space_allowed
-        && let Ok(Some(api_key)) = secrets.web_search_key(None).await
-        && !api_key.trim().is_empty()
+    if space_allowed {
+        if let Some(api_key) =
+            dedicated_key(secrets, None, scope.space_config.as_ref(), DeepSeek).await
+        {
+            return Some(dedicated_supply(
+                DeepSeek,
+                DEEPSEEK_DEFAULT_BASE_URL.to_owned(),
+                api_key,
+                ProviderScope::Space,
+            ));
+        }
+        if let Some(provider) = scope.space_provider.as_ref()
+            && let Ok(api_key) = secrets.provider_key(provider.id).await
+        {
+            return Some(provider_supply(
+                provider.base_url.clone(),
+                api_key,
+                ProviderScope::Space,
+                provider.id,
+            ));
+        }
+    }
+    resolve_deployment_search(delegated, Some(DeepSeek)).await
+}
+
+/// Resolves an explicit Tavily or Brave supply from its scope's dedicated key
+/// slot, then the Deployment's hosted supply.
+async fn resolve_explicit_keyed(
+    scope: &ClientSearchScope,
+    secrets: &crate::secrets::Secrets,
+    delegated: Option<(Id, &Arc<dyn DelegatedModels>)>,
+    acting: Id,
+    personal_allowed: bool,
+    space_allowed: bool,
+    provider: WebSearchProviderKind,
+) -> Option<ResolvedClientSearch> {
+    let base_url = match provider {
+        WebSearchProviderKind::Tavily => TAVILY_DEFAULT_BASE_URL,
+        WebSearchProviderKind::Brave => BRAVE_DEFAULT_BASE_URL,
+        _ => return None,
+    };
+    if personal_allowed
+        && let Some(api_key) = dedicated_key(
+            secrets,
+            Some(acting),
+            scope.personal_config.as_ref(),
+            provider,
+        )
+        .await
     {
-        return Some(deepseek_supply(
-            DEEPSEEK_DEFAULT_BASE_URL.to_owned(),
+        return Some(dedicated_supply(
+            provider,
+            base_url.to_owned(),
+            api_key,
+            ProviderScope::Personal,
+        ));
+    }
+    if space_allowed
+        && let Some(api_key) =
+            dedicated_key(secrets, None, scope.space_config.as_ref(), provider).await
+    {
+        return Some(dedicated_supply(
+            provider,
+            base_url.to_owned(),
             api_key,
             ProviderScope::Space,
-            dedicated_search_provider_id(ProviderScope::Space),
-            "DeepSeek Search",
-            DEEPSEEK_SEARCH_PRICE_PER_1K_MICRO_USD,
         ));
     }
-    if space_allowed
-        && let Some(provider) = scope.space_provider.as_ref()
-        && let Ok(api_key) = secrets.provider_key(provider.id).await
-    {
-        return Some(deepseek_supply(
-            provider.base_url.clone(),
-            api_key,
-            ProviderScope::Space,
-            provider.id,
-            "DeepSeek Search",
-            DEEPSEEK_SEARCH_PRICE_PER_1K_MICRO_USD,
-        ));
+    resolve_deployment_search(delegated, Some(provider)).await
+}
+
+/// Resolves an explicit SearXNG supply. SearXNG is keyless: its base URL comes
+/// from the effective stored configuration.
+async fn resolve_explicit_searxng(
+    delegated: Option<(Id, &Arc<dyn DelegatedModels>)>,
+    personal_allowed: bool,
+    effective_scope: WebSearchScope,
+    config: &StoredWebSearchConfig,
+) -> Option<ResolvedClientSearch> {
+    if effective_scope == WebSearchScope::Deployment {
+        return resolve_deployment_search(delegated, Some(WebSearchProviderKind::Searxng)).await;
     }
-    if let Some((space_id, delegated)) = delegated
-        && let Ok(Some(runtime)) = delegated.resolve_web_search_runtime(space_id).await
-    {
-        return Some(deepseek_supply(
-            runtime.base_url,
-            runtime.api_key,
-            ProviderScope::Deployment,
-            runtime.provider_id,
-            &runtime.provider_name,
-            runtime
-                .price_per_1k_micro_usd
-                .unwrap_or(DEEPSEEK_SEARCH_PRICE_PER_1K_MICRO_USD),
-        ));
+    let base_url = config.base_url.as_deref()?.trim().to_owned();
+    let scope = match effective_scope {
+        WebSearchScope::Personal if personal_allowed => ProviderScope::Personal,
+        WebSearchScope::Personal => return None,
+        WebSearchScope::Space | WebSearchScope::Default => ProviderScope::Space,
+        WebSearchScope::Deployment => return None,
+    };
+    Some(dedicated_supply(
+        WebSearchProviderKind::Searxng,
+        base_url,
+        String::new(),
+        scope,
+    ))
+}
+
+/// Returns the sentence a Run with no search source carries.
+fn no_search_note(config: &StoredWebSearchConfig, can_configure: bool) -> String {
+    let base = if can_configure {
+        NO_SEARCH_CAN_CONFIGURE_NOTE
+    } else {
+        NO_SEARCH_ASK_ADMIN_NOTE
+    };
+    if config.names_provider() {
+        let backend = provider_label(config.provider);
+        let missing = match config.provider {
+            WebSearchProviderKind::Searxng => "has no usable base URL",
+            _ => "has no usable API key",
+        };
+        format!("The configured {backend} web search backend {missing}. {base}")
+    } else {
+        base.to_owned()
     }
-    None
 }
 
 /// The sentence a Run reads when it has no web search source and its User can
@@ -308,21 +705,6 @@ pub(crate) const NO_SEARCH_ASK_ADMIN_NOTE: &str = "No web search source is conne
      cannot browse the web. Never invent URLs or cite sources you did not read. If the User \
      needs current web information, say that a Space Admin must enable web search in Settings \
      -> Models.";
-
-/// Returns the one-line note a Run with no search source carries.
-fn no_search_note(config: &StoredWebSearchConfig, can_configure: bool) -> String {
-    let base = if can_configure {
-        NO_SEARCH_CAN_CONFIGURE_NOTE
-    } else {
-        NO_SEARCH_ASK_ADMIN_NOTE
-    };
-    if config.names_provider() {
-        let backend = provider_label(config.provider);
-        format!("The configured {backend} web search backend has no usable API key. {base}")
-    } else {
-        base.to_owned()
-    }
-}
 
 /// The human-readable name of one dedicated backend.
 #[must_use]
@@ -523,6 +905,14 @@ mod tests {
         )
     }
 
+    fn dedicated(provider: WebSearchProviderKind, scope: ProviderScope) -> ClientSearchSource {
+        ClientSearchSource::Dedicated { provider, scope }
+    }
+
+    fn deployment(provider: WebSearchProviderKind) -> ClientSearchSource {
+        ClientSearchSource::Deployment { provider }
+    }
+
     fn openai() -> NativeSearchCapability {
         capability(
             true,
@@ -537,9 +927,10 @@ mod tests {
         let plan = plan_step_web_tools(
             &config(WebSearchMode::Off, WebSearchProviderKind::Auto),
             deepseek(),
-            Some(ClientSearchSource::DeepSeek {
-                scope: ProviderScope::Space,
-            }),
+            Some(dedicated(
+                WebSearchProviderKind::DeepSeek,
+                ProviderScope::Space,
+            )),
             false,
             true,
         );
@@ -552,9 +943,10 @@ mod tests {
         let plan = plan_step_web_tools(
             &config(WebSearchMode::Auto, WebSearchProviderKind::Auto),
             deepseek(),
-            Some(ClientSearchSource::DeepSeek {
-                scope: ProviderScope::Space,
-            }),
+            Some(dedicated(
+                WebSearchProviderKind::DeepSeek,
+                ProviderScope::Space,
+            )),
             false,
             true,
         );
@@ -570,13 +962,16 @@ mod tests {
         let plan = plan_step_web_tools(
             &config(WebSearchMode::Auto, WebSearchProviderKind::Auto),
             openai(),
-            Some(ClientSearchSource::Deployment),
+            Some(deployment(WebSearchProviderKind::DeepSeek)),
             false,
             true,
         );
         assert!(plan.native_web_search.is_none());
         assert!(plan.offer_web_search && plan.offer_web_fetch);
-        assert_eq!(plan.client_search, Some(ClientSearchSource::Deployment));
+        assert_eq!(
+            plan.client_search,
+            Some(deployment(WebSearchProviderKind::DeepSeek))
+        );
     }
 
     #[test]
@@ -600,14 +995,143 @@ mod tests {
         let plan = plan_step_web_tools(
             &config(WebSearchMode::Auto, WebSearchProviderKind::DeepSeek),
             deepseek(),
-            Some(ClientSearchSource::DeepSeek {
-                scope: ProviderScope::Space,
-            }),
+            Some(dedicated(
+                WebSearchProviderKind::DeepSeek,
+                ProviderScope::Space,
+            )),
             false,
             true,
         );
         assert!(plan.native_web_search.is_none());
         assert!(plan.offer_web_search && plan.offer_web_fetch);
+    }
+
+    #[test]
+    fn every_explicit_provider_is_respected_before_native_search() {
+        for provider in [
+            WebSearchProviderKind::DeepSeek,
+            WebSearchProviderKind::Tavily,
+            WebSearchProviderKind::Brave,
+            WebSearchProviderKind::Searxng,
+        ] {
+            let source = dedicated(provider, ProviderScope::Space);
+            let plan = plan_step_web_tools(
+                &config(WebSearchMode::Auto, provider),
+                deepseek(),
+                Some(source.clone()),
+                false,
+                true,
+            );
+            assert!(plan.native_web_search.is_none(), "{provider:?}");
+            assert!(
+                plan.offer_web_search && plan.offer_web_fetch,
+                "{provider:?}"
+            );
+            assert_eq!(plan.client_search, Some(source));
+        }
+    }
+
+    #[test]
+    fn an_unusable_explicit_provider_never_falls_back_to_native_search() {
+        for provider in [
+            WebSearchProviderKind::DeepSeek,
+            WebSearchProviderKind::Tavily,
+            WebSearchProviderKind::Brave,
+            WebSearchProviderKind::Searxng,
+        ] {
+            let plan = plan_step_web_tools(
+                &config(WebSearchMode::Auto, provider),
+                deepseek(),
+                None,
+                false,
+                true,
+            );
+            assert!(plan.native_web_search.is_none(), "{provider:?}");
+            assert!(!plan.offer_web_search, "{provider:?}");
+            let note = plan.note.expect("a note explains the missing search");
+            assert!(
+                note.contains(provider_label(provider)),
+                "{provider:?}: {note}"
+            );
+            if provider == WebSearchProviderKind::Searxng {
+                assert!(note.contains("base URL"), "{note}");
+                assert!(!note.contains("API key"), "{note}");
+            } else {
+                assert!(note.contains("API key"), "{note}");
+            }
+        }
+    }
+
+    #[test]
+    fn search_backends_and_prices_map_from_the_provider_kind() {
+        assert_eq!(
+            search_backend(WebSearchProviderKind::Auto),
+            SearchBackend::DeepSeek
+        );
+        assert_eq!(
+            search_backend(WebSearchProviderKind::DeepSeek),
+            SearchBackend::DeepSeek
+        );
+        assert_eq!(
+            search_backend(WebSearchProviderKind::Tavily),
+            SearchBackend::Tavily
+        );
+        assert_eq!(
+            search_backend(WebSearchProviderKind::Brave),
+            SearchBackend::Brave
+        );
+        assert_eq!(
+            search_backend(WebSearchProviderKind::Searxng),
+            SearchBackend::Searxng
+        );
+        assert_eq!(
+            search_price_per_1k_micro_usd(WebSearchProviderKind::DeepSeek),
+            DEEPSEEK_SEARCH_PRICE_PER_1K_MICRO_USD
+        );
+        for provider in [
+            WebSearchProviderKind::Tavily,
+            WebSearchProviderKind::Brave,
+            WebSearchProviderKind::Searxng,
+        ] {
+            assert_eq!(search_price_per_1k_micro_usd(provider), 0, "{provider:?}");
+        }
+    }
+
+    #[test]
+    fn a_resolved_source_carries_its_provider_and_redacts_the_key() {
+        let resolved = ResolvedClientSearch {
+            provider: WebSearchProviderKind::Searxng,
+            base_url: "https://searxng.example".to_owned(),
+            api_key: "sk-secret-sentinel".to_owned(),
+            provider_id: Id::new(),
+            provider_name: "SearXNG".to_owned(),
+            scope: ProviderScope::Space,
+            price_per_1k_micro_usd: 0,
+        };
+        assert_eq!(
+            resolved.source(),
+            ClientSearchSource::Dedicated {
+                provider: WebSearchProviderKind::Searxng,
+                scope: ProviderScope::Space,
+            }
+        );
+        let debug = format!("{resolved:?}");
+        assert!(debug.contains("Searxng"));
+        assert!(debug.contains("<redacted>"));
+        assert!(!debug.contains("sk-secret-sentinel"));
+
+        let hosted = ResolvedClientSearch {
+            scope: ProviderScope::Deployment,
+            provider: WebSearchProviderKind::Tavily,
+            api_key: String::new(),
+            ..resolved
+        };
+        assert_eq!(
+            hosted.source(),
+            ClientSearchSource::Deployment {
+                provider: WebSearchProviderKind::Tavily,
+            }
+        );
     }
 
     #[test]
@@ -651,9 +1175,10 @@ mod tests {
         let native = plan_step_web_tools(
             &config(WebSearchMode::PreferNative, WebSearchProviderKind::Auto),
             openai(),
-            Some(ClientSearchSource::DeepSeek {
-                scope: ProviderScope::Personal,
-            }),
+            Some(dedicated(
+                WebSearchProviderKind::DeepSeek,
+                ProviderScope::Personal,
+            )),
             false,
             true,
         );
@@ -661,9 +1186,10 @@ mod tests {
         let fallback = plan_step_web_tools(
             &config(WebSearchMode::PreferNative, WebSearchProviderKind::Auto),
             openai(),
-            Some(ClientSearchSource::DeepSeek {
-                scope: ProviderScope::Personal,
-            }),
+            Some(dedicated(
+                WebSearchProviderKind::DeepSeek,
+                ProviderScope::Personal,
+            )),
             true,
             true,
         );

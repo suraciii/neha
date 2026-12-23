@@ -7,9 +7,64 @@ use std::time::{Duration, Instant};
 use neha::surface::ProviderProtocol;
 use serde_json::Value;
 
+use crate::ModelClient;
+
 pub(crate) mod activity;
+mod brave;
+pub mod cooldown;
 pub mod deepseek;
 pub mod fetch;
+mod searxng;
+mod tavily;
+
+pub use cooldown::is_cooling_down;
+
+/// Backend selector for the unified standalone search call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SearchBackend {
+    /// DeepSeek's independent Tools API.
+    DeepSeek,
+    /// Tavily's fixed official Search API.
+    Tavily,
+    /// Brave's fixed official Web Search API.
+    Brave,
+    /// A self-hosted or Operator-configured SearXNG instance.
+    Searxng,
+}
+
+/// Runs one search on the named backend. `api_key` is ignored for SearXNG.
+///
+/// A successful Tavily, Brave, or SearXNG call counts one request even when it
+/// returns no results. DeepSeek retains its non-empty-result billing behavior.
+/// Cool down is recorded only for rate limits, server errors, timeouts, and
+/// transport failures; callers decide whether to skip a cooling backend.
+pub async fn search(
+    client: &ModelClient,
+    backend: SearchBackend,
+    base_url: &str,
+    api_key: &str,
+    query: &str,
+) -> Result<WebSearchResult, WebError> {
+    let result = match backend {
+        SearchBackend::DeepSeek => deepseek::search(client, base_url, api_key, query).await,
+        SearchBackend::Tavily => tavily::search(client, api_key, query).await,
+        SearchBackend::Brave => brave::search(client, api_key, query).await,
+        SearchBackend::Searxng => searxng::search(client, base_url, query).await,
+    };
+    match result {
+        Ok(result) => {
+            cooldown::clear(backend, base_url);
+            Ok(result)
+        }
+        Err(mut error) => {
+            scrub_search_error(&mut error, api_key);
+            if error.is_cooldown_worthy() {
+                cooldown::record_failure(backend, base_url, &error);
+            }
+            Err(error)
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests;
@@ -502,12 +557,27 @@ impl From<super::ModelError> for WebError {
     }
 }
 
+impl WebError {
+    /// Whether this failure should pause standalone Search for this backend.
+    ///
+    /// Policy refusals and request/protocol errors are not transient outages.
+    #[must_use]
+    pub fn is_cooldown_worthy(&self) -> bool {
+        match self {
+            Self::Timeout | Self::Transport(_) => true,
+            Self::Http { status, .. } => *status == 429 || (500..=599).contains(status),
+            _ => false,
+        }
+    }
+}
+
 /// A successful client-side search and its normalized activity record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WebSearchResult {
     /// The activity to persist for taint and source display.
     pub activity: neha::model::WebActivityRecord,
-    /// Successful billable API requests (`0` for an empty search).
+    /// Successful billable API requests. Dedicated backends count an empty
+    /// result; DeepSeek retains its non-empty-result behavior.
     pub billable_requests: u64,
     /// Model-facing results, including long summaries when the Provider gave one.
     pub results: Vec<WebSearchResultItem>,
@@ -546,4 +616,114 @@ pub struct WebFetchPage {
     pub activity: neha::model::WebActivityRecord,
     /// Successful billable Provider API requests; built-in Fetch is always `0`.
     pub billable_requests: u64,
+}
+
+pub(super) fn validate_search_query(query: &str) -> Result<&str, WebError> {
+    let query = query.trim();
+    if query.is_empty() || query.chars().count() > 10_000 {
+        return Err(WebError::InvalidUrl(
+            "the search query must contain 1 to 10000 characters".to_owned(),
+        ));
+    }
+    Ok(query)
+}
+
+pub(super) fn dedicated_search_result(
+    query: &str,
+    values: &[Value],
+    content_key: &str,
+) -> WebSearchResult {
+    let results = values
+        .iter()
+        .filter_map(|value| dedicated_search_result_item(value, content_key))
+        .take(neha::model::MAX_WEB_ACTIVITY_SOURCES)
+        .collect::<Vec<_>>();
+    let sources = results
+        .iter()
+        .map(|item| neha::model::WebSource::new(&item.title, &item.url, item.snippet.clone()))
+        .collect();
+    WebSearchResult {
+        activity: neha::model::WebActivityRecord::search(vec![query.to_owned()], sources),
+        billable_requests: 1,
+        results,
+    }
+}
+
+fn dedicated_search_result_item(value: &Value, content_key: &str) -> Option<WebSearchResultItem> {
+    let source = activity::source_from_value(value)?;
+    Some(WebSearchResultItem {
+        title: source.title,
+        url: source.url,
+        snippet: value
+            .get(content_key)
+            .and_then(Value::as_str)
+            .filter(|snippet| !snippet.is_empty())
+            .map(|snippet| snippet.chars().take(1_000).collect()),
+        summary: None,
+    })
+}
+
+pub(super) async fn successful_json(
+    response: reqwest::Response,
+    api_key: &str,
+) -> Result<Value, WebError> {
+    let status = response.status();
+    if !status.is_success() {
+        let bytes = fetch::read_body_limit(response).await?;
+        let body = String::from_utf8_lossy(&bytes).into_owned();
+        return Err(http_error(status, &body, api_key));
+    }
+    let bytes = fetch::read_body_limit(response).await?;
+    serde_json::from_slice(&bytes).map_err(|_| WebError::Protocol)
+}
+
+pub(super) fn http_error(status: reqwest::StatusCode, body: &str, api_key: &str) -> WebError {
+    let detail = serde_json::from_str::<Value>(body)
+        .ok()
+        .map(|value| crate::provider_error(&value, "").trim().to_owned())
+        .filter(|detail: &String| !detail.is_empty())
+        .unwrap_or_else(|| crate::truncate_detail(body));
+    let secrets = neha::redact::SecretSet::single(api_key);
+    let detail = secrets.scrub_text(&detail);
+    WebError::Http {
+        status: status.as_u16(),
+        detail: crate::truncate_detail(&if secrets.contains_unredacted_in_text(&detail) {
+            "[redacted]".to_owned()
+        } else {
+            detail
+        }),
+    }
+}
+
+pub(super) fn transport_error(error: reqwest::Error) -> WebError {
+    if error.is_timeout() {
+        WebError::Timeout
+    } else if neha_net::net::find_policy_error(&error).is_some() {
+        WebError::Policy
+    } else {
+        let detail = error.url().map_or_else(
+            || error.to_string(),
+            |url| error.to_string().replace(url.as_str(), "<url>"),
+        );
+        WebError::Transport(crate::truncate_detail(&detail))
+    }
+}
+
+fn scrub_search_error(error: &mut WebError, api_key: &str) {
+    if api_key.is_empty() {
+        return;
+    }
+    let secrets = neha::redact::SecretSet::single(api_key);
+    let scrub = |detail: &mut String| {
+        *detail = secrets.scrub_text(detail);
+        if secrets.contains_unredacted_in_text(detail) {
+            *detail = "[redacted]".to_owned();
+        }
+    };
+    match error {
+        WebError::InvalidUrl(detail) | WebError::Transport(detail) => scrub(detail),
+        WebError::Http { detail, .. } => scrub(detail),
+        WebError::RedirectApprovalRequired { url } => scrub(url),
+        _ => {}
+    }
 }

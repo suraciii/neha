@@ -347,6 +347,7 @@ fn is_plain_http_url(value: &str) -> bool {
         && url.username().is_empty()
         && url.password().is_none()
         && url.query().is_none()
+        && url.fragment().is_none()
 }
 
 /// The web search configuration a client reads.
@@ -389,6 +390,30 @@ impl WebSearchConfigView {
     pub fn automatic() -> Self {
         Self::from_stored(&StoredWebSearchConfig::default(), false)
     }
+}
+
+/// The result of testing one scope's saved web search configuration.
+///
+/// A test is diagnostic: it runs one live search with the saved backend and
+/// key, records no Usage row, and never debits a hosted Deployment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct WebSearchTestResult {
+    /// Whether the test search succeeded.
+    pub ok: bool,
+    /// The backend the test exercised; for a resolved Automatic supply, the
+    /// backend Automatic selected.
+    pub provider: WebSearchProviderKind,
+    /// The human-readable backend name, such as `"SearXNG"`.
+    pub provider_name: String,
+    /// How many results the test search returned; an empty successful search
+    /// reports `0`.
+    pub result_count: usize,
+    /// A safe, user-facing reason the test failed, when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<String>,
 }
 
 /// The web search configuration a client reads and edits from Settings.

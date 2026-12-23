@@ -23,39 +23,67 @@ Open **Settings → Models**, scroll to **Web search**, and expand the line that
 
 **Search provider** names where results come from:
 
-- **Automatic** reuses a DeepSeek Provider you already connected (its key, within the same scope) for the standalone DeepSeek Search API, or uses the Model's built-in search. No search key of its own is needed when a DeepSeek Provider is already there.
-- **DeepSeek Search** always uses the standalone DeepSeek Search API. Enter a **DeepSeek Search API key** for the Space (an Admin sets this) or for your own private Bots (in the **My models** scope, when the Space allows Personal Providers). The key is stored sealed and is never shown again; the page only says whether a key is saved.
+- **Automatic** reuses a DeepSeek Provider you already connected (its key, within the same scope) for the standalone DeepSeek Search API, uses the Deployment's hosted search when one is configured, or uses the Model's built-in search. No search key of its own is needed when a DeepSeek Provider is already there.
+- **DeepSeek Search** uses the standalone DeepSeek Search API. Enter a **DeepSeek Search API key** for the Space (an Admin sets this) or for your own private Bots (in the **My models** scope, when the Space allows Personal Providers). The key is stored sealed and is never shown again; the page only says whether a key is saved.
+- **Tavily** uses the Tavily Search API with a **Tavily API key** saved for this scope. Tavily bills your own Tavily account; Neha records each request with no per-search fee of its own.
+- **Brave** uses the Brave Search API with a **Brave Search API key** saved for this scope. Brave bills your own Brave account; Neha records each request with no per-search fee of its own.
+- **SearXNG** uses the SearXNG instance at the **Base URL** saved for this scope. Enter an `http://` or `https://` Base URL without embedded credentials; SearXNG needs no API key. A Space that allows private endpoints can reach a private or loopback SearXNG instance, while a Hosted deployment refuses private addresses unless the host is on the Deployment's outbound allowlist. Neha records each request with no per-search fee of its own.
 
-The collapsed line states what this scope is set to, for example `Automatic · DeepSeek Search · key saved` or `Off`. When another scope overrides it (your Personal setting, or a Deployment default), expanding the fold names what Runs you start here actually use. A Member who cannot change the Space setting sees it read-only and is told that only a Space Admin can change it.
+A named provider is a promise. In Automatic mode, a saved dedicated backend is used instead of the Model's built-in search, and the Run does not silently move to another backend. Under Prefer the Model's built-in search, the Model's own search still wins when it is available. If the backend has no usable key or Base URL, the Run keeps `web_fetch` and the Bot says that the configured search source is unavailable.
+
+**Switching backends and keys.** Saving a different provider or a different SearXNG Base URL without entering a new key clears the saved key, so a key is never sent to a backend it was not saved for. In a Space or Personal scope, Automatic and DeepSeek Search share the DeepSeek Search key slot, so switching between those two keeps the saved key; every other change clears it. On a Deployment, changing the provider or Base URL clears the sealed key. Saving SearXNG clears a stored key. The page shows only whether a key is saved, never the key itself; enter the key again for the new provider when it needs one.
+
+**Test** checks the saved configuration for the scope. It calls the saved backend with the saved key or Base URL, then shows the number of results or a safe error message. Save the configuration and key first; Test always reads what is saved. Test records no usage, charges nothing, and does not wait for a cooldown before it calls the saved backend.
+
+The collapsed line states what this scope is set to, for example `Automatic · DeepSeek Search · key saved`, `Automatic · Tavily · no key`, `Automatic · SearXNG · https://search.example.com`, or `Off`. When another scope overrides it (your Personal setting, or a Deployment default), expanding the fold names what Runs you start here actually use. A Member who cannot change the Space setting sees it read-only and is told that only a Space Admin can change it.
 
 **Where to set it:**
 
 - **Space**: **Settings → Models** on the **Space** scope, in **Web search**, for every Bot in the Space. The Space Owner and Admins can save it.
 - **Personal**: **Settings → Models → My models**, in **Web search**, for your own Bots in your private chats, when the Space allows Personal Providers. A shared Group or shared Board never uses your Personal setting or key.
-- **Deployment**: the Control Plane has no web search setting. If the Deployment already runs an enabled official DeepSeek Provider, a Space without its own search setting can reuse it under Automatic.
+- **Deployment**: **Console → Administration → Models**, in **Deployment Web search**. An Operator chooses the backend, enters the SearXNG Base URL when needed, saves an API key, sets a price per 1,000 searches (`0` means Free), and can **Test** the saved configuration. A Space without its own Web search setting uses the Deployment's. Under **Automatic**, a Deployment backend set to Automatic reuses an enabled official DeepSeek Deployment Provider and ignores a dedicated Deployment key.
 
-The `neha web-search` CLI reads and writes the same settings:
+The `neha web-search` CLI reads and writes the same Space and Personal settings:
 
 ```bash
 neha web-search show
 neha web-search show --json
 neha web-search set-space --mode auto --provider deepseek --api-key-stdin
+neha web-search set-space --provider tavily --api-key-stdin
+neha web-search set-space --provider brave --api-key-stdin
+neha web-search set-space --provider searxng --base-url https://search.example.com
 neha web-search set-personal --mode auto --provider auto
 neha web-search set-space --mode off
 neha web-search set-space --clear-api-key
+neha web-search test
+neha web-search test --personal --json
 ```
 
-`--mode` accepts `auto`, `prefer-native`, and `off`; `--provider` accepts `auto` and `deepseek`. A key is read from standard input (`--api-key-stdin`), a file (`--api-key-file PATH`), or `NEHA_WEB_SEARCH_KEY`; it is never a raw command-line argument. Omitting `--mode` or `--provider` keeps the saved value, and omitting every key option keeps the saved key.
+`--mode` accepts `auto`, `prefer-native`, and `off`; `--provider` accepts `auto`, `deepseek`, `tavily`, `brave`, and `searxng`. `--base-url` applies to SearXNG only, and switching to `searxng` requires it. A key is read from standard input (`--api-key-stdin`), a file (`--api-key-file PATH`), or `NEHA_WEB_SEARCH_KEY`; it is never a raw command-line argument. Omitting `--mode` or `--provider` keeps the saved value, and omitting every key option keeps the saved key unless the provider or Base URL changes. `web-search test` exits non-zero when the test fails.
+
+An Operator runs the Deployment settings from the CLI with `neha operator web-search`:
+
+```bash
+neha operator web-search show --json
+neha operator web-search set --provider tavily --price-per-1k-usd 0.50
+neha operator web-search set-key
+neha operator web-search clear-key
+neha operator web-search test
+```
+
+`set` accepts `--mode`, `--provider`, `--base-url`, `--price-per-1k-usd`, and `--free`. The Deployment's mode is inherited by Spaces without their own setting. `set-key` reads the key from `NEHA_WEB_SEARCH_KEY`, `--api-key-stdin`, or `--api-key-file PATH`; it never takes a raw secret flag.
 
 ## How Automatic picks a source
 
 For each Run, the Space chooses one search supply before the first step; it never offers two search tools at once. If a Provider refuses its built-in search during that Run, the Space stops sending it for the rest of the Run and the next Run plans again:
 
-1. **A dedicated search provider you named** (DeepSeek Search) takes precedence over the Model's own search. It uses the DeepSeek Search API with that scope's key, or a reused DeepSeek Provider key in the same scope. If its key is missing, the Space does not silently fall back to a paid built-in search: the Run gets only `web_fetch` and a note saying the configured search source has no usable key.
+1. **A dedicated search provider you named** (DeepSeek Search, Tavily, Brave, or SearXNG) takes precedence over the Model's own search. It uses that scope's key or Base URL, or a reused DeepSeek Provider key in the same scope for DeepSeek Search. If its key or Base URL is missing, the Run gets only `web_fetch` and a note saying the configured search source has no usable key.
 2. **Otherwise, free built-in search first.** A Model reached through its official direct host that supports search at no per-search fee (for example DeepSeek through `api.deepseek.com`) uses its own server-side search.
-3. **Cheapest paid source before a paid built-in search.** If the Model's built-in search bills per search (OpenAI and Anthropic charge about $10 per 1,000 searches), the Space first uses an available low-cost standalone source — the DeepSeek Search API at $0.75 per 1,000 searches, reusing a DeepSeek Provider key in the same scope, or the Deployment's DeepSeek Provider.
+3. **Cheapest paid source before a paid built-in search.** If the Model's built-in search bills per search (OpenAI and Anthropic charge about $10 per 1,000 searches), the Space first uses an available low-cost standalone source — the DeepSeek Search API at $0.75 per 1,000 searches, reusing a DeepSeek Provider key in the same scope, or the Deployment's hosted search.
 4. **Otherwise the Model's built-in search**, if it supports one.
 5. **No search source at all** leaves only `web_fetch`, so a Bot can still read a page you link. The Bot is told not to invent URLs and says plainly that it has no web search.
+
+**Cooldown after provider errors.** When a dedicated backend answers with a rate limit, a server error, a timeout, or a connection failure, the Space stops calling that backend for 30 seconds and doubles the wait on each consecutive failure, up to 5 minutes. A successful call clears the wait. A rejected key or request (HTTP 400, 401, or 403) fails directly without a cooldown. Automatic skips a backend that is cooling down and moves to the next source; a provider you named is not replaced, and its Run gets a clear failure message that the backend is cooling down. `web_fetch` never enters a cooldown.
 
 Built-in search covers the official direct endpoints of the Models Neha knows: DeepSeek (`deepseek_web_search` and `deepseek_read_url`), OpenAI Responses (`web_search`), Anthropic Messages (`web_search`), Alibaba Cloud Qwen, and Zhipu GLM. Moonshot Kimi's standalone search endpoint is not enabled, so Kimi is treated as having no built-in search. A custom endpoint or proxy is not assumed to support a vendor's private search fields.
 
@@ -67,11 +95,14 @@ When a Model has no native page reader (or its reader is not enabled), the Space
 | --- | --- |
 | DeepSeek built-in search | $0 per search; its tokens count as ordinary Model usage. |
 | DeepSeek Search standalone (`web_search`) | $0.75 per 1,000 successful calls, charged per call. |
+| Tavily and Brave | No Neha fee; your own Tavily or Brave account bills you. The request count is recorded. |
+| SearXNG | No per-search fee; the request count is recorded. |
+| Deployment hosted search | The Operator's price per 1,000 successful calls, charged to the Space's Deployment credit balance; a price of `0` means Free. |
 | OpenAI and Anthropic built-in search | About $10 per 1,000 searches, as the Provider bills it. |
 | Alibaba Cloud Qwen and Zhipu GLM built-in search | The request count is recorded, but the per-search fee is not yet priced, so no per-search fee is charged. |
 | `web_fetch` | No per-call fee; the text it returns counts as Model input tokens. |
 
-A standalone search writes one `web_search` call to the Usage ledger; the Usage pages and a Run's token breakdown show the `web_search` call kind and the number of web search requests beside the token counters. Built-in search requests arrive with the Model call that made them and are billed with its usage. [Usage and Run limits](usage.md) covers the ledger, quotas, and cost display.
+A standalone search writes one `web_search` call to the Usage ledger; the Usage pages and a Run's token breakdown show the `web_search` call kind and the number of web search requests beside the token counters. Built-in search requests arrive with the Model call that made them and are billed with its usage. A paid Deployment hosted search also debits the Space's credit balance at the Operator's price; a Free (`0`) hosted search records the request without needing a credit balance. A paused or suspended Space still cannot use hosted search. [Usage and Run limits](usage.md) covers the ledger, quotas, and cost display.
 
 ## Privacy, approvals, and untrusted content
 
@@ -80,6 +111,8 @@ Search results and page text come from the open web. Neha treats them as untrust
 - **The Run becomes externally tainted.** As soon as a Model reply carries a web search or page read, the Run is marked as having read outside content, before any of that step's tool calls ask for approval. Auto review and approval rules then treat later actions with that context in mind, and a page read to a host not already grounded by your own message, this Run's search results, or pages it read asks for a one-time approval.
 - **A tainted Run's new host needs one Allow.** The approval says the action shares your data outside this chat. There is no "Always allow" for that page read: each new host is a single decision. You can Deny it; the Bot continues without that page.
 - **A shared Group or Board is fenced from Personal settings.** Only the Space configuration (or Deployment) applies there. Your Personal search key never leaves your own container.
+- **Search keys stay in headers.** DeepSeek Search, Tavily, and Brave use HTTPS endpoints and send the key in a request header, never in the URL, and they do not follow redirects. The key is sealed at rest and never appears in views, logs, or errors.
+- **SearXNG follows the Space's network policy.** Its Base URL must be `http://` or `https://` without embedded credentials. A Space that allows private endpoints can reach a private or loopback SearXNG instance; cloud metadata addresses are always refused and redirects are not followed.
 - **Vault secrets stay out of URLs.** A `web_fetch` URL that contains a Vault secret — as written or percent-encoded — is refused, and a URL with embedded credentials is refused. Only `http://` and `https://` are accepted.
 - **Loopback and cloud metadata stay unreachable.** Page reads refuse loopback, link-local, and cloud metadata addresses (including their IPv4-mapped IPv6 forms) in every deployment mode, even when the Space allows private endpoints. A hosted multi-Space deployment also refuses private and LAN addresses; a Local Space keeps private, LAN, and Clash Fake-IP addresses reachable for local services. Page reads follow redirects one hop at a time with the same checks (at most five hops), and stop on a cross-host redirect in a tainted Run until you approve the new host.
 - **Bounded reads.** A page read stops at 15 seconds and 5 MiB, asks for text only, and declines binary files and PDFs with a clear message (use the Computer's browser or shell tools instead). Long pages are returned in chunks with an offset.
@@ -96,14 +129,28 @@ While a Run works and after it finishes, the activity card and **View process** 
 
 The reply's source links and the folded rows use the Space's recorded titles and URLs; a link that is not an `http(s)` URL never enters the list, and a link that does not open in a new tab stays plain text.
 
+## Research with search and page reading
+
+Ask a Bot to research a subject and it can search first and read the most relevant pages next. Use `web_search` for discovery — a query and a ranked list of titles, URLs, and excerpts — and `web_fetch` when a result or a link you sent needs the page's actual text. The Model is told to use only URLs that came back from search or from you and to cite those links.
+
+Page reads always use the built-in safe fetch. A search backend's own extraction or crawling feature is not part of `web_fetch`, so a page read keeps the same address, redirect, and approval checks in every configuration.
+
+**Specialized research services.** Providers such as Exa and Firecrawl offer search and extraction APIs beyond the built-in backends. Connect their official MCP server as an MCP server or Plugin — [MCP servers](mcp.md) covers how. Neha does not bundle or preconfigure third-party search credentials; a research Bot can combine the built-in tools with those MCP tools.
+
 ## Troubleshooting
 
-- **A Bot says it cannot search the web.** Search is **Off** for the scope, or the Model has no built-in search and no available search source. As a Space Admin, set a search mode under **Settings → Models**, in **Web search**, connect a DeepSeek Provider, or enter a DeepSeek Search key. A Member who cannot configure it is told to ask a Space Admin.
-- **A Bot can search some Models but not others.** Built-in search depends on the Model and its endpoint. A custom proxy or a local Model gets no server-side search; connect a DeepSeek Provider so Automatic can reuse the standalone DeepSeek Search API.
-- **DeepSeek Search says "no key".** Choose the DeepSeek Search provider and save a key for that scope. Switching back to Automatic keeps the saved key.
+- **A Bot says it cannot search the web.** Search is **Off** for the scope, the Model has no built-in search and no available search source, or the named provider has no usable key or Base URL. As a Space Admin, set a search mode under **Settings → Models**, in **Web search**, save the provider's key or Base URL, connect a DeepSeek Provider, or configure Deployment Web search as the Operator. A Member who cannot configure it is told to ask a Space Admin.
+- **A Bot can search some Models but not others.** Built-in search depends on the Model and its endpoint. A custom proxy or a local Model gets no server-side search; connect a DeepSeek Provider or name a dedicated backend so Automatic has a standalone source.
+- **A named backend is not used.** In Automatic mode, a named provider is never replaced by another backend or by the Model's built-in search; under Prefer the Model's built-in search, the Model's own search wins when available. If a named backend has no usable key or Base URL, the Run keeps only `web_fetch` and says so; save a key or Base URL, or switch the provider.
+- **Switching the provider cleared the key.** Saving a different provider or a different SearXNG Base URL without a new key removes the old sealed key so it is never sent to a backend it was not saved for. In a Space or Personal scope, Automatic and DeepSeek Search share one slot, so switching between them keeps the key; every other provider change clears it. On a Deployment, changing the provider or Base URL clears the sealed key. Enter the key again for the new provider.
+- **DeepSeek Search says "no key".** Choose the DeepSeek Search provider and save a key for that scope. Changing to a different provider removes the saved key (in Space and Personal settings Automatic and DeepSeek Search share one slot), so enter it again for the provider you choose.
+- **SearXNG fails.** Check that the Base URL is `http://` or `https://` with no embedded credentials and that the instance answers there. A private address in a Hosted deployment needs the instance's host on the Deployment's outbound allowlist; cloud metadata addresses and redirects are always refused.
+- **A provider keeps failing with a cooldown message.** A rate limit, server error, timeout, or connection failure pauses that backend for 30 seconds, doubling to 5 minutes. Automatic moves to the next source; a named provider is not replaced and reports the cooldown. **Test** calls the saved backend without waiting out a cooldown, so use it to check a fix. A rejected key does not start a cooldown.
+- **Test failed right after saving.** Test uses the saved configuration and key. Save them first, then run **Test**. A failed Test shows the provider's error message and never the key.
 - **A page read failed.** Check that the URL is `http://` or `https://`. Loopback and cloud metadata addresses are always refused; a hosted multi-Space deployment refuses private addresses too, while a Local Space keeps private and Fake-IP addresses reachable. 15 seconds and 5 MiB are hard limits; PDFs and binary files are declined. A tainted Run reading a new host needs the one-time approval first.
 - **A page read asked for approval.** This is the anti-exfiltration gate: the Run already read outside content and is opening a host it has not grounded. Allow it once, or Deny it.
-- **Where did a search charge come from?** Open **Settings → Usage** and read the `Web search` call type and the web search request count, or a Run's token breakdown. Built-in search is billed with the Model call under that Model's pricing; standalone search appears as a `web_search` call.
+- **Where did a search charge come from?** Open **Settings → Usage** and read the `Web search` call type and the web search request count, or a Run's token breakdown. Built-in search is billed with the Model call under that Model's pricing; standalone search appears as a `web_search` call. Tavily, Brave, and SearXNG searches carry no Neha per-search fee, DeepSeek Search charges $0.75 per 1,000, and Deployment hosted searches debit the Space's credit balance at the Operator's price.
+- **Deployment hosted search was refused.** A paid hosted backend needs Space credit, and a paused or suspended Space cannot use hosted search. A Free (`0`) price needs no credit. Check the Space's credit and hosted status in the Console, and run the Operator **Test** for the backend.
 - **You do not want the Bot to use the web in this Space.** Set the mode to **Off**. It disables both built-in tools for that scope; your own MCP plugins and Computer tools are not affected.
 
 See [Let a Bot work on its Computer](tools.md) for the other built-in tools, [Approvals](approvals.md) for how approval cards and rules work, and [Vault](vault.md) for sealed credentials.

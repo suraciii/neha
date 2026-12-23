@@ -596,6 +596,71 @@ const console = {
   "console.admin.plugins.oauth.reset_hint":
     "Remove every Console OAuth client override and return to the deployment config? Plugin settings stay as they are.",
   "console.admin.plugins.oauth.reset_done": "OAuth clients returned to the deployment config.",
+  "console.admin.webSearch.title": "Deployment Web search",
+  "console.admin.webSearch.hint":
+    "Choose the search backend a Space without its own Web search setting uses. Each call bills the Space's credit balance at the price you set.",
+  "console.admin.webSearch.provider": "Search backend",
+  "console.admin.webSearch.provider.auto": "Automatic",
+  "console.admin.webSearch.provider.auto.hint":
+    "Reuses an enabled official DeepSeek Deployment Provider. Automatic ignores a dedicated key and sets no price.",
+  "console.admin.webSearch.provider.deepseek": "DeepSeek Search",
+  "console.admin.webSearch.provider.deepseek.hint":
+    "DeepSeek's standalone search API, billed at the price you set per 1,000 calls.",
+  "console.admin.webSearch.provider.tavily": "Tavily",
+  "console.admin.webSearch.provider.tavily.hint":
+    "Tavily Search API, billed to the Space at the price you set per 1,000 calls.",
+  "console.admin.webSearch.provider.brave": "Brave",
+  "console.admin.webSearch.provider.brave.hint":
+    "Brave Search API, billed to the Space at the price you set per 1,000 calls.",
+  "console.admin.webSearch.provider.searxng": "SearXNG",
+  "console.admin.webSearch.provider.searxng.hint":
+    "Your SearXNG instance, billed at the price you set per 1,000 calls. No API key is needed.",
+  "console.admin.webSearch.baseUrl": "SearXNG base URL",
+  "console.admin.webSearch.baseUrl.placeholder": "https://search.example.com",
+  "console.admin.webSearch.baseUrl.hint":
+    "An http:// or https:// URL without credentials, a query, or a fragment.",
+  "console.admin.webSearch.baseUrl.required": "Enter the SearXNG base URL.",
+  "console.admin.webSearch.baseUrl.invalid":
+    "Enter an http:// or https:// URL without credentials, a query, or a fragment.",
+  "console.admin.webSearch.price": "Price (USD / 1,000 searches)",
+  "console.admin.webSearch.price.hint": "0 means Free. A dedicated backend needs a price.",
+  "console.admin.webSearch.price.invalid":
+    "Enter a price from 0 to 1,000,000 USD per 1,000 searches.",
+  "console.admin.webSearch.price.current": "Current price: {price} per 1,000 searches",
+  "console.admin.webSearch.price.free": "Free ($0 per 1,000 searches)",
+  "console.admin.webSearch.key": "API key",
+  "console.admin.webSearch.key.deepseek": "DeepSeek Search API key",
+  "console.admin.webSearch.key.tavily": "Tavily API key",
+  "console.admin.webSearch.key.brave": "Brave Search API key",
+  "console.admin.webSearch.key.placeholder": "Paste the API key",
+  "console.admin.webSearch.key.status.saved": "Key saved",
+  "console.admin.webSearch.key.status.missing": "No key saved",
+  "console.admin.webSearch.key.status.available": "Key saved or available",
+  "console.admin.webSearch.key.hint.saved": "A key is saved. Leave this field empty to keep it.",
+  "console.admin.webSearch.key.hint.none":
+    "No key is saved for this backend. Enter one and save the key.",
+  "console.admin.webSearch.key.hint.available":
+    "A key is saved or a Deployment DeepSeek Provider is usable. Enter a new key to replace the sealed key.",
+  "console.admin.webSearch.key.hint.notNeeded": "SearXNG needs no API key.",
+  "console.admin.webSearch.key.hint.auto":
+    "Automatic uses an enabled official DeepSeek Deployment Provider and ignores a dedicated key.",
+  "console.admin.webSearch.key.hint.saveFirst": "Save the backend before you set its key.",
+  "console.admin.webSearch.key.save": "Save key",
+  "console.admin.webSearch.key.clear": "Clear key",
+  "console.admin.webSearch.key.clearConfirm": "Confirm clear",
+  "console.admin.webSearch.key.clearHint":
+    "Clear the sealed Deployment API key? Spaces stop using it until a new key is saved.",
+  "console.admin.webSearch.key.saved": "Deployment web search key saved",
+  "console.admin.webSearch.key.cleared": "Deployment web search key cleared",
+  "console.admin.webSearch.save": "Save",
+  "console.admin.webSearch.saved": "Deployment web search settings saved",
+  "console.admin.webSearch.test": "Test",
+  "console.admin.webSearch.test.hint":
+    "Runs one search with the saved backend. Save first to test changes.",
+  "console.admin.webSearch.test.ok.one": "{provider} returned 1 result.",
+  "console.admin.webSearch.test.ok.many": "{provider} returned {count} results.",
+  "console.admin.webSearch.test.error": "The Deployment web search test failed.",
+  "console.admin.webSearch.loadFailed": "Deployment web search settings could not be read.",
 } as const;
 
 export default console;

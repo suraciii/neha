@@ -51,6 +51,7 @@ impl DeploymentRuntime {
     ) -> DeploymentWebSearchRuntime {
         DeploymentWebSearchRuntime {
             provider_id: Id::from_deterministic(0, &[b"deployment-web-search"]),
+            provider: resolved.provider,
             provider_name: resolved.provider_name,
             base_url: resolved.base_url,
             api_key: resolved.api_key,
@@ -179,6 +180,7 @@ mod tests {
     fn deployment_search_uses_the_deterministic_ledger_provider() {
         let runtime = DeploymentRuntime::web_search_runtime(
             super::super::seam::ResolvedDeploymentWebSearch {
+                provider: neha::surface::WebSearchProviderKind::DeepSeek,
                 base_url: "https://api.deepseek.com/v1".to_owned(),
                 api_key: "sk-test".to_owned(),
                 provider_name: "DeepSeek Search".to_owned(),
@@ -190,8 +192,33 @@ mod tests {
             Id::from_deterministic(0, &[b"deployment-web-search"])
         );
         assert_eq!(runtime.provider_name, "DeepSeek Search");
+        assert_eq!(
+            runtime.provider,
+            neha::surface::WebSearchProviderKind::DeepSeek
+        );
         assert_eq!(runtime.base_url, "https://api.deepseek.com/v1");
         assert_eq!(runtime.price_per_1k_micro_usd, Some(750_000));
+    }
+
+    #[test]
+    fn deployment_search_preserves_the_backend_and_allows_an_empty_searxng_key() {
+        let runtime = DeploymentRuntime::web_search_runtime(
+            super::super::seam::ResolvedDeploymentWebSearch {
+                provider: neha::surface::WebSearchProviderKind::Searxng,
+                base_url: "http://127.0.0.1:8080".to_owned(),
+                api_key: String::new(),
+                provider_name: "SearXNG".to_owned(),
+                price_per_1k_micro_usd: Some(0),
+            },
+        );
+        assert_eq!(
+            runtime.provider,
+            neha::surface::WebSearchProviderKind::Searxng
+        );
+        assert_eq!(runtime.base_url, "http://127.0.0.1:8080");
+        assert!(runtime.api_key.is_empty());
+        assert_eq!(runtime.price_per_1k_micro_usd, Some(0));
+        assert!(format!("{runtime:?}").contains("api_key: \"<redacted>\""));
     }
 
     fn provider(name: &str, vendor: Option<&str>) -> HostProviderRecord {

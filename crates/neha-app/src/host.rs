@@ -15,10 +15,11 @@ pub use neha_host::{
     AdminModelsResponse, AdminPreviewModelsResponse, AdminProviderCreatedResponse,
     AdminProviderTestResponse, AdminProviderUpdatedResponse, AdminProvidersResponse,
     AdminSpaceCreditDetail, AdminSpaceView, AdminSpacesResponse, AdminUsageSummary,
-    AdmissionSettings, AuthenticatorSetup, BillingConfigResponse, ConnectPairResponse,
-    ConnectPairState, CreatedInvitation, CreatedSpaceResponse, DeploymentConfig,
-    DeviceApprovalResponse, HostAccount, HostInvitation, HostMe, HostSpace, InvitationsResponse,
-    MailTestResponse, SessionView, SpaceInvitationInfo, SpaceView, SpacesResponse, UrlResponse,
+    AdminWebSearchKeyRequest, AdminWebSearchTestResponse, AdminWebSearchUpdate, AdmissionSettings,
+    AuthenticatorSetup, BillingConfigResponse, ConnectPairResponse, ConnectPairState,
+    CreatedInvitation, CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse, HostAccount,
+    HostInvitation, HostMe, HostSpace, InvitationsResponse, MailTestResponse, SessionView,
+    SpaceInvitationInfo, SpaceView, SpacesResponse, UrlResponse,
 };
 pub use neha_host_api::{
     AdminMcpOAuthClientInput, AdminMcpOAuthClientView, AdminPluginIndex, AdminPluginSettings,
@@ -1584,6 +1585,108 @@ pub async fn admin_test_provider(
             "{}/api/host/admin/providers/{id}/test",
             credential.url
         ))
+        .header(ORIGIN, origin)
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Reads the Deployment's hosted web-search configuration (Operator only).
+pub async fn admin_web_search(
+    credential: &HostCredential,
+) -> Result<neha::surface::WebSearchConfigView> {
+    let response = client()
+        .get(format!("{}/api/host/admin/web-search", credential.url))
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Replaces the Deployment's hosted web-search configuration (Operator only).
+pub async fn admin_update_web_search(
+    credential: &HostCredential,
+    update: &AdminWebSearchUpdate,
+) -> Result<neha::surface::WebSearchConfigView> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .put(format!("{}/api/host/admin/web-search", credential.url))
+        .header(ORIGIN, origin)
+        .bearer_auth(&credential.token)
+        .json(update)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Seals a Deployment web-search API key (Operator only).
+pub async fn admin_set_web_search_key(
+    credential: &HostCredential,
+    request: &AdminWebSearchKeyRequest,
+) -> Result<neha::surface::WebSearchConfigView> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .put(format!("{}/api/host/admin/web-search/key", credential.url))
+        .header(ORIGIN, origin)
+        .bearer_auth(&credential.token)
+        .json(request)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Clears the Deployment web-search API key (Operator only).
+pub async fn admin_clear_web_search_key(
+    credential: &HostCredential,
+) -> Result<neha::surface::WebSearchConfigView> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .delete(format!("{}/api/host/admin/web-search/key", credential.url))
+        .header(ORIGIN, origin)
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Tests the saved Deployment search backend without billing it (Operator only).
+pub async fn admin_test_web_search(
+    credential: &HostCredential,
+) -> Result<AdminWebSearchTestResponse> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .post(format!("{}/api/host/admin/web-search/test", credential.url))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .send()
@@ -3873,6 +3976,11 @@ impl HostClient {
     fn patch(self, url: impl AsRef<str>) -> reqwest::RequestBuilder {
         let url = url.as_ref();
         Self::build(url).patch(url)
+    }
+
+    fn put(self, url: impl AsRef<str>) -> reqwest::RequestBuilder {
+        let url = url.as_ref();
+        Self::build(url).put(url)
     }
 
     fn delete(self, url: impl AsRef<str>) -> reqwest::RequestBuilder {

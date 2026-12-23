@@ -18,7 +18,7 @@ use axum::extract::State;
 use axum::http::header::{CONTENT_TYPE, ORIGIN, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
-use axum::routing::{any, delete, get, patch, post};
+use axum::routing::{any, delete, get, patch, post, put};
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq as _;
 
@@ -31,8 +31,9 @@ use super::{ControlPlane, HostAccount, HostSpace};
 use super::{
     AdminAddProviderRequest, AdminBillingConfigPatch, AdminPreviewProviderRequest,
     AdminProviderTestResponse, AdminUpdateModelRequest, AdminUpdateProviderRequest,
-    AdmissionSettings, DeviceLoginState, EMAIL_UNCONFIGURED, HostError, HostLogin, HostingError,
-    SpaceInvitationInfo, connect, cookie_token, direct, store,
+    AdminWebSearchKeyRequest, AdminWebSearchTestResponse, AdminWebSearchUpdate, AdmissionSettings,
+    DeviceLoginState, EMAIL_UNCONFIGURED, HostError, HostLogin, HostingError, SpaceInvitationInfo,
+    connect, cookie_token, direct, store,
 };
 
 use account::{
@@ -43,15 +44,17 @@ use account::{
 
 use admin::{
     admin_accounts, admin_add_deployment_provider, admin_add_oauth_client, admin_billing_catalog,
-    admin_delete_deployment_provider, admin_delete_oauth_client, admin_deployment_usage,
-    admin_get_admission, admin_get_billing_config, admin_get_plugin_settings,
-    admin_grant_space_credit, admin_list_deployment_models, admin_list_deployment_providers,
-    admin_list_oauth_clients, admin_list_space_credits, admin_preview_deployment_provider_models,
-    admin_reset_oauth_clients, admin_reset_plugin_settings, admin_revoke_space_credit,
-    admin_set_space_credit_suspended, admin_space_credit_detail, admin_spaces, admin_system,
-    admin_test_deployment_provider, admin_test_mail, admin_update_admission,
+    admin_clear_web_search_key, admin_delete_deployment_provider, admin_delete_oauth_client,
+    admin_deployment_usage, admin_get_admission, admin_get_billing_config,
+    admin_get_plugin_settings, admin_get_web_search, admin_grant_space_credit,
+    admin_list_deployment_models, admin_list_deployment_providers, admin_list_oauth_clients,
+    admin_list_space_credits, admin_preview_deployment_provider_models, admin_reset_oauth_clients,
+    admin_reset_plugin_settings, admin_revoke_space_credit, admin_set_space_credit_suspended,
+    admin_set_web_search_key, admin_space_credit_detail, admin_spaces, admin_system,
+    admin_test_deployment_provider, admin_test_mail, admin_test_web_search, admin_update_admission,
     admin_update_billing_config, admin_update_deployment_model, admin_update_deployment_provider,
-    admin_update_oauth_client, admin_update_plugin_settings, reset_authenticator, update_account,
+    admin_update_oauth_client, admin_update_plugin_settings, admin_update_web_search,
+    reset_authenticator, update_account,
 };
 
 use auth::{
@@ -246,6 +249,18 @@ pub fn router(hosting: Arc<ControlPlane>) -> Router {
             post(admin_test_deployment_provider),
         )
         .route("/api/host/admin/models", get(admin_list_deployment_models))
+        .route(
+            "/api/host/admin/web-search",
+            get(admin_get_web_search).put(admin_update_web_search),
+        )
+        .route(
+            "/api/host/admin/web-search/key",
+            put(admin_set_web_search_key).delete(admin_clear_web_search_key),
+        )
+        .route(
+            "/api/host/admin/web-search/test",
+            post(admin_test_web_search),
+        )
         .route(
             "/api/host/admin/models/{id}",
             patch(admin_update_deployment_model),
