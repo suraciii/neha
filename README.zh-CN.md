@@ -2,50 +2,94 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-*Neha 在此。*
+[![CI](https://github.com/suraciii/neha/actions/workflows/ci.yml/badge.svg)](https://github.com/suraciii/neha/actions/workflows/ci.yml)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
 
-Neha 是一款面向日常工作与真实电脑环境的开源、可自托管 AI 助手。你可以在自己的电脑上本地运行，也可以为自己和团队自托管部署，并自由接入自己的模型提供商。它的 Bot 运行在真实电脑环境中——隔离容器、你自己的桌面电脑或 SSH 主机——能把繁杂任务转化为手机和桌面端都一目了然的交互式卡片与页面，在你离开时持续工作，并在需要审批或拍板时自动暂停等你确认。
+*有 Neha 在。*
 
-[快速开始](#快速开始) · [核心亮点](#为什么选择-neha) · [界面预览](#实际效果) · [工作原理](#工作原理) · [支持平台](#支持平台) · [隐私与安全](#隐私与安全) · [文档导航](#文档导航) · [产品愿景](specs/VISION.md)
+开源的 Grok Bot 替代方案。既可以在自己电脑上纯本地运行，也可以自托管给团队使用——自带模型与电脑、在手机或微信里继续工作，并把你的 Bot 分享给他人。
+
+[快速开始](#快速开始) · [核心特点](#核心特点) · [实际效果](#实际效果) · [工作原理](#工作原理) · [支持平台](#支持平台) · [隐私与安全](#隐私与安全) · [文档导航](#文档导航) · [产品愿景](specs/VISION.md)
 
 ![Neha 移动端展示自定义购物对比卡片与一键邮件回复确认卡片](docs/assets/zh-CN/mobile-cards.webp)
 
-## 为什么选择 Neha
+## 核心特点
 
-- **专为移动端与桌面端打造的交互卡片与页面**：告别冗长难读的纯文字墙——Bot 直接在聊天中输出结构化行内卡片（核心指标、切换标签、评分进度条与一键动作）以及可分享的交互式页面，手机单手几秒即可读完并拍板。
-- **真实电脑与实时接管**：Bot 可在隔离的托管电脑（Hosted Computer）、你的本地电脑或 SSH 主机中执行终端命令、读写文件、操作浏览器与原生应用、运行编程工具（如 Codex 或 `pi`）。你可以随时实时观看 Bot 屏幕并接管控制。
-- **持续在线，守住人工护栏**：Bot 跨会话保留记忆，在后台按计划运行自动化任务与命令监听，交付文件与交互式页面，并在触及敏感操作时通过审批、提问或凭证请求卡片暂停等待你确认。
-- **凭证库将密钥隔离在模型上下文之外**：把密码、API 密钥与个人信息保存在 Space 的凭证库中。密钥仅在获批的工具执行时注入，并从模型可见的全部输出中自动脱敏。
-- **个人上手，按需协作**：默认从你与主 Bot 的一对一聊天开始；当工作涉及同事或并行任务时，平滑扩展到共享群聊、看板、任务与共享 Bot。
-- **自带模型、工具与聊天渠道**：支持主流模型提供商、自定义 OpenAI 兼容或 Anthropic 接口以及本地模型；支持通过 MCP 服务器、技能与插件扩展能力，支持离线导出与导入 Bot 模板，并可通过网页端、桌面端、Android、CLI、微信或 Telegram 随时与 Bot 对话。
-- **随时随地连接你的电脑**：通过局域网加密直连访问（Direct Access）配对手机或笔记本，或经由自托管中继（Relay）、Tailscale Serve 或你自己的 HTTPS 反向代理远程连接。
-- **完整 CLI 能力与中英双语界面**：浏览器与桌面端的每一项操作都可通过 `neha` CLI 执行，便于脚本化与自动化；界面原生支持简体中文与英文。
+- **纯本地或自托管**：在个人电脑上零配置单机运行，也可以用 Docker Compose 或 Kubernetes 自托管部署给团队。
+- **自带模型与电脑**：自由接入主流、自定义或本地模型提供商，让 Bot 在容器沙箱、你的本地电脑或 SSH 主机上工作，并可随时[实时观看并接管屏幕](docs/screen.md)。
+- **手机随时接着干**：[Android 应用](docs/zh-CN/android.md)可在局域网或 Tailscale 下直连本机；外出时也可通过 Tailscale Serve、自托管中继或自有域名，从手机应用或浏览器继续处理。
+- **微信与 Telegram 直接对话**：不用切换应用，直接在[微信或 Telegram](docs/zh-CN/channels.md) 里找 Bot 干活、接收结果并确认审批。
+- **把 Bot 分享给他人**：从个人一对一聊天起步，按需扩展到共享[群聊](docs/zh-CN/groups.md)与[看板](docs/zh-CN/boards.md)，或通过离线文件与公开链接分享脱敏的 `.neha-bot` [Bot 模板](docs/bot-templates.md)。
+- **交互卡片、页面与安全护栏**：用一目了然的卡片和带版本管理的[交互页面](docs/zh-CN/pages.md)替代长文字墙；支持[语音](docs/voice.md)、Office 文档、MCP 服务器、技能与插件；密钥保存在[凭证库](docs/vault.md)中不进模型上下文，不可逆操作先经你确认。
+- **完整 CLI 能力与中英双语界面**：Web 与桌面端的每项操作均可通过 `neha` CLI 执行，便于脚本化与自动化；界面原生支持简体中文与英文。
 
 ## 实际效果
 
-### 行内自定义卡片与交互式页面
+| 行内自定义卡片与交互页面 | 邮件草稿审阅与一键拍板 |
+| --- | --- |
+| 对话里直接呈现带标签切换与一键动作的卡片，需要深入时并排打开完整[交互页面](docs/zh-CN/pages.md)。 ![Neha 桌面端界面：左侧 Bot 列表、中间自定义对比卡片，右侧并排打开交互式飞行降噪耳机精选页面](docs/assets/zh-CN/hero-desktop.webp) | 发信或执行重要操作前先呈现清晰草稿与一键确认选项（[邮件集成](docs/zh-CN/email.md)、[审批机制](docs/approvals.md)）。 ![邮件助手展示回复陈莎拉的草稿卡片与两项一键发送确认卡片](docs/assets/zh-CN/email-card.webp) |
 
-让 Bot 对比商品或整理调研结论时，它会在聊天中直接呈现带标签切换与一键操作的精简卡片，并在需要深入查看时并排展开带版本管理与分享能力的[交互页面](docs/zh-CN/pages.md)。
+| 团队成员与 Bot 同群协作 | 自动推进的四泳道看板 |
+| --- | --- |
+| 在共享[群聊](docs/zh-CN/groups.md)中 `@` 提及 Bot，在独立话题内输出结构化调研卡片。 ![产品讨论群聊与右侧展开的用户访谈结构化调研卡片](docs/assets/zh-CN/team-group.webp) | Bot 在[看板](docs/zh-CN/boards.md)上自动推进就绪任务，需要拍板时自动停留在**需要处理**列等你回应。 ![Q2 计划四泳道看板，突出显示需要处理列中正在等待回应的决策任务](docs/assets/zh-CN/product-board.webp) |
 
-![Neha 桌面端界面：左侧 Bot 列表、中间自定义对比卡片，右侧并排打开交互式飞行降噪耳机精选页面](docs/assets/zh-CN/hero-desktop.webp)
+## 快速开始
 
-### 邮件草稿审阅与一键拍板
+前往 [GitHub Releases](https://github.com/suraciii/neha/releases) 下载发布包、使用 Docker Compose 在服务器自托管部署，或直接从源码构建运行。
 
-在发送邮件或执行重要操作前，Bot 会给出清爽的草稿摘要卡片和一键确认选项，让你无论在电脑还是手机上都能几秒内拍板。详见[邮件集成](docs/zh-CN/email.md)与[审批机制](docs/approvals.md)。
+### 桌面端与 Android
 
-![邮件助手展示回复陈莎拉的草稿卡片与两项一键发送确认卡片](docs/assets/zh-CN/email-card.webp)
+- **macOS**（Apple Silicon 与 Intel）：下载 `Neha-<version>-mac-arm64.dmg` 或 `Neha-<version>-mac-x64.dmg`，首次启动选择**在这台电脑上开始**即可运行本地 Space，或选择**连接到远程 Neha** 加入已有 Space。详见[桌面端使用指南](docs/zh-CN/desktop.md)。
+- **Windows**：下载 `Neha-Setup-<version>.exe`，同样支持本地 Space 或远程连接。详见[桌面端使用指南](docs/zh-CN/desktop.md)。
+- **Android**：安装 `Neha-<version>-release.apk`，扫描 Space 二维码即可配对连接。详见[Android 使用指南](docs/zh-CN/android.md)。
 
-### 团队成员与 Bot 同群协作
+### Linux 单文件二进制
 
-将同事与不同职责的 Bot 拉进同一个[群聊](docs/zh-CN/groups.md)。`@` 提及 Bot 即可在独立话题线程中汇总调研或起草内容，同时让全员保持完整上下文。
+```bash
+VERSION=2026.12.0
+tar -xzf "neha-v${VERSION}-linux-x86_64.tar.gz"
+cd "neha-${VERSION}-linux-x86_64"
+NEHA_HOME="$HOME/.local/state/neha" ./neha serve
+```
 
-![产品讨论群聊与右侧展开的用户访谈结构化调研卡片](docs/assets/zh-CN/team-group.webp)
+打开启动日志中打印的一次性 `Setup:` 链接，创建账号并接入模型提供商。
 
-### 自动推进的共享看板
+### 服务器自托管（Docker Compose）
 
-在四泳道[看板](docs/zh-CN/boards.md)上协同推进并行任务。Bot 自动认领并推进就绪任务，需要人工拍板时自动停留在**需要处理**列等你回应。
+部署带自动 HTTPS（Caddy）、PostgreSQL 与容器隔离托管电脑的常驻 Space：
 
-![Q2 计划四泳道看板，突出显示需要处理列中正在等待回应的决策任务](docs/assets/zh-CN/product-board.webp)
+```bash
+git clone https://github.com/suraciii/neha.git
+cd neha/deploy
+cp .env.example .env
+# 填写 NEHA_DOMAIN、NEHA_HOST_DATA_DIR、NEHA_SUPERVISOR_TOKEN 和 NEHA_POSTGRES_PASSWORD
+docker compose pull && docker compose up -d
+```
+
+然后执行 `docker compose logs space` 获取一次性初始化链接。完整部署路径、发布通道与 [Kubernetes 集群部署](docs/cluster.md) 见[安装指南](docs/zh-CN/install.md)。
+
+### 从源码构建
+
+编译并将 `neha` 及其 Web 客户端安装到 `~/.local`：
+
+```bash
+git clone https://github.com/suraciii/neha.git
+cd neha
+just doctor && just install
+NEHA_HOME="$HOME/.local/state/neha" neha serve
+```
+
+完整工具链要求见[构建与验证（英文）](docs/building.md)。
+
+### 校验下载包
+
+每个发布压缩包、桌面安装包与 Android APK 都附带 GitHub 构建来源证明（Linux 压缩包同时附带 `.sha256` 校验文件）：
+
+```bash
+VERSION=2026.12.0
+sha256sum -c "neha-v${VERSION}-linux-x86_64.tar.gz.sha256"
+gh attestation verify "neha-v${VERSION}-linux-x86_64.tar.gz" --repo suraciii/neha
+```
 
 ## 工作原理
 
@@ -76,49 +120,6 @@ flowchart LR
   Space --> Local
   Space --> SSH
   Space --> Models
-```
-
-## 快速开始
-
-前往 [GitHub Releases](https://github.com/suraciii/neha/releases) 下载对应平台的发布包，或使用 Docker Compose 在服务器上自托管部署。
-
-### 桌面端与移动端
-
-- **macOS**（Apple Silicon 与 Intel）：下载 `Neha-<version>-mac-arm64.dmg` 或 `Neha-<version>-mac-x64.dmg`，首次启动选择**在这台电脑上开始**即可运行本地 Space，或选择**连接到远程 Neha** 加入已有 Space。详见[桌面端使用指南](docs/zh-CN/desktop.md)。
-- **Windows**：下载 `Neha-Setup-<version>.exe`，同样支持本地 Space 或远程连接。详见[桌面端使用指南](docs/zh-CN/desktop.md)。
-- **Android**：安装 `Neha-<version>-release.apk`，扫描 Space 二维码即可配对连接。详见[Android 使用指南](docs/zh-CN/android.md)。
-
-### Linux 单文件二进制
-
-```bash
-tar -xzf neha-v<version>-linux-x86_64.tar.gz
-cd neha-<version>-linux-x86_64
-NEHA_HOME="$HOME/.local/state/neha" ./neha serve
-```
-
-打开启动日志中打印的一次性 `Setup:` 链接，创建账号并接入模型提供商。
-
-### 服务器自托管（Docker Compose）
-
-一键部署带自动 HTTPS（Caddy）、PostgreSQL 与容器隔离托管电脑的常驻 Space：
-
-```bash
-git clone https://github.com/suraciii/neha.git
-cd neha/deploy
-cp .env.example .env
-# 填写 NEHA_DOMAIN、NEHA_HOST_DATA_DIR、NEHA_SUPERVISOR_TOKEN 和 NEHA_POSTGRES_PASSWORD
-docker compose pull && docker compose up -d
-```
-
-然后执行 `docker compose logs space` 获取一次性初始化链接。完整部署路径、发布通道与 [Kubernetes 集群部署](docs/cluster.md) 见[安装指南](docs/zh-CN/install.md)。
-
-### 校验下载包
-
-每个发布压缩包、桌面安装包与 Android APK 都附带 GitHub 构建来源证明（Linux 压缩包同时附带 `.sha256` 校验文件）：
-
-```bash
-sha256sum -c neha-v<version>-linux-x86_64.tar.gz.sha256
-gh attestation verify neha-v<version>-linux-x86_64.tar.gz --repo suraciii/neha
 ```
 
 ## 支持平台
@@ -165,14 +166,6 @@ Neha 不采集任何遥测数据、使用统计或崩溃报告。仅在你显式
 - `ui/` — Web 客户端（SolidJS、TypeScript），由 Space 直接提供
 - `apps/` — 桌面端（Electron）与 Android 客户端外壳
 - `deploy/` — Docker Compose 与 Kubernetes 部署清单
-
-从源码构建并安装：
-
-```bash
-just doctor
-just install
-NEHA_HOME="$HOME/.local/state/neha" neha serve
-```
 
 运行 `just ci` 执行完整校验。提交 PR 前请阅读 [构建与验证（英文）](docs/building.md) 与 [CONTRIBUTING.md](CONTRIBUTING.md)。如发现中文文档翻译可改进之处，欢迎提交 Pull Request。
 
