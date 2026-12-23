@@ -241,6 +241,7 @@ pub(super) fn pending(state: &State, bot: Id, chat: Id, acting: Id) -> PendingRu
             display_name: None,
             status: None,
             release_date: None,
+            speech: None,
             metadata_unavailable: None,
             field_sources: None,
             pricing: None,

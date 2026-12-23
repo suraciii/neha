@@ -4129,6 +4129,11 @@ allow_personal_providers?: boolean | null,
 web_search?: StoredWebSearchConfig | null, };
 
 /**
+ * How a Model serves the voice pipeline.
+ */
+export type SpeechRole = "transcribe" | "synthesize";
+
+/**
  * Which credential signs in to an SSH Computer.
  */
 export type SshAuthKind = "private_key" | "password";

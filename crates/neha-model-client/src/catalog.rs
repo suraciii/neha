@@ -844,6 +844,21 @@ impl CatalogProvider {
             && self.default_model_name().is_some()
     }
 
+    /// Whether the catalog can offer this Provider for voice.
+    ///
+    /// A catalog speech tag alone is insufficient. The Provider still needs
+    /// a usable default, and voice routes must recognize the recorded Model
+    /// name and protocol after connection.
+    #[must_use]
+    pub fn supports_speech(&self) -> bool {
+        self.selectable()
+            && self.protocol().is_some_and(ProviderProtocol::serves_speech)
+            && self
+                .models
+                .values()
+                .any(|model| model.speech.is_some() && speech_role_for_name(&model.id).is_some())
+    }
+
     /// Returns the Model a fresh connection should use.
     ///
     /// A Model that calls tools is preferred; among those a general Model

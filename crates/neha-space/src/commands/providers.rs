@@ -686,6 +686,7 @@ pub(super) async fn catalog_list(context: &CommandContext<'_>) -> Result<Outcome
                 "env": provider.env,
                 "doc": provider.doc,
                 "model_count": provider.models.len(),
+                "supports_speech": provider.supports_speech(),
             })
         })
         .collect();

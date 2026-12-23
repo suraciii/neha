@@ -12,7 +12,7 @@ use neha::usage::ComputePolicy;
 use super::seam::{DeploymentCatalog, ResolvedDeploymentModel};
 use super::*;
 use neha_record::billing::DeploymentWebSearchRuntime;
-use neha_record::state::{ModelView, ProviderView, legacy_thinking_levels};
+use neha_record::state::{ModelView, ProviderView, legacy_thinking_levels, recorded_protocol};
 use neha_space::server::{
     BoxFuture, ComputeUsageDebit, DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime,
     DeploymentUsageDebit,
@@ -20,6 +20,13 @@ use neha_space::server::{
 
 impl DeploymentRuntime {
     fn catalog_views(&self, catalog: DeploymentCatalog) -> DeploymentModelCatalog {
+        let protocols: HashMap<_, _> = catalog
+            .providers
+            .iter()
+            .filter_map(|source| {
+                recorded_protocol(&source.protocol).map(|protocol| (source.id, protocol))
+            })
+            .collect();
         DeploymentModelCatalog {
             providers: catalog
                 .providers
@@ -29,7 +36,13 @@ impl DeploymentRuntime {
             models: catalog
                 .models
                 .iter()
-                .map(|model| host_model_to_view(model, catalog.default_model_id == Some(model.id)))
+                .map(|model| {
+                    host_model_to_view(
+                        model,
+                        catalog.default_model_id == Some(model.id),
+                        protocols.get(&model.provider_id).copied(),
+                    )
+                })
                 .collect(),
             default_model_id: catalog.default_model_id,
             funded: catalog.funded,
@@ -41,7 +54,11 @@ impl DeploymentRuntime {
     fn resolved_view(resolved: ResolvedDeploymentModel) -> DeploymentModelRuntime {
         DeploymentModelRuntime {
             provider: host_provider_to_view(&resolved.provider),
-            model: host_model_to_view(&resolved.model, false),
+            model: host_model_to_view(
+                &resolved.model,
+                false,
+                recorded_protocol(&resolved.provider.protocol),
+            ),
             api_key: resolved.api_key,
         }
     }
@@ -136,7 +153,11 @@ fn host_provider_to_view(provider: &HostProviderRecord) -> ProviderView {
     }
 }
 
-fn host_model_to_view(model: &HostModelRecord, is_default: bool) -> ModelView {
+fn host_model_to_view(
+    model: &HostModelRecord,
+    is_default: bool,
+    protocol: Option<neha::surface::ProviderProtocol>,
+) -> ModelView {
     let thinks = model
         .thinking
         .as_ref()
@@ -157,6 +178,7 @@ fn host_model_to_view(model: &HostModelRecord, is_default: bool) -> ModelView {
         display_name: model.display_name.clone(),
         status: None,
         release_date: None,
+        speech: neha_record::state::speech_role_of(&model.name, protocol),
         metadata_unavailable: Some(false),
         field_sources: Some(neha::surface::ModelFieldSources {
             context_limit: "operator".to_owned(),

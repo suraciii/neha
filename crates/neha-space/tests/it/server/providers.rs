@@ -102,6 +102,26 @@ async fn the_catalog_gates_and_connects_a_known_vendor() {
         .unwrap();
     assert_eq!(google["selectable"], false);
     assert!(google["protocol"].is_null());
+    // Voice is offered only where connecting the vendor and dictating with it
+    // both work: OpenAI's speech entries ship with the seed, and its protocol
+    // serves the speech endpoints.
+    assert_eq!(
+        openai["supports_speech"], true,
+        "a connectable vendor with shipped speech Models offers voice"
+    );
+    assert_eq!(
+        google["supports_speech"], false,
+        "a vendor the Space cannot connect offers no voice"
+    );
+    for provider in providers {
+        if provider["supports_speech"] == json!(true) {
+            assert_eq!(
+                provider["selectable"],
+                json!(true),
+                "offering voice implies the vendor is connectable"
+            );
+        }
+    }
     let templated = providers
         .iter()
         .find(|provider| provider["id"] == "databricks")

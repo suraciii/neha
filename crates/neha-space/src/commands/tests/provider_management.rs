@@ -2370,3 +2370,68 @@ async fn a_bulk_pause_may_pause_a_local_default_the_deployment_default_overrides
         "the shadowed local default may pause"
     );
 }
+
+#[tokio::test]
+async fn model_list_marks_speech_models_and_keeps_them_out_of_the_chat_default() {
+    let space = TestSpace::open().await;
+    let (admin, _member) = seed_accounts(&space).await;
+    // A chattable Model is declared first, so it is the Provider's default;
+    // the speech Models follow with names the one classifier knows.
+    let (provider, models) = add_provider(
+        &space,
+        &admin,
+        "provider-add:speech",
+        "http://127.0.0.1:9/v1",
+        &["chat-model", "whisper-1", "tts-1"],
+    )
+    .await;
+    let (chat, transcribe, synthesize) = (models[0], models[1], models[2]);
+
+    let listed = model_list(&space.context(), &admin).await.unwrap().result;
+    let speech_of = |model: Id| {
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == json!(model))
+            .and_then(|entry| entry.get("speech").cloned())
+            .unwrap_or(Value::Null)
+    };
+    assert_eq!(speech_of(transcribe), json!("transcribe"));
+    assert_eq!(speech_of(synthesize), json!("synthesize"));
+    assert_eq!(
+        speech_of(chat),
+        Value::Null,
+        "a conversational Model carries no speech role"
+    );
+
+    // The speech Models stay listed — an Admin can still pause or remove one —
+    // but the Space's default is the conversational Model, because only a
+    // Model that calls tools may hold that role.
+    assert!(
+        model_of(&space, chat).is_default,
+        "the declared default is the conversational Model"
+    );
+    for speech in [transcribe, synthesize] {
+        let view = model_of(&space, speech);
+        assert!(!view.tools, "a speech Model cannot call tools");
+        assert!(!view.is_default, "a speech Model is never the default");
+    }
+
+    // A replay derives the same role, so the field never depends on which
+    // path built the view.
+    let replayed = replay(&space).await;
+    assert_eq!(
+        replayed.models[&transcribe].speech,
+        Some(neha::model::SpeechRole::Transcribe)
+    );
+    assert_eq!(
+        replayed.models[&synthesize].speech,
+        Some(neha::model::SpeechRole::Synthesize)
+    );
+    assert_eq!(replayed.models[&chat].speech, None);
+    assert!(
+        replayed.providers[&provider].id == provider,
+        "the replay keeps the Provider the Models belong to"
+    );
+}

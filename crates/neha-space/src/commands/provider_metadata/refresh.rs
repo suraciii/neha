@@ -291,6 +291,9 @@ fn resolved_from_view(old: &ModelView) -> ResolvedModel {
         reads_images: old.reads_images,
         tools: old.tools,
         thinking: old.thinking.clone(),
+        // The projection already resolved the role against the Provider's
+        // protocol, so a refreshed Model keeps what the record projects.
+        speech: old.speech,
         display_name: old.display_name.clone(),
         status: old.status.clone(),
         release_date: old.release_date.clone(),

@@ -30,7 +30,8 @@ pub enum Role {
 }
 
 /// How a Model serves the voice pipeline.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
 #[serde(rename_all = "snake_case")]
 pub enum SpeechRole {
     /// Speech to text (dictation / realtime transcription).

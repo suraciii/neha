@@ -3070,3 +3070,72 @@ fn event_checkpoints_are_optional_but_remain_the_default_contract() {
     assert_eq!(probes::checkpoint_calls(), 1);
     cold.commit_event();
 }
+
+#[test]
+fn changing_a_provider_protocol_reclassifies_its_models_speech() {
+    let (mut state, owner, _bot, _chat) = vault_state();
+    let provider = Id::new();
+    let whisper = Id::new();
+    state
+        .apply(&event(
+            EventKind::ProviderAdded,
+            Author::User(owner),
+            serde_json::json!({
+                "provider": provider,
+                "protocol": "chat_completions",
+                "base_url": "http://127.0.0.1:9000/v1",
+                "models": [{
+                    "id": whisper,
+                    "name": "whisper-1",
+                    "context_limit": 16_000,
+                    "max_output": 2_000,
+                    "reads_images": false,
+                    "thinks": false,
+                    "tools": false,
+                    "thinking_levels": [],
+                }],
+                "default_model": null,
+            }),
+            4,
+        ))
+        .expect("the Provider applies");
+    assert_eq!(
+        state.models[&whisper].speech,
+        Some(neha::model::SpeechRole::Transcribe),
+        "an OpenAI-compatible Provider offers its speech Model"
+    );
+
+    // Switching the protocol commits on its own: the command refuses to mix a
+    // Provider field with a Model change, so no models-updated event follows.
+    state
+        .apply(&event(
+            EventKind::ProviderUpdated,
+            Author::User(owner),
+            serde_json::json!({"provider": provider, "protocol": "anthropic_messages"}),
+            5,
+        ))
+        .expect("the protocol edit applies");
+
+    // Anthropic Messages serves no speech endpoint, so the role the protocol
+    // can no longer serve must leave the projection; a hydrated table reads
+    // the projected protocol and would otherwise disagree with this replay.
+    assert_eq!(
+        state.models[&whisper].speech, None,
+        "a protocol with no speech endpoint offers no speech role"
+    );
+
+    // Switching back restores it, proving the role follows the protocol rather
+    // than being dropped once.
+    state
+        .apply(&event(
+            EventKind::ProviderUpdated,
+            Author::User(owner),
+            serde_json::json!({"provider": provider, "protocol": "openai_responses"}),
+            6,
+        ))
+        .expect("the protocol edit applies");
+    assert_eq!(
+        state.models[&whisper].speech,
+        Some(neha::model::SpeechRole::Transcribe)
+    );
+}

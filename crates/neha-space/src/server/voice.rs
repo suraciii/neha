@@ -750,7 +750,7 @@ fn state_candidates(
                 ProviderScope::Space
             };
             let protocol = parse_protocol(provider)?;
-            if !openai_compatible(protocol) {
+            if !protocol.serves_speech() {
                 return None;
             }
             Some(Candidate {
@@ -796,7 +796,7 @@ fn deployment_candidates(
                 return None;
             }
             let protocol = parse_protocol(provider)?;
-            if !openai_compatible(protocol) {
+            if !protocol.serves_speech() {
                 return None;
             }
             Some(Candidate {
@@ -827,14 +827,6 @@ fn serves_audience(name: &str, role: SpeechRole, audience: Audience) -> bool {
 /// Parses one Provider's stored protocol name.
 fn parse_protocol(provider: &ProviderView) -> Option<ProviderProtocol> {
     serde_json::from_value(Value::String(provider.protocol.clone())).ok()
-}
-
-/// Returns whether a protocol can serve the OpenAI-compatible speech endpoints.
-fn openai_compatible(protocol: ProviderProtocol) -> bool {
-    matches!(
-        protocol,
-        ProviderProtocol::ChatCompletions | ProviderProtocol::OpenAiResponses
-    )
 }
 
 /// Orders candidates by scope, the role's preferred Model names, and stable
@@ -980,7 +972,7 @@ pub(super) async fn resolve_target(
         let protocol = parse_protocol(&runtime.provider).ok_or_else(|| {
             ApiError::unavailable("the Deployment hosted Model is unavailable; try again")
         })?;
-        if !openai_compatible(protocol) {
+        if !protocol.serves_speech() {
             return Err(ApiError::invalid_argument(format!(
                 "the Deployment hosted Model does not support {}",
                 service.capability

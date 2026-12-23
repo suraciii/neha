@@ -1245,7 +1245,8 @@ define_state_access! {
     };
     map models : Models, Id => ModelView {
         get model; iter models; entries models_entries;
-        insert insert_model; remove remove_model; retain retain_models; update update_models;
+        insert insert_model; remove remove_model; retain retain_models;
+        update update_models; update_where update_models_where;
     };
     map bots : Bots, Id => BotView {
         get bot; mut bot_mut; iter bots; entries bots_entries;
