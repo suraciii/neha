@@ -7,6 +7,7 @@
 
 const { CHANNELS } = require("./ipc-channels");
 const { messages: desktopMessages, normalizeLocale } = require("./i18n");
+const { createPointAndChatController, sanitizeContextChips } = require("./point-and-chat");
 
 const ORB_WINDOW_SIZE = 80;
 const ORB_EDGE_MARGIN = 24;
@@ -370,6 +371,24 @@ function createCompanionShell({ ctx, electron, lib }) {
   const snapshots = new Map();
   let barHeight = BAR_MIN_HEIGHT;
 
+  const picker = createPointAndChatController({
+    ctx,
+    electron,
+    lib,
+    isSupported,
+    companionPageUrl,
+    lockCompanionNavigation,
+    onStateChange: () => broadcastCompanionState(),
+    onBeforeBarTop: () => {
+      if (barWindow && !barWindow.isDestroyed?.() && barWindow.isVisible?.()) {
+        if (typeof barWindow.setAlwaysOnTop === "function") {
+          barWindow.setAlwaysOnTop(true, "pop-up-menu");
+        }
+        barWindow.moveTop?.();
+      }
+    },
+  });
+
   function isSupported() {
     return companionSupported(process.platform, process.env.NEHA_DESKTOP_CAPTURE);
   }
@@ -443,6 +462,7 @@ function createCompanionShell({ ctx, electron, lib }) {
       activeBotId,
       reply: snapshot.reply,
       voice: snapshot.voice,
+      ...picker.stateView(),
       settings: companionSettingsView(),
       platform: process.platform,
       locale: ctx.effectiveLocale(),
@@ -453,6 +473,7 @@ function createCompanionShell({ ctx, electron, lib }) {
   function isCompanionPage(sender) {
     if (orbWindow && !orbWindow.isDestroyed?.() && orbWindow.webContents === sender) return true;
     if (barWindow && !barWindow.isDestroyed?.() && barWindow.webContents === sender) return true;
+    if (picker.isOverlaySender(sender)) return true;
     return false;
   }
 
@@ -464,6 +485,11 @@ function createCompanionShell({ ctx, electron, lib }) {
       if (typeof win.webContents.send !== "function") continue;
       win.webContents.send(CHANNELS.companionChanged, payload);
     }
+    for (const wc of picker.overlayWebContents()) {
+      if (typeof wc.send === "function") {
+        wc.send(CHANNELS.companionChanged, payload);
+      }
+    }
   }
 
   /** @param {unknown} payload */
@@ -473,6 +499,11 @@ function createCompanionShell({ ctx, electron, lib }) {
       if (!win.webContents || win.webContents.isDestroyed?.()) continue;
       if (typeof win.webContents.send !== "function") continue;
       win.webContents.send(CHANNELS.preferencesChanged, payload);
+    }
+    for (const wc of picker.overlayWebContents()) {
+      if (typeof wc.send === "function") {
+        wc.send(CHANNELS.preferencesChanged, payload);
+      }
     }
   }
 
@@ -561,10 +592,18 @@ function createCompanionShell({ ctx, electron, lib }) {
     return primaryWorkArea();
   }
 
-  /** @param {string} fileName */
-  function companionPageUrl(fileName) {
+  /**
+   * @param {string} fileName
+   * @param {Record<string, string>} [extraParams]
+   */
+  function companionPageUrl(fileName, extraParams) {
     const url = new URL(`${ctx.UI_SCHEME}://ui/${fileName}`);
     url.searchParams.set("locale", ctx.effectiveLocale());
+    if (extraParams) {
+      for (const [key, value] of Object.entries(extraParams)) {
+        url.searchParams.set(key, value);
+      }
+    }
     return url.toString();
   }
 
@@ -604,6 +643,9 @@ function createCompanionShell({ ctx, electron, lib }) {
     }
     if (typeof win.setVisibleOnAllWorkspaces === "function") {
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    }
+    if (typeof win.setContentProtection === "function") {
+      win.setContentProtection(true);
     }
     lockCompanionNavigation(win, "companion-orb.html");
     if (typeof win.on === "function") {
@@ -663,17 +705,21 @@ function createCompanionShell({ ctx, electron, lib }) {
       },
     });
     if (typeof win.setAlwaysOnTop === "function") {
-      win.setAlwaysOnTop(true, "floating");
+      win.setAlwaysOnTop(true, "pop-up-menu");
     }
     if (typeof win.setVisibleOnAllWorkspaces === "function") {
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     }
+    if (typeof win.setContentProtection === "function") {
+      win.setContentProtection(true);
+    }
     lockCompanionNavigation(win, "companion-bar.html");
     if (typeof win.on === "function") {
       win.on("blur", () => {
-        // Dismiss calmly on click outside without interrupting any active Bot Run.
-        if (barWindow === win && !win.isDestroyed() && win.isVisible()) {
-          win.hide();
+        // Dismiss calmly on click outside without interrupting any active Bot Run
+        // or an in-flight Point-and-Chat capture.
+        if (barWindow === win && !win.isDestroyed() && win.isVisible() && !picker.isCapturing()) {
+          closeCompanionBar();
         }
       });
       win.on("closed", () => {
@@ -765,12 +811,18 @@ function createCompanionShell({ ctx, electron, lib }) {
     if (typeof win.setBounds === "function") {
       win.setBounds(bounds);
     }
+    picker.start();
     broadcastCompanionState();
     win.show();
+    if (typeof win.setAlwaysOnTop === "function") {
+      win.setAlwaysOnTop(true, "pop-up-menu");
+    }
+    win.moveTop?.();
     if (typeof win.focus === "function") win.focus();
   }
 
   function closeCompanionBar() {
+    picker.stop();
     if (!barWindow || barWindow.isDestroyed()) return;
     barWindow.hide();
   }
@@ -932,7 +984,11 @@ function createCompanionShell({ ctx, electron, lib }) {
     if (type === "sendMessage") {
       const text = typeof action.text === "string" ? action.text.slice(0, MAX_MESSAGE_CHARS) : "";
       const attachment = sanitizeAttachment(action.attachment);
-      if (text.trim() === "" && !attachment) return { ok: false };
+      const contexts =
+        Array.isArray(action.contexts) && action.contexts.length > 0
+          ? sanitizeContextChips(action.contexts)
+          : picker.stateView().contexts;
+      if (text.trim() === "" && !attachment && contexts.length === 0) return { ok: false };
       const state = companionStateView();
       const botId = boundedId(action.botId) || state.activeBotId;
       if (!botId) return { ok: false };
@@ -948,10 +1004,77 @@ function createCompanionShell({ ctx, electron, lib }) {
         botId,
         text,
         attachment,
+        contexts,
         requestId,
       });
+      if (ok) {
+        picker.stop({ keepContexts: false });
+      }
       broadcastCompanionState();
       return { ok, requestId };
+    }
+    if (type === "pickerStart") {
+      picker.start();
+      return { ok: true };
+    }
+    if (type === "pickerStop") {
+      picker.stop({ keepContexts: action.keepContexts === true });
+      return { ok: true };
+    }
+    if (type === "pickerToggle") {
+      if (picker.isActive()) {
+        picker.stop({ keepContexts: true });
+      } else {
+        picker.start();
+      }
+      return { ok: true };
+    }
+    if (type === "pickerHover") {
+      if (typeof action.x === "number" && typeof action.y === "number") {
+        picker.hover({ x: action.x, y: action.y });
+        return { ok: true };
+      }
+      return { ok: false };
+    }
+    if (type === "pickerStep") {
+      const delta =
+        typeof action.delta === "number" && Number.isFinite(action.delta) ? action.delta : 0;
+      const point =
+        typeof action.x === "number" && typeof action.y === "number"
+          ? { x: action.x, y: action.y }
+          : null;
+      return picker.stepLevel(delta, point);
+    }
+    if (type === "pickerSelect") {
+      const point =
+        typeof action.x === "number" && typeof action.y === "number"
+          ? { x: action.x, y: action.y }
+          : null;
+      return picker.selectAt(point ?? { x: NaN, y: NaN }).then((res) => {
+        if (barWindow && !barWindow.isDestroyed?.() && barWindow.isVisible?.()) {
+          barWindow.focus?.();
+        }
+        return res;
+      });
+    }
+    if (type === "pickerSelectRect") {
+      return picker.selectRect(/** @type {any} */ (action.bounds)).then((res) => {
+        if (barWindow && !barWindow.isDestroyed?.() && barWindow.isVisible?.()) {
+          barWindow.focus?.();
+        }
+        return res;
+      });
+    }
+    if (type === "pickerRemoveContext") {
+      const id = boundedId(action.id);
+      if (!id) return { ok: false };
+      return picker.removeContext(id);
+    }
+    if (type === "pickerOpenSettings") {
+      const kind =
+        action.kind === "accessibility" || action.kind === "screenRecording" ? action.kind : null;
+      if (!kind) return { ok: false };
+      return picker.openPermissionSettings(kind);
     }
     if (type === "openChat") {
       const botId = boundedId(action.botId);
@@ -1038,6 +1161,7 @@ function createCompanionShell({ ctx, electron, lib }) {
   }
 
   function destroyCompanion() {
+    picker.destroy();
     if (registeredShortcut && globalShortcut) {
       try {
         globalShortcut.unregister(registeredShortcut);

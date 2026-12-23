@@ -14,6 +14,7 @@ import {
   type CompanionBot,
   type CompanionBotState,
   type CompanionCommand,
+  type CompanionContextChip,
   type CompanionPendingKind,
   type CompanionReply,
   spacePageBridge,
@@ -42,6 +43,34 @@ function decodeBase64File(attachment: CompanionAttachment): File | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Formats Point-and-Chat dual-track accessibility context alongside the user's
+ * message text so the Bot receives both cropped screenshots (uploaded as Files)
+ * and structured app/window/text context in its real Chat Record.
+ */
+export function formatCompanionContextsPrompt(
+  userText: string,
+  contexts: readonly CompanionContextChip[] | undefined,
+): string {
+  const trimmed = userText.trim();
+  if (!contexts || contexts.length === 0) return userText;
+  const blocks: string[] = [];
+  for (const chip of contexts) {
+    const headerParts = [chip.appName, chip.windowTitle, chip.label].filter(
+      (part, index, list) => part.trim() !== "" && list.indexOf(part) === index,
+    );
+    const header = headerParts.length > 0 ? headerParts.join(" — ") : "Screen selection";
+    const lines = [`[Screen context: ${header}]`];
+    if (chip.url) lines.push(`URL: ${chip.url}`);
+    if (chip.textPreview.trim() !== "") {
+      lines.push(chip.textPreview.trim());
+    }
+    blocks.push(lines.join("\n"));
+  }
+  const prefix = blocks.join("\n\n");
+  return trimmed ? `${prefix}\n\n${trimmed}` : prefix;
 }
 
 function botStateFor(
@@ -253,18 +282,26 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
     });
 
     try {
-      let fileId: string | null = null;
+      const uploadedIds: string[] = [];
+      for (const chip of command.contexts ?? []) {
+        if (!chip.image) continue;
+        const file = decodeBase64File(chip.image);
+        if (!file) continue;
+        const uploaded = await api.uploadFile(chat.id, file, file.name, file.type);
+        uploadedIds.push(uploaded.id);
+      }
       if (command.attachment) {
         const file = decodeBase64File(command.attachment);
         if (file) {
           const uploaded = await api.uploadFile(chat.id, file, file.name, file.type);
-          fileId = uploaded.id;
+          uploadedIds.push(uploaded.id);
         }
       }
+      const text = formatCompanionContextsPrompt(command.text, command.contexts);
       const result = await deps.commands.command("message_send", {
         chat: chat.id,
-        text: command.text,
-        ...(fileId ? { file: fileId, files: [fileId] } : {}),
+        text,
+        ...(uploadedIds.length > 0 ? { file: uploadedIds[0], files: uploadedIds } : {}),
         in_flight_mode: deps.inFlightMode(),
         locale: locale(),
       });

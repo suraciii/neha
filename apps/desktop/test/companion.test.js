@@ -367,7 +367,8 @@ test("companion locks window navigation/popups and refuses switching to unsaved 
 
   shell.syncCompanion();
   shell.openCompanionBar();
-  assert.equal(createdWindows.length, 2);
+  // Orb + Quick Ask bar + Point-and-Chat highlight overlay.
+  assert.equal(createdWindows.length, 3);
 
   for (const win of createdWindows) {
     assert.deepEqual(win.windowOpenHandler({ url: "https://evil.example" }), { action: "deny" });

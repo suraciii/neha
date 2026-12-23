@@ -42,6 +42,7 @@ pub mod browser;
 pub mod channel;
 #[cfg(feature = "daemon")]
 pub mod daemon;
+pub mod desktop_picker;
 #[cfg(target_os = "linux")]
 pub(crate) mod ibus_input;
 pub mod local;

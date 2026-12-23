@@ -1,0 +1,106 @@
+@layer pages {
+  html.companion-page,
+  html.companion-page body {
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    overflow: hidden;
+  }
+
+  .companion-picker {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    background: transparent;
+    cursor: crosshair;
+    user-select: none;
+    overflow: hidden;
+  }
+
+  .companion-picker__hint {
+    position: fixed;
+    top: var(--sp-4);
+    left: 50%;
+    transform: translateX(-50%);
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gap-detail);
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--r-pill);
+    background: var(--card-surface);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    box-shadow: var(--elev-card);
+    pointer-events: none;
+    white-space: nowrap;
+  }
+
+  .companion-picker__highlight {
+    position: fixed;
+    border: 2px solid var(--focus);
+    border-radius: var(--r-sm);
+    background: color-mix(in srgb, var(--focus) 12%, transparent);
+    pointer-events: none;
+    transition:
+      left var(--dur-fast) var(--ease-soft),
+      top var(--dur-fast) var(--ease-soft),
+      width var(--dur-fast) var(--ease-soft),
+      height var(--dur-fast) var(--ease-soft);
+  }
+
+  .companion-picker__highlight.is-protected {
+    border-color: var(--warning);
+    background: color-mix(in srgb, var(--warning) 10%, transparent);
+  }
+
+  .companion-picker__pill {
+    position: absolute;
+    left: 0;
+    bottom: calc(100% + var(--sp-2));
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gap-detail);
+    max-width: min(440px, 80vw);
+    padding: var(--sp-1) var(--sp-3);
+    border-radius: var(--r-md);
+    background: var(--card-surface);
+    color: var(--ink);
+    font-size: var(--text-sm);
+    box-shadow: var(--elev-card);
+    white-space: nowrap;
+  }
+
+  .companion-picker__pill.is-inside {
+    bottom: auto;
+    top: var(--sp-2);
+    left: var(--sp-2);
+  }
+
+  .companion-picker__app {
+    font-weight: 600;
+    color: var(--ink);
+    flex: none;
+  }
+
+  .companion-picker__title {
+    color: var(--ink-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+
+  .companion-picker__depth {
+    color: var(--ink-4);
+    font-variant-numeric: tabular-nums;
+    flex: none;
+  }
+
+  .companion-picker__drag {
+    position: fixed;
+    border: 2px dashed var(--focus);
+    border-radius: var(--r-sm);
+    background: color-mix(in srgb, var(--focus) 14%, transparent);
+    pointer-events: none;
+  }
+}
